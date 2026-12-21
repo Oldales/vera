@@ -233,8 +233,8 @@ fun VeraBar(
         val n = if (hasCircle) others.size else 0
         // geometry, in px, with the dock's top at 0: the capsule's room above, the pill and circle at the bottom
         val W = constraints.maxWidth.toFloat()
+        val maxH = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() - 64f * px else Float.POSITIVE_INFINITY
         val H = with(density) { barDp.toPx() }
-        val R = H / 2
         val G = with(density) { VeraSpace.gutter.toPx() }
         val GAP = with(density) { VeraSpace.md.toPx() }
         val PAD = 6 * px
@@ -244,20 +244,24 @@ fun VeraBar(
         val PR = if (hasCircle) CL - GAP else CR
         val count = pill.size.coerceAtLeast(1)
         val tabW = (PR - PL - PAD * 2) / count
-        val SLOT = 70 * px
-        val COLW = max(76 * px, H)
-        val COLMAX = if (n > 0) SLOT * n + PAD else 0f
+        val pCx = (CL + CR) / 2
+        val cap = remember(W, H, PR, pCx, n, px, density.fontScale, maxH) {
+            veraCapsuleMetrics(W, H, PR, pCx, n, px, density.fontScale, maxH)
+        }
+        val capNow by rememberUpdatedState(cap)
+        val SLOT = cap.slotStep
+        val COLW = cap.width
+        val COLMAX = cap.maxHeight
         val D = COLMAX + H
         val BT = D - H
         val BB = D
         val barCy = BT + H / 2
-        val pCx = (CL + CR) / 2
-        val L = pCx - COLW / 2
-        val X2 = pCx + COLW / 2
+        val L = cap.left
+        val X2 = cap.right
         // (where the pill ends and the circle starts, for a thumb: the middle of the gap)
         val split = PR + GAP / 2
         fun tabCx(k: Int) = PL + PAD + tabW * (k + 0.5f)
-        fun slotCy(sl: Int) = BT - PAD / 2 - SLOT * sl - SLOT / 2
+        fun slotCy(sl: Int) = cap.slotCenterY(BT, sl)
         fun nearest(x: Float) = ((x - PL - PAD - tabW / 2) / tabW).roundToInt().coerceIn(0, count - 1)
         fun rubber(over: Float) = 1f - 1f / (1f + max(0f, over) / (90 * px))
         // surface tension: like a drop of water the lens clings to the tab it's on, lagging the thumb (and
@@ -282,12 +286,11 @@ fun VeraBar(
             // (how far past an end, 0..1; which end is [side]: the spring settling back never flips it)
             val edge = BarSpring(0f, 420f)
             val topPush = BarSpring(0f, 420f)
-            // the capsule's lens, on the profile under the thumb
-            val hx = BarSpring(pCx, 520f)
-            val hy = BarSpring(barCy, 520f)
-            val hw = BarSpring(lensH, 520f)
-            val hh = BarSpring(lensH, 520f)
-            val all = listOf(bx, bw, lift, sx, col, edge, topPush, hx, hy, hw, hh)
+            // the capsule's lens, behind the profile under the thumb
+            val hx = BarSpring(pCx, 560f)
+            val hy = BarSpring(barCy, 560f)
+            val ha = BarSpring(0f, 520f)
+            val all = listOf(bx, bw, lift, sx, col, edge, topPush, hx, hy, ha)
             var mode by mutableStateOf("idle") // idle, press (pill), drag (pill), long (pill tab held), circle, column
             var finger: Offset? = null
             var start = Offset.Zero
@@ -327,11 +330,16 @@ fun VeraBar(
             if (calm) tween(VeraMotion.Dur.Calm) else tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut),
             label = "barCircleLens",
         )
-        val circlePressed = s.mode == "circle" || s.mode == "column"
+        val circlePressed = s.mode == "circle"
         val circlePress = animateFloatAsState(
             if (circlePressed && !calm) .96f else 1f,
             if (circlePressed) VeraMotion.buttonDown else VeraMotion.buttonReturn,
             label = "barCirclePress",
+        )
+        val circleFocusAlpha = animateFloatAsState(
+            if (s.mode == "column" && s.hot != null) .72f else 1f,
+            if (calm) snap() else tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut),
+            label = "barCircleFocusAlpha",
         )
 
         // the lens rests on the tab on screen; coming back from Profile it starts there, unseen, and fades in
@@ -342,15 +350,15 @@ fun VeraBar(
             }
         }
 
-        fun capsuleRest() { s.hx.t = pCx; s.hy.t = barCy; s.hw.t = lensH; s.hh.t = lensH }
+        fun capsuleRest() { s.ha.t = 0f }
 
         fun openColumn() {
             if (s.mode == "column" || n == 0) return
             s.mode = "column"; s.hot = null; s.dwell = 0f; s.edge.t = 0f; s.lift.t = 0f
             s.colEntered = false; s.overCircle = false
-            s.col.t = COLMAX
-            // (the capsule's lens starts on the circle; the pill's goes back to the tab on screen)
-            s.hx.jump(pCx); s.hy.jump(barCy); s.hw.jump(lensH); s.hh.jump(lensH)
+            s.col.t = capNow.maxHeight
+            // (the capsule's lens fades in once the thumb enters a profile; the pill's returns to its tab)
+            s.ha.jump(0f)
             if (pillNow >= 0) s.bx.t = tabCx(pillNow)
             VeraHaptics.hold(view)
             kick()
@@ -414,28 +422,36 @@ fun VeraBar(
                 }
             }
             if (s.mode == "column") {
-                val inCol = p.y < BT - 2 * px && p.x > L - 60 * px
-                if (inCol) s.colEntered = true
+                val c = capNow
+                val btNow = c.maxHeight
+                val slot = c.slotAt(btNow, n, p.x, p.y, touchLeeway = 60 * px, triggerMargin = 2 * px)
+                if (slot != null) s.colEntered = true
                 // back down onto the pill resumes scrubbing its tabs
-                if (p.y >= BT - 8 * px && p.x < split) {
+                if (p.y >= btNow - 8 * px && p.x < split) {
                     closeColumnToDrag(p)
                 } else {
-                    val slot = if (inCol) ((BT - PAD / 2 - p.y) / SLOT).toInt().coerceIn(0, n - 1) else null
                     if (slot != s.hot) {
+                        val wasNone = s.hot == null
                         s.hot = slot
-                        if (slot != null) tick()
+                        if (slot != null) {
+                            if (wasNone && s.ha.x < .05f) {
+                                s.hx.jump(pCx)
+                                s.hy.jump(c.slotCenterY(btNow, slot) + 10 * px)
+                            }
+                            tick()
+                        }
                     }
                     val h = s.hot
                     if (h != null) {
-                        // onto the profile, with a little pull toward the thumb
-                        val cy = slotCy(h)
-                        s.hx.t = pCx + ((p.x - pCx) * .18f).coerceIn(-8 * px, 8 * px)
-                        s.hy.t = cy + ((p.y - cy) * .18f).coerceIn(-12 * px, 12 * px)
-                        s.hw.t = COLW - 10 * px; s.hh.t = SLOT - 6 * px
+                        // gentle pull toward the thumb, bounded inside the capsule's concentric walls
+                        val cy = c.slotCenterY(btNow, h)
+                        s.hx.t = pCx + ((p.x - pCx) * .08f).coerceIn(-2.5f * px, 2.5f * px)
+                        s.hy.t = cy + ((p.y - cy) * .12f).coerceIn(-4f * px, 4f * px)
+                        s.ha.t = 1f
                     } else capsuleRest()
                     // above the top profile it presses into the top of the capsule, which gives a little
-                    s.topPush.t = if (h != null) rubber(slotCy(n - 1) - SLOT / 2 - p.y) else 0f
-                    s.col.t = COLMAX + 10 * px * s.topPush.t
+                    s.topPush.t = if (h != null) rubber(c.slotCenterY(btNow, n - 1) - c.lensHeight / 2f - p.y) else 0f
+                    s.col.t = c.maxHeight + 8 * px * s.topPush.t
                 }
             }
             if (s.mode == "drag") {
@@ -444,7 +460,7 @@ fun VeraBar(
                 if (over) {
                     // (the pill's lens stays on its last tab: it never crosses the gap)
                     s.edge.t = 0f
-                    if (n > 0 && p.y < BT - 14 * px && s.col.x < 2 * px) openColumn()
+                    if (n > 0 && p.y < capNow.maxHeight - 14 * px && s.col.x < 2 * px) openColumn()
                     // (resting means still: a thumb moving on starts the wait again)
                     else if (abs(p.x - s.dwellX) > 10 * px) { s.dwell = 0f; s.dwellX = p.x }
                 } else {
@@ -534,17 +550,40 @@ fun VeraBar(
             )
         }
         val outlineCache = remember(W, H, BT, BB, PL, PR, CL, CR, COLW, SLOT, hasCircle, px) {
+            val half = 0.5f * px
+            val pillRim = Path().apply {
+                addRoundRect(RoundRect(PL + half, BT + half, PR - half, BB - half, CornerRadius(H / 2 - half)))
+            }
+            val pillBrush = Brush.verticalGradient(
+                0f to VeraTokens.BarRimTop,
+                .35f to VeraTokens.BarRimMid,
+                1f to VeraTokens.BarRimBottom,
+                startY = BT,
+                endY = BB,
+            )
             object {
                 val stroke = Stroke(width = 1 * px)
+                val pillPath = pillRim
+                val pillRimBrush = pillBrush
                 var lastT = Float.NaN
-                var path: Path? = null
-                var brush: Brush? = null
-                fun get(t: Float): Pair<Path, Brush> {
+                var capPath: Path? = null
+                var capBrush: Brush? = null
+                fun capsule(t: Float): Pair<Path, Brush>? {
+                    if (!hasCircle) return null
                     val key = if (t < .5f) 0f else t
-                    val p = path
-                    val b = brush
+                    val p = capPath
+                    val b = capBrush
                     if (p != null && b != null && abs(key - lastT) < .05f) return p to b
-                    val np = barPath(PL, PR, BT, H, hasCircle, CL, CR, key, COLW, SLOT)
+                    val np = Path().apply {
+                        if (key < .5f) {
+                            addOval(Rect(CL + half, BT + half, CR - half, BB - half))
+                        } else {
+                            val cx = (CL + CR) / 2
+                            val grow = min(1f, key / (SLOT * .5f))
+                            val cw = H + (COLW - H) * grow
+                            addRoundRect(RoundRect(cx - cw / 2 + half, BT - key + half, cx + cw / 2 - half, BB - half, CornerRadius(H / 2 - half)))
+                        }
+                    }
                     val nb = Brush.verticalGradient(
                         0f to VeraTokens.BarRimTop,
                         .35f to VeraTokens.BarRimMid,
@@ -553,8 +592,8 @@ fun VeraBar(
                         endY = BB,
                     )
                     lastT = key
-                    path = np
-                    brush = nb
+                    capPath = np
+                    capBrush = nb
                     return np to nb
                 }
             }
@@ -575,54 +614,15 @@ fun VeraBar(
                 Modifier.fillMaxSize().drawWithCache {
                     val stroke = outlineCache.stroke
                     onDrawBehind {
-                        val (p, b) = outlineCache.get(colDraw.floatValue)
-                        drawPath(p, b, style = stroke)
+                        drawPath(outlineCache.pillPath, outlineCache.pillRimBrush, style = stroke)
+                        outlineCache.capsule(colDraw.floatValue)?.let { (cp, cb) ->
+                            drawPath(cp, cb, style = stroke)
+                        }
                     }
                 },
             )
-            // the other profiles, inside the capsule (clipped to it as it grows)
-            if (n > 0 && colOpen) Box(Modifier.fillMaxSize().graphicsLayer {
-                shape = shapeCache.shapeFor(colDraw.floatValue)
-                clip = true
-            }) {
-                others.forEachIndexed { i, v ->
-                    val top = slotCy(i) - SLOT / 2
-                    Column(
-                        Modifier.offset { IntOffset(L.roundToInt(), top.roundToInt()) }
-                            .width(with(density) { COLW.toDp() }).height(with(density) { SLOT.toDp() })
-                            .graphicsLayer { alpha = ((colDraw.floatValue - SLOT * i - 20 * px) / (40 * px)).coerceIn(0f, 1f) }
-                            // (a tap on a profile while the capsule is still there, as it closes after a pick and the
-                            // switch is under way, is the capsule's and goes nowhere: it fell through to the page behind,
-                            // whose own picker started a second switch, and the first then failed into Who's watching)
-                            .pointerInput(Unit) {
-                                awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false).consume()
-                                    do {
-                                        val event = awaitPointerEvent()
-                                        event.changes.forEach { it.consume() }
-                                    } while (event.changes.any { it.pressed })
-                                }
-                            },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        val hot = s.hot == i
-                        val nameInk by animateColorAsState(
-                            if (hot) Dx.Text else VeraTokens.TextSecondary,
-                            if (calm) snap() else VeraMotion.liquidColorSpec,
-                            label = "barAvatarInk",
-                        )
-                        Box(contentAlignment = Alignment.Center) {
-                            VeraRoundPicture(v.name, v.colour, v.icon, v.image, 44.dp)
-                            if (busy == v.id) CircularProgressIndicator(color = Dx.Text, strokeWidth = 2.dp, modifier = Modifier.size(VeraSize.icon))
-                        }
-                        Spacer(Modifier.height(VeraSpace.xs))
-                        Text(v.name, color = nameInk, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = VeraSpace.xs))
-                    }
-                }
-            }
             // the lenses: the pill's (lifted, stretched toward the thumb, squashed against an end) and the
-            // capsule's, kept inside the glass (drawn without recomposition)
+            // capsule's, both drawn BEHIND their icons/avatars and clipped to the glass (zero recomposition)
             Canvas(Modifier.fillMaxSize().graphicsLayer {
                 shape = shapeCache.shapeFor(colDraw.floatValue)
                 clip = true
@@ -649,10 +649,102 @@ fun VeraBar(
                         lens(Offset(cx - vw / 2f, barCy - vh / 2f), Size(vw, vh), a, l)
                     }
                 }
-                if (s.mode == "column" && (s.hot != null || !profileOn)) {
-                    val vw = s.hw.x
-                    val vh = s.hh.x
-                    if (vw > .5f && vh > .5f) lens(Offset(s.hx.x - vw / 2f, s.hy.x - vh / 2f), Size(vw, vh), 1f, 0f)
+                val colNow = colDraw.floatValue
+                if (n > 0 && colNow > .5f) {
+                    // subtle hairline separating the switchable profiles above from the active anchor circle below
+                    val divAlpha = ((colNow - 12 * px) / (28 * px)).coerceIn(0f, 1f)
+                    if (divAlpha > .01f) {
+                        val halfDiv = 14 * px
+                        val divY = BT - 1 * px
+                        drawLine(
+                            color = VeraTokens.Hairline.copy(alpha = VeraTokens.Hairline.alpha * divAlpha),
+                            start = Offset(pCx - halfDiv, divY),
+                            end = Offset(pCx + halfDiv, divY),
+                            strokeWidth = 1 * px,
+                        )
+                    }
+                    val capAlpha = s.ha.x.coerceIn(0f, 1f) * ((colNow - 16 * px) / (32 * px)).coerceIn(0f, 1f)
+                    if (capAlpha > .01f) {
+                        val vw = cap.lensWidth
+                        val vh = cap.lensHeight
+                        val minCx = L + cap.inset + vw / 2f - 2.5f * px
+                        val maxCx = X2 - cap.inset - vw / 2f + 2.5f * px
+                        val cx = s.hx.x.coerceIn(min(minCx, pCx), max(maxCx, pCx))
+                        val topBound = BT - colNow + cap.inset + vh / 2f
+                        val botBound = BT - cap.dividerGap - vh / 2f + 4f * px
+                        val cy = s.hy.x.coerceIn(min(topBound, botBound), max(topBound, botBound))
+                        lens(Offset(cx - vw / 2f, cy - vh / 2f), Size(vw, vh), capAlpha, 0f, cap.lensRadius)
+                    }
+                }
+            }
+            // the other profiles, inside the capsule (on top of the glass lens, clipped to the capsule as it grows)
+            if (n > 0 && colOpen) Box(Modifier.fillMaxSize().graphicsLayer {
+                shape = shapeCache.shapeFor(colDraw.floatValue)
+                clip = true
+            }) {
+                // Consume every touch over the currently visible open capsule footprint (including slot gaps,
+                // divider gap, and top inset) so a tap while the capsule closes after a pick never falls
+                // through to the page behind (which otherwise started a second switch and failed into Who's
+                // watching), while never swallowing taps in empty space above a partially open capsule.
+                Box(
+                    Modifier.offset { IntOffset(L.roundToInt(), (BT - COLMAX).roundToInt()) }
+                        .width(with(density) { COLW.toDp() }).height(with(density) { COLMAX.toDp() })
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val visibleTop = capNow.maxHeight - colDraw.floatValue
+                                if (down.position.y < visibleTop) return@awaitEachGesture
+                                down.consume()
+                                do {
+                                    val event = awaitPointerEvent()
+                                    event.changes.forEach { it.consume() }
+                                } while (event.changes.any { it.pressed })
+                            }
+                        },
+                )
+                others.forEachIndexed { i, v ->
+                    val top = slotCy(i) - cap.lensHeight / 2f
+                    Column(
+                        Modifier.offset { IntOffset(L.roundToInt(), top.roundToInt()) }
+                            .width(with(density) { COLW.toDp() }).height(with(density) { cap.lensHeight.toDp() })
+                            .graphicsLayer {
+                                val reveal = ((colDraw.floatValue - cap.dividerGap - SLOT * i - 16 * px) / (36 * px)).coerceIn(0f, 1f)
+                                alpha = reveal
+                                if (!calm) translationY = (1f - reveal) * 6 * px
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        val hot = s.hot == i
+                        val avatarScale = animateFloatAsState(
+                            if (hot && !calm) 1.06f else 1f,
+                            if (calm) snap() else VeraMotion.dropletSpring,
+                            label = "barAvatarScale",
+                        )
+                        val nameInk by animateColorAsState(
+                            if (hot) Color.White else VeraTokens.TextSecondary,
+                            if (calm) snap() else VeraMotion.liquidColorSpec,
+                            label = "barAvatarInk",
+                        )
+                        Box(
+                            Modifier.graphicsLayer { val sc = avatarScale.value; scaleX = sc; scaleY = sc },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            VeraRoundPicture(v.name, v.colour, v.icon, v.image, VeraSize.barPicture)
+                            if (busy == v.id) CircularProgressIndicator(color = Dx.Text, strokeWidth = 2.dp, modifier = Modifier.size(VeraSize.icon))
+                        }
+                        Spacer(Modifier.height(VeraSpace.xs))
+                        Text(
+                            v.name,
+                            color = nameInk,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = if (readable) MaterialTheme.typography.bodySmall.copy(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = .45f), blurRadius = 4f))
+                                else MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = VeraSpace.sm),
+                        )
+                    }
                 }
             }
             // the pill's tabs and the circle: one tab group of four for TalkBack and Switch Access; touches are
@@ -664,7 +756,7 @@ fun VeraBar(
                     .pointerInput(tabs.size, n, W, H) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
-                            val p0 = Offset(down.position.x, down.position.y + BT)
+                            val p0 = Offset(down.position.x, down.position.y + capNow.maxHeight)
                             s.finger = p0; s.start = p0
                             val onCircle = hasCircle && p0.x >= split
                             if (onCircle) s.mode = "circle"
@@ -698,7 +790,7 @@ fun VeraBar(
                                     // does when a swipe up starts on or under the bar: a cancel, never a tap on
                                     // the tab under the finger)
                                     if (!c.pressed) { hold?.cancel(); release(c.isConsumed); ended = true; break }
-                                    move(Offset(c.position.x, c.position.y + BT))
+                                    move(Offset(c.position.x, c.position.y + capNow.maxHeight))
                                     c.consume()
                                 }
                             } finally {
@@ -767,7 +859,12 @@ fun VeraBar(
                     val ring = with(density) { VeraSize.ring.toPx() }
                     Box(
                         Modifier.offset { IntOffset(CL.roundToInt(), 0) }.size(with(density) { H.toDp() })
-                            .graphicsLayer { val k = circlePress.value; scaleX = k; scaleY = k }
+                            .graphicsLayer {
+                                val k = circlePress.value
+                                scaleX = k
+                                scaleY = k
+                                alpha = circleFocusAlpha.value
+                            }
                             .drawBehind {
                                 val a = circleLens.value * pickLook.avatar
                                 if (a > .01f) {
@@ -840,8 +937,14 @@ private fun DisposableDim(col: androidx.compose.runtime.FloatState, most: Float)
 }
 
 /** One lens of glass: the white 16% fill with its top-lit edge, [a] its opacity, [l] how far it's lifted */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.lens(topLeft: Offset, size: Size, a: Float, l: Float) {
-    val corner = CornerRadius(min(size.width, size.height) / 2f)
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.lens(
+    topLeft: Offset,
+    size: Size,
+    a: Float,
+    l: Float,
+    radius: Float = min(size.width, size.height) / 2f,
+) {
+    val corner = CornerRadius(radius)
     drawRoundRect(
         color = VeraTokens.Glint.copy(alpha = (VeraTokens.Glint.alpha + .06f * l) * a),
         topLeft = topLeft,
@@ -861,14 +964,95 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.lens(topLeft: Offse
     )
 }
 
+/**
+ * Pure geometry for the tab bar's profile quick-switch capsule (all values in px).
+ * Kept free of Compose/Android so JVM unit tests verify concentricity, pill clearance,
+ * font-scale growth, and midpoint hit-testing directly.
+ */
+internal data class VeraCapsuleMetrics(
+    val width: Float,
+    val left: Float,
+    val right: Float,
+    val outerRadius: Float,
+    val inset: Float,
+    val lensWidth: Float,
+    val lensHeight: Float,
+    val lensRadius: Float,
+    val slotGap: Float,
+    val slotStep: Float,
+    val dividerGap: Float,
+    val maxHeight: Float,
+) {
+    /** Vertical center of slot [index] (0 = bottom-most switchable profile, count-1 = top). */
+    fun slotCenterY(barTop: Float, index: Int): Float =
+        barTop - dividerGap - slotStep * index - lensHeight / 2f
+
+    /** Slot index under pointer ([px], [py]) inside a capsule of [count] other profiles, or null. */
+    fun slotAt(barTop: Float, count: Int, px: Float, py: Float, touchLeeway: Float, triggerMargin: Float): Int? {
+        if (count <= 0 || py >= barTop - triggerMargin || px <= left - touchLeeway) return null
+        val yFromFirst = barTop - dividerGap + slotGap / 2f - py
+        return (yFromFirst / slotStep).toInt().coerceIn(0, count - 1)
+    }
+}
+
+internal fun veraCapsuleMetrics(
+    screenWidth: Float,
+    barHeight: Float,
+    pillRight: Float,
+    circleCenterX: Float,
+    count: Int,
+    px: Float,
+    fontScale: Float = 1f,
+    maxAvailableHeight: Float = Float.POSITIVE_INFINITY,
+): VeraCapsuleMetrics {
+    val outerRadius = barHeight / 2f
+    val inset = 5f * px
+    val minPillGap = 5f * px
+    val maxWidthFromGap = 2f * (circleCenterX - (pillRight + minPillGap))
+    val maxWidthFromEdge = 2f * (screenWidth - circleCenterX - 8f * px)
+    val desiredWidth = max(70f * px, barHeight + 12f * px)
+    val width = desiredWidth.coerceAtMost(min(maxWidthFromGap, maxWidthFromEdge)).coerceAtLeast(barHeight)
+    val left = circleCenterX - width / 2f
+    val right = circleCenterX + width / 2f
+    val lensWidth = width - inset * 2f
+    val lensRadius = max(0f, outerRadius - inset)
+    val dividerGap = 8f * px
+    val slotGap = 4f * px
+    val baseLensHeight = (58f + 16f * fontScale.coerceAtLeast(1f)) * px
+    val minLensHeight = (44f + 16f * fontScale.coerceAtLeast(1f)) * px
+    val lensHeight = if (count > 0 && maxAvailableHeight.isFinite()) {
+        val roomForSlots = maxAvailableHeight - barHeight - dividerGap - inset + slotGap
+        val perSlot = roomForSlots / count - slotGap
+        min(baseLensHeight, max(minLensHeight, perSlot))
+    } else {
+        baseLensHeight
+    }
+    val slotStep = lensHeight + slotGap
+    val maxHeight = if (count > 0) dividerGap + slotStep * count - slotGap + inset else 0f
+    return VeraCapsuleMetrics(
+        width = width,
+        left = left,
+        right = right,
+        outerRadius = outerRadius,
+        inset = inset,
+        lensWidth = lensWidth,
+        lensHeight = lensHeight,
+        lensRadius = lensRadius,
+        slotGap = slotGap,
+        slotStep = slotStep,
+        dividerGap = dividerGap,
+        maxHeight = maxHeight,
+    )
+}
+
 /** TalkBack's actions on the circle: switch straight to each other profile (holding it opens Who's watching) */
 private fun barProfileActions(others: List<Viewer>, free: Boolean, switchTo: (Viewer) -> Unit): List<CustomAccessibilityAction> =
     if (free) others.map { v -> CustomAccessibilityAction("Switch to ${v.name}") { switchTo(v); true } } else emptyList()
 
 /**
  * The pill and the circle, as one path of two shapes 12 dp apart. Open ([t] > 0), the circle grows up into
- * the capsule: wider as it rises (58 to 76 dp in its first half slot), round at the top, its foot where the
- * circle was. Nothing joins the pill.
+ * the capsule: wider as it rises (58 to 70 dp in its first half slot), keeping the pill's H/2 corner radius
+ * so the active avatar stays centered at the foot and the top cap stays concentric with the selection lens.
  */
 private fun barPath(PL: Float, PR: Float, BT: Float, H: Float, hasCircle: Boolean, CL: Float, CR: Float, t: Float, COLW: Float, SLOT: Float): Path {
     val p = Path()
@@ -882,7 +1066,7 @@ private fun barPath(PL: Float, PR: Float, BT: Float, H: Float, hasCircle: Boolea
     val cx = (CL + CR) / 2
     val grow = min(1f, t / (SLOT * .5f))
     val cw = H + (COLW - H) * grow
-    p.addRoundRect(RoundRect(cx - cw / 2, BT - t, cx + cw / 2, BB, CornerRadius(cw / 2)))
+    p.addRoundRect(RoundRect(cx - cw / 2, BT - t, cx + cw / 2, BB, CornerRadius(H / 2)))
     return p
 }
 

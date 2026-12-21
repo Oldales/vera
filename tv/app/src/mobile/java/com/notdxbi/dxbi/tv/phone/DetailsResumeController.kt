@@ -154,10 +154,11 @@ internal fun mergeDetails(
             } else null
     }
 
-    val repairedVideos = if (matchingNative?.result?.state == Load.Ready && nativeMetaJson != null) {
+    val readyNativeJson = nativeMetaJson?.takeIf { matchingNative?.result?.state == Load.Ready }
+    val repairedVideos = if (readyNativeJson != null) {
         val byId = HashMap<String, String>()
         val bySe = HashMap<Pair<Int, Int>, String>()
-        val arr = nativeMetaJson.optJSONArray("videos")
+        val arr = readyNativeJson.optJSONArray("videos")
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val v = arr.optJSONObject(i) ?: continue
@@ -183,15 +184,17 @@ internal fun mergeDetails(
     } else {
         (coreDetails.vera ?: VeraTitle("pending", "", false, false, false)).copy(block = "pending")
     }
-    val nativeSeries = if (curType == "series" && matchingNative?.result?.state == Load.Ready && nativeMetaJson != null) {
-        Details.from(metaJsonToDetailsJson(nativeMetaJson, null))
+    val nativeDetails = if (readyNativeJson != null && (curType == "series" || coreDetails.directors.isEmpty() || coreDetails.cast.isEmpty())) {
+        Details.from(metaJsonToDetailsJson(readyNativeJson, null))
     } else null
-    val videos = if (nativeSeries != null) seriesVideos(curId, repairedVideos, nativeSeries.videos) else repairedVideos
+    val videos = if (curType == "series" && nativeDetails != null) seriesVideos(curId, repairedVideos, nativeDetails.videos) else repairedVideos
+    val directors = coreDetails.directors.ifEmpty { nativeDetails?.directors.orEmpty() }
+    val cast = coreDetails.cast.ifEmpty { nativeDetails?.cast.orEmpty() }
     // (series merge, REV 205: a merged show's name from another addon when it differs from Cinemeta's; display only)
     val mergedName = nativeMetaJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")
     val title = if (mergedName != null) coreDetails.title?.copy(name = mergedName) else coreDetails.title
     val videoId = aliasedVideoId(target, coreDetails.videoId)
-    return coreDetails.copy(videos = videos, vera = mergedVera, title = title, videoId = videoId)
+    return coreDetails.copy(cast = cast, directors = directors, videos = videos, vera = mergedVera, title = title, videoId = videoId)
 }
 
 /**

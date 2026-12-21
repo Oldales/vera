@@ -695,23 +695,30 @@ fun VeraFilmPage(
                     makerPending -> 1
                     else -> 2
                 }
+                // Keep the last non-empty maker list so a fading-out state 0 never reads an empty list
+                // mid-Crossfade (e.g. while the page exits and details clears, or core metadata omits directors).
+                val lastMakerPeople = remember(title.type, title.id) { arrayOf(makerPeople) }
+                SideEffect { if (makerPeople.isNotEmpty()) lastMakerPeople[0] = makerPeople }
                 Crossfade(makerState, animationSpec = if (calm) snap() else tween(VeraMotion.Dur.Reveal), label = "maker") { st ->
                     Box(contentAlignment = Alignment.CenterStart) {
                         // (an empty line of the same type holds the height in every state)
                         Text("", style = MaterialTheme.typography.bodySmall, modifier = Modifier.clearAndSetSemantics {})
                         when (st) {
-                            0 -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(makerPrefix, color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
-                                val first = makerPeople.first()
-                                val namesText = makerPeople.take(2).joinToString(", ") { it.name }
-                                Text(
-                                    namesText,
-                                    color = VeraTokens.TextSecondary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.veraPress(0.95f).clip(RoundedCornerShape(VeraRadius.Micro)).clickable { openPerson(first, if (title.type == "series") "Creator" else "Director") },
-                                )
+                            0 -> {
+                                val shownMakers = makerPeople.ifEmpty { lastMakerPeople[0] }
+                                val first = shownMakers.firstOrNull()
+                                if (first != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(makerPrefix, color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
+                                    val namesText = shownMakers.take(2).joinToString(", ") { it.name }
+                                    Text(
+                                        namesText,
+                                        color = VeraTokens.TextSecondary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.veraPress(0.95f).clip(RoundedCornerShape(VeraRadius.Micro)).clickable { openPerson(first, if (title.type == "series") "Creator" else "Director") },
+                                    )
+                                }
                             }
                             1 -> Box(
                                 Modifier

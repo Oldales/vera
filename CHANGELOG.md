@@ -4,7 +4,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
-## Unreleased: first public release
+## 2.38.617
+
+- **Android phone tab bar & title page:** Polished the floating tab bar's quick-switch profile capsule (`VeraBar.kt`) with concentric optical glass lens geometry, independent specular rims, font-scale support, and a closing touch shield; fixed a `Crossfade` crash when opening titles from a Collection shelf and preserved native director/cast credits when core metadata omits them (`DetailsResumeController.kt`, `VeraFilmPage.kt`).
+- **Security hardening:** Hardened desktop Electron IPC (`launchExternalPlayer`, `mpv-command`/`mpv-set-prop` allowlists, template HTML escaping, path traversal containment, installer SHA-256 verification, download SSRF guards), Android/iOS external URL scheme allowlists, HTTPS WebView origin checks, APK updater SHA-256 + signing-cert checks, E2EE downgrade protection across all 4 credential keys, Watch Party replay/validation guards, fail-closed adult metadata stub checks (`AdultSafetySpec.lean`), and SHA-pinned CI workflows.
+
+## 2.38.616 — First public release
 
 The first public release of Vera, an unofficial GPL-3.0 fork of dx.bi for Stremio. Vera bundles no media and no stream
 scrapers; it plays through the Stremio addons on your account.

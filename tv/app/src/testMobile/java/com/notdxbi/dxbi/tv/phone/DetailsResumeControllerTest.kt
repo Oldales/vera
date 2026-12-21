@@ -423,4 +423,110 @@ class DetailsResumeControllerTest {
         assertEquals(Load.Err, coreOnly.state)
         assertNull(coreOnly.nativeLoad)
     }
+
+    @Test
+    fun mergeDetailsPreservesNativeDirectorsAndCastWhenCoreOmitsLinks() {
+        // Live Cinemeta movies like tt39110207 return legacy "director"/"cast" arrays without "links",
+        // which stremio-core drops when deserializing MetaItemPreviewLegacy.
+        val nativeMetaJson = JSONObject()
+            .put("id", "tt39110207")
+            .put("type", "movie")
+            .put("name", "The Apothecary Diaries: The Late Lady's Treasure")
+            .put("director", JSONArray(listOf("Norihiro Naganuma")))
+            .put("cast", JSONArray(listOf("Aoi Yuki", "Takeo Otsuka")))
+        val nativeState = NativeMetaState(
+            type = "movie",
+            id = "tt39110207",
+            result = VeraAddonClient.NativeMetaResult(Load.Ready, nativeMetaJson, "cinemeta"),
+        )
+        val coreJsonEmptyCredits = JSONObject()
+            .put("state", "Ready")
+            .put("selected", JSONObject().put("metaPath", JSONObject().put("type", "movie").put("id", "tt39110207")))
+            .put(
+                "meta",
+                JSONObject()
+                    .put("id", "tt39110207")
+                    .put("type", "movie")
+                    .put("name", "The Apothecary Diaries: The Late Lady's Treasure")
+                    .put("directors", JSONArray())
+                    .put("cast", JSONArray()),
+            )
+            .put("vera", JSONObject().put("block", "no").put("viewer", "Alex"))
+
+        val merged = mergeDetails(
+            coreJson = coreJsonEmptyCredits,
+            nativeMeta = nativeState,
+            rules = adultRules("adult-1"),
+            target = OpenTarget("movie", "tt39110207", "tt39110207"),
+            activeViewerId = "adult-1",
+            continueList = emptyList(),
+            libraryIds = null,
+            knownAge = { _, _ -> AgeState.Unknown },
+            knownGenres = { _, _ -> null },
+        )
+        assertNotNull(merged)
+        assertEquals(listOf("Norihiro Naganuma"), merged!!.directors)
+        assertEquals(listOf("Aoi Yuki", "Takeo Otsuka"), merged.cast)
+
+        // When core already supplies directors/cast, core values stay authoritative.
+        val coreJsonWithCredits = JSONObject(coreJsonEmptyCredits.toString()).apply {
+            getJSONObject("meta")
+                .put("directors", JSONArray(listOf("Core Director")))
+                .put("cast", JSONArray(listOf("Core Actor")))
+        }
+        val mergedCoreWins = mergeDetails(
+            coreJson = coreJsonWithCredits,
+            nativeMeta = nativeState,
+            rules = adultRules("adult-1"),
+            target = OpenTarget("movie", "tt39110207", "tt39110207"),
+            activeViewerId = "adult-1",
+            continueList = emptyList(),
+            libraryIds = null,
+            knownAge = { _, _ -> AgeState.Unknown },
+            knownGenres = { _, _ -> null },
+        )
+        assertNotNull(mergedCoreWins)
+        assertEquals(listOf("Core Director"), mergedCoreWins!!.directors)
+        assertEquals(listOf("Core Actor"), mergedCoreWins.cast)
+
+        // Mixed case: core supplies directors while cast is empty (falls back per-field).
+        val coreJsonDirectorsOnly = JSONObject(coreJsonEmptyCredits.toString()).apply {
+            getJSONObject("meta").put("directors", JSONArray(listOf("Core Director")))
+        }
+        val mergedMixed = mergeDetails(
+            coreJson = coreJsonDirectorsOnly,
+            nativeMeta = nativeState,
+            rules = adultRules("adult-1"),
+            target = OpenTarget("movie", "tt39110207", "tt39110207"),
+            activeViewerId = "adult-1",
+            continueList = emptyList(),
+            libraryIds = null,
+            knownAge = { _, _ -> AgeState.Unknown },
+            knownGenres = { _, _ -> null },
+        )
+        assertNotNull(mergedMixed)
+        assertEquals(listOf("Core Director"), mergedMixed!!.directors)
+        assertEquals(listOf("Aoi Yuki", "Takeo Otsuka"), mergedMixed.cast)
+
+        // Non-Ready native answer must not contribute fallback credits.
+        val nativeNotReady = NativeMetaState(
+            type = "movie",
+            id = "tt39110207",
+            result = VeraAddonClient.NativeMetaResult(Load.Err, nativeMetaJson, "cinemeta"),
+        )
+        val mergedNativeErr = mergeDetails(
+            coreJson = coreJsonEmptyCredits,
+            nativeMeta = nativeNotReady,
+            rules = adultRules("adult-1"),
+            target = OpenTarget("movie", "tt39110207", "tt39110207"),
+            activeViewerId = "adult-1",
+            continueList = emptyList(),
+            libraryIds = null,
+            knownAge = { _, _ -> AgeState.Unknown },
+            knownGenres = { _, _ -> null },
+        )
+        assertNotNull(mergedNativeErr)
+        assertTrue(mergedNativeErr!!.directors.isEmpty())
+        assertTrue(mergedNativeErr.cast.isEmpty())
+    }
 }
