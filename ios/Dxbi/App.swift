@@ -121,8 +121,12 @@ struct RootView: View {
             Button("Open the Release") { UIApplication.shared.open(release.page) }
             Button("Skip This Version") { Updates.skip(release) }
             Button("Not Now", role: .cancel) {}
-        } message: { _ in
-            Text("\(Page.version) → \(update?.version ?? "")")
+        } message: { release in
+            if let notes = release.notes {
+                Text("\(Page.version) → \(release.version)\n\n\(notes)")
+            } else {
+                Text("\(Page.version) → \(update?.version ?? "")")
+            }
         }
     }
 

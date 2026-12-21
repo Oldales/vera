@@ -36,9 +36,12 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import com.notdxbi.dxbi.tv.MainActivity
 import com.notdxbi.dxbi.tv.Updates
 import com.notdxbi.dxbi.tv.phone.ui.Dx
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,6 +82,7 @@ object VeraUpdatePrompt {
         val releasePageUrl: String? = null,
         val phase: Updates.Phase = Updates.Phase.Available,
         val visible: Boolean = true,
+        val installResumed: Boolean = false,
     )
 
     private val _offer = MutableStateFlow<Offer?>(null)
@@ -98,6 +103,7 @@ object VeraUpdatePrompt {
             releasePageUrl = releasePageUrl,
             phase = Updates.Phase.Available,
             visible = true,
+            installResumed = false,
         )
     }
 
@@ -110,9 +116,24 @@ object VeraUpdatePrompt {
             current.copy(
                 phase = phase,
                 visible = if (shouldReveal) true else current.visible,
+                installResumed = if (phase is Updates.Phase.Installing && current.phase is Updates.Phase.Installing) {
+                    current.installResumed
+                } else {
+                    false
+                },
             )
         }
     }
+
+    fun setInstallResumed(resumed: Boolean) {
+        _offer.update { current ->
+            if (current == null || current.phase !is Updates.Phase.Installing) current
+            else current.copy(installResumed = resumed)
+        }
+    }
+
+    fun isShowingInstalling(): Boolean =
+        _offer.value?.let { it.visible && it.phase is Updates.Phase.Installing } == true
 
     /** Re-opens a hidden sheet (for example when the viewer taps Check for updates while downloading). */
     fun reopen(): Boolean {
@@ -210,12 +231,50 @@ internal fun parseReleaseNotes(raw: String?, maxLines: Int = 120): ParsedRelease
 }
 
 internal fun formatUpdateBytes(bytes: Long): String {
-    if (bytes <= 0L) return ""
+    if (bytes < 0L) return ""
     val kb = bytes / 1024.0
     if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb)
     val mb = kb / 1024.0
     return String.format(Locale.US, "%.1f MB", mb)
 }
+
+internal fun formatDownloadProgressText(downloadedBytes: Long, totalBytes: Long): String {
+    val safeDown = downloadedBytes.coerceAtLeast(0L)
+    if (totalBytes > 0L) {
+        return "${formatUpdateBytes(safeDown)} of ${formatUpdateBytes(totalBytes)}"
+    }
+    return if (safeDown > 0L) "Downloaded ${formatUpdateBytes(safeDown)}…" else "Starting download…"
+}
+
+internal fun tryOpenReleasePage(
+    url: String,
+    isAllowed: (String) -> Boolean = Updates::isAllowedUpdateUrl,
+    launch: (String) -> Unit,
+): Boolean {
+    if (!isAllowed(url)) return false
+    return try {
+        launch(url)
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private sealed interface PhaseBodyState {
+    data object Available : PhaseBodyState
+    data object NeedsPermission : PhaseBodyState
+    data object Progress : PhaseBodyState
+    data class Failed(val message: String) : PhaseBodyState
+}
+
+internal fun shouldShowUpdateSheet(
+    offer: VeraUpdatePrompt.Offer?,
+    playbackCurtainShowing: Boolean,
+    launchIntroHolding: Boolean,
+    activityFinishing: Boolean,
+): Boolean = offer != null && offer.visible && !playbackCurtainShowing && !launchIntroHolding && !activityFinishing
+
+private const val INSTALL_CANCEL_GRACE_MS = 6_000L
 
 private fun formatInlineBold(text: String): AnnotatedString = buildAnnotatedString {
     var i = 0
@@ -242,8 +301,11 @@ private fun formatInlineBold(text: String): AnnotatedString = buildAnnotatedStri
 @Composable
 fun VeraUpdateHost() {
     val offer by VeraUpdatePrompt.offer.collectAsState()
-    val shown = offer?.takeIf { it.visible } ?: return
+    val startingText by VeraStarting.text.collectAsState()
+    val introHolding = VeraLaunchIntro.holdsPicker
     val activity = LocalContext.current as? MainActivity ?: return
+    if (!shouldShowUpdateSheet(offer, startingText != null, introHolding, activity.isFinishing)) return
+    val shown = offer ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -258,12 +320,11 @@ fun VeraUpdateHost() {
             onUpdate = { Updates.startDownload(activity) },
             onOpenSettings = { Updates.openInstallPermissionSettings(activity) },
             onOpenReleasePage = { url ->
-                if (Updates.isAllowedUpdateUrl(url)) {
-                    runCatching {
-                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    }
+                tryOpenReleasePage(url) { allowed ->
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(allowed)))
                 }
             },
+            onCancelInstall = { Updates.cancelInstall(activity) },
             onDismiss = { VeraUpdatePrompt.dismiss() },
             onSkip = {
                 VeraUpdatePrompt.clear()
@@ -279,7 +340,8 @@ private fun VeraUpdateSheetContent(
     offer: VeraUpdatePrompt.Offer,
     onUpdate: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenReleasePage: (String) -> Unit,
+    onOpenReleasePage: (String) -> Boolean,
+    onCancelInstall: () -> Unit,
     onDismiss: () -> Unit,
     onSkip: () -> Unit,
 ) {
@@ -291,6 +353,24 @@ private fun VeraUpdateSheetContent(
         phase is Updates.Phase.Verifying ||
         phase is Updates.Phase.Installing
 
+    var noBrowserNotice by remember(phase) { mutableStateOf(false) }
+    var installCancelGraceElapsed by remember { mutableStateOf(false) }
+    LaunchedEffect(phase) {
+        if (phase is Updates.Phase.Installing) {
+            installCancelGraceElapsed = false
+            delay(INSTALL_CANCEL_GRACE_MS)
+            installCancelGraceElapsed = true
+        } else {
+            installCancelGraceElapsed = false
+        }
+    }
+
+    // Keep the last active progress phase so outgoing AnimatedContent never loses its content while fading out.
+    var lastProgressPhase by remember { mutableStateOf<Updates.Phase?>(null) }
+    if (isActive) {
+        lastProgressPhase = phase
+    }
+
     val headline = when (phase) {
         Updates.Phase.Available -> "Vera ${offer.latestVersion} is ready"
         Updates.Phase.NeedsPermission -> "Allow app installs"
@@ -300,9 +380,18 @@ private fun VeraUpdateSheetContent(
         is Updates.Phase.Failed -> "Update didn't finish"
     }
 
-    val sizeLabel = remember(offer.sizeBytes) { formatUpdateBytes(offer.sizeBytes) }
+    val sizeLabel = remember(offer.sizeBytes) { if (offer.sizeBytes > 0L) formatUpdateBytes(offer.sizeBytes) else "" }
     val parsedNotes = remember(offer.notes) { parseReleaseNotes(offer.notes) }
+    val compactAvailable = phase is Updates.Phase.Available && parsedNotes.lines.isEmpty()
+    val releaseUrl = offer.releasePageUrl?.takeIf { Updates.isAllowedUpdateUrl(it) }
     val badgeShape = RoundedCornerShape(VeraRadius.Small)
+
+    val phaseBodyState: PhaseBodyState = when (phase) {
+        Updates.Phase.Available -> PhaseBodyState.Available
+        Updates.Phase.NeedsPermission -> PhaseBodyState.NeedsPermission
+        is Updates.Phase.Downloading, Updates.Phase.Verifying, Updates.Phase.Installing -> PhaseBodyState.Progress
+        is Updates.Phase.Failed -> PhaseBodyState.Failed(phase.message)
+    }
 
     Column(
         Modifier
@@ -379,29 +468,26 @@ private fun VeraUpdateSheetContent(
                 }
             }
 
-            Spacer(Modifier.height(VeraSpace.lg))
+            val dividerGap = if (compactAvailable) VeraSpace.md else VeraSpace.lg
+            Spacer(Modifier.height(dividerGap))
             HorizontalDivider(color = VeraTokens.Hairline, thickness = 1.dp)
-            Spacer(Modifier.height(VeraSpace.lg))
+            Spacer(Modifier.height(dividerGap))
 
-            // Phase body
+            // Phase body — each outgoing state carries its own data so transitions never flash fallback text.
             AnimatedContent(
-                targetState = when (phase) {
-                    Updates.Phase.Available -> 0
-                    Updates.Phase.NeedsPermission -> 1
-                    is Updates.Phase.Downloading, Updates.Phase.Verifying, Updates.Phase.Installing -> 2
-                    is Updates.Phase.Failed -> 3
-                },
+                targetState = phaseBodyState,
                 transitionSpec = {
                     val dur = if (calm) VeraMotion.Dur.Calm else VeraMotion.Dur.Ui
-                    fadeIn(tween(dur)) togetherWith fadeOut(tween(VeraMotion.Dur.Exit))
+                    // The old text leaves before the new text arrives, so the two never overlap.
+                    fadeIn(tween(dur, delayMillis = VeraMotion.Dur.Exit)) togetherWith fadeOut(tween(VeraMotion.Dur.Exit))
                 },
                 label = "updatePhaseBody",
-            ) { bucket ->
-                when (bucket) {
-                    0 -> {
+            ) { bodyState ->
+                when (bodyState) {
+                    PhaseBodyState.Available -> {
                         Column(
                             Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(VeraSpace.sm),
+                            verticalArrangement = Arrangement.spacedBy(if (parsedNotes.lines.isEmpty()) VeraSpace.xs else VeraSpace.sm),
                         ) {
                             if (parsedNotes.lines.isNotEmpty()) {
                                 parsedNotes.lines.forEach { line ->
@@ -445,12 +531,11 @@ private fun VeraUpdateSheetContent(
                                 }
                             } else {
                                 Text(
-                                    "A newer version of Vera is ready to install.",
+                                    "Includes the latest fixes and improvements.",
                                     color = VeraTokens.TextSecondary,
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             }
-                            val releaseUrl = offer.releasePageUrl
                             if (releaseUrl != null && (parsedNotes.lines.isEmpty() || parsedNotes.truncated)) {
                                 Box(
                                     Modifier
@@ -462,7 +547,7 @@ private fun VeraUpdateSheetContent(
                                             indication = null,
                                         ) {
                                             VeraHaptics.tick(view)
-                                            onOpenReleasePage(releaseUrl)
+                                            if (!onOpenReleasePage(releaseUrl)) noBrowserNotice = true
                                         },
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
@@ -478,29 +563,45 @@ private fun VeraUpdateSheetContent(
                             }
                         }
                     }
-                    1 -> {
+                    PhaseBodyState.NeedsPermission -> {
                         Text(
                             "Android needs permission to install updates from Vera. Turn it on in Settings, then come back and the download will start on its own.",
                             color = VeraTokens.TextSecondary,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
-                    2 -> {
-                        UpdateProgressSection(phase = phase, calm = calm)
+                    PhaseBodyState.Progress -> {
+                        val activePhase = if (isActive) phase else lastProgressPhase
+                        if (activePhase != null) {
+                            UpdateProgressSection(phase = activePhase, calm = calm)
+                        }
                     }
-                    else -> {
-                        val msg = (phase as? Updates.Phase.Failed)?.message ?: "Couldn't download the update."
+                    is PhaseBodyState.Failed -> {
                         Text(
-                            msg,
+                            bodyState.message,
                             color = VeraTokens.TextSecondary,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                 }
             }
+
+            if (noBrowserNotice) {
+                Spacer(Modifier.height(VeraSpace.sm))
+                Text(
+                    "There's no web browser on this device to open the download page.",
+                    color = VeraTokens.LumiErrorAmber,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
 
-        Spacer(Modifier.height(VeraSpace.xl))
+        val actionsGap = when {
+            compactAvailable && releaseUrl != null -> VeraSpace.md
+            compactAvailable -> VeraSpace.lg
+            else -> VeraSpace.xl
+        }
+        Spacer(Modifier.height(actionsGap))
 
         // Pinned actions (always reachable regardless of viewport height or font scale)
         when (phase) {
@@ -561,7 +662,7 @@ private fun VeraUpdateSheetContent(
                     onClick = onDismiss,
                 )
             }
-            is Updates.Phase.Downloading, Updates.Phase.Verifying, Updates.Phase.Installing -> {
+            is Updates.Phase.Downloading, Updates.Phase.Verifying -> {
                 VeraButton(
                     label = "Hide",
                     icon = null,
@@ -569,6 +670,40 @@ private fun VeraUpdateSheetContent(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onDismiss,
                 )
+            }
+            Updates.Phase.Installing -> {
+                VeraButton(
+                    label = "Hide",
+                    icon = null,
+                    primary = false,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onDismiss,
+                )
+                if (offer.installResumed || installCancelGraceElapsed) {
+                    Spacer(Modifier.height(VeraSpace.xs))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(VeraSize.touch)
+                            .veraPress(0.96f)
+                            .clickable(
+                                role = Role.Button,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                VeraHaptics.tick(view)
+                                onCancelInstall()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "Cancel install",
+                            color = Dx.Muted,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
             }
             is Updates.Phase.Failed -> {
                 VeraButton(
@@ -578,14 +713,50 @@ private fun VeraUpdateSheetContent(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onUpdate,
                 )
-                Spacer(Modifier.height(VeraSpace.sm))
-                VeraButton(
-                    label = "Not now",
-                    icon = null,
-                    primary = false,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onDismiss,
-                )
+                if (releaseUrl != null) {
+                    Spacer(Modifier.height(VeraSpace.sm))
+                    VeraButton(
+                        label = "Download in browser",
+                        icon = VeraUiIcons.OpenInNew,
+                        primary = false,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (!onOpenReleasePage(releaseUrl)) noBrowserNotice = true
+                        },
+                    )
+                    Spacer(Modifier.height(VeraSpace.xs))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(VeraSize.touch)
+                            .veraPress(0.96f)
+                            .clickable(
+                                role = Role.Button,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                VeraHaptics.tick(view)
+                                onDismiss()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "Not now",
+                            color = Dx.Muted,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(VeraSpace.sm))
+                    VeraButton(
+                        label = "Not now",
+                        icon = null,
+                        primary = false,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onDismiss,
+                    )
+                }
             }
         }
     }
@@ -598,6 +769,7 @@ private fun UpdateProgressSection(phase: Updates.Phase, calm: Boolean) {
         when (phase) {
             is Updates.Phase.Downloading -> {
                 val hasTotal = phase.totalBytes > 0L
+                val progressText = formatDownloadProgressText(phase.downloadedBytes, phase.totalBytes)
                 if (hasTotal) {
                     val target = (phase.downloadedBytes.toFloat() / phase.totalBytes.toFloat()).coerceIn(0f, 1f)
                     val animated by animateFloatAsState(
@@ -615,7 +787,7 @@ private fun UpdateProgressSection(phase: Updates.Phase, calm: Boolean) {
                     val pct = (target * 100f).toInt().coerceIn(0, 100)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
-                            "${formatUpdateBytes(phase.downloadedBytes)} of ${formatUpdateBytes(phase.totalBytes)}",
+                            progressText,
                             color = VeraTokens.TextSecondary,
                             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         )
@@ -632,9 +804,8 @@ private fun UpdateProgressSection(phase: Updates.Phase, calm: Boolean) {
                         color = VeraTokens.BrandAmber,
                         trackColor = VeraTokens.ButtonRaised,
                     )
-                    val got = formatUpdateBytes(phase.downloadedBytes)
                     Text(
-                        if (got.isNotEmpty()) "Downloaded $got…" else "Starting download…",
+                        progressText,
                         color = VeraTokens.TextSecondary,
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     )
@@ -647,7 +818,7 @@ private fun UpdateProgressSection(phase: Updates.Phase, calm: Boolean) {
                     trackColor = VeraTokens.ButtonRaised,
                 )
                 Text(
-                    "Checking file checksum and signature…",
+                    "Checking the download…",
                     color = VeraTokens.TextSecondary,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -659,7 +830,7 @@ private fun UpdateProgressSection(phase: Updates.Phase, calm: Boolean) {
                     trackColor = VeraTokens.ButtonRaised,
                 )
                 Text(
-                    "Vera will close and reopen as the new version.",
+                    "Vera will close to finish updating. Open it again after that.",
                     color = VeraTokens.TextSecondary,
                     style = MaterialTheme.typography.bodySmall,
                 )

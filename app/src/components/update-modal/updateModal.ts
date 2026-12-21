@@ -1,5 +1,7 @@
 import TemplateCache from "../../utils/templateCache";
 
+const EMPTY_WINDOWS_RELEASE_NOTES = "A new version of Vera is ready to install.";
+
 function escapeHtml(text: string): string {
     return String(text ?? "").replace(/[&<>"']/g, (c) => ({
         "&": "&amp;",
@@ -68,7 +70,7 @@ export function renderReleaseNotes(releaseNotes: string): string {
 
 export async function getUpdateModalTemplate(currentVersion: string, latestVersion: string, releaseNotes: string): Promise<string> {
     const template = TemplateCache.load(__dirname, 'update-modal');
-    const markdown = renderReleaseNotes(releaseNotes);
+    const markdown = renderReleaseNotes(String(releaseNotes ?? "").trim() || EMPTY_WINDOWS_RELEASE_NOTES);
 
     return template
         .replace("{{ releaseNotes }}", () => markdown)

@@ -100,19 +100,41 @@ class VeraClientSecurityTest {
     // --- Client M-3: Updater host allowlist, version sanitization, SHA-256 & cert checks ---
 
     @Test
-    fun updaterUrlAllowlistPermitsOnlyGitHubHttpsHosts() {
+    fun updaterUrlAllowlistPermitsOnlyThisReposReleases() {
+        // The hops GitHub takes for a release file (checked 2026-12-21): releases/latest/download ->
+        // releases/download/<tag> -> release-assets.githubusercontent.com/github-production-release-asset/...
         val allowed = listOf(
             "https://api.github.com/repos/Oldales/vera/releases/latest",
+            "https://api.github.com/repos/Oldales/vera/releases?per_page=30",
+            "https://api.github.com/repos/Oldales/vera/releases/assets/100",
+            "https://api.github.com/repos/oldales/Vera/releases/latest",
+            "https://github.com/Oldales/vera/releases/latest",
+            "https://github.com/Oldales/vera/releases/tag/v2.38.618",
+            "https://github.com/Oldales/vera/releases/latest/download/dxbi.plugin.js",
             "https://github.com/Oldales/vera/releases/download/v2.38.616/Vera-Android.apk",
-            "https://objects.githubusercontent.com/github-production-release-asset-123/file.apk",
-            "https://release-assets.githubusercontent.com/github-production-release-asset-123/file.apk",
-            "https://codeload.githubusercontent.com/some/path",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/123/file?sp=r&sig=x",
         )
         for (url in allowed) {
             assertTrue("Expected $url to be allowed", Updates.isAllowedUpdateUrl(url))
         }
 
         val blocked = listOf(
+            // another repo, or not a release, on the right hosts
+            "https://github.com/someone/vera/releases/download/v1/Vera-Android.apk",
+            "https://github.com/Oldales/vera-fork/releases/latest",
+            "https://github.com/Oldales/vera/raw/main/Vera-Android.apk",
+            "https://github.com/Oldales/vera/archive/main.zip",
+            "https://github.com/Oldales/vera",
+            "https://github.com/Oldales/vera/releases",
+            "https://github.com/Oldales/vera/releases/../raw/main/Vera-Android.apk",
+            "https://api.github.com/repos/someone/vera/releases/latest",
+            "https://api.github.com/repos/Oldales/vera/contents/x",
+            "https://api.github.com/user",
+            "https://objects.githubusercontent.com/github-production-release-asset-123/file.apk",
+            "https://codeload.githubusercontent.com/some/path",
+            "https://raw.githubusercontent.com/Oldales/vera/main/x.apk",
+            "https://release-assets.githubusercontent.com/other/file.apk",
+            "https://github.com:8443/Oldales/vera/releases/latest",
             "http://github.com/Oldales/vera/releases/latest",
             "http://api.github.com/repos/Oldales/vera/releases/latest",
             "http://objects.githubusercontent.com/file.apk",
@@ -127,6 +149,35 @@ class VeraClientSecurityTest {
         for (url in blocked) {
             assertFalse("Expected $url to be blocked", Updates.isAllowedUpdateUrl(url))
         }
+    }
+
+    /** `retryAgain` in vera/proofs/UpdateSheetSpec.lean: only a problem that can pass gets another try, three at most */
+    @Test
+    fun downloadRetriesOnlyProblemsThatCanPass() {
+        val passing = listOf(
+            "the download was interrupted (timeout)",
+            "the download was incomplete (10 of 20 bytes)",
+            "the server sent an empty update",
+            "the update couldn't be saved",
+            "the server answered 408",
+            "the server answered 429",
+            "the server answered 503",
+        )
+        for (problem in passing) {
+            assertTrue(problem, Updates.retryAgain(problem, 1))
+            assertTrue(problem, Updates.retryAgain(problem, 2))
+            assertFalse(problem, Updates.retryAgain(problem, 3))
+        }
+        val permanent = listOf(
+            "the update address isn't trusted",
+            "the update redirect address isn't trusted",
+            "the download was interrupted (Blocked untrusted update host: evil.example)",
+            "the downloaded update failed checksum verification",
+            "the downloaded file isn't a Vera 2.38.619 app",
+            "the server answered 403",
+            "the server answered 404",
+        )
+        for (problem in permanent) assertFalse(problem, Updates.retryAgain(problem, 1))
     }
 
     @Test
@@ -213,6 +264,7 @@ class VeraClientSecurityTest {
                 expectedSha256 = goodHash,
             ) { true }
             assertEquals("the update redirect address isn't trusted", errRedirect)
+            assertFalse(Updates.retryAgain(errRedirect!!, 1))
             assertFalse(apk.exists())
 
             // 3. SHA-256 mismatch is rejected and partial file deleted
@@ -226,6 +278,7 @@ class VeraClientSecurityTest {
                 expectedSha256 = badHash,
             ) { true }
             assertEquals("the downloaded update failed checksum verification", errHash)
+            assertFalse(Updates.retryAgain(errHash!!, 1))
             assertFalse(apk.exists())
 
             // 4. Matching SHA-256 succeeds

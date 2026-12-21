@@ -103,8 +103,8 @@ in Stremio.
 
 **How do updates work?**
 The Android phone, Android TV and iPad look for a new release at most once a day, and Windows at most once a week.
-When one is out you see an **"Update available"** prompt (with release notes and download progress on Android phone)
-showing your version and the new one. Android installs the right
+When one is out you see an **"Update available"** prompt showing what changed for your device (with download progress on Android phone),
+your version and the new one. Android installs the right
 APK for your device, Windows downloads in the background and asks to restart, and the iPhone / iPad opens the release page
 so you can install the new `.ipa` over the old one. To check right away: *Profile → Check for updates* on the phone,
 the profile menu on TV, or *Settings → Check for updates* on Windows.

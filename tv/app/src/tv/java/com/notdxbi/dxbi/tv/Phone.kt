@@ -41,7 +41,11 @@ object Phone {
     fun install(activity: MainActivity, apk: File) = false
     internal fun offerUpdate(activity: MainActivity, current: String, latest: Updates.Latest) = false
     internal fun updatePhase(phase: Updates.Phase) = Unit
+    internal fun setInstallResumed(resumed: Boolean) = Unit
     internal fun reopenUpdate() = false
+    internal fun isInstallSessionAlive(context: Context, sessionId: Int) = false
+    internal fun abandonInstallSession(context: Context, sessionId: Int) = Unit
+    internal fun launchDeferredInstallConfirm(activity: MainActivity, sessionId: Int) = false
     internal fun updateNotice(activity: MainActivity, text: String) {
         android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_LONG).show()
     }

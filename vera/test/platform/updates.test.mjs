@@ -31,7 +31,8 @@ function loadReleaseNotesRenderer() {
 test('the phone uses VeraUpdateSheet and TV falls back to "Update available", then the two versions, with two buttons', () => {
     assert.match(updatesKt, /if \(Phone\.offerUpdate\(activity, current, found\)\) return@runOnUiThread/);
     assert.match(updatesKt, /\.setTitle\("Update available"\)/);
-    assert.match(updatesKt, /\.setMessage\("\$current → \$latest"\)/);
+    assert.match(updatesKt, /\.setMessage\(formatTvDialogMessage\(current, latest, found\.notes\)\)/);
+    assert.match(updatesKt, /val header = "\$current → \$latest"/);
     assert.match(updatesKt, /setPositiveButton\("Update now"\) \{ _, _ -> download\(activity, found\.url, found\.size, latest\) \}/);
     assert.match(updatesKt, /setNegativeButton\("Not now", null\)/);
     assert.doesNotMatch(updatesKt, /setNeutralButton/);

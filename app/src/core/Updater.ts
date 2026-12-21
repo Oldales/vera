@@ -188,7 +188,78 @@ class Updater {
                 browser_download_url: String(a.browser_download_url || ""),
             }))
             : [];
-        return { version, notes: data.body || "No release notes available.", assets };
+        const rawBody = typeof data.body === "string" ? data.body : "";
+        const notes = this.extractWindowsReleaseNotes(rawBody) ?? "";
+        return { version, notes, assets };
+    }
+
+    /**
+     * Extracts user-facing release notes for Windows from a GitHub release body.
+     * Keeps only bullets under `### All devices` and `### Windows` inside `## What's new`.
+     * Returns null when there are no bullets for Windows (including older release formats).
+     */
+    public static extractWindowsReleaseNotes(body: string | null | undefined): string | null {
+        if (typeof body !== "string" || !body.trim()) return null;
+
+        const allBullets: string[] = [];
+        const winBullets: string[] = [];
+        let inWhatsNew = false;
+        let activeList: string[] | null = null;
+        let inBullet = false;
+
+        for (const rawLine of body.replace(/\r\n?/g, "\n").split("\n")) {
+            const trimmed = rawLine.trim();
+
+            if (!inWhatsNew) {
+                if (/^##\s+what['\u2019]s\s+new$/i.test(trimmed)) {
+                    inWhatsNew = true;
+                }
+                continue;
+            }
+
+            if (/^#{1,2}\s+/.test(trimmed)) {
+                break;
+            }
+
+            const subMatch = /^###\s+(.+)$/.exec(trimmed);
+            if (subMatch) {
+                const heading = subMatch[1].trim().toLowerCase();
+                if (heading === "all devices") activeList = allBullets;
+                else if (heading === "windows") activeList = winBullets;
+                else activeList = null;
+                inBullet = false;
+                continue;
+            }
+
+            if (/^#{4,6}\s+/.test(trimmed)) {
+                activeList = null;
+                inBullet = false;
+                continue;
+            }
+
+            if (!trimmed) {
+                inBullet = false;
+                continue;
+            }
+
+            if (!activeList) continue;
+
+            const bulletMatch = /^[-*]\s+(.+)$/.exec(trimmed);
+            if (bulletMatch) {
+                const text = bulletMatch[1].trim();
+                if (text) {
+                    activeList.push(`- ${text}`);
+                    inBullet = true;
+                } else {
+                    inBullet = false;
+                }
+            } else if (inBullet && activeList.length > 0) {
+                activeList[activeList.length - 1] = `${activeList[activeList.length - 1]} ${trimmed}`;
+            }
+        }
+
+        const combined = [...allBullets, ...winBullets];
+        return combined.length > 0 ? combined.join("\n") : null;
     }
 
     private static getCrypto(): typeof import("crypto") {

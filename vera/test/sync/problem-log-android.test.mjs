@@ -56,7 +56,7 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
     assert.match(main("MainActivity.kt"), /Updates\.checkApp\(this\)/);
     const updates = main("Updates.kt");
     assert.match(updates, /VeraCrashLog\.record\(activity, "update", "noRelease", lastApiError, lastApiCode\)/);
-    assert.match(updates, /VeraCrashLog\.record\(activity, "update", "download", e\.javaClass\.simpleName\)/);
+    assert.match(updates, /VeraCrashLog\.record\(activity, "update", "download", e\.javaClass\.simpleName, extractHttpCode\(e\.message\)\)/);
     assert.match(main("Bridge.kt"), /if \(allowed\(token\)\) VeraCrashLog\.acknowledge/);
   });
 

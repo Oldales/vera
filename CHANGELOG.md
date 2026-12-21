@@ -4,6 +4,17 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
+## 2.38.619
+
+- **In-app update sheet (Android phone):** Replaced the stock update `AlertDialog` with a Vera darkroom bottom sheet
+  showing Lumi, a version badge, parsed GitHub release notes, inline download/verification progress, and skip/retry
+  controls; updated the update prompt title to `"Update available"` across platforms.
+- **Per-device release notes:** Release notes in `vera/notes/<version>.md` now open each GitHub release with
+  device-grouped `## What's new` bullets (without the `forked from` header), and Android, Windows, and iOS update
+  prompts show only changes for that device.
+- **Safer Android updates (phone and TV):** The updater only opens Vera's own GitHub release addresses, redirects
+  included, and a download that is damaged, untrusted or not Vera is no longer fetched three times before it stops.
+
 ## 2.38.618
 
 - Choose from five Lumi sizes and 21 accessories on Android phones and tablets. Glasses work with every look.
@@ -11,9 +22,6 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   colours, face and accessories at the default size.
 - Little Lumi now wears your look. Tap for a hop, hold to pet, or tap three times for a spinning star and sparks.
   Calm keeps Lumi still.
-- **In-app update sheet (Android phone):** Replaced the stock update `AlertDialog` with a Vera darkroom bottom sheet
-  showing Lumi, a version badge, parsed GitHub release notes, inline download/verification progress, and skip/retry
-  controls; updated the update prompt title to `"Update available"` across platforms.
 
 ## 2.38.617
 
