@@ -76,7 +76,7 @@ struct ReportView: View {
                 Section {
                     VStack(alignment: .leading, spacing: 10) {
                         Label("Report sent", systemImage: "checkmark.circle.fill").font(.headline).foregroundStyle(.green)
-                        Text("Thanks! Your report code is **\(sent)**. Sent to Vera's owner with the details of what happened.")
+                        Text("Thanks! Your report code is **\(sent)**. Sent to your configured sync server with the details of what happened.")
                         Button("Copy the Code") { UIPasteboard.general.string = sent }
                     }
                     .padding(.vertical, 6)
@@ -94,7 +94,7 @@ struct ReportView: View {
                             .lineLimit(5...12)
                             .disabled(sending)
                     } footer: {
-                        Text("Don't include passwords or keys. It goes to Vera's owner, on Vera's own server.")
+                        Text("Don't include passwords or keys. Sent to your configured sync server if remote logging is enabled.")
                     }
                 }
                 if let problem { Section { Text(problem).foregroundStyle(.red) } }

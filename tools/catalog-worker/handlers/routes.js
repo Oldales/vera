@@ -7,7 +7,8 @@ import {
   shardOf,
   taxonomyPayload,
 } from "../../catalog-shared/taxonomy.mjs";
-import { semanticSlot, vectorStatus } from "../vector-search.js";
+import { semanticSlot, spendEmbedding, vectorStatus } from "../vector-search.js";
+import { normalizeRateLimitIp } from "../http-cache.js";
 import {
   ADULT_SAFE_SQL,
   KIDS_SAFE_SQL,
@@ -342,12 +343,27 @@ export async function handlePerson(env, rawPersonId, params) {
   };
 }
 
-export async function handleVibe(env, params, nowMs = Date.now()) {
+const MAX_VIBE_VECTOR_QUERY = 240;
+
+export async function handleVibe(env, params, nowMs = Date.now(), request = null) {
   const q = (params.get("q") || "").trim();
   if (!q) return { status: 400, body: { error: "Provide ?q=..." } };
 
-  if (env && env.VEC && env.AI && typeof env.VEC.query === "function" && typeof env.AI.run === "function") {
+  if (
+    q.length <= MAX_VIBE_VECTOR_QUERY
+    && env && env.VEC && env.AI && typeof env.VEC.query === "function" && typeof env.AI.run === "function"
+    && env.MOOD_LIMIT && typeof env.MOOD_LIMIT.limit === "function"
+  ) {
+    let rateLimited = false;
+    let vectorAllowed = false;
     try {
+      const ip = normalizeRateLimitIp(request && request.headers && request.headers.get("CF-Connecting-IP"), "local");
+      const lim = await env.MOOD_LIMIT.limit({ key: ip });
+      if (!lim || !lim.success) rateLimited = true;
+      else vectorAllowed = await spendEmbedding(env, nowMs);
+    } catch { vectorAllowed = false; }
+    if (rateLimited) return { status: 429, body: { error: "Rate limit exceeded" } };
+    if (vectorAllowed) try {
       const emb = await env.AI.run("@cf/baai/bge-small-en-v1.5", { text: [q] });
       const vec = emb && emb.data && emb.data[0];
       if (Array.isArray(vec) && vec.length) {

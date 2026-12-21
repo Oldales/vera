@@ -107,7 +107,8 @@ test('released apps never take a beta, and workflows pass -PveraBetaBuild cleanl
   const betaYml = readFileSync(new URL('../../../.github/workflows/beta.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(betaYml, /vera\/beta\.mjs/);
   assert.match(betaYml, /VERA_BETA_RUN_OFFSET:\s*"300"/);
-  assert.match(betaYml, /-PveraBetaBuild=\$\{\{ needs\.check\.outputs\.beta_number \}\}/);
+  assert.match(betaYml, /BETA_NUMBER:\s*\$\{\{ needs\.check\.outputs\.beta_number \}\}/);
+  assert.match(betaYml, /-PveraBetaBuild="\$BETA_NUMBER"/);
   assert.match(betaYml, /gh release create "\$TAG" Vera-Beta\.apk Vera-Beta-arm64-v8a\.apk Vera-Beta-armeabi-v7a\.apk Vera-TV-Beta\.apk Vera-TV-Beta-arm64-v8a\.apk Vera-TV-Beta-armeabi-v7a\.apk -R "\$GITHUB_REPOSITORY" --prerelease /);
   assert.match(betaYml, /TAG: beta-\$\{\{ needs\.check\.outputs\.version \}\}\.\$\{\{ needs\.check\.outputs\.beta_number \}\}/);
   assert.doesNotMatch(betaYml, /VERA_UPDATE_TOKEN|vera-update-token/);

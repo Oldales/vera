@@ -55,10 +55,14 @@ export default {
     if (!env.DB || typeof env.IP_LIMIT?.limit !== "function" || typeof env.ACCOUNT_LIMIT?.limit !== "function")
       return reply(request, 503, { error: "Sync security bindings are missing." });
     const limitPrefix = url.pathname === "/log" ? "log:" : url.pathname === "/share" ? "share:" : "";
+    const clientIp = normalizeRateLimitIp(request.headers.get("CF-Connecting-IP"), "unknown");
     try {
-      if (!(await env.IP_LIMIT.limit({ key: limitPrefix + (request.headers.get("CF-Connecting-IP") || "unknown") })).success)
+      if (!(await env.IP_LIMIT.limit({ key: limitPrefix + clientIp })).success)
         return reply(request, 429, { error: "Too many requests: try again in a minute." });
     } catch { return reply(request, 503, { error: "Sync protection is unavailable." }); }
+    if (url.pathname === "/log" && !envBool(env?.ENABLE_REMOTE_LOG, false)) {
+      return reply(request, 403, { error: "Remote problem logging is disabled on this sync server.", reason: "remoteLogDisabled" });
+    }
     const auth = request.headers.get("Authorization") || "", key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
     if (!key || key.length > 200) return reply(request, 401, { error: "Sign in to Stremio to sync profiles." });
     let user;
@@ -147,7 +151,14 @@ export default {
           if (e.k === "settings") {
             const kept = old ? JSON.parse(old.v) : {};
             if (!object(kept)) return reply(request, 503, { error: "Stored settings need repair." });
-            const sent = e.raw, merged = newestEach(kept, sent, now), value = JSON.stringify(merged);
+            const sent = e.raw;
+            if (hasEncryptedKeys(kept)) {
+              if (!v2) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
+              if (API_KEYS.some(k => sent[k] && !encrypted(sent[k].v))) {
+                return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext. Enter the recovery key." });
+              }
+            }
+            const merged = newestEach(kept, sent, now), value = JSON.stringify(merged);
             if (bytes(value) > MAX_VALUE) return reply(request, 413, { error: "Merged settings are too big to sync." });
             const delta = bytes(value) - (old?.l || 0);
             size += delta;

@@ -1,10 +1,11 @@
 import * as net from 'net';
-import { existsSync, rmSync } from 'fs';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { spawn, type ChildProcess } from 'child_process';
 import { randomBytes } from 'crypto';
 import { getLogger } from '../utils/logger';
+import { isSafeHttpUrl, isSafeLocalPath } from '../utils/Security';
 import { IPC_CHANNELS } from '../constants';
-import { ipcMain, BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { VALID_EXTERNAL_PLAYERS, type ExternalPlayer, type ExternalPlayerOptions, type ExternalPlayerStatus } from '../interfaces/ExternalPlayerTypes';
@@ -62,14 +63,49 @@ let activeChild: ChildProcess | null = null;
 let trackedWindow: BrowserWindow | null = null;
 const closeWatched = new WeakSet<BrowserWindow>();
 
-// Stream links come from addons: only real web or file links, so one can't pass itself off as a player option
+// Stream links come from addons: only real http/https web links, never file: or leading '-' flags
 function isPlayableUrl(streamUrl: unknown): streamUrl is string {
-    if (typeof streamUrl !== 'string') return false;
+    return isSafeHttpUrl(streamUrl);
+}
+
+interface CustomPlayerPaths {
+    vlc?: string;
+    mpv?: string;
+}
+
+function customPathsFile(): string {
+    return join(app.getPath('userData'), 'external-player-paths.json');
+}
+
+function isValidPlayerExecutable(candidate: unknown): candidate is string {
+    if (!isSafeLocalPath(candidate)) return false;
     try {
-        return ['http:', 'https:', 'file:'].includes(new URL(streamUrl).protocol);
+        return existsSync(candidate) && statSync(candidate).isFile();
     } catch {
         return false;
     }
+}
+
+function readCustomPaths(): CustomPlayerPaths {
+    try {
+        const file = customPathsFile();
+        if (!existsSync(file)) return {};
+        const parsed = JSON.parse(readFileSync(file, 'utf8'));
+        if (!parsed || typeof parsed !== 'object') return {};
+        const out: CustomPlayerPaths = {};
+        if (isValidPlayerExecutable(parsed.vlc)) out.vlc = parsed.vlc.trim();
+        if (isValidPlayerExecutable(parsed.mpv)) out.mpv = parsed.mpv.trim();
+        return out;
+    } catch {
+        return {};
+    }
+}
+
+function saveCustomPaths(paths: CustomPlayerPaths): void {
+    const clean: CustomPlayerPaths = {};
+    if (isValidPlayerExecutable(paths.vlc)) clean.vlc = paths.vlc.trim();
+    if (isValidPlayerExecutable(paths.mpv)) clean.mpv = paths.mpv.trim();
+    writeFileSync(customPathsFile(), JSON.stringify(clean, null, 2), 'utf8');
 }
 
 function findPlayerPath(player: 'vlc' | 'mpv' | 'iina'): string | null {
@@ -77,11 +113,19 @@ function findPlayerPath(player: 'vlc' | 'mpv' | 'iina'): string | null {
     return paths.find(p => existsSync(p)) ?? null;
 }
 
+function resolveVerifiedPlayerPath(player: 'vlc' | 'mpv'): string | null {
+    const custom = readCustomPaths()[player];
+    if (custom && isValidPlayerExecutable(custom)) return custom;
+    const detected = findPlayerPath(player);
+    if (detected && isValidPlayerExecutable(detected)) return detected;
+    return null;
+}
+
 // Only a start time and a title come from the page: anything else is dropped
 function cleanOptions(options: unknown): ExternalPlayerOptions {
     const o = (options && typeof options === 'object' ? options : {}) as Record<string, unknown>;
     const start = typeof o.startSeconds === 'number' && Number.isFinite(o.startSeconds) && o.startSeconds > 0 ? Math.floor(o.startSeconds) : undefined;
-    const title = typeof o.title === 'string' ? o.title.replace(/[\r\n]+/g, ' ').trim().slice(0, 200) || undefined : undefined;
+    const title = typeof o.title === 'string' ? o.title.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200) || undefined : undefined;
     return { startSeconds: start, title, track: o.track === true };
 }
 
@@ -181,7 +225,12 @@ function saveBeforeClose(win: BrowserWindow) {
 
 export const externalPlayerController = {
     initIPC: () => {
-        ipcMain.handle(IPC_CHANNELS.LAUNCH_EXTERNAL_PLAYER, async (event, player: string, streamUrl: string, customPath?: string, rawOptions?: unknown) => {
+        ipcMain.handle(IPC_CHANNELS.LAUNCH_EXTERNAL_PLAYER, async (event, player: unknown, streamUrl: unknown, rawOptions?: unknown) => {
+            if (typeof player !== 'string') {
+                logger.error('Invalid external player type.');
+                return { success: false, error: 'Invalid player.' };
+            }
+
             // IINA on a Mac: its own link, the way Stremio's app opens it
             if (player === 'iina') {
                 if (!isPlayableUrl(streamUrl)) return { success: false, error: "This stream link can't be opened in an external player." };
@@ -196,14 +245,16 @@ export const externalPlayerController = {
             }
 
             if (!isPlayableUrl(streamUrl)) {
-                logger.error(`Refusing to open a stream that isn't a web or file link in ${player}.`);
+                logger.error(`Refusing to open a stream that isn't an HTTP/HTTPS link in ${player}.`);
                 return { success: false, error: "This stream link can't be opened in an external player." };
             }
 
-            const playerPath = customPath || findPlayerPath(player as 'vlc' | 'mpv');
+            // Never accept or execute a renderer-supplied executable path. Only auto-detected install
+            // paths or a main-process path chosen via native file dialog are permitted.
+            const playerPath = resolveVerifiedPlayerPath(player as 'vlc' | 'mpv');
             if (!playerPath) {
-                logger.error(`${player} not found at any known path.`);
-                return { success: false, error: `${player} not found. Please install it or set a custom path in settings.` };
+                logger.error(`${player} not found at any known or configured path.`);
+                return { success: false, error: `${player} not found. Please install it or choose its executable in settings.` };
             }
 
             const options = cleanOptions(rawOptions);
@@ -225,6 +276,7 @@ export const externalPlayerController = {
                     `--input-ipc-server=${mpvSocket}`,
                     ...(options.startSeconds ? [`--start=${options.startSeconds}`] : []),
                     ...(options.title ? [`--force-media-title=${options.title}`] : []),
+                    '--',
                     streamUrl,
                 ]
                 : [
@@ -234,6 +286,7 @@ export const externalPlayerController = {
                     '--play-and-exit',
                     ...(options.startSeconds ? [`--start-time=${options.startSeconds}`] : []),
                     ...(options.title ? [`--meta-title=${options.title}`] : []),
+                    '--',
                     streamUrl,
                 ];
 
@@ -263,9 +316,50 @@ export const externalPlayerController = {
         });
 
         ipcMain.handle(IPC_CHANNELS.GET_EXTERNAL_PLAYER_PATHS, () => ({
-            vlc: findPlayerPath('vlc'),
-            mpv: findPlayerPath('mpv'),
+            vlc: resolveVerifiedPlayerPath('vlc'),
+            mpv: resolveVerifiedPlayerPath('mpv'),
             iina: findPlayerPath('iina'),
+            custom: readCustomPaths(),
         }));
+
+        ipcMain.handle(IPC_CHANNELS.PICK_EXTERNAL_PLAYER_PATH, async (event, player: unknown) => {
+            if (player !== 'vlc' && player !== 'mpv') {
+                return { ok: false, error: 'Invalid player.' };
+            }
+            const win = BrowserWindow.fromWebContents(event.sender);
+            const label = player.toUpperCase();
+            const dialogOptions: Electron.OpenDialogOptions = {
+                title: `Choose ${label} executable`,
+                properties: ['openFile'],
+                ...(process.platform === 'win32'
+                    ? { filters: [{ name: 'Executables', extensions: ['exe'] }] }
+                    : {}),
+            };
+            const result = win
+                ? await dialog.showOpenDialog(win, dialogOptions)
+                : await dialog.showOpenDialog(dialogOptions);
+            if (result.canceled || !result.filePaths[0]) {
+                return { ok: false, canceled: true };
+            }
+            const picked = result.filePaths[0].trim();
+            if (!isValidPlayerExecutable(picked)) {
+                return { ok: false, error: 'Selected path must be a valid local executable file.' };
+            }
+            const current = readCustomPaths();
+            current[player] = picked;
+            saveCustomPaths(current);
+            logger.info(`Configured verified custom ${label} path via dialog: ${picked}`);
+            return { ok: true, path: picked };
+        });
+
+        ipcMain.handle(IPC_CHANNELS.CLEAR_EXTERNAL_PLAYER_PATH, (_event, player: unknown) => {
+            if (player !== 'vlc' && player !== 'mpv') {
+                return { ok: false };
+            }
+            const current = readCustomPaths();
+            delete current[player];
+            saveCustomPaths(current);
+            return { ok: true };
+        });
     }
 };

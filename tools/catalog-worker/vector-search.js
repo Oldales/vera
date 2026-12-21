@@ -5,6 +5,7 @@
 // cache, a log line or an error. Off unless VECTOR_MOODS is "1"; the app asks the viewer first.
 
 import { SCHEMA_VERSION, parseTitleId } from "../catalog-shared/taxonomy.mjs";
+import { normalizeRateLimitIp } from "./http-cache.js";
 import {
   ACTIVE_MANIFEST_KEY,
   DESCRIPTION_MAX,
@@ -206,7 +207,7 @@ export async function semanticSlot(env, now = Date.now()) {
 }
 
 /** One more embedding today, counted before it's made. The only write this Worker makes. */
-async function spendEmbedding(env, now) {
+export async function spendEmbedding(env, now) {
   const cap = Number(env.VECTOR_DAILY_CAP);
   if (!Number.isInteger(cap) || cap < 1) return false;
   const row = await env.DB.prepare(
@@ -353,7 +354,7 @@ export async function handleMoodSearch(request, env, deps, { now = Date.now(), l
   if (!env.MOOD_LIMIT || typeof env.MOOD_LIMIT.limit !== "function") return { status: 200, body: { ok: false, reason: "limiter" } };
   let allowed;
   try {
-    allowed = (await env.MOOD_LIMIT.limit({ key: request.headers.get("CF-Connecting-IP") || "local" })).success;
+    allowed = (await env.MOOD_LIMIT.limit({ key: normalizeRateLimitIp(request.headers.get("CF-Connecting-IP"), "local") })).success;
   } catch { return { status: 200, body: { ok: false, reason: "limiter" } }; }
   if (!allowed) return { status: 429, body: { ok: false, reason: "rate" } };
 
@@ -468,7 +469,7 @@ export async function handleForYouSearch(request, env, deps, { now = Date.now(),
     return { status: 200, body: { ok: false, reason: "limiter" } };
   }
   try {
-    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    const ip = normalizeRateLimitIp(request.headers.get("CF-Connecting-IP"), "unknown");
     const { success } = await env.FOR_YOU_LIMIT.limit({ key: `fy:${ip}` });
     if (!success) return { status: 429, body: { ok: false, reason: "rate" } };
   } catch {

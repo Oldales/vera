@@ -102,6 +102,8 @@ export const IPC_CHANNELS = {
     SHOW_ALERT: 'show-alert',
     LAUNCH_EXTERNAL_PLAYER: 'launch-external-player',
     GET_EXTERNAL_PLAYER_PATHS: 'get-external-player-paths',
+    PICK_EXTERNAL_PLAYER_PATH: 'pick-external-player-path',
+    CLEAR_EXTERNAL_PLAYER_PATH: 'clear-external-player-path',
     MPV_ENABLED: 'dxbi-mpv-enabled',
     MPV_SHELL_SEND: 'dxbi-mpv-shell-send',
     MPV_SHELL_EVENT: 'dxbi-mpv-shell-event',

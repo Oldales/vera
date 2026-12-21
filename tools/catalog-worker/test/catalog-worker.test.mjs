@@ -495,6 +495,8 @@ test("Catalog Worker end-to-end: CORS isolation, filters, kids/maxAge, digitalOn
     clearWorkerCaches();
     const vecEnv = {
       ...env,
+      MOOD_LIMIT: { async limit() { return { success: true }; } },
+      VECTOR_DAILY_CAP: "100",
       AI: { async run() { return { data: [[0.1, 0.2, 0.3]] }; } },
       VEC: {
         async query() {
@@ -1052,6 +1054,8 @@ test("is_adult default hiding, includeAdult=1 opt-in, kidsSafe/maxAge override, 
     clearWorkerCaches();
     const vecEnv = {
       ...env,
+      MOOD_LIMIT: { async limit() { return { success: true }; } },
+      VECTOR_DAILY_CAP: "100",
       AI: { async run() { return { data: [[0.1, 0.2, 0.3]] }; } },
       VEC: {
         async query() {
@@ -1076,6 +1080,90 @@ test("is_adult default hiding, includeAdult=1 opt-in, kidsSafe/maxAge override, 
     assert.deepEqual(vAdultKids.body.items.map((x) => x.catalogId), ["movie:1005"]);
     const vAdultAge = await getJson("/v1/vibe?q=velvet&includeAdult=1&maxAge=18", vecEnv);
     assert.deepEqual(vAdultAge.body.items.map((x) => x.catalogId), ["movie:1005"]);
+  } finally {
+    if (env && env.DB) env.DB.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Catalog Worker security hardening: headers, HTTPS 426, IPv6 /64 rate limit, canonicalUrl allowlist, guarded /v1/vibe", async () => {
+  const { canonicalUrl, isolateLru, normalizeRateLimitIp } = await import("../http-cache.js");
+  const tmp = mkdtempSync(join(tmpdir(), "vera-cat-worker-sec-"));
+  clearWorkerCaches();
+  let env;
+  try {
+    env = await createSeededWorkerEnv(tmp);
+
+    // 1. Security headers on JSON responses
+    const metaRes = await getJson("/v1/meta", env);
+    assert.equal(metaRes.status, 200);
+    assert.equal(metaRes.headers.get("Content-Security-Policy"), "default-src 'none'; frame-ancestors 'none'");
+    assert.equal(metaRes.headers.get("X-Frame-Options"), "DENY");
+    assert.equal(metaRes.headers.get("Referrer-Policy"), "no-referrer");
+
+    // 2. Plain HTTP rejected with 426 for non-localhost, permitted for localhost
+    const plainHttp = await worker.fetch(new Request("http://catalog.example/v1/health", { method: "GET" }), env);
+    assert.equal(plainHttp.status, 426);
+    const localHttp = await worker.fetch(new Request("http://localhost:8787/v1/health", { method: "GET" }), env);
+    assert.equal(localHttp.status, 200);
+
+    // 3. IPv6 /64 normalization before IP_LIMIT
+    assert.equal(normalizeRateLimitIp("2001:0db8:0001:0002:aaaa::1"), "2001:db8:1:2::/64");
+    assert.equal(normalizeRateLimitIp("2001:db8:1:2:ffff:9999::5"), "2001:db8:1:2::/64");
+    assert.equal(normalizeRateLimitIp("::ffff:203.0.113.10"), "203.0.113.10");
+    const seenKeys = [];
+    const limEnv = { ...env, IP_LIMIT: { async limit({ key }) { seenKeys.push(key); return { success: true }; } } };
+    await worker.fetch(new Request("https://catalog.example/v1/health", { headers: { "CF-Connecting-IP": "2001:db8:1:2:1111::1" } }), limEnv);
+    await worker.fetch(new Request("https://catalog.example/v1/health", { headers: { "CF-Connecting-IP": "2001:0db8:0001:0002:2222::9" } }), limEnv);
+    assert.deepEqual(seenKeys, ["2001:db8:1:2::/64", "2001:db8:1:2::/64"]);
+
+    // 4. canonicalUrl strips unrecognized cache-buster params while preserving route allowlist
+    assert.equal(
+      canonicalUrl(new URL("https://catalog.example/v1/query?media=movie&_=12345&cachebust=xyz&sort=score")),
+      "https://catalog.example/v1/query?media=movie&sort=score",
+    );
+    assert.equal(
+      canonicalUrl(new URL("https://catalog.example/v1/meta?foo=1&bar=2")),
+      "https://catalog.example/v1/meta",
+    );
+    assert.equal(
+      canonicalUrl(new URL("https://catalog.example/v1/neighbors/tt0068646?semantic=1&limit=12&bogus=99")),
+      "https://catalog.example/v1/neighbors/tt0068646?limit=12&semantic=1",
+    );
+    clearWorkerCaches();
+    await getJson("/v1/meta?_=1", env);
+    await getJson("/v1/meta?_=2", env);
+    await getJson("/v1/meta?_=3", env);
+    assert.equal(isolateLru.size, 1, "random cache-buster params share one LRU entry");
+
+    // 5. /v1/vibe never calls AI/VEC when MOOD_LIMIT or VECTOR_DAILY_CAP is missing, or q exceeds 240 chars
+    let aiCalls = 0;
+    const unguardedVec = {
+      ...env,
+      AI: { async run() { aiCalls++; return { data: [[0.1, 0.2, 0.3]] }; } },
+      VEC: { async query() { return { matches: [{ id: "movie:1005", score: 0.9 }] }; } },
+    };
+    clearWorkerCaches();
+    const noLimiter = await getJson("/v1/vibe?q=cozy+village", unguardedVec);
+    assert.equal(noLimiter.body.mode, "fts_fallback");
+    assert.equal(aiCalls, 0);
+
+    clearWorkerCaches();
+    const noCap = await getJson("/v1/vibe?q=cozy+village", {
+      ...unguardedVec,
+      MOOD_LIMIT: { async limit() { return { success: true }; } },
+    });
+    assert.equal(noCap.body.mode, "fts_fallback");
+    assert.equal(aiCalls, 0);
+
+    clearWorkerCaches();
+    const tooLong = await getJson(`/v1/vibe?q=${"a".repeat(241)}`, {
+      ...unguardedVec,
+      MOOD_LIMIT: { async limit() { return { success: true }; } },
+      VECTOR_DAILY_CAP: "100",
+    });
+    assert.equal(tooLong.body.mode, "fts_fallback");
+    assert.equal(aiCalls, 0);
   } finally {
     if (env && env.DB) env.DB.close();
     rmSync(tmp, { recursive: true, force: true });

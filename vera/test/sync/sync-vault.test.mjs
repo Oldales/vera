@@ -44,3 +44,17 @@ test("malformed recovery keys rejected and key material is scoped to an account"
   await a.vault.configure("family", a.vault.generate());
   assert.equal(a.vault.current("other"), "");
 });
+test("configured vault rejects server-injected plaintext credentials while allowing initial migration configure", async () => {
+  const injected = [{ k: "settings", t: 9, v: { tmdbKey: { v: "attacker-plain-tmdb", at: 9 }, forYou: { v: true, at: 1 } } }];
+  const a = device(async () => injected), key = a.vault.generate();
+  // Initial configure against legacy plaintext remote still succeeds so migration can proceed.
+  assert.equal(await a.vault.configure("family", key), true);
+  // Once configured, decode() must reject server-injected non-empty plaintext for every credential key.
+  for (const field of ["tmdbKey", "mdblistKey", "tvdbKey", "veraOpenRouterKey"]) {
+    const payload = [{ k: "settings", t: 10, v: { [field]: { v: `injected-${field}`, at: 10 }, forYou: { v: false, at: 2 } } }];
+    await assert.rejects(a.vault.decode("family", payload), /unencrypted API key/);
+  }
+  // An unconfigured device (key === null) continues to decode non-encrypted settings normally.
+  const plainDev = device();
+  assert.deepEqual(await plainDev.vault.decode("family", injected), injected);
+});

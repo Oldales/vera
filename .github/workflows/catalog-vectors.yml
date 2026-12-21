@@ -47,8 +47,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       R2_BUCKET: vera-catalog-blobs
       CATALOG_URL: https://vera-catalog.vera-sync.workers.dev
       COMMAND: ${{ inputs.command || 'publish' }}
@@ -56,9 +54,11 @@ jobs:
       NEIGHBORS: ${{ inputs.neighbors || 'false' }}
       NODE_OPTIONS: "--max-old-space-size=4096"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -69,11 +69,18 @@ jobs:
 
       - name: Go back to the index before this one
         if: env.COMMAND == 'rollback'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node tools/catalog-builder/vectors.mjs rollback --bucket="$R2_BUCKET"
 
       - name: Download the published catalog and the saved vectors
         if: env.COMMAND != 'rollback'
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           mkdir -p .vectors
@@ -95,13 +102,14 @@ jobs:
           LIVE=$(printf '%s' "$HEALTH" | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).catalogVersion || ""')
           ACTIVE_GEN=$(printf '%s' "$HEALTH" | node -pe '(JSON.parse(require("fs").readFileSync(0, "utf8")).vectors || {}).generation || ""')
           [ -n "$LIVE" ] || { echo "FATAL: the live catalog names no version" >&2; exit 1; }
-          echo "LIVE_VERSION=$LIVE" >> "$GITHUB_ENV"
-          if [ "${{ github.event_name }}" = "workflow_run" ] && [ -n "$ACTIVE_GEN" ] && [ "$LIVE" = "$ACTIVE_GEN" ]; then
+          [[ "$LIVE" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "FATAL: unexpected live catalog version format: $LIVE" >&2; exit 1; }
+          { echo "LIVE_VERSION<<EOF_VER"; printf '%s\n' "$LIVE"; echo "EOF_VER"; } >> "$GITHUB_ENV"
+          if [ "$EVENT_NAME" = "workflow_run" ] && [ -n "$ACTIVE_GEN" ] && [ "$LIVE" = "$ACTIVE_GEN" ]; then
             echo "Catalog version $LIVE is already active in Vectorize (likely a dry-run catalog sync); skipping vector publish."
             echo "SKIP_SYNC=true" >> "$GITHUB_ENV"
             exit 0
           fi
-          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
             case "$LIVE" in
               full-*) echo "NEIGHBORS=true" >> "$GITHUB_ENV" ;;
               *)
@@ -134,11 +142,17 @@ jobs:
 
       - name: Embed new and changed titles
         if: env.COMMAND == 'publish' && env.SKIP_SYNC != 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node tools/catalog-builder/vectors.mjs embed --db=.vectors/catalog.sqlite --store=.vectors/vectors.sqlite --expect-version="$LIVE_VERSION" --max-cost="$MAX_COST"
 
       - name: Fill the spare index, check it, and go live
         if: env.COMMAND == 'publish' && env.SKIP_SYNC != 'true'
         shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           if ! node tools/catalog-builder/vectors.mjs publish --db=.vectors/catalog.sqlite --store=.vectors/vectors.sqlite --expect-version="$LIVE_VERSION" --out=.vectors/out --neighbors="$NEIGHBORS" --bucket="$R2_BUCKET"; then
@@ -153,6 +167,9 @@ jobs:
       - name: Save the vectors
         if: always() && env.COMMAND == 'publish' && env.SKIP_SYNC != 'true'
         shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           [ -f .vectors/vectors.sqlite ] || { echo "No vectors to save."; exit 0; }

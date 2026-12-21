@@ -414,8 +414,10 @@ describe("Settings follow the account (patch section 17)", { skip }, () => {
     await settle([pc, fresh], 3);
     assert.equal(fresh.settings.tmdbKey, "KEY-B");
 
-    // back to account A: A's key returns, B's doesn't go up to A
+    // back to account A: switching to B wiped A's recovery key; after re-entering A's recovery key, A's key returns
+    assert.equal(pc.local.has("vera.syncRecovery:u1"), false, "account A's recovery key wiped on account switch");
     pc.signIn("u1");
+    pc.local.set("vera.syncRecovery:u1", vaultKeys.u1);
     await settle([pc], 3);
     assert.equal(pc.settings.tmdbKey, "SECRET-A", "account A's key came back from the sync service");
     assert.ok(!db.dump().some((r) => r.account === "u1" && r.v.includes("KEY-B")), "account A never got B's key");
@@ -864,9 +866,11 @@ describe("Settings follow the account (patch section 17)", { skip }, () => {
     assert.equal(pc.local.has("vera.billboardAi"), false, "billboard cache wiped on sign-out");
     assert.equal(pc.local.has("dxbi.syncAccount"), false, "syncAccount cleared on sign-out");
     assert.equal(pc.local.has("vera.syncSince:u1"), false, "syncSince cleared on sign-out so re-login pulls fresh");
+    assert.equal(pc.local.has("vera.syncRecovery:u1"), false, "syncRecovery cleared on sign-out");
 
-    // Signing back in as Account A restores Account A's synced keys from server
+    // Signing back in as Account A restores Account A's synced keys from server once recovery key is re-entered
     pc.signIn("u1");
+    pc.local.set("vera.syncRecovery:u1", vaultKeys.u1);
     await settle([pc], 3);
     assert.equal(pc.settings.tmdbKey, "TMDB-A", "re-signing into Account A restores synced TMDB key");
 
@@ -875,12 +879,14 @@ describe("Settings follow the account (patch section 17)", { skip }, () => {
     pc.cloudSync.onSignOut();
     await pc.settle();
     assert.equal(pc.settings.tmdbKey, "", "pre-Logout onSignOut wipes TMDB key");
+    assert.equal(pc.local.has("vera.syncRecovery:u1"), false, "pre-Logout onSignOut clears syncRecovery");
     pc.cloudSync.nextLook = 0;
     pc.cloudSync.watch();
     assert.equal(pc.local.has("dxbi.syncAccount"), false, "watch() ignores outgoing signedOutKey while Logout is in flight");
     await pc.cloudSync.run();
     assert.equal(pc.settings.tmdbKey, "", "run() ignores outgoing signedOutKey while Logout is in flight");
     // Once UserAuthenticated (onSignedIn) fires — even with the same token and without watch() observing null — sync resumes immediately
+    pc.local.set("vera.syncRecovery:u1", vaultKeys.u1);
     pc.cloudSync.onSignedIn();
     await settle([pc], 3);
     assert.equal(pc.settings.tmdbKey, "TMDB-A", "onSignedIn() immediately clears signedOutKey and restores synced keys");

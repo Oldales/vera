@@ -593,6 +593,7 @@
         this.local(this.QUEUE + previous, null);
         this.local(this.PURGE + previous, null);
         this.local(this.STASH + previous, null);
+        this.local("vera.syncRecovery:" + previous, null);
       }
       this.purgeMem = [];
       this.tooBig.clear(); // (REV 195: the last account's)
@@ -803,6 +804,7 @@
         this.local("dxbi.syncSince:" + previous, null);
         this.local("vera.syncSettingsUpgrade:" + previous, null);
         this.local(this.LAST_ENDPOINT_KEY + previous, null);
+        this.local("vera.syncRecovery:" + previous, null);
       }
       this.local("dxbi.syncAccount", null);
       this.noteGuest(); // (REV 194: what's made signed out from now on is a guest's)

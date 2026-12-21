@@ -170,7 +170,7 @@ fun ProfileScreen(
                 Line(VeraUiIcons.Refresh, "Check for updates", "Look for a new Vera now") {
                     (veraContext as? com.notdxbi.dxbi.tv.MainActivity)?.let { com.notdxbi.dxbi.tv.Updates.checkApp(it, veraAsked = true) }
                 }
-                Line(VeraUiIcons.BugReport, "Report a problem", "Send a note and recent errors to Vera's owner") { reporting = true }
+                Line(VeraUiIcons.BugReport, "Report a problem", "Send a note and recent errors to your configured sync server") { reporting = true }
                 com.notdxbi.dxbi.tv.phone.ui.settings.GroupHeading("Account", first = false)
                 // (on a kids profile, signing out needs the parental PIN: it would undo the kids rules)
                 if (account?.signedIn == true) { Line(VeraUiIcons.SignOut, "Sign out", "The whole Stremio account, every profile") { veraGate { veraSignOut = true } } }
@@ -209,7 +209,7 @@ private fun ReportDialog(stremio: Stremio, onClose: () -> Unit) {
         text = {
             Column {
                 if (code != null) {
-                    Text("Thanks! Your report code is $code.\nSent to Vera's owner with the details of what happened.", color = Dx.Text)
+                    Text("Thanks! Your report code is $code.\nSent to your configured sync server with the details of what happened.", color = Dx.Text)
                 } else {
                     Text("What went wrong, and what were you doing?", color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(VeraSpace.md))
@@ -217,7 +217,7 @@ private fun ReportDialog(stremio: Stremio, onClose: () -> Unit) {
                     if (draft == null) {
                         OutlinedTextField(value = text, onValueChange = { text = it.take(1500) }, enabled = !sending,
                             minLines = 4, maxLines = 8, modifier = Modifier.fillMaxWidth())
-                        Text("Don't include passwords or keys. It goes to Vera's owner, on Vera's own server.", color = Dx.Muted)
+                        Text("Don't include passwords or keys. Sent to your configured sync server if remote logging is enabled.", color = Dx.Muted)
                     } else Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
                         Text("Note to send: " + draft.optString("note").ifEmpty { "(empty)" })
                         Spacer(Modifier.height(VeraSpace.sm))

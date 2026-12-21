@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { IPC_CHANNELS } from "../constants";
+import { validateMpvCommand, validateMpvObserveProp, validateMpvSetProp } from "../utils/MpvPolicy";
 
 // The page's half of dx.bi's mpv player (see core/MpvShell.ts).
 //
@@ -66,11 +67,42 @@ function followPlayback(message: string): void {
 
 export let nativePlayerActive = false;
 
+const ALLOWED_SHELL_METHODS = new Set([
+    "mpv-command",
+    "mpv-set-prop",
+    "mpv-observe-prop",
+    "dxbi-subtitle-style",
+    "dxbi-shaders",
+    "dxbi-pip",
+    "dxbi-measure-bars",
+    "dxbi-warm",
+    "win-set-visibility",
+    "quit",
+]);
+
+function isAllowedShellPayload(raw: string): boolean {
+    if (typeof raw !== "string") return false;
+    let msg: { type?: unknown; args?: unknown };
+    try { msg = JSON.parse(raw); } catch { return false; }
+    if (!msg || typeof msg !== "object") return false;
+    if (msg.type === 3) return true; // Qt WebChannel INIT
+    if (msg.type !== 6 || !Array.isArray(msg.args)) return false;
+    const [method, data] = msg.args as [unknown, unknown];
+    if (typeof method !== "string" || !ALLOWED_SHELL_METHODS.has(method)) return false;
+    if (method === "mpv-command") return validateMpvCommand(data) !== null;
+    if (method === "mpv-set-prop") return Array.isArray(data) && data.length >= 2 && validateMpvSetProp(data[0], data[1]) !== null;
+    if (method === "mpv-observe-prop") return validateMpvObserveProp(data) !== null;
+    return true;
+}
+
 export function installMpvShell(): void {
     nativePlayerActive = true;
     ipcRenderer.on(IPC_CHANNELS.MPV_SHELL_EVENT, (_, message: string) => followPlayback(message));
     contextBridge.exposeInMainWorld("__dxbiShellBridge", {
-        post: (message: string) => ipcRenderer.send(IPC_CHANNELS.MPV_SHELL_SEND, message),
+        post: (message: string) => {
+            if (!isAllowedShellPayload(message)) return;
+            ipcRenderer.send(IPC_CHANNELS.MPV_SHELL_SEND, message);
+        },
         listen: (callback: (message: string) => void) => {
             ipcRenderer.on(IPC_CHANNELS.MPV_SHELL_EVENT, (_, message: string) => callback(message));
         },

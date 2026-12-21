@@ -210,54 +210,79 @@ class AudioTracks {
             }
         }
 
-        let menuHTML = `<div class="enhanced-audio-menu"><div class="eam-container">`;
-        menuHTML += `<div class="eam-header">Audio tracks</div>`;
-        menuHTML += `<div class="eam-list">`;
+        const menuRoot = document.createElement('div');
+        menuRoot.className = 'enhanced-audio-menu';
+
+        const container = document.createElement('div');
+        container.className = 'eam-container';
+
+        const header = document.createElement('div');
+        header.className = 'eam-header';
+        header.textContent = 'Audio tracks';
+
+        const list = document.createElement('div');
+        list.className = 'eam-list';
 
         for (let i = 0; i < audioTracks.length; i++) {
             const track = audioTracks[i];
             const langName = this.getLanguageName(track.language);
             const isSelected = track.id === selectedId;
 
-            menuHTML += `<div class="eam-option${isSelected ? ' selected' : ''}" data-index="${i}" title="${track.label || langName}">`;
-            menuHTML += `<div class="eam-info">`;
-            menuHTML += `<div class="eam-lang">${langName}</div>`;
-            menuHTML += `<div class="eam-label">${track.label || track.language || ''}</div>`;
-            menuHTML += `</div>`;
+            const option = document.createElement('div');
+            option.className = isSelected ? 'eam-option selected' : 'eam-option';
+            option.setAttribute('data-index', String(i));
+            option.setAttribute('title', String(track.label || langName));
+
+            const info = document.createElement('div');
+            info.className = 'eam-info';
+
+            const langEl = document.createElement('div');
+            langEl.className = 'eam-lang';
+            langEl.textContent = langName;
+
+            const labelEl = document.createElement('div');
+            labelEl.className = 'eam-label';
+            labelEl.textContent = String(track.label || track.language || '');
+
+            info.appendChild(langEl);
+            info.appendChild(labelEl);
+            option.appendChild(info);
+
             if (isSelected) {
-                menuHTML += `<div class="eam-icon"></div>`;
+                const icon = document.createElement('div');
+                icon.className = 'eam-icon';
+                option.appendChild(icon);
             }
-            menuHTML += `</div>`;
-        }
 
-        menuHTML += `</div></div></div>`;
-        menu.innerHTML = menuHTML;
-
-        // Add click handlers to each option
-        menu.querySelectorAll('.eam-option').forEach((option) => {
             option.addEventListener('click', () => {
                 if (this.switching) return;
 
-                const index = parseInt(option.getAttribute('data-index') || '0');
-                if (audioTracks[index].enabled) {
+                if (!audioTracks[i] || audioTracks[i].enabled) {
                     this.closeMenu();
                     return;
                 }
 
                 this.switching = true;
                 for (let j = 0; j < audioTracks.length; j++) {
-                    audioTracks[j].enabled = (j === index);
+                    audioTracks[j].enabled = (j === i);
                 }
-                const langName = this.getLanguageName(audioTracks[index].language);
-                logger.info(`Switched to audio track ${index}: ${audioTracks[index].language}`);
+                const switchedLang = this.getLanguageName(audioTracks[i].language);
+                logger.info(`Switched to audio track ${i}: ${audioTracks[i].language}`);
                 this.closeMenu();
                 Helpers.createToast("audioTrackSwitched", "Audio track changed",
-                    `Now playing: ${langName}`, "success");
+                    `Now playing: ${switchedLang}`, "success");
 
                 // Cooldown to let the browser settle before allowing another switch
                 setTimeout(() => { this.switching = false; }, 1000);
             });
-        });
+
+            list.appendChild(option);
+        }
+
+        container.appendChild(header);
+        container.appendChild(list);
+        menuRoot.appendChild(container);
+        menu.appendChild(menuRoot);
 
         playerContainer.appendChild(menu);
         this.menuElement = menu;

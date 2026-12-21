@@ -1,8 +1,8 @@
 import { ipcRenderer } from 'electron';
 import PluginOption from '../../interfaces/PluginSettingSchema';
-import { ENHANCED_PLUGINS_API } from "../../constants";
+import { ENHANCED_PLUGINS_API, FILE_EXTENSIONS } from "../../constants";
 import { getLogger } from "../../utils/logger";
-import { FILE_EXTENSIONS } from '../../constants';
+import { isSafeFilename } from "../../utils/Security";
 
 const logger = getLogger("settingsAPI");
 
@@ -58,33 +58,43 @@ export const settingsAPI = {
         return sharedKeyOwners(saved, localStorage.getItem("profile"));
     },
     getSetting: (pluginFileName: string, key: string) => {
+        if (!isSafeFilename(pluginFileName)) return Promise.reject(new Error("Invalid plugin file name."));
         return ipcRenderer.invoke(ENHANCED_PLUGINS_API.GET_SETTING, pluginFileName, key);
     },
     getSettings: (pluginFileName: string) => {
+        if (!isSafeFilename(pluginFileName)) return Promise.reject(new Error("Invalid plugin file name."));
         return ipcRenderer.invoke(ENHANCED_PLUGINS_API.GET_SETTINGS, pluginFileName);
     },
     saveSetting: (pluginFileName: string, key: string, value: any) => {
+        if (!isSafeFilename(pluginFileName)) return Promise.resolve(false);
         return ipcRenderer.invoke(ENHANCED_PLUGINS_API.SAVE_SETTING, pluginFileName, key, value);
     },
     registerSettings: (pluginFileName: string, pluginSchema: PluginOption[]) => {
+        if (!isSafeFilename(pluginFileName)) {
+            logger.error("Invalid plugin file name provided for settings registration.");
+            return Promise.reject(new Error("Invalid plugin file name."));
+        }
         if(!isValidPluginSchema(pluginSchema)) {
             logger.error(`Invalid plugin options schema provided by ${pluginFileName}. Registration failed.`);
             return Promise.reject(new Error("Invalid plugin options schema. Ensure it follows the correct structure."));
         }
                 
-        let optionsBtn = document.getElementById(`${pluginFileName}${FILE_EXTENSIONS.PLUGIN}-settings`);
+        const optionsBtn = document.getElementById(`${pluginFileName}${FILE_EXTENSIONS.PLUGIN}-settings`);
         if(optionsBtn) {
             optionsBtn.style.display = 'flex';
         }
         return ipcRenderer.invoke(ENHANCED_PLUGINS_API.REGISTER_SETTINGS, pluginFileName, pluginSchema);
     },
     getRegisteredSettings: (pluginFileName: string) => {
+        if (!isSafeFilename(pluginFileName)) return Promise.reject(new Error("Invalid plugin file name."));
         return ipcRenderer.invoke(ENHANCED_PLUGINS_API.GET_REGISTERED_SETTINGS, pluginFileName);
     },
     clearRegisteredSettings: (pluginFileName: string) => {
+        if (!isSafeFilename(pluginFileName)) return Promise.resolve(false);
         return ipcRenderer.invoke(ENHANCED_PLUGINS_API.CLEAR_REGISTERED_SETTINGS, pluginFileName);
     },
     onSettingsSaved: (pluginFileName: string, callback: (newSettings: any) => void) => {
+        if (!isSafeFilename(pluginFileName)) return;
         const channel = `${ENHANCED_PLUGINS_API.ON_SETTINGS_SAVED}:${pluginFileName}`;
         
         ipcRenderer.removeAllListeners(channel);

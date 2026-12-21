@@ -4948,7 +4948,6 @@ function createTvShell({
     toast,
     findServer,
     reportProblem,
-    donate,
     settingsSheet,
     ensureSettingsEntry,
     installRemoteInputLock,

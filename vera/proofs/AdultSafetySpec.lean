@@ -95,6 +95,33 @@ theorem failed_lookup_off_answer (m : Bool) :
     verdict false (classOf .failed) m = .unavailable ∨ verdict false (classOf .failed) m = .deny := by
   cases m <;> simp [classOf, verdict]
 
+/-- Metadata fields inspected by `veraAdultTitleClass(meta)`. -/
+structure MetaInfo where
+  marked : Bool
+  hasName : Bool
+  hasNonEmptyGenre : Bool
+  deriving DecidableEq, Repr
+
+/-- `veraAdultTitleClass(meta)`: marked is `adult`; an unnamed stub with empty/blank genres is `unknown` (fail-closed). -/
+def titleClass (m : MetaInfo) : TitleClass :=
+  if m.marked then .adult
+  else if m.hasName || m.hasNonEmptyGenre then .clean
+  else .unknown
+
+theorem empty_stub_is_unknown :
+    titleClass { marked := false, hasName := false, hasNonEmptyGenre := false } = .unknown := rfl
+
+theorem empty_stub_off_never_allowed (marked : Bool) :
+    verdict false (titleClass { marked := false, hasName := false, hasNonEmptyGenre := false }) marked ≠ .allow :=
+  unknown_off_never_allowed marked
+
+theorem marked_meta_is_adult (hasName hasNonEmptyGenre : Bool) :
+    titleClass { marked := true, hasName, hasNonEmptyGenre } = .adult := rfl
+
+theorem non_empty_genre_meta_is_clean (hasName : Bool) :
+    titleClass { marked := false, hasName, hasNonEmptyGenre := true } = .clean := by
+  simp [titleClass]
+
 /-! ## Section 3: phone.play (#8). The answer is decided by the viewer's setting now, never the one the list
 was made under, and the native side falls back to the option's own link only on a plain missing answer for
 an opted-in viewer. -/

@@ -1,10 +1,13 @@
 import { app, BrowserWindow, ipcMain, nativeImage, screen } from "electron";
-import { spawn, execSync, execFile, execFileSync, type ChildProcess } from "child_process";
+import { spawn, execFile, execFileSync, type ChildProcess } from "child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { connect, type Socket } from "net";
 import { join } from "path";
 import { IPC_CHANNELS } from "../constants";
 import { getLogger } from "../utils/logger";
+import { resolveContainedPath } from "../utils/Security";
+import { validateMpvCommand, validateMpvObserveProp, validateMpvSetProp } from "../utils/MpvPolicy";
+export { ALLOWED_MPV_COMMANDS, ALLOWED_MPV_PROPS, validateMpvCommand, validateMpvObserveProp, validateMpvSetProp } from "../utils/MpvPolicy";
 import { isFullScreen, setFullScreen, useCustomFullScreen } from "./Maximize";
 import MpvSubtitleStyle from "./MpvSubtitleStyle";
 import TaskbarPreview from "./TaskbarPreview";
@@ -174,9 +177,6 @@ const SIGNAL = 1;
 const INIT = 3;
 const INVOKE_METHOD = 6;
 
-// Properties Stremio sets that dx.bi decides itself
-const IGNORED_PROPS = new Set(["vo", "osc", "input-default-bindings", "input-vo-keyboard"]);
-
 export default class MpvShell {
     private static mpv: ChildProcess | null = null;
     private static socket: Socket | null = null;
@@ -225,7 +225,7 @@ export default class MpvShell {
         }
         // Elsewhere only when asked for (development): Linux and macOS keep the built-in player for now
         if (process.env.DXBI_MPV === "1") {
-            try { return execSync("command -v mpv", { encoding: "utf8" }).trim() || null; } catch { return null; }
+            try { return execFileSync("which", ["mpv"], { encoding: "utf8" }).trim() || null; } catch { return null; }
         }
         return null;
     }
@@ -847,8 +847,12 @@ export default class MpvShell {
         const [method, data] = msg.args as [string, any];
         switch (method) {
             case "mpv-command": {
+                const args = validateMpvCommand(data);
+                if (!args) {
+                    logger.warn(`Blocked disallowed mpv-command: ${Array.isArray(data) ? String(data[0]) : String(data)}`);
+                    break;
+                }
                 this.ensureMpv();
-                const args = Array.isArray(data) ? data : [data];
                 if (args[0] === "loadfile") {
                     this.taskbarPreview?.setPlaying(false);
                     this.setPlaying(true);
@@ -858,16 +862,24 @@ export default class MpvShell {
                 break;
             }
             case "mpv-set-prop": {
-                const [name, value] = data as [string, unknown];
-                if (IGNORED_PROPS.has(name)) break;
-                this.command(["set_property", name, this.subtitleStyle.property(name, value)]);
+                if (!Array.isArray(data) || data.length < 2) break;
+                const validated = validateMpvSetProp(data[0], data[1]);
+                if (!validated) {
+                    logger.warn(`Blocked disallowed mpv-set-prop: ${String(data[0])}`);
+                    break;
+                }
+                this.command(["set_property", validated.name, this.subtitleStyle.property(validated.name, validated.value)]);
                 break;
             }
             case "dxbi-subtitle-style":
                 this.subtitleStyle.apply(data);
                 break;
             case "mpv-observe-prop": {
-                const name = String(data);
+                const name = validateMpvObserveProp(data);
+                if (!name) {
+                    logger.warn(`Blocked invalid mpv-observe-prop: ${String(data)}`);
+                    break;
+                }
                 if (this.observed.has(name)) {
                     // Already observed: Stremio expects the current value again (a new player screen)
                     if (this.socket) {
@@ -890,14 +902,18 @@ export default class MpvShell {
             case "dxbi-shaders": {
                 this.ensureMpv();
                 // dx.bi's picture enhancement: mpv user shaders (GLSL hooks) sent as text, loaded from files
-                const shaders = Array.isArray(data) ? data as { name: string; source: string }[] : [];
+                const shaders = Array.isArray(data) ? (data as { name: string; source: string }[]).slice(0, 16) : [];
                 const dir = join(app.getPath("userData"), "shaders");
                 mkdirSync(dir, { recursive: true });
-                const paths = shaders.map(({ name, source }) => {
-                    const file = join(dir, `${String(name).replace(/[^\w.-]/g, "_")}.glsl`);
-                    writeFileSync(file, String(source));
-                    return file;
-                });
+                const paths: string[] = [];
+                for (const item of shaders) {
+                    if (!item || typeof item.name !== "string" || typeof item.source !== "string") continue;
+                    const safeBase = item.name.replace(/[^\w-]/g, "_").slice(0, 64) || "shader";
+                    const file = resolveContainedPath(dir, `${safeBase}.glsl`);
+                    if (!file) continue;
+                    writeFileSync(file, item.source.slice(0, 256 * 1024));
+                    paths.push(file);
+                }
                 this.command(["set_property", "glsl-shaders", paths]);
                 break;
             }

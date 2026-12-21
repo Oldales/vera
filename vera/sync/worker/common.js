@@ -46,11 +46,51 @@ const ALLOWED_ORIGINS = new Set([
   "https://beta.vera-web-cxg.pages.dev",
 ]);
 
+function normalizeRateLimitIp(raw, fallback = "unknown") {
+  let s = typeof raw === "string" ? raw.trim() : "";
+  if (!s) return fallback;
+  if (s.startsWith("[") && s.endsWith("]")) s = s.slice(1, -1);
+  const zone = s.indexOf("%");
+  if (zone >= 0) s = s.slice(0, zone);
+  if (!s.includes(":")) return s;
+  let addr = s.toLowerCase();
+  const lastColon = addr.lastIndexOf(":");
+  const tail = addr.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const octets = tail.split(".");
+    if (octets.length !== 4 || octets.some(o => !/^\d{1,3}$/.test(o) || Number(o) > 255)) return addr;
+    const hi = ((Number(octets[0]) << 8) | Number(octets[1])).toString(16);
+    const lo = ((Number(octets[2]) << 8) | Number(octets[3])).toString(16);
+    addr = addr.slice(0, lastColon + 1) + hi + ":" + lo;
+  }
+  const halves = addr.split("::");
+  if (halves.length > 2) return addr;
+  let groups;
+  if (halves.length === 2) {
+    const left = halves[0] ? halves[0].split(":") : [];
+    const right = halves[1] ? halves[1].split(":") : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 0) return addr;
+    groups = [...left, ...Array(missing).fill("0"), ...right];
+  } else {
+    groups = addr.split(":");
+  }
+  if (groups.length !== 8 || groups.some(g => !/^[0-9a-f]{1,4}$/.test(g))) return addr;
+  const nums = groups.map(g => parseInt(g, 16));
+  // Preserve distinct IPv4-mapped IPv6 clients (::ffff:a.b.c.d) as IPv4 so they don't collide in 0:0:0:0::/64.
+  if (nums[0] === 0 && nums[1] === 0 && nums[2] === 0 && nums[3] === 0 && nums[4] === 0 && nums[5] === 0xffff) {
+    return `${nums[6] >> 8}.${nums[6] & 255}.${nums[7] >> 8}.${nums[7] & 255}`;
+  }
+  return `${nums.slice(0, 4).map(n => n.toString(16)).join(":")}::/64`;
+}
+
 function headers(request, status = 200) {
   const origin = request.headers.get("Origin") || "";
   const allowOrigin = ALLOWED_ORIGINS.has(origin) ? origin : "https://web.stremio.com";
   return {
     "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
     ...(new URL(request.url).protocol === "https:" ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
     "Access-Control-Allow-Origin": allowOrigin, "Vary": "Origin",
     "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization",

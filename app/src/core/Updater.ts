@@ -67,7 +67,12 @@ class Updater {
                     );
                     if (choice === 0 || choice === 1) this.writeSkippedVersion(latestVersion, contents);
                     if (choice === 0) {
-                        const filePath = await this.downloadReleaseAssetMain(asset.url || asset.browser_download_url, asset.name);
+                        const sumsAsset = this.findChecksumAsset(release.assets);
+                        const filePath = await this.downloadVerifiedReleaseAssetMain(
+                            asset.url || asset.browser_download_url,
+                            asset.name,
+                            sumsAsset?.url || sumsAsset?.browser_download_url,
+                        );
                         const isSetupOrMac = asset.name.includes("Setup") || asset.name.endsWith(".dmg");
                         if (isSetupOrMac) shell.openPath(filePath);
                         else shell.showItemInFolder(filePath);
@@ -186,7 +191,16 @@ class Updater {
         return { version, notes: data.body || "No release notes available.", assets };
     }
 
-    public static async downloadReleaseAssetMain(assetUrl: string, assetName: string): Promise<string> {
+    private static getCrypto(): typeof import("crypto") {
+        const builtin = typeof process.getBuiltinModule === "function"
+            ? process.getBuiltinModule("crypto") as typeof import("crypto") | undefined
+            : undefined;
+        if (builtin) return builtin;
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        return require("crypto") as typeof import("crypto");
+    }
+
+    private static validateAssetUrl(assetUrl: unknown): URL {
         if (typeof assetUrl !== "string" || !assetUrl.startsWith(VERA_ASSET_API_PREFIX)) {
             throw new Error("Refusing unexpected update asset URL.");
         }
@@ -199,11 +213,19 @@ class Updater {
         if (currentUrl.origin !== "https://api.github.com" || !VERA_ASSET_PATH_RE.test(currentUrl.pathname) || currentUrl.search || currentUrl.hash) {
             throw new Error("Refusing unexpected update asset URL.");
         }
+        return currentUrl;
+    }
+
+    private static validateAssetFilename(assetName: unknown): string {
         const safeName = basename(String(assetName || ""));
         if (!safeName || safeName === "." || safeName === ".." || safeName !== assetName || /[\\/]/.test(safeName)) {
             throw new Error("Invalid update asset filename.");
         }
+        return safeName;
+    }
 
+    private static async fetchAssetBufferMain(assetUrl: string): Promise<Buffer> {
+        const currentUrl = this.validateAssetUrl(assetUrl);
         const token = this.readUpdateToken();
         const fetchWithRedirects = async (startUrl: URL, useToken: boolean): Promise<Response> => {
             let url = new URL(startUrl.toString());
@@ -234,18 +256,81 @@ class Updater {
             response = await fetchWithRedirects(currentUrl, false);
         }
         if (!response.ok) throw new Error(`Download failed: HTTP ${response.status} ${response.statusText}`);
+        return Buffer.from(await response.arrayBuffer());
+    }
+
+    public static parseSha256Sum(sumsText: string, assetName: string): string | null {
+        const lines = String(sumsText || "").split(/\r?\n/);
+        for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line || line.startsWith("#")) continue;
+            const match = /^([a-fA-F0-9]{64})\s+[* ]?(.+)$/.exec(line);
+            if (!match) continue;
+            const digest = match[1].toLowerCase();
+            const listed = match[2].trim().replace(/^\.\//, "");
+            if (listed === assetName) return digest;
+        }
+        return null;
+    }
+
+    public static async downloadReleaseAssetMain(assetUrl: string, assetName: string): Promise<string> {
+        this.validateAssetUrl(assetUrl);
+        const safeName = this.validateAssetFilename(assetName);
+        const buffer = await this.fetchAssetBufferMain(assetUrl);
 
         const downloadsPath = join(homedir(), "Downloads");
         const filePath = join(downloadsPath, safeName);
         const partial = `${filePath}.download`;
         try {
-            const buffer = Buffer.from(await response.arrayBuffer());
             writeFileSync(partial, buffer);
             renameSync(partial, filePath);
             return filePath;
         } catch (err) {
             if (existsSync(partial)) {
                 try { unlinkSync(partial); } catch { /* ignore */ }
+            }
+            throw err;
+        }
+    }
+
+    public static async downloadVerifiedReleaseAssetMain(
+        assetUrl: string,
+        assetName: string,
+        checksumAssetUrl?: string,
+    ): Promise<string> {
+        this.validateAssetUrl(assetUrl);
+        const safeName = this.validateAssetFilename(assetName);
+
+        let sumsUrl = typeof checksumAssetUrl === "string" && checksumAssetUrl ? checksumAssetUrl : "";
+        if (!sumsUrl) {
+            const release = await this.fetchLatestReleaseMain();
+            const sumsAsset = this.findChecksumAsset(release.assets);
+            sumsUrl = sumsAsset?.url || "";
+        }
+        if (!sumsUrl) {
+            throw new Error("Update verification failed: SHA256SUMS.txt is missing from this release.");
+        }
+
+        const sumsText = (await this.fetchAssetBufferMain(sumsUrl)).toString("utf8");
+        const expectedDigest = this.parseSha256Sum(sumsText, safeName);
+        if (!expectedDigest) {
+            throw new Error(`Update verification failed: SHA256SUMS.txt has no checksum entry for ${safeName}.`);
+        }
+
+        const filePath = await this.downloadReleaseAssetMain(assetUrl, safeName);
+        try {
+            const cryptoMod = this.getCrypto();
+            const actualDigest = cryptoMod.createHash("sha256").update(readFileSync(filePath)).digest("hex").toLowerCase();
+            const expectedBuf = Buffer.from(expectedDigest, "hex");
+            const actualBuf = Buffer.from(actualDigest, "hex");
+            const matches = expectedBuf.length === actualBuf.length && cryptoMod.timingSafeEqual(expectedBuf, actualBuf);
+            if (!matches) {
+                throw new Error(`Update verification failed: SHA-256 mismatch for ${safeName}.`);
+            }
+            return filePath;
+        } catch (err) {
+            if (existsSync(filePath)) {
+                try { unlinkSync(filePath); } catch { /* ignore */ }
             }
             throw err;
         }
@@ -291,14 +376,14 @@ class Updater {
                 throw new Error("Could not find a valid download for your Operating System.");
             }
 
-            this.logger.info(`Downloading update: ${asset.name}...`);
+            this.logger.info(`Downloading and verifying update: ${asset.name}...`);
             btnElement.innerText = "Downloading...";
 
             const filePath = process.type === "renderer" && ipcRenderer
-                ? await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD_ASSET, asset.url, asset.name) as string
-                : await this.downloadReleaseAssetMain(asset.url, asset.name);
+                ? await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD_ASSET, asset.url, asset.name, asset.checksumUrl) as string
+                : await this.downloadVerifiedReleaseAssetMain(asset.url, asset.name, asset.checksumUrl);
 
-            this.logger.info(`Download complete: ${filePath}`);
+            this.logger.info(`Verified download complete: ${filePath}`);
             btnElement.innerText = "Downloaded!";
 
             const isSetupOrMac = asset.name.includes("Setup") || asset.name.endsWith(".dmg");
@@ -318,15 +403,24 @@ class Updater {
         }
     }
 
-    private static async getDownloadUrl(): Promise<{ url: string, name: string } | null> {
+    private static async getDownloadUrl(): Promise<{ url: string, name: string, checksumUrl?: string } | null> {
         try {
             const release = await this.getLatestRelease();
             const targetAsset = this.findAsset(release.assets);
-            return targetAsset ? { url: targetAsset.url || targetAsset.browser_download_url, name: targetAsset.name } : null;
+            const sumsAsset = this.findChecksumAsset(release.assets);
+            return targetAsset ? {
+                url: targetAsset.url || targetAsset.browser_download_url,
+                name: targetAsset.name,
+                checksumUrl: sumsAsset?.url || sumsAsset?.browser_download_url,
+            } : null;
         } catch (error) {
             this.logger.error(`Failed to fetch release assets: ${(error as Error).message}`);
             return null;
         }
+    }
+
+    private static findChecksumAsset(assets: ReleaseAsset[]): ReleaseAsset | undefined {
+        return assets.find((a) => a.name === "SHA256SUMS.txt");
     }
 
     // The download for this computer among a release's files

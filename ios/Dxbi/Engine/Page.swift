@@ -242,16 +242,39 @@ final class Page: NSObject {
         return true
     }
 
+    private nonisolated static let allowedExternalSchemes: Set<String> = ["http", "https", "mailto"]
+
+    nonisolated static func isAllowedExternalURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), allowedExternalSchemes.contains(scheme) else { return false }
+        if scheme == "http" || scheme == "https" {
+            guard let host = url.host, !host.isEmpty else { return false }
+        }
+        return true
+    }
+
+    nonisolated static func isStremioPageURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" &&
+            url.host == "vera-web-cxg.pages.dev" &&
+            (url.port == nil || url.port == 443)
+    }
+
     fileprivate func received(_ message: WKScriptMessage) {
-        // Only Stremio's own page, not a trailer or anything else it embeds
-        guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "vera-web-cxg.pages.dev",
+        // Only Stremio's own page over HTTPS, not a trailer or anything else it embeds
+        guard message.frameInfo.isMainFrame,
+              message.frameInfo.securityOrigin.`protocol`.lowercased() == "https",
+              message.frameInfo.securityOrigin.host == "vera-web-cxg.pages.dev",
+              (message.frameInfo.securityOrigin.port == 0 || message.frameInfo.securityOrigin.port == 443),
               let body = message.body as? JSON else { return }
         switch body.string("op") {
         case "engine": engineMessage(body.string("json"))
         case "play": onPlay?(body.string("json"))
         case "control": if let c = Json.decode(body.string("json")) as? JSON { onControl?(c) }
         case "saveSetting": saveSetting(plugin: body.string("plugin"), key: body.string("key"), valueJson: body.string("value"))
-        case "openExternal": if let url = URL(string: body.string("url")) { UIApplication.shared.open(url) }
+        case "openExternal":
+            if let url = URL(string: body.string("url").trimmingCharacters(in: .whitespacesAndNewlines)),
+               Self.isAllowedExternalURL(url) {
+                UIApplication.shared.open(url)
+            }
         case "toast": onToast?(body.string("text"))
         case "serverUp":
             let id = body.int("id")
@@ -284,10 +307,12 @@ extension Page: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .allow }
         // Embedded trailers stay in the page
-        if action.targetFrame?.isMainFrame == false || url.host == "vera-web-cxg.pages.dev" || url.scheme == "about" { return .allow }
-        if url.scheme == "stremio" { return .cancel }
-        // Everything else leaves the app (sign-in pages, links in descriptions…)
-        await UIApplication.shared.open(url)
+        if action.targetFrame?.isMainFrame == false || Self.isStremioPageURL(url) || url.scheme?.lowercased() == "about" { return .allow }
+        if url.scheme?.lowercased() == "stremio" { return .cancel }
+        // Everything else leaves the app (sign-in pages, links in descriptions…) if allowed
+        if Self.isAllowedExternalURL(url) {
+            await UIApplication.shared.open(url)
+        }
         return .cancel
     }
 

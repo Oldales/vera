@@ -1,4 +1,4 @@
-import { fork, execSync, execFileSync } from "child_process";
+import { fork, execFileSync } from "child_process";
 import { createWriteStream, existsSync, mkdirSync, chmodSync, unlinkSync, readFileSync, writeFileSync, statSync, renameSync, rmSync } from "fs";
 import { basename, join } from "path";
 import { getLogger } from "./logger";
@@ -6,6 +6,11 @@ import Properties from "../core/Properties";
 import https from "https";
 import { shell } from "electron";
 import { FFMPEG_URLS, MACOS_FFPROBE_URLS, SERVER_JS_URL } from "../constants";
+import { resolveContainedPath, sanitizeHttpsUrl, validateArchiveEntries } from "./Security";
+
+const BINARY_NAME_RE = /^[a-zA-Z0-9._-]+$/;
+const SERVER_VERSION_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const MAX_REDIRECTS = 10;
 
 class StreamingServer {
     private static logger = getLogger("StreamingServer");
@@ -75,12 +80,13 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
 
     // Check if system ffmpeg/ffprobe are available and working
     private static getSystemBinaryPath(binary: string): string | null {
+        if (!BINARY_NAME_RE.test(binary)) return null;
         if (this.systemBinaryCache.has(binary)) return this.systemBinaryCache.get(binary)!;
         let found: string | null = null;
         try {
             // cmd.exe has no `which`; `where` lists every match, the first one is what runs
-            const lookup = process.platform === "win32" ? `where ${binary}` : `which ${binary}`;
-            const result = execSync(lookup, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+            const lookupCmd = process.platform === "win32" ? "where" : "which";
+            const result = execFileSync(lookupCmd, [binary], { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
             const path = result.split(/\r?\n/)[0].trim();
             if (path && existsSync(path)) {
                 if (this.canRun(path)) {
@@ -138,20 +144,36 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
     }
 
     public static async downloadFile(url: string, dest: string): Promise<void> {
+        const initialUrl = sanitizeHttpsUrl(url);
+        if (!initialUrl) throw new Error(`Refusing non-HTTPS download URL: ${url}`);
+
         return new Promise((resolve, reject) => {
             const file = createWriteStream(dest);
 
-            const request = (downloadUrl: string) => {
+            const request = (downloadUrl: string, hop: number) => {
+                if (hop > MAX_REDIRECTS) {
+                    file.close();
+                    reject(new Error(`Too many redirects downloading ${url}`));
+                    return;
+                }
                 https.get(downloadUrl, { headers: { "User-Agent": "dxbi" } }, (res) => {
                     // Handle redirects (GitHub releases use redirects)
                     if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-                        const redirectUrl = new URL(res.headers.location, downloadUrl).toString();
-                        this.logger.info(`Following redirect to: ${redirectUrl}`);
-                        request(redirectUrl);
+                        res.resume();
+                        const resolved = new URL(res.headers.location, downloadUrl).toString();
+                        const safeRedirect = sanitizeHttpsUrl(resolved);
+                        if (!safeRedirect) {
+                            file.close();
+                            reject(new Error(`Refusing non-HTTPS redirect: ${resolved}`));
+                            return;
+                        }
+                        this.logger.info(`Following redirect to: ${safeRedirect}`);
+                        request(safeRedirect, hop + 1);
                         return;
                     }
 
                     if (res.statusCode !== 200) {
+                        res.resume();
                         file.close();
                         reject(new Error(`Failed to download ${url}: HTTP ${res.statusCode}`));
                         return;
@@ -171,7 +193,7 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
                 });
             };
 
-            request(url);
+            request(initialUrl, 0);
         });
     }
 
@@ -179,6 +201,7 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
     public static async downloadAndExtractFFmpeg(targetDir: string = this.streamingServerDir): Promise<boolean> {
         const archiveUrl = this.getFFmpegUrl();
         const archivePath = join(targetDir, (process.platform == "win32" || process.platform == "darwin") ? "ffmpeg-release.zip" : "ffmpeg-release.tar.xz");
+        const ffprobeArchivePath = join(targetDir, "ffprobe-release.zip");
 
         const ffmpegPath = process.platform == "win32"
             ? join(targetDir, "ffmpeg.exe")
@@ -193,43 +216,50 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
             this.logger.info("FFmpeg archive downloaded. Extracting...");
 
             if (process.platform === "linux") {
-                // Extract tar.xz archive
-                // First, list contents to find the directory name
-                const listOutput = execSync(`tar -tf "${archivePath}" | head -1`, { encoding: "utf8" });
-                const extractDir = listOutput.trim().split("/")[0];
+                // List and validate every tar entry before extraction (prevents tar-slip)
+                const listOutput = execFileSync("tar", ["-tf", archivePath], { encoding: "utf8" });
+                const entries = listOutput.split(/\r?\n/).filter(Boolean);
+                validateArchiveEntries(entries);
+                const extractDir = entries[0]?.split("/")[0] || "";
+                const extractedDir = resolveContainedPath(targetDir, extractDir);
+                if (!extractedDir) {
+                    throw new Error(`Unsafe top-level directory in FFmpeg archive: ${extractDir}`);
+                }
 
-                // Extract the archive
-                execSync(`tar -xf "${archivePath}" -C "${targetDir}"`, { encoding: "utf8" });
+                // Extract the archive without invoking a shell
+                execFileSync("tar", ["-xf", archivePath, "-C", targetDir], { encoding: "utf8" });
 
-                // Move ffmpeg and ffprobe to the streamingserver directory
-                const extractedDir = join(targetDir, extractDir);
-                execSync(`mv "${join(extractedDir, "ffmpeg")}" "${ffmpegPath}"`, { encoding: "utf8" });
-                execSync(`mv "${join(extractedDir, "ffprobe")}" "${ffprobePath}"`, { encoding: "utf8" });
+                // Move ffmpeg and ffprobe to the streamingserver directory using Node fs APIs
+                renameSync(join(extractedDir, "ffmpeg"), ffmpegPath);
+                renameSync(join(extractedDir, "ffprobe"), ffprobePath);
 
                 // Set executable permissions
                 chmodSync(ffmpegPath, 0o755);
                 chmodSync(ffprobePath, 0o755);
 
                 // Cleanup: remove extracted directory and archive
-                execSync(`rm -rf "${extractedDir}"`, { encoding: "utf8" });
+                rmSync(extractedDir, { recursive: true, force: true });
                 unlinkSync(archivePath);
 
                 this.logger.info("FFmpeg and FFprobe extracted successfully.");
                 return true;
             } else if (process.platform === "darwin") {
-                // Handle macOS zip file
-                execSync(`unzip -o "${archivePath}" -d "${targetDir}"`, { encoding: "utf8" });
+                // Validate macOS zip entries before extraction (prevents zip-slip)
+                const ffmpegList = execFileSync("unzip", ["-Z1", archivePath], { encoding: "utf8" });
+                validateArchiveEntries(ffmpegList.split(/\r?\n/).filter(Boolean));
+                execFileSync("unzip", ["-o", archivePath, "-d", targetDir], { encoding: "utf8" });
                 chmodSync(ffmpegPath, 0o755);
                 unlinkSync(archivePath);
 
                 this.logger.info(`FFmpeg extracted successfully. Downloading FFprobe from ${this.getMacOSFFprobeUrl()}...`);
 
-                const ffprobeArchivePath = join(targetDir, "ffprobe-release.zip");
                 await this.downloadFile(this.getMacOSFFprobeUrl(), ffprobeArchivePath);
                 this.logger.info("FFprobe archive downloaded. Extracting...");
                 
-                // Extract ffprobe
-                execSync(`unzip -o "${ffprobeArchivePath}" -d "${targetDir}"`, { encoding: "utf8" });
+                // Validate and extract ffprobe without invoking a shell
+                const ffprobeList = execFileSync("unzip", ["-Z1", ffprobeArchivePath], { encoding: "utf8" });
+                validateArchiveEntries(ffprobeList.split(/\r?\n/).filter(Boolean));
+                execFileSync("unzip", ["-o", ffprobeArchivePath, "-d", targetDir], { encoding: "utf8" });
                 chmodSync(ffprobePath, 0o755);
                 unlinkSync(ffprobeArchivePath);
                 return true;
@@ -237,6 +267,15 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
                 // Extract Windows zip archive with built-in System32\tar.exe (avoids external extractors)
                 const systemTar = join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
                 const tarBin = existsSync(systemTar) ? systemTar : "tar.exe";
+
+                // Validate archive member paths before extracting
+                const listOutput = execFileSync(tarBin, ["-tf", archivePath], {
+                    windowsHide: true,
+                    stdio: ["ignore", "pipe", "pipe"],
+                    encoding: "utf8",
+                });
+                validateArchiveEntries(listOutput.split(/\r?\n/).filter(Boolean));
+
                 execFileSync(tarBin, ["-xf", archivePath, "-C", targetDir], {
                     windowsHide: true,
                     stdio: ["ignore", "ignore", "pipe"],
@@ -244,7 +283,11 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
                 });
 
                 // The archive unpacks into a folder named like the archive (win64 or winarm64 build)
-                const extDir = join(targetDir, basename(new URL(archiveUrl).pathname, ".zip"));
+                const extDirName = basename(new URL(archiveUrl).pathname, ".zip");
+                const extDir = resolveContainedPath(targetDir, extDirName);
+                if (!extDir) {
+                    throw new Error(`Unsafe extracted folder name: ${extDirName}`);
+                }
                 const ffmpegSource = join(extDir, "bin", "ffmpeg.exe");
                 const ffprobeSource = join(extDir, "bin", "ffprobe.exe");
                 const extracted = existsSync(ffmpegSource) && existsSync(ffprobeSource);
@@ -270,6 +313,9 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
             // Cleanup on failure
             if (existsSync(archivePath)) {
                 try { unlinkSync(archivePath); } catch {}
+            }
+            if (existsSync(ffprobeArchivePath)) {
+                try { unlinkSync(ffprobeArchivePath); } catch {}
             }
             return false;
         }
@@ -394,14 +440,29 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
     }
 
     private static async fetchText(url: string): Promise<string> {
+        const initialUrl = sanitizeHttpsUrl(url);
+        if (!initialUrl) throw new Error(`Refusing non-HTTPS fetch URL: ${url}`);
+
         return new Promise((resolve, reject) => {
-            const request = (fetchUrl: string) => {
+            const request = (fetchUrl: string, hop: number) => {
+                if (hop > MAX_REDIRECTS) {
+                    reject(new Error(`Too many redirects fetching ${url}`));
+                    return;
+                }
                 https.get(fetchUrl, { headers: { "User-Agent": "dxbi" } }, (res) => {
                     if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-                        request(new URL(res.headers.location, fetchUrl).toString());
+                        res.resume();
+                        const resolved = new URL(res.headers.location, fetchUrl).toString();
+                        const safeRedirect = sanitizeHttpsUrl(resolved);
+                        if (!safeRedirect) {
+                            reject(new Error(`Refusing non-HTTPS redirect: ${resolved}`));
+                            return;
+                        }
+                        request(safeRedirect, hop + 1);
                         return;
                     }
                     if (res.statusCode !== 200) {
+                        res.resume();
                         reject(new Error(`HTTP ${res.statusCode}`));
                         return;
                     }
@@ -410,7 +471,7 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
                     res.on('end', () => resolve(data));
                 }).on("error", err => reject(err));
             };
-            request(url);
+            request(initialUrl, 0);
         });
     }
 
@@ -422,8 +483,13 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
             this.logger.info("Checking for server.js updates...");
             const tomlContent = await this.fetchText("https://raw.githubusercontent.com/Stremio/stremio-service/refs/heads/master/Cargo.toml");
             const match = tomlContent.match(/\[package\.metadata\.server\][\s\S]*?version\s*=\s*"([^"]+)"/);
-            if (match) latestVersion = match[1];
-            else this.logger.warn("Could not extract server.js version from Cargo.toml");
+            if (match && SERVER_VERSION_RE.test(match[1])) {
+                latestVersion = match[1];
+            } else if (match) {
+                this.logger.warn(`Ignoring invalid server.js version in Cargo.toml: ${match[1]}`);
+            } else {
+                this.logger.warn("Could not extract server.js version from Cargo.toml");
+            }
         } catch (error) {
             this.logger.warn("Couldn't check the latest server.js version: " + error);
         }

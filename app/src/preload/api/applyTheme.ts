@@ -3,17 +3,29 @@ import { getLogger } from "../../utils/logger";
 import { STORAGE_KEYS } from "../../constants";
 import { alertAPI } from "./alert";
 import ExtractMetaData from "../../utils/ExtractMetaData";
-import { join } from "path";
+import { resolveContainedPath } from "../../utils/Security";
+import { existsSync } from "fs";
+import { pathToFileURL } from "url";
 
 const logger = getLogger("applyThemeAPI");
 
 export const applyThemeAPI = {
     applyTheme: async (theme: string) => {
+        if (typeof theme !== "string" || !theme) {
+            logger.warn("Refusing to apply empty or invalid theme name.");
+            return;
+        }
         logger.info("Attempting to apply " + theme);
 
+        let resolvedThemePath: string | null = null;
         if (theme !== "Default") {
-            const themePath = join(Properties.themesPath, theme);
-            const themeMetaData = ExtractMetaData.extractMetadataFromFile(themePath);
+            resolvedThemePath = resolveContainedPath(Properties.themesPath, theme);
+            if (!resolvedThemePath || !existsSync(resolvedThemePath)) {
+                logger.warn(`Refusing to apply invalid or missing theme: ${theme}`);
+                return;
+            }
+
+            const themeMetaData = ExtractMetaData.extractMetadataFromFile(resolvedThemePath);
 
             if (themeMetaData && themeMetaData.requirements && themeMetaData.requirements.length > 0) {
                 const enabledPlugins: string[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS) || "[]");
@@ -40,11 +52,11 @@ export const applyThemeAPI = {
             activeThemeElement.remove();
         }
 
-        if (theme !== "Default") {      
+        if (theme !== "Default" && resolvedThemePath) {      
             const themeElement = document.createElement("link");
             themeElement.id = "activeTheme";
             themeElement.rel = "stylesheet";
-            themeElement.href = `${Properties.themesPath}/${theme}`;
+            themeElement.href = pathToFileURL(resolvedThemePath).toString();
 
             document.head.appendChild(themeElement);
         }

@@ -59,9 +59,10 @@ export function veraAdultTitleMarked(meta) {
 export function veraAdultTitleClass(meta) {
   if (!meta || typeof meta !== "object" || Array.isArray(meta)) return "unknown";
   if (veraAdultTitleMarked(meta)) return "adult";
-  // (a stub such as { id, type, name: "" } from a lookup that found nothing says nothing about the title)
+  // (a stub such as { id, type, name: "", genres: [] } from a lookup that found nothing says nothing about the title)
   const named = typeof meta.name === "string" && meta.name.trim() !== "";
-  return named || Array.isArray(meta.genres) ? "clean" : "unknown";
+  const hasGenre = Array.isArray(meta.genres) && meta.genres.some((g) => String(g || "").trim() !== "");
+  return named || hasGenre ? "clean" : "unknown";
 }
 
 export function veraAdultVerdict({ allowAdult = false, title = "unknown", marked = false } = {}) {

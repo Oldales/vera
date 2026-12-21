@@ -1,5 +1,6 @@
 import ModManager from "../../../core/ModManager";
 import Helpers from "../../../utils/Helpers";
+import { sanitizeHttpsUrl } from "../../../utils/Security";
 import { getModsTabTemplate } from "../../../components/marketplace-tab/marketplaceTab";
 import { getModItemTemplate } from "../../../components/marketplace-item/marketplaceItem";
 import { getBackButton } from "../../../components/back-btn/backBtn";
@@ -43,33 +44,37 @@ export async function browseMods(): Promise<void> {
     const modsList = document.getElementById("mods-list");
     if (!modsList) return;
     
-    for (const plugin of mods.plugins as any[]) {
-        const installed = ModManager.isPluginInstalled(Helpers.getFileNameFromUrl(plugin.download));
-        const template = await getModItemTemplate(plugin, "Plugin", installed);
+    for (const plugin of (mods.plugins as any[]) || []) {
+        const safeDownload = sanitizeHttpsUrl(plugin?.download);
+        if (!safeDownload) continue;
+        const installed = ModManager.isPluginInstalled(Helpers.getFileNameFromUrl(safeDownload));
+        const template = await getModItemTemplate({ ...plugin, download: safeDownload }, "Plugin", installed);
         modsList.insertAdjacentHTML("beforeend", template);
     }
 
-    for (const theme of mods.themes as any[]) {
-        const installed = ModManager.isThemeInstalled(Helpers.getFileNameFromUrl(theme.download));
-        const template = await getModItemTemplate(theme, "Theme", installed);
+    for (const theme of (mods.themes as any[]) || []) {
+        const safeDownload = sanitizeHttpsUrl(theme?.download);
+        if (!safeDownload) continue;
+        const installed = ModManager.isThemeInstalled(Helpers.getFileNameFromUrl(safeDownload));
+        const template = await getModItemTemplate({ ...theme, download: safeDownload }, "Theme", installed);
         modsList.insertAdjacentHTML("beforeend", template);
     }
     
     const actionBtns = document.querySelectorAll(".modActionBtn");
     actionBtns.forEach((btn) => {
         btn.addEventListener("click", () => {
-            const link = btn.getAttribute("data-link");
+            const safeLink = sanitizeHttpsUrl(btn.getAttribute("data-link"));
             const type = btn.getAttribute("data-type")?.toLowerCase() as "plugin" | "theme";
-            if (!link || !type) return;
+            if (!safeLink || (type !== "plugin" && type !== "theme")) return;
             
             if (btn.getAttribute("title") === "Install") {
-                ModManager.downloadMod(link, type);
+                ModManager.downloadMod(safeLink, type);
                 btn.classList.remove(CLASSES.INSTALL_BUTTON);
                 btn.classList.add(CLASSES.UNINSTALL_BUTTON);
                 btn.setAttribute("title", "Uninstall");
                 if (btn.childNodes[1]) btn.childNodes[1].textContent = "Uninstall";
             } else {
-                modController.removeModUI(Helpers.getFileNameFromUrl(link), type);
+                modController.removeModUI(Helpers.getFileNameFromUrl(safeLink), type);
                 btn.classList.remove(CLASSES.UNINSTALL_BUTTON);
                 btn.classList.add(CLASSES.INSTALL_BUTTON);
                 btn.setAttribute("title", "Install");

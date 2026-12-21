@@ -395,3 +395,111 @@ describe("the party's problem log and phone toasts", () => {
     assert.ok(partyInfo > desktopOnly || desktopOnly < 0, "next to partyInfo, outside the phone/TV-only block");
   });
 });
+
+describe("Watch Party security hardening & plugin URL/CSS sanitization", () => {
+  test("Watch Party replay protection (sid, ts, monotonic n), joinedAt clamping, validState, and MQTT 16 KB cap", async () => {
+    const mqttSrc = block(plugin, "    class MqttLink {", "    // ---------------------------------------------------------------------------\n    // Party sounds");
+    const partySrc = block(plugin, "    const party = {", "    async function findStream(");
+    const closed = [];
+    const MqttLink = vm.runInNewContext(`const enc = new TextEncoder(), dec = new TextDecoder(); ${mqttSrc}\nMqttLink`, {
+      Uint8Array, TextEncoder, TextDecoder, Math, setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
+    });
+    const link = Object.create(MqttLink.prototype);
+    link.buf = new Uint8Array(0);
+    link.ws = { close() { closed.push(true); } };
+    link.handle = () => {};
+    // Packet chunk exceeding 16 KB must close socket and clear buffer.
+    link.receive(new Uint8Array(16385));
+    assert.equal(closed.length, 1);
+    assert.equal(link.buf.length, 0);
+    // Remaining-length header declaring > 16 KB must also close socket before buffering.
+    link.receive(new Uint8Array([0x30, 0x81, 0x81, 0x01]));
+    assert.equal(closed.length, 2);
+
+    const handled = [];
+    const published = [];
+    const party = vm.runInNewContext(`
+      const randomId = (n) => "r" + String(n) + Math.random().toString(16).slice(2, 6);
+      const seal = async (_k, obj) => obj;
+      const unseal = async (_k, obj) => obj;
+      const enc = new TextEncoder();
+      const note = () => {};
+      const ui = { toast() {}, render() {}, hideJoining() {}, showJoining() {}, reaction() {} };
+      const store = { get() { return null; }, set() {} };
+      const local = { inPlayer: () => false, videoId: () => null, media: null, video: null };
+      ${partySrc}
+      party
+    `, {
+      partyRules: rules, Map, Set, Date, Math, Number, String, Array, Object, JSON, Uint8Array, TextEncoder,
+      setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {},
+    });
+    party.key = "k";
+    party.me = "me-id";
+    party.sid = "my-sid";
+    party.startedAt = Date.now();
+    party.joinedAt = party.startedAt;
+    party.links = [{ publish: (b) => published.push(b) }];
+    party.handle = (m) => handled.push(m);
+
+    await party.send({ type: "chat", text: "hi" });
+    assert.equal(published.length, 1);
+    assert.equal(published[0].v, 1);
+    assert.equal(published[0].sid, "my-sid");
+    assert.equal(typeof published[0].ts, "number");
+    assert.equal(published[0].n, 1);
+
+    const now = Date.now();
+    // Fresh v1 frame accepted
+    await party.receive({ v: 1, from: "p1", sid: "s1", ts: now, n: 1, type: "chat", text: "one" });
+    assert.equal(handled.length, 1);
+    // Replayed / non-monotonic sequence rejected
+    await party.receive({ v: 1, from: "p1", sid: "s1", ts: now, n: 1, type: "chat", text: "dup" });
+    await party.receive({ v: 1, from: "p1", sid: "s1", ts: now, n: 0, type: "chat", text: "zero" });
+    assert.equal(handled.length, 1);
+    // Stale (>120s) or future (>120s) ts rejected
+    await party.receive({ v: 1, from: "p1", sid: "s1", ts: now - 130000, n: 2, type: "chat", text: "stale" });
+    await party.receive({ v: 1, from: "p1", sid: "s1", ts: now + 130000, n: 3, type: "chat", text: "future" });
+    // v1 frame missing sid or ts rejected
+    await party.receive({ v: 1, from: "p1", ts: now, n: 4, type: "chat", text: "nosid" });
+    await party.receive({ v: 1, from: "p1", sid: "s1", n: 5, type: "chat", text: "nots" });
+    assert.equal(handled.length, 1);
+    // Next monotonic sequence accepted
+    await party.receive({ v: 1, from: "p1", sid: "s1", ts: now, n: 2, type: "chat", text: "two" });
+    assert.equal(handled.length, 2);
+
+    // Backdated joinedAt is clamped to local firstSeen / startedAt so peer cannot hijack stand-in host.
+    const { p } = party.peer({ from: "mallory", name: "Mallory", joinedAt: 1 });
+    assert.ok(p.joinedAt >= party.startedAt && p.joinedAt >= p.firstSeen, "joinedAt clamped >= firstSeen/startedAt");
+
+    // validState enforces poster scheme, waitFor array, and media string bounds.
+    const goodState = { rev: 1, by: "p1", at: now, t: 0, playing: true, media: { type: "movie", metaId: "tt1", videoId: "tt1", poster: "https://img.test/p.jpg" }, waitFor: ["Alice"] };
+    assert.equal(party.validState(goodState), true);
+    assert.equal(party.validState({ ...goodState, media: { ...goodState.media, poster: "javascript:alert(1)" } }), false);
+    assert.equal(party.validState({ ...goodState, media: { ...goodState.media, poster: "http://img.test/p.jpg" } }), false);
+    assert.equal(party.validState({ ...goodState, waitFor: "not-an-array" }), false);
+    assert.equal(party.validState({ ...goodState, media: { ...goodState.media, type: "x".repeat(40) } }), false);
+    assert.equal(party.validState({ ...goodState, media: { ...goodState.media, metaId: "" } }), false);
+    assert.match(plugin, /<img src="\$\{esc\(media\.poster\)\}" referrerpolicy="no-referrer" alt="">/);
+  });
+
+  test("safeHttpUrl, safeCssUrl, Reviews hrefs, airing and upNext sanitize dangerous URLs", () => {
+    const helpersSrc = block(plugin, "  function safeHttpUrl(value) {", "  const hero = {");
+    const { safeHttpUrl, safeCssUrl } = vm.runInNewContext(`${helpersSrc}\n({ safeHttpUrl, safeCssUrl })`, { URL });
+    assert.equal(safeHttpUrl("https://en.wikipedia.org/wiki/Arrival"), "https://en.wikipedia.org/wiki/Arrival");
+    assert.equal(safeHttpUrl("javascript:alert(1)"), null);
+    assert.equal(safeHttpUrl("data:text/html,<script>alert(1)</script>"), null);
+    assert.equal(safeCssUrl("https://img.test/ok.jpg"), "https://img.test/ok.jpg");
+    assert.equal(safeCssUrl("http://img.test/ok.jpg", { httpsOnly: true }), null);
+    assert.equal(safeCssUrl("https://img.test/a')%3Bbackground:url(https://evil"), null);
+    assert.equal(safeCssUrl("https://img.test/a\"b"), null);
+    assert.equal(safeCssUrl("https://img.test/a\\b"), null);
+    assert.equal(safeCssUrl("https://img.test/a b"), null);
+    assert.equal(safeCssUrl("javascript:alert(1)"), null);
+    // Verify airing, upNext, and Reviews use safeCssUrl / safeHttpUrl in dxbi.plugin.js
+    assert.match(plugin, /const layers = \[out && ep\.th, backdrop\]\.map\(\(u\) => safeCssUrl\(u\)\)/);
+    assert.match(plugin, /const thumbUrl = safeCssUrl\(n\.thumbnail, \{ httpsOnly: true \}\);/);
+    assert.match(plugin, /const scoreUrl = safeHttpUrl\(s\.url\);/);
+    assert.match(plugin, /const wikiUrl = safeHttpUrl\(wiki\.url\);/);
+    assert.match(plugin, /const tmdbUrl = safeHttpUrl\(tmdb\.url\);/);
+  });
+});

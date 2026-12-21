@@ -329,12 +329,12 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
 
   test("phone and TV show the warning and preview before sending the redacted note", () => {
     const phone = read("mobile/java/com/notdxbi/dxbi/tv/phone/ui/ProfileScreen.kt");
-    assert.match(phone, /OutlinedTextField\(value = text,[\s\S]*?\n\s*Text\("Don't include passwords or keys\. It goes to Vera's owner, on Vera's own server\."/);
+    assert.match(phone, /OutlinedTextField\(value = text,[\s\S]*?\n\s*Text\("Don't include passwords or keys\. Sent to your configured sync server if remote logging is enabled\."/);
     assert.match(phone, /veraReportPreview\(text, veraDraftId\)[\s\S]*stremio\.report\(text, draft\.optString\("draftId"\)\)/);
     assert.match(read("mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), /suspend fun report\(description: String, draftId: String = ""\)[\s\S]*?JSONArray\(\)\.put\(description\)\.put\(draftId\)/);
     // (round 6: the TV goes back to the note, kept, and the dialog keeps one draft)
     assert.match(page(), /const preview = await dx\.report\.preview\(note, draftId\)[\s\S]*if \(preview\.failed\) \{ toast\(preview\.failed, 6000\); return; \}[\s\S]*buttons: \["Send report", "Edit note", "Cancel"\][\s\S]*if \(choice === 1\) \{[\s\S]*input: note,[\s\S]*continue;[\s\S]*dx\.report\.send\(note, draftId\)/);
-    assert.match(page(), /inputHint: "Don't include passwords or keys\. It goes to Vera's owner, on Vera's own server\."/);
+    assert.match(page(), /inputHint: "Don't include passwords or keys\. Sent to your configured sync server if remote logging is enabled\."/);
     // (round 6: the close keeps a retry's id and kind for a page rebuilt from it; an audio-only retry plays)
     assert.match(main("PlaybackBus.kt"), /\.put\("veraLogAttempt", stream\.optString\("veraLogAttempt"\)\)\n\s+\.put\("veraLogKind", stream\.optString\("veraLogKind"\)\)/);
     assert.match(main("PlayerActivity.kt"), /override fun onIsPlayingChanged\(isPlaying: Boolean\) \{\n[^\n]*\n\s+if \(isPlaying && !veraRendered && exo\.videoFormat == null && exo\.currentTracks\.groups\.none \{ it\.type == C\.TRACK_TYPE_VIDEO \} && stream\.optBoolean\("veraLogRetry"\)\) onRenderedFirstFrame\(\)/); // (REV 131: no video track at all, not one this device can't decode)

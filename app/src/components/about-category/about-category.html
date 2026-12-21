@@ -69,8 +69,10 @@
     <div class="heading-dYMDt">
         <div class="label-qI6Vh">VLC Path (optional)</div>
     </div>
-    <div class="content-P2T0i">
-        <input type="text" id="external-player-vlc-path" class="search-input-bAgAh text-input-hnLiz" placeholder="Auto-detect (leave empty)" value="{{ vlc_custom_path }}" style="width: 100%; padding: 0 15px; background-color: rgba(255, 255, 255, 0.08); color: white; border: 1px solid transparent; border-radius: 20px; outline: none; box-sizing: border-box; height: 42px;" />
+    <div class="content-P2T0i" style="display:flex; gap:0.6rem; align-items:center;">
+        <input type="text" id="external-player-vlc-path" readonly class="search-input-bAgAh text-input-hnLiz" placeholder="Auto-detect" value="{{ vlc_custom_path }}" style="flex:1; min-width:0; padding: 0 15px; background-color: rgba(255, 255, 255, 0.08); color: white; border: 1px solid transparent; border-radius: 20px; outline: none; box-sizing: border-box; height: 42px;" />
+        <div tabindex="0" title="Choose VLC executable" class="button-DNmYL button-container-zVLH6 button" id="external-player-vlc-choose" style="flex:0 0 auto; padding: 0 14px;">Choose</div>
+        <div tabindex="0" title="Reset VLC path to auto-detect" class="button-DNmYL button-container-zVLH6 button" id="external-player-vlc-reset" style="flex:0 0 auto; padding: 0 14px;">Reset</div>
     </div>
 </div>
 
@@ -78,8 +80,10 @@
     <div class="heading-dYMDt">
         <div class="label-qI6Vh">MPV Path (optional)</div>
     </div>
-    <div class="content-P2T0i">
-        <input type="text" id="external-player-mpv-path" class="search-input-bAgAh text-input-hnLiz" placeholder="Auto-detect (leave empty)" value="{{ mpv_custom_path }}" style="width: 100%; padding: 0 15px; background-color: rgba(255, 255, 255, 0.08); color: white; border: 1px solid transparent; border-radius: 20px; outline: none; box-sizing: border-box; height: 42px;" />
+    <div class="content-P2T0i" style="display:flex; gap:0.6rem; align-items:center;">
+        <input type="text" id="external-player-mpv-path" readonly class="search-input-bAgAh text-input-hnLiz" placeholder="Auto-detect" value="{{ mpv_custom_path }}" style="flex:1; min-width:0; padding: 0 15px; background-color: rgba(255, 255, 255, 0.08); color: white; border: 1px solid transparent; border-radius: 20px; outline: none; box-sizing: border-box; height: 42px;" />
+        <div tabindex="0" title="Choose MPV executable" class="button-DNmYL button-container-zVLH6 button" id="external-player-mpv-choose" style="flex:0 0 auto; padding: 0 14px;">Choose</div>
+        <div tabindex="0" title="Reset MPV path to auto-detect" class="button-DNmYL button-container-zVLH6 button" id="external-player-mpv-reset" style="flex:0 0 auto; padding: 0 14px;">Reset</div>
     </div>
 </div>
 

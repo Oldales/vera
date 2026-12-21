@@ -3,13 +3,14 @@ import { createServer, IncomingMessage, Server, ServerResponse } from "http";
 import { AddressInfo } from "net";
 import { randomBytes } from "crypto";
 import { createReadStream, existsSync, promises as fsp, readFileSync, statSync, writeFileSync } from "fs";
-import { basename, dirname, extname, join } from "path";
+import { basename, dirname, extname, join, resolve, sep } from "path";
 import { homedir } from "os";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { IPC_CHANNELS } from "../constants";
 import StreamingServer from "../utils/StreamingServer";
 import { getLogger } from "../utils/logger";
+import { isSafeHttpUrl, isSafeLocalPath } from "../utils/Security";
 
 const logger = getLogger("Downloads");
 
@@ -93,6 +94,107 @@ function str(v: unknown, max = 2000): string {
     return typeof v === "string" ? v.slice(0, max) : "";
 }
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const SENSITIVE_REDIRECT_HEADERS = new Set(["authorization", "cookie", "proxy-authorization"]);
+const MAX_DOWNLOAD_REDIRECTS = 10;
+
+/** Restrict torrent.server to loopback (127.0.0.1 / localhost / [::1]) HTTP(S) origins only. */
+export function normalizeTorrentServer(raw: unknown): string | null {
+    const text = typeof raw === "string" ? raw.trim() : "";
+    if (!text) return "http://127.0.0.1:11470";
+    try {
+        const parsed = new URL(text);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+        if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+        if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+        if (parsed.pathname && parsed.pathname !== "/") return null;
+        return parsed.origin;
+    } catch {
+        return null;
+    }
+}
+
+function isPathInsideDir(candidate: string, baseDir: string): boolean {
+    if (!isSafeLocalPath(candidate) || !isSafeLocalPath(baseDir)) return false;
+    const root = resolve(baseDir);
+    const target = resolve(candidate);
+    const prefix = root.endsWith(sep) ? root : root + sep;
+    return target === root || target.startsWith(prefix);
+}
+
+/** Safe net.fetch wrapper: enforces http(s)-only schemes, optional loopback restriction, and strips sensitive headers on cross-origin redirects. */
+async function safeNetFetch(
+    rawUrl: string,
+    options: {
+        method?: string;
+        headers?: Record<string, string>;
+        body?: string;
+        signal?: AbortSignal;
+        loopbackOnly?: boolean;
+        bypassCustomProtocolHandlers?: boolean;
+        maxRedirects?: number;
+    } = {},
+): Promise<{ response: Response; finalUrl: string }> {
+    const maxRedirects = options.maxRedirects ?? MAX_DOWNLOAD_REDIRECTS;
+    if (!isSafeHttpUrl(rawUrl)) {
+        throw new Error(`Refusing non-HTTP(S) download URL.`);
+    }
+    let currentUrl = new URL(rawUrl);
+    if (options.loopbackOnly && !LOOPBACK_HOSTS.has(currentUrl.hostname.toLowerCase())) {
+        throw new Error(`Refusing non-loopback streaming server URL.`);
+    }
+
+    let method = options.method || "GET";
+    let body = options.body;
+    const headers: Record<string, string> = { ...(options.headers || {}) };
+
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+        const res = await net.fetch(currentUrl.toString(), {
+            method,
+            headers,
+            body,
+            signal: options.signal,
+            redirect: "manual",
+            ...(options.bypassCustomProtocolHandlers ? { bypassCustomProtocolHandlers: true } : {}),
+        } as RequestInit);
+
+        if (res.status >= 300 && res.status < 400) {
+            const location = res.headers.get("location");
+            if (!location) return { response: res, finalUrl: currentUrl.toString() };
+            res.body?.cancel().catch(() => { /* ignore */ });
+            let nextUrl: URL;
+            try {
+                nextUrl = new URL(location, currentUrl);
+            } catch {
+                throw new Error("Invalid redirect URL.");
+            }
+            if (nextUrl.protocol !== "http:" && nextUrl.protocol !== "https:") {
+                throw new Error(`Refusing redirect to non-HTTP(S) protocol: ${nextUrl.protocol}`);
+            }
+            if (options.loopbackOnly && !LOOPBACK_HOSTS.has(nextUrl.hostname.toLowerCase())) {
+                throw new Error("Refusing redirect off loopback streaming server.");
+            }
+            if (nextUrl.origin !== currentUrl.origin) {
+                for (const key of Object.keys(headers)) {
+                    if (SENSITIVE_REDIRECT_HEADERS.has(key.toLowerCase())) {
+                        delete headers[key];
+                    }
+                }
+            }
+            if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
+                method = "GET";
+                body = undefined;
+            }
+            currentUrl = nextUrl;
+            continue;
+        }
+
+        return { response: res, finalUrl: res.url || currentUrl.toString() };
+    }
+
+    throw new Error("Too many redirects while downloading.");
+}
+
 class DownloadsImpl {
     private entries: Entry[] = [];
     private settings: Settings = { folder: defaultFolder(), quality: "ask", autoDelete: "off", parallel: 2 };
@@ -113,7 +215,15 @@ class DownloadsImpl {
         this.indexPath = join(data, "downloads.json");
         this.settingsPath = join(data, "downloads-settings.json");
         this.artDir = join(data, "download-art");
-        try { Object.assign(this.settings, JSON.parse(readFileSync(this.settingsPath, "utf8"))); } catch { /* first time */ }
+        try {
+            const loaded = JSON.parse(readFileSync(this.settingsPath, "utf8"));
+            if (loaded && typeof loaded === "object") {
+                if (isSafeLocalPath(loaded.folder)) this.settings.folder = loaded.folder.trim();
+                if (typeof loaded.quality === "string" && /^(ask|best|2160|1080|720|small)$/.test(loaded.quality)) this.settings.quality = loaded.quality;
+                if (typeof loaded.autoDelete === "string" && /^(off|finished|day)$/.test(loaded.autoDelete)) this.settings.autoDelete = loaded.autoDelete;
+                if (typeof loaded.parallel === "number" && loaded.parallel >= 1 && loaded.parallel <= 4) this.settings.parallel = Math.round(loaded.parallel);
+            }
+        } catch { /* first time */ }
         try {
             const saved = JSON.parse(readFileSync(this.indexPath, "utf8"));
             if (Array.isArray(saved)) this.entries = saved.filter((e) => e && typeof e.id === "string");
@@ -146,13 +256,18 @@ class DownloadsImpl {
         ipcMain.handle(IPC_CHANNELS.DL_LIST, () => this.list());
         ipcMain.handle(IPC_CHANNELS.DL_ADD, (_e, spec: unknown) => this.add(spec));
         ipcMain.handle(IPC_CHANNELS.DL_ACTION, (_e, action: unknown, id: unknown) => this.action(str(action), str(id)));
-        ipcMain.handle(IPC_CHANNELS.DL_SETTINGS, (_e, changes: unknown) => this.updateSettings(changes));
+        ipcMain.handle(IPC_CHANNELS.DL_SETTINGS, (_e, changes: unknown) => this.updateSettings(changes, false));
         ipcMain.handle(IPC_CHANNELS.DL_PICK_FOLDER, async (event) => {
             const win = BrowserWindow.fromWebContents(event.sender);
             const options: Electron.OpenDialogOptions = { title: "Choose where downloads go", defaultPath: this.settings.folder, properties: ["openDirectory", "createDirectory"] };
             const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
             if (result.canceled || !result.filePaths[0]) return this.publicSettings();
-            return this.updateSettings({ folder: result.filePaths[0] });
+            const picked = result.filePaths[0].trim();
+            if (!isSafeLocalPath(picked)) {
+                logger.warn(`Refusing unsafe download folder (UNC or non-local path): ${picked}`);
+                return this.publicSettings();
+            }
+            return this.updateSettings({ folder: picked }, true);
         });
     }
 
@@ -160,9 +275,10 @@ class DownloadsImpl {
         return { ...this.settings, defaultFolder: defaultFolder(), free: await this.freeSpace(this.settings.folder) };
     }
 
-    private async updateSettings(changes: unknown) {
+    private async updateSettings(changes: unknown, allowFolderChange = false) {
         const c = (changes && typeof changes === "object" ? changes : {}) as Record<string, unknown>;
-        if (typeof c.folder === "string" && c.folder.trim()) this.settings.folder = c.folder.trim();
+        if (allowFolderChange && isSafeLocalPath(c.folder)) this.settings.folder = c.folder.trim();
+        else if (!allowFolderChange && c.folder !== undefined) logger.warn("Rejected attempt to change download folder directly via DL_SETTINGS IPC.");
         if (typeof c.quality === "string" && /^(ask|best|2160|1080|720|small)$/.test(c.quality)) this.settings.quality = c.quality;
         if (typeof c.autoDelete === "string" && /^(off|finished|day)$/.test(c.autoDelete)) this.settings.autoDelete = c.autoDelete;
         if (typeof c.parallel === "number" && c.parallel >= 1 && c.parallel <= 4) this.settings.parallel = Math.round(c.parallel);
@@ -209,7 +325,11 @@ class DownloadsImpl {
         const videoId = str(s.videoId, 300) || metaId;
         const url = str(s.url, 4000);
         const t = s.torrent && typeof s.torrent === "object" ? s.torrent : null;
-        if (!metaId || (!/^https?:\/\//.test(url) && !(t && /^[a-f0-9]{40}$/i.test(str(t.infoHash))))) {
+        const safeTorrentServer = t ? normalizeTorrentServer(str(t.server)) : null;
+        if (t && !safeTorrentServer) {
+            return { ok: false, error: "Invalid streaming server address." };
+        }
+        if (!metaId || (!isSafeHttpUrl(url) && !(t && /^[a-f0-9]{40}$/i.test(str(t.infoHash))))) {
             return { ok: false, error: "That stream can't be downloaded." };
         }
         const id = `${metaId}:${videoId}`.replace(/[^\w:.-]/g, "_");
@@ -217,23 +337,27 @@ class DownloadsImpl {
         if (old && old.state !== "failed") return { ok: false, id, error: old.state === "done" ? "Already downloaded." : "Already downloading." };
         if (old) this.remove(id, false);
         const headers: Record<string, string> = {};
-        if (s.headers && typeof s.headers === "object") for (const [k, v] of Object.entries(s.headers)) if (typeof v === "string") headers[k] = v;
+        if (s.headers && typeof s.headers === "object") {
+            for (const [k, v] of Object.entries(s.headers)) {
+                if (typeof v === "string" && !/[\r\n\0]/.test(k) && !/[\r\n\0]/.test(v)) headers[k] = v;
+            }
+        }
         const entry: Entry = {
             id, type: str(s.type, 40) || "movie", metaId, videoId,
             name: str(s.name, 300) || "Untitled", episode: str(s.episode, 300),
             season: Number.isFinite(s.season) ? s.season : null, number: Number.isFinite(s.number) ? s.number : null,
-            year: str(s.year, 20), poster: str(s.poster), background: str(s.background),
+            year: str(s.year, 20), poster: isSafeHttpUrl(str(s.poster)) ? str(s.poster) : "", background: isSafeHttpUrl(str(s.background)) ? str(s.background) : "",
             quality: str(s.quality, 200), provider: str(s.provider, 200), filename: str(s.filename, 400),
             url, headers,
             torrent: t ? {
                 infoHash: str(t.infoHash).toLowerCase(),
                 fileIdx: Number.isInteger(t.fileIdx) && t.fileIdx >= 0 ? t.fileIdx : null,
                 sources: Array.isArray(t.sources) ? t.sources.filter((x: unknown) => typeof x === "string").slice(0, 60) : [],
-                server: (str(t.server) || "http://127.0.0.1:11470").replace(/\/+$/, ""),
+                server: safeTorrentServer!,
             } : null,
             link: { streamTransportUrl: str(s.link?.streamTransportUrl), metaTransportUrl: str(s.link?.metaTransportUrl) },
             file: "", size: Number(s.size) > 0 ? Number(s.size) : 0, received: 0, state: "queued", error: "",
-            subtitles: (Array.isArray(s.subtitles) ? s.subtitles : []).filter((x: any) => x && /^https?:\/\//.test(str(x.url))).slice(0, 4).map((x: any) => ({ lang: str(x.lang, 20) || "und", url: str(x.url) })),
+            subtitles: (Array.isArray(s.subtitles) ? s.subtitles : []).filter((x: any) => x && isSafeHttpUrl(str(x.url))).slice(0, 4).map((x: any) => ({ lang: str(x.lang, 20) || "und", url: str(x.url) })),
             art: {}, addedAt: Date.now(), doneAt: 0, watchedAt: 0,
         };
         this.entries.push(entry);
@@ -246,8 +370,12 @@ class DownloadsImpl {
     private action(action: string, id: string) {
         const e = this.entries.find((x) => x.id === id);
         if (action === "openFolder") {
-            if (e && e.file && existsSync(e.file)) shell.showItemInFolder(e.file);
-            else fsp.mkdir(this.settings.folder, { recursive: true }).then(() => shell.openPath(this.settings.folder)).catch(() => { /* nothing to open */ });
+            if (!isSafeLocalPath(this.settings.folder)) return false;
+            if (e && e.file && isPathInsideDir(e.file, this.settings.folder) && existsSync(e.file)) {
+                shell.showItemInFolder(e.file);
+            } else {
+                fsp.mkdir(this.settings.folder, { recursive: true }).then(() => shell.openPath(this.settings.folder)).catch(() => { /* nothing to open */ });
+            }
             return true;
         }
         if (action === "removeWatched") {
@@ -404,7 +532,12 @@ class DownloadsImpl {
         control.signal.addEventListener("abort", onAbort);
         kick();
         try {
-            const res = await net.fetch(url, { headers, signal: local.signal, redirect: "follow", bypassCustomProtocolHandlers: true } as RequestInit);
+            const { response: res, finalUrl } = await safeNetFetch(url, {
+                headers,
+                signal: local.signal,
+                loopbackOnly: Boolean(e.torrent),
+                bypassCustomProtocolHandlers: true,
+            });
             if (res.status === 416 && e.received > 0 && e.size > 0 && e.received >= e.size) return; // already whole
             if (!res.ok) {
                 const message = res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410
@@ -414,7 +547,7 @@ class DownloadsImpl {
                 throw new Error(message);
             }
             // Torrentio's "being downloaded to your debrid" and "limit reached" clips aren't the film
-            if (/\/videos\/[a-z_]+_v\d+\.mp4(\?|$)/i.test(res.url) || /torrentio\.strem\.fun\/videos\//.test(res.url)) {
+            if (/\/videos\/[a-z_]+_v\d+\.mp4(\?|$)/i.test(finalUrl) || /torrentio\.strem\.fun\/videos\//.test(finalUrl)) {
                 throw fatal("Your debrid service doesn't have this one ready yet (it's fetching it). Try again in a few minutes, or pick a stream marked Ready.");
             }
             const length = Number(res.headers.get("content-length")) || 0;
@@ -459,14 +592,20 @@ class DownloadsImpl {
     /** A torrent's file from the streaming server, which joins the swarm first */
     private async torrentUrl(e: Entry, signal: AbortSignal): Promise<string> {
         const t = e.torrent!;
+        const serverOrigin = normalizeTorrentServer(t.server);
+        if (!serverOrigin) {
+            throw Object.assign(new Error("Refusing non-loopback streaming server URL."), { fatal: true });
+        }
         const sources = t.sources.length ? t.sources : [`dht:${t.infoHash}`];
         let info: any = null;
         try {
-            const res = await net.fetch(`${t.server}/${t.infoHash}/create`, {
+            const { response: res } = await safeNetFetch(`${serverOrigin}/${t.infoHash}/create`, {
                 method: "POST",
                 headers: { "content-type": "application/json" },
                 body: JSON.stringify({ torrent: { infoHash: t.infoHash }, peerSearch: { sources, min: 40, max: 200 }, guessFileIdx: {} }),
                 signal,
+                loopbackOnly: true,
+                maxRedirects: 0,
             });
             info = res.ok ? await res.json().catch(() => null) : null;
         } catch (err: any) {
@@ -480,7 +619,7 @@ class DownloadsImpl {
             t.fileIdx = best;
             if (!e.filename && info.files[best].name) e.filename = String(info.files[best].name);
         }
-        return `${t.server}/${t.infoHash}/${t.fileIdx ?? 0}`;
+        return `${serverOrigin}/${t.infoHash}/${t.fileIdx ?? 0}`;
     }
 
     private measure(e: Entry): void {
@@ -514,9 +653,9 @@ class DownloadsImpl {
         const used = new Set<string>();
         for (const s of e.subtitles) {
             if (s.file && existsSync(s.file)) continue;
-            if (!s.url) continue;
+            if (!s.url || !isSafeHttpUrl(s.url)) continue;
             try {
-                const res = await net.fetch(s.url, { signal: AbortSignal.timeout(20000) });
+                const { response: res } = await safeNetFetch(s.url, { signal: AbortSignal.timeout(20000), bypassCustomProtocolHandlers: true });
                 if (!res.ok) continue;
                 const text = await res.text();
                 if (!text.trim()) continue;
@@ -573,9 +712,9 @@ class DownloadsImpl {
         await fsp.mkdir(this.artDir, { recursive: true });
         for (const kind of ["poster", "background"] as const) {
             const url = e[kind];
-            if (!/^https?:\/\//.test(url)) continue;
+            if (!isSafeHttpUrl(url)) continue;
             try {
-                const res = await net.fetch(url, { signal: AbortSignal.timeout(20000) });
+                const { response: res } = await safeNetFetch(url, { signal: AbortSignal.timeout(20000), bypassCustomProtocolHandlers: true });
                 if (!res.ok) continue;
                 const file = join(this.artDir, `${e.id.replace(/[^\w.-]/g, "_")}-${kind}.jpg`);
                 await fsp.writeFile(file, Buffer.from(await res.arrayBuffer()));

@@ -37,24 +37,26 @@ concurrency:
   group: vera-catalog-sync
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   sync:
+    if: github.event_name != 'schedule' || vars.VERA_CATALOG_SYNC == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     permissions:
       contents: read
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-      TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
       D1_DB_NAME: vera-catalog
       R2_BUCKET: vera-catalog-blobs
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -117,6 +119,8 @@ jobs:
         shell: bash
         env:
           SYNC_MODE: ${{ steps.cfg.outputs.mode }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           mkdir -p .catalog-cache
@@ -149,16 +153,23 @@ jobs:
         shell: bash
         env:
           NODE_OPTIONS: "--max-old-space-size=4096"
+          SYNC_MODE: ${{ steps.cfg.outputs.mode }}
+          MAX_HYDRATE: ${{ steps.cfg.outputs.max_hydrate }}
+          LIMIT: ${{ steps.cfg.outputs.limit }}
+          MAX_D1_WRITES: ${{ steps.cfg.outputs.max_d1_writes }}
+          DRY_RUN: ${{ steps.cfg.outputs.dry_run }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
         run: |
           mkdir -p .catalog-cache .catalog-out
           ARGS=(
-            "--mode=${{ steps.cfg.outputs.mode }}"
+            "--mode=$SYNC_MODE"
             "--out=.catalog-out"
             "--cache=.catalog-cache/tmdb-cache.sqlite"
             "--movie-min-votes=2000"
             "--tv-min-votes=750"
-            "--max-hydrate=${{ steps.cfg.outputs.max_hydrate }}"
-            "--limit=${{ steps.cfg.outputs.limit }}"
+            "--max-hydrate=$MAX_HYDRATE"
+            "--limit=$LIMIT"
           )
           if [ -f .catalog-cache/latest-hashes.json ]; then
             ARGS+=("--prev-hashes=.catalog-cache/latest-hashes.json")
@@ -166,10 +177,10 @@ jobs:
           if [ -f .catalog-cache/catalog.sqlite ]; then
             ARGS+=("--prev-db=.catalog-cache/catalog.sqlite")
           fi
-          if [ "${{ steps.cfg.outputs.max_d1_writes }}" != "0" ]; then
-            ARGS+=("--max-d1-writes=${{ steps.cfg.outputs.max_d1_writes }}")
+          if [ "$MAX_D1_WRITES" != "0" ]; then
+            ARGS+=("--max-d1-writes=$MAX_D1_WRITES")
           fi
-          if [ "${{ steps.cfg.outputs.dry_run }}" = "true" ] && [ "${{ steps.cfg.outputs.limit }}" = "0" ]; then
+          if [ "$DRY_RUN" = "true" ] && [ "$LIMIT" = "0" ]; then
             ARGS+=("--limit=100")
           fi
           node tools/catalog-builder/build.mjs "${ARGS[@]}"
@@ -189,6 +200,9 @@ jobs:
       - name: Upload changed R2 data shards
         if: steps.cfg.outputs.dry_run != 'true' && steps.cfg.outputs.mode == 'full'
         shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           if node -e 'const s = JSON.parse(require("fs").readFileSync(".catalog-out/summary.json","utf8")); process.exit(s.r2Updated ? 0 : 1);'; then
@@ -205,6 +219,9 @@ jobs:
       - name: Apply D1 schema & delta SQL chunks
         if: steps.cfg.outputs.dry_run != 'true'
         shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           npx wrangler@4.154.0 d1 execute "$D1_DB_NAME" --file=tools/catalog-worker/schema.sql --remote
@@ -216,6 +233,9 @@ jobs:
       - name: Persist updated hashes & caches to R2 (post-D1 success only)
         if: steps.cfg.outputs.dry_run != 'true'
         shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           npx wrangler@4.154.0 r2 object put "$R2_BUCKET/snapshots/latest-hashes.json" --file .catalog-out/latest-hashes.json --content-type application/json --remote

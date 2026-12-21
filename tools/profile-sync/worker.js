@@ -932,11 +932,51 @@ const ALLOWED_ORIGINS = new Set([
   "https://beta.vera-web-cxg.pages.dev",
 ]);
 
+function normalizeRateLimitIp(raw, fallback = "unknown") {
+  let s = typeof raw === "string" ? raw.trim() : "";
+  if (!s) return fallback;
+  if (s.startsWith("[") && s.endsWith("]")) s = s.slice(1, -1);
+  const zone = s.indexOf("%");
+  if (zone >= 0) s = s.slice(0, zone);
+  if (!s.includes(":")) return s;
+  let addr = s.toLowerCase();
+  const lastColon = addr.lastIndexOf(":");
+  const tail = addr.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const octets = tail.split(".");
+    if (octets.length !== 4 || octets.some(o => !/^\d{1,3}$/.test(o) || Number(o) > 255)) return addr;
+    const hi = ((Number(octets[0]) << 8) | Number(octets[1])).toString(16);
+    const lo = ((Number(octets[2]) << 8) | Number(octets[3])).toString(16);
+    addr = addr.slice(0, lastColon + 1) + hi + ":" + lo;
+  }
+  const halves = addr.split("::");
+  if (halves.length > 2) return addr;
+  let groups;
+  if (halves.length === 2) {
+    const left = halves[0] ? halves[0].split(":") : [];
+    const right = halves[1] ? halves[1].split(":") : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 0) return addr;
+    groups = [...left, ...Array(missing).fill("0"), ...right];
+  } else {
+    groups = addr.split(":");
+  }
+  if (groups.length !== 8 || groups.some(g => !/^[0-9a-f]{1,4}$/.test(g))) return addr;
+  const nums = groups.map(g => parseInt(g, 16));
+  // Preserve distinct IPv4-mapped IPv6 clients (::ffff:a.b.c.d) as IPv4 so they don't collide in 0:0:0:0::/64.
+  if (nums[0] === 0 && nums[1] === 0 && nums[2] === 0 && nums[3] === 0 && nums[4] === 0 && nums[5] === 0xffff) {
+    return `${nums[6] >> 8}.${nums[6] & 255}.${nums[7] >> 8}.${nums[7] & 255}`;
+  }
+  return `${nums.slice(0, 4).map(n => n.toString(16)).join(":")}::/64`;
+}
+
 function headers(request, status = 200) {
   const origin = request.headers.get("Origin") || "";
   const allowOrigin = ALLOWED_ORIGINS.has(origin) ? origin : "https://web.stremio.com";
   return {
     "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
     ...(new URL(request.url).protocol === "https:" ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
     "Access-Control-Allow-Origin": allowOrigin, "Vary": "Origin",
     "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization",
@@ -1252,10 +1292,11 @@ async function share(request, env, account, email) {
           .bind(account, name, v, now, name !== previous?.name || !same(shareSetup(setup), shareSetup(last)) ? 1 : 0,
             previous?.rev || 0, previous?.v ?? "", previous?.name ?? "").run();
         const [row] = await rows("SELECT rev FROM share_offers WHERE owner = ? AND name = ? AND v = ?", account, name, v);
-        return row ? reply(request, 200, { ok: true, rev: row.rev, hasKeys: !!shareLiveKeys(setup), shareKeys: !!setup.shareKeys }) : stale();
+        return row ? reply(request, 200, { ok: true, rev: row.rev, hasKeys: allowShareCredentials && !!shareLiveKeys(setup), shareKeys: allowShareCredentials && !!setup.shareKeys }) : stale();
       }
       case "code": {
-        const [offer] = await rows("SELECT " + shareHasKeysSQL + " AS has_keys FROM share_offers WHERE owner = ? AND rev = ? " +
+        if (!allowShareCredentials && body.hasKeys === true) return credentialsDisabled();
+        const [offer] = await rows("SELECT " + (allowShareCredentials ? shareHasKeysSQL : "0") + " AS has_keys FROM share_offers WHERE owner = ? AND rev = ? " +
           "AND json_array_length(v, '$.addons') > 0", account, rev);
         if (!offer) return reply(request, 409, { error: "Your setup wasn't saved for sharing. Try again.", reason: "changed" });
         if (typeof body.hasKeys === "boolean" && body.hasKeys !== !!offer.has_keys) {
@@ -1265,18 +1306,21 @@ async function share(request, env, account, email) {
         if (links.n >= SHARE_MAX_LINKS) return reply(request, 409, { error: `You share with ${SHARE_MAX_LINKS} accounts already: stop sharing with one first.` });
         for (let attempt = 0; attempt < 4; attempt++) {
           const code = shareNewCode();
-          const result = await db.batch([
+          const stmts = [
             db.prepare("INSERT OR IGNORE INTO share_codes(code, owner, made, expires) SELECT ?, owner, ?, ? FROM share_offers " +
-              "WHERE owner = ? AND rev = ? AND json_array_length(v, '$.addons') > 0 AND (" + shareHasKeysSQL + ") = ?")
+              "WHERE owner = ? AND rev = ? AND json_array_length(v, '$.addons') > 0 AND (" + (allowShareCredentials ? shareHasKeysSQL : "0") + ") = ?")
               .bind(code, now, now + SHARE_CODE_AGE, account, rev, offer.has_keys),
-            db.prepare("INSERT INTO share_key_codes(code, enabled) SELECT ?, " +
-              "CASE WHEN json_extract(v, '$.shareKeys') = 1 AND json_type(v, '$.keys') = 'object' THEN 1 ELSE 0 END " +
-              "FROM share_offers WHERE owner = ? AND changes() = 1").bind(code, account),
+            ...(allowShareCredentials ? [
+              db.prepare("INSERT INTO share_key_codes(code, enabled) SELECT ?, " +
+                "CASE WHEN json_extract(v, '$.shareKeys') = 1 AND json_type(v, '$.keys') = 'object' THEN 1 ELSE 0 END " +
+                "FROM share_offers WHERE owner = ? AND changes() = 1").bind(code, account),
+            ] : []),
             db.prepare("DELETE FROM share_codes WHERE owner = ? AND used_by IS NULL AND code <> ? AND changes() = 1")
               .bind(account, code),
-          ]);
+          ];
+          const result = await db.batch(stmts);
           if (Number(result[0].meta.changes) === 1) return reply(request, 200, { code, expires: now + SHARE_CODE_AGE, now });
-          const [still] = await rows("SELECT " + shareHasKeysSQL + " AS has_keys FROM share_offers WHERE owner = ? AND rev = ? " +
+          const [still] = await rows("SELECT " + (allowShareCredentials ? shareHasKeysSQL : "0") + " AS has_keys FROM share_offers WHERE owner = ? AND rev = ? " +
             "AND json_array_length(v, '$.addons') > 0", account, rev);
           if (!still) return reply(request, 409, { error: "Your setup changed. Open Share your setup and try again.", reason: "changed" });
           if (still.has_keys !== offer.has_keys || (typeof body.hasKeys === "boolean" && body.hasKeys !== !!still.has_keys)) {
@@ -1339,7 +1383,7 @@ async function share(request, env, account, email) {
         const got = await typed();
         if (got.refusal) return got.refusal;
         const preview = sharePreview(got.c.name, got.offer, got.c.rev);
-        preview.keys = got.c.used_by ? !!got.c.has_keys : !!got.c.can_grant && preview.keys;
+        preview.keys = allowShareCredentials && (got.c.used_by ? !!got.c.has_keys : !!got.c.can_grant && preview.keys);
         return reply(request, 200, { owner: got.c.owner, ...preview });
       }
       case "take": {
@@ -1350,7 +1394,7 @@ async function share(request, env, account, email) {
         const name = shareText(body.name, 40) || shareMask(email) || "Someone";
         let blocked = false;
         if (!c.used_by) {
-          const grant = !!c.can_grant && !!shareLiveKeys(offer);
+          const grant = allowShareCredentials && !!c.can_grant && !!shareLiveKeys(offer);
           if (typeof body.hasKeys === "boolean" && body.hasKeys !== grant) return stale();
           await archivePending(owner, account);
           const [claimed, , , , held] = await db.batch([
@@ -1389,7 +1433,7 @@ async function share(request, env, account, email) {
         if (accepted.used_by && accepted.used_by !== account) return reply(request, 410, { error: "Someone used this code already. Ask them for a new one.", reason: "used" });
         if (!accepted.used_by) return blocked ? busy() : stale();
         if (!accepted.since || accepted.rev !== rev || accepted.viewer !== viewer) return stoppedCode();
-        const hasKeys = !!(accepted.key_grant && accepted.current_v && shareLiveKeys(JSON.parse(accepted.current_v)));
+        const hasKeys = allowShareCredentials && !!(accepted.key_grant && accepted.current_v && shareLiveKeys(JSON.parse(accepted.current_v)));
         return reply(request, 200, { owner, name: c.name, rev, since: accepted.since, hasKeys, offer: { ...shareSetup(offer), keys: null } });
       }
       case "pull": {
@@ -1788,10 +1832,14 @@ export default {
     if (!env.DB || typeof env.IP_LIMIT?.limit !== "function" || typeof env.ACCOUNT_LIMIT?.limit !== "function")
       return reply(request, 503, { error: "Sync security bindings are missing." });
     const limitPrefix = url.pathname === "/log" ? "log:" : url.pathname === "/share" ? "share:" : "";
+    const clientIp = normalizeRateLimitIp(request.headers.get("CF-Connecting-IP"), "unknown");
     try {
-      if (!(await env.IP_LIMIT.limit({ key: limitPrefix + (request.headers.get("CF-Connecting-IP") || "unknown") })).success)
+      if (!(await env.IP_LIMIT.limit({ key: limitPrefix + clientIp })).success)
         return reply(request, 429, { error: "Too many requests: try again in a minute." });
     } catch { return reply(request, 503, { error: "Sync protection is unavailable." }); }
+    if (url.pathname === "/log" && !envBool(env?.ENABLE_REMOTE_LOG, false)) {
+      return reply(request, 403, { error: "Remote problem logging is disabled on this sync server.", reason: "remoteLogDisabled" });
+    }
     const auth = request.headers.get("Authorization") || "", key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
     if (!key || key.length > 200) return reply(request, 401, { error: "Sign in to Stremio to sync profiles." });
     let user;
@@ -1880,7 +1928,14 @@ export default {
           if (e.k === "settings") {
             const kept = old ? JSON.parse(old.v) : {};
             if (!object(kept)) return reply(request, 503, { error: "Stored settings need repair." });
-            const sent = e.raw, merged = newestEach(kept, sent, now), value = JSON.stringify(merged);
+            const sent = e.raw;
+            if (hasEncryptedKeys(kept)) {
+              if (!v2) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
+              if (API_KEYS.some(k => sent[k] && !encrypted(sent[k].v))) {
+                return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext. Enter the recovery key." });
+              }
+            }
+            const merged = newestEach(kept, sent, now), value = JSON.stringify(merged);
             if (bytes(value) > MAX_VALUE) return reply(request, 413, { error: "Merged settings are too big to sync." });
             const delta = bytes(value) - (old?.l || 0);
             size += delta;

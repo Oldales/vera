@@ -9,11 +9,12 @@ import { IPC_CHANNELS, URLS, SERVER_JS_URL } from "./constants";
 import { app } from 'electron';
 if (process.platform === 'linux') app.commandLine.appendSwitch('gtk-version', '3');
 
-import { BrowserWindow, shell } from "electron";
+import { BrowserWindow } from "electron";
 import { watchLoad } from "./core/LoadWatch";
 import StreamingServer from "./utils/StreamingServer";
 import Helpers from "./utils/Helpers";
-import { keepOnStremio } from "./utils/SafeLinks";
+import { keepOnStremio, openOutside } from "./utils/SafeLinks";
+import { sanitizeHttpsUrl } from "./utils/Security";
 import StremioService from "./utils/StremioService";
 import { setupPluginSettingsAPI } from "./controllers/api/SettingsApiController";
 import { setupPluginAlertAPI } from "./controllers/api/AlertApiController";
@@ -346,7 +347,7 @@ async function useServerJS() {
         // server.js is missing - show instructions to the user in a loop
         logger.info("server.js not found. Showing download instructions to user...");
         const serverDir = StreamingServer.getStreamingServerDir();
-        const downloadUrl = StreamingServer.latestServerJsUrl || SERVER_JS_URL;
+        const downloadUrl = sanitizeHttpsUrl(StreamingServer.latestServerJsUrl) || SERVER_JS_URL;
         
         let serverJsFound = false;
         while (!serverJsFound) {
@@ -366,7 +367,7 @@ async function useServerJS() {
                 StreamingServer.openStreamingServerDir();
             } else if (result === 1) {
                 // Open the download URL in browser
-                shell.openExternal(downloadUrl);
+                openOutside(downloadUrl);
             } else {
                 // User clicked Close - check if file exists now
                 if (StreamingServer.serverJsExists()) {
@@ -457,7 +458,7 @@ function handleStremioURL(url: string) {
     try {
         console.log('Received stremio:// URL:', url);
         
-        if (mainWindow && url.endsWith("/manifest.json")) {
+        if (mainWindow && url.startsWith("stremio://") && url.endsWith("/manifest.json")) {
             mainWindow.loadURL(URLS.STREMIO_WEB_ADD_ADDON + encodeURIComponent(url));
         }
     } catch (err) {

@@ -26,6 +26,7 @@ import {
 import { type ExternalPlayer } from "../../../interfaces/ExternalPlayerTypes";
 import { modController } from "../mod/modController";
 import { gpuRendererAPI } from "../../api/gpuRenderer";
+import { externalPlayerAPI } from "../../api/externalPlayer";
 import * as newSettings from "./newSettings";
 
 function writeAbout(): void {
@@ -36,8 +37,9 @@ function writeAbout(): void {
         const discordRpc = localStorage.getItem(STORAGE_KEYS.DISCORD_RPC) === "true";
         const currentAngle = await gpuRendererAPI.getGpuRenderer();
         const currentExternalPlayer = (localStorage.getItem(STORAGE_KEYS.EXTERNAL_PLAYER) ?? 'disabled') as ExternalPlayer;
-        const vlcCustomPath = localStorage.getItem(STORAGE_KEYS.EXTERNAL_PLAYER_VLC_PATH) ?? '';
-        const mpvCustomPath = localStorage.getItem(STORAGE_KEYS.EXTERNAL_PLAYER_MPV_PATH) ?? '';
+        const playerPaths = await externalPlayerAPI.getExternalPlayerPaths().catch(() => null);
+        const vlcCustomPath = playerPaths?.custom?.vlc ?? '';
+        const mpvCustomPath = playerPaths?.custom?.mpv ?? '';
 
         const aboutCategory = document.querySelector(SELECTORS.ABOUT_CATEGORY);
         if (aboutCategory) {

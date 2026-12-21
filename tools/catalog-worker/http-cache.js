@@ -86,10 +86,50 @@ function isHttpsRequest(request) {
   try { return new URL(request.url).protocol === "https:"; } catch { return false; }
 }
 
+export function normalizeRateLimitIp(raw, fallback = "local") {
+  let s = typeof raw === "string" ? raw.trim() : "";
+  if (!s) return fallback;
+  if (s.startsWith("[") && s.endsWith("]")) s = s.slice(1, -1);
+  const zone = s.indexOf("%");
+  if (zone >= 0) s = s.slice(0, zone);
+  if (!s.includes(":")) return s;
+  let addr = s.toLowerCase();
+  const lastColon = addr.lastIndexOf(":");
+  const tail = addr.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const octets = tail.split(".");
+    if (octets.length !== 4 || octets.some((o) => !/^\d{1,3}$/.test(o) || Number(o) > 255)) return addr;
+    const hi = ((Number(octets[0]) << 8) | Number(octets[1])).toString(16);
+    const lo = ((Number(octets[2]) << 8) | Number(octets[3])).toString(16);
+    addr = addr.slice(0, lastColon + 1) + hi + ":" + lo;
+  }
+  const halves = addr.split("::");
+  if (halves.length > 2) return addr;
+  let groups;
+  if (halves.length === 2) {
+    const left = halves[0] ? halves[0].split(":") : [];
+    const right = halves[1] ? halves[1].split(":") : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 0) return addr;
+    groups = [...left, ...Array(missing).fill("0"), ...right];
+  } else {
+    groups = addr.split(":");
+  }
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return addr;
+  const nums = groups.map((g) => parseInt(g, 16));
+  if (nums[0] === 0 && nums[1] === 0 && nums[2] === 0 && nums[3] === 0 && nums[4] === 0 && nums[5] === 0xffff) {
+    return `${nums[6] >> 8}.${nums[6] & 255}.${nums[7] >> 8}.${nums[7] & 255}`;
+  }
+  return `${nums.slice(0, 4).map((n) => n.toString(16)).join(":")}::/64`;
+}
+
 export function baseHeaders(request, status = 200, cacheable = false) {
   return {
     "Content-Type": "application/json; charset=utf-8",
     "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
     "Cache-Control": cacheable
       ? `public, max-age=${BROWSER_CACHE_TTL_SEC}, s-maxage=${EDGE_CACHE_TTL_SEC}`
       : "no-store",
@@ -118,12 +158,44 @@ export function jsonRawWithCors(request, status, rawJson, cacheable = true) {
   });
 }
 
+const QUERY_CACHE_PARAMS = new Set([
+  "include", "genres", "anyGenres", "excludeGenres", "excludeTvGenres",
+  "subgenres", "allSubgenres", "excludeSubgenres",
+  "keywords", "excludeKeywords", "tags", "excludeTags",
+  "person", "company", "network", "studio",
+  "media", "q", "maxAge", "kidsSafe", "includeAdult",
+  "isAnime", "hasImdb", "languages", "decades",
+  "yearMin", "yearMax", "releasedAfter", "releasedBefore", "digitalOnly",
+  "minScore", "minConf", "maxPop", "runtimeMin", "runtimeMax", "maxTotalRuntime",
+  "status", "awards", "sourceMaterial", "gems", "sort", "dir", "allowLowConf",
+  "page", "limit",
+]);
+const TITLES_CACHE_PARAMS = new Set(["ids", "include"]);
+const TITLE_CACHE_PARAMS = new Set(["episodes"]);
+const NEIGHBORS_CACHE_PARAMS = new Set(["semantic", "kidsSafe", "maxAge", "includeAdult", "media", "limit"]);
+const FRANCHISE_CACHE_PARAMS = new Set(["kidsSafe", "maxAge", "includeAdult"]);
+const PERSON_CACHE_PARAMS = new Set(["limit", "page", "kidsSafe", "maxAge", "includeAdult"]);
+const EMPTY_CACHE_PARAMS = new Set();
+
+function allowedParamsForPath(path) {
+  if (path === "/v1/meta") return EMPTY_CACHE_PARAMS;
+  if (path === "/v1/query" || path === "/v1/vibe") return QUERY_CACHE_PARAMS;
+  if (path === "/v1/titles") return TITLES_CACHE_PARAMS;
+  if (/^\/v1\/title\/[^/]+$/.test(path)) return TITLE_CACHE_PARAMS;
+  if (/^\/v1\/neighbors\/[^/]+$/.test(path)) return NEIGHBORS_CACHE_PARAMS;
+  if (/^\/v1\/franchise\/[^/]+$/.test(path)) return FRANCHISE_CACHE_PARAMS;
+  if (/^\/v1\/person\/[^/]+$/.test(path)) return PERSON_CACHE_PARAMS;
+  return EMPTY_CACHE_PARAMS;
+}
+
 export function canonicalUrl(urlObj) {
-  const u = new URL(urlObj.origin + urlObj.pathname);
+  const path = urlObj.pathname.replace(/\/+$/, "") || "/";
+  const allowed = allowedParamsForPath(path);
+  const u = new URL(urlObj.origin + path);
   const entries = [...urlObj.searchParams.entries()].sort(([a, av], [b, bv]) =>
     a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0
   );
-  for (const [k, v] of entries) if (k !== "__v") u.searchParams.append(k, v);
+  for (const [k, v] of entries) if (k !== "__v" && allowed.has(k)) u.searchParams.append(k, v);
   return u.toString();
 }
 

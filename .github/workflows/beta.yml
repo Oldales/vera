@@ -32,10 +32,10 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       beta_number: ${{ steps.v.outputs.beta_number }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
       - id: v
@@ -52,10 +52,10 @@ jobs:
     needs: [check]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -76,14 +76,14 @@ jobs:
     needs: [check]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           cache-read-only: false
       - name: Run Android unit tests
@@ -94,21 +94,21 @@ jobs:
     needs: [check]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: package-lock.json
       - name: Install bundler dependencies
         run: npm ci
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           cache-read-only: false
       # Built unsigned: the signing key is only used in "publish". Vital lint stays on build.yml.
@@ -116,12 +116,13 @@ jobs:
         working-directory: tv
         env:
           VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+          BETA_NUMBER: ${{ needs.check.outputs.beta_number }}
         run: |
-          ./gradlew assembleMobileRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" -x lintVitalMobileRelease -x lintVitalAnalyzeMobileRelease -x lintVitalReportMobileRelease --build-cache --no-daemon -PveraBetaBuild=${{ needs.check.outputs.beta_number }}
+          ./gradlew assembleMobileRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" -x lintVitalMobileRelease -x lintVitalAnalyzeMobileRelease -x lintVitalReportMobileRelease --build-cache --no-daemon -PveraBetaBuild="$BETA_NUMBER"
           cp app/build/outputs/apk/mobile/release/app-mobile-universal-release-unsigned.apk ../Vera-Beta-unsigned.apk
           cp app/build/outputs/apk/mobile/release/app-mobile-arm64-v8a-release-unsigned.apk ../Vera-Beta-arm64-v8a-unsigned.apk
           cp app/build/outputs/apk/mobile/release/app-mobile-armeabi-v7a-release-unsigned.apk ../Vera-Beta-armeabi-v7a-unsigned.apk
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: vera-beta-mobile
           path: |
@@ -135,21 +136,21 @@ jobs:
     needs: [check]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: package-lock.json
       - name: Install bundler dependencies
         run: npm ci
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           cache-read-only: false
       # Built unsigned: the signing key is only used in "publish". Vital lint stays on build.yml.
@@ -157,12 +158,13 @@ jobs:
         working-directory: tv
         env:
           VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+          BETA_NUMBER: ${{ needs.check.outputs.beta_number }}
         run: |
-          ./gradlew assembleTvRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" -x lintVitalTvRelease -x lintVitalAnalyzeTvRelease -x lintVitalReportTvRelease --build-cache --no-daemon -PveraBetaBuild=${{ needs.check.outputs.beta_number }}
+          ./gradlew assembleTvRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" -x lintVitalTvRelease -x lintVitalAnalyzeTvRelease -x lintVitalReportTvRelease --build-cache --no-daemon -PveraBetaBuild="$BETA_NUMBER"
           cp app/build/outputs/apk/tv/release/app-tv-universal-release-unsigned.apk ../Vera-TV-Beta-unsigned.apk
           cp app/build/outputs/apk/tv/release/app-tv-arm64-v8a-release-unsigned.apk ../Vera-TV-Beta-arm64-v8a-unsigned.apk
           cp app/build/outputs/apk/tv/release/app-tv-armeabi-v7a-release-unsigned.apk ../Vera-TV-Beta-armeabi-v7a-unsigned.apk
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: vera-beta-tv
           path: |
@@ -178,11 +180,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: vera-beta-mobile
           path: out
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: vera-beta-tv
           path: out
@@ -195,6 +197,8 @@ jobs:
           KS_PASS: ${{ secrets.VERA_ANDROID_KEYSTORE_PASSWORD }}
           VERA_CERT_SHA256: 5cbc566f325372f47210281ae2b59cab39ebb28b24d2c04428472bb477f323a0
         run: |
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/vera.jks" "$RUNNER_TEMP/a.apk"' EXIT
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
             echo "::error::VERA_ANDROID_KEYSTORE_B64 and VERA_ANDROID_KEYSTORE_PASSWORD must be set"; exit 1
           fi

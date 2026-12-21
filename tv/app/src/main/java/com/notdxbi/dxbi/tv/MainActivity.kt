@@ -35,6 +35,8 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
 import com.notdxbi.dxbi.tv.diagnostics.VeraHostMoveNotice
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.Locale
 
 /**
  * dx.bi TV: Stremio's web app with dx.bi built in, steered with the remote. Streams play in
@@ -344,8 +346,10 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
             mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             useWideViewPort = true
             loadWithOverviewMode = true
             setSupportZoom(false)
@@ -370,7 +374,7 @@ class MainActivity : AppCompatActivity() {
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val url = request.url
-                if (url.host == STREMIO_HOST && url.path == PLUGIN_SCRIPT_PATH) {
+                if (url.scheme.equals("https", ignoreCase = true) && url.host == STREMIO_HOST && (url.port == -1 || url.port == 443) && url.path == PLUGIN_SCRIPT_PATH) {
                     val stream = runCatching { Updates.wrappedPluginStream(this@MainActivity) }.getOrNull() ?: return null
                     return WebResourceResponse(
                         "application/javascript",
@@ -389,7 +393,8 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 // Older WebViews can't run a script before the page: run it as early as possible instead
-                if (!injectedAtStart && url != null && url.startsWith(STREMIO_ORIGIN)) {
+                val parsed = url?.let(Uri::parse)
+                if (!injectedAtStart && parsed != null && parsed.scheme.equals("https", ignoreCase = true) && parsed.host == STREMIO_HOST && (parsed.port == -1 || parsed.port == 443)) {
                     for (script in startScripts) view.evaluateJavascript(script, null)
                 }
             }
@@ -406,13 +411,15 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 // Embedded trailers stay in the page
-                if (!request.isForMainFrame || url.host == STREMIO_HOST) return false
-                if (url.scheme == "stremio") {
+                if (!request.isForMainFrame || (url.scheme.equals("https", ignoreCase = true) && url.host == STREMIO_HOST && (url.port == -1 || url.port == 443))) return false
+                if (url.scheme.equals("stremio", ignoreCase = true)) {
                     openStremioLink(url)
                     return true
                 }
-                // Everything else leaves the app (sign-in pages, links in descriptions…) if something can open it
-                openExternal(url.toString())
+                // Everything else leaves the app (sign-in pages, links in descriptions…) if allowed
+                if (isAllowedExternalScheme(url.scheme)) {
+                    openExternal(url.toString())
+                }
                 return true
             }
         }
@@ -637,11 +644,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun openExternal(url: String) {
-        val uri = Uri.parse(url)
+    fun openExternal(url: String) = openExternalInternal(url, allowMarket = false)
+
+    private fun openExternalInternal(url: String, allowMarket: Boolean) {
+        val trimmed = url.trim()
+        if (!isAllowedExternalUrl(trimmed, allowMarket = allowMarket)) return
+        val uri = Uri.parse(trimmed)
+        if (!isAllowedExternalScheme(uri.scheme, allowMarket = allowMarket)) return
+        val scheme = uri.scheme?.lowercase(Locale.US)
+        if ((scheme == "http" || scheme == "https") && uri.host.isNullOrBlank()) return
         // YouTube (trailers): the TV's YouTube app, asked for by name. Google TV hands a plain YouTube
         // link to a "no browser" stub instead of the app
-        if (uri.host?.endsWith("youtube.com") == true || uri.host == "youtu.be") {
+        val host = uri.host?.lowercase(Locale.US)
+        if ((scheme == "http" || scheme == "https") && (host == "youtube.com" || host?.endsWith(".youtube.com") == true || host == "youtu.be")) {
             for (pkg in listOf("com.google.android.youtube.tv", "com.amazon.firetv.youtube", "com.google.android.youtube")) {
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(pkg))
@@ -734,7 +749,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             builder.setMessage("Vera needs Android System WebView $MIN_WEBVIEW or newer (this TV has $major). Update it from the Play Store (search \"Android System WebView\"), then open Vera again.")
                 .setPositiveButton("Open Play Store") { _, _ ->
-                    openExternal("market://details?id=com.google.android.webview")
+                    openExternalInternal("market://details?id=com.google.android.webview", allowMarket = true)
                     finish()
                 }
                 .setNegativeButton("Close") { _, _ -> finish() }
@@ -775,6 +790,37 @@ class MainActivity : AppCompatActivity() {
         private const val PLUGIN_SCRIPT_PATH = "/__vera__/dxbi.plugin.js"
         const val MIN_WEBVIEW = 100
         private const val MAX_PAGE_WIDTH = 1920
+        private val ALLOWED_EXTERNAL_SCHEMES = setOf("http", "https", "mailto")
+
+        internal fun isAllowedExternalScheme(scheme: String?, allowMarket: Boolean = false): Boolean {
+            val normalized = scheme?.trim()?.lowercase(Locale.US) ?: return false
+            return normalized in ALLOWED_EXTERNAL_SCHEMES || (allowMarket && normalized == "market")
+        }
+
+        internal fun isAllowedExternalUrl(url: String, allowMarket: Boolean = false): Boolean {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) return false
+            val colon = trimmed.indexOf(':')
+            if (colon <= 0) return false
+            val scheme = trimmed.substring(0, colon).lowercase(Locale.US)
+            if (!isAllowedExternalScheme(scheme, allowMarket = allowMarket)) return false
+            return when (scheme) {
+                "http", "https" -> {
+                    val rest = trimmed.substring(colon + 1)
+                    rest.startsWith("//") && !rest.startsWith("///") && trimmed.toHttpUrlOrNull() != null
+                }
+                "mailto" -> trimmed.substring(colon + 1).isNotBlank()
+                "market" -> allowMarket && trimmed.startsWith("market://", ignoreCase = true)
+                else -> false
+            }
+        }
+
+        internal fun isStremioPageUrl(url: String?, stremioHost: String = STREMIO_HOST): Boolean {
+            val parsed = url?.trim()?.toHttpUrlOrNull() ?: return false
+            return parsed.scheme.equals("https", ignoreCase = true) &&
+                parsed.host == stremioHost &&
+                parsed.port == 443
+        }
         // SPLASH_READY in dxbi.plugin.js (Home's rows, a details page, Settings…)
         private const val PAGE_READY = """[class*="meta-item-container"], [class*="metadetails-container"], [class*="player-container"], [class*="settings-content"], [class*="addons-content"]"""
     }

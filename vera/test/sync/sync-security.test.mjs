@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { syncEnv } from "../sync-env.mjs";
 import { repoRoot as _veraRepoRoot } from "../repo.mjs";
 const root = (process.env.VERA_BUILD || _veraRepoRoot);
@@ -244,5 +246,96 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
   }));
   test("streamed request limit enforced even without Content-Length", () => fixture(async ({ send }) => {
     assert.equal((await send([], "parent", {}, " ".repeat(1536 * 1024 + 1))).status, 413);
+  }));
+  test("no-downgrade SQLite trigger and migration 0002 guard all 4 CREDENTIAL_KEYS including tvdbKey and veraOpenRouterKey", () => fixture(async ({ env }) => {
+    const envelope = { enc: 1, iv: "A".repeat(16), ciphertext: "B".repeat(40) };
+    for (const field of ["tmdbKey", "mdblistKey", "tvdbKey", "veraOpenRouterKey"]) {
+      const account = "trig-" + field;
+      await env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)")
+        .bind(account, "settings", 1, JSON.stringify({ [field]: { v: envelope, at: 1 } }), 1).run();
+      await assert.rejects(
+        env.DB.prepare("UPDATE entries SET t = 2, v = ?, s = 2 WHERE account = ? AND k = 'settings'")
+          .bind(JSON.stringify({ [field]: { v: "plain-downgrade", at: 2 } }), account).run(),
+        /VERA_SYNC_ENCRYPTION/,
+        `${field} downgrade rejected by trigger`,
+      );
+    }
+    // Verify 0002_no_downgrade_all_keys.sql cleanly upgrades a database with the old 2-key trigger.
+    const db = new DatabaseSync(":memory:");
+    db.exec(`CREATE TABLE entries (account TEXT NOT NULL, k TEXT NOT NULL, t INTEGER NOT NULL, v TEXT NOT NULL, s INTEGER NOT NULL, PRIMARY KEY (account, k));
+      CREATE TRIGGER vera_sync_no_downgrade BEFORE UPDATE OF v ON entries
+      WHEN OLD.k = 'settings' AND (json_extract(OLD.v, '$.tmdbKey.v.enc') = 1 AND json_extract(NEW.v, '$.tmdbKey.v.enc') IS NOT 1)
+      BEGIN SELECT RAISE(ABORT, 'VERA_SYNC_ENCRYPTION'); END;`);
+    db.exec(readFileSync(resolve(root, "tools/profile-sync/migrations/0002_no_downgrade_all_keys.sql"), "utf8"));
+    for (const field of ["tvdbKey", "veraOpenRouterKey"]) {
+      db.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)")
+        .run("mig-" + field, "settings", 1, JSON.stringify({ [field]: { v: envelope, at: 1 } }), 1);
+      assert.throws(
+        () => db.prepare("UPDATE entries SET v = ? WHERE account = ? AND k = 'settings'")
+          .run(JSON.stringify({ [field]: { v: "downgrade", at: 2 } }), "mig-" + field),
+        /VERA_SYNC_ENCRYPTION/,
+      );
+    }
+  }));
+  test("CAS retry loop rejects plaintext credential downgrade when a concurrent request enables encryption mid-race", () => fixture(async ({ env, send }) => {
+    const db = env.DB, now = Date.now();
+    const envelope = { enc: 1, iv: "A".repeat(16), ciphertext: "B".repeat(40) };
+    const v2 = list => JSON.stringify({ since: 0, protocol: 2, entries: list });
+    for (const field of ["tvdbKey", "veraOpenRouterKey"]) {
+      const key = field === "tvdbKey" ? "parent" : "other";
+      assert.equal((await send([], key, {}, v2([entry("settings", { forYou: { v: true, at: 1 } }, now - 10)]))).status, 200);
+      let raced = false;
+      const racing = await send([], key, {
+        DB: {
+          ...db,
+          batch: async writes => {
+            if (!raced) {
+              raced = true;
+              // Concurrent request encrypts the credential before our plaintext write lands, causing CAS mismatch + retry.
+              const win = await send([], key, {}, v2([entry("settings", { [field]: { v: envelope, at: 5 } }, now - 5)]));
+              assert.equal(win.status, 200);
+            }
+            return db.batch(writes);
+          },
+        },
+      }, v2([entry("settings", { [field]: { v: "plain-overwrite", at: 10 }, forYou: { v: false, at: 10 } }, now)]));
+      assert.equal(racing.status, 409, `CAS retry rejected plaintext downgrade for ${field}`);
+      const stored = (await send([], key, {}, v2([]))).body.entries.find(e => e.k === "settings").v;
+      assert.deepEqual(stored[field].v, envelope, `encrypted ${field} remained intact`);
+    }
+  }));
+  test("/log fails fast with 403 when ENABLE_REMOTE_LOG is disabled without calling api.strem.io", () => fixture(async ({ worker, env, calls }) => {
+    const res = await worker.fetch(new Request("https://sync.example/log", {
+      method: "POST",
+      headers: { Authorization: "Stremio parent", "Content-Type": "application/json" },
+      body: JSON.stringify({ app: "Windows", version: "2.38.613", device: "Windows 0123456789ab", entries: [] }),
+    }), { ...env, ENABLE_REMOTE_LOG: "false" });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).reason, "remoteLogDisabled");
+    assert.equal(calls(), 0, "api.strem.io must not be called when remote logging is disabled");
+  }));
+  test("sync worker normalizes IPv6 addresses to /64 before IP_LIMIT and sets security headers", () => fixture(async ({ worker, env }) => {
+    const keys = [];
+    const limEnv = { ...env, IP_LIMIT: { limit: async ({ key }) => { keys.push(key); return { success: true }; } } };
+    const r1 = await worker.fetch(new Request("https://sync.example/sync", {
+      method: "POST",
+      headers: { Authorization: "Stremio parent", "CF-Connecting-IP": "2001:0db8:0001:0002:aaaa::1" },
+      body: '{"entries":[],"since":0,"protocol":2}',
+    }), limEnv);
+    const r2 = await worker.fetch(new Request("https://sync.example/sync", {
+      method: "POST",
+      headers: { Authorization: "Stremio parent", "CF-Connecting-IP": "2001:db8:1:2:ffff:1234::9" },
+      body: '{"entries":[],"since":0,"protocol":2}',
+    }), limEnv);
+    const r3 = await worker.fetch(new Request("https://sync.example/sync", {
+      method: "POST",
+      headers: { Authorization: "Stremio parent", "CF-Connecting-IP": "::ffff:203.0.113.5" },
+      body: '{"entries":[],"since":0,"protocol":2}',
+    }), limEnv);
+    assert.equal(r1.status, 200);
+    assert.deepEqual(keys, ["2001:db8:1:2::/64", "2001:db8:1:2::/64", "203.0.113.5"]);
+    assert.equal(r1.headers.get("content-security-policy"), "default-src 'none'; frame-ancestors 'none'");
+    assert.equal(r1.headers.get("x-frame-options"), "DENY");
+    assert.equal(r1.headers.get("referrer-policy"), "no-referrer");
   }));
 });

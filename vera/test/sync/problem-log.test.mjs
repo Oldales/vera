@@ -1111,7 +1111,7 @@ describe("built plugin problem log", { skip: !root && "VERA_BUILD not set" }, ()
     assert.equal(restarted.log.add("search", "none"), true);
     assert.equal(memory.has("vera.problemLogRefused"), false);
     assert.match(plugin(), /this\.lastOk = Date\.now\(\);\s*this\.lastOkAccount = auth\.id;/);
-    assert.match(plugin(), /It goes to Vera’s owner, on Vera’s own server\.|It goes to Vera's owner, on Vera's own server\./);
+    assert.match(plugin(), /Don't include passwords or keys\. Sent to your configured sync server if remote logging is enabled\./);
     assert.match(formatLogs([{ account: "a", device: "d\u001b[2J", text: "x\u001b]8;;y\u0007z", at: 1, version: "1", kind: "page", count: 1 }]), /^[^\u001b\u0007]*$/);
   });
 

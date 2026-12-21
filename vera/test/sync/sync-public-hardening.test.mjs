@@ -207,6 +207,29 @@ describe("Step 4: Worker policy flags (REQUIRE_ENCRYPTED_KEYS, ALLOW_SHARE_CREDE
       assert.equal(taken.status, 200);
       assert.equal(taken.body.hasKeys, false);
       assert.equal(taken.body.offer.addons.length, 1);
+
+      // Even if share_offers previously had shareKeys: true + keys before ALLOW_SHARE_CREDENTIALS was turned off,
+      // code, peek, and take must never create share_key_codes/share_key_grants or advertise keys.
+      const keyOffer = JSON.stringify({ ...baseOffer, shareKeys: true, keys: { tmdbKey: "legacy-shared" } });
+      await fx.db.prepare("UPDATE share_offers SET v = ?, rev = rev + 1 WHERE owner = 'alex'").bind(keyOffer).run();
+      const [afterUpdate] = (await fx.db.prepare("SELECT rev FROM share_offers WHERE owner = 'alex'").all()).results;
+      const refusedCode = await ask("alex", { op: "code", rev: afterUpdate.rev, hasKeys: true });
+      assert.equal(refusedCode.status, 403);
+      assert.equal(refusedCode.body.reason, "shareCredentialsDisabled");
+      const safeCode = await ask("alex", { op: "code", rev: afterUpdate.rev, hasKeys: false });
+      assert.equal(safeCode.status, 200);
+      const keyCodeRows = (await fx.db.prepare("SELECT * FROM share_key_codes WHERE code = ?").bind(safeCode.body.code).all()).results;
+      assert.equal(keyCodeRows.length, 0, "no share_key_codes row created when ALLOW_SHARE_CREDENTIALS=false");
+      // Even if a pre-existing share_key_codes row had enabled=1, peek and take must not advertise or grant keys.
+      await fx.db.prepare("INSERT INTO share_key_codes(code, enabled) VALUES (?, 1)").bind(safeCode.body.code).run();
+      const safePeek = await ask("jo", { op: "peek", code: safeCode.body.code });
+      assert.equal(safePeek.status, 200);
+      assert.equal(safePeek.body.keys, false, "peek must never advertise keys when ALLOW_SHARE_CREDENTIALS=false");
+      const safeTake = await ask("jo", { op: "take", code: safeCode.body.code, owner: safePeek.body.owner, rev: safePeek.body.rev, viewer: "main", name: "Jo" });
+      assert.equal(safeTake.status, 200);
+      assert.equal(safeTake.body.hasKeys, false, "take must never advertise hasKeys when ALLOW_SHARE_CREDENTIALS=false");
+      const grantRows = (await fx.db.prepare("SELECT * FROM share_key_grants WHERE owner = 'alex' AND member = 'jo'").all()).results;
+      assert.equal(grantRows.length, 0, "no share_key_grants row created when ALLOW_SHARE_CREDENTIALS=false");
     } finally {
       fx.restore();
     }

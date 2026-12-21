@@ -1,4 +1,5 @@
 import TemplateCache from '../../utils/templateCache';
+import { escapeHtml, sanitizeDomId } from '../../utils/Security';
 
 export function getPromptModalTemplate(
     promptId: string, 
@@ -6,13 +7,13 @@ export function getPromptModalTemplate(
     message: string,
     defaultValue?: string
 ): string {
-    const modalId = `prompt-modal-${promptId}`;
+    const modalId = `prompt-modal-${sanitizeDomId(promptId)}`;
 
     const html = TemplateCache.load(__dirname, 'prompt-modal')
-        .replace(/\{\{\s*modalId\s*\}\}/g, modalId)
-        .replace(/\{\{\s*title\s*\}\}/g, title)
-        .replace(/\{\{\s*message\s*\}\}/g, message)
-        .replace(/\{\{\s*defaultValue\s*\}\}/g, defaultValue ?? "");
+        .replace(/\{\{\s*modalId\s*\}\}/g, () => escapeHtml(modalId))
+        .replace(/\{\{\s*title\s*\}\}/g, () => escapeHtml(title))
+        .replace(/\{\{\s*message\s*\}\}/g, () => escapeHtml(message))
+        .replace(/\{\{\s*defaultValue\s*\}\}/g, () => escapeHtml(defaultValue ?? ""));
 
     return html;
 }

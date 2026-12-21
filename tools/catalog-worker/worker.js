@@ -12,6 +12,7 @@ import {
   isForYouSearch,
   isMoodSearch,
   jsonResponse,
+  normalizeRateLimitIp,
   readCatalogVersion,
 } from "./http-cache.js";
 import {
@@ -48,6 +49,11 @@ export {
 
 export default {
   async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const isLocalHost = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]" || url.hostname === "::1";
+    if (url.protocol !== "https:" && !isLocalHost) {
+      return jsonResponse(request, 426, { error: "HTTPS required" });
+    }
     const origin = request.headers.get("Origin");
     if (env?.BETA_ONLY === "1" && origin && origin !== "https://beta.vera-web-cxg.pages.dev") {
       return new Response(null, { status: 403, headers: { "Cache-Control": "no-store", Vary: "Origin" } });
@@ -62,12 +68,11 @@ export default {
     }
 
     if (env && env.IP_LIMIT && typeof env.IP_LIMIT.limit === "function") {
-      const ip = request.headers.get("CF-Connecting-IP") || "local";
+      const ip = normalizeRateLimitIp(request.headers.get("CF-Connecting-IP"), "local");
       const lim = await env.IP_LIMIT.limit({ key: ip }).catch(() => ({ success: true }));
       if (!lim.success) return jsonResponse(request, 429, { error: "Rate limit exceeded" });
     }
 
-    const url = new URL(request.url);
     if (invalidAudienceParam(url.searchParams)) {
       return jsonResponse(request, 400, { error: "maxAge must be an integer from 0 to 21" });
     }
@@ -101,7 +106,7 @@ export default {
         return await cachedJson(request, url, ctx, QUERY_LRU_TTL_MS, () => handleTitlesBatch(env, url.searchParams));
       }
       if (path === "/v1/vibe") {
-        return await cachedJson(request, url, ctx, QUERY_LRU_TTL_MS, () => handleVibe(env, url.searchParams));
+        return await cachedJson(request, url, ctx, QUERY_LRU_TTL_MS, () => handleVibe(env, url.searchParams, Date.now(), request));
       }
 
       const titleMatch = /^\/v1\/title\/([^/]+)$/.exec(path);

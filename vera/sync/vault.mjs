@@ -19,8 +19,13 @@ export function createSyncVault({ readKey, saveKey, currentAccount, readRemote, 
   };
   const aad = (account, field, at) => text(JSON.stringify(["vera-api-key", 1, account, field, at]));
   const encrypted = value => value && typeof value === "object" && value.enc === 1;
-  async function decrypt(account, field, r, key) {
-    if (!encrypted(r.v)) return r;
+  async function decrypt(account, field, r, key, { allowPlaintext = false } = {}) {
+    if (!encrypted(r.v)) {
+      if (key && !allowPlaintext && typeof r.v === "string" && r.v !== "") {
+        throw new Error("Encrypted sync received an unencrypted API key. Nothing was replaced.");
+      }
+      return r;
+    }
     if (!key) throw new Error("Enter this account's sync recovery key to sync API keys.");
     try {
       const iv = unb64(r.v.iv), ciphertext = unb64(r.v.ciphertext);
@@ -37,7 +42,7 @@ export function createSyncVault({ readKey, saveKey, currentAccount, readRemote, 
       if (!account || currentAccount() !== account) throw new Error("Sign in to the intended account first.");
       raw = String(raw || "").trim();
       const key = await keyOf(raw), entries = await readRemote(account);
-      for (const e of entries) if (e.k === "settings") for (const field of fields) if (e.v?.[field]) await decrypt(account, field, e.v[field], key);
+      for (const e of entries) if (e.k === "settings") for (const field of fields) if (e.v?.[field]) await decrypt(account, field, e.v[field], key, { allowPlaintext: true });
       if (currentAccount() !== account) throw new Error("Account changed. Recovery key was not saved.");
       // Durable save must succeed before the caller can start encrypting uploads.
       await saveKey(account, raw);

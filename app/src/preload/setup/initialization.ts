@@ -1,9 +1,9 @@
 import { readdirSync, existsSync } from "fs";
-import { join } from "path";
 import { pathToFileURL } from "url";
 import properties from "../../core/Properties";
 import Helpers from "../../utils/Helpers";
 import logger from "../../utils/logger";
+import { resolveContainedPath } from "../../utils/Security";
 import { STORAGE_KEYS, FILE_EXTENSIONS, TIMEOUTS } from "../../constants";
 import { modController } from "../ui/mod/modController";
 
@@ -64,9 +64,9 @@ export function applyUserTheme(): void {
         return;
     }
     
-    const themePath = join(properties.themesPath, currentTheme);
+    const themePath = resolveContainedPath(properties.themesPath, currentTheme);
     
-    if (!existsSync(themePath)) {
+    if (!themePath || !existsSync(themePath)) {
         localStorage.setItem(STORAGE_KEYS.CURRENT_THEME, "Default");
         return;
     }

@@ -4,7 +4,7 @@ import Updater from "../../../core/Updater";
 import logger from "../../../utils/logger";
 import DiscordPresence from "../../../core/DiscordPresence";
 import { discordTracker } from "../discordTracker";
-import { STORAGE_KEYS, IPC_CHANNELS, CLASSES, PLAYER_PATH_STORAGE_KEY } from "../../../constants";
+import { STORAGE_KEYS, IPC_CHANNELS, CLASSES } from "../../../constants";
 import { gpuRendererAPI } from "../../api/gpuRenderer";
 import { externalPlayerAPI } from "../../api/externalPlayer";
 import { alertAPI } from "../../api/alert";
@@ -108,19 +108,15 @@ export function setupExternalPlayerDropdown() {
             if (mpvPathOption) mpvPathOption.style.display = selectedValue === 'mpv' ? '' : 'none';
 
             if (selectedValue !== 'disabled') {
-                const customPath = localStorage.getItem(PLAYER_PATH_STORAGE_KEY[selectedValue]);
-
-                if (!customPath) {
-                    const paths = await externalPlayerAPI.getExternalPlayerPaths();
-                    const playerPath = paths[selectedValue as keyof typeof paths];
-                    if (!playerPath) {
-                        await alertAPI.showAlert(
-                            "warning",
-                            "Player Not Found",
-                            `${selectedValue.toUpperCase()} was not found on your system. You can set a custom path to the player executable below.`,
-                            ["OK"]
-                        );
-                    }
+                const paths = await externalPlayerAPI.getExternalPlayerPaths();
+                const playerPath = selectedValue === 'vlc' ? paths.vlc : selectedValue === 'mpv' ? paths.mpv : null;
+                if (!playerPath) {
+                    await alertAPI.showAlert(
+                        "warning",
+                        "Player Not Found",
+                        `${selectedValue.toUpperCase()} was not found on your system. You can choose a custom path to the player executable below.`,
+                        ["OK"]
+                    );
                 }
             }
         });
@@ -128,23 +124,30 @@ export function setupExternalPlayerDropdown() {
 }
 
 export function setupExternalPlayerPathInputs() {
-    setupPathInput('external-player-vlc-path', STORAGE_KEYS.EXTERNAL_PLAYER_VLC_PATH, 'VLC');
-    setupPathInput('external-player-mpv-path', STORAGE_KEYS.EXTERNAL_PLAYER_MPV_PATH, 'MPV');
+    setupPathPicker('vlc', 'VLC');
+    setupPathPicker('mpv', 'MPV');
 }
 
-function setupPathInput(elementId: string, storageKey: string, playerName: string) {
-    Helpers.waitForElm(`#${elementId}`).then((el) => {
+function setupPathPicker(player: 'vlc' | 'mpv', playerName: string) {
+    Helpers.waitForElm(`#external-player-${player}-path`).then((el) => {
         const input = el as HTMLInputElement;
+        const chooseBtn = document.getElementById(`external-player-${player}-choose`);
+        const resetBtn = document.getElementById(`external-player-${player}-reset`);
 
-        input.addEventListener('change', () => {
-            const value = input.value.trim();
-            if (value) {
-                localStorage.setItem(storageKey, value);
-                logger.info(`Custom ${playerName} path set to: ${value}`);
-            } else {
-                localStorage.removeItem(storageKey);
-                logger.info(`Custom ${playerName} path cleared, using auto-detect`);
+        chooseBtn?.addEventListener('click', async () => {
+            const result = await ipcRenderer.invoke(IPC_CHANNELS.PICK_EXTERNAL_PLAYER_PATH, player) as { ok: boolean; path?: string; error?: string; canceled?: boolean };
+            if (result?.ok && result.path) {
+                input.value = result.path;
+                logger.info(`Custom ${playerName} path set via dialog: ${result.path}`);
+            } else if (result && !result.canceled && result.error) {
+                await alertAPI.showAlert("warning", "Invalid Player Path", result.error, ["OK"]);
             }
+        });
+
+        resetBtn?.addEventListener('click', async () => {
+            await ipcRenderer.invoke(IPC_CHANNELS.CLEAR_EXTERNAL_PLAYER_PATH, player);
+            input.value = '';
+            logger.info(`Custom ${playerName} path cleared, using auto-detect`);
         });
     }).catch(() => {});
 }

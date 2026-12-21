@@ -1883,6 +1883,27 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     } catch (_) { return null; }
   }
 
+  function safeHttpUrl(value) {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return null;
+    try {
+      const u = new URL(trimmed);
+      return u.protocol === "http:" || u.protocol === "https:" ? u.href : null;
+    } catch (_) { return null; }
+  }
+
+  function safeCssUrl(value, { httpsOnly = false } = {}) {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    if (/['"()\\\s<>`]/.test(trimmed)) return null;
+    const href = safeHttpUrl(trimmed);
+    if (!href) return null;
+    if (httpsOnly && !/^https:\/\//i.test(href)) return null;
+    if (/['"()\\\s<>`]/.test(href)) return null;
+    return href;
+  }
+
   const hero = {
     el: null,
     items: [],
@@ -4641,22 +4662,25 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       if (scores.length) {
         parts.push(`<div class="dxe-section"><div class="dxe-label">Scores</div><div class="dxr-scores">${scores.map((s) => {
           const inner = `<b>${esc(s.value)}</b><span>${esc(s.name)}</span><small>${esc(s.note)}${s.votes ? ` · ${s.votes.toLocaleString()} ratings` : ""}</small>`;
-          return s.url ? `<a class="dxr-score" href="${esc(s.url)}" target="_blank" rel="noopener">${inner}</a>` : `<div class="dxr-score">${inner}</div>`;
+          const scoreUrl = safeHttpUrl(s.url);
+          return scoreUrl ? `<a class="dxr-score" href="${esc(scoreUrl)}" target="_blank" rel="noopener">${inner}</a>` : `<div class="dxr-score">${inner}</div>`;
         }).join("")}</div></div>`);
       }
       if (wiki && wiki.text && wiki.text.length) {
+        const wikiUrl = safeHttpUrl(wiki.url);
         parts.push(`<div class="dxe-section"><div class="dxe-label">What critics said</div>
           <div class="dxr-wiki">${wiki.text.map((p) => `<p>${esc(p)}</p>`).join("")}</div>
-          <a class="dxr-link" href="${esc(wiki.url)}" target="_blank" rel="noopener">Read more on Wikipedia</a></div>`);
+          ${wikiUrl ? `<a class="dxr-link" href="${esc(wikiUrl)}" target="_blank" rel="noopener">Read more on Wikipedia</a>` : ""}</div>`);
       }
       if (tmdb && tmdb.reviews && tmdb.reviews.length) {
+        const tmdbUrl = safeHttpUrl(tmdb.url);
         parts.push(`<div class="dxe-section"><div class="dxe-label">Audience reviews</div>${tmdb.reviews.map((r) => `
           <div class="dxr-review${r.text.length > 420 ? " is-long" : ""}">
             <div class="dxr-who"><b>${esc(r.author)}</b>${r.rating != null ? `<span class="dxr-stars">${esc(num(r.rating, 1))}/10</span>` : ""}${r.when ? `<small>${esc(new Date(r.when).toLocaleDateString(undefined, { year: "numeric", month: "short" }))}</small>` : ""}</div>
             <div class="dxr-text">${r.text.split(/\n{2,}/).map((p) => `<p>${esc(p)}</p>`).join("")}</div>
             ${r.text.length > 420 ? '<button class="dxr-more" data-act="more">Read more</button>' : ""}
           </div>`).join("")}
-          ${tmdb.total > tmdb.reviews.length ? `<a class="dxr-link" href="${esc(tmdb.url)}" target="_blank" rel="noopener">All ${esc(tmdb.total)} reviews on TMDB</a>` : ""}</div>`);
+          ${tmdb.total > tmdb.reviews.length && tmdbUrl ? `<a class="dxr-link" href="${esc(tmdbUrl)}" target="_blank" rel="noopener">All ${esc(tmdb.total)} reviews on TMDB</a>` : ""}</div>`);
       } else if (tmdb && tmdb.error) {
         parts.push(`<div class="dxe-section"><div class="dxe-label">Audience reviews</div><p class="dxr-note">${esc(tmdb.error)}. Check the key in Settings → ${SETTINGS_SECTION} → Plugins → Vera.</p></div>`);
       } else if (tmdb) {
@@ -5336,9 +5360,10 @@ function veraAdultTitleMarked(meta) {
 function veraAdultTitleClass(meta) {
   if (!meta || typeof meta !== "object" || Array.isArray(meta)) return "unknown";
   if (veraAdultTitleMarked(meta)) return "adult";
-  // (a stub such as { id, type, name: "" } from a lookup that found nothing says nothing about the title)
+  // (a stub such as { id, type, name: "", genres: [] } from a lookup that found nothing says nothing about the title)
   const named = typeof meta.name === "string" && meta.name.trim() !== "";
-  return named || Array.isArray(meta.genres) ? "clean" : "unknown";
+  const hasGenre = Array.isArray(meta.genres) && meta.genres.some((g) => String(g || "").trim() !== "");
+  return named || hasGenre ? "clean" : "unknown";
 }
 
 function veraAdultVerdict({ allowAdult = false, title = "unknown", marked = false } = {}) {
@@ -12415,6 +12440,13 @@ const partyRules = {
       }
 
       receive(chunk) {
+        const MAX_PACKET = 16384;
+        if (!(chunk instanceof Uint8Array)) return;
+        if (this.buf.length + chunk.length > MAX_PACKET) {
+          this.buf = new Uint8Array(0);
+          try { this.ws && this.ws.close(); } catch (_) { /* already closed */ }
+          return;
+        }
         const merged = new Uint8Array(this.buf.length + chunk.length);
         merged.set(this.buf);
         merged.set(chunk, this.buf.length);
@@ -12430,7 +12462,12 @@ const partyRules = {
             len += (b & 127) * mult;
             mult *= 128;
             if (!(b & 128)) break;
-            if (i > 4) { this.ws.close(); return; }
+            if (i > 4) { this.buf = new Uint8Array(0); try { this.ws && this.ws.close(); } catch (_) {} return; }
+          }
+          if (i + len > MAX_PACKET) {
+            this.buf = new Uint8Array(0);
+            try { this.ws && this.ws.close(); } catch (_) { /* already closed */ }
+            return;
           }
           if (this.buf.length < i + len) return;
           const type = this.buf[0] >> 4;
@@ -12600,7 +12637,7 @@ const partyRules = {
                 metaId: mp.id,
                 videoId: sp.id,
                 title: String(s.title || (meta && meta.name) || "").slice(0, 120),
-                poster: meta && typeof meta.poster === "string" && /^https:/.test(meta.poster) ? meta.poster.slice(0, 300) : null,
+                poster: meta && typeof meta.poster === "string" && /^https:\/\//i.test(meta.poster) ? meta.poster.slice(0, 300) : null,
                 hints: streamHints(sel.stream),
               };
             }
@@ -12672,6 +12709,7 @@ const partyRules = {
       creator: false,
       links: [],
       key: null,
+      sid: randomId(8),
       seq: 0,
       owned: false,
       self: null,
@@ -12681,7 +12719,7 @@ const partyRules = {
       known: new Map(),
       lastRoster: 0,
       lastDenied: 0,
-      seen: new Map(),
+      peerSeq: new Map(),
       peers: new Map(),
       state: null,
       offset: 0,
@@ -12746,9 +12784,11 @@ const partyRules = {
         this.name = name;
         this.creator = creator;
         this.key = room.key;
+        this.sid = randomId(8);
+        this.seq = 0;
         this.joinedAt = Date.now();
         this.peers.clear();
-        this.seen.clear();
+        this.peerSeq.clear();
         this.state = null;
         this.chat = [];
         this.offset = 0;
@@ -12805,6 +12845,7 @@ const partyRules = {
         this.key = null;
         this.state = null;
         this.peers.clear();
+        this.peerSeq.clear();
         this.connecting = false;
         this.resetRate();
         ui.hideJoining();
@@ -12817,7 +12858,7 @@ const partyRules = {
       async send(msg) {
         if (!this.key) return;
         const key = this.key;
-        let body = { ...msg, from: this.me, name: this.name, joinedAt: this.joinedAt, creator: this.creator, n: ++this.seq };
+        let body = { ...msg, v: 1, from: this.me, sid: this.sid, ts: Date.now(), name: this.name, joinedAt: this.joinedAt, creator: this.creator, n: ++this.seq };
         if (this.owned) {
           const signed = JSON.stringify(body);
           const sig = new Uint8Array(await crypto.subtle.sign(SIGNING, this.self.sign, enc.encode(signed)));
@@ -12832,13 +12873,38 @@ const partyRules = {
         const key = this.key;
         let msg = key && await unseal(key, bytes);
         if (msg && this.owned) msg = await this.opened(msg);
-        if (!msg || this.key !== key || typeof msg.from !== "string" || msg.from === this.me) return;
+        if (!msg || this.key !== key || typeof msg.from !== "string" || !msg.from || msg.from.length > 64 || msg.from === this.me) return;
         if (this.isRemoved(msg.from)) return;
-        const id = `${msg.from}:${msg.n}`;
-        if (this.seen.has(id)) return;
-        this.seen.set(id, Date.now());
-        if (this.seen.size > 600) {
-          for (const k of [...this.seen.keys()].slice(0, 300)) this.seen.delete(k);
+        const now = Date.now();
+        if (!Number.isSafeInteger(msg.n) || msg.n < 1) return;
+        if (msg.v === 1) {
+          if (typeof msg.sid !== "string" || !msg.sid || msg.sid.length > 64) return;
+          if (typeof msg.ts !== "number" || !Number.isFinite(msg.ts)) return;
+        }
+        if (msg.ts !== undefined && (typeof msg.ts !== "number" || !Number.isFinite(msg.ts) || Math.abs(now - msg.ts) > 120000)) return;
+        if (msg.sid !== undefined && (typeof msg.sid !== "string" || !msg.sid || msg.sid.length > 64)) return;
+        const sid = typeof msg.sid === "string" ? msg.sid : "";
+        const sessionKey = `${msg.from}:${sid}`;
+        const prev = this.peerSeq.get(sessionKey);
+        if (prev && msg.n <= prev.maxSeq) return;
+        if (prev) this.peerSeq.delete(sessionKey);
+        this.peerSeq.set(sessionKey, { from: msg.from, maxSeq: msg.n, at: now });
+        // Prune oldest inactive sessions only (never wiping active peers' sequence numbers); cap per-peer sid flood.
+        if (this.peerSeq.size > 300) {
+          for (const [k, rec] of this.peerSeq) {
+            if (this.peerSeq.size <= 250) break;
+            if (!this.peers.has(rec.from) || now - rec.at > 120000) this.peerSeq.delete(k);
+          }
+        }
+        let fromCount = 0;
+        for (const rec of this.peerSeq.values()) if (rec.from === msg.from) fromCount++;
+        if (fromCount > 4) {
+          for (const [k, rec] of this.peerSeq) {
+            if (rec.from === msg.from && k !== sessionKey) {
+              this.peerSeq.delete(k);
+              if (--fromCount <= 4) break;
+            }
+          }
         }
         this.handle(msg);
       },
@@ -12950,15 +13016,21 @@ const partyRules = {
       },
 
       peer(msg) {
+        const now = Date.now();
         let p = this.peers.get(msg.from);
         const fresh = !p;
         if (!p) {
-          p = { id: msg.from, name: "", joinedAt: Date.now(), creator: false, status: {}, lastSeen: 0 };
+          const firstSeen = Math.max(now, this.startedAt || 0);
+          p = { id: msg.from, name: "", firstSeen, joinedAt: firstSeen, creator: false, status: {}, lastSeen: 0 };
           this.peers.set(msg.from, p);
         }
         p.name = String(msg.name || "Friend").slice(0, 24);
-        p.lastSeen = Date.now();
-        if (typeof msg.joinedAt === "number") p.joinedAt = msg.joinedAt;
+        p.lastSeen = now;
+        if (typeof msg.joinedAt === "number" && Number.isFinite(msg.joinedAt)) {
+          // Clamp sender-supplied joinedAt so a peer cannot backdate it earlier than local firstSeen/room start.
+          const floor = Math.max(p.firstSeen || 0, this.startedAt || 0);
+          p.joinedAt = Math.max(floor, Math.min(msg.joinedAt, now));
+        }
         if (this.owned) p.creator = msg.owner === true;
         else if (typeof msg.creator === "boolean") p.creator = msg.creator;
         return { p, fresh };
@@ -13135,8 +13207,17 @@ const partyRules = {
       },
 
       validState(s) {
-        return s && typeof s === "object" && Number.isFinite(s.rev) && typeof s.by === "string" && Number.isFinite(s.at) &&
-          Number.isFinite(s.t) && typeof s.playing === "boolean" && s.media && typeof s.media.videoId === "string";
+        if (!s || typeof s !== "object" || !Number.isFinite(s.rev) || typeof s.by !== "string" || !s.by || s.by.length > 64 ||
+          !Number.isFinite(s.at) || !Number.isFinite(s.t) || typeof s.playing !== "boolean") return false;
+        if (s.waitFor != null && (!Array.isArray(s.waitFor) || s.waitFor.length > 32 || !s.waitFor.every((w) => typeof w === "string" && w.length <= 64))) return false;
+        const m = s.media;
+        if (!m || typeof m !== "object") return false;
+        if (typeof m.videoId !== "string" || !m.videoId || m.videoId.length > 200) return false;
+        if (typeof m.type !== "string" || !m.type || m.type.length > 32) return false;
+        if (typeof m.metaId !== "string" || !m.metaId || m.metaId.length > 200) return false;
+        if (m.title != null && (typeof m.title !== "string" || m.title.length > 200)) return false;
+        if (m.poster != null && (typeof m.poster !== "string" || m.poster.length > 300 || !/^https:\/\//i.test(m.poster))) return false;
+        return true;
       },
 
       // Highest (rev, by) wins; the same revision re-anchored later by the host also counts
@@ -13951,7 +14032,7 @@ const partyRules = {
             <div>
               <div class="dxp-label">Now watching</div>
               <div class="dxp-now">
-                ${media.poster ? `<img src="${esc(media.poster)}" alt="">` : ""}
+                ${media.poster && /^https:\/\//i.test(media.poster) ? `<img src="${esc(media.poster)}" referrerpolicy="no-referrer" alt="">` : ""}
                 <div class="dxp-now-text"><b>${esc(media.title || "Untitled")}</b><span>${esc(when)}</span></div>
                 ${!here ? `<button class="dxp-btn is-primary" data-act="rejoin">${isHost ? "Resume" : "Join"}</button>` : ""}
               </div>
@@ -16822,8 +16903,13 @@ function createSyncVault({ readKey, saveKey, currentAccount, readRemote, crypto 
   };
   const aad = (account, field, at) => text(JSON.stringify(["vera-api-key", 1, account, field, at]));
   const encrypted = value => value && typeof value === "object" && value.enc === 1;
-  async function decrypt(account, field, r, key) {
-    if (!encrypted(r.v)) return r;
+  async function decrypt(account, field, r, key, { allowPlaintext = false } = {}) {
+    if (!encrypted(r.v)) {
+      if (key && !allowPlaintext && typeof r.v === "string" && r.v !== "") {
+        throw new Error("Encrypted sync received an unencrypted API key. Nothing was replaced.");
+      }
+      return r;
+    }
     if (!key) throw new Error("Enter this account's sync recovery key to sync API keys.");
     try {
       const iv = unb64(r.v.iv), ciphertext = unb64(r.v.ciphertext);
@@ -16840,7 +16926,7 @@ function createSyncVault({ readKey, saveKey, currentAccount, readRemote, crypto 
       if (!account || currentAccount() !== account) throw new Error("Sign in to the intended account first.");
       raw = String(raw || "").trim();
       const key = await keyOf(raw), entries = await readRemote(account);
-      for (const e of entries) if (e.k === "settings") for (const field of fields) if (e.v?.[field]) await decrypt(account, field, e.v[field], key);
+      for (const e of entries) if (e.k === "settings") for (const field of fields) if (e.v?.[field]) await decrypt(account, field, e.v[field], key, { allowPlaintext: true });
       if (currentAccount() !== account) throw new Error("Account changed. Recovery key was not saved.");
       // Durable save must succeed before the caller can start encrypting uploads.
       await saveKey(account, raw);
@@ -17997,6 +18083,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         this.local(this.QUEUE + previous, null);
         this.local(this.PURGE + previous, null);
         this.local(this.STASH + previous, null);
+        this.local("vera.syncRecovery:" + previous, null);
       }
       this.purgeMem = [];
       this.tooBig.clear(); // (REV 195: the last account's)
@@ -18207,6 +18294,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         this.local("dxbi.syncSince:" + previous, null);
         this.local("vera.syncSettingsUpgrade:" + previous, null);
         this.local(this.LAST_ENDPOINT_KEY + previous, null);
+        this.local("vera.syncRecovery:" + previous, null);
       }
       this.local("dxbi.syncAccount", null);
       this.noteGuest(); // (REV 194: what's made signed out from now on is a guest's)
@@ -21278,8 +21366,8 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
 
   // ---------------------------------------------------------------------------
   // Report a problem (Vera): a note and what Vera knows about this setup (version, device, settings, addons,
-  // library counts, what each part is doing, recent error counts), previewed, then sent to Vera's owner's problem
-  // log on Vera's own server, with a short code. Never sent on its own. Links are cut to the site's name (debrid
+  // library counts, what each part is doing, recent error counts), previewed, then sent to the configured sync
+  // server's problem log when remote logging is enabled, with a short code. Never sent on its own. Links are cut to the site's name (debrid
   // and addon links can carry keys), e-mail addresses removed, and keys only say whether they're set.
   // ---------------------------------------------------------------------------
 
@@ -23533,7 +23621,7 @@ function veraLogText(kind, code, details) {
         <h2>Report a problem</h2>
         <p>Say what went wrong and what you were doing.</p>
         <textarea rows="5" maxlength="1500" placeholder="e.g. The calendar is empty, even though my library has shows that are airing"></textarea>
-        <p>Don't include passwords or keys. It goes to Vera's owner, on Vera's own server.</p>
+        <p>Don't include passwords or keys. Sent to your configured sync server if remote logging is enabled.</p>
         <p data-preview-note style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:6em;overflow:auto"></p>
         <p data-preview-context style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:10em;overflow:auto">Also sent: collecting…</p>
         <div class="dxe-report-btns"><span class="dxe-report-status"></span><button class="dxe-btn" data-cancel>Cancel</button><button class="dxe-btn is-primary" data-send>Send report</button></div>
@@ -23574,7 +23662,7 @@ function veraLogText(kind, code, details) {
         status.textContent = "Sending…";
         try {
           const code = await this.send(el.querySelector("textarea").value, el.dataset.veraDraft);
-          el.querySelector(".dxe-report-card").innerHTML = `<h2>Report sent</h2><p>Thanks! Your report code is <b class="dxe-report-code">${esc(code)}</b>. Sent to Vera's owner with the details of what happened.</p><div class="dxe-report-btns"><button class="dxe-btn is-primary" data-close>Done</button></div>`;
+          el.querySelector(".dxe-report-card").innerHTML = `<h2>Report sent</h2><p>Thanks! Your report code is <b class="dxe-report-code">${esc(code)}</b>. Sent to your configured sync server with the details of what happened.</p><div class="dxe-report-btns"><button class="dxe-btn is-primary" data-close>Done</button></div>`;
         } catch (err) {
           status.textContent = err.message;
           send.disabled = false;
@@ -40332,7 +40420,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const s = w.s;
         if (s.sent) {
           return `<h2>Report sent</h2><p>Thanks! Your report code is</p><div class="vx-code vx-sent">${esc(s.sent)}</div>
-            <p class="vx-muted">Sent to Vera's owner with the details of what happened.</p>
+            <p class="vx-muted">Sent to your configured sync server with the details of what happened.</p>
             <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="done" data-r="done" data-act="close" data-autofocus>Done</button></div>`;
         }
         const voice = typeof T.hasVoiceInput === "function"
@@ -41784,11 +41872,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const out = ep.t <= Date.now();
           const backdrop = e.background || (/^tt/.test(id) ? art.backgroundMedium(id) : e.poster || "");
           // episode stills only exist once an episode is out; the backdrop sits underneath either way
-          const layers = [out && ep.th, backdrop].filter(Boolean).map((u) => `url('${esc(u)}')`).join(", ");
+          const layers = [out && ep.th, backdrop].map((u) => safeCssUrl(u)).filter(Boolean).map((u) => `url(${JSON.stringify(u)})`).join(", ");
           const title = ep.n && !/^episode\s*\d+$/i.test(ep.n) ? ep.n : "";
           return `
           <button class="dxe-air${out ? " is-out" : ""}" data-href="/detail/series/${encodeURIComponent(id)}">
-            <span class="dxe-air-art" style="background-image:${layers || "none"}"></span>
+            <span class="dxe-air-art" style="${esc(`background-image:${layers || "none"}`)}"></span>
             ${out ? '<span class="dxe-air-badge">NEW</span>' : ""}
             <span class="dxe-air-text">
               <b>${esc(e.name || "")}</b>
@@ -43840,8 +43928,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const el = document.createElement("div");
       el.className = "dxe-upnext";
       const label = n.skipped ? `Skipping ${n.skipped} filler episode${n.skipped === 1 ? "" : "s"}` : "Next episode";
+      const thumbUrl = safeCssUrl(n.thumbnail, { httpsOnly: true });
       el.innerHTML = `
-        <div class="dxe-upnext-art"${n.thumbnail && /^https:/.test(n.thumbnail) ? ` style="background-image:url('${esc(n.thumbnail)}')"` : ""}>
+        <div class="dxe-upnext-art"${thumbUrl ? ` style="${esc(`background-image:url(${JSON.stringify(thumbUrl)})`)}"` : ""}>
           <svg class="dxe-ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="17"/><circle class="is-fill" cx="20" cy="20" r="17" style="animation-duration:${seconds}s"/></svg>
           <span class="dxe-upnext-count">${seconds}</span>
         </div>

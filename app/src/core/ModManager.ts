@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync, unlinkSync } from "fs";
 import { shell } from "electron";
-import { basename, join } from "path";
+import { basename, join, resolve } from "path";
 import Properties from "./Properties";
 import { MetaData } from "../interfaces/MetaData";
 import { getLogger } from "../utils/logger";
@@ -8,13 +8,14 @@ import { FILE_EXTENSIONS, URLS } from "../constants";
 import ExtractMetaData from "../utils/ExtractMetaData";
 import RegistryMetaData from "../interfaces/RegistryMetaData";
 import Helpers from "../utils/Helpers";
+import { resolveContainedPath, sanitizeHttpsUrl } from "../utils/Security";
 
 class ModManager {
     private static logger = getLogger("ModManager");
 
     public static getPluginContent(pluginName: string): string | null {
-        const pluginPath = join(Properties.pluginsPath, pluginName);
-        if (!existsSync(pluginPath)) return null;
+        const pluginPath = resolveContainedPath(Properties.pluginsPath, pluginName);
+        if (!pluginPath || !existsSync(pluginPath)) return null;
         return readFileSync(pluginPath, "utf-8");
     }
 
@@ -39,8 +40,14 @@ class ModManager {
     }
 
     public static openFolder(folderPath: string): void {
-        shell.openPath(folderPath).then(error => {
-            if (error) this.logger.error(`Failed to open folder ${folderPath}: ${error}`);
+        const resolved = resolve(String(folderPath || ""));
+        const allowed = [resolve(Properties.themesPath), resolve(Properties.pluginsPath)];
+        if (!allowed.includes(resolved)) {
+            this.logger.warn(`Refusing to open unexpected folder: ${folderPath}`);
+            return;
+        }
+        shell.openPath(resolved).then(error => {
+            if (error) this.logger.error(`Failed to open folder ${resolved}: ${error}`);
         });
     }
 
@@ -50,15 +57,22 @@ class ModManager {
     }
 
     public static async downloadMod(modLink: string, type: "plugin" | "theme"): Promise<string> {
-        this.logger.info(`Downloading ${type} from: ${modLink}`);
-        const response = await fetch(modLink);
+        const safeUrl = sanitizeHttpsUrl(modLink);
+        if (!safeUrl) {
+            throw new Error(`Refusing to download ${type} from non-HTTPS URL.`);
+        }
+        this.logger.info(`Downloading ${type} from: ${safeUrl}`);
+        const response = await fetch(safeUrl);
         if (!response.ok) throw new Error(`Failed to download: ${response.status}`);
         
         const saveDir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
         if (!existsSync(saveDir)) mkdirSync(saveDir, { recursive: true });
         
-        const filename = basename(new URL(modLink).pathname) || `${type}-${Date.now()}`;
-        const filePath = join(saveDir, filename);
+        const rawFilename = basename(new URL(safeUrl).pathname) || `${type}-${Date.now()}`;
+        const filePath = resolveContainedPath(saveDir, rawFilename);
+        if (!filePath) {
+            throw new Error(`Refusing to save ${type} with unsafe filename: ${rawFilename}`);
+        }
 
         const buffer = Buffer.from(await response.arrayBuffer());
         writeFileSync(filePath, buffer);
@@ -68,7 +82,12 @@ class ModManager {
     }
 
     public static deleteModFile(fileName: string, type: "plugin" | "theme"): void {
-        const targetPath = join(type === "plugin" ? Properties.pluginsPath : Properties.themesPath, fileName);
+        const baseDir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
+        const targetPath = resolveContainedPath(baseDir, fileName);
+        if (!targetPath) {
+            this.logger.warn(`Refusing to delete ${type} with unsafe filename: ${fileName}`);
+            return;
+        }
         if (existsSync(targetPath)) {
             unlinkSync(targetPath);
             this.logger.info(`Deleted ${type} file: ${fileName}`);
@@ -76,7 +95,11 @@ class ModManager {
     }
 
     public static saveModFile(fileName: string, type: "plugin" | "theme", content: string): void {
-        const targetPath = join(type === "plugin" ? Properties.pluginsPath : Properties.themesPath, fileName);
+        const baseDir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
+        const targetPath = resolveContainedPath(baseDir, fileName);
+        if (!targetPath) {
+            throw new Error(`Refusing to save ${type} with unsafe filename: ${fileName}`);
+        }
         writeFileSync(targetPath, content, 'utf-8');
     }
 
@@ -89,13 +112,24 @@ class ModManager {
         updateUrl?: string;
     } | null> {
         const type = itemFile.endsWith(FILE_EXTENSIONS.THEME) ? "theme" : "plugin";
-        const itemPath = join(type === "theme" ? Properties.themesPath : Properties.pluginsPath, itemFile);
+        const baseDir = type === "theme" ? Properties.themesPath : Properties.pluginsPath;
+        const itemPath = resolveContainedPath(baseDir, itemFile);
+        if (!itemPath) {
+            this.logger.warn(`Refusing to check updates for unsafe filename: ${itemFile}`);
+            return null;
+        }
         
         const installedMetaData = ExtractMetaData.extractMetadataFromFile(itemPath) as MetaData | null;
         if (!installedMetaData?.updateUrl || installedMetaData.updateUrl === "none") return null;
 
+        const safeUpdateUrl = sanitizeHttpsUrl(installedMetaData.updateUrl);
+        if (!safeUpdateUrl) {
+            this.logger.warn(`Refusing non-HTTPS updateUrl for ${itemFile}: ${installedMetaData.updateUrl}`);
+            return null;
+        }
+
         try {
-            const request = await fetch(installedMetaData.updateUrl);
+            const request = await fetch(safeUpdateUrl);
             if (request.status !== 200) return null;
 
             const responseText = await request.text();
@@ -120,7 +154,7 @@ class ModManager {
                     newMetaData: extractedMetaData,
                     installedMetaData,
                     registryVersion,
-                    updateUrl: installedMetaData.updateUrl
+                    updateUrl: safeUpdateUrl
                 };
             }
             return { hasUpdate: false, installedMetaData };

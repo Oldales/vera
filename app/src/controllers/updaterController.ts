@@ -17,7 +17,7 @@ export function setupUpdater() {
     });
 
     ipcMain.handle(IPC_CHANNELS.UPDATE_FETCH_LATEST, () => Updater.fetchLatestReleaseMain());
-    ipcMain.handle(IPC_CHANNELS.UPDATE_DOWNLOAD_ASSET, (_, assetUrl: string, assetName: string) =>
-        Updater.downloadReleaseAssetMain(assetUrl, assetName)
+    ipcMain.handle(IPC_CHANNELS.UPDATE_DOWNLOAD_ASSET, (_, assetUrl: string, assetName: string, checksumAssetUrl?: string) =>
+        Updater.downloadVerifiedReleaseAssetMain(assetUrl, assetName, checksumAssetUrl)
     );
 }

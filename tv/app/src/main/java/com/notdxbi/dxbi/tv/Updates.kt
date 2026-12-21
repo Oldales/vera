@@ -2,6 +2,8 @@ package com.notdxbi.dxbi.tv
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -9,11 +11,15 @@ import android.util.Log
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
@@ -39,9 +45,24 @@ object Updates {
     // each app updates to its own: dxbi-tv.apk or dxbi-mobile.apk
     private const val APK_ASSET = BuildConfig.APK_NAME
     private const val UPDATED_PLUGIN = "dxbi.plugin.js"
+    private const val SHA256SUMS_ASSET = "SHA256SUMS.txt"
+    internal const val VERA_PINNED_CERT_SHA256 = "5cbc566f325372f47210281ae2b59cab39ebb28b24d2c04428472bb477f323a0"
+    private val SAFE_VERSION_RE = Regex("""^[0-9A-Za-z._-]+$""")
+    private val SHA256_LINE_RE = Regex("""^\s*([0-9a-fA-F]{64})\s+\*?\.?/?([^\r\n]+?)\s*$""")
 
     private val http by lazy {
-        VeraHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+        VeraHttp.newBuilder()
+            .followSslRedirects(false)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                val req = chain.request()
+                if (!isAllowedUpdateUrl(req.url.toString())) {
+                    throw IOException("Blocked untrusted update host: ${req.url.host}")
+                }
+                chain.proceed(req)
+            }
+            .build()
     }
 
     // Vera: releases are in a private repository, read with a read-only token the app carries
@@ -68,8 +89,74 @@ object Updates {
 
     private fun veraAuth(builder: Request.Builder, url: String): Request.Builder {
         val token = veraToken
-        if (token != null && url.startsWith("https://api.github.com/")) builder.header("Authorization", "Bearer $token")
+        val parsed = url.toHttpUrlOrNull()
+        if (token != null && parsed != null && parsed.scheme.equals("https", ignoreCase = true) && parsed.host.equals("api.github.com", ignoreCase = true)) {
+            builder.header("Authorization", "Bearer $token")
+        }
         return builder
+    }
+
+    internal fun isAllowedUpdateUrl(url: String): Boolean {
+        val parsed = url.trim().toHttpUrlOrNull() ?: return false
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+        val host = parsed.host.lowercase(Locale.US)
+        return host == "api.github.com" ||
+            host == "github.com" ||
+            host == "objects.githubusercontent.com" ||
+            host == "release-assets.githubusercontent.com" ||
+            (host.endsWith(".githubusercontent.com") && host.length > ".githubusercontent.com".length && !host.startsWith("."))
+    }
+
+    internal fun sanitizeVersion(version: String): String? {
+        val trimmed = version.trim()
+        if (trimmed.isEmpty() || trimmed.length > 64) return null
+        if (!SAFE_VERSION_RE.matches(trimmed)) return null
+        if (trimmed.contains("..") || trimmed.startsWith(".") || trimmed.startsWith("-")) return null
+        return trimmed
+    }
+
+    internal fun parseSha256ForAsset(sumsText: String, assetName: String): String? {
+        val wanted = assetName.trim()
+        if (wanted.isEmpty()) return null
+        for (line in sumsText.lineSequence()) {
+            val match = SHA256_LINE_RE.matchEntire(line) ?: continue
+            val hash = match.groupValues[1].lowercase(Locale.US)
+            val file = match.groupValues[2].trim().removePrefix("./")
+            if (file == wanted) return hash
+        }
+        return null
+    }
+
+    internal fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(8192)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    internal fun certSha256Hex(certBytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(certBytes).joinToString("") { "%02x".format(it) }
+
+    internal fun isTrustedSigningCerts(
+        archiveCertSha256s: Set<String>,
+        installedCertSha256s: Set<String>,
+        isDebugBuild: Boolean = BuildConfig.DEBUG,
+        updateRepo: String = REPO,
+    ): Boolean {
+        val archive = archiveCertSha256s.map { it.lowercase(Locale.US) }.toSet()
+        val installed = installedCertSha256s.map { it.lowercase(Locale.US) }.toSet()
+        if (archive.isEmpty() || installed.isEmpty()) return false
+        if (archive != installed) return false
+        if (!isDebugBuild && updateRepo.equals("Oldales/vera", ignoreCase = true)) {
+            return archive.contains(VERA_PINNED_CERT_SHA256)
+        }
+        return true
     }
 
     /**
@@ -203,9 +290,26 @@ object Updates {
 
     @Volatile private var lastCheck = 0L
     @Volatile private var offering = false
+    @Volatile private var offeredRelease: Latest? = null
     private var pendingInstall: ((MainActivity) -> Unit)? = null
 
-    internal data class Latest(val version: String, val url: String, val size: Long)
+    internal data class Latest(
+        val version: String,
+        val url: String,
+        val size: Long,
+        val assetName: String? = null,
+        val sha256SumsUrl: String? = null,
+    )
+
+    internal fun findSha256SumsUrl(assets: JSONArray): String? =
+        (0 until assets.length())
+            .mapNotNull { assets.optJSONObject(it) }
+            .firstOrNull {
+                it.optString("name") == SHA256SUMS_ASSET &&
+                    it.optString("state", "uploaded") == "uploaded"
+            }
+            ?.optString("url")
+            ?.takeIf { isAllowedUpdateUrl(it) }
 
     /**
      * Picks the best uploaded release APK for this device's ABI preference order
@@ -214,12 +318,12 @@ object Updates {
     internal fun pickAsset(
         assets: JSONArray,
         baseName: String = APK_ASSET,
-        supportedAbis: Array<String> = Build.SUPPORTED_ABIS,
+        supportedAbis: Array<String>? = Build.SUPPORTED_ABIS,
     ): JSONObject? {
         val uploaded = (0 until assets.length())
             .mapNotNull { assets.optJSONObject(it) }
             .filter { it.optString("state", "uploaded") == "uploaded" }
-        val abis = supportedAbis
+        val abis = (supportedAbis ?: emptyArray())
             .filter { it == "arm64-v8a" || it == "armeabi-v7a" }
             .distinct()
         val prefix = baseName.removeSuffix(".apk")
@@ -247,30 +351,51 @@ object Updates {
                 val r = list.getJSONObject(i)
                 val build = BETA_TAG.matchEntire(r.optString("tag_name"))?.groupValues?.get(1)?.toIntOrNull()
                 if (build == null || !r.optBoolean("prerelease") || r.optBoolean("draft")) return@mapNotNull null
+                val version = sanitizeVersion(r.optString("tag_name").removePrefix("beta-")) ?: return@mapNotNull null
                 val assets = r.optJSONArray("assets") ?: return@mapNotNull null
                 val asset = pickAsset(assets) ?: return@mapNotNull null
-                Triple(build, r.optString("tag_name").removePrefix("beta-"), asset)
+                val assetUrl = asset.optString("url").takeIf { isAllowedUpdateUrl(it) } ?: return@mapNotNull null
+                val latest = Latest(
+                    version = version,
+                    url = assetUrl,
+                    size = asset.optLong("size", -1),
+                    assetName = asset.optString("name").ifEmpty { null },
+                    sha256SumsUrl = findSha256SumsUrl(assets),
+                )
+                build to latest
             }.maxByOrNull { it.first } ?: return null
-            return Latest(best.second, best.third.optString("url"), best.third.optLong("size", -1))
+            return best.second
         }
         val release = JSONObject(get(RELEASES_URL, client) ?: return null)
+        val version = sanitizeVersion(release.optString("tag_name").removePrefix("v")) ?: return null
         val assets = release.optJSONArray("assets") ?: return null
         // (only once GitHub has the whole file: an asset still uploading is listed too)
         val asset = pickAsset(assets) ?: return null
-        return Latest(release.optString("tag_name").removePrefix("v"), asset.optString("url"), asset.optLong("size", -1))
+        val assetUrl = asset.optString("url").takeIf { isAllowedUpdateUrl(it) } ?: return null
+        return Latest(
+            version = version,
+            url = assetUrl,
+            size = asset.optLong("size", -1),
+            assetName = asset.optString("name").ifEmpty { null },
+            sha256SumsUrl = findSha256SumsUrl(assets),
+        )
     }
 
     /** GitHub's API allows few checks per home connection. The releases page has no such limit: it redirects to the latest tag */
     internal fun fromPage(client: OkHttpClient = http): Latest? {
         if (BuildConfig.IS_BETA) return null
         val tag = client.newCall(Request.Builder().url(LATEST_PAGE).head().build()).execute().use {
-            if (it.isSuccessful) it.request.url.pathSegments.lastOrNull() else null
+            if (it.isSuccessful && it.request.url.scheme == "https" && it.request.url.host == "github.com" &&
+                it.request.url.encodedPath.startsWith("/$REPO/releases/tag/")
+            ) it.request.url.pathSegments.lastOrNull() else null
         }
-        val version = tag?.takeIf { it.startsWith("v") }?.removePrefix("v") ?: return null
+        val version = tag?.takeIf { it.startsWith("v") }?.removePrefix("v")?.let(::sanitizeVersion) ?: return null
         // That release's own copy (just after a release, "latest" can differ from page to file), once attached
         val url = "https://github.com/$REPO/releases/download/$tag/$APK_ASSET"
+        if (!isAllowedUpdateUrl(url)) return null
         val found = client.newCall(Request.Builder().url(url).head().build()).execute().use { it.isSuccessful }
-        return if (found) Latest(version, url, -1) else null
+        val sumsUrl = "https://github.com/$REPO/releases/download/$tag/$SHA256SUMS_ASSET"
+        return if (found) Latest(version, url, -1, APK_ASSET, sumsUrl) else null
     }
 
     // Vera: veraAsked = "Check for updates" was pressed: no daily wait or skipped version, and it says what
@@ -326,6 +451,7 @@ object Updates {
                 if (activity.isFinishing || offering || (!asked() && veraOffered == latest)) return@runOnUiThread
                 offering = true
                 veraOffered = latest
+                offeredRelease = found
                 val dialog = AlertDialog.Builder(activity)
                     .setTitle("Time to update, honey")
                     .setMessage("$current → $latest")
@@ -345,6 +471,15 @@ object Updates {
     private val downloading = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun download(activity: MainActivity, url: String, size: Long, version: String) {
+        if (!isAllowedUpdateUrl(url)) {
+            Toast.makeText(activity, "Blocked untrusted update address", Toast.LENGTH_LONG).show()
+            return
+        }
+        val safeVersion = sanitizeVersion(version)
+        if (safeVersion == null) {
+            Toast.makeText(activity, "Invalid update version", Toast.LENGTH_LONG).show()
+            return
+        }
         // Android only installs apps from dx.bi once it's allowed to ("Install unknown apps")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
             // It carries on by itself when they come back from that screen having allowed it
@@ -364,18 +499,28 @@ object Updates {
             Toast.makeText(activity, "The update is already downloading…", Toast.LENGTH_SHORT).show()
             return
         }
+        val releaseMeta = offeredRelease?.takeIf { it.url == url && it.version == version }
         Toast.makeText(activity, "Downloading the update…", Toast.LENGTH_SHORT).show()
         thread(name = "dxbi-apk-download") {
             try {
                 val dir = File(activity.cacheDir, "updates").apply { deleteRecursively(); mkdirs() }
-                val apk = File(dir, "dxbi-tv-$version.apk")
+                val apk = File(dir, "dxbi-tv-$safeVersion.apk")
+                if (apk.canonicalFile.parentFile != dir.canonicalFile) {
+                    throw IllegalStateException("the update path is invalid")
+                }
+                val requireSha256 = !BuildConfig.IS_BETA && REPO.equals("Oldales/vera", ignoreCase = true)
+                val expectedSha256 = resolveExpectedSha256(releaseMeta, requireSha256)
                 // A download cut short (slow Wi-Fi, the TV sleeping) is tried again before giving up
                 var problem: String? = null
                 for (attempt in 1..3) {
-                    problem = fetchApk(url, apk, size, version, activity)
+                    problem = fetchApk(url, apk, size, safeVersion, expectedSha256, activity)
                     if (problem == null) break
                 }
                 if (problem != null) throw IllegalStateException(problem)
+                if (!verifyApkPackage(activity, apk.path, safeVersion)) {
+                    apk.delete()
+                    throw IllegalStateException("the downloaded update failed signature verification")
+                }
                 install(activity, apk)
             } catch (e: Exception) {
                 VeraCrashLog.record(activity, "update", "download", e.javaClass.simpleName)
@@ -393,6 +538,93 @@ object Updates {
         }
     }
 
+    internal fun resolveExpectedSha256(
+        releaseMeta: Latest?,
+        requireSha256: Boolean,
+        client: OkHttpClient = http,
+    ): String? {
+        val sumsUrl = releaseMeta?.sha256SumsUrl
+        val assetName = releaseMeta?.assetName
+        if (sumsUrl == null || assetName.isNullOrBlank()) {
+            if (requireSha256) throw IllegalStateException("the release is missing $SHA256SUMS_ASSET")
+            return null
+        }
+        if (!isAllowedUpdateUrl(sumsUrl)) {
+            throw IllegalStateException("the checksum address isn't trusted")
+        }
+        val text = fetchAssetText(sumsUrl, client)
+        if (text == null) {
+            if (requireSha256 || sumsUrl.toHttpUrlOrNull()?.host.equals("api.github.com", ignoreCase = true)) {
+                throw IllegalStateException("couldn't download $SHA256SUMS_ASSET")
+            }
+            return null
+        }
+        return parseSha256ForAsset(text, assetName)
+            ?: throw IllegalStateException("the update wasn't listed in $SHA256SUMS_ASSET")
+    }
+
+    internal fun fetchAssetText(url: String, client: OkHttpClient = http): String? {
+        if (!isAllowedUpdateUrl(url)) return null
+        val isApiAsset = url.toHttpUrlOrNull()?.host.equals("api.github.com", ignoreCase = true)
+        return executeWithAuthFallback(client) { withAuth ->
+            val b = Request.Builder().url(url).header("User-Agent", "dxbi-tv")
+            if (isApiAsset) b.header("Accept", "application/octet-stream")
+            if (withAuth) veraAuth(b, url) else b
+        }.use { r ->
+            if (r.isSuccessful) r.body?.string() else null
+        }
+    }
+
+    private fun signingCertSha256s(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            if (signingInfo == null) null
+            else if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+            else signingInfo.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        } ?: return emptySet()
+        return signatures.map { certSha256Hex(it.toByteArray()) }.toSet()
+    }
+
+    private fun readArchivePackageInfo(context: Context, path: String): PackageInfo? {
+        val pm = context.packageManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNING_CERTIFICATES)
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNATURES)
+        }
+    }
+
+    private fun installedSigningCertSha256s(context: Context): Set<String> {
+        val pm = context.packageManager
+        val info = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            }
+        } catch (_: Exception) {
+            return emptySet()
+        }
+        return signingCertSha256s(info)
+    }
+
+    private fun verifyApkPackage(activity: MainActivity, path: String, version: String): Boolean {
+        val info = readArchivePackageInfo(activity, path) ?: return false
+        if (info.packageName != activity.packageName || info.versionName != version) return false
+        return isTrustedSigningCerts(signingCertSha256s(info), installedSigningCertSha256s(activity))
+    }
+
     /** Hands the downloaded update to Android's installer (the phone app installs it itself where it can: its Phone.install) */
     private fun install(activity: MainActivity, apk: File) {
         if (Phone.install(activity, apk)) return
@@ -408,11 +640,16 @@ object Updates {
      * Downloads the APK and makes sure Android will be able to install it: every byte there, and a
      * readable dx.bi package of the version expected. Returns null when it's good, else what's wrong.
      */
-    private fun fetchApk(url: String, apk: File, size: Long, version: String, activity: MainActivity): String? =
-        fetchApkWith(url, apk, size, version, http) { path ->
-            @Suppress("DEPRECATION")
-            val info = activity.packageManager.getPackageArchiveInfo(path, 0)
-            info != null && info.packageName == activity.packageName && info.versionName == version
+    private fun fetchApk(
+        url: String,
+        apk: File,
+        size: Long,
+        version: String,
+        expectedSha256: String?,
+        activity: MainActivity,
+    ): String? =
+        fetchApkWith(url, apk, size, version, http, expectedSha256) { path ->
+            verifyApkPackage(activity, path, version)
         }
 
     internal fun fetchApkWith(
@@ -421,8 +658,10 @@ object Updates {
         size: Long,
         version: String,
         client: OkHttpClient = http,
+        expectedSha256: String? = null,
         isValidApk: (String) -> Boolean,
     ): String? {
+        if (!isAllowedUpdateUrl(url)) return "the update address isn't trusted"
         val partial = File(apk.parentFile, apk.name + ".part")
         try {
             executeWithAuthFallback(client) { withAuth ->
@@ -430,6 +669,9 @@ object Updates {
                 if (withAuth) veraAuth(b, url) else b
             }.use { response ->
                 if (!response.isSuccessful) return "the server answered ${response.code}"
+                if (!isAllowedUpdateUrl(response.request.url.toString())) {
+                    return "the update redirect address isn't trusted"
+                }
                 partial.outputStream().use { out -> response.body!!.byteStream().copyTo(out) }
             }
         } catch (e: Exception) {
@@ -441,6 +683,13 @@ object Updates {
             partial.delete()
             return "the download was incomplete ($got of $size bytes)"
         }
+        if (expectedSha256 != null) {
+            val actualSha256 = sha256Hex(partial)
+            if (!MessageDigest.isEqual(actualSha256.toByteArray(Charsets.US_ASCII), expectedSha256.lowercase(Locale.US).toByteArray(Charsets.US_ASCII))) {
+                partial.delete()
+                return "the downloaded update failed checksum verification"
+            }
+        }
         if (!isValidApk(partial.path)) {
             partial.delete()
             return "the downloaded file isn't a Vera $version app"
@@ -450,8 +699,12 @@ object Updates {
         return null
     }
 
-    internal fun get(url: String, client: OkHttpClient = http): String? =
-        executeWithAuthFallback(client) { withAuth ->
+    internal fun get(url: String, client: OkHttpClient = http): String? {
+        if (!isAllowedUpdateUrl(url)) {
+            logWarn("Blocked untrusted update URL")
+            return null
+        }
+        return executeWithAuthFallback(client) { withAuth ->
             val b = Request.Builder().url(url).header("User-Agent", "dxbi-tv")
             if (withAuth) veraAuth(b, url) else b
         }.use { r ->
@@ -461,6 +714,7 @@ object Updates {
                 null
             }
         }
+    }
 
     private fun version(source: String): String = Regex("""@version\s+([\d.]+)""").find(source)?.groupValues?.get(1) ?: "0"
 

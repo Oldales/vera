@@ -394,7 +394,7 @@ function parseArgs(argv) {
     else if (key === "bucket") opts.bucket = value;
     else if (key === "expect-version") opts.expectVersion = value;
     else if (key === "neighbors") opts.neighbors = value === "true";
-    else if (key === "max-cost" && Number(value) >= 0) opts.maxCost = Number(value);
+    else if (key === "max-cost" && Number.isFinite(Number(value)) && Number(value) >= 0) opts.maxCost = Number(value);
     else if (key === "concurrency" && Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 8) opts.concurrency = Number(value);
     else throw new Error(`Unknown argument: ${arg}`);
   }

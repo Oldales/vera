@@ -1,8 +1,10 @@
-import { ipcRenderer, shell } from "electron";
+import { ipcRenderer } from "electron";
 import ModManager from "../../../core/ModManager";
 import { settingsBuilder } from "../settings/settingsBuilder";
 import Properties from "../../../core/Properties";
 import helpers from '../../../utils/Helpers';
+import { openOutside } from "../../../utils/SafeLinks";
+import { sanitizeHttpsUrl } from "../../../utils/Security";
 import { getLogger } from "../../../utils/logger";
 import { STORAGE_KEYS, SELECTORS, CLASSES, FILE_EXTENSIONS } from "../../../constants";
 import { settingsAPI, shareableKeyNames } from "../../api/settings";
@@ -250,7 +252,9 @@ export const modController = {
                     if (result === 0) {
                         modController._applyUpdate(type, itemFile, updateData.newContent!, updateData.newMetaData!);
                     } else if (result === 2) {
-                        shell.openExternal(updateData.updateUrl!);
+                        const safeUpdateUrl = sanitizeHttpsUrl(updateData.updateUrl);
+                        if (safeUpdateUrl) openOutside(safeUpdateUrl);
+                        else logger.warn(`Refusing to open non-HTTPS update URL for ${itemFile}`);
                     }
                 } else {
                     modController._applyUpdate(type, itemFile, updateData.newContent!, updateData.newMetaData!);

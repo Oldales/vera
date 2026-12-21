@@ -327,7 +327,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const s = w.s;
         if (s.sent) {
           return `<h2>Report sent</h2><p>Thanks! Your report code is</p><div class="vx-code vx-sent">${esc(s.sent)}</div>
-            <p class="vx-muted">Sent to Vera's owner with the details of what happened.</p>
+            <p class="vx-muted">Sent to your configured sync server with the details of what happened.</p>
             <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="done" data-r="done" data-act="close" data-autofocus>Done</button></div>`;
         }
         const voice = typeof T.hasVoiceInput === "function"

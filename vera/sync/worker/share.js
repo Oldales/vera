@@ -252,10 +252,11 @@ async function share(request, env, account, email) {
           .bind(account, name, v, now, name !== previous?.name || !same(shareSetup(setup), shareSetup(last)) ? 1 : 0,
             previous?.rev || 0, previous?.v ?? "", previous?.name ?? "").run();
         const [row] = await rows("SELECT rev FROM share_offers WHERE owner = ? AND name = ? AND v = ?", account, name, v);
-        return row ? reply(request, 200, { ok: true, rev: row.rev, hasKeys: !!shareLiveKeys(setup), shareKeys: !!setup.shareKeys }) : stale();
+        return row ? reply(request, 200, { ok: true, rev: row.rev, hasKeys: allowShareCredentials && !!shareLiveKeys(setup), shareKeys: allowShareCredentials && !!setup.shareKeys }) : stale();
       }
       case "code": {
-        const [offer] = await rows("SELECT " + shareHasKeysSQL + " AS has_keys FROM share_offers WHERE owner = ? AND rev = ? " +
+        if (!allowShareCredentials && body.hasKeys === true) return credentialsDisabled();
+        const [offer] = await rows("SELECT " + (allowShareCredentials ? shareHasKeysSQL : "0") + " AS has_keys FROM share_offers WHERE owner = ? AND rev = ? " +
           "AND json_array_length(v, '$.addons') > 0", account, rev);
         if (!offer) return reply(request, 409, { error: "Your setup wasn't saved for sharing. Try again.", reason: "changed" });
         if (typeof body.hasKeys === "boolean" && body.hasKeys !== !!offer.has_keys) {
@@ -265,18 +266,21 @@ async function share(request, env, account, email) {
         if (links.n >= SHARE_MAX_LINKS) return reply(request, 409, { error: `You share with ${SHARE_MAX_LINKS} accounts already: stop sharing with one first.` });
         for (let attempt = 0; attempt < 4; attempt++) {
           const code = shareNewCode();
-          const result = await db.batch([
+          const stmts = [
             db.prepare("INSERT OR IGNORE INTO share_codes(code, owner, made, expires) SELECT ?, owner, ?, ? FROM share_offers " +
-              "WHERE owner = ? AND rev = ? AND json_array_length(v, '$.addons') > 0 AND (" + shareHasKeysSQL + ") = ?")
+              "WHERE owner = ? AND rev = ? AND json_array_length(v, '$.addons') > 0 AND (" + (allowShareCredentials ? shareHasKeysSQL : "0") + ") = ?")
               .bind(code, now, now + SHARE_CODE_AGE, account, rev, offer.has_keys),
-            db.prepare("INSERT INTO share_key_codes(code, enabled) SELECT ?, " +
-              "CASE WHEN json_extract(v, '$.shareKeys') = 1 AND json_type(v, '$.keys') = 'object' THEN 1 ELSE 0 END " +
-              "FROM share_offers WHERE owner = ? AND changes() = 1").bind(code, account),
+            ...(allowShareCredentials ? [
+              db.prepare("INSERT INTO share_key_codes(code, enabled) SELECT ?, " +
+                "CASE WHEN json_extract(v, '$.shareKeys') = 1 AND json_type(v, '$.keys') = 'object' THEN 1 ELSE 0 END " +
+                "FROM share_offers WHERE owner = ? AND changes() = 1").bind(code, account),
+            ] : []),
             db.prepare("DELETE FROM share_codes WHERE owner = ? AND used_by IS NULL AND code <> ? AND changes() = 1")
               .bind(account, code),
-          ]);
+          ];
+          const result = await db.batch(stmts);
           if (Number(result[0].meta.changes) === 1) return reply(request, 200, { code, expires: now + SHARE_CODE_AGE, now });
-          const [still] = await rows("SELECT " + shareHasKeysSQL + " AS has_keys FROM share_offers WHERE owner = ? AND rev = ? " +
+          const [still] = await rows("SELECT " + (allowShareCredentials ? shareHasKeysSQL : "0") + " AS has_keys FROM share_offers WHERE owner = ? AND rev = ? " +
             "AND json_array_length(v, '$.addons') > 0", account, rev);
           if (!still) return reply(request, 409, { error: "Your setup changed. Open Share your setup and try again.", reason: "changed" });
           if (still.has_keys !== offer.has_keys || (typeof body.hasKeys === "boolean" && body.hasKeys !== !!still.has_keys)) {
@@ -339,7 +343,7 @@ async function share(request, env, account, email) {
         const got = await typed();
         if (got.refusal) return got.refusal;
         const preview = sharePreview(got.c.name, got.offer, got.c.rev);
-        preview.keys = got.c.used_by ? !!got.c.has_keys : !!got.c.can_grant && preview.keys;
+        preview.keys = allowShareCredentials && (got.c.used_by ? !!got.c.has_keys : !!got.c.can_grant && preview.keys);
         return reply(request, 200, { owner: got.c.owner, ...preview });
       }
       case "take": {
@@ -350,7 +354,7 @@ async function share(request, env, account, email) {
         const name = shareText(body.name, 40) || shareMask(email) || "Someone";
         let blocked = false;
         if (!c.used_by) {
-          const grant = !!c.can_grant && !!shareLiveKeys(offer);
+          const grant = allowShareCredentials && !!c.can_grant && !!shareLiveKeys(offer);
           if (typeof body.hasKeys === "boolean" && body.hasKeys !== grant) return stale();
           await archivePending(owner, account);
           const [claimed, , , , held] = await db.batch([
@@ -389,7 +393,7 @@ async function share(request, env, account, email) {
         if (accepted.used_by && accepted.used_by !== account) return reply(request, 410, { error: "Someone used this code already. Ask them for a new one.", reason: "used" });
         if (!accepted.used_by) return blocked ? busy() : stale();
         if (!accepted.since || accepted.rev !== rev || accepted.viewer !== viewer) return stoppedCode();
-        const hasKeys = !!(accepted.key_grant && accepted.current_v && shareLiveKeys(JSON.parse(accepted.current_v)));
+        const hasKeys = allowShareCredentials && !!(accepted.key_grant && accepted.current_v && shareLiveKeys(JSON.parse(accepted.current_v)));
         return reply(request, 200, { owner, name: c.name, rev, since: accepted.since, hasKeys, offer: { ...shareSetup(offer), keys: null } });
       }
       case "pull": {

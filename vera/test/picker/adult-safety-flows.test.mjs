@@ -752,4 +752,18 @@ describe("the play payload carries a download's class (iPhone downloads save it)
     assert.equal(await payloadOf(stream(CLEAN_FILE[ARRIVAL.id]), player(ARRIVAL), { win: { __dxbi: { veraAdultStoredOf: () => { throw new Error("x"); } } } }), "legacy");
     assert.equal(await payloadOf(stream(CLEAN_FILE[ARRIVAL.id]), player(ARRIVAL), { win: { __dxbi: { veraAdultStoredOf: () => "maybe" } } }), "legacy");
   });
+
+  test("empty-genres unnamed stub fails closed as unknown (never clean)", async () => {
+    const { veraAdultTitleClass, veraAdultVerdict } = await import("../../core/adult-safety.js");
+    for (const stub of [
+      { id: "tt1", type: "movie", name: "", genres: [] },
+      { id: "tt2", type: "movie", name: "   ", genres: ["", "   "] },
+      { name: "", genres: [] },
+    ]) {
+      assert.equal(veraAdultTitleClass(stub), "unknown");
+      assert.equal(veraAdultVerdict({ allowAdult: false, title: veraAdultTitleClass(stub), marked: false }), "unavailable");
+    }
+    assert.equal(veraAdultTitleClass({ name: "", genres: ["Drama"] }), "clean");
+    assert.equal(veraAdultTitleClass({ name: "", genres: ["Adult"] }), "adult");
+  });
 });
