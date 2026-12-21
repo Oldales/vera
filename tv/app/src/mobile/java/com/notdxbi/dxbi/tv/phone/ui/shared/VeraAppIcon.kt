@@ -26,6 +26,7 @@ object VeraAppIcon {
 
     val OPTIONS: List<Option> = listOf(
         Option(DEFAULT_ID, "Default (Ticket · Amber / Charcoal)", "$NAMESPACE.MainActivityDefault"),
+        Option("luminous_lumi", "Luminous Lumi", "$NAMESPACE.MainActivityLuminousLumi"),
         Option("lumi", "Lumi", "$NAMESPACE.MainActivityLumi"),
         Option("alt1", "Ticket · Red / Charcoal", "$NAMESPACE.MainActivityAlt1"),
         Option("ticket_red_cream", "Ticket · Red / Cream", "$NAMESPACE.MainActivityTicketRedCream"),

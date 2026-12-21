@@ -55,7 +55,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Search, Moods & For you` — typo-tolerant search, built-in and custom Moods, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
 - `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device.
 - `Watch party` — watch in sync with friends on any Vera device.
-- `Choose your Android home screen icon` — on phones and tablets, open *Settings → Look & sound → App logo* to preview Lumi, a paper ticket, or a connected ticket roll (five colour pairs each). Stays on this device; select *Default (Lumi)* to switch back.
+- `Choose your Android home screen icon` — on phones and tablets, open *Settings → Look & sound → App logo* to preview the default Amber / Charcoal paper ticket, Luminous Lumi, Lumi, or five single-ticket and connected-roll colour pairs. Stays on this device; select *Default (Ticket · Amber / Charcoal)* to switch back.
 - `Customise Lumi` — on Android phones and tablets (*Settings → Look & sound → Customise Lumi*), pick a size, colours, eyes, and smile, and mix headwear, ears or wings, and glasses. Your look appears in the launch animation, on Little Lumi, and on all three Lumi loading screens.
 - `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app.
 

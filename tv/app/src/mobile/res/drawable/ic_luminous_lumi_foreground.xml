@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vera adaptive launcher foreground: Luminous Lumi gazing upward into the warm Cinema Amber tungsten beam -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft outer volumetric tungsten cone -->
+    <path
+        android:fillAlpha="0.22"
+        android:pathData="M34,0 L74,0 L84,78 L24,78 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="78"
+                android:startX="54"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#FFFFF6DA" android:offset="0" />
+                <item android:color="#FFE5A93C" android:offset="0.52" />
+                <item android:color="#FFDF863A" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Main vertical projector beam -->
+    <path
+        android:pathData="M40,0 L68,0 L76,76 L32,76 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="76"
+                android:startX="54"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#FFFFF6DA" android:offset="0" />
+                <item android:color="#FFE5A93C" android:offset="0.5" />
+                <item android:color="#FFDF863A" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Warm white-gold inner filament -->
+    <path
+        android:fillAlpha="0.36"
+        android:fillColor="#FFFFF7DF"
+        android:pathData="M46,0 L62,0 L66,72 L42,72 Z" />
+
+    <!-- Radiating kinetic rays -->
+    <path
+        android:pathData="M28,28 L35,32 M24,39 L33,41 M26,53 L34,49 M80,29 L73,33 M84,40 L75,42 M82,53 L74,49"
+        android:strokeAlpha="0.78"
+        android:strokeColor="#FFE5B567"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.2" />
+
+    <!-- 4-point cinema sparkle star (left) & cross-glint (right) -->
+    <path
+        android:fillColor="#FFE5B567"
+        android:pathData="M29,57 Q30,60.5 33.5,61.5 Q30,62.5 29,66 Q28,62.5 24.5,61.5 Q28,60.5 29,57 Z" />
+    <path
+        android:pathData="M80,58 L80,64 M77,61 L83,61"
+        android:strokeColor="#FFE5B567"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.15" />
+
+    <!-- Lumi dome body (Silver-Screen Porcelain, framed cleanly inside adaptive safe zone) -->
+    <path android:pathData="M18,108 C20,73 33,57 54,57 C75,57 88,73 90,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="62"
+                android:gradientRadius="42"
+                android:type="radial">
+                <item android:color="#FFF2ECE2" android:offset="0" />
+                <item android:color="#FFC9C0B4" android:offset="0.54" />
+                <item android:color="#FF7D756C" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Tungsten crown rim light -->
+    <path
+        android:pathData="M33,64 C39,58.5 46,57 54,57 C62,57 69,58.5 75,64"
+        android:strokeAlpha="0.86"
+        android:strokeColor="#FFFFF2CC"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.4" />
+
+    <!-- Left glossy eye + dual catchlights -->
+    <path android:fillColor="#FF0E0E12" android:pathData="M37,72 m-5.2,0 a5.2,5.2 0 1,0 10.4,0 a5.2,5.2 0 1,0 -10.4,0" />
+    <path android:fillColor="#FFFFF8EB" android:pathData="M37.8,69.8 m-1.7,0 a1.7,1.7 0 1,0 3.4,0 a1.7,1.7 0 1,0 -3.4,0" />
+    <path android:fillColor="#FFFFF8EB" android:pathData="M39.0,74.0 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+
+    <!-- Right glossy eye + dual catchlights -->
+    <path android:fillColor="#FF0E0E12" android:pathData="M71,70.5 m-5.2,0 a5.2,5.2 0 1,0 10.4,0 a5.2,5.2 0 1,0 -10.4,0" />
+    <path android:fillColor="#FFFFF8EB" android:pathData="M70.4,68.3 m-1.7,0 a1.7,1.7 0 1,0 3.4,0 a1.7,1.7 0 1,0 -3.4,0" />
+    <path android:fillColor="#FFFFF8EB" android:pathData="M72.8,72.3 m-1.1,0 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0" />
+
+    <!-- Coral-peach rosy cheeks -->
+    <path android:fillAlpha="0.84" android:fillColor="#FFE68A7E" android:pathData="M30.5,79.5 m-3.0,0 a3.0,1.8 0 1,0 6.0,0 a3.0,1.8 0 1,0 -6.0,0" />
+    <path android:fillAlpha="0.84" android:fillColor="#FFE68A7E" android:pathData="M77.5,77.5 m-3.0,0 a3.0,1.8 0 1,0 6.0,0 a3.0,1.8 0 1,0 -6.0,0" />
+
+    <!-- Open awe mouth + tongue -->
+    <path
+        android:fillColor="#FF191416"
+        android:pathData="M47,73.2 C47,70.6 50.2,70 53.6,71.1 C57.1,69.8 60.6,70.4 60.9,72.9 C61.2,76.7 58.1,79.2 54,79.2 C49.9,79.2 46.8,76.9 47,73.2 Z" />
+    <path
+        android:fillColor="#FFE68A7E"
+        android:pathData="M49.2,76.9 C50.8,74.8 57.2,74.8 58.9,76.7 C57.6,78.6 55.9,79.2 54,79.2 C52,79.2 50.2,78.4 49.2,76.9 Z" />
+</vector>
