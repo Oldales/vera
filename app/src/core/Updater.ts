@@ -1,5 +1,5 @@
 import { app, shell, type WebContents } from "electron";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { getLogger } from "../utils/logger";
 import { basename, join } from "path";
 import { URLS } from "../constants";
@@ -8,6 +8,7 @@ import Helpers from "../utils/Helpers";
 const SKIPPED_VERSION_KEY = "dxbi.skippedUpdate";
 const VERA_ASSET_API_PREFIX = "https://api.github.com/repos/Oldales/vera/releases/assets/";
 const VERA_ASSET_PATH_RE = /^\/repos\/Oldales\/vera\/releases\/assets\/\d+$/;
+const STAGE_DIR_GRACE_MS = 60 * 60 * 1000;
 
 interface ReleaseAsset {
     name: string;
@@ -18,6 +19,7 @@ interface ReleaseAsset {
 class Updater {
     private static logger = getLogger("Updater");
     private static versionCache: string | null = null;
+    private static activeStageDirs = new Set<string>();
 
     /**
      * Check for updates and show update modal if available
@@ -46,10 +48,12 @@ class Updater {
                     `Vera v${latestVersion} is available (current: v${currentVersion}).`,
                     ["Download", "Ignore"],
                 );
-                if (choice === 0 || choice === 1) this.writeSkippedVersion(latestVersion, contents);
-                if (choice === 0) {
+                if (choice === 1) {
+                    this.writeSkippedVersion(latestVersion, contents);
+                } else if (choice === 0) {
                     try {
                         await this.downloadAndOpenLatestUpdateMain();
+                        this.writeSkippedVersion(latestVersion, contents);
                     } catch (downloadErr) {
                         const msg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr);
                         this.logger.error(`Update download/verification failed: ${msg}`);
@@ -75,18 +79,6 @@ class Updater {
             this.logger.error(`Failed to check for updates: ${(error as Error).message}`);
             const stage = "try {\n        const settings = JSON.parse(localStorage.getItem(\"dxbi.settings\") || \"null\") || {};\n        const user = (JSON.parse(localStorage.getItem(\"profile\") || \"null\") || {}).auth?.user;\n        if (settings.veraProblemLog === true && user?._id) {\n            const staged = JSON.parse(localStorage.getItem(\"vera.problemPending\") || \"[]\");\n            staged.push({ kind: \"update\", code: \"check\", at: Date.now(), account: user.parent_id || user._id });\n            localStorage.setItem(\"vera.problemPending\", JSON.stringify(staged.slice(-20)));\n            void window.veraLog?.flush?.();\n        }\n    } catch { /* never in the way of the updater */ }";
             if (contents && !contents.isDestroyed()) void contents.executeJavaScript(stage).catch(() => {});
-            else if (process.type === "renderer") {
-                try {
-                const settings = JSON.parse(localStorage.getItem("dxbi.settings") || "null") || {};
-                const user = (JSON.parse(localStorage.getItem("profile") || "null") || {}).auth?.user;
-                if (settings.veraProblemLog === true && user?._id) {
-                    const staged = JSON.parse(localStorage.getItem("vera.problemPending") || "[]");
-                    staged.push({ kind: "update", code: "check", at: Date.now(), account: user.parent_id || user._id });
-                    localStorage.setItem("vera.problemPending", JSON.stringify(staged.slice(-20)));
-                    void (window as Window & { veraLog?: { flush?: () => void } }).veraLog?.flush?.();
-                }
-            } catch { /* never in the way of the updater */ }
-            }
             if (showNoUpdatePrompt) {
                 await this.alert(
                     "error",
@@ -103,16 +95,7 @@ class Updater {
         return Helpers.showAlert(type, title, message, buttons);
     }
 
-    private static getSkippedVersion(): string | null {
-        try { return localStorage.getItem(SKIPPED_VERSION_KEY); } catch { return null; }
-    }
-
-    private static skipVersion(version: string): void {
-        try { localStorage.setItem(SKIPPED_VERSION_KEY, version); } catch { /* not available */ }
-    }
-
     private static async readSkippedVersion(contents?: WebContents): Promise<string | null> {
-        if (typeof localStorage !== "undefined") return this.getSkippedVersion();
         if (!contents || contents.isDestroyed()) return null;
         try {
             const val = await contents.executeJavaScript(`localStorage.getItem(${JSON.stringify(SKIPPED_VERSION_KEY)})`);
@@ -123,10 +106,6 @@ class Updater {
     }
 
     private static writeSkippedVersion(version: string, contents?: WebContents): void {
-        if (typeof localStorage !== "undefined") {
-            this.skipVersion(version);
-            return;
-        }
         if (!contents || contents.isDestroyed()) return;
         void contents.executeJavaScript(`try { localStorage.setItem(${JSON.stringify(SKIPPED_VERSION_KEY)}, ${JSON.stringify(version)}); } catch {}`).catch(() => {});
     }
@@ -254,14 +233,18 @@ class Updater {
         return null;
     }
 
-    private static pruneOldUpdateDirs(updatesRoot: string): void {
+    private static pruneOldUpdateDirs(updatesRoot: string, graceMs = STAGE_DIR_GRACE_MS): void {
+        const now = Date.now();
         try {
             for (const entry of readdirSync(updatesRoot, { withFileTypes: true })) {
-                if (entry.isDirectory() && entry.name.startsWith("stage-")) {
-                    try {
-                        rmSync(join(updatesRoot, entry.name), { recursive: true, force: true });
-                    } catch { /* ignore locked/in-use dir */ }
-                }
+                if (!entry.isDirectory() || !entry.name.startsWith("stage-")) continue;
+                const fullPath = join(updatesRoot, entry.name);
+                if (this.activeStageDirs.has(fullPath)) continue;
+                try {
+                    const st = statSync(fullPath);
+                    if (now - st.mtimeMs < graceMs) continue;
+                    rmSync(fullPath, { recursive: true, force: true });
+                } catch { /* ignore locked/in-use dir */ }
             }
         } catch { /* ignore */ }
     }
@@ -270,7 +253,9 @@ class Updater {
         const updatesRoot = join(app.getPath("userData"), "updates");
         mkdirSync(updatesRoot, { recursive: true, mode: 0o700 });
         this.pruneOldUpdateDirs(updatesRoot);
-        return mkdtempSync(join(updatesRoot, "stage-"));
+        const dir = mkdtempSync(join(updatesRoot, "stage-"));
+        this.activeStageDirs.add(dir);
+        return dir;
     }
 
     public static async downloadReleaseAssetMain(assetUrl: string, assetName: string, destDir?: string): Promise<string> {
@@ -294,6 +279,8 @@ class Updater {
                 try { rmSync(targetDir, { recursive: true, force: true }); } catch { /* ignore */ }
             }
             throw err;
+        } finally {
+            if (ownDir) this.activeStageDirs.delete(targetDir);
         }
     }
 
@@ -336,6 +323,8 @@ class Updater {
         } catch (err) {
             try { rmSync(stageDir, { recursive: true, force: true }); } catch { /* ignore */ }
             throw err;
+        } finally {
+            this.activeStageDirs.delete(stageDir);
         }
     }
 

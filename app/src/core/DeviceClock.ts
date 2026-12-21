@@ -1,8 +1,9 @@
 import { execFile } from "child_process";
-import { app, ipcMain } from "electron";
+import { app, type BrowserWindow, ipcMain } from "electron";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { IPC_CHANNELS } from "../constants";
+import { assertTrustedIpcSender } from "../utils/IpcSender";
 import { getLogger } from "../utils/logger";
 
 const logger = getLogger("DeviceClock");
@@ -14,9 +15,18 @@ const logger = getLogger("DeviceClock");
 // 2026, so Electron 41 still put Vancouver an hour behind the Mac's own clock. The operating
 // system gets updated rules, so dx.bi asks it instead and the page shows times with that offset.
 export default class DeviceClock {
-    public static initIPC(): void {
-        ipcMain.handle(IPC_CHANNELS.DEVICE_UTC_OFFSET, () => this.offset());
-        ipcMain.handle(IPC_CHANNELS.MPV_LOG_TAIL, () => this.mpvLogTail());
+    public static initIPC(
+        getMainWindow: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null,
+    ): void {
+        const senderOpts = { getMainWindow, allowMini: false };
+        ipcMain.handle(IPC_CHANNELS.DEVICE_UTC_OFFSET, (event) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.DEVICE_UTC_OFFSET);
+            return this.offset();
+        });
+        ipcMain.handle(IPC_CHANNELS.MPV_LOG_TAIL, (event) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.MPV_LOG_TAIL);
+            return this.mpvLogTail();
+        });
     }
 
     // The end of mpv's log, for problem reports: why a stream "failed to load" is only written

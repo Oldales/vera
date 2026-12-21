@@ -56,7 +56,7 @@ export function setupPreloadBridge(options: PreloadBridgeOptions): void {
         return ModManager.listInstalledModsWithMeta("plugin");
     });
     ipcMain.handle(IPC_CHANNELS.MOD_LIST_THEMES, (event) => {
-        checkSender(event, true, IPC_CHANNELS.MOD_LIST_THEMES);
+        checkSender(event, false, IPC_CHANNELS.MOD_LIST_THEMES);
         return ModManager.listInstalledModsWithMeta("theme");
     });
     ipcMain.handle(IPC_CHANNELS.MOD_GET_PLUGIN_CONTENT, (event, fileName: unknown) => {

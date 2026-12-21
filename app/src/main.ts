@@ -52,7 +52,7 @@ let transparencyEnabled = existsSync(transparencyFlagPath);
 // The custom edge controls resize with setBounds(), which still works with native resizing off.
 let nativeResizeEnabled = process.platform !== "win32" || !transparencyEnabled;
 ipcMain.on(IPC_CHANNELS.MPV_ENABLED, (event) => {
-    if (!isTrustedIpcSender(event, { getMainWindow: () => mainWindow, getMiniWindow: () => MiniPlayer.getWindow(), allowMini: true })) {
+    if (!isTrustedIpcSender(event, { getMainWindow: () => mainWindow, allowMini: false })) {
         logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.MPV_ENABLED}.`);
         event.returnValue = false;
         return;
@@ -138,11 +138,20 @@ async function createWindow() {
     // then plain Stremio was on screen for a moment. Never kept hidden for long if that's slow.
     const win = mainWindow;
     const reveal = () => {
+        ipcMain.removeListener(IPC_CHANNELS.UI_READY, onUiReady);
         if (win.isDestroyed() || win.isVisible()) return;
         if (openMaximized) maximize(win);
         win.show();
     };
-    ipcMain.once(IPC_CHANNELS.UI_READY, reveal);
+    const onUiReady = (event: Electron.IpcMainEvent) => {
+        if (!isTrustedIpcSender(event, { getMainWindow: () => win, allowMini: false })) {
+            logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.UI_READY}.`);
+            return;
+        }
+        reveal();
+    };
+    ipcMain.on(IPC_CHANNELS.UI_READY, onUiReady);
+    win.once("closed", () => ipcMain.removeListener(IPC_CHANNELS.UI_READY, onUiReady));
     win.webContents.once("did-fail-load", reveal);
     setTimeout(reveal, 6000);
     mainWindow.loadURL(URLS.STREMIO_WEB);
@@ -297,7 +306,7 @@ app.on("ready", async () => {
     setupAutoUpdate(() => mainWindow);
     setupWindowTransparency(transparencyFlagPath, transparencyEnabled, mainAndMini);
     gpuController.initIPC(userDataPath, () => mainWindow);
-    DeviceClock.initIPC();
+    DeviceClock.initIPC(() => mainWindow);
     FolderPicker.initIPC(() => mainWindow);
     Downloads.setup(() => mainWindow);
     externalPlayerController.initIPC(() => mainWindow);

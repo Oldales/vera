@@ -48,10 +48,7 @@ export function setupPluginSettingsAPI(senderOptions: PluginSettingsSenderOption
         }
         const jsonConfig = readCachedConfig(pluginFileName, configPath);
         if (!jsonConfig) {
-            logger.warn(`No config found for plugin ${pluginFileName}`);
-            writeFileSync(configPath, JSON.stringify({}));
-            pluginConfigCache.set(pluginFileName, {});
-            return Promise.reject(new Error(`No config found (${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG})!`));
+            return undefined;
         }
 
         return Object.prototype.hasOwnProperty.call(jsonConfig, key) ? (jsonConfig[key] ?? null) : null;
@@ -66,10 +63,7 @@ export function setupPluginSettingsAPI(senderOptions: PluginSettingsSenderOption
         }
         const jsonConfig = readCachedConfig(pluginFileName, configPath);
         if (!jsonConfig) {
-            logger.warn(`No config found for plugin ${pluginFileName}`);
-            writeFileSync(configPath, JSON.stringify({}));
-            pluginConfigCache.set(pluginFileName, {});
-            return Promise.reject(new Error(`No config found (${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG})!`));
+            return {};
         }
 
         return jsonConfig ?? {};
@@ -99,7 +93,7 @@ export function setupPluginSettingsAPI(senderOptions: PluginSettingsSenderOption
     });
 
     ipcMain.handle(ENHANCED_PLUGINS_API.REGISTER_SETTINGS, (event, pluginFileName, pluginSchema) => {
-        assertTrustedIpcSender(event, readSenderOpts, ENHANCED_PLUGINS_API.REGISTER_SETTINGS);
+        assertTrustedIpcSender(event, writeSenderOpts, ENHANCED_PLUGINS_API.REGISTER_SETTINGS);
         const pluginPath = resolvePluginScriptPath(pluginFileName);
         const configPath = resolvePluginConfigPath(pluginFileName);
         if (!pluginPath || !configPath || !Array.isArray(pluginSchema)) {

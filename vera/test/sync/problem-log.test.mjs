@@ -1202,7 +1202,7 @@ describe("built plugin problem log", { skip: !root && "VERA_BUILD not set" }, ()
     const { queue } = instance(memory);
     assert.deepEqual(queue().map(e => [e.account, e.text]), [["family", "Update check failed"]]);
     assert.deepEqual(JSON.parse(memory.get("vera.problemPending")), [staged[1]], "another account's waits for it");
-    const shell = readFileSync(resolve(root, "app/src/core/Updater.ts"), "utf8");
+    const shell = readFileSync(resolve(root, "app/src/preload/api/updaterClient.ts"), "utf8");
     assert.match(shell, /if \(settings\.veraProblemLog === true && user\?\._id\) \{[\s\S]*?staged\.push\(\{ kind: "update", code: "check", at: Date\.now\(\), account: user\.parent_id \|\| user\._id \}\);/);
     const auto = readFileSync(resolve(root, "app/src/core/AutoUpdate.ts"), "utf8");
     assert.match(auto, /if \(s\.veraProblemLog === true && u\?\._id\) \{[^"]*l\.push\(\{ kind: 'update', code: 'failed', at: Date\.now\(\), account: u\.parent_id \|\| u\._id \}\);/);

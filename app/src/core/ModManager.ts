@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync, unlinkSync } from "fs";
+import { readFileSync, writeFileSync, readdirSync, renameSync, statSync, existsSync, mkdirSync, unlinkSync } from "fs";
+import { randomBytes } from "crypto";
 import { shell } from "electron";
-import { basename, resolve } from "path";
+import { basename, join, resolve } from "path";
 import Properties from "./Properties";
 import { MetaData } from "../interfaces/MetaData";
 import { getLogger } from "../utils/logger";
@@ -95,15 +96,25 @@ class ModManager {
         if (!response.ok) throw new Error(`Failed to download: ${response.status}`);
 
         const buffer = Buffer.from(await response.arrayBuffer());
-        // Re-check containment immediately before writing to prevent TOCTOU symlink swaps during fetch.
-        const finalPath = resolveContainedPath(saveDir, rawFilename);
-        if (!finalPath) {
-            throw new Error(`Refusing to save ${type} with unsafe filename: ${rawFilename}`);
+        // Write via exclusive-create temp file (wx refuses following an existing symlink), then
+        // recheck containment and atomically rename onto the final path. On POSIX this eliminates
+        // the symlink-following write TOCTOU; on Windows NTFS a narrow same-user race remains
+        // between containment verification and replace-rename over a reparse point.
+        const tmpName = `.tmp-${randomBytes(8).toString("hex")}-${rawFilename}`;
+        const tmpPath = join(saveDir, tmpName);
+        try {
+            writeFileSync(tmpPath, buffer, { flag: "wx", mode: 0o600 });
+            const finalPath = resolveContainedPath(saveDir, rawFilename);
+            if (!finalPath) {
+                throw new Error(`Refusing to save ${type} with unsafe filename: ${rawFilename}`);
+            }
+            renameSync(tmpPath, finalPath);
+            this.logger.info(`Downloaded ${type} saved to: ${finalPath}`);
+            return finalPath;
+        } catch (err) {
+            try { unlinkSync(tmpPath); } catch { /* ignore */ }
+            throw err;
         }
-        writeFileSync(finalPath, buffer);
-
-        this.logger.info(`Downloaded ${type} saved to: ${finalPath}`);
-        return finalPath;
     }
 
     public static deleteModFile(fileName: string, type: "plugin" | "theme"): void {
@@ -145,6 +156,10 @@ class ModManager {
         updateUrl?: string;
     } | null> {
         const type = itemFile.endsWith(FILE_EXTENSIONS.THEME) ? "theme" : "plugin";
+        if (!hasExpectedModExtension(itemFile, type)) {
+            this.logger.warn(`Refusing to check updates for invalid mod extension: ${itemFile}`);
+            return null;
+        }
         const baseDir = type === "theme" ? Properties.themesPath : Properties.pluginsPath;
         const itemPath = resolveContainedPath(baseDir, itemFile);
         if (!itemPath) {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, timingSafeEqual } from "node:crypto";
 import * as fsMod from "node:fs";
 import * as pathMod from "node:path";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import vm from "node:vm";
@@ -374,11 +374,19 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
             mod.setupPluginSettingsAPI({ getMainWindow: () => main.win, getMiniWindow: () => mini.win });
             const save = ipcHandlers.get("save-plugin-setting");
             const get = ipcHandlers.get("get-plugin-setting");
+            const getAll = ipcHandlers.get("get-plugin-settings");
+            const register = ipcHandlers.get("register-plugin-settings");
 
-            // Untrusted iframe & MiniPlayer write rejected; MiniPlayer read allowed on top frame
+            // Untrusted iframe & MiniPlayer write/register rejected; MiniPlayer read allowed on top frame
             await assert.rejects(async () => save(main.iframeEvent, "dxbi", "k", "v"), /Untrusted IPC sender/);
             await assert.rejects(async () => save(mini.event, "dxbi", "k", "v"), /Untrusted IPC sender/);
+            await assert.rejects(async () => register(mini.event, "dxbi", []), /Untrusted IPC sender/);
             await assert.rejects(async () => get(mini.iframeEvent, "dxbi", "k"), /Untrusted IPC sender/);
+
+            // Missing config returns undefined / {} without writing to disk
+            assert.equal(await get(main.event, "missing", "k"), undefined);
+            assert.deepEqual(Object.keys(await getAll(mini.event, "missing")), []);
+            assert.equal(existsSync(join(pluginsDir, "missing.plugin.json")), false, "GET_SETTING/GET_SETTINGS must not create missing config files");
 
             assert.equal(await save(main.event, "../escaped", "k", "v"), false);
             assert.equal(existsSync(join(root, "escaped.plugin.json")), false);
@@ -452,14 +460,20 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
             await assert.rejects(() => ModManager.downloadMod("https://mods.example/evil.plugin.js", "theme"), /invalid extension/);
             assert.equal(fetchCalled, 0, "fetch must not be called for invalid extension or non-HTTPS URL");
 
-            // TOCTOU symlink swap during downloadMod fetch must be caught before writeFileSync
+            // TOCTOU symlink swap during downloadMod fetch must be caught before rename, leaving no stray tmp file
             onFetch = () => {
                 symlinkSync(join(root, "outside.txt"), join(pluginsDir, "swap.plugin.js"));
             };
             await assert.rejects(() => ModManager.downloadMod("https://mods.example/swap.plugin.js", "plugin"), /unsafe filename/);
             assert.equal(readFileSync(join(root, "outside.txt"), "utf8"), "secret");
+            assert.equal(readdirSync(pluginsDir).some((f) => f.startsWith(".tmp-")), false, "temp download file must be cleaned up on failure");
             onFetch = null;
             fetchCalled = 0;
+
+            // checkUpdateData rejects invalid mod extensions before touching disk/network
+            assert.equal(await ModManager.checkUpdateData("notes.txt"), null);
+            assert.equal(await ModManager.checkUpdateData(".plugin.js"), null);
+            assert.equal(fetchCalled, 0);
 
             // Unified listInstalledModsWithMeta skips escaping symlinks and bare extension files
             const plugins = ModManager.listInstalledModsWithMeta("plugin");
@@ -563,14 +577,20 @@ describe("H-6: Updater SHA-256 verification before launch", () => {
         );
 
         try {
-            // Seed a stale stage-* directory to verify pruning
+            // Seed both a stale stage-* dir (>1h old) and a recent stage-* dir (<1h old)
             const staleDir = join(userDataDir, "updates", "stage-stale-old");
+            const recentDir = join(userDataDir, "updates", "stage-recent");
             mkdirSync(staleDir, { recursive: true });
+            mkdirSync(recentDir, { recursive: true });
             writeFileSync(join(staleDir, "old.exe"), "old", "utf8");
+            writeFileSync(join(recentDir, "recent.exe"), "recent", "utf8");
+            const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+            utimesSync(staleDir, twoHoursAgo, twoHoursAgo);
 
-            // 1. Valid latest release prunes stale dirs, downloads to app-private userData/updates, verifies SHA-256, and opens
+            // 1. Valid latest release prunes only old (>1h) non-active stage-* dirs, keeps recent ones, verifies SHA-256, and opens
             const verifiedPath = await Updater.downloadAndOpenLatestUpdateMain();
-            assert.equal(existsSync(staleDir), false, "stale stage-* dirs must be pruned");
+            assert.equal(existsSync(staleDir), false, "old (>1h) stale stage-* dirs must be pruned");
+            assert.equal(existsSync(recentDir), true, "recent (<1h) stage-* dirs must not be pruned prematurely");
             assert.equal(existsSync(verifiedPath), true);
             assert.equal(verifiedPath.startsWith(join(userDataDir, "updates")), true, "must verify inside app-private updates dir");
             assert.deepEqual(openCalls, [verifiedPath]);
@@ -599,17 +619,91 @@ describe("H-6: Updater SHA-256 verification before launch", () => {
             await assert.rejects(() => Updater.downloadAndOpenLatestUpdateMain(), /Failed to open update installer: Permission denied/);
             openPathReturn = "";
 
-            // 6. Missing SHA256SUMS.txt refuses, never launches shell.openPath, and checkForUpdates reports the real error (not "internet connection")
+            // 6. Missing SHA256SUMS.txt refuses, never launches shell.openPath, does NOT persist skippedVersion, and alerts the real error
             const callsBeforeMissing = openCalls.length;
             includeSums = false;
             await assert.rejects(() => Updater.downloadAndOpenLatestUpdateMain(), /SHA256SUMS\.txt is missing/);
             alertCalls.length = 0;
-            await Updater.checkForUpdates(false);
+            const executedJs = [];
+            const fakeContents = {
+                isDestroyed: () => false,
+                executeJavaScript: async (code) => { executedJs.push(code); return null; },
+            };
+            await Updater.checkForUpdates(false, fakeContents);
             assert.equal(openCalls.length, callsBeforeMissing, "shell.openPath must never run when SHA256SUMS.txt is missing");
+            assert.equal(
+                executedJs.some((c) => c.includes("setItem")),
+                false,
+                "failed download must not mark the update version as skipped",
+            );
             const errAlert = alertCalls.find((a) => a.type === "error");
             assert.ok(errAlert, "checkForUpdates must show an error alert when download/verification fails");
             assert.match(errAlert.message, /SHA256SUMS\.txt is missing/);
             assert.doesNotMatch(errAlert.message, /check your internet connection/i);
+
+            // 7. Successful checkForUpdates download marks skippedVersion only after open succeeds
+            includeSums = true;
+            executedJs.length = 0;
+            await Updater.checkForUpdates(false, fakeContents);
+            assert.equal(
+                executedJs.some((c) => c.includes("setItem") && c.includes("9.9.9")),
+                true,
+                "successful download/open should record skipped version",
+            );
+        } finally {
+            cleanup();
+        }
+    });
+
+    test("overlapping downloads never delete each other's active stage-* directory", async () => {
+        const payload = Buffer.from("concurrent-installer-bytes");
+        const goodHash = createHash("sha256").update(payload).digest("hex");
+        const sumsBody = `${goodHash}  Vera-Setup-x64.exe\n`;
+        let releaseFirstFetch;
+        const firstFetchStarted = new Promise((res) => { releaseFirstFetch = res; });
+        let unblockFirst;
+        const firstGate = new Promise((res) => { unblockFirst = res; });
+        let assetFetches = 0;
+
+        const { Updater, cleanup } = loadUpdater(
+            async (url) => {
+                const u = String(url);
+                if (u.endsWith("/assets/102")) return new Response(sumsBody, { status: 200 });
+                if (u.endsWith("/assets/101")) {
+                    assetFetches++;
+                    if (assetFetches === 1) {
+                        releaseFirstFetch();
+                        await firstGate;
+                    }
+                    return new Response(payload, { status: 200 });
+                }
+                return new Response("not found", { status: 404 });
+            },
+            async () => "",
+        );
+
+        try {
+            // Start download 1 (pauses mid-fetch while its stageDir is active)
+            const p1 = Updater.downloadVerifiedReleaseAssetMain(
+                "https://api.github.com/repos/Oldales/vera/releases/assets/101",
+                "Vera-Setup-x64.exe",
+                "https://api.github.com/repos/Oldales/vera/releases/assets/102",
+            );
+            await firstFetchStarted;
+
+            // Start overlapping download 2; even if pruning ran with 0 grace, active dir 1 stays intact
+            const path2 = await Updater.downloadVerifiedReleaseAssetMain(
+                "https://api.github.com/repos/Oldales/vera/releases/assets/101",
+                "Vera-Setup-x64.exe",
+                "https://api.github.com/repos/Oldales/vera/releases/assets/102",
+            );
+            assert.equal(existsSync(path2), true);
+
+            // Unblock download 1 and verify it completes cleanly with its own intact file
+            unblockFirst();
+            const path1 = await p1;
+            assert.equal(existsSync(path1), true);
+            assert.notEqual(path1, path2);
         } finally {
             cleanup();
         }
@@ -1022,8 +1116,8 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
         const evilOriginEvent = { sender: mainWebContents, senderFrame: { parent: null, url: "https://evil.example/" } };
         const otherWinEvent = { sender: otherWebContents, senderFrame: { parent: null, url: `${appOrigin}/#/` } };
 
-        // Mutating/privileged handlers reject iframe, evil origin, other window, AND MiniPlayer
-        for (const ch of ["dxbi-mod-save", "dxbi-mod-delete", "dxbi-mod-download", "dxbi-update-download-and-open"]) {
+        // Mutating/privileged/main-only handlers reject iframe, evil origin, other window, AND MiniPlayer
+        for (const ch of ["dxbi-mod-list-themes", "dxbi-mod-save", "dxbi-mod-delete", "dxbi-mod-download", "dxbi-update-download-and-open"]) {
             const handler = ipcHandles.get(ch);
             assert.ok(handler, `Missing handler for ${ch}`);
             for (const badEv of [iframeEvent, evilOriginEvent, otherWinEvent, miniTopEvent]) {
@@ -1040,10 +1134,9 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
         const miniIframeEvent = { sender: miniWebContents, senderFrame: { parent: {}, url: `${appOrigin}/#/player/1` } };
         const miniEvilEvent = { sender: miniWebContents, senderFrame: { parent: null, url: "https://evil.example/" } };
         assert.deepEqual(await ipcHandles.get("dxbi-mod-list-plugins")(miniTopEvent), []);
-        assert.deepEqual(await ipcHandles.get("dxbi-mod-list-themes")(miniTopEvent), []);
         assert.equal(await ipcHandles.get("dxbi-mod-get-plugin-content")(miniTopEvent, "dxbi.plugin.js"), "// ok");
         assert.equal(await ipcHandles.get("dxbi-mod-get-theme-content")(miniTopEvent, "dark.theme.css"), null);
-        for (const ch of ["dxbi-mod-list-plugins", "dxbi-mod-list-themes", "dxbi-mod-get-plugin-content", "dxbi-mod-get-theme-content"]) {
+        for (const ch of ["dxbi-mod-list-plugins", "dxbi-mod-get-plugin-content", "dxbi-mod-get-theme-content"]) {
             await assert.rejects(async () => ipcHandles.get(ch)(miniIframeEvent, "dxbi.plugin.js"), /Untrusted IPC sender/);
             await assert.rejects(async () => ipcHandles.get(ch)(miniEvilEvent, "dxbi.plugin.js"), /Untrusted IPC sender/);
         }
@@ -1289,9 +1382,9 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
             rmSync(transDir, { recursive: true, force: true });
         }
 
-        // 3. AlertApiController, FolderPicker, gpuController reject iframes and MiniPlayer
+        // 3. AlertApiController, FolderPicker, gpuController, and DeviceClock reject iframes and MiniPlayer
         const otherHandles = new Map();
-        const mockIpc = { ipcMain: { handle(ch, fn) { otherHandles.set(ch, fn); }, on() {} }, BrowserWindow: { fromWebContents: () => null }, dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) }, app: { commandLine: { getSwitchValue: () => "", appendSwitch() {} } } };
+        const mockIpc = { ipcMain: { handle(ch, fn) { otherHandles.set(ch, fn); }, on() {} }, BrowserWindow: { fromWebContents: () => null }, dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) }, app: { getPath: () => tmpdir(), commandLine: { getSwitchValue: () => "", appendSwitch() {} } } };
         loadTsModule("src/controllers/api/AlertApiController.ts", {
             electron: mockIpc,
             "../../utils/Helpers": { default: { showAlert: async () => 0 } },
@@ -1302,11 +1395,18 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
             electron: mockIpc,
             "../utils/logger": { getLogger: () => silentLogger },
         }).gpuController.initIPC(gpuDir, () => main.win);
+        loadTsModule("src/core/DeviceClock.ts", {
+            electron: mockIpc,
+            child_process: { execFile: (_cmd, _args, _opts, cb) => cb(null, "+0000") },
+            "../utils/logger": { getLogger: () => silentLogger },
+        }).default.initIPC(() => main.win);
         try {
-            for (const ch of ["show-alert", "dxbi-pick-folder", "set-gpu-renderer", "get-gpu-renderer"]) {
+            for (const ch of ["show-alert", "dxbi-pick-folder", "set-gpu-renderer", "get-gpu-renderer", "dxbi-device-utc-offset", "dxbi-mpv-log-tail"]) {
                 await assert.rejects(async () => otherHandles.get(ch)(main.iframeEvent, "info", "t", "m", []), /Untrusted IPC sender/);
                 await assert.rejects(async () => otherHandles.get(ch)(mini.event, "info", "t", "m", []), /Untrusted IPC sender/);
             }
+            assert.equal(await otherHandles.get("dxbi-device-utc-offset")(main.event), 0);
+            assert.equal(typeof (await otherHandles.get("dxbi-mpv-log-tail")(main.event)), "string");
         } finally {
             rmSync(gpuDir, { recursive: true, force: true });
         }
