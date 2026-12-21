@@ -29,6 +29,20 @@
 
 Vera is a faster, cleaner Stremio client for Android phones and tablets, Android TV / Fire TV, Windows, and iPhone / iPad, built as an unofficial GPL-3.0 fork of [dx.bi](https://github.com/notdxbi/dxbi-stremio). It signs in with your Stremio account and plays through the addons you already use, with a stream picker that chooses the right source for you, isolated profiles for everyone at home, and search and recommendations that learn what you like.
 
+<p align="center">
+  <img src="./.github/readme-images/screens.png" alt="Vera Android screenshots" width="100%" />
+</p>
+
+<details>
+<summary><b>Watch Vera in action (Android walkthrough)</b></summary>
+
+<p align="center">
+  <img src="./.github/readme-images/demo.webp" alt="Vera Android walkthrough" width="280" /><br/>
+  <sub>Home billboard & shelves → Title details, cast & trailers → Search, Moods, Genres & Studios → Profile (<a href="./.github/readme-images/demo.mp4">full MP4</a>)</sub>
+</p>
+
+</details>
+
 <details open>
 <summary><b>Which file do I download?</b></summary>
 
@@ -58,6 +72,10 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Choose your Android home screen icon` — on phones and tablets, open *Settings → Look & sound → App logo* to preview the default Amber / Charcoal paper ticket, Luminous Lumi, Lumi, or five single-ticket and connected-roll colour pairs. Stays on this device; select *Default (Ticket · Amber / Charcoal)* to switch back.
 - `Customise Lumi` — on Android phones and tablets (*Settings → Look & sound → Customise Lumi*), pick a size, colours, eyes, and smile, and mix headwear, ears or wings, and glasses. Your look appears in the launch animation, on Little Lumi, and on all three Lumi loading screens.
 - `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app.
+
+<p align="center">
+  <img src="./.github/readme-images/personalization.png" alt="Customise Lumi and Android app logo picker" width="58%" />
+</p>
 
 ## Setup & Sync
 
