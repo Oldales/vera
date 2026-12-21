@@ -97,15 +97,27 @@ object Updates {
         return builder
     }
 
-    internal fun isAllowedUpdateUrl(url: String): Boolean {
+    /**
+     * Only this repo's releases: its API (`/repos/<repo>/releases…`), its release pages and downloads
+     * (`github.com/<repo>/releases/…`), and the host GitHub sends release files from
+     * (`release-assets.githubusercontent.com/github-production-release-asset/…`, checked 2026-12-21 for both
+     * the API asset URL and `releases/download/…`). Every redirect is checked against it too.
+     */
+    internal fun isAllowedUpdateUrl(url: String, repo: String = REPO): Boolean {
         val parsed = url.trim().toHttpUrlOrNull() ?: return false
-        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
-        val host = parsed.host.lowercase(Locale.US)
-        return host == "api.github.com" ||
-            host == "github.com" ||
-            host == "objects.githubusercontent.com" ||
-            host == "release-assets.githubusercontent.com" ||
-            (host.endsWith(".githubusercontent.com") && host.length > ".githubusercontent.com".length && !host.startsWith("."))
+        if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.port != 443) return false
+        val repoParts = repo.split("/")
+        if (repoParts.size != 2 || repoParts.any { it.isEmpty() }) return false
+        val seg = parsed.pathSegments
+        fun repoAt(i: Int) = seg.size > i + 1 &&
+            seg[i].equals(repoParts[0], ignoreCase = true) && seg[i + 1].equals(repoParts[1], ignoreCase = true)
+        return when (parsed.host.lowercase(Locale.US)) {
+            "api.github.com" -> seg.size >= 4 && seg[0] == "repos" && repoAt(1) && seg[3] == "releases"
+            "github.com" -> seg.size >= 4 && repoAt(0) && seg[2] == "releases" && seg[3].isNotEmpty()
+            "release-assets.githubusercontent.com" ->
+                seg.size >= 2 && seg[0] == "github-production-release-asset" && seg[1].isNotEmpty()
+            else -> false
+        }
     }
 
     internal fun sanitizeVersion(version: String): String? {
@@ -278,6 +290,7 @@ object Updates {
 
     /** A TV app is rarely closed: it comes back from Home for days, so look again when it does */
     fun onResume(activity: MainActivity) {
+        reconcileInstallOnResume(activity)
         pendingInstall?.let { retry ->
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || activity.packageManager.canRequestPackageInstalls()) {
                 pendingInstall = null
@@ -295,6 +308,288 @@ object Updates {
     @Volatile private var offering = false
     @Volatile private var offeredRelease: Latest? = null
     private var pendingInstall: ((MainActivity) -> Unit)? = null
+    internal val installTracker = UpdateInstallMachine()
+
+    internal enum class InstallFailReason { CONFIRM_LAUNCH_FAILED, INSTALLER_FAILED }
+
+    internal sealed class InstallPhaseEffect {
+        data object None : InstallPhaseEffect()
+        data object ToAvailable : InstallPhaseEffect()
+        data class ToFailed(val reason: InstallFailReason) : InstallPhaseEffect()
+    }
+
+    internal sealed class InstallState {
+        data object Idle : InstallState()
+        data object ExternalView : InstallState()
+        data class SessionActive(
+            val sessionId: Int,
+            val pendingConfirm: Boolean = false,
+            val resumedWhileAlive: Boolean = false,
+        ) : InstallState()
+    }
+
+    internal sealed class InstallEvent {
+        data object BeginExternal : InstallEvent()
+        data class BeginSession(val sessionId: Int) : InstallEvent()
+        data class BroadcastPendingUserAction(
+            val sessionId: Int,
+            val inForeground: Boolean,
+            val launchSucceeded: Boolean,
+        ) : InstallEvent()
+        data class BroadcastSuccess(val sessionId: Int) : InstallEvent()
+        data class BroadcastAborted(val sessionId: Int) : InstallEvent()
+        data class BroadcastFailed(val sessionId: Int) : InstallEvent()
+        data class CallbackFinished(val sessionId: Int, val success: Boolean) : InstallEvent()
+        data class OnResume(val sessionExists: Boolean, val deferredLaunchSucceeded: Boolean) : InstallEvent()
+        data object UserCancel : InstallEvent()
+    }
+
+    internal data class InstallStepResult(
+        val state: InstallState,
+        val phase: InstallPhaseEffect = InstallPhaseEffect.None,
+        val abandonSession: Int? = null,
+        val launchDeferredConfirm: Boolean = false,
+    )
+
+    /**
+     * Pure state machine matching `vera/proofs/UpdateInstallSpec.lean`.
+     * Tracks Android 12+ PackageInstaller sessions and legacy ACTION_VIEW installs so `onResume`,
+     * `UpdateReceiver`, `SessionCallback`, and user cancellation never reset a live install or
+     * react to stale broadcasts from an old session.
+     */
+    internal class UpdateInstallMachine(initial: InstallState = InstallState.Idle) {
+        private val lock = Any()
+        @Volatile
+        private var current: InstallState = initial
+
+        val state: InstallState
+            get() = current
+
+        fun reset() = synchronized(lock) {
+            current = InstallState.Idle
+        }
+
+        fun canStartNewDownload(sessionExists: Boolean): Boolean = synchronized(lock) {
+            when (current) {
+                is InstallState.SessionActive -> !sessionExists
+                else -> true
+            }
+        }
+
+        fun step(event: InstallEvent): InstallStepResult = synchronized(lock) {
+            val res = reduce(current, event)
+            current = res.state
+            res
+        }
+
+        companion object {
+            fun reduce(s: InstallState, e: InstallEvent): InstallStepResult = when (e) {
+                InstallEvent.BeginExternal ->
+                    InstallStepResult(InstallState.ExternalView)
+                is InstallEvent.BeginSession ->
+                    InstallStepResult(InstallState.SessionActive(e.sessionId, pendingConfirm = false, resumedWhileAlive = false))
+                is InstallEvent.BroadcastPendingUserAction -> when (s) {
+                    is InstallState.SessionActive -> when {
+                        e.sessionId != s.sessionId -> InstallStepResult(s)
+                        e.inForeground -> if (e.launchSucceeded) {
+                            InstallStepResult(s.copy(pendingConfirm = false))
+                        } else {
+                            InstallStepResult(
+                                state = InstallState.Idle,
+                                phase = InstallPhaseEffect.ToFailed(InstallFailReason.CONFIRM_LAUNCH_FAILED),
+                                abandonSession = s.sessionId,
+                            )
+                        }
+                        else -> InstallStepResult(s.copy(pendingConfirm = true))
+                    }
+                    else -> InstallStepResult(s)
+                }
+                is InstallEvent.BroadcastSuccess -> when (s) {
+                    is InstallState.SessionActive ->
+                        if (e.sessionId != s.sessionId) InstallStepResult(s)
+                        else InstallStepResult(InstallState.Idle)
+                    else -> InstallStepResult(s)
+                }
+                is InstallEvent.BroadcastAborted -> when (s) {
+                    is InstallState.SessionActive ->
+                        if (e.sessionId != s.sessionId) InstallStepResult(s)
+                        else InstallStepResult(InstallState.Idle, InstallPhaseEffect.ToAvailable)
+                    else -> InstallStepResult(s)
+                }
+                is InstallEvent.BroadcastFailed -> when (s) {
+                    is InstallState.SessionActive ->
+                        if (e.sessionId != s.sessionId) InstallStepResult(s)
+                        else InstallStepResult(
+                            InstallState.Idle,
+                            InstallPhaseEffect.ToFailed(InstallFailReason.INSTALLER_FAILED),
+                        )
+                    else -> InstallStepResult(s)
+                }
+                is InstallEvent.CallbackFinished -> when (s) {
+                    is InstallState.SessionActive -> when {
+                        e.sessionId != s.sessionId -> InstallStepResult(s)
+                        e.success -> InstallStepResult(InstallState.Idle)
+                        else -> InstallStepResult(InstallState.Idle, InstallPhaseEffect.ToAvailable)
+                    }
+                    else -> InstallStepResult(s)
+                }
+                is InstallEvent.OnResume -> when (s) {
+                    InstallState.Idle -> InstallStepResult(s)
+                    InstallState.ExternalView ->
+                        InstallStepResult(InstallState.Idle, InstallPhaseEffect.ToAvailable)
+                    is InstallState.SessionActive -> when {
+                        !e.sessionExists ->
+                            InstallStepResult(InstallState.Idle, InstallPhaseEffect.ToAvailable)
+                        s.pendingConfirm -> if (e.deferredLaunchSucceeded) {
+                            InstallStepResult(
+                                state = s.copy(pendingConfirm = false, resumedWhileAlive = true),
+                                launchDeferredConfirm = true,
+                            )
+                        } else {
+                            InstallStepResult(
+                                state = InstallState.Idle,
+                                phase = InstallPhaseEffect.ToFailed(InstallFailReason.CONFIRM_LAUNCH_FAILED),
+                                abandonSession = s.sessionId,
+                                launchDeferredConfirm = true,
+                            )
+                        }
+                        else -> InstallStepResult(s.copy(pendingConfirm = false, resumedWhileAlive = true))
+                    }
+                }
+                InstallEvent.UserCancel -> when (s) {
+                    InstallState.Idle -> InstallStepResult(s)
+                    InstallState.ExternalView ->
+                        InstallStepResult(InstallState.Idle, InstallPhaseEffect.ToAvailable)
+                    is InstallState.SessionActive ->
+                        InstallStepResult(
+                            state = InstallState.Idle,
+                            phase = InstallPhaseEffect.ToAvailable,
+                            abandonSession = s.sessionId,
+                        )
+                }
+            }
+        }
+    }
+
+    internal fun isActiveInstallSession(sessionId: Int): Boolean {
+        val cur = installTracker.state
+        return cur is InstallState.SessionActive && cur.sessionId == sessionId
+    }
+
+    internal fun onInstallSessionCommitted(sessionId: Int) {
+        installTracker.step(InstallEvent.BeginSession(sessionId))
+    }
+
+    internal fun onInstallSessionCommitFailed(context: Context, sessionId: Int) {
+        val cur = installTracker.state
+        if (cur is InstallState.SessionActive && cur.sessionId == sessionId) {
+            installTracker.reset()
+        }
+        Phone.abandonInstallSession(context, sessionId)
+    }
+
+    internal fun onInstallPendingUserAction(
+        context: Context,
+        sessionId: Int,
+        inForeground: Boolean,
+        launchSucceeded: Boolean,
+    ): Boolean {
+        val before = installTracker.state
+        if (before !is InstallState.SessionActive || before.sessionId != sessionId) return false
+        val res = installTracker.step(
+            InstallEvent.BroadcastPendingUserAction(sessionId, inForeground, launchSucceeded),
+        )
+        res.abandonSession?.let { Phone.abandonInstallSession(context, it) }
+        applyInstallPhaseEffect(res.phase)
+        return true
+    }
+
+    internal fun onInstallStatus(
+        context: Context,
+        sessionId: Int,
+        status: Int,
+        statusMessage: String?,
+    ): Boolean {
+        val before = installTracker.state
+        if (before !is InstallState.SessionActive || before.sessionId != sessionId) return false
+        val event = when (status) {
+            android.content.pm.PackageInstaller.STATUS_SUCCESS -> InstallEvent.BroadcastSuccess(sessionId)
+            android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED -> InstallEvent.BroadcastAborted(sessionId)
+            else -> InstallEvent.BroadcastFailed(sessionId)
+        }
+        val res = installTracker.step(event)
+        if (status != android.content.pm.PackageInstaller.STATUS_SUCCESS &&
+            status != android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED
+        ) {
+            logWarn("PackageInstaller status=$status msg=${statusMessage ?: "(none)"}")
+            VeraCrashLog.record(context, "update", "install", installStatusTag(status), status)
+        }
+        applyInstallPhaseEffect(res.phase, status = status, statusMessage = statusMessage)
+        return true
+    }
+
+    internal fun onInstallCallbackFinished(sessionId: Int, success: Boolean) {
+        val res = installTracker.step(InstallEvent.CallbackFinished(sessionId, success))
+        applyInstallPhaseEffect(res.phase)
+    }
+
+    private fun reconcileInstallOnResume(activity: MainActivity) {
+        when (val cur = installTracker.state) {
+            InstallState.Idle -> return
+            InstallState.ExternalView -> {
+                val res = installTracker.step(InstallEvent.OnResume(sessionExists = false, deferredLaunchSucceeded = true))
+                applyInstallPhaseEffect(res.phase)
+            }
+            is InstallState.SessionActive -> {
+                val alive = Phone.isInstallSessionAlive(activity, cur.sessionId)
+                val deferredOk = if (alive && cur.pendingConfirm) {
+                    Phone.launchDeferredInstallConfirm(activity, cur.sessionId)
+                } else {
+                    true
+                }
+                val res = installTracker.step(InstallEvent.OnResume(sessionExists = alive, deferredLaunchSucceeded = deferredOk))
+                res.abandonSession?.let { Phone.abandonInstallSession(activity, it) }
+                if (res.state is InstallState.SessionActive && res.state.resumedWhileAlive) {
+                    Phone.setInstallResumed(true)
+                }
+                applyInstallPhaseEffect(res.phase)
+            }
+        }
+    }
+
+    private fun reconcileDeadInstallSession(context: Context) {
+        val cur = installTracker.state as? InstallState.SessionActive ?: return
+        if (!Phone.isInstallSessionAlive(context, cur.sessionId)) {
+            val res = installTracker.step(InstallEvent.OnResume(sessionExists = false, deferredLaunchSucceeded = true))
+            applyInstallPhaseEffect(res.phase)
+        }
+    }
+
+    internal fun cancelInstall(activity: MainActivity) {
+        val res = installTracker.step(InstallEvent.UserCancel)
+        res.abandonSession?.let { Phone.abandonInstallSession(activity, it) }
+        applyInstallPhaseEffect(res.phase)
+    }
+
+    private fun applyInstallPhaseEffect(
+        effect: InstallPhaseEffect,
+        status: Int? = null,
+        statusMessage: String? = null,
+    ) {
+        when (effect) {
+            InstallPhaseEffect.None -> Unit
+            InstallPhaseEffect.ToAvailable -> Phone.updatePhase(Phase.Available)
+            is InstallPhaseEffect.ToFailed -> {
+                val msg = when (effect.reason) {
+                    InstallFailReason.CONFIRM_LAUNCH_FAILED ->
+                        "Android's install prompt didn't open. Try again."
+                    InstallFailReason.INSTALLER_FAILED ->
+                        userFacingInstallError(status ?: android.content.pm.PackageInstaller.STATUS_FAILURE, statusMessage)
+                }
+                Phone.updatePhase(Phase.Failed(msg))
+            }
+        }
+    }
 
     internal data class Latest(
         val version: String,
@@ -302,7 +597,18 @@ object Updates {
         val size: Long,
         val assetName: String? = null,
         val sha256SumsUrl: String? = null,
+        val notes: String? = null,
+        val releasePageUrl: String? = null,
     )
+
+    sealed class Phase {
+        data object Available : Phase()
+        data object NeedsPermission : Phase()
+        data class Downloading(val downloadedBytes: Long, val totalBytes: Long) : Phase()
+        data object Verifying : Phase()
+        data object Installing : Phase()
+        data class Failed(val message: String) : Phase()
+    }
 
     internal fun findSha256SumsUrl(assets: JSONArray): String? =
         (0 until assets.length())
@@ -337,7 +643,13 @@ object Updates {
         return uploaded.firstOrNull { it.optString("name") == baseName }
     }
 
-    internal fun fromApi(client: OkHttpClient = http): Latest? {
+    internal fun notesDevice(phoneUi: Boolean = BuildConfig.PHONE_UI): NotesDevice =
+        if (phoneUi) NotesDevice.PHONE else NotesDevice.TV
+
+    internal fun fromApi(
+        client: OkHttpClient = http,
+        device: NotesDevice = notesDevice(),
+    ): Latest? {
         synchronized(veraLock) {
             lastApiCode = null
             lastApiError = null
@@ -364,6 +676,8 @@ object Updates {
                     size = asset.optLong("size", -1),
                     assetName = asset.optString("name").ifEmpty { null },
                     sha256SumsUrl = findSha256SumsUrl(assets),
+                    notes = releaseNotesFor(r.optString("body"), device),
+                    releasePageUrl = r.optString("html_url").takeIf { isAllowedUpdateUrl(it) },
                 )
                 build to latest
             }.maxByOrNull { it.first } ?: return null
@@ -381,6 +695,8 @@ object Updates {
             size = asset.optLong("size", -1),
             assetName = asset.optString("name").ifEmpty { null },
             sha256SumsUrl = findSha256SumsUrl(assets),
+            notes = releaseNotesFor(release.optString("body"), device),
+            releasePageUrl = release.optString("html_url").takeIf { isAllowedUpdateUrl(it) },
         )
     }
 
@@ -398,7 +714,8 @@ object Updates {
         if (!isAllowedUpdateUrl(url)) return null
         val found = client.newCall(Request.Builder().url(url).head().build()).execute().use { it.isSuccessful }
         val sumsUrl = "https://github.com/$REPO/releases/download/$tag/$SHA256SUMS_ASSET"
-        return if (found) Latest(version, url, -1, APK_ASSET, sumsUrl) else null
+        val pageUrl = "https://github.com/$REPO/releases/tag/$tag".takeIf { isAllowedUpdateUrl(it) }
+        return if (found) Latest(version, url, -1, APK_ASSET, sumsUrl, releasePageUrl = pageUrl) else null
     }
 
     // Vera: veraAsked = "Check for updates" was pressed: no daily wait or skipped version, and it says what
@@ -429,9 +746,27 @@ object Updates {
 
     private fun veraCheckApp(activity: MainActivity, asked: () -> Boolean) {
         fun veraSay(text: String) {
-            if (asked()) activity.runOnUiThread { Toast.makeText(activity, text, Toast.LENGTH_LONG).show() }
+            if (asked()) activity.runOnUiThread { Phone.updateNotice(activity, text) }
         }
-        if (offering) return
+        if (downloading.get()) {
+            if (asked()) {
+                if (!Phone.reopenUpdate()) {
+                    activity.runOnUiThread {
+                        Toast.makeText(activity, "The update is already downloading…", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            return
+        }
+        if (offering) {
+            if (asked()) {
+                reconcileDeadInstallSession(activity)
+                if (Phone.reopenUpdate()) return
+                offering = false
+            } else {
+                return
+            }
+        }
         if (!ENABLED) { veraSay("This build doesn't update itself."); return }
         lastCheck = System.currentTimeMillis()
         val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
@@ -455,9 +790,10 @@ object Updates {
                 offering = true
                 veraOffered = latest
                 offeredRelease = found
+                if (Phone.offerUpdate(activity, current, found)) return@runOnUiThread
                 val dialog = AlertDialog.Builder(activity)
-                    .setTitle("Time to update, honey")
-                    .setMessage("$current → $latest")
+                    .setTitle("Update available")
+                    .setMessage(formatTvDialogMessage(current, latest, found.notes))
                     .setPositiveButton("Update now") { _, _ -> download(activity, found.url, found.size, latest) }
                     .setNegativeButton("Not now", null)
                     .setOnDismissListener { offering = false }
@@ -471,22 +807,77 @@ object Updates {
         }
     }
 
+    internal fun startDownload(activity: MainActivity) {
+        val release = offeredRelease ?: return
+        download(activity, release.url, release.size, release.version, fromPhoneSheet = true)
+    }
+
+    internal fun openInstallPermissionSettings(activity: MainActivity) {
+        val release = offeredRelease ?: return
+        pendingInstall = {
+            Phone.reopenUpdate()
+            download(it, release.url, release.size, release.version, fromPhoneSheet = true)
+        }
+        try {
+            activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
+            Phone.updateNotice(activity, "Allow Vera to install apps, then come back")
+        } catch (_: Exception) {
+            pendingInstall = null
+            Phone.updateNotice(activity, "Allow Vera to install apps in Settings, then come back")
+        }
+    }
+
+    internal fun dismissOffer() {
+        pendingInstall = null
+        if (installTracker.state is InstallState.ExternalView) {
+            installTracker.reset()
+        }
+        if (!downloading.get()) offering = false
+    }
+
+    internal fun skipOfferedVersion(activity: MainActivity) {
+        val version = offeredRelease?.version ?: return
+        pendingInstall = null
+        if (installTracker.state is InstallState.ExternalView) {
+            installTracker.reset()
+        }
+        activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
+            .edit()
+            .putString("skipped", version)
+            .apply()
+        if (!downloading.get()) offering = false
+        Phone.updateNotice(activity, "Skipped Vera $version")
+    }
+
     private val downloading = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private fun download(activity: MainActivity, url: String, size: Long, version: String) {
+    private fun download(
+        activity: MainActivity,
+        url: String,
+        size: Long,
+        version: String,
+        fromPhoneSheet: Boolean = false,
+    ) {
         if (!isAllowedUpdateUrl(url)) {
-            Toast.makeText(activity, "Blocked untrusted update address", Toast.LENGTH_LONG).show()
+            if (fromPhoneSheet) Phone.updatePhase(Phase.Failed("The update address isn't trusted."))
+            else Toast.makeText(activity, "Blocked untrusted update address", Toast.LENGTH_LONG).show()
             return
         }
         val safeVersion = sanitizeVersion(version)
         if (safeVersion == null) {
-            Toast.makeText(activity, "Invalid update version", Toast.LENGTH_LONG).show()
+            if (fromPhoneSheet) Phone.updatePhase(Phase.Failed("The update version couldn't be verified."))
+            else Toast.makeText(activity, "Invalid update version", Toast.LENGTH_LONG).show()
             return
         }
         // Android only installs apps from dx.bi once it's allowed to ("Install unknown apps")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+            if (fromPhoneSheet) {
+                // Only arm pendingInstall when the user explicitly taps Open Settings.
+                Phone.updatePhase(Phase.NeedsPermission)
+                return
+            }
             // It carries on by itself when they come back from that screen having allowed it
-            pendingInstall = { download(it, url, size, version) }
+            pendingInstall = { download(it, url, size, version, fromPhoneSheet = false) }
             try {
                 activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
                 Toast.makeText(activity, "Allow Vera to install apps, then come back", Toast.LENGTH_LONG).show()
@@ -496,15 +887,36 @@ object Updates {
             }
             return
         }
+        // Never start a second download/install while a live PackageInstaller session is still running.
+        val activeSession = installTracker.state as? InstallState.SessionActive
+        if (activeSession != null) {
+            val alive = Phone.isInstallSessionAlive(activity, activeSession.sessionId)
+            if (!installTracker.canStartNewDownload(alive)) {
+                if (fromPhoneSheet) {
+                    Phone.updatePhase(Phase.Installing)
+                    Phone.reopenUpdate()
+                }
+                return
+            }
+            installTracker.step(InstallEvent.OnResume(sessionExists = false, deferredLaunchSucceeded = true))
+        }
         // One download at a time: pressing Update twice had two downloads writing the same file, and
         // Android then said "There was a problem parsing the package"
         if (!downloading.compareAndSet(false, true)) {
-            Toast.makeText(activity, "The update is already downloading…", Toast.LENGTH_SHORT).show()
+            if (!fromPhoneSheet) Toast.makeText(activity, "The update is already downloading…", Toast.LENGTH_SHORT).show()
             return
         }
         val releaseMeta = offeredRelease?.takeIf { it.url == url && it.version == version }
-        Toast.makeText(activity, "Downloading the update…", Toast.LENGTH_SHORT).show()
+        if (fromPhoneSheet) Phone.updatePhase(Phase.Downloading(0L, size))
+        else Toast.makeText(activity, "Downloading the update…", Toast.LENGTH_SHORT).show()
         thread(name = "dxbi-apk-download") {
+            var released = false
+            fun releaseDownloadGuard() {
+                if (!released) {
+                    released = true
+                    downloading.set(false)
+                }
+            }
             try {
                 val dir = File(activity.cacheDir, "updates").apply { deleteRecursively(); mkdirs() }
                 val apk = File(dir, "dxbi-tv-$safeVersion.apk")
@@ -513,33 +925,66 @@ object Updates {
                 }
                 val requireSha256 = !BuildConfig.IS_BETA && REPO.equals("Oldales/vera", ignoreCase = true)
                 val expectedSha256 = resolveExpectedSha256(releaseMeta, requireSha256)
-                // A download cut short (slow Wi-Fi, the TV sleeping) is tried again before giving up
+                // A download cut short (slow Wi-Fi, the TV sleeping) is tried again before giving up; one that
+                // would fail the same way every time (damaged, untrusted, not Vera) isn't
                 var problem: String? = null
-                for (attempt in 1..3) {
-                    problem = fetchApk(url, apk, size, safeVersion, expectedSha256, activity)
-                    if (problem == null) break
+                for (attempt in 1..MAX_DOWNLOAD_ATTEMPTS) {
+                    problem = fetchApk(
+                        url, apk, size, safeVersion, expectedSha256, activity,
+                        onProgress = if (fromPhoneSheet) ({ got, total -> Phone.updatePhase(Phase.Downloading(got, total)) }) else null,
+                        onVerifying = if (fromPhoneSheet) ({ Phone.updatePhase(Phase.Verifying) }) else null,
+                    )
+                    if (problem == null || !retryAgain(problem, attempt)) break
                 }
                 if (problem != null) throw IllegalStateException(problem)
+                if (fromPhoneSheet) Phone.updatePhase(Phase.Verifying)
                 if (!verifyApkPackage(activity, apk.path, safeVersion)) {
                     apk.delete()
                     throw IllegalStateException("the downloaded update failed signature verification")
                 }
-                install(activity, apk)
+                if (fromPhoneSheet) Phone.updatePhase(Phase.Installing)
+                // Release before handing off to Android's installer so a synchronous failure or cancel can retry immediately.
+                releaseDownloadGuard()
+                install(activity, apk, fromPhoneSheet)
             } catch (e: Exception) {
-                VeraCrashLog.record(activity, "update", "download", e.javaClass.simpleName)
-                activity.runOnUiThread {
-                    if (activity.isFinishing) return@runOnUiThread
-                    AlertDialog.Builder(activity)
-                        .setTitle("The update didn't download")
-                        .setMessage("${e.message}\n\nTry again later, or install it with the Downloader app from:\ngithub.com/$REPO/releases/latest/download/$APK_ASSET")
-                        .setPositiveButton("OK", null)
-                        .show()
+                releaseDownloadGuard()
+                logWarn("Update download failed: ${e.message ?: e.javaClass.simpleName}")
+                VeraCrashLog.record(activity, "update", "download", e.javaClass.simpleName, extractHttpCode(e.message))
+                if (fromPhoneSheet) {
+                    Phone.updatePhase(Phase.Failed(userFacingError(e.message, safeVersion)))
+                } else {
+                    activity.runOnUiThread {
+                        if (activity.isFinishing) return@runOnUiThread
+                        AlertDialog.Builder(activity)
+                            .setTitle("The update didn't download")
+                            .setMessage("${e.message}\n\nTry again later, or install it with the Downloader app from:\ngithub.com/$REPO/releases/latest/download/$APK_ASSET")
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
                 }
             } finally {
-                downloading.set(false)
+                releaseDownloadGuard()
             }
         }
     }
+
+    internal const val MAX_DOWNLOAD_ATTEMPTS = 3
+
+    /**
+     * Whether the download loop tries again after [fetchApkWith] returned [problem] (attempt counts from 1).
+     * Proved in vera/proofs/UpdateSheetSpec.lean (`retryAgain`).
+     */
+    internal fun retryAgain(problem: String, attempt: Int): Boolean {
+        if (attempt >= MAX_DOWNLOAD_ATTEMPTS) return false
+        val code = extractHttpCode(problem)
+        if (code != null) return code == 408 || code == 429 || code in 500..599
+        val text = problem.lowercase(Locale.US)
+        return PERMANENT_DOWNLOAD_PROBLEMS.none { it in text }
+    }
+
+    private val PERMANENT_DOWNLOAD_PROBLEMS = listOf(
+        "address isn't trusted", "untrusted update", "failed checksum verification", "isn't a vera ",
+    )
 
     internal fun resolveExpectedSha256(
         releaseMeta: Latest?,
@@ -629,14 +1074,150 @@ object Updates {
     }
 
     /** Hands the downloaded update to Android's installer (the phone app installs it itself where it can: its Phone.install) */
-    private fun install(activity: MainActivity, apk: File) {
+    private fun install(activity: MainActivity, apk: File, fromPhoneSheet: Boolean = false) {
         if (Phone.install(activity, apk)) return
+        if (fromPhoneSheet) installTracker.step(InstallEvent.BeginExternal)
         val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.updates", apk)
         activity.runOnUiThread {
-            activity.startActivity(Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (activity.isFinishing) {
+                if (installTracker.state is InstallState.ExternalView) installTracker.reset()
+                return@runOnUiThread
+            }
+            try {
+                activity.startActivity(Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+                if (installTracker.state is InstallState.ExternalView) installTracker.reset()
+                logWarn("Failed to open Android app installer: ${e.javaClass.simpleName}")
+                VeraCrashLog.record(activity, "update", "installOpen", e.javaClass.simpleName)
+                if (fromPhoneSheet) {
+                    Phone.updatePhase(Phase.Failed(userFacingError("Couldn't open Android's app installer.")))
+                } else {
+                    Toast.makeText(activity, "Couldn't open Android's app installer.", Toast.LENGTH_LONG).show()
+                }
+            }
         }
+    }
+
+    private val HTTP_ERROR_RE = Regex("""^the server answered (\d+)""", RegexOption.IGNORE_CASE)
+    private val TV_MD_LINK_RE = Regex("""\[([^\]]+)]\([^)]+\)""")
+    private val TV_MD_CODE_RE = Regex("""`([^`]+)`""")
+    private val TV_MD_BOLD_RE = Regex("""\*\*([^*]+)\*\*""")
+
+    internal fun extractHttpCode(raw: String?): Int? =
+        raw?.trim()?.let { HTTP_ERROR_RE.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+
+    /**
+     * Turns raw lowercase internal download/verification errors into plain, properly written
+     * sentences for the phone update sheet, explaining what happened and what the user can do.
+     */
+    internal fun userFacingError(raw: String?, version: String? = null): String {
+        val text = raw?.trim().orEmpty()
+        val lower = text.lowercase(Locale.US)
+        val httpCode = extractHttpCode(text)
+        return when {
+            httpCode != null ->
+                "Vera couldn't reach the update (error $httpCode). Try again in a moment."
+            lower.contains("address isn't trusted") || lower.contains("untrusted update") ->
+                "Vera couldn't confirm this download is safe, so it stopped. Try again later."
+            lower.contains("update version couldn't be verified") || lower.contains("invalid update version") ->
+                "Vera couldn't read this update. Try again later."
+            lower.contains("path is invalid") || lower.contains("couldn't be saved") ->
+                "Vera couldn't save the downloaded update. Free up some storage space and try again."
+            lower.contains("missing sha256sums") || lower.contains("wasn't listed in sha256sums") ->
+                "Vera couldn't confirm this update is safe, so it wasn't installed. Try again later."
+            lower.contains("couldn't download sha256sums") ->
+                "Vera couldn't finish checking the update. Check your connection and try again."
+            lower.contains("empty update") ->
+                "The download came back empty. Try again in a moment."
+            lower.contains("was interrupted") ->
+                "The download was interrupted. Check your connection and try again."
+            lower.contains("was incomplete") ->
+                "The download stopped before it finished. Check your connection and try again."
+            lower.contains("failed checksum verification") ->
+                "The download was damaged, so Vera didn't install it. Try again."
+            lower.contains("isn't a vera ") ->
+                "The download didn't pass Vera's safety check, so it wasn't installed. Try again later."
+            lower.contains("failed signature verification") ->
+                "The update didn't pass Vera's safety check, so it wasn't installed. Try again later."
+            lower.contains("couldn't open android's app installer") ->
+                "Android's installer didn't open. Try again."
+            text.isNotEmpty() && text[0].isUpperCase() && (text.endsWith(".") || text.endsWith("!") || text.endsWith("?")) ->
+                text
+            else ->
+                "Something went wrong with the update. Try again."
+        }
+    }
+
+    internal fun installStatusTag(status: Int): String = when (status) {
+        android.content.pm.PackageInstaller.STATUS_FAILURE_BLOCKED -> "blocked"
+        android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT -> "conflict"
+        android.content.pm.PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "incompatible"
+        android.content.pm.PackageInstaller.STATUS_FAILURE_INVALID -> "invalid"
+        android.content.pm.PackageInstaller.STATUS_FAILURE_STORAGE -> "storage"
+        else -> "failed"
+    }
+
+    internal fun userFacingInstallError(status: Int, statusMessage: String? = null): String = when (status) {
+        android.content.pm.PackageInstaller.STATUS_FAILURE_STORAGE ->
+            "Not enough storage space to install the update. Free up some space and try again."
+        android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT,
+        android.content.pm.PackageInstaller.STATUS_FAILURE_INCOMPATIBLE,
+        -> "This update isn't compatible with the Vera you have installed."
+        android.content.pm.PackageInstaller.STATUS_FAILURE_BLOCKED ->
+            "Android blocked the installation. Check your device's install settings and try again."
+        android.content.pm.PackageInstaller.STATUS_FAILURE_INVALID ->
+            "Android couldn't read the download. Try again."
+        else ->
+            "Android couldn't finish installing the update. Try again."
+    }
+
+    /** Formats the TV AlertDialog message, keeping TV release notes compact so remote buttons stay reachable. */
+    internal fun formatTvDialogMessage(
+        current: String,
+        latest: String,
+        notes: String?,
+        maxBullets: Int = 6,
+        maxChars: Int = 420,
+    ): String {
+        val header = "$current → $latest"
+        if (notes.isNullOrBlank()) return header
+        val bullets = notes.replace("\r\n", "\n")
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { line ->
+                val plain = line
+                    .removePrefix("- ")
+                    .removePrefix("* ")
+                    .replace(TV_MD_LINK_RE, "$1")
+                    .replace(TV_MD_CODE_RE, "$1")
+                    .replace(TV_MD_BOLD_RE, "$1")
+                    .trim()
+                plain
+            }
+            .filter { it.isNotEmpty() }
+            .toList()
+        if (bullets.isEmpty()) return header
+        val shown = mutableListOf<String>()
+        var chars = 0
+        var truncated = false
+        for (item in bullets) {
+            if (shown.size >= maxBullets) {
+                truncated = true
+                break
+            }
+            val line = "• $item"
+            if (shown.isNotEmpty() && chars + line.length + 1 > maxChars) {
+                truncated = true
+                break
+            }
+            shown.add(line)
+            chars += line.length + 1
+        }
+        if (truncated) shown.add("• …")
+        return "$header\n\nWhat's new:\n${shown.joinToString("\n")}"
     }
 
     /**
@@ -650,8 +1231,10 @@ object Updates {
         version: String,
         expectedSha256: String?,
         activity: MainActivity,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        onVerifying: (() -> Unit)? = null,
     ): String? =
-        fetchApkWith(url, apk, size, version, http, expectedSha256) { path ->
+        fetchApkWith(url, apk, size, version, http, expectedSha256, onProgress, onVerifying) { path ->
             verifyApkPackage(activity, path, version)
         }
 
@@ -662,6 +1245,8 @@ object Updates {
         version: String,
         client: OkHttpClient = http,
         expectedSha256: String? = null,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        onVerifying: (() -> Unit)? = null,
         isValidApk: (String) -> Boolean,
     ): String? {
         if (!isAllowedUpdateUrl(url)) return "the update address isn't trusted"
@@ -675,7 +1260,31 @@ object Updates {
                 if (!isAllowedUpdateUrl(response.request.url.toString())) {
                     return "the update redirect address isn't trusted"
                 }
-                partial.outputStream().use { out -> response.body!!.byteStream().copyTo(out) }
+                val body = response.body ?: return "the server sent an empty update"
+                val total = if (size > 0) size else body.contentLength()
+                onProgress?.invoke(0L, total)
+                partial.outputStream().use { out ->
+                    val input = body.byteStream()
+                    val buf = ByteArray(8192)
+                    var downloaded = 0L
+                    var lastReportedBytes = 0L
+                    var lastReportedMs = System.nanoTime() / 1_000_000L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        downloaded += read
+                        if (onProgress != null) {
+                            val nowMs = System.nanoTime() / 1_000_000L
+                            if (downloaded - lastReportedBytes >= 65_536L || nowMs - lastReportedMs >= 60L) {
+                                lastReportedBytes = downloaded
+                                lastReportedMs = nowMs
+                                onProgress(downloaded, total)
+                            }
+                        }
+                    }
+                    onProgress?.invoke(downloaded, total)
+                }
             }
         } catch (e: Exception) {
             partial.delete()
@@ -686,6 +1295,7 @@ object Updates {
             partial.delete()
             return "the download was incomplete ($got of $size bytes)"
         }
+        onVerifying?.invoke()
         if (expectedSha256 != null) {
             val actualSha256 = sha256Hex(partial)
             if (!MessageDigest.isEqual(actualSha256.toByteArray(Charsets.US_ASCII), expectedSha256.lowercase(Locale.US).toByteArray(Charsets.US_ASCII))) {

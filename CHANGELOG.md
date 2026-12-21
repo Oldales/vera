@@ -4,6 +4,17 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
+## 2.38.621
+
+- **In-app update sheet (Android phone):** Replaced the stock update `AlertDialog` with a Vera darkroom bottom sheet
+  showing Lumi, a version badge, parsed GitHub release notes, inline download/verification progress, and skip/retry
+  controls; updated the update prompt title to `"Update available"` across platforms.
+- **Per-device release notes:** Release notes in `vera/notes/<version>.md` now open each GitHub release with
+  device-grouped `## What's new` bullets (without the `forked from` header), and Android, Windows, and iOS update
+  prompts show only changes for that device.
+- **Safer Android updates (phone and TV):** The updater only opens Vera's own GitHub release addresses, redirects
+  included, and a download that is damaged, untrusted or not Vera is no longer fetched three times before it stops.
+
 ## 2.38.620
 
 - **Desktop security hardening & SLSA provenance:** Enabled Chromium's renderer sandbox (`sandbox: true`, `nodeIntegration: false`) and Same-Origin Policy (`webSecurity: true`) on both the main desktop window and MiniPlayer, moved preload filesystem and Node operations behind origin- and frame-checked main-process IPC handlers, enforced a Content-Security-Policy with targeted CORS for the local streaming server and Stremio addons, hardened the portable updater to resolve and SHA-256-verify releases in an app-private directory before launch, and added SLSA build provenance attestations (`actions/attest-build-provenance`) to release artifacts.

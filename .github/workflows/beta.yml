@@ -28,7 +28,6 @@ jobs:
   check:
     runs-on: ubuntu-latest
     outputs:
-      upstream: ${{ steps.v.outputs.upstream }}
       version: ${{ steps.v.outputs.version }}
       beta_number: ${{ steps.v.outputs.beta_number }}
     steps:
@@ -41,12 +40,11 @@ jobs:
       - id: v
         shell: bash
         run: |
-          upstream="v$(tr -d '[:space:]' < vera/UPSTREAM)"
           rev=$(tr -d '[:space:]' < vera/REV)
           version=$(node vera/version.mjs --print)
           beta_number=$((GITHUB_RUN_NUMBER + VERA_BETA_RUN_OFFSET))
-          echo "base $upstream, Vera revision $rev -> Vera Beta $version.$beta_number from $GITHUB_REF_NAME"
-          { echo "upstream=$upstream"; echo "version=$version"; echo "beta_number=$beta_number"; } >> "$GITHUB_OUTPUT"
+          echo "Vera Beta $version.$beta_number (revision $rev) from $GITHUB_REF_NAME"
+          { echo "version=$version"; echo "beta_number=$beta_number"; } >> "$GITHUB_OUTPUT"
 
   js-tests:
     needs: [check]
@@ -221,11 +219,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: beta-${{ needs.check.outputs.version }}.${{ needs.check.outputs.beta_number }}
-          UPSTREAM: ${{ needs.check.outputs.upstream }}
         run: |
           cd out
           {
-            echo "Vera Beta ${TAG#beta-}: the Android phone and TV test apps, from branch \`$GITHUB_REF_NAME\` ($GITHUB_SHA), forked from dx.bi $UPSTREAM."
+            echo "Vera Beta ${TAG#beta-}: the Android phone and TV test apps, from branch \`$GITHUB_REF_NAME\` ($GITHUB_SHA)."
             echo
             echo "Phone: Vera-Beta.apk (or its arm64-v8a / armeabi-v7a copy). Fire TV, Android TV, Google TV: Vera-TV-Beta.apk (or its arm64-v8a / armeabi-v7a copy)."
             echo

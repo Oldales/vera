@@ -60,7 +60,8 @@ R8 optimization; pass `-PveraR8Optimize=true` to check that locally.
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`,
-`RecommendationSpec`, `CatalogScoringSpec`, …). Change the proof before the code, and keep each file clean:
+`RecommendationSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`, …). Change the proof before the
+code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -108,10 +109,16 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 ## Versions and releases
 
 - The version is `vera/UPSTREAM` (`X.Y.Z`) plus `vera/REV` (`R`): `X.Y.(Z*100+R)`. A release-worthy change bumps
-  `vera/REV` and runs `node vera/version.mjs` in the same commit.
-- Pushing to `main` runs `.github/workflows/build.yml`, which tests, builds every platform and publishes a release with
-  the files listed in `vera/FILES` (including `SHA256SUMS.txt`). `beta/<name>` branches publish pre-releases through
-  `beta.yml`.
+  `vera/REV`, runs `node vera/version.mjs`, and adds `vera/notes/<version>.md` in the same commit.
+- Release notes in `vera/notes/<version>.md` are user-facing (plain language, no file/class/internal names) and must
+  start with `## What's new` followed only by the device headings that have changes:
+  `### All devices`, `### Android phone and tablet`, `### TV`, `### Windows`, `### iPhone and iPad` (omit empty
+  headings; each heading takes `- ` bullets). Check with `node vera/release-notes.mjs --check <version>` or preview the
+  published body (which appends `## Which file do I download?` and checksums) with
+  `node vera/release-notes.mjs --render <version>`.
+- Pushing to `main` runs `.github/workflows/build.yml`, which validates `vera/notes/<version>.md` before building,
+  tests, builds every platform and publishes a release with the files listed in `vera/FILES` (including
+  `SHA256SUMS.txt`). `beta/<name>` branches publish pre-releases through `beta.yml`.
 - Upstream dx.bi is tracked in `vera/UPSTREAM` and the `upstream` remote
   (`https://github.com/notdxbi/dxbi-stremio`). Merge or cherry-pick upstream changes on purpose, and port any upstream
   edit inside a `VERA:BEGIN..END` block into its module under `vera/` before syncing.

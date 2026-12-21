@@ -161,6 +161,106 @@ object Phone {
     /** The phone's own screens are over the page (not on a TV or other device without them) */
     fun nativeScreens() = engine != null
 
+    internal fun offerUpdate(activity: MainActivity, current: String, latest: Updates.Latest): Boolean {
+        if (engine == null) return false
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.show(
+            currentVersion = current,
+            latestVersion = latest.version,
+            sizeBytes = latest.size,
+            notes = latest.notes,
+            releasePageUrl = latest.releasePageUrl,
+        )
+        return true
+    }
+
+    internal fun updatePhase(phase: Updates.Phase) {
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.updatePhase(phase)
+    }
+
+    internal fun setInstallResumed(resumed: Boolean) {
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.setInstallResumed(resumed)
+    }
+
+    internal fun reopenUpdate(): Boolean {
+        if (engine == null) return false
+        return com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.reopen()
+    }
+
+    internal fun updateNotice(activity: MainActivity, text: String) {
+        if (engine != null) com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(activity, text)
+        else Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
+    }
+
+    internal const val EXTRA_VERA_SESSION_ID = "vera.update.sessionId"
+    private val installLock = Any()
+    private var activeSessionCallback: Pair<Int, PackageInstaller.SessionCallback>? = null
+    private var pendingConfirm: Pair<Int, Intent>? = null
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    internal fun foregroundActivity(): MainActivity? =
+        (screenRoot?.get()?.context as? MainActivity)?.takeIf {
+            !it.isFinishing && it.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
+
+    internal fun isInstallSessionAlive(context: Context, sessionId: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        return runCatching {
+            context.packageManager.packageInstaller.getSessionInfo(sessionId) != null
+        }.getOrDefault(false)
+    }
+
+    internal fun abandonInstallSession(context: Context, sessionId: Int) {
+        clearSessionHooks(context, sessionId)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        runCatching {
+            context.packageManager.packageInstaller.abandonSession(sessionId)
+        }
+    }
+
+    internal fun storeDeferredInstallConfirm(sessionId: Int, confirm: Intent) = synchronized(installLock) {
+        pendingConfirm = sessionId to confirm
+    }
+
+    internal fun launchDeferredInstallConfirm(activity: MainActivity, sessionId: Int): Boolean {
+        val intent = synchronized(installLock) {
+            val stored = pendingConfirm
+            if (stored != null && stored.first == sessionId) {
+                pendingConfirm = null
+                stored.second
+            } else {
+                null
+            }
+        } ?: return false
+        return try {
+            activity.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            VeraCrashLog.record(activity, "update", "installConfirm", e.javaClass.simpleName)
+            false
+        }
+    }
+
+    internal fun clearSessionHooks(context: Context, sessionId: Int? = null) {
+        val toUnregister: PackageInstaller.SessionCallback?
+        synchronized(installLock) {
+            if (sessionId == null || pendingConfirm?.first == sessionId) {
+                pendingConfirm = null
+            }
+            val current = activeSessionCallback
+            if (current != null && (sessionId == null || current.first == sessionId)) {
+                toUnregister = current.second
+                activeSessionCallback = null
+            } else {
+                toUnregister = null
+            }
+        }
+        if (toUnregister != null) {
+            runCatching {
+                context.applicationContext.packageManager.packageInstaller.unregisterSessionCallback(toUnregister)
+            }
+        }
+    }
+
     /** dxbi-engine.js, run in the page after dxbi-tv.js (only when the screens are there) */
     fun pageScript(context: Context): String =
         if (engine == null) "" else "\n" + context.assets.open("dxbi-engine.js").bufferedReader().use { it.readText() }
@@ -290,27 +390,62 @@ object Phone {
      */
     fun install(activity: MainActivity, apk: File): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        var createdId: Int? = null
         return try {
-            val installer = activity.packageManager.packageInstaller
+            val app = activity.applicationContext
+            val installer = app.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(activity.packageName)
                 setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
             }
             val id = installer.createSession(params)
+            createdId = id
             installer.openSession(id).use { session ->
                 session.openWrite("dxbi.apk", 0, apk.length()).use { out ->
                     apk.inputStream().use { it.copyTo(out) }
                     session.fsync(out)
                 }
+                val receiverIntent = Intent(activity, UpdateReceiver::class.java)
+                    .putExtra(EXTRA_VERA_SESSION_ID, id)
                 val done = PendingIntent.getBroadcast(
-                    activity, id, Intent(activity, UpdateReceiver::class.java),
+                    activity, id, receiverIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
                 )
-                activity.runOnUiThread { Toast.makeText(activity, "Installing the update: Vera will close and open as the new version", Toast.LENGTH_LONG).show() }
+                clearSessionHooks(app)
+                val callback = object : PackageInstaller.SessionCallback() {
+                    override fun onCreated(sessionId: Int) = Unit
+                    override fun onBadgingChanged(sessionId: Int) = Unit
+                    override fun onActiveChanged(sessionId: Int, active: Boolean) = Unit
+                    override fun onProgressChanged(sessionId: Int, progress: Float) = Unit
+                    override fun onFinished(sessionId: Int, success: Boolean) {
+                        if (sessionId != id) return
+                        clearSessionHooks(app, id)
+                        if (success) {
+                            Updates.onInstallCallbackFinished(id, success = true)
+                        } else {
+                            // Give UpdateReceiver a brief window to deliver the specific status code/message first.
+                            mainHandler.postDelayed({ Updates.onInstallCallbackFinished(id, success = false) }, 500L)
+                        }
+                    }
+                }
+                synchronized(installLock) { activeSessionCallback = id to callback }
+                runCatching { installer.registerSessionCallback(callback, mainHandler) }
+                // Track the session before commit() so a fast broadcast can never race ahead of registration.
+                Updates.onInstallSessionCommitted(id)
+                if (!com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.isShowingInstalling()) {
+                    activity.runOnUiThread {
+                        Toast.makeText(
+                            activity,
+                            "Vera will close to finish updating. Open it again after that.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
                 session.commit(done.intentSender)
             }
             true
         } catch (_: Exception) {
+            createdId?.let { Updates.onInstallSessionCommitFailed(activity, it) }
             false // the installer screen instead
         }
     }
@@ -319,15 +454,86 @@ object Phone {
 /** Hears how an update's install went: brings up Android's "Install?" when it wants to ask, or says why it failed */
 class UpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+        val sessionId = intent.getIntExtra(
+            PackageInstaller.EXTRA_SESSION_ID,
+            intent.getIntExtra(Phone.EXTRA_VERA_SESSION_ID, -1),
+        )
+        if (sessionId < 0 || !Updates.isActiveInstallSession(sessionId)) return
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                @Suppress("DEPRECATION")
-                val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
-                context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                val confirm = androidx.core.content.IntentCompat.getParcelableExtra(
+                    intent,
+                    Intent.EXTRA_INTENT,
+                    Intent::class.java,
+                )
+                if (confirm == null) {
+                    VeraCrashLog.record(context, "update", "installConfirm", "MissingConfirmIntent")
+                    Updates.onInstallPendingUserAction(
+                        context = context,
+                        sessionId = sessionId,
+                        inForeground = true,
+                        launchSucceeded = false,
+                    )
+                    return
+                }
+                val fg = Phone.foregroundActivity()
+                if (fg != null) {
+                    val launched = try {
+                        fg.startActivity(confirm)
+                        true
+                    } catch (e: Exception) {
+                        VeraCrashLog.record(context, "update", "installConfirm", e.javaClass.simpleName)
+                        false
+                    }
+                    Updates.onInstallPendingUserAction(
+                        context = context,
+                        sessionId = sessionId,
+                        inForeground = true,
+                        launchSucceeded = launched,
+                    )
+                } else if (Phone.nativeScreens()) {
+                    // Phone UI is backgrounded: defer launching the confirmation until MainActivity resumes
+                    // so Android's background-activity-launch restriction doesn't silently drop it.
+                    Phone.storeDeferredInstallConfirm(sessionId, confirm)
+                    Updates.onInstallPendingUserAction(
+                        context = context,
+                        sessionId = sessionId,
+                        inForeground = false,
+                        launchSucceeded = true,
+                    )
+                } else {
+                    val launched = try {
+                        context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true
+                    } catch (e: Exception) {
+                        VeraCrashLog.record(context, "update", "installConfirm", e.javaClass.simpleName)
+                        false
+                    }
+                    Updates.onInstallPendingUserAction(
+                        context = context,
+                        sessionId = sessionId,
+                        inForeground = true,
+                        launchSucceeded = launched,
+                    )
+                }
             }
-            PackageInstaller.STATUS_SUCCESS -> Unit // (the new version is starting)
-            PackageInstaller.STATUS_FAILURE_ABORTED -> Unit // they said no
-            else -> Toast.makeText(context, "The update didn't install: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "try again later"}", Toast.LENGTH_LONG).show()
+            PackageInstaller.STATUS_SUCCESS -> {
+                Phone.clearSessionHooks(context, sessionId)
+                Updates.onInstallStatus(context, sessionId, status, null)
+            }
+            PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                Phone.clearSessionHooks(context, sessionId)
+                Updates.onInstallStatus(context, sessionId, status, null)
+            }
+            else -> {
+                Phone.clearSessionHooks(context, sessionId)
+                val statusMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                val handled = Updates.onInstallStatus(context, sessionId, status, statusMessage)
+                if (handled && com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.offer.value == null) {
+                    Toast.makeText(context, Updates.userFacingInstallError(status, statusMessage), Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 }

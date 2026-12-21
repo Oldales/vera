@@ -19,6 +19,7 @@ cd tv && ./gradlew testMobileDebugUnitTest testTvDebugUnitTest   # if you touche
 ```
 
 If you change a rule that has a Lean proof in `vera/proofs/`, update the proof first and check it with
-`lean vera/proofs/<File>.lean`. Don't bump `vera/REV` in your PR; that happens when a release is cut.
+`lean vera/proofs/<File>.lean`. Don't bump `vera/REV` in your PR; that happens when a release is cut (along with
+writing user-facing device notes in `vera/notes/<version>.md` — see [AGENTS.md](AGENTS.md)).
 
 By contributing you agree your work is licensed under GPL-3.0, like the rest of Vera.

@@ -36,7 +36,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.v.outputs.build }}
-      upstream: ${{ steps.v.outputs.upstream }}
       version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -51,7 +50,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          upstream="v$(tr -d '[:space:]' < vera/UPSTREAM)"
           rev=$(tr -d '[:space:]' < vera/REV)
           version=$(node vera/version.mjs --print)
           # A release counts only when it is published with every file the apps update from (vera/FILES);
@@ -77,8 +75,11 @@ jobs:
           else
             build=true
           fi
-          echo "base $upstream, Vera revision $rev -> Vera $version (newest published: ${newest:-none}; build: $build)"
-          { echo "upstream=$upstream"; echo "version=$version"; echo "build=$build"; } >> "$GITHUB_OUTPUT"
+          echo "Vera $version (revision $rev; newest published: ${newest:-none}; build: $build)"
+          if [ "$build" = true ]; then
+            node vera/release-notes.mjs --check "$version"
+          fi
+          { echo "version=$version"; echo "build=$build"; } >> "$GITHUB_OUTPUT"
 
   # Full Vera + upstream dx.bi JS/source test suite. The platform builds run alongside it; "publish" needs it
   test:
@@ -371,8 +372,13 @@ jobs:
             vera/FILES
             vera/brand.json
             vera/notes/
+            vera/release-notes.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -468,7 +474,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
-          UPSTREAM: ${{ needs.check.outputs.upstream }}
         run: |
           mapfile -t files < vera/FILES
           name=$(jq -r .name vera/brand.json)
@@ -487,23 +492,7 @@ jobs:
           elif ! grep -qi "not found" err.txt; then
             cat err.txt; exit 1
           fi
-          {
-            echo "$name $VERSION (forked from dx.bi $UPSTREAM)."
-            echo
-            echo "Which file do I download?"
-            echo
-            echo "- Android phones and tablets: Vera-Android-arm64-v8a.apk (most devices), Vera-Android-armeabi-v7a.apk (older 32-bit), or Vera-Android.apk (universal)"
-            echo "- Fire TV, Android TV, Google TV: Vera-TV-arm64-v8a.apk, Vera-TV-armeabi-v7a.apk, or Vera-TV.apk (universal)"
-            echo "- Windows: Vera-Setup-x64.exe (installed copies update themselves). The installer isn't code-signed, so SmartScreen may warn: choose More info, then Run anyway."
-            echo "- iPhone and iPad: Vera-iOS.ipa. It isn't signed: install it with SideStore, AltStore or Sideloadly, which sign it with your own Apple ID."
-            echo
-            echo "Check a download against SHA256SUMS.txt (\`sha256sum -c SHA256SUMS.txt --ignore-missing\` on Linux, \`shasum -a 256 <file>\` on macOS, \`Get-FileHash <file>\` in PowerShell)."
-            # This release's own notes, when it has some (vera/notes/<version>.md)
-            if [ -s "$GITHUB_WORKSPACE/vera/notes/$VERSION.md" ]; then
-              echo
-              cat "$GITHUB_WORKSPACE/vera/notes/$VERSION.md"
-            fi
-          } > notes.md
+          node "$GITHUB_WORKSPACE/vera/release-notes.mjs" --render "$VERSION" > notes.md
           gh release create "v$VERSION" "${files[@]}" \
             -R "$GITHUB_REPOSITORY" --draft --title "$name $VERSION" --notes-file notes.md
           gh release edit "v$VERSION" -R "$GITHUB_REPOSITORY" --draft=false

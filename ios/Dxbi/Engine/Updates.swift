@@ -12,6 +12,7 @@ enum Updates {
     struct Release: Identifiable {
         var version: String
         var page: URL
+        var notes: String? = nil
         var id: String { version }
     }
 
@@ -69,7 +70,104 @@ enum Updates {
               let o = (try? JSONSerialization.jsonObject(with: data)) as? JSON,
               o.objects("assets").contains(where: { $0.string("name") == asset && ($0.text("state") ?? "uploaded") == "uploaded" }),
               let page = URL(string: o.string("html_url")), page.scheme == "https" else { return nil }
-        return Release(version: o.string("tag_name").replacingOccurrences(of: "v", with: ""), page: page)
+        return Release(
+            version: o.string("tag_name").replacingOccurrences(of: "v", with: ""),
+            page: page,
+            notes: releaseNotes(from: o.text("body"))
+        )
+    }
+
+    /** Pulls only "All devices" and "iPhone and iPad" bullets from `## What's new`, or nil for older/empty bodies */
+    static func releaseNotes(from body: String?) -> String? {
+        guard let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        enum Section { case all, ios, other }
+
+        var allBullets: [String] = []
+        var iosBullets: [String] = []
+        var inWhatsNew = false
+        var current: Section?
+        var inBullet = false
+
+        let normalized = body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        for rawLine in normalized.components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+
+            if !inWhatsNew {
+                if let heading = headingText(trimmed, hashes: 2), isWhatsNewHeading(heading) {
+                    inWhatsNew = true
+                }
+                continue
+            }
+
+            if headingText(trimmed, hashes: 1) != nil || headingText(trimmed, hashes: 2) != nil {
+                break
+            }
+
+            if let sub = headingText(trimmed, hashes: 3) {
+                switch sub.lowercased() {
+                case "all devices": current = .all
+                case "iphone and ipad": current = .ios
+                default: current = .other
+                }
+                inBullet = false
+                continue
+            }
+
+            if trimmed.hasPrefix("#"),
+               let afterHashes = trimmed.drop(while: { $0 == "#" }).first,
+               afterHashes == " " || afterHashes == "\t" {
+                current = .other
+                inBullet = false
+                continue
+            }
+
+            if trimmed.isEmpty {
+                inBullet = false
+                continue
+            }
+
+            guard current == .all || current == .ios else { continue }
+
+            if let bullet = bulletText(trimmed) {
+                if current == .all { allBullets.append("- \(bullet)") } else { iosBullets.append("- \(bullet)") }
+                inBullet = true
+            } else if inBullet {
+                if current == .all, !allBullets.isEmpty {
+                    allBullets[allBullets.count - 1] += " \(trimmed)"
+                } else if current == .ios, !iosBullets.isEmpty {
+                    iosBullets[iosBullets.count - 1] += " \(trimmed)"
+                }
+            }
+        }
+
+        let combined = allBullets + iosBullets
+        return combined.isEmpty ? nil : combined.joined(separator: "\n")
+    }
+
+    private static func headingText(_ trimmed: String, hashes: Int) -> String? {
+        let prefix = String(repeating: "#", count: hashes)
+        guard trimmed.hasPrefix(prefix) else { return nil }
+        let rest = trimmed.dropFirst(hashes)
+        guard let first = rest.first, first == " " || first == "\t" else { return nil }
+        let text = rest.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
+    }
+
+    private static func isWhatsNewHeading(_ heading: String) -> Bool {
+        let words = heading
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .lowercased()
+            .split(whereSeparator: { $0 == " " || $0 == "\t" })
+            .map(String.init)
+        return words == ["what's", "new"]
+    }
+
+    private static func bulletText(_ trimmed: String) -> String? {
+        guard trimmed.hasPrefix("-") || trimmed.hasPrefix("*") else { return nil }
+        let rest = trimmed.dropFirst()
+        guard let first = rest.first, first == " " || first == "\t" else { return nil }
+        let text = rest.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
     }
 
     /** GitHub's API allows few checks per connection; the releases page redirects to the latest tag without a limit */

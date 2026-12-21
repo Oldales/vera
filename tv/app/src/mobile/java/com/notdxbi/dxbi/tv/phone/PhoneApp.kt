@@ -150,6 +150,7 @@ fun PhoneApp(engine: Engine) {
         val a = account
         // no internet: the downloads still play (Stremio's page may never start without it)
         var offline by remember { mutableStateOf(false) }
+        var snackbarBarInset by remember { mutableStateOf(0.dp) }
         Box(Modifier.fillMaxSize()) {
             when {
                 offline -> com.notdxbi.dxbi.tv.phone.ui.DownloadsScreen(onBack = { offline = false }, offline = true)
@@ -158,11 +159,28 @@ fun PhoneApp(engine: Engine) {
                     stremio = stremio,
                     engineReady = a != null || ready,
                     onOfflineDownloads = { offline = true },
-                ) { Screens(stremio) }
+                ) { Screens(stremio, onSnackbarBarInset = { snackbarBarInset = it }) }
             }
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraStartingScreen()
             // Vera: the launch intro, over whatever opens first, once a process (a cold start)
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntroOverlay()
+            // Vera: in-app update sheet hosted once at the top level so Sign-in, offline Downloads, and startup screens get it too
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdateHost()
+            // Vera: VeraNotice's snackbar hosted once at the top level so update/app notices show on Sign-in and offline Downloads too
+            val notices = remember { androidx.compose.material3.SnackbarHostState() }
+            LaunchedEffect(Unit) {
+                com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.flow.collectLatest { n ->
+                    val r = notices.showSnackbar(n.text, actionLabel = n.action, duration = androidx.compose.material3.SnackbarDuration.Short)
+                    if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) n.onAction?.invoke()
+                }
+            }
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraSnackbarHost(
+                notices,
+                Modifier.align(Alignment.BottomCenter).padding(horizontal = VeraSpace.gutter).then(
+                    if (snackbarBarInset > 0.dp) Modifier.padding(bottom = snackbarBarInset)
+                    else Modifier.windowInsetsPadding(WindowInsets.navigationBars),
+                ),
+            )
         }
     }
 }
@@ -219,7 +237,7 @@ private fun NavHostController.switchTo(tab: Tab, route: String = tab.route) {
 }
 
 @Composable
-private fun Screens(stremio: Stremio) {
+private fun Screens(stremio: Stremio, onSnackbarBarInset: (androidx.compose.ui.unit.Dp) -> Unit) {
     // Vera: "Who's watching?" once at start when there's more than one viewer, and from Profile
     // (outside the key below: the choice it's making is what resets the screens)
     val who = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
@@ -237,11 +255,15 @@ private fun Screens(stremio: Stremio) {
         veraNavFor.value = kept
         veraNavGen.intValue = generation
     }
-    androidx.compose.runtime.key(veraNavGen.intValue) { ScreensNav(stremio, who) }
+    androidx.compose.runtime.key(veraNavGen.intValue) { ScreensNav(stremio, who, onSnackbarBarInset) }
 }
 
 @Composable
-private fun ScreensNav(stremio: Stremio, who: androidx.compose.runtime.MutableState<Boolean>) {
+private fun ScreensNav(
+    stremio: Stremio,
+    who: androidx.compose.runtime.MutableState<Boolean>,
+    onSnackbarBarInset: (androidx.compose.ui.unit.Dp) -> Unit,
+) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty()
@@ -305,6 +327,11 @@ private fun ScreensNav(stremio: Stremio, who: androidx.compose.runtime.MutableSt
     // (the rail has already kept clear of the camera on its side: a screen that did too started that much further in)
     Box(Modifier.weight(1f).fillMaxHeight().then(if (tab != null && sideways) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier)) {
         val bottom = barBottom()
+        val barInset = if (tab != null && !sideways) BarSpace + bottom else 0.dp
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose { onSnackbarBarInset(0.dp) }
+        }
+        androidx.compose.runtime.SideEffect { onSnackbarBarInset(barInset) }
         val veraCalm = com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm.current()
         val veraTabRoutes = remember { setOf(Tab.Home.route, Tab.Library.route, Tab.Profile.route) }
         CompositionLocalProvider(LocalBarSpace provides if (tab != null && !sideways) BarSpace + bottom else 0.dp) {
@@ -594,20 +621,6 @@ private fun ScreensNav(stremio: Stremio, who: androidx.compose.runtime.MutableSt
         com.notdxbi.dxbi.tv.phone.ui.shared.VeraEdgeShield(Modifier.align(Alignment.BottomCenter))
         // Vera: the one Add-to sheet for a title held (or My List long-pressed) outside Library
         com.notdxbi.dxbi.tv.phone.ui.library.VeraCategoryPickHost(stremio)
-        // Vera: VeraNotice's snackbar, a new notice replacing the one showing
-        val notices = remember { androidx.compose.material3.SnackbarHostState() }
-        LaunchedEffect(Unit) {
-            com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.flow.collectLatest { n ->
-                val r = notices.showSnackbar(n.text, actionLabel = n.action, duration = androidx.compose.material3.SnackbarDuration.Short)
-                if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) n.onAction?.invoke()
-            }
-        }
-        com.notdxbi.dxbi.tv.phone.ui.shared.VeraSnackbarHost(
-            notices,
-            Modifier.align(Alignment.BottomCenter).padding(horizontal = VeraSpace.gutter).then(
-                if (tab != null && !sideways) Modifier.padding(bottom = BarSpace + bottom) else Modifier.windowInsetsPadding(WindowInsets.navigationBars),
-            ),
-        )
         // (it slides away under a pushed screen and back up on return, showing the last tab it had while it goes;
         // turning the phone swaps it for the rail at once: a new AnimatedVisibility starts shown, with no slide)
         val barTab = remember { arrayOf(tab ?: Tab.Home) }
