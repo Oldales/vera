@@ -4,32 +4,68 @@ import { URLS } from "../constants";
 export const VERA_APP_ORIGIN = new URL(URLS.STREMIO_WEB).origin;
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const STREAMING_SERVER_PORT = "11470";
+
+/**
+ * Stremio addon HTTP protocol endpoints:
+ *   <optional-config-prefix>/manifest.json
+ *   <optional-config-prefix>/(catalog|meta|stream|subtitles|addon_catalog)/<type>/<id>[/<extra>].json
+ */
+const STREMIO_ADDON_PATH_RE = /(?:^|\/)(?:manifest\.json|(?:catalog|meta|stream|subtitles|addon_catalog)\/[^/]+\/.+\.json)$/i;
+
+/** Tight allowlist of CORS preflight request headers actually needed by Stremio / Vera. */
+const ALLOWED_PREFLIGHT_HEADERS = new Set([
+    "accept",
+    "accept-language",
+    "cache-control",
+    "content-type",
+    "if-modified-since",
+    "if-none-match",
+    "pragma",
+    "range",
+    "x-requested-with",
+]);
+
+const DEFAULT_PREFLIGHT_HEADERS = "Content-Type, Range, Accept";
 
 export interface ResponseHeaderDetails {
     url: string;
     method: string;
     resourceType: string;
     statusCode: number;
-    initiator?: string;
+    initiatorOrigin?: string;
     referrer?: string;
     requestedHeaders?: string;
     responseHeaders?: Record<string, string[]>;
+    webContentsId?: number;
+    isTopFrame?: boolean;
+    frameUrl?: string;
+}
+
+export interface WebSecurityPolicyOptions {
+    appOrigin?: string;
+    isAllowedWebContents?: (webContentsId: number) => boolean;
 }
 
 /**
  * Content-Security-Policy applied to Vera's own web app documents (https://vera-web-cxg.pages.dev).
  * Blocks plugins (<object>/<embed>), base-tag hijacking, clickjacking, file:// loads, and arbitrary
- * third-party scripts while keeping Stremio Web, dxbi.plugin.js, custom themes, addons, local streaming
- * server, and embedded players working.
+ * third-party scripts while keeping Stremio Web, dxbi.plugin.js, custom themes, addons, local
+ * streaming server (127.0.0.1, localhost, [::1]), LAN streaming servers on port 11470, and embedded
+ * players working.
+ *
+ * Note: Chromium's CSP parser rejects IPv6 host literals like http://[::1]:* as invalid sources;
+ * http://*:11470 covers both http://[::1]:11470 and private-IP LAN streaming servers on port 11470
+ * without opening arbitrary HTTP ports.
  */
 export function buildCspHeader(appOrigin: string = VERA_APP_ORIGIN): string {
     return [
         `default-src 'self' https: http://127.0.0.1:* http://localhost:* data: blob:`,
-        `script-src 'self' 'unsafe-inline' 'unsafe-eval' ${appOrigin} https://*.strem.io blob:`,
+        `script-src 'self' 'unsafe-inline' 'unsafe-eval' ${appOrigin} https://*.strem.io https://www.gstatic.com/cv/js/sender/ https://www.gstatic.com/cast/ https://www.gstatic.com/eureka/clank/ https://appleid.cdn-apple.com/appleauth/ blob:`,
         `style-src 'self' 'unsafe-inline' https: data:`,
-        `img-src 'self' https: http://127.0.0.1:* http://localhost:* data: blob:`,
-        `media-src 'self' https: http://127.0.0.1:* http://localhost:* blob: data:`,
-        `connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* data: blob:`,
+        `img-src 'self' https: http://127.0.0.1:* http://localhost:* http://*:11470 data: blob:`,
+        `media-src 'self' https: http://127.0.0.1:* http://localhost:* http://*:11470 blob: data:`,
+        `connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* http://*:11470 ws://127.0.0.1:* ws://localhost:* data: blob:`,
         `font-src 'self' https: data:`,
         `worker-src 'self' blob: ${appOrigin}`,
         `frame-src 'self' https:`,
@@ -59,23 +95,83 @@ function isOriginMatch(candidate: string | undefined, expectedOrigin: string): b
     }
 }
 
+/** True only for the local Stremio streaming server on loopback port 11470. */
 export function isLoopbackStreamingUrl(rawUrl: string): boolean {
     try {
         const u = new URL(rawUrl);
-        return u.protocol === "http:" && LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
+        return (
+            u.protocol === "http:" &&
+            LOOPBACK_HOSTS.has(u.hostname.toLowerCase()) &&
+            u.port === STREAMING_SERVER_PORT
+        );
+    } catch {
+        return false;
+    }
+}
+
+/** True only for HTTPS Stremio addon protocol endpoints. */
+export function isStremioAddonUrl(rawUrl: string): boolean {
+    try {
+        const u = new URL(rawUrl);
+        return u.protocol === "https:" && STREMIO_ADDON_PATH_RE.test(u.pathname);
     } catch {
         return false;
     }
 }
 
 /**
- * Compute updated response headers for Electron's session.webRequest.onHeadersReceived.
+ * Filter Access-Control-Request-Headers against the narrow allowlist so preflights
+ * never reflect arbitrary or sensitive headers.
+ */
+export function filterAllowedPreflightHeaders(requestedHeaders?: string): string {
+    if (!requestedHeaders || !requestedHeaders.trim()) {
+        return DEFAULT_PREFLIGHT_HEADERS;
+    }
+    const allowed: string[] = [];
+    const seen = new Set<string>();
+    for (const part of requestedHeaders.split(",")) {
+        const name = part.trim().toLowerCase();
+        if (!name || seen.has(name) || !ALLOWED_PREFLIGHT_HEADERS.has(name)) continue;
+        seen.add(name);
+        allowed.push(name);
+    }
+    return allowed.join(", ");
+}
+
+function isFromMainAppFrame(
+    details: ResponseHeaderDetails,
+    appOrigin: string,
+    isAllowedWebContents?: (webContentsId: number) => boolean,
+): boolean {
+    if (details.isTopFrame !== true) return false;
+    if (!isOriginMatch(details.frameUrl, appOrigin)) return false;
+    if (isAllowedWebContents) {
+        if (typeof details.webContentsId !== "number" || !isAllowedWebContents(details.webContentsId)) {
+            return false;
+        }
+    }
+    if (details.initiatorOrigin !== undefined && !isOriginMatch(details.initiatorOrigin, appOrigin)) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Compute updated response headers (and repaired preflight statusLine when needed) for
+ * Electron's session.webRequest.onHeadersReceived.
  * Pure function so it can be unit-tested thoroughly without launching Chromium.
  */
 export function applyResponseSecurityHeaders(
     details: ResponseHeaderDetails,
-    appOrigin: string = VERA_APP_ORIGIN,
+    appOriginOrOptions: string | WebSecurityPolicyOptions = VERA_APP_ORIGIN,
 ): { responseHeaders: Record<string, string[]>; statusLine?: string } | null {
+    const appOrigin = typeof appOriginOrOptions === "string"
+        ? appOriginOrOptions
+        : (appOriginOrOptions.appOrigin ?? VERA_APP_ORIGIN);
+    const isAllowedWebContents = typeof appOriginOrOptions === "string"
+        ? undefined
+        : appOriginOrOptions.isAllowedWebContents;
+
     let parsedUrl: URL;
     try {
         parsedUrl = new URL(details.url);
@@ -85,6 +181,7 @@ export function applyResponseSecurityHeaders(
 
     const headers: Record<string, string[]> = { ...(details.responseHeaders || {}) };
     let changed = false;
+    let statusLine: string | undefined;
 
     // 1. Enforce CSP on Vera's own web app documents (mainFrame / subFrame)
     if (
@@ -95,23 +192,24 @@ export function applyResponseSecurityHeaders(
         changed = true;
     }
 
-    // 2. Targeted CORS injection ONLY for requests initiated by Vera's own app origin
-    // (never relaxes Same-Origin Policy for third-party iframes such as anime embeds)
-    const fromAppOrigin =
-        isOriginMatch(details.initiator, appOrigin) ||
-        (!details.initiator && isOriginMatch(details.referrer, appOrigin));
+    // 2. Narrow CORS injection ONLY for requests from Vera's own top-level app frame
+    // targeting either the local loopback streaming server (port 11470) or an HTTPS
+    // Stremio addon endpoint that lacks its own Access-Control-Allow-Origin header.
+    const isLoopback = isLoopbackStreamingUrl(details.url);
+    const isAddon = parsedUrl.origin !== appOrigin && isStremioAddonUrl(details.url);
 
-    const isCrossOriginTarget =
-        parsedUrl.origin !== appOrigin &&
-        (parsedUrl.protocol === "https:" || isLoopbackStreamingUrl(details.url));
-
-    if (fromAppOrigin && isCrossOriginTarget) {
+    if ((isLoopback || isAddon) && isFromMainAppFrame(details, appOrigin, isAllowedWebContents)) {
         const existingAcaoKey = getHeaderKey(headers, "access-control-allow-origin");
         const existingAcao = existingAcaoKey ? headers[existingAcaoKey]?.[0]?.trim() : undefined;
+        const isOptions = details.method.toUpperCase() === "OPTIONS";
+        const isNon2xx = details.statusCode < 200 || details.statusCode >= 300;
 
         if (!existingAcao) {
             setHeader(headers, "Access-Control-Allow-Origin", [appOrigin]);
-            setHeader(headers, "Access-Control-Allow-Credentials", ["true"]);
+            if (isLoopback) {
+                // Only allow credentials to the local loopback streaming server, never to remote addons.
+                setHeader(headers, "Access-Control-Allow-Credentials", ["true"]);
+            }
             const varyKey = getHeaderKey(headers, "vary");
             const existingVary = varyKey ? headers[varyKey].join(", ") : "";
             if (!/\borigin\b/i.test(existingVary)) {
@@ -120,30 +218,43 @@ export function applyResponseSecurityHeaders(
             changed = true;
         }
 
-        if (isLoopbackStreamingUrl(details.url) && !getHeaderKey(headers, "access-control-allow-private-network")) {
+        if (isLoopback && !getHeaderKey(headers, "access-control-allow-private-network")) {
             setHeader(headers, "Access-Control-Allow-Private-Network", ["true"]);
             changed = true;
         }
 
-        if (details.method.toUpperCase() === "OPTIONS") {
+        if (isOptions && (!existingAcao || isNon2xx || isLoopback)) {
             if (!getHeaderKey(headers, "access-control-allow-methods")) {
-                setHeader(headers, "Access-Control-Allow-Methods", ["GET, POST, PUT, DELETE, HEAD, OPTIONS"]);
+                setHeader(
+                    headers,
+                    "Access-Control-Allow-Methods",
+                    [isLoopback ? "GET, POST, PUT, DELETE, HEAD, OPTIONS" : "GET, HEAD, OPTIONS"],
+                );
                 changed = true;
             }
             if (!getHeaderKey(headers, "access-control-allow-headers")) {
-                const allowHeaders = details.requestedHeaders?.trim()
-                    || "Content-Type, Authorization, Range, Accept, X-Requested-With";
-                setHeader(headers, "Access-Control-Allow-Headers", [allowHeaders]);
+                const allowHeaders = filterAllowedPreflightHeaders(details.requestedHeaders);
+                if (allowHeaders) {
+                    setHeader(headers, "Access-Control-Allow-Headers", [allowHeaders]);
+                    changed = true;
+                }
+            }
+            if (isNon2xx) {
+                statusLine = "HTTP/1.1 204 No Content";
                 changed = true;
             }
         }
     }
 
-    return changed ? { responseHeaders: headers } : null;
+    if (!changed) return null;
+    return statusLine ? { responseHeaders: headers, statusLine } : { responseHeaders: headers };
 }
 
 /** Install Vera's CSP + targeted CORS policy on an Electron Session. */
-export function installWebSecurityPolicy(ses: Session, appOrigin: string = VERA_APP_ORIGIN): void {
+export function installWebSecurityPolicy(
+    ses: Session,
+    appOriginOrOptions: string | WebSecurityPolicyOptions = VERA_APP_ORIGIN,
+): void {
     const preflightRequestedHeaders = new Map<number, string>();
 
     ses.webRequest.onBeforeSendHeaders((details, callback) => {
@@ -165,21 +276,28 @@ export function installWebSecurityPolicy(ses: Session, appOrigin: string = VERA_
     ses.webRequest.onHeadersReceived((details, callback) => {
         const requestedHeaders = preflightRequestedHeaders.get(details.id);
         preflightRequestedHeaders.delete(details.id);
+        const frame = details.frame;
         const update = applyResponseSecurityHeaders(
             {
                 url: details.url,
                 method: details.method,
                 resourceType: details.resourceType,
                 statusCode: details.statusCode,
-                initiator: (details as unknown as { initiator?: string }).initiator,
+                initiatorOrigin: details.initiatorOrigin,
                 referrer: details.referrer,
                 requestedHeaders,
                 responseHeaders: details.responseHeaders,
+                webContentsId: details.webContentsId,
+                isTopFrame: frame ? frame.parent === null : false,
+                frameUrl: frame ? frame.url : undefined,
             },
-            appOrigin,
+            appOriginOrOptions,
         );
         if (update) {
-            callback({ responseHeaders: update.responseHeaders });
+            callback({
+                responseHeaders: update.responseHeaders,
+                ...(update.statusLine ? { statusLine: update.statusLine } : {}),
+            });
         } else {
             callback({});
         }

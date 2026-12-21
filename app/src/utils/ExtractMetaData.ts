@@ -4,14 +4,6 @@ import {
     REQUIRED_METADATA_KEYS,
     ALL_METADATA_KEYS,
 } from "../interfaces/MetaData";
-import logger from "./logger";
-
-function getFs(): typeof import("fs") {
-    const getBuiltin = (process as unknown as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule;
-    const mod = getBuiltin?.("fs") as typeof import("fs") | undefined;
-    if (!mod) throw new Error("fs module is only available in the main process");
-    return mod;
-}
 
 class ExtractMetaData {
     /**
@@ -54,35 +46,6 @@ class ExtractMetaData {
         }
 
         return result as MetaData;
-    }
-
-    public static extractMetadataFromFile(filePath: string): MetaData | null {
-        try {
-            const fs = getFs();
-            let fileContent = "";
-            let bytesRead = 0;
-            const fd = fs.openSync(filePath, "r");
-            try {
-                const buf = Buffer.allocUnsafe(4096);
-                bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
-                fileContent = buf.toString("utf8", 0, bytesRead);
-            } finally {
-                fs.closeSync(fd);
-            }
-            let metadata = this.parseMetadataFromContent(fileContent);
-            if (!metadata && bytesRead >= 4096) {
-                metadata = this.parseMetadataFromContent(fs.readFileSync(filePath, "utf8"));
-            }
-            
-            if (!metadata) {
-                logger.error('Metadata comments not found in the file: ' + filePath);
-            }
-            
-            return metadata;
-        } catch (error) {
-            logger.error('Error reading the file: ' + (error as Error).message);
-            return null;
-        }
     }
 
     public static extractMetadataFromText(textContent: string): MetaData | null {

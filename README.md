@@ -24,7 +24,7 @@ Get the newest release from [Releases](https://github.com/Oldales/vera/releases/
 | **Windows 10 / 11** | `Vera-Setup-x64.exe` | The installer isn't code-signed, so SmartScreen may warn: choose **More info → Run anyway**. |
 | **iPhone / iPad** | `Vera-iOS.ipa` | Unsigned. Install it with SideStore, AltStore or Sideloadly, which sign it with your own Apple ID. |
 
-Each release also has `SHA256SUMS.txt` so you can check that a download wasn't damaged or changed.
+Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance attestations so you can verify that a download came from this repository's CI and wasn't modified.
 
 ### 2. Sign in
 
@@ -95,7 +95,9 @@ Details are in [PRIVACY.md](PRIVACY.md); report security problems as described i
 
 **Why does Windows SmartScreen warn me?**
 The installer isn't code-signed (signing certificates cost money every year). Choose **More info → Run anyway**, and
-check the file against `SHA256SUMS.txt` if you want to be sure it's the real one.
+verify the file against `SHA256SUMS.txt` (or its GitHub SLSA build provenance attestation) if you want to be sure it's
+the real one. The desktop app runs its web renderer inside Chromium's sandbox with `webSecurity` and a
+Content-Security-Policy enabled.
 
 **Will my existing Stremio addons work?**
 Yes. Vera reads the addons on your Stremio account. Catalog, metadata, subtitle and stream addons all work as they do

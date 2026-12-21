@@ -1,6 +1,5 @@
-import { homedir } from "os";
 import { app, shell, ipcRenderer, type WebContents } from "electron";
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "fs";
 import { getLogger } from "../utils/logger";
 import { basename, join } from "path";
 import { getUpdateModalTemplate } from "../components/update-modal/updateModal";
@@ -67,15 +66,7 @@ class Updater {
                     );
                     if (choice === 0 || choice === 1) this.writeSkippedVersion(latestVersion, contents);
                     if (choice === 0) {
-                        const sumsAsset = this.findChecksumAsset(release.assets);
-                        const filePath = await this.downloadVerifiedReleaseAssetMain(
-                            asset.url || asset.browser_download_url,
-                            asset.name,
-                            sumsAsset?.url || sumsAsset?.browser_download_url,
-                        );
-                        const isSetupOrMac = asset.name.includes("Setup") || asset.name.endsWith(".dmg");
-                        if (isSetupOrMac) shell.openPath(filePath);
-                        else shell.showItemInFolder(filePath);
+                        await this.downloadAndOpenLatestUpdateMain();
                     }
                 }
                 return true;
@@ -273,21 +264,31 @@ class Updater {
         return null;
     }
 
-    public static async downloadReleaseAssetMain(assetUrl: string, assetName: string): Promise<string> {
+    private static createPrivateUpdateDir(): string {
+        const updatesRoot = join(app.getPath("userData"), "updates");
+        mkdirSync(updatesRoot, { recursive: true, mode: 0o700 });
+        return mkdtempSync(join(updatesRoot, "stage-"));
+    }
+
+    public static async downloadReleaseAssetMain(assetUrl: string, assetName: string, destDir?: string): Promise<string> {
         this.validateAssetUrl(assetUrl);
         const safeName = this.validateAssetFilename(assetName);
         const buffer = await this.fetchAssetBufferMain(assetUrl);
 
-        const downloadsPath = join(homedir(), "Downloads");
-        const filePath = join(downloadsPath, safeName);
+        const ownDir = !destDir;
+        const targetDir = destDir ?? this.createPrivateUpdateDir();
+        const filePath = join(targetDir, safeName);
         const partial = `${filePath}.download`;
         try {
-            writeFileSync(partial, buffer);
+            writeFileSync(partial, buffer, { mode: 0o600 });
             renameSync(partial, filePath);
             return filePath;
         } catch (err) {
             if (existsSync(partial)) {
                 try { unlinkSync(partial); } catch { /* ignore */ }
+            }
+            if (ownDir) {
+                try { rmSync(targetDir, { recursive: true, force: true }); } catch { /* ignore */ }
             }
             throw err;
         }
@@ -317,8 +318,9 @@ class Updater {
             throw new Error(`Update verification failed: SHA256SUMS.txt has no checksum entry for ${safeName}.`);
         }
 
-        const filePath = await this.downloadReleaseAssetMain(assetUrl, safeName);
+        const stageDir = this.createPrivateUpdateDir();
         try {
+            const filePath = await this.downloadReleaseAssetMain(assetUrl, safeName, stageDir);
             const cryptoMod = this.getCrypto();
             const actualDigest = cryptoMod.createHash("sha256").update(readFileSync(filePath)).digest("hex").toLowerCase();
             const expectedBuf = Buffer.from(expectedDigest, "hex");
@@ -329,11 +331,60 @@ class Updater {
             }
             return filePath;
         } catch (err) {
-            if (existsSync(filePath)) {
-                try { unlinkSync(filePath); } catch { /* ignore */ }
-            }
+            try { rmSync(stageDir, { recursive: true, force: true }); } catch { /* ignore */ }
             throw err;
         }
+    }
+
+    /**
+     * Resolve the latest release directly in main, reject downgrades / same-version installs,
+     * enforce Oldales/vera release asset URLs, and verify SHA-256 inside an app-private temp folder.
+     */
+    public static async downloadVerifiedLatestReleaseMain(): Promise<{ filePath: string; assetName: string; version: string }> {
+        const release = await this.fetchLatestReleaseMain();
+        const currentVersion = this.getCurrentVersion();
+        if (!Helpers.isNewerVersion(release.version, currentVersion)) {
+            throw new Error(
+                `Refusing update: latest release v${release.version} is not newer than current v${currentVersion}.`,
+            );
+        }
+
+        const asset = this.findAsset(release.assets);
+        if (!asset) {
+            throw new Error("Could not find a valid update asset for this operating system.");
+        }
+        const sumsAsset = this.findChecksumAsset(release.assets);
+        if (!sumsAsset) {
+            throw new Error("Update verification failed: SHA256SUMS.txt is missing from this release.");
+        }
+
+        const assetUrl = asset.url || asset.browser_download_url;
+        const sumsUrl = sumsAsset.url || sumsAsset.browser_download_url;
+        this.validateAssetUrl(assetUrl);
+        this.validateAssetUrl(sumsUrl);
+        const safeName = this.validateAssetFilename(asset.name);
+
+        const filePath = await this.downloadVerifiedReleaseAssetMain(assetUrl, safeName, sumsUrl);
+        return { filePath, assetName: safeName, version: release.version };
+    }
+
+    public static async openVerifiedUpdateMain(filePath: string, assetName: string): Promise<void> {
+        const isSetupOrMac = assetName.includes("Setup") || assetName.endsWith(".dmg");
+        if (isSetupOrMac) {
+            const openError = await shell.openPath(filePath);
+            if (openError) {
+                this.logger.error(`Failed to open verified update ${filePath}: ${openError}`);
+                throw new Error(`Failed to open update installer: ${openError}`);
+            }
+        } else {
+            shell.showItemInFolder(filePath);
+        }
+    }
+
+    public static async downloadAndOpenLatestUpdateMain(): Promise<string> {
+        const { filePath, assetName } = await this.downloadVerifiedLatestReleaseMain();
+        await this.openVerifiedUpdateMain(filePath, assetName);
+        return filePath;
     }
 
     /**
@@ -380,8 +431,8 @@ class Updater {
             btnElement.innerText = "Downloading...";
 
             const filePath = process.type === "renderer" && ipcRenderer
-                ? await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD_ASSET, asset.url, asset.name, asset.checksumUrl) as string
-                : await this.downloadVerifiedReleaseAssetMain(asset.url, asset.name, asset.checksumUrl);
+                ? await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD_ASSET) as string
+                : (await this.downloadVerifiedLatestReleaseMain()).filePath;
 
             this.logger.info(`Verified download complete: ${filePath}`);
             btnElement.innerText = "Downloaded!";
@@ -390,7 +441,8 @@ class Updater {
 
             if (isSetupOrMac) {
                 this.logger.info("Installer or DMG detected. Executing/Mounting...");
-                shell.openPath(filePath); 
+                const openError = await shell.openPath(filePath);
+                if (openError) throw new Error(`Failed to open update installer: ${openError}`);
             } else {
                 this.logger.info("Non-setup file detected. Highlighting in file explorer...");
                 shell.showItemInFolder(filePath); 

@@ -87,23 +87,30 @@ export const modController = {
     },
 
     bindTogglePluginListener: (): void => {
-        helpers.waitForElm(SELECTORS.PLUGINS_CATEGORY).then(() => {
-            const pluginCheckboxes = document.getElementsByClassName("plugin") as HTMLCollectionOf<HTMLElement>;
-            for (let i = 0; i < pluginCheckboxes.length; i++) {
-                pluginCheckboxes[i].addEventListener("click", () => {
-                    pluginCheckboxes[i].classList.toggle(CLASSES.CHECKED);
-                    const pluginName = pluginCheckboxes[i].getAttribute('name');
-                    if (!pluginName) return;
+        helpers.waitForElm(SELECTORS.PLUGINS_CATEGORY).then((container) => {
+            const el = container as HTMLElement;
+            if (el.dataset?.pluginToggleBound === "1") return;
+            if (el.dataset) el.dataset.pluginToggleBound = "1";
 
-                    if (pluginCheckboxes[i].classList.contains(CLASSES.CHECKED)) {
-                        void modController.loadPlugin(pluginName);
-                    } else {
-                        modController.unloadPlugin(pluginName);
-                        settingsAPI.clearRegisteredSettings(pluginName.split(FILE_EXTENSIONS.PLUGIN)[0])
-                        modController._showReloadWarning();
-                    }
-                });
-            }
+            // Use event delegation because plugin rows are populated asynchronously via IPC
+            // (and may be re-added after an in-place plugin update).
+            el.addEventListener("click", (e) => {
+                const target = e.target as HTMLElement | null;
+                const toggle = target?.closest?.(".plugin") as HTMLElement | null;
+                if (!toggle || (typeof el.contains === "function" && !el.contains(toggle))) return;
+
+                toggle.classList.toggle(CLASSES.CHECKED);
+                const pluginName = toggle.getAttribute("name");
+                if (!pluginName) return;
+
+                if (toggle.classList.contains(CLASSES.CHECKED)) {
+                    void modController.loadPlugin(pluginName);
+                } else {
+                    modController.unloadPlugin(pluginName);
+                    settingsAPI.clearRegisteredSettings(pluginName.split(FILE_EXTENSIONS.PLUGIN)[0]);
+                    modController._showReloadWarning();
+                }
+            });
         }).catch(err => logger.error(`Failed to setup plugin listeners: ${err}`));
     },
 

@@ -338,7 +338,9 @@ describe("Desktop Updater.ts 401/403 unauthenticated fallback", () => {
                     "https://api.github.com/repos/Oldales/vera/releases/assets/99",
                     "Vera-Setup-x64.exe",
                 );
-                assert.equal(saved, join(homeDir, "Downloads", "Vera-Setup-x64.exe"));
+                assert.equal(saved.endsWith("/Vera-Setup-x64.exe") || saved.endsWith("\\Vera-Setup-x64.exe"), true);
+                assert.equal(saved.includes("updates"), true, "asset must be staged in app-private updates folder");
+                assert.equal(saved.includes(homeDir), false, "asset must not be written to ~/Downloads");
                 assert.equal(readFileSync(saved, "utf8"), `installer-bytes-${status}`);
                 assert.deepEqual(calls, [
                     { url: "https://api.github.com/repos/Oldales/vera/releases/assets/99", auth: "Bearer revoked-token" },

@@ -65,13 +65,17 @@ webFrame.executeJavaScript(`
 // (REV 189: the flag on the bundle's first line and the script named for its file, so an error's stack says
 // "dxbi-desktop.js:120" at the bundle's own line 120, which the problem log can keep)
 const desktopBridgeSource = ipcRenderer.sendSync(IPC_CHANNELS.PRELOAD_DESKTOP_BRIDGE);
-if (typeof desktopBridgeSource === "string" && desktopBridgeSource) {
-    webFrame.executeJavaScript(
-        (isMini ? "window.__veraMiniPlayer = true; " : "") +
-        desktopBridgeSource +
-        "\n//# sourceURL=dxbi-desktop.js\n",
-    );
+if (typeof desktopBridgeSource !== "string" || !desktopBridgeSource) {
+    const reason = typeof desktopBridgeSource === "object" && desktopBridgeSource && "error" in desktopBridgeSource
+        ? String((desktopBridgeSource as { error: unknown }).error)
+        : "empty desktop bridge response";
+    throw new Error(`Failed to load dxbi-desktop.js: ${reason}`);
 }
+webFrame.executeJavaScript(
+    (isMini ? "window.__veraMiniPlayer = true; " : "") +
+    desktopBridgeSource +
+    "\n//# sourceURL=dxbi-desktop.js\n",
+);
 
 contextBridge.exposeInMainWorld('StremioEnhancedAPI', stremioEnhancedAPI);
 
@@ -87,14 +91,28 @@ function parseRuntime(runtime: string | undefined): number | undefined {
     return match ? parseInt(match[1]) * 60 : undefined;
 }
 
+// Apply user theme CSS as early as possible (before first paint) so there is no unstyled flash.
+let themeReady: Promise<void> | null = null;
+const ensureThemeApplied = (): Promise<void> => {
+    if (!themeReady) {
+        themeReady = applyUserTheme().catch((err) => { console.error(err); });
+    }
+    return themeReady;
+};
+window.addEventListener("DOMContentLoaded", () => {
+    void ensureThemeApplied();
+});
+
 window.addEventListener("load", () => {
     Helpers.patchReactDom();
     initializeUserSettings();
     reloadServer();
-    void applyUserTheme().catch(console.error);
-    void loadEnabledPlugins().catch(console.error);
-    // The window shows once dx.bi has had a frame to dress the page (main.ts)
-    requestAnimationFrame(() => requestAnimationFrame(() => ipcRenderer.send(IPC_CHANNELS.UI_READY)));
+    const themePromise = ensureThemeApplied();
+    const pluginsPromise = loadEnabledPlugins().catch((err) => { console.error(err); });
+    // Wait for both theme CSS and enabled plugins before revealing the window (main.ts)
+    void Promise.allSettled([themePromise, pluginsPromise]).then(() => {
+        requestAnimationFrame(() => requestAnimationFrame(() => ipcRenderer.send(IPC_CHANNELS.UI_READY)));
+    });
 
     let isTransparencyEnabled = false;
 

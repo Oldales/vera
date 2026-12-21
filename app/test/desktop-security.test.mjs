@@ -1,15 +1,31 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import * as fsMod from "node:fs";
 import * as pathMod from "node:path";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import vm from "node:vm";
 import * as esbuild from "esbuild";
 
 const appRoot = resolve(import.meta.dirname, "..");
+
+function loadAllComponentTemplates() {
+    const out = {};
+    const walk = (dir) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            const full = join(dir, entry.name);
+            if (entry.isDirectory()) walk(full);
+            else if (entry.isFile() && entry.name.endsWith(".html")) {
+                out[entry.name.slice(0, -".html".length)] = readFileSync(full, "utf8");
+            }
+        }
+    };
+    walk(join(appRoot, "src/components"));
+    return out;
+}
+const COMPONENT_TEMPLATES = loadAllComponentTemplates();
 
 function compileTs(relPath) {
     const absPath = join(appRoot, relPath);
@@ -37,7 +53,7 @@ function loadTsModule(relPath, mocks = {}, globals = {}) {
         if (spec === "path" || spec === "node:path") return pathMod;
         if (spec === "fs" || spec === "node:fs") return fsMod;
         if (spec === "os" || spec === "node:os") return { homedir: () => tmpdir(), tmpdir: () => tmpdir() };
-        if (spec === "crypto" || spec === "node:crypto") return { createHash, randomBytes: (n) => Buffer.alloc(n, 1) };
+        if (spec === "crypto" || spec === "node:crypto") return { createHash, timingSafeEqual, randomBytes: (n) => Buffer.alloc(n, 1) };
         if (spec.startsWith(".")) {
             const baseDir = pathMod.dirname(absPath);
             const candidate = resolve(baseDir, spec + ".ts");
@@ -59,6 +75,7 @@ function loadTsModule(relPath, mocks = {}, globals = {}) {
         require: req,
         __filename: absPath,
         __dirname: pathMod.dirname(absPath),
+        __VERA_TEMPLATES__: COMPONENT_TEMPLATES,
         console,
         Buffer,
         URL,
@@ -291,8 +308,13 @@ describe("H-1 & H-2: XSS escaping and HTTPS URL enforcement in UI templates", ()
 describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", () => {
     const sec = loadTsModule("src/utils/Security.ts");
 
-    test("resolveContainedPath rejects traversal, slashes, NUL, and drive letters", () => {
-        const base = mkdtempSync(join(tmpdir(), "vera-contain-"));
+    test("resolveContainedPath rejects traversal, slashes, NUL, drive letters, and escaping/dangling symlinks", () => {
+        const root = mkdtempSync(join(tmpdir(), "vera-contain-root-"));
+        const base = join(root, "mods");
+        mkdirSync(base, { recursive: true });
+        const outside = join(root, "secret.txt");
+        writeFileSync(outside, "top-secret", "utf8");
+        writeFileSync(join(base, "inside.plugin.js"), "ok", "utf8");
         try {
             assert.equal(sec.resolveContainedPath(base, "../escape.json"), null);
             assert.equal(sec.resolveContainedPath(base, "..\\escape.json"), null);
@@ -302,8 +324,20 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
             assert.equal(sec.resolveContainedPath(base, "C:evil.json"), null);
             assert.equal(sec.resolveContainedPath(base, ".."), null);
             assert.equal(sec.resolveContainedPath(base, "dxbi.plugin.json"), join(base, "dxbi.plugin.json"));
+
+            // Symlink pointing outside baseDir must be rejected
+            symlinkSync(outside, join(base, "escape.plugin.js"));
+            assert.equal(sec.resolveContainedPath(base, "escape.plugin.js"), null);
+
+            // Dangling symlink pointing outside baseDir must also be rejected
+            symlinkSync(join(root, "future-outside.txt"), join(base, "dangling.plugin.js"));
+            assert.equal(sec.resolveContainedPath(base, "dangling.plugin.js"), null);
+
+            // Symlink pointing to a file strictly inside baseDir stays contained
+            symlinkSync(join(base, "inside.plugin.js"), join(base, "alias.plugin.js"));
+            assert.equal(sec.resolveContainedPath(base, "alias.plugin.js"), join(base, "alias.plugin.js"));
         } finally {
-            rmSync(base, { recursive: true, force: true });
+            rmSync(root, { recursive: true, force: true });
         }
     });
 
@@ -333,7 +367,7 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
         }
     });
 
-    test("ModManager rejects traversal paths and non-HTTPS updateUrl before fetch", async () => {
+    test("ModManager rejects traversal paths, invalid extensions, symlink escapes, and non-HTTPS updateUrl before fetch", async () => {
         const root = mkdtempSync(join(tmpdir(), "vera-modmgr-"));
         const pluginsDir = join(root, "plugins");
         const themesDir = join(root, "themes");
@@ -341,6 +375,8 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
         mkdirSync(themesDir, { recursive: true });
         writeFileSync(join(root, "outside.txt"), "secret", "utf8");
         writeFileSync(join(pluginsDir, "bad.plugin.js"), "/**\n * @name Bad\n * @version 1.0.0\n * @updateUrl file:///etc/passwd\n */\n", "utf8");
+        writeFileSync(join(themesDir, "dark.theme.css"), "/**\n * @name Dark\n * @version 1.0.0\n */\n", "utf8");
+        symlinkSync(join(root, "outside.txt"), join(pluginsDir, "escape.plugin.js"));
 
         let fetchCalled = 0;
         const mod = loadTsModule("src/core/ModManager.ts", {
@@ -350,21 +386,40 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
             "../utils/Helpers": { default: { isNewerVersion: () => true } },
             "../utils/ExtractMetaData": {
                 default: {
-                    extractMetadataFromFile: () => ({ name: "Bad", version: "1.0.0", updateUrl: "http://insecure.example/bad.plugin.js" }),
                     extractMetadataFromText: () => null,
                 },
             },
+            "../utils/ExtractMetaDataFile": {
+                extractMetadataFromFile: () => ({ name: "Bad", version: "1.0.0", updateUrl: "http://insecure.example/bad.plugin.js" }),
+            },
         }, {
-            fetch: async () => { fetchCalled++; return new Response(""); },
+            fetch: async () => { fetchCalled++; return new Response("/* ok */"); },
         });
 
         try {
             const ModManager = mod.default;
             assert.equal(ModManager.getPluginContent("../outside.txt"), null);
+            assert.equal(ModManager.getPluginContent("escape.plugin.js"), null);
             ModManager.deleteModFile("../outside.txt", "plugin");
             assert.equal(existsSync(join(root, "outside.txt")), true);
             assert.throws(() => ModManager.saveModFile("../evil.js", "plugin", "x"), /unsafe filename/);
+            assert.throws(() => ModManager.saveModFile("evil.exe", "plugin", "x"), /invalid extension/);
+            assert.throws(() => ModManager.saveModFile("evil.js", "theme", "x"), /invalid extension/);
+            assert.throws(() => ModManager.saveModFile(".plugin.js", "plugin", "x"), /invalid extension/);
+            assert.doesNotThrow(() => ModManager.saveModFile("good.plugin.js", "plugin", "// ok"));
+            assert.doesNotThrow(() => ModManager.saveModFile("good.theme.css", "theme", "/* ok */"));
+
             await assert.rejects(() => ModManager.downloadMod("http://insecure.example/a.plugin.js", "plugin"), /non-HTTPS/);
+            await assert.rejects(() => ModManager.downloadMod("https://mods.example/evil.exe", "plugin"), /invalid extension/);
+            await assert.rejects(() => ModManager.downloadMod("https://mods.example/evil.plugin.js", "theme"), /invalid extension/);
+            assert.equal(fetchCalled, 0, "fetch must not be called for invalid extension or non-HTTPS URL");
+
+            // Unified listInstalledModsWithMeta skips escaping symlinks
+            const plugins = ModManager.listInstalledModsWithMeta("plugin");
+            assert.equal(plugins.some((p) => p.fileName === "escape.plugin.js"), false);
+            assert.equal(plugins.some((p) => p.fileName === "bad.plugin.js"), true);
+            const themes = ModManager.listInstalledModsWithMeta("theme");
+            assert.equal(themes.some((t) => t.fileName === "dark.theme.css"), true);
 
             const res = await ModManager.checkUpdateData("bad.plugin.js");
             assert.equal(res, null);
@@ -395,13 +450,12 @@ describe("H-5: Shell injection removal, tar-slip validation, and version regex",
 });
 
 describe("H-6: Updater SHA-256 verification before launch", () => {
-    function loadUpdater(homeDir, fetchImpl, openPathCalls) {
+    function loadUpdater(fetchImpl, openPathImpl, isNewerImpl = () => true) {
         const userDataDir = mkdtempSync(join(tmpdir(), "vera-upd-sec-"));
         const mod = loadTsModule("src/core/Updater.ts", {
-            os: { homedir: () => homeDir },
             electron: {
                 app: { getPath: () => userDataDir },
-                shell: { openPath(p) { openPathCalls.push(p); }, showItemInFolder() {} },
+                shell: { openPath: openPathImpl, showItemInFolder() {} },
                 ipcRenderer: null,
             },
             "../utils/logger": { getLogger: () => silentLogger },
@@ -410,77 +464,85 @@ describe("H-6: Updater SHA-256 verification before launch", () => {
                 URLS: { RELEASES_API: "https://api.github.com/repos/Oldales/vera/releases/latest" },
                 IPC_CHANNELS: {},
             },
-            "../utils/Helpers": { default: { isNewerVersion: () => true, showAlert: async () => 0 } },
+            "../utils/Helpers": { default: { isNewerVersion: isNewerImpl, showAlert: async () => 0 } },
         }, {
             fetch: fetchImpl,
             process: { ...process, type: "browser", platform: "win32" },
         });
-        return { Updater: mod.default, cleanup: () => rmSync(userDataDir, { recursive: true, force: true }) };
+        return { Updater: mod.default, userDataDir, cleanup: () => rmSync(userDataDir, { recursive: true, force: true }) };
     }
 
-    test("succeeds on matching SHA-256 and deletes file & throws on mismatch or missing SHA256SUMS.txt", async () => {
-        const homeDir = mkdtempSync(join(tmpdir(), "vera-upd-home-"));
-        mkdirSync(join(homeDir, "Downloads"), { recursive: true });
+    test("resolves latest release in main, verifies SHA-256 in app-private temp folder, blocks downgrades, and surfaces openPath errors", async () => {
         const payload = Buffer.from("authentic-installer-binary");
         const goodHash = createHash("sha256").update(payload).digest("hex");
         const badHash = "0".repeat(64);
         const openCalls = [];
-
+        let openPathReturn = "";
+        let releaseTag = "v9.9.9";
+        let assetUrl = "https://api.github.com/repos/Oldales/vera/releases/assets/101";
         let sumsBody = `${goodHash}  Vera-Setup-x64.exe\n`;
         let includeSums = true;
+        let isNewer = true;
 
-        const { Updater, cleanup } = loadUpdater(homeDir, async (url) => {
-            const u = String(url);
-            if (u.endsWith("/releases/latest")) {
-                const assets = [
-                    { name: "Vera-Setup-x64.exe", url: "https://api.github.com/repos/Oldales/vera/releases/assets/101", browser_download_url: "https://github.com/x" },
-                ];
-                if (includeSums) {
-                    assets.push({ name: "SHA256SUMS.txt", url: "https://api.github.com/repos/Oldales/vera/releases/assets/102", browser_download_url: "https://github.com/s" });
+        const { Updater, userDataDir, cleanup } = loadUpdater(
+            async (url) => {
+                const u = String(url);
+                if (u.endsWith("/releases/latest")) {
+                    const assets = [
+                        { name: "Vera-Setup-x64.exe", url: assetUrl, browser_download_url: "https://github.com/x" },
+                    ];
+                    if (includeSums) {
+                        assets.push({ name: "SHA256SUMS.txt", url: "https://api.github.com/repos/Oldales/vera/releases/assets/102", browser_download_url: "https://github.com/s" });
+                    }
+                    return new Response(JSON.stringify({ tag_name: releaseTag, body: "notes", assets }), { status: 200 });
                 }
-                return new Response(JSON.stringify({ tag_name: "v9.9.9", body: "notes", assets }), { status: 200 });
-            }
-            if (u.endsWith("/assets/102")) return new Response(sumsBody, { status: 200 });
-            if (u.endsWith("/assets/101")) return new Response(payload, { status: 200 });
-            return new Response("not found", { status: 404 });
-        }, openCalls);
+                if (u.endsWith("/assets/102")) return new Response(sumsBody, { status: 200 });
+                if (u.endsWith("/assets/101")) return new Response(payload, { status: 200 });
+                return new Response("not found", { status: 404 });
+            },
+            async (p) => { openCalls.push(p); return openPathReturn; },
+            () => isNewer,
+        );
 
         try {
-            // 1. Valid SHA-256 passes
-            const verifiedPath = await Updater.downloadVerifiedReleaseAssetMain(
-                "https://api.github.com/repos/Oldales/vera/releases/assets/101",
-                "Vera-Setup-x64.exe",
-                "https://api.github.com/repos/Oldales/vera/releases/assets/102",
-            );
+            // 1. Valid latest release downloads to app-private userData/updates, verifies SHA-256, and opens
+            const verifiedPath = await Updater.downloadAndOpenLatestUpdateMain();
             assert.equal(existsSync(verifiedPath), true);
-            rmSync(verifiedPath, { force: true });
+            assert.equal(verifiedPath.startsWith(join(userDataDir, "updates")), true, "must verify inside app-private updates dir");
+            assert.deepEqual(openCalls, [verifiedPath]);
 
-            // 2. Mismatched SHA-256 throws and deletes the downloaded installer
+            // 2. Downgrade / older version is refused before download or open
+            isNewer = false;
+            releaseTag = "v1.0.0";
+            await assert.rejects(() => Updater.downloadAndOpenLatestUpdateMain(), /not newer/);
+            assert.equal(openCalls.length, 1);
+            isNewer = true;
+            releaseTag = "v9.9.9";
+
+            // 3. Non-repo release asset URL is refused
+            assetUrl = "https://api.github.com/repos/attacker/evil/releases/assets/101";
+            await assert.rejects(() => Updater.downloadAndOpenLatestUpdateMain(), /unexpected update asset URL/);
+            assetUrl = "https://api.github.com/repos/Oldales/vera/releases/assets/101";
+
+            // 4. Mismatched SHA-256 throws, cleans up staging dir, and never opens
             sumsBody = `${badHash}  Vera-Setup-x64.exe\n`;
-            await assert.rejects(
-                () => Updater.downloadVerifiedReleaseAssetMain(
-                    "https://api.github.com/repos/Oldales/vera/releases/assets/101",
-                    "Vera-Setup-x64.exe",
-                    "https://api.github.com/repos/Oldales/vera/releases/assets/102",
-                ),
-                /SHA-256 mismatch/,
-            );
-            assert.equal(existsSync(join(homeDir, "Downloads", "Vera-Setup-x64.exe")), false, "corrupt installer must be deleted");
+            await assert.rejects(() => Updater.downloadAndOpenLatestUpdateMain(), /SHA-256 mismatch/);
+            assert.equal(openCalls.length, 1);
+            sumsBody = `${goodHash}  Vera-Setup-x64.exe\n`;
 
-            // 3. Missing SHA256SUMS.txt refuses and checkForUpdates never launches shell.openPath
+            // 5. shell.openPath error string is surfaced instead of ignored
+            openPathReturn = "Permission denied";
+            await assert.rejects(() => Updater.downloadAndOpenLatestUpdateMain(), /Failed to open update installer: Permission denied/);
+            openPathReturn = "";
+
+            // 6. Missing SHA256SUMS.txt refuses and checkForUpdates never launches shell.openPath
+            const callsBeforeMissing = openCalls.length;
             includeSums = false;
-            await assert.rejects(
-                () => Updater.downloadVerifiedReleaseAssetMain(
-                    "https://api.github.com/repos/Oldales/vera/releases/assets/101",
-                    "Vera-Setup-x64.exe",
-                ),
-                /SHA256SUMS\.txt is missing/,
-            );
+            await assert.rejects(() => Updater.downloadAndOpenLatestUpdateMain(), /SHA256SUMS\.txt is missing/);
             await Updater.checkForUpdates(false);
-            assert.equal(openCalls.length, 0, "shell.openPath must never run when SHA256SUMS.txt is missing");
+            assert.equal(openCalls.length, callsBeforeMissing, "shell.openPath must never run when SHA256SUMS.txt is missing");
         } finally {
             cleanup();
-            rmSync(homeDir, { recursive: true, force: true });
         }
     });
 });
@@ -594,7 +656,7 @@ describe("H-8: Downloads SSRF, arbitrary folder IPC, and redirect header strippi
 });
 
 describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, and SLSA provenance", () => {
-    test("mainWindow and MiniPlayer both enable sandbox: true, nodeIntegration: false, webSecurity: true, contextIsolation: true", () => {
+    test("mainWindow and MiniPlayer both enable sandbox: true, nodeIntegration: false, webSecurity: true, contextIsolation: true, and main.ts keeps PNA enabled", () => {
         for (const rel of ["src/main.ts", "src/core/MiniPlayer.ts"]) {
             const src = readFileSync(join(appRoot, rel), "utf8");
             assert.match(src, /webSecurity:\s*true\b/, `${rel} must enable webSecurity: true`);
@@ -604,97 +666,414 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
             assert.doesNotMatch(src, /webSecurity:\s*false\b/, `${rel} must never set webSecurity: false`);
             assert.doesNotMatch(src, /nodeIntegration:\s*true\b/, `${rel} must never set nodeIntegration: true`);
         }
+        const mainSrc = readFileSync(join(appRoot, "src/main.ts"), "utf8");
+        assert.doesNotMatch(mainSrc, /BlockInsecurePrivateNetworkRequests/, "main.ts must not globally disable PNA");
+        assert.doesNotMatch(mainSrc, /PrivateNetworkAccessSendPreflights/, "main.ts must not globally disable PNA preflights");
     });
 
-    test("WebSecurityPolicy enforces CSP on Vera origin and scopes CORS strictly to Vera-initiated requests", () => {
+    test("WebSecurityPolicy enforces CSP and narrows CORS to loopback:11470 + HTTPS Stremio addons from main app top frame only", () => {
         const policy = loadTsModule("src/core/WebSecurityPolicy.ts", {
             "../constants": { URLS: { STREMIO_WEB: "https://vera-web-cxg.pages.dev/" } },
         });
         const appOrigin = "https://vera-web-cxg.pages.dev";
+        const policyOpts = { appOrigin, isAllowedWebContents: (id) => id === 10 };
+        const mainFrameMeta = {
+            webContentsId: 10,
+            isTopFrame: true,
+            frameUrl: `${appOrigin}/#/`,
+            initiatorOrigin: appOrigin,
+        };
 
-        // 1. Main frame document on Vera's origin gets strict CSP
+        // 1. Main frame document on Vera's origin gets strict CSP with loopback + :11470 LAN streaming server coverage
         const docRes = policy.applyResponseSecurityHeaders({
-            url: "https://vera-web-cxg.pages.dev/",
+            url: `${appOrigin}/`,
             method: "GET",
             resourceType: "mainFrame",
             statusCode: 200,
             responseHeaders: { "content-type": ["text/html"] },
-        }, appOrigin);
+        }, policyOpts);
         assert.ok(docRes, "Expected CSP header injection on mainFrame");
         const csp = docRes.responseHeaders["Content-Security-Policy"]?.[0] || "";
         assert.match(csp, /object-src 'none'/);
         assert.match(csp, /base-uri 'self'/);
         assert.match(csp, /frame-ancestors 'none'/);
         assert.match(csp, /script-src[^;]*https:\/\/vera-web-cxg\.pages\.dev/);
+        assert.match(csp, /connect-src[^;]*http:\/\/\*:11470/);
+        assert.match(csp, /media-src[^;]*http:\/\/\*:11470/);
+        assert.doesNotMatch(csp, /http:\/\/\[::1\]:\*/, "Must not emit invalid Chromium CSP IPv6 literal source");
 
-        // 2. Vera-initiated request to local streaming server gets targeted CORS + PNA
-        const localRes = policy.applyResponseSecurityHeaders({
-            url: "http://127.0.0.1:11470/settings",
+        // 2. Loopback streaming server on port 11470 (127.0.0.1, localhost, [::1]) gets ACAO + Allow-Credentials + PNA
+        for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
+            const localRes = policy.applyResponseSecurityHeaders({
+                ...mainFrameMeta,
+                url: `http://${host}:11470/settings`,
+                method: "GET",
+                resourceType: "xhr",
+                statusCode: 200,
+                responseHeaders: { "content-type": ["application/json"] },
+            }, policyOpts);
+            assert.equal(localRes?.responseHeaders["Access-Control-Allow-Origin"]?.[0], appOrigin);
+            assert.equal(localRes?.responseHeaders["Access-Control-Allow-Credentials"]?.[0], "true");
+            assert.equal(localRes?.responseHeaders["Access-Control-Allow-Private-Network"]?.[0], "true");
+        }
+
+        // 3. Non-11470 loopback port MUST NOT get CORS bypass
+        const wrongPort = policy.applyResponseSecurityHeaders({
+            ...mainFrameMeta,
+            url: "http://127.0.0.1:8080/internal-admin",
             method: "GET",
             resourceType: "xhr",
             statusCode: 200,
-            initiator: appOrigin,
-            responseHeaders: { "content-type": ["application/json"] },
-        }, appOrigin);
-        assert.equal(localRes?.responseHeaders["Access-Control-Allow-Origin"]?.[0], appOrigin);
-        assert.equal(localRes?.responseHeaders["Access-Control-Allow-Private-Network"]?.[0], "true");
+            responseHeaders: {},
+        }, policyOpts);
+        assert.equal(wrongPort, null, "Non-11470 loopback ports must not get CORS bypass");
 
-        // 3. Vera-initiated OPTIONS preflight to an HTTPS addon reflects Access-Control-Request-Headers
-        const preflightRes = policy.applyResponseSecurityHeaders({
+        // 4. HTTPS Stremio addon lacking ACAO gets ACAO WITHOUT Allow-Credentials
+        const addonRes = policy.applyResponseSecurityHeaders({
+            ...mainFrameMeta,
+            url: "https://addon.example/cfg/stream/movie/tt1234567.json",
+            method: "GET",
+            resourceType: "xhr",
+            statusCode: 200,
+            responseHeaders: { "content-type": ["application/json"] },
+        }, policyOpts);
+        assert.equal(addonRes?.responseHeaders["Access-Control-Allow-Origin"]?.[0], appOrigin);
+        assert.equal(addonRes?.responseHeaders["Access-Control-Allow-Credentials"], undefined, "Never set Allow-Credentials on non-loopback addons");
+
+        // 5. Non-addon HTTPS origin MUST NOT get CORS bypass even from main app frame
+        const nonAddon = policy.applyResponseSecurityHeaders({
+            ...mainFrameMeta,
+            url: "https://bank.example/api/account",
+            method: "GET",
+            resourceType: "xhr",
+            statusCode: 200,
+            responseHeaders: {},
+        }, policyOpts);
+        assert.equal(nonAddon, null, "Arbitrary HTTPS targets must not get CORS bypass");
+
+        // 6. Failed OPTIONS preflight on allowed target is repaired with 204 statusLine and filtered request headers
+        const failedPreflight = policy.applyResponseSecurityHeaders({
+            ...mainFrameMeta,
             url: "https://addon.example/manifest.json",
             method: "OPTIONS",
             resourceType: "xhr",
-            statusCode: 204,
-            initiator: appOrigin,
-            requestedHeaders: "Content-Type, X-Vera-Sync",
+            statusCode: 405,
+            requestedHeaders: "Content-Type, X-Arbitrary-Evil, Authorization, Range",
             responseHeaders: {},
-        }, appOrigin);
-        assert.equal(preflightRes?.responseHeaders["Access-Control-Allow-Origin"]?.[0], appOrigin);
-        assert.equal(preflightRes?.responseHeaders["Access-Control-Allow-Headers"]?.[0], "Content-Type, X-Vera-Sync");
+        }, policyOpts);
+        assert.equal(failedPreflight?.statusLine, "HTTP/1.1 204 No Content");
+        assert.equal(failedPreflight?.responseHeaders["Access-Control-Allow-Origin"]?.[0], appOrigin);
+        assert.equal(failedPreflight?.responseHeaders["Access-Control-Allow-Credentials"], undefined);
+        assert.equal(failedPreflight?.responseHeaders["Access-Control-Allow-Headers"]?.[0], "content-type, range");
 
-        // 4. Existing upstream Access-Control-Allow-Origin is preserved, not overwritten
+        // 7. Failed OPTIONS preflight on disallowed target is NOT repaired
+        const disallowedPreflight = policy.applyResponseSecurityHeaders({
+            ...mainFrameMeta,
+            url: "https://bank.example/api/transfer",
+            method: "OPTIONS",
+            resourceType: "xhr",
+            statusCode: 405,
+            requestedHeaders: "Content-Type",
+            responseHeaders: {},
+        }, policyOpts);
+        assert.equal(disallowedPreflight, null);
+
+        // 8. Existing upstream Access-Control-Allow-Origin is preserved, not overwritten
         const existingCors = policy.applyResponseSecurityHeaders({
-            url: "https://addon.example/catalog.json",
+            ...mainFrameMeta,
+            url: "https://addon.example/catalog/movie/top.json",
             method: "GET",
             resourceType: "xhr",
             statusCode: 200,
-            initiator: appOrigin,
             responseHeaders: { "access-control-allow-origin": ["*"] },
-        }, appOrigin);
+        }, policyOpts);
         assert.equal(existingCors, null, "Must not overwrite upstream ACAO header");
 
-        // 5. Third-party iframe (e.g. anime embed) MUST NOT get CORS bypass to localhost or external origins
-        const embedToLocal = policy.applyResponseSecurityHeaders({
+        // 9. Embedded iframe (isTopFrame: false), wrong webContentsId, or third-party initiator MUST NOT get CORS bypass
+        const iframeToLocal = policy.applyResponseSecurityHeaders({
+            webContentsId: 10,
+            isTopFrame: false,
+            frameUrl: "https://megaplay.buzz/embed",
+            initiatorOrigin: "https://megaplay.buzz",
             url: "http://127.0.0.1:11470/settings",
             method: "GET",
             resourceType: "xhr",
             statusCode: 200,
-            initiator: "https://megaplay.buzz",
             responseHeaders: {},
-        }, appOrigin);
-        assert.equal(embedToLocal, null, "Third-party iframe must never get CORS access to local streaming server");
+        }, policyOpts);
+        assert.equal(iframeToLocal, null, "Embedded iframe must never get CORS access to local streaming server");
 
-        const embedToApi = policy.applyResponseSecurityHeaders({
-            url: "https://private.example/secret",
+        const iframeSpoofedUrl = policy.applyResponseSecurityHeaders({
+            webContentsId: 10,
+            isTopFrame: false,
+            frameUrl: `${appOrigin}/#/`,
+            initiatorOrigin: appOrigin,
+            url: "https://addon.example/manifest.json",
             method: "GET",
             resourceType: "xhr",
             statusCode: 200,
-            initiator: "https://megaplay.buzz",
             responseHeaders: {},
-        }, appOrigin);
-        assert.equal(embedToApi, null, "Third-party iframe must never get CORS access to external APIs");
+        }, policyOpts);
+        assert.equal(iframeSpoofedUrl, null, "Subframes must never get CORS bypass");
+
+        const unknownWebContents = policy.applyResponseSecurityHeaders({
+            webContentsId: 999,
+            isTopFrame: true,
+            frameUrl: `${appOrigin}/#/`,
+            initiatorOrigin: appOrigin,
+            url: "http://127.0.0.1:11470/settings",
+            method: "GET",
+            resourceType: "xhr",
+            statusCode: 200,
+            responseHeaders: {},
+        }, policyOpts);
+        assert.equal(unknownWebContents, null, "Unknown webContentsId must never get CORS bypass");
     });
 
-    test("bundled preload/index.js requires only 'electron', has no __dirname, and runs cleanly inside a strict sandbox", () => {
+    test("preloadBridgeController validates senderFrame on every handler and fails loudly when dxbi-desktop.js read fails", async () => {
+        const appOrigin = "https://vera-web-cxg.pages.dev";
+        const mainWebContents = { id: 1 };
+        const miniWebContents = { id: 2 };
+        const otherWebContents = { id: 3 };
+        const mainWin = { isDestroyed: () => false, webContents: mainWebContents };
+        const miniWin = { isDestroyed: () => false, webContents: miniWebContents };
+
+        const ipcHandles = new Map();
+        const ipcOns = new Map();
+        const errors = [];
+        let bridgeReadShouldFail = false;
+
+        const ctrl = loadTsModule("src/controllers/preloadBridgeController.ts", {
+            electron: {
+                ipcMain: {
+                    handle(ch, fn) { ipcHandles.set(ch, fn); },
+                    on(ch, fn) { ipcOns.set(ch, fn); },
+                },
+            },
+            fs: {
+                readFileSync() {
+                    if (bridgeReadShouldFail) throw new Error("ENOENT: missing dxbi-desktop.js");
+                    return "window.__ok = true;";
+                },
+            },
+            "../core/ModManager": {
+                default: {
+                    listInstalledModsWithMeta: () => [],
+                    getPluginContent: () => "// ok",
+                    getThemeContent: () => null,
+                    openFolder() {},
+                    deleteModFile() {},
+                    saveModFile() {},
+                    fetchMods: async () => ({ plugins: [], themes: [] }),
+                    downloadMod: async () => "/ok",
+                    checkUpdateData: async () => null,
+                },
+            },
+            "../core/Properties": { default: { pluginsPath: "/p", themesPath: "/t" } },
+            "../core/Updater": {
+                default: {
+                    getCurrentVersion: () => "2.38.618",
+                    downloadAndOpenLatestUpdateMain: async () => "/verified/Vera-Setup-x64.exe",
+                },
+            },
+            "../utils/SafeLinks": { openOutside() {} },
+            "../utils/logger": {
+                getLogger: () => ({
+                    info() {},
+                    warn() {},
+                    error(msg) { errors.push(String(msg)); },
+                }),
+            },
+        });
+
+        ctrl.setupPreloadBridge({
+            getMainWindow: () => mainWin,
+            getMiniWindow: () => miniWin,
+            appOrigin,
+        });
+
+        const mainTopEvent = { sender: mainWebContents, senderFrame: { parent: null, url: `${appOrigin}/#/` } };
+        const miniTopEvent = { sender: miniWebContents, senderFrame: { parent: null, url: `${appOrigin}/#/player/1` } };
+        const iframeEvent = { sender: mainWebContents, senderFrame: { parent: {}, url: `${appOrigin}/#/` } };
+        const evilOriginEvent = { sender: mainWebContents, senderFrame: { parent: null, url: "https://evil.example/" } };
+        const otherWinEvent = { sender: otherWebContents, senderFrame: { parent: null, url: `${appOrigin}/#/` } };
+
+        // Mutating/privileged handlers reject iframe, evil origin, other window, AND MiniPlayer
+        for (const ch of ["dxbi-mod-save", "dxbi-mod-delete", "dxbi-mod-download", "dxbi-update-download-and-open"]) {
+            const handler = ipcHandles.get(ch);
+            assert.ok(handler, `Missing handler for ${ch}`);
+            for (const badEv of [iframeEvent, evilOriginEvent, otherWinEvent, miniTopEvent]) {
+                await assert.rejects(async () => handler(badEv, "a.plugin.js", "plugin", "x"), /Untrusted IPC sender/);
+            }
+        }
+
+        // Main top frame succeeds on privileged handler
+        const updatePath = await ipcHandles.get("dxbi-update-download-and-open")(mainTopEvent);
+        assert.equal(updatePath, "/verified/Vera-Setup-x64.exe");
+
+        // MiniPlayer top frame on app origin is allowed for read-only bootstrap channels only
+        assert.deepEqual(await ipcHandles.get("dxbi-mod-list-plugins")(miniTopEvent), []);
+
+        // PRELOAD_DESKTOP_BRIDGE rejects untrusted sender and fails loudly (logs + throws + non-empty error payload) on read failure
+        const bridgeHandler = ipcOns.get("dxbi-preload-desktop-bridge");
+        const badBridgeEv = { ...iframeEvent, returnValue: undefined };
+        bridgeHandler(badBridgeEv);
+        assert.equal(typeof badBridgeEv.returnValue?.error, "string");
+
+        bridgeReadShouldFail = true;
+        const failBridgeEv = { ...mainTopEvent, returnValue: undefined };
+        assert.throws(() => bridgeHandler(failBridgeEv), /ENOENT: missing dxbi-desktop\.js/);
+        assert.equal(typeof failBridgeEv.returnValue?.error, "string");
+        assert.notEqual(failBridgeEv.returnValue, "");
+        assert.ok(errors.some((m) => m.includes("Failed to read dxbi-desktop.js")));
+    });
+
+    test("SafeLinks keepOnStremio blocks off-origin main-frame redirects and ad-embed subframe redirects via will-redirect", () => {
+        const opened = [];
+        const listeners = new Map();
+        const mod = loadTsModule("src/utils/SafeLinks.ts", {
+            electron: {
+                shell: { openExternal(u) { opened.push(u); } },
+            },
+            "../constants": { URLS: { STREMIO_WEB: "https://vera-web-cxg.pages.dev/" } },
+        });
+
+        let frames = [{ url: "https://vera-web-cxg.pages.dev/" }];
+        const fakeWin = {
+            webContents: {
+                mainFrame: { get framesInSubtree() { return frames; } },
+                setWindowOpenHandler() {},
+                on(ev, fn) { listeners.set(ev, fn); },
+            },
+        };
+        mod.keepOnStremio(fakeWin);
+
+        const onRedirect = listeners.get("will-redirect");
+        assert.equal(typeof onRedirect, "function", "keepOnStremio must attach a will-redirect handler");
+
+        // Same-origin redirect is allowed
+        let prevented = false;
+        onRedirect({ isMainFrame: true, url: "https://vera-web-cxg.pages.dev/#/discover", preventDefault() { prevented = true; } });
+        assert.equal(prevented, false);
+        assert.equal(opened.length, 0);
+
+        // Cross-origin main-frame redirect is blocked and opened externally
+        prevented = false;
+        onRedirect({ isMainFrame: true, url: "https://evil.example/phish", preventDefault() { prevented = true; } });
+        assert.equal(prevented, true);
+        assert.deepEqual(opened, ["https://evil.example/phish"]);
+
+        // Ad-embed subframe redirect off the embed host is blocked silently
+        frames = [{ url: "https://vera-web-cxg.pages.dev/" }, { url: "https://megaplay.buzz/e/1" }];
+        prevented = false;
+        onRedirect({
+            isMainFrame: false,
+            frame: { url: "https://megaplay.buzz/e/1" },
+            url: "https://ad-popup.example/offer",
+            preventDefault() { prevented = true; },
+        });
+        assert.equal(prevented, true);
+        assert.equal(opened.length, 1);
+    });
+
+    test("modController.bindTogglePluginListener handles asynchronously added plugin rows via event delegation", async () => {
+        const clickListeners = [];
+        const loaded = [];
+        const cleared = [];
+        const storage = new Map([["enabledPlugins", "[]"]]);
+
+        const container = {
+            dataset: {},
+            addEventListener(type, fn) { if (type === "click") clickListeners.push(fn); },
+            contains: () => true,
+            appendChild() {},
+        };
+
+        const mod = loadTsModule("src/preload/ui/mod/modController.ts", {
+            electron: { ipcRenderer: { invoke: async () => 0 } },
+            "../../api/modClient": {
+                modClient: {
+                    getPluginContent: async (name) => { loaded.push(name); return "/* plugin */"; },
+                    deleteModFile: async () => {},
+                    saveModFile: async () => {},
+                    openFolder: async () => {},
+                    checkUpdateData: async () => null,
+                    openExternalHttps: async () => {},
+                },
+            },
+            "../settings/settingsBuilder": { settingsBuilder: { removeItem() {}, addItem() {}, activeSection() {} } },
+            "../../../utils/Helpers": { default: { waitForElm: async () => container } },
+            "../../../utils/logger": { getLogger: () => silentLogger },
+            "../../api/settings": {
+                settingsAPI: {
+                    clearRegisteredSettings(base) { cleared.push(base); },
+                },
+                shareableKeyNames: [],
+            },
+            "../settings/newSettings": { isNewLayout: () => false },
+            "../../../components/plugin-settings-modal/pluginSettingsModal": { pluginOptionsModal: {} },
+        }, {
+            localStorage: {
+                getItem: (k) => storage.get(k) ?? null,
+                setItem: (k, v) => storage.set(k, String(v)),
+            },
+            document: {
+                getElementById: () => null,
+                querySelector: () => container,
+                createElement: () => ({ style: {}, appendChild() {}, addEventListener() {} }),
+                createTextNode: (t) => t,
+                body: { appendChild() {} },
+            },
+        });
+
+        // Bind BEFORE any .plugin row exists (same timing as settingsInjector.ts)
+        mod.modController.bindTogglePluginListener();
+        mod.modController.bindTogglePluginListener(); // second call must not duplicate listener
+        await Promise.resolve();
+        assert.equal(clickListeners.length, 1);
+
+        // Simulate a plugin row added later asynchronously, and a click on its inner child knob
+        const classSet = new Set(["plugin"]);
+        const toggleEl = {
+            classList: {
+                toggle(c) { if (classSet.has(c)) classSet.delete(c); else classSet.add(c); },
+                contains(c) { return classSet.has(c); },
+            },
+            getAttribute: (a) => (a === "name" ? "demo.plugin.js" : null),
+            closest: (sel) => (sel === ".plugin" ? toggleEl : null),
+        };
+        const innerKnob = { closest: (sel) => (sel === ".plugin" ? toggleEl : null) };
+
+        // Click 1: enable plugin
+        clickListeners[0]({ target: innerKnob });
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(classSet.has("checked"), true);
+        assert.deepEqual(loaded, ["demo.plugin.js"]);
+        assert.deepEqual(JSON.parse(storage.get("enabledPlugins")), ["demo.plugin.js"]);
+
+        // Click 2: disable plugin
+        clickListeners[0]({ target: innerKnob });
+        assert.equal(classSet.has("checked"), false);
+        assert.deepEqual(cleared, ["demo"]);
+        assert.deepEqual(JSON.parse(storage.get("enabledPlugins")), []);
+    });
+
+    test("bundled preload/index.js requires only 'electron', has no __dirname or getBuiltinModule, and runs cleanly inside a strict sandbox", () => {
         const bundlePath = join(appRoot, "dist/preload/index.js");
-        if (!existsSync(bundlePath)) return; // built by `npm run dist` (checked in CI/build)
+        if (!existsSync(bundlePath)) {
+            if (process.env.CI) {
+                assert.fail(`Expected built preload bundle at ${bundlePath} in CI`);
+            }
+            return; // built by `npm run dist` (required in CI/build)
+        }
         const bundle = readFileSync(bundlePath, "utf8");
 
         const reqs = [...new Set([...bundle.matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1]))];
         assert.deepEqual(reqs, ["electron"], `Sandboxed preload must require only 'electron', found: ${reqs.join(", ")}`);
         assert.equal(/\b__dirname\b/.test(bundle), false, "Sandboxed preload must not reference bare __dirname");
+        assert.equal(/\bgetBuiltinModule\b/.test(bundle), false, "Sandboxed preload must not reference getBuiltinModule");
 
-        // Execute the actual preload bundle in a strict sandbox with NO fs/path/os/net/Buffer/__dirname
+        // Execute the actual preload bundle in a strict sandbox with NO fs/path/os/net/Buffer/__dirname/getBuiltinModule
         const exposed = {};
         const executedScripts = [];
         const listeners = new Map();

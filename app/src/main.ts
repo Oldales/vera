@@ -55,7 +55,9 @@ MpvShell.setupSetting();
 const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 3;
 
-app.commandLine.appendSwitch('disable-features', 'BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights');
+// Private Network Access (PNA) stays enabled globally so third-party iframes cannot probe
+// localhost or the LAN. Vera's own main frame reaches the local streaming server via
+// Access-Control-Allow-Private-Network + repaired OPTIONS preflights in core/WebSecurityPolicy.ts.
 app.commandLine.appendSwitch('ignore-connections-limit', 'localhost,127.0.0.1');
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1,localhost,::1');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
@@ -264,10 +266,17 @@ app.on("ready", async () => {
     nativeResizeEnabled = process.platform !== "win32" || !transparencyEnabled;
 
     // Install CSP + targeted CORS policy before any window loads content.
-    installWebSecurityPolicy(session.defaultSession);
+    installWebSecurityPolicy(session.defaultSession, {
+        isAllowedWebContents: (id) =>
+            (!!mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.id === id) ||
+            MiniPlayer.isWebContentsId(id),
+    });
 
     // setup IPC and create window immediately without blocking on StremioService.isProcessRunning().
-    setupPreloadBridge();
+    setupPreloadBridge({
+        getMainWindow: () => mainWindow,
+        getMiniWindow: () => MiniPlayer.getWindow(),
+    });
     DiscordPresence.initIPC(() => mainWindow);
     setupPluginSettingsAPI();
     setupPluginAlertAPI();
@@ -275,7 +284,7 @@ app.on("ready", async () => {
     MiniPlayer.setup(() => mainWindow);
     if(transparencyEnabled) setupWindowControls(nativeResizeEnabled);
     if(mpvEnabled && mainWindow) MpvShell.setup(mainWindow);
-    setupUpdater();
+    setupUpdater(() => mainWindow);
     setupAutoUpdate(() => mainWindow);
     setupWindowTransparency(transparencyFlagPath, transparencyEnabled);
     gpuController.initIPC(userDataPath);

@@ -32,10 +32,6 @@ function findAsset(assets: ReleaseAsset[]): ReleaseAsset | undefined {
     return undefined;
 }
 
-function findChecksumAsset(assets: ReleaseAsset[]): ReleaseAsset | undefined {
-    return assets.find((a) => a.name === "SHA256SUMS.txt");
-}
-
 function getSkippedVersion(): string | null {
     try { return localStorage.getItem(SKIPPED_VERSION_KEY); } catch { return null; }
 }
@@ -59,27 +55,12 @@ function stageUpdateProblemLog(): void {
 
 async function downloadAndExecuteUpdate(btnElement: HTMLElement): Promise<void> {
     try {
-        btnElement.innerText = "Finding Download...";
+        btnElement.innerText = "Downloading...";
         btnElement.style.pointerEvents = "none";
 
-        const release = await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_FETCH_LATEST) as ReleasePayload;
-        const targetAsset = findAsset(release.assets);
-        const sumsAsset = findChecksumAsset(release.assets);
-        if (!targetAsset) {
-            throw new Error("Could not find a valid download for your Operating System.");
-        }
-
-        const assetUrl = targetAsset.url || targetAsset.browser_download_url;
-        const checksumUrl = sumsAsset?.url || sumsAsset?.browser_download_url;
-        logger.info(`Downloading and verifying update: ${targetAsset.name}...`);
-        btnElement.innerText = "Downloading...";
-
-        const filePath = await ipcRenderer.invoke(
-            IPC_CHANNELS.UPDATE_DOWNLOAD_AND_OPEN,
-            assetUrl,
-            targetAsset.name,
-            checksumUrl,
-        ) as string;
+        // Main process resolves the latest release, verifies version + SHA-256 in an
+        // app-private folder, and opens/reveals the verified asset.
+        const filePath = await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD_AND_OPEN) as string;
 
         logger.info(`Verified download complete: ${filePath}`);
         btnElement.innerText = "Downloaded!";

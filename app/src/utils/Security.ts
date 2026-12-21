@@ -1,3 +1,4 @@
+import { existsSync, lstatSync, realpathSync } from "fs";
 import { basename, isAbsolute, resolve, sep } from "path";
 import {
     CONTROL_CHARS_RE,
@@ -16,7 +17,7 @@ export function isSafeFilename(name: unknown): name is string {
     return isSafeFilenameBase(name) && basename(name) === name;
 }
 
-/** Resolve a filename strictly within baseDir, preventing path traversal. */
+/** Resolve a filename strictly within baseDir, preventing path traversal and symlink escapes. */
 export function resolveContainedPath(baseDir: string, fileName: unknown): string | null {
     if (!isSafeFilename(fileName)) return null;
     const root = resolve(baseDir);
@@ -24,7 +25,34 @@ export function resolveContainedPath(baseDir: string, fileName: unknown): string
     const prefix = root.endsWith(sep) ? root : root + sep;
     if (!target.startsWith(prefix)) return null;
     if (basename(target) !== fileName) return null;
-    return target;
+
+    let realRoot = root;
+    if (existsSync(root)) {
+        try {
+            realRoot = realpathSync(root);
+        } catch {
+            return null;
+        }
+    }
+    const realPrefix = realRoot.endsWith(sep) ? realRoot : realRoot + sep;
+
+    try {
+        lstatSync(target);
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+            return target;
+        }
+        return null;
+    }
+
+    try {
+        const realTarget = realpathSync(target);
+        if (!realTarget.startsWith(realPrefix)) return null;
+        return target;
+    } catch {
+        // Dangling symlink or inaccessible realpath: refuse to follow it.
+        return null;
+    }
 }
 
 /** Check whether a local filesystem path is absolute and not a UNC / network share path. */

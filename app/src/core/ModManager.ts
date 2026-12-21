@@ -6,9 +6,15 @@ import { MetaData } from "../interfaces/MetaData";
 import { getLogger } from "../utils/logger";
 import { FILE_EXTENSIONS, URLS } from "../constants";
 import ExtractMetaData from "../utils/ExtractMetaData";
+import { extractMetadataFromFile } from "../utils/ExtractMetaDataFile";
 import RegistryMetaData from "../interfaces/RegistryMetaData";
 import Helpers from "../utils/Helpers";
 import { resolveContainedPath, sanitizeHttpsUrl } from "../utils/Security";
+
+function hasExpectedModExtension(fileName: string, type: "plugin" | "theme"): boolean {
+    const ext = type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME;
+    return fileName.endsWith(ext) && fileName.length > ext.length;
+}
 
 class ModManager {
     private static logger = getLogger("ModManager");
@@ -27,26 +33,26 @@ class ModManager {
         return { css, meta };
     }
 
-    public static listInstalledThemesWithMeta(): Array<{ fileName: string; meta: MetaData | null }> {
-        const dirPath = Properties.themesPath;
+    public static listInstalledModsWithMeta(type: "plugin" | "theme"): Array<{ fileName: string; meta: MetaData | null }> {
+        const dirPath = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
+        const ext = type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME;
         if (!existsSync(dirPath)) return [];
-        return readdirSync(dirPath)
-            .filter(f => f.endsWith(FILE_EXTENSIONS.THEME) && statSync(join(dirPath, f)).isFile())
-            .map(fileName => ({
+        const entries: Array<{ fileName: string; meta: MetaData | null }> = [];
+        for (const fileName of readdirSync(dirPath)) {
+            if (!fileName.endsWith(ext)) continue;
+            const fullPath = resolveContainedPath(dirPath, fileName);
+            if (!fullPath) continue;
+            try {
+                if (!statSync(fullPath).isFile()) continue;
+            } catch {
+                continue;
+            }
+            entries.push({
                 fileName,
-                meta: ExtractMetaData.extractMetadataFromFile(join(dirPath, fileName)),
-            }));
-    }
-
-    public static listInstalledPluginsWithMeta(): Array<{ fileName: string; meta: MetaData | null }> {
-        const dirPath = Properties.pluginsPath;
-        if (!existsSync(dirPath)) return [];
-        return readdirSync(dirPath)
-            .filter(f => f.endsWith(FILE_EXTENSIONS.PLUGIN) && statSync(join(dirPath, f)).isFile())
-            .map(fileName => ({
-                fileName,
-                meta: ExtractMetaData.extractMetadataFromFile(join(dirPath, fileName)),
-            }));
+                meta: extractMetadataFromFile(fullPath),
+            });
+        }
+        return entries;
     }
 
     public static getInstalledThemes(): string[] {
@@ -91,18 +97,21 @@ class ModManager {
         if (!safeUrl) {
             throw new Error(`Refusing to download ${type} from non-HTTPS URL.`);
         }
-        this.logger.info(`Downloading ${type} from: ${safeUrl}`);
-        const response = await fetch(safeUrl);
-        if (!response.ok) throw new Error(`Failed to download: ${response.status}`);
-        
         const saveDir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
+        const rawFilename = basename(new URL(safeUrl).pathname);
+        if (!hasExpectedModExtension(rawFilename, type)) {
+            const ext = type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME;
+            throw new Error(`Refusing to save ${type} with invalid extension (expected ${ext}): ${rawFilename}`);
+        }
         if (!existsSync(saveDir)) mkdirSync(saveDir, { recursive: true });
-        
-        const rawFilename = basename(new URL(safeUrl).pathname) || `${type}-${Date.now()}`;
         const filePath = resolveContainedPath(saveDir, rawFilename);
         if (!filePath) {
             throw new Error(`Refusing to save ${type} with unsafe filename: ${rawFilename}`);
         }
+
+        this.logger.info(`Downloading ${type} from: ${safeUrl}`);
+        const response = await fetch(safeUrl);
+        if (!response.ok) throw new Error(`Failed to download: ${response.status}`);
 
         const buffer = Buffer.from(await response.arrayBuffer());
         writeFileSync(filePath, buffer);
@@ -130,6 +139,10 @@ class ModManager {
         if (!targetPath) {
             throw new Error(`Refusing to save ${type} with unsafe filename: ${fileName}`);
         }
+        if (!hasExpectedModExtension(fileName, type)) {
+            const ext = type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME;
+            throw new Error(`Refusing to save ${type} with invalid extension (expected ${ext}): ${fileName}`);
+        }
         writeFileSync(targetPath, content, 'utf-8');
     }
 
@@ -149,7 +162,7 @@ class ModManager {
             return null;
         }
         
-        const installedMetaData = ExtractMetaData.extractMetadataFromFile(itemPath) as MetaData | null;
+        const installedMetaData = extractMetadataFromFile(itemPath) as MetaData | null;
         if (!installedMetaData?.updateUrl || installedMetaData.updateUrl === "none") return null;
 
         const safeUpdateUrl = sanitizeHttpsUrl(installedMetaData.updateUrl);

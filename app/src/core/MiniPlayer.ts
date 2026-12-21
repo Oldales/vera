@@ -143,4 +143,12 @@ export default {
     attach(main: BrowserWindow) {
         main.on("closed", close);
     },
+
+    getWindow(): BrowserWindow | null {
+        return mini && !mini.isDestroyed() ? mini : null;
+    },
+
+    isWebContentsId(id: number): boolean {
+        return !!mini && !mini.isDestroyed() && mini.webContents.id === id;
+    },
 };
