@@ -495,6 +495,10 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                                 SettingsGroup { group.forEachIndexed { i, sec -> SectionRow(sec, i == 0, sectionChips[sec.name].orEmpty()) { section = sec.name } } }
                             }
                         }
+                        item(key = "support") {
+                            GroupHeading("Support", first = false)
+                            SettingsGroup { SupportRow() }
+                        }
                     } else if (found.isEmpty()) {
                         item(key = "none") {
                             Text("No settings match “${query.trim()}”", color = Dx.Muted, style = LineStyle, textAlign = TextAlign.Center,
