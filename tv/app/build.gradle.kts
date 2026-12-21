@@ -385,7 +385,7 @@ dependencies {
     "mobileImplementation"("androidx.compose.ui:ui")
     "mobileImplementation"("androidx.compose.foundation:foundation")
     "mobileImplementation"("androidx.compose.material3:material3")
-    "mobileImplementation"("androidx.navigation:navigation-compose:2.8.5")
+    "mobileImplementation"("androidx.navigation:navigation-compose:2.10.2")
     // Vera (REV 123): Share your setup's QR code (ZXing's encoder, drawn by Compose) and scanning someone's (Google
     // Play services' code scanner: its own camera screen, so Vera asks for no camera permission)
     "mobileImplementation"("com.google.zxing:core:3.5.3")
