@@ -177,6 +177,7 @@ jobs:
   publish:
     needs: [check, js-tests, android-tests, android-mobile, android-tv]
     runs-on: ubuntu-latest
+    environment: beta
     permissions:
       contents: write
     steps:
@@ -188,30 +189,32 @@ jobs:
         with:
           name: vera-beta-tv
           path: out
-      # Signed with Vera's key here, isolated from the build jobs
+      # Signed with Vera Beta's dedicated key here, isolated from the build jobs and production release secrets
       - name: Sign the Android beta apps
         shell: bash
         working-directory: out
         env:
-          KEYSTORE_B64: ${{ secrets.VERA_ANDROID_KEYSTORE_B64 }}
-          KS_PASS: ${{ secrets.VERA_ANDROID_KEYSTORE_PASSWORD }}
-          VERA_CERT_SHA256: 5cbc566f325372f47210281ae2b59cab39ebb28b24d2c04428472bb477f323a0
+          KEYSTORE_B64: ${{ secrets.VERA_BETA_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.VERA_BETA_KEYSTORE_PASSWORD }}
+          # SHA-256 of Vera Beta's isolated Android signing certificate
+          VERA_BETA_CERT_SHA256: 1a7e3697e02f1da6afd30b373d7fb440ae83f7ff5108e2d6908287a20ed4627a
         run: |
           umask 077
-          trap 'rm -f "$RUNNER_TEMP/vera.jks" "$RUNNER_TEMP/a.apk"' EXIT
+          trap 'rm -f "$RUNNER_TEMP/vera-beta.jks" "$RUNNER_TEMP/a.apk"' EXIT
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
-            echo "::error::VERA_ANDROID_KEYSTORE_B64 and VERA_ANDROID_KEYSTORE_PASSWORD must be set"; exit 1
+            echo "::error::VERA_BETA_KEYSTORE_B64 and VERA_BETA_KEYSTORE_PASSWORD must be set"; exit 1
           fi
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/vera.jks"
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/vera-beta.jks"
           for name in Vera-Beta Vera-Beta-arm64-v8a Vera-Beta-armeabi-v7a Vera-TV-Beta Vera-TV-Beta-arm64-v8a Vera-TV-Beta-armeabi-v7a; do
             "$bt/zipalign" -p -f 4 "$name-unsigned.apk" "$RUNNER_TEMP/a.apk"
-            "$bt/apksigner" sign --ks "$RUNNER_TEMP/vera.jks" --ks-key-alias vera --ks-pass env:KS_PASS --key-pass env:KS_PASS --out "$name.apk" "$RUNNER_TEMP/a.apk"
+            "$bt/apksigner" sign --ks "$RUNNER_TEMP/vera-beta.jks" --ks-key-alias vera-beta --ks-pass env:KS_PASS --key-pass env:KS_PASS --out "$name.apk" "$RUNNER_TEMP/a.apk"
             certs=$("$bt/apksigner" verify --print-certs "$name.apk")
-            grep -qi "$VERA_CERT_SHA256" <<< "$certs" || { echo "::error::$name.apk isn't signed with Vera's key"; exit 1; }
+            echo "$certs" | grep -i "sha-256"
+            grep -qi "$VERA_BETA_CERT_SHA256" <<< "$certs" || { echo "::error::$name.apk isn't signed with Vera Beta's key ($VERA_BETA_CERT_SHA256)"; exit 1; }
             rm -f "$name-unsigned.apk" "$name.apk.idsig" "$RUNNER_TEMP/a.apk"
           done
-          rm -rf "$RUNNER_TEMP/vera.jks"
+          rm -rf "$RUNNER_TEMP/vera-beta.jks"
           ls -la
       - name: Publish the pre-release
         shell: bash

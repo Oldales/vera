@@ -47,6 +47,7 @@ object Updates {
     private const val UPDATED_PLUGIN = "dxbi.plugin.js"
     private const val SHA256SUMS_ASSET = "SHA256SUMS.txt"
     internal const val VERA_PINNED_CERT_SHA256 = "5cbc566f325372f47210281ae2b59cab39ebb28b24d2c04428472bb477f323a0"
+    internal const val VERA_BETA_PINNED_CERT_SHA256 = "1a7e3697e02f1da6afd30b373d7fb440ae83f7ff5108e2d6908287a20ed4627a"
     private val SAFE_VERSION_RE = Regex("""^[0-9A-Za-z._-]+$""")
     private val SHA256_LINE_RE = Regex("""^\s*([0-9a-fA-F]{64})\s+\*?\.?/?([^\r\n]+?)\s*$""")
 
@@ -148,13 +149,15 @@ object Updates {
         installedCertSha256s: Set<String>,
         isDebugBuild: Boolean = BuildConfig.DEBUG,
         updateRepo: String = REPO,
+        isBetaBuild: Boolean = BuildConfig.IS_BETA,
     ): Boolean {
         val archive = archiveCertSha256s.map { it.lowercase(Locale.US) }.toSet()
         val installed = installedCertSha256s.map { it.lowercase(Locale.US) }.toSet()
         if (archive.isEmpty() || installed.isEmpty()) return false
         if (archive != installed) return false
         if (!isDebugBuild && updateRepo.equals("Oldales/vera", ignoreCase = true)) {
-            return archive.contains(VERA_PINNED_CERT_SHA256)
+            val expectedPin = if (isBetaBuild) VERA_BETA_PINNED_CERT_SHA256 else VERA_PINNED_CERT_SHA256
+            return archive.contains(expectedPin)
         }
         return true
     }

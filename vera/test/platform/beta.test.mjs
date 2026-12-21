@@ -59,9 +59,20 @@ test('Vera TV Beta: the TV app from the same beta run, beside Vera TV, updating 
   }
   assert.match(betaYml, /for name in [^\n]*Vera-TV-Beta Vera-TV-Beta-arm64-v8a Vera-TV-Beta-armeabi-v7a; do/, 'signed with the update token');
   const buildYml = readFileSync(new URL('../../../.github/workflows/build.yml', import.meta.url), 'utf8');
-  const buildCert = buildYml.match(/VERA_CERT_SHA256:\s*([0-9a-f]+)/i)?.[1];
-  const betaCert = betaYml.match(/VERA_CERT_SHA256:\s*([0-9a-f]+)/i)?.[1];
-  assert.ok(buildCert && betaCert && betaCert === buildCert, 'beta.yml and build.yml must verify the same Vera signing certificate');
+  const updates = read('tv/app/src/main/java/com/notdxbi/dxbi/tv/Updates.kt');
+  const buildCert = buildYml.match(/VERA_CERT_SHA256:\s*([0-9a-f]+)/i)?.[1]?.toLowerCase();
+  const betaCert = betaYml.match(/VERA_BETA_CERT_SHA256:\s*([0-9a-f]+)/i)?.[1]?.toLowerCase();
+  const pinnedProd = updates.match(/VERA_PINNED_CERT_SHA256\s*=\s*"([0-9a-f]+)"/i)?.[1]?.toLowerCase();
+  const pinnedBeta = updates.match(/VERA_BETA_PINNED_CERT_SHA256\s*=\s*"([0-9a-f]+)"/i)?.[1]?.toLowerCase();
+  assert.ok(buildCert && betaCert && buildCert !== betaCert, 'beta.yml must use an isolated signing certificate distinct from build.yml');
+  assert.equal(buildCert, pinnedProd, 'build.yml VERA_CERT_SHA256 must match Updates.VERA_PINNED_CERT_SHA256');
+  assert.equal(betaCert, pinnedBeta, 'beta.yml VERA_BETA_CERT_SHA256 must match Updates.VERA_BETA_PINNED_CERT_SHA256');
+  assert.match(buildYml, /publish:\n(?:[ \t]+.*\n)*?[ \t]+environment:\s*release\b/, 'build.yml publish job must use the release environment');
+  assert.match(betaYml, /publish:\n(?:[ \t]+.*\n)*?[ \t]+environment:\s*beta\b/, 'beta.yml publish job must use the beta environment');
+  assert.match(betaYml, /secrets\.VERA_BETA_KEYSTORE_B64/);
+  assert.match(betaYml, /secrets\.VERA_BETA_KEYSTORE_PASSWORD/);
+  assert.match(betaYml, /--ks-key-alias vera-beta\b/);
+  assert.doesNotMatch(betaYml, /VERA_ANDROID_KEYSTORE_B64|VERA_ANDROID_KEYSTORE_PASSWORD/, 'beta.yml must not reference production signing secrets');
 });
 
 test('Dev galleries (:design and :gestures) are gated behind BuildConfig.DEV_GALLERY (false in release/beta)', { skip }, () => {
