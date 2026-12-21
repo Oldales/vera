@@ -6,6 +6,8 @@ right stream for you, profiles for everyone at home, and search and recommendati
 
 > Unofficial GPL-3.0 fork of [dx.bi](https://github.com/notdxbi/dxbi-stremio) for Stremio. Not affiliated with Stremio
 > or dx.bi. Vera is a UI and player client only: it bundles no media and no stream scrapers.
+>
+> **Current focus:** Active development is focused on the **Android phone / tablet** app right now. Android TV, Windows, and iOS builds still ship with every release, with bigger updates for them coming later.
 
 ---
 
