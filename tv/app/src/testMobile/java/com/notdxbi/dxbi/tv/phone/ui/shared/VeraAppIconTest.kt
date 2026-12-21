@@ -149,6 +149,73 @@ class VeraAppIconTest {
         assertFalse(ok)
         assertEquals(initial, states)
         assertTrue(errors.isNotEmpty())
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, states[targetAlias])
+    }
+
+    private fun alias(id: String) = VeraAppIcon.OPTIONS.first { it.id == id }.aliasClassName
+
+    /** alt1 is the active icon: Default explicitly disabled, alt1 enabled, the rest at manifest default. */
+    private fun alt1ActiveStates(): Map<String, Int> = VeraAppIcon.OPTIONS.associate { opt ->
+        opt.aliasClassName to when (opt.id) {
+            VeraAppIcon.DEFAULT_ID -> PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            "alt1" -> PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            else -> PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        }
+    }
+
+    @Test
+    fun applyPlanRestoresManyChangesInReverseOrder() {
+        val initial = alt1ActiveStates()
+        val states = initial.toMutableMap()
+        val calls = mutableListOf<Pair<String, Int>>()
+        val lastAlias = VeraAppIcon.OPTIONS.last().aliasClassName
+
+        val ok = VeraAppIcon.applyPlan(
+            targetId = "roll_red_cream",
+            getState = { states.getValue(it) },
+            setState = { a, state ->
+                if (a == lastAlias && state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                    throw SecurityException("simulated PM failure")
+                }
+                calls += a to state
+                states[a] = state
+            },
+        )
+
+        assertFalse(ok)
+        assertEquals(initial, states)
+        // Forward changes: enable the target, then disable alt1 and every alias left at manifest
+        // default except the last (which throws). Rollback undoes them in reverse order.
+        val half = calls.size / 2
+        assertTrue("several changes must be rolled back", half >= 3)
+        assertEquals(calls.take(half).map { it.first }.reversed(), calls.drop(half).map { it.first })
+        assertEquals(alias("roll_red_cream") to PackageManager.COMPONENT_ENABLED_STATE_ENABLED, calls.first())
+        assertEquals(alias("roll_red_cream") to PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, calls.last())
+    }
+
+    @Test
+    fun applyPlanKeepsTargetEnabledWhenARestoreFails() {
+        val states = alt1ActiveStates().toMutableMap()
+        val lastAlias = VeraAppIcon.OPTIONS.last().aliasClassName
+        val errors = mutableListOf<String>()
+
+        val ok = VeraAppIcon.applyPlan(
+            targetId = "roll_red_cream",
+            getState = { states.getValue(it) },
+            setState = { a, state ->
+                val forwardFailure = a == lastAlias && state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                val restoreFailure = a == alias("alt1") && state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                if (forwardFailure || restoreFailure) throw SecurityException("simulated PM failure")
+                states[a] = state
+            },
+            onError = { msg, _ -> errors += msg },
+        )
+
+        assertFalse(ok)
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, states[alias("roll_red_cream")])
+        assertTrue(
+            "app must keep an enabled launcher alias",
+            states.values.any { it == PackageManager.COMPONENT_ENABLED_STATE_ENABLED },
+        )
+        assertEquals(2, errors.size)
     }
 }

@@ -83,6 +83,10 @@ object VeraAppIcon {
     /**
      * Applies [transitionPlan] through [getState]/[setState]. If any update fails, logs via
      * [onError] and restores every component changed so far in reverse order.
+     *
+     * The plan enables the target first, so its restore (back to disabled) is the last rollback
+     * step. Rollback stops at the first restore that fails: the target then stays enabled and
+     * the app keeps a launcher entry, even if it isn't the one the user had before.
      */
     internal fun applyPlan(
         targetId: String,
@@ -109,9 +113,10 @@ object VeraAppIcon {
         }.onFailure { e ->
             onError("Failed to switch app icon to $targetId", e)
             for ((aliasClassName, previous) in changed.asReversed()) {
-                runCatching { setState(aliasClassName, previous) }.onFailure { rollbackError ->
-                    onError("Failed to roll back $aliasClassName to state $previous", rollbackError)
-                }
+                val restored = runCatching { setState(aliasClassName, previous) }.onFailure { rollbackError ->
+                    onError("Failed to roll back $aliasClassName to state $previous; stopping rollback", rollbackError)
+                }.isSuccess
+                if (!restored) break
             }
         }.getOrDefault(false)
     }
