@@ -5,6 +5,7 @@
 Renders vera/branding/ticket-icon.svg (1536x1536 adaptive canvas, native 1024x1024
 center viewport) using ImageMagick (`magick`) and writes:
   tv/app/src/main/res/drawable-xxxhdpi/ic_ticket_amber_charcoal_art.webp (432x432)
+  tv/app/src/mobile/res/mipmap-xxxhdpi/ic_luminous_lumi.png (192x192 Luminous Lumi in the Beam)
   tv/app/src/mobile/res/mipmap-xxxhdpi/ic_lumi.png (192x192 Wick-Porcelain Lumi v10)
   vera/branding/icon.png, icon-512.png, icon-256.png, icon.ico
   vera/branding/ios/icon-1024.png
@@ -73,6 +74,51 @@ LUMI_V10_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" 
         <path fill="#E5A93C" d="M-1.9 -34 Q0 -40 1.9 -34 C7 -12 11 -8 31 -2 Q37 0 31 2 C11 8 7 12 1.9 34 Q0 40 -1.9 34 C-7 12 -11 8 -31 2 Q-37 0 -31 -2 C-11 -8 -7 -12 -1.9 -34Z"/>
       </g>
     </g>
+  </g>
+</svg>
+"""
+
+
+# Luminous Lumi in the Tungsten Beam (matches tv/app/src/mobile/res/drawable/ic_luminous_lumi_foreground.xml)
+LUMINOUS_LUMI_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="192" height="192">
+  <defs>
+    <clipPath id="tile"><rect x="18" y="18" width="72" height="72" rx="13.1"/></clipPath>
+    <linearGradient id="cone-grad" gradientUnits="userSpaceOnUse" x1="54" y1="0" x2="54" y2="78">
+      <stop offset="0" stop-color="#FFF6DA"/>
+      <stop offset="0.52" stop-color="#E5A93C"/>
+      <stop offset="1" stop-color="#DF863A"/>
+    </linearGradient>
+    <linearGradient id="beam-grad" gradientUnits="userSpaceOnUse" x1="54" y1="0" x2="54" y2="76">
+      <stop offset="0" stop-color="#FFF6DA"/>
+      <stop offset="0.5" stop-color="#E5A93C"/>
+      <stop offset="1" stop-color="#DF863A"/>
+    </linearGradient>
+    <radialGradient id="dome-grad" gradientUnits="userSpaceOnUse" cx="54" cy="62" r="42">
+      <stop offset="0" stop-color="#F2ECE2"/>
+      <stop offset="0.54" stop-color="#C9C0B4"/>
+      <stop offset="1" stop-color="#7D756C"/>
+    </radialGradient>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect x="0" y="0" width="108" height="108" fill="#09090B"/>
+    <path fill="url(#cone-grad)" fill-opacity="0.22" d="M34,0 L74,0 L84,78 L24,78 Z"/>
+    <path fill="url(#beam-grad)" d="M40,0 L68,0 L76,76 L32,76 Z"/>
+    <path fill="#FFF7DF" fill-opacity="0.36" d="M46,0 L62,0 L66,72 L42,72 Z"/>
+    <path fill="none" stroke="#E5B567" stroke-opacity="0.78" stroke-linecap="round" stroke-width="1.2" d="M28,28 L35,32 M24,39 L33,41 M26,53 L34,49 M80,29 L73,33 M84,40 L75,42 M82,53 L74,49"/>
+    <path fill="#E5B567" d="M29,57 Q30,60.5 33.5,61.5 Q30,62.5 29,66 Q28,62.5 24.5,61.5 Q28,60.5 29,57 Z"/>
+    <path fill="none" stroke="#E5B567" stroke-linecap="round" stroke-width="1.15" d="M80,58 L80,64 M77,61 L83,61"/>
+    <path fill="url(#dome-grad)" d="M18,108 C20,73 33,57 54,57 C75,57 88,73 90,108 Z"/>
+    <path fill="none" stroke="#FFF2CC" stroke-opacity="0.86" stroke-linecap="round" stroke-width="1.4" d="M33,64 C39,58.5 46,57 54,57 C62,57 69,58.5 75,64"/>
+    <circle cx="37" cy="72" r="5.2" fill="#0E0E12"/>
+    <circle cx="37.8" cy="69.8" r="1.7" fill="#FFF8EB"/>
+    <circle cx="39.0" cy="74.0" r="1.1" fill="#FFF8EB"/>
+    <circle cx="71" cy="70.5" r="5.2" fill="#0E0E12"/>
+    <circle cx="70.4" cy="68.3" r="1.7" fill="#FFF8EB"/>
+    <circle cx="72.8" cy="72.3" r="1.1" fill="#FFF8EB"/>
+    <ellipse cx="30.5" cy="79.5" rx="3.0" ry="1.8" fill="#E68A7E" fill-opacity="0.84"/>
+    <ellipse cx="77.5" cy="77.5" rx="3.0" ry="1.8" fill="#E68A7E" fill-opacity="0.84"/>
+    <path fill="#191416" d="M47,73.2 C47,70.6 50.2,70 53.6,71.1 C57.1,69.8 60.6,70.4 60.9,72.9 C61.2,76.7 58.1,79.2 54,79.2 C49.9,79.2 46.8,76.9 47,73.2 Z"/>
+    <path fill="#E68A7E" d="M49.2,76.9 C50.8,74.8 57.2,74.8 58.9,76.7 C57.6,78.6 55.9,79.2 54,79.2 C52,79.2 50.2,78.4 49.2,76.9 Z"/>
   </g>
 </svg>
 """
@@ -333,14 +379,18 @@ def main():
             resize_rgba(android_master, sz, brand_dst)
             copy_file(brand_dst, tv_dst)
 
-        # Android alternate Lumi legacy icon (Wick-Porcelain Lumi v10, matches ic_lumi_foreground.xml)
-        lumi_svg_p = os.path.join(tmp, "lumi-v10.svg")
-        with open(lumi_svg_p, "w", encoding="utf-8") as f:
-            f.write(LUMI_V10_SVG)
-        lumi_dst = os.path.join(ROOT, "tv", "app", "src", "mobile", "res", "mipmap-xxxhdpi", "ic_lumi.png")
-        os.makedirs(os.path.dirname(lumi_dst), exist_ok=True)
-        run(["magick", "-background", "none", lumi_svg_p, "-strip", f"PNG32:{lumi_dst}"])
-        print("wrote", os.path.relpath(lumi_dst, ROOT), "192x192 RGBA")
+        # Android alternate Lumi legacy icons (Luminous Lumi in the Beam & Wick-Porcelain Lumi v10)
+        for svg_name, svg_body, png_name in [
+            ("luminous-lumi.svg", LUMINOUS_LUMI_SVG, "ic_luminous_lumi.png"),
+            ("lumi-v10.svg", LUMI_V10_SVG, "ic_lumi.png"),
+        ]:
+            lumi_svg_p = os.path.join(tmp, svg_name)
+            with open(lumi_svg_p, "w", encoding="utf-8") as f:
+                f.write(svg_body)
+            lumi_dst = os.path.join(ROOT, "tv", "app", "src", "mobile", "res", "mipmap-xxxhdpi", png_name)
+            os.makedirs(os.path.dirname(lumi_dst), exist_ok=True)
+            run(["magick", "-background", "none", lumi_svg_p, "-strip", f"PNG32:{lumi_dst}"])
+            print("wrote", os.path.relpath(lumi_dst, ROOT), "192x192 RGBA")
 
         # Transparent Wick-Porcelain Lumi v10 mark for the TV banner (make-brand.py)
         mark_svg_p = os.path.join(tmp, "lumi-banner-mark.svg")

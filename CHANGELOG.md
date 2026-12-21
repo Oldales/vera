@@ -4,6 +4,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
+## Unreleased
+
+- **Luminous Lumi icon option (Android phone and tablet):** Restored the original Lumi-in-the-beam icon (`@mipmap/ic_luminous_lumi`) as **Luminous Lumi** before **Lumi** under **Settings → Look & sound → App logo**, alongside the ticket and roll colour pairs.
+
 ## 2.38.622
 
 - **Shared branding refresh (all platforms):** Replaced the legacy 3D red ticket assets across Windows (`.png`, `.ico`, `.icns`, Discord Rich Presence), iOS (`AppIcon`), and Android (`@mipmap/ic_launcher` adaptive, monochrome, and legacy icons) with a native-rendered Cinema Amber (`#E5A93C`) cardstock ticket on Neutral Film Charcoal (`#09090B`), and removed the stale legacy Android mipmap foreground/monochrome PNGs.

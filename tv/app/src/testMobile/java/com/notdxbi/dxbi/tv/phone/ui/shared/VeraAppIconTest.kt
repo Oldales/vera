@@ -15,10 +15,11 @@ class VeraAppIconTest {
     fun optionsAreUniqueAndContainDefault() {
         val ids = VeraAppIcon.OPTIONS.map { it.id }
         val aliases = VeraAppIcon.OPTIONS.map { it.aliasClassName }
-        assertEquals(12, ids.size)
+        assertEquals(13, ids.size)
         assertEquals(ids.size, ids.toSet().size)
         assertEquals(aliases.size, aliases.toSet().size)
         assertTrue(VeraAppIcon.DEFAULT_ID in ids)
+        assertTrue(ids.indexOf("luminous_lumi") < ids.indexOf("lumi"))
     }
 
     @Test
@@ -87,6 +88,7 @@ class VeraAppIconTest {
         assertEquals(VeraAppIcon.OPTIONS.size, launchers.size)
         val expectedIcons = mapOf(
             "default" to "@mipmap/ic_launcher",
+            "luminous_lumi" to "@mipmap/ic_luminous_lumi",
             "lumi" to "@mipmap/ic_lumi",
             "alt1" to "@mipmap/ic_ticket_red_charcoal",
             "ticket_red_cream" to "@mipmap/ic_ticket_red_cream",
@@ -119,6 +121,10 @@ class VeraAppIconTest {
             assertTrue(ticket, res.resolve("mipmap-xxxhdpi/$ticket.webp").isFile)
             assertTrue(ticket, res.resolve("mipmap-anydpi-v26/$ticket.xml").isFile)
         }
+        assertTrue("ic_luminous_lumi.png", res.resolve("mipmap-xxxhdpi/ic_luminous_lumi.png").isFile)
+        assertTrue("ic_luminous_lumi.xml", res.resolve("mipmap-anydpi-v26/ic_luminous_lumi.xml").isFile)
+        assertTrue("ic_luminous_lumi_foreground.xml", res.resolve("drawable/ic_luminous_lumi_foreground.xml").isFile)
+        assertTrue("ic_luminous_lumi_monochrome.xml", res.resolve("drawable/ic_luminous_lumi_monochrome.xml").isFile)
         assertTrue("ic_lumi.png", res.resolve("mipmap-xxxhdpi/ic_lumi.png").isFile)
         assertTrue("ic_lumi.xml", res.resolve("mipmap-anydpi-v26/ic_lumi.xml").isFile)
         val mainRes = requireNotNull(manifestFile.parentFile?.parentFile).resolve("main/res")

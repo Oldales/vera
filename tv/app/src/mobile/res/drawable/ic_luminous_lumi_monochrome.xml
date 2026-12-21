@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android themed monochrome icon for Luminous Lumi: simplified Lumi dome silhouette + cutout eyes + 4-point beam glint,
+     framed strictly inside the 66dp circular adaptive safe zone (r <= 32dp from center (54, 54)). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 4-point tungsten beam glint -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,26 L57.8,36.2 L68,40 L57.8,43.8 L54,54 L50.2,43.8 L40,40 L50.2,36.2 Z" />
+    <!-- Lumi dome with cutout eyes (corners (32,76) & (76,76) sit at r=31.1dp inside 33dp circle mask) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M32,76 C34,62 42,56 54,56 C66,56 74,62 76,76 Z M45,69.5 A3.8,3.8 0 1,0 45,61.9 A3.8,3.8 0 1,0 45,69.5 Z M63,69.5 A3.8,3.8 0 1,0 63,61.9 A3.8,3.8 0 1,0 63,69.5 Z" />
+</vector>

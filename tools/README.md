@@ -26,4 +26,4 @@ This folder houses Vera's backend Cloudflare Workers, offline catalog/vector pip
   for the name in `vera/brand.json` (needs Pillow; uses the OFL Bricolage Grotesque font in `tv/app/src/mobile/res/font/`).
 - **App icons:** `python3 vera/branding/make-mobile-icons.py` renders `vera/branding/ticket-icon.svg` into Desktop
   (`.png`, `.ico`, `.icns`, Discord presence), iOS (`icon-1024.png`), Android adaptive/legacy icons, and the
-  Wick–Porcelain Lumi picker icon (needs ImageMagick `magick`).
+  Luminous Lumi and Wick–Porcelain Lumi picker icons (needs ImageMagick `magick`).
