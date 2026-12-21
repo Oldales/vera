@@ -220,7 +220,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             "What shows while a stream starts: blurred title backdrop and tungsten beam (Cinema backdrop), classic animated Lumi (Lumi), a star landing above Lumi (Lumi flare), or Lumi hopping and sending her star round a loop and back (Lumi spiral).",
             "", VeraLook.START_SCREEN_STYLES.map { it.first to it.second }, startScreenStyle)
         key == "go.lumiCustomise" -> Setting(key, "link", "Customise Lumi",
-            "Pick Lumi's body colour, flame palette, eyes, smile, and accessory for the Lumi loading screens.",
+            "Choose Lumi’s size, colours, face and accessories for launch, Little Lumi and the Lumi loading screens.",
             "", emptyList(), null)
         key == "look.searchAi" -> Setting(key, "toggle", "Addons' AI lists in Search", "Also ask AI search lists your addons have (such as AIOMetadata's AI Search). They can take 20 seconds or more.", "", emptyList(), veraSearchAi)
         key == "go.customise" -> Setting(key, "link", "Customise Home", "Order and hide Home's rows.", "", emptyList(), null)

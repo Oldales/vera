@@ -11,11 +11,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.toArgb
 import kotlin.math.pow
 
-/**
- * Modular, user-customizable appearance specification for Lumi across all three loading screens.
- * Every slot resolves to a curated Projection Darkroom preset and
- * serializes compactly as `body|flame|eye|smile|accessory` in SharedPreferences.
- */
+/** Five original fields stay first. A single legacy item still writes its original five-field save. */
 @Immutable
 data class LumiAppearance(
     val bodyId: String = LumiCatalog.DEFAULT_BODY,
@@ -23,19 +19,37 @@ data class LumiAppearance(
     val eyeId: String = LumiCatalog.DEFAULT_EYE,
     val smileId: String = LumiCatalog.DEFAULT_SMILE,
     val accessoryId: String = LumiCatalog.DEFAULT_ACCESSORY,
+    val sizeId: String = LumiBodySize.DEFAULT.id,
+    val earsId: String = "none",
+    val eyewearId: String = "none",
 ) {
     val body: LumiBodyPreset get() = LumiCatalog.bodyOf(bodyId)
     val flame: LumiFlamePreset get() = LumiCatalog.flameOf(flameId)
     val eye: LumiEyePreset get() = LumiCatalog.eyeOf(eyeId)
     val smile: LumiSmilePreset get() = LumiCatalog.smileOf(smileId)
     val accessory: LumiAccessoryPreset get() = LumiCatalog.accessoryOf(accessoryId)
+    val bodySize get() = LumiBodySize.of(sizeId)
+    val hasGlasses get() = eyewearId != "none"
+    // A rising gaze otherwise pushes the rims through the band or the Sailor pin.
+    val lowBrim: Boolean get() = hasGlasses && when (accessoryId) {
+        "beret", "nightcap", "sailor", "acorn", "bow", "matinee", "marigold" -> true
+        else -> false
+    }
 
-    val isDefault: Boolean
-        get() = bodyId == LumiCatalog.DEFAULT_BODY &&
-            flameId == LumiCatalog.DEFAULT_FLAME &&
-            eyeId == LumiCatalog.DEFAULT_EYE &&
-            smileId == LumiCatalog.DEFAULT_SMILE &&
-            accessoryId == LumiCatalog.DEFAULT_ACCESSORY
+    fun faceOffsetY(dy: Float, unit: Float = 1f): Float =
+        if (lowBrim) (5f * unit + .35f * dy).coerceIn(3f * unit, 7f * unit) else dy
+
+    val artworkWidth: Float get() = when {
+        accessoryId == "halo" || earsId == "airmail" || earsId == "luna" || earsId == "axolotl" -> 216f
+        accessory.coversWick || earsId == "pip" || accessoryId == "nightcap" -> 200f
+        else -> 180f
+    }
+
+    // The last selected piece wins. Only clear a slot if its artwork occupies the same space.
+    fun withHeadwear(id: String) = copy(accessoryId = id, earsId = if (fits(id, earsId)) earsId else "none")
+    fun withEars(id: String) = copy(earsId = id, accessoryId = if (fits(accessoryId, id)) accessoryId else "none")
+
+    val isDefault get() = this == Default
 
     fun summaryLabel(): String = if (isDefault) {
         "Default"
@@ -45,24 +59,52 @@ data class LumiAppearance(
             if (flameId != LumiCatalog.DEFAULT_FLAME) add(flame.label)
             if (eyeId != LumiCatalog.DEFAULT_EYE) add(eye.label)
             if (smileId != LumiCatalog.DEFAULT_SMILE) add(smile.label)
-            if (accessoryId != LumiCatalog.DEFAULT_ACCESSORY) add(accessory.label)
+            if (sizeId != LumiBodySize.DEFAULT.id) add(bodySize.label)
+            if (accessoryId != "none") add(accessory.label)
+            if (earsId != "none") add(LumiCatalog.earsOf(earsId).label)
+            if (hasGlasses) add(LumiCatalog.eyewearOf(eyewearId).label)
         }.take(3).joinToString(" · ")
     }
 
-    fun serialize(): String = "$bodyId|$flameId|$eyeId|$smileId|$accessoryId"
+    fun serialize(): String {
+        val base = "$bodyId|$flameId|$eyeId|$smileId|"
+        if (sizeId == LumiBodySize.DEFAULT.id) {
+            if (earsId == "none" && !hasGlasses) return base + accessoryId
+            if (accessoryId == "none") {
+                if (earsId == "cat_ears" && !hasGlasses) return base + earsId
+                if (earsId == "none" && eyewearId == "glasses") return base + eyewearId
+            }
+        }
+        return "$base$accessoryId|$sizeId|$earsId|$eyewearId"
+    }
 
     companion object {
         val Default = LumiAppearance()
 
+        // See LumiWardrobeSpec. The high ear and horn silhouettes need a free crown.
+        fun fits(head: String, sides: String): Boolean = when (head) {
+            "none" -> true
+            "halo" -> sides != "lop"
+            "sprout", "seedling", "beret" -> sides == "none" || sides == "airmail" || sides == "axolotl"
+            "bow", "matinee", "marigold" -> sides == "none" || sides == "airmail"
+            else -> sides == "none"
+        }
+
         fun parse(raw: String?): LumiAppearance {
             if (raw.isNullOrBlank()) return Default
             val parts = raw.split('|')
+            val old = parts.getOrNull(4)
+            val hat = LumiCatalog.accessoryOf(old).id
+            val sides = LumiCatalog.earsOf(parts.getOrNull(6) ?: old).id
             return LumiAppearance(
                 bodyId = LumiCatalog.bodyOf(parts.getOrNull(0)).id,
                 flameId = LumiCatalog.flameOf(parts.getOrNull(1)).id,
                 eyeId = LumiCatalog.eyeOf(parts.getOrNull(2)).id,
                 smileId = LumiCatalog.smileOf(parts.getOrNull(3)).id,
-                accessoryId = LumiCatalog.accessoryOf(parts.getOrNull(4)).id,
+                accessoryId = hat,
+                sizeId = LumiBodySize.of(parts.getOrNull(5)).id,
+                earsId = if (fits(hat, sides)) sides else "none",
+                eyewearId = LumiCatalog.eyewearOf(parts.getOrNull(7) ?: old).id,
             )
         }
     }
@@ -298,7 +340,6 @@ object LumiCatalog {
     val ACCESSORIES = listOf(
         LumiAccessoryPreset("none", "None"),
         LumiAccessoryPreset("sprout", "Sprout"),
-        LumiAccessoryPreset("cat_ears", "Cat ears"),
         LumiAccessoryPreset("beret", "Director"), // Preserve the original saved beret ID.
         LumiAccessoryPreset("nightcap", "Nightcap"),
         LumiAccessoryPreset(
@@ -309,15 +350,38 @@ object LumiCatalog {
             "acorn", "Acorn", fittedCrownLift = 9f,
             crownStiffness = 0.81f, crownPivot = -62f, crownHeight = 22f,
         ),
-        LumiAccessoryPreset("glasses", "Glasses"),
         LumiAccessoryPreset("halo", "Halo"),
         LumiAccessoryPreset("bow", "Ribbon"),
+        LumiAccessoryPreset("seedling", "Seedling"),
+        LumiAccessoryPreset("matinee", "Matinée"),
+        LumiAccessoryPreset("marigold", "Marigold"),
+    )
+
+    val EARS = listOf(
+        LumiAccessoryPreset("none", "None"),
+        LumiAccessoryPreset("cat_ears", "Cat ears"),
+        LumiAccessoryPreset("catnap", "Catnap"),
+        LumiAccessoryPreset("lop", "Lop"),
+        LumiAccessoryPreset("biscuit", "Biscuit"),
+        LumiAccessoryPreset("pip", "Pip"),
+        LumiAccessoryPreset("hifi", "Hi-fi"),
+        LumiAccessoryPreset("axolotl", "Axolotl"),
+        LumiAccessoryPreset("airmail", "Airmail"),
+        LumiAccessoryPreset("luna", "Luna"),
+    )
+
+    val EYEWEAR = listOf(
+        LumiAccessoryPreset("none", "None"),
+        LumiAccessoryPreset("glasses", "Glasses"),
+        LumiAccessoryPreset("bookworm", "Bookworm"),
     )
 
     fun bodyOf(id: String?): LumiBodyPreset = BODIES.firstOrNull { it.id == id } ?: BODIES[0]
     fun flameOf(id: String?): LumiFlamePreset = FLAMES.firstOrNull { it.id == id } ?: FLAMES[0]
     fun eyeOf(id: String?): LumiEyePreset = EYES.firstOrNull { it.id == id } ?: EYES[0]
     fun smileOf(id: String?): LumiSmilePreset = SMILES.firstOrNull { it.id == id } ?: SMILES[0]
+    fun earsOf(id: String?) = EARS.firstOrNull { it.id == id } ?: EARS[0]
+    fun eyewearOf(id: String?) = EYEWEAR.firstOrNull { it.id == id } ?: EYEWEAR[0]
     fun accessoryOf(id: String?): LumiAccessoryPreset = ACCESSORIES.firstOrNull { it.id == id } ?: ACCESSORIES[0]
 }
 
@@ -333,23 +397,27 @@ internal class LumiStageArt(
     /** Where the body's bottom sits; the classic stages stand Lumi on the bottom edge. */
     baseLine: Float = height - width / 136f,
     closeUp: Boolean = false,
+    body: LumiBodyPreset = appearance.body,
+    glint: Color? = null,
 ) {
+    private val bodySize = appearance.bodySize
     private val headwear = appearance.accessory
     private val tiltedHat = headwear.wickInFront
-    private val costume = LumiCostume(appearance)
+    private val costume = LumiCostume(appearance, body)
     val unit = width / 136f
     private val amber = appearance.flameId == LumiCatalog.DEFAULT_FLAME
     val halo = appearance.accessoryId == "halo"
     private val art = LumiArtwork(
+        bodySize = bodySize,
         showWick = !headwear.coversWick,
         closeUp = closeUp,
-        ivory = appearance.body.swatch.toArgb(),
+        ivory = body.swatch.toArgb(),
         widthDp = width / density,
-        shadow = if (appearance.bodyId == LumiCatalog.DEFAULT_BODY) 0x7B654F else appearance.body.shadow.toArgb(),
-        starCore = if (amber) null else appearance.flame.core.toArgb(),
-        amber = (if (amber) VeraTokens.BrandAmber else appearance.flame.outer).toArgb(),
-        ink = appearance.body.eyeInk.toArgb(),
-        outline = if (appearance.body.darkBody) appearance.body.outline.toArgb() else null,
+        shadow = if (appearance.bodyId == LumiCatalog.DEFAULT_BODY) 0x7B654F else body.shadow.toArgb(),
+        starCore = if (amber || glint != null) null else appearance.flame.core.toArgb(),
+        amber = (glint ?: if (amber) VeraTokens.BrandAmber else appearance.flame.outer).toArgb(),
+        ink = body.eyeInk.toArgb(),
+        outline = if (body.darkBody) body.outline.toArgb() else null,
     )
     val dotEyes = appearance.eyeId == LumiCatalog.DEFAULT_EYE
     val simpleSmile = appearance.smileId == LumiCatalog.DEFAULT_SMILE
@@ -358,7 +426,7 @@ internal class LumiStageArt(
     val crownY = baseY - 66f * unit
     val eyeY = baseY - 33f * unit
     val eyeOffset = 25f * unit
-    val eyeRadius = if (dotEyes) 8.35f * unit else 25f * width / 320f
+    val eyeRadius = if (dotEyes || appearance.lowBrim) 8.35f * unit else 25f * width / 320f
     val mouthY = eyeY + 6.4f * unit
 
     fun drawBody(
@@ -373,7 +441,8 @@ internal class LumiStageArt(
         val swing = if (calm) 0f else motion
         val warmth = if (amber) scale else 0f
         costume.behind(canvas, swing)
-        art.drawBody(canvas, tipAlpha = warmth, tiltedHat = tiltedHat)
+        if (bodySize == LumiBodySize.DEFAULT) art.drawBody(canvas, tipAlpha = warmth, tiltedHat = tiltedHat)
+        else art.drawSoftBody(canvas, 13f, -81f, 1f, warmth, tiltedHat)
         costume.front(canvas, clock, calm, swing, sx, sy)
         if (tiltedHat) art.drawFrontWick(canvas, 13f, -81f, warmth)
         if (scale > 0f) {
@@ -404,7 +473,7 @@ internal class LumiStageArt(
         val tipAlpha = if (amber && !halo) pose.tip else 0f
         val motion = if (calm) 0f else pose.flop
         // The model sheet places freckles relative to the face, below the rising cheeks.
-        val markOffset = faceOffset - 5f * pose.cheeks - 1.7f * 0.53f
+        val markOffset = faceOffset - 5f * pose.cheeks - 1.7f * bodySize.cheeks
         onFace(canvas) {
             costume.behind(canvas, motion)
             art.drawSoftBody(canvas, pose.wickX, pose.wickY, pose.puff, tipAlpha, tiltedHat)
@@ -423,15 +492,16 @@ internal class LumiStageArt(
     }
 
     /** Spiral shares the model sheet contour with Flare. The star has its own transform. */
-    fun drawBodyPose(canvas: android.graphics.Canvas, pose: LumiSpiralChoreo.Pose, clock: Float, calm: Boolean) {
+    fun drawBodyPose(canvas: android.graphics.Canvas, pose: LumiSpiralChoreo.Pose, clock: Float, calm: Boolean, softness: Float = 1f) {
         val swing = if (calm) 0f else pose.hatMotion
         val warmth = if (amber && !halo) pose.tipAlpha else 0f
         val x = 13f + pose.bend
         val y = -81f + pose.wickDy
         onFace(canvas) {
-            costume.behind(canvas, swing)
-            art.drawSoftBody(canvas, x, y, pose.puff, warmth, tiltedHat, pose.round, pose.drop, pose.flick)
-            costume.front(canvas, clock, calm, swing, pose.sx, pose.sy, pose.faceY - 5f * pose.cheeks - 1.7f * 0.53f)
+            val hop = if (calm) null else pose
+            costume.behind(canvas, swing, hop)
+            art.drawSoftBody(canvas, x, y, pose.puff, warmth, tiltedHat, pose.round, pose.drop, pose.flick, softness)
+            costume.front(canvas, clock, calm, swing, pose.sx, pose.sy, pose.faceY - 5f * pose.cheeks - 1.7f * bodySize.cheeks, hop)
             if (tiltedHat) art.drawFrontWick(canvas, x, y, warmth, pose.flick)
         }
     }
@@ -440,12 +510,14 @@ internal class LumiStageArt(
     fun drawFacePose(
         canvas: android.graphics.Canvas, cheeks: Float, lids: Float, joy: Float, wonder: Float,
         gazeX: Float, frown: Boolean,
+        settled: Float = 0f, concern: Float = 0f, curious: Boolean = false,
+        drawEyes: Boolean = dotEyes, drawMouth: Boolean = simpleSmile,
     ) {
-        if (!dotEyes && !simpleSmile) return
+        if (!drawEyes && !drawMouth) return
         val save = canvas.save()
         canvas.translate(cx, eyeY)
         canvas.scale(unit, unit)
-        art.drawSoftFace(canvas, lids, joy, wonder, cheeks, gazeX, frown, drawEyes = dotEyes, drawMouth = simpleSmile)
+        art.drawSoftFace(canvas, lids, joy, wonder, cheeks, gazeX, frown, drawEyes, drawMouth, settled, concern, curious)
         canvas.restoreToCount(save)
     }
 

@@ -8,7 +8,7 @@ import kotlin.math.sin
 /** First Star landing study (flare-star.html). One reusable pose per drawing surface.
  * Times are seconds. Body offsets are in artwork units, flight coordinates in pixels.
  */
-internal class LumiFlarePose {
+internal class LumiFlarePose(private val bodySize: LumiBodySize = LumiBodySize.DEFAULT) {
     companion object {
         const val REVEAL = 1.945f
         const val DROP = 2.23f
@@ -69,7 +69,9 @@ internal class LumiFlarePose {
         val hide = peak(t, 1.72f, 1.93f, 2.15f, 2.43f)
         val rise = peak(t, 2.08f, 2.48f, 2.62f, 2.86f)
         val flinch = peak(t, 1.69f, 1.87f, 1.92f, 2.32f)
-        val force = hit * 0.073f - rebound * 0.023f
+        // A softer body gives more on contact. Keep the catch and gaze on the flare clock.
+        val give = (1f - .009f * (bodySize.firmness - 50f)) / 1.135f
+        val force = (hit * 0.073f - rebound * 0.023f) * give
         val breath = if (calm) 0f else 0.5f - 0.5f * cos(t * (2f * PI.toFloat() / 3.6f))
         sx = lerpF(1f + 0.008f * breath - 0.035f * (1f - enter) + 0.049f * flinch - 0.016f * rise + force * 0.84f, 0.965f, dip)
         sy = lerpF(1f - 0.007f * breath + 0.014f * (1f - enter) - 0.069f * flinch + 0.019f * rise - force, 1.014f, dip)
@@ -83,8 +85,8 @@ internal class LumiFlarePose {
         bend = if (fitted) 0f else -1.3f * rise + 2.1f * ripple
         wickDy = if (fitted) 0f else 2.3f * peak(sec, 0f, 0.067f, 0.072f, 0.198f) - 0.83f * rebound
         tip = ramp(t, 2.70f, 2.94f) * (1f - dip)
-        cheeks = hit * 0.33f + joy * 0.30f
-        puff = 1f + 0.23f * hit
+        cheeks = (hit * 0.33f + joy * 0.30f) * (bodySize.cheeks / 0.53f)
+        puff = 1f + 0.23f * hit * give
         flop = 0.34f * flinch - 0.46f * rise + 1.38f * ripple
         faceY = 0.76f * hit - 0.45f * rebound
         stretch = 1f + 0.085f * peak(t, 2.41f, 2.76f, 2.79f, LAND) - 0.046f * hit + 0.012f * rebound

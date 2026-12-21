@@ -10,7 +10,10 @@ import kotlin.math.max
 import kotlin.math.sin
 
 /** Classic Lumi, in artwork units from the resting base. The stage owns and reuses one pose. */
-internal class LumiPeek(private val hat: LumiAccessoryPreset) {
+internal class LumiPeek(
+    private val hat: LumiAccessoryPreset,
+    private val bodySize: LumiBodySize = LumiBodySize.DEFAULT,
+) {
     companion object {
         const val SETTLED_S = 1.82f
         const val STAR_SCALE = 0.86f
@@ -33,7 +36,7 @@ internal class LumiPeek(private val hat: LumiAccessoryPreset) {
         extraSX: Float = 1f, extraSY: Float = 1f,
     ) {
         val p = pose
-        sampleSpiralHop(t - 440f, p)
+        sampleSpiralHop(t - 440f, p, bodySize)
         val peek = easeOutCubic(t / 350f)
         val ready = fade(t, 520f, 770f)
         val focus = pulse(t, 90f, 365f, 675f, 952f)

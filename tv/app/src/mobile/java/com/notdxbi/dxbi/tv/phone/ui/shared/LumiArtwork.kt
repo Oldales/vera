@@ -34,7 +34,9 @@ internal class LumiArtwork(
     starCore: Int? = null,
     private val showWick: Boolean = true,
     closeUp: Boolean = false,
+    bodySize: LumiBodySize = LumiBodySize.DEFAULT,
 ) {
+    private val size = bodySize.cheeks
     private fun paint(argb: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = argb }
 
     private val body = paint(ivory)
@@ -129,7 +131,7 @@ internal class LumiArtwork(
         rim?.let { canvas.drawPath(dome, it) }
     }
 
-    /** Model sheet at 53% cheeks. Only launch blends from the system splash silhouette. */
+    /** Model sheet 11. Only launch blends from the system splash silhouette. */
     fun drawSoftBody(
         canvas: Canvas, x: Float, y: Float, puff: Float, tipAlpha: Float, tiltedHat: Boolean,
         round: Float = 0f, drop: Float = 0f, flick: Float = 0f, softness: Float = 1f,
@@ -138,12 +140,12 @@ internal class LumiArtwork(
             drawBody(canvas, tipAlpha = tipAlpha)
             return
         }
-        val cheek = 63.5f + 0.53f * (7.6f + 1.86f * puff) - 1.2f * round
-        val cy = -14.2f - 4f * round - 0.53f * (3.4f + 1.05f * puff)
+        val cheek = 63.5f + size * (7.6f + 1.86f * puff) - 1.2f * round
+        val cy = -14.2f - 4f * round - size * (3.4f + 1.05f * puff)
         // Mirror both handles about the join so the cheek flows smoothly into the belly.
-        val joinX = 51.59f - 5f * round
+        val joinX = 50f + 3f * size - 5f * round
         val joinY = -1.5f + 0.596f * drop - 0.68f * round
-        val dx = 10.59f + round
+        val dx = 9f + 3f * size + round
         val dy = 2.1f + 3.5f * round
         val bottom = 0.5f + drop
         // Split the splash sides at their midpoints and express its lower quadratics as
@@ -201,6 +203,7 @@ internal class LumiArtwork(
     fun drawSoftFace(
         canvas: Canvas, lids: Float, joy: Float, wonder: Float, cheeks: Float, gazeX: Float,
         frown: Boolean, drawEyes: Boolean, drawMouth: Boolean,
+        settled: Float = 0f, concern: Float = 0f, curious: Boolean = false,
     ) {
         if (drawEyes) for (side in -1..1 step 2) {
             val save = canvas.save()
@@ -232,7 +235,7 @@ internal class LumiArtwork(
                 canvas.scale(stretch, 1f)
                 expression.rewind()
                 expression.moveTo(-span / stretch, 0f)
-                expression.quadTo(0f, (-1.8f - 6.7f * joy) * eased * eased, span / stretch, 0f)
+                expression.quadTo(0f, (-1.8f - 6.7f * joy + 7.6f * settled) * eased * eased, span / stretch, 0f)
                 line.strokeWidth = 2f * h
                 canvas.drawPath(expression, line)
             }
@@ -243,6 +246,23 @@ internal class LumiArtwork(
             expression.rewind()
             expression.moveTo(-8.2f, 11f)
             expression.quadTo(0f, 3f, 8.2f, 11f)
+            line.strokeWidth = 4.25f
+            canvas.drawPath(expression, line)
+            return
+        }
+        if (concern > 0f || settled > 0f) {
+            // Keep a single smile stroke as the cheeks relax or the corners turn down.
+            fun point(start: Float, rest: Float, worried: Float) =
+                lerpF(lerpF(start, rest, settled), worried, concern)
+            val rx = point(8.2f, 6.5f, 6.7f)
+            val cx = point(4.428f, 3.1f, 3.5f)
+            expression.rewind()
+            expression.moveTo(-rx, point(6.4f, 7f, 10.6f))
+            expression.cubicTo(
+                -cx, point(14.3f + 2f * joy, 12.3f, 5.6f),
+                cx, point(14.4f + 2f * joy, 12.3f, 5.6f),
+                rx, point(5.65f, 7f, 10.6f),
+            )
             line.strokeWidth = 4.25f
             canvas.drawPath(expression, line)
             return
@@ -262,8 +282,8 @@ internal class LumiArtwork(
             rx, lerpF(5.65f, 7.8f, flat),
         )
         val save = canvas.save()
-        canvas.scale(1f, lerpF(1f, 5.15f / 3.9f, open), 0f, 7.8f)
-        line.strokeWidth = lerpF(4.25f, 7.8f, open)
+        canvas.scale(1f, lerpF(1f, if (curious) 3.15f / 2.95f else 5.15f / 3.9f, open), 0f, 7.8f)
+        line.strokeWidth = lerpF(4.25f, if (curious) 5.9f else 7.8f, open)
         canvas.drawPath(expression, line)
         canvas.restoreToCount(save)
     }

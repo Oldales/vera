@@ -86,7 +86,11 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **Icons:** Search Mood and Genre icon art lives in `tools/icons/vera-icons.js`. Run `python3 tools/icons/icons2kt.py`
   after editing it (`--check` verifies `SearchIconArtwork.kt`).
 - **Lumi** (the mascot) and its loading screens follow [DESIGN.md](DESIGN.md). `LumiLaunchTest` and `LumiPeekTest`
-  pin the timings; keep `LumiArtwork.kt`, `VeraLaunchIntro.kt` and `vera_splash_lumi.xml` in step.
+  pin the timings. Keep `LumiArtwork.kt`, `VeraLaunchIntro.kt` and `vera_splash_lumi.xml` in step.
+  `LumiAppearance` reads both five-field and eight-field looks. Use `withHeadwear` and `withEars` to resolve
+  overlaps. Eyewear stays independent. `LumiPortrait` shares the loading artwork with launch and Little Lumi.
+  Check the five sizes and the compact gestures with `LumiWardrobeTest`, `LumiMarkPhysicsTest` and the matching
+  proofs in `vera/proofs/LumiWardrobeSpec.lean` and `vera/proofs/LumiMarkSpec.lean`.
 
 ### Compose traps seen here
 
