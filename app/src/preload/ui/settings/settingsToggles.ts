@@ -16,7 +16,7 @@ export function setupCheckUpdatesButton(): void {
             if (btn) btn.style.pointerEvents = "none";
             // Checked here, in the page: the main process has no page to show the update popup on,
             // so a check there failed with "check your internet connection" whenever an update existed
-            if (ipcRenderer.sendSync(IPC_CHANNELS.AUTO_UPDATE_AVAILABLE)) ipcRenderer.send(IPC_CHANNELS.AUTO_UPDATE_CHECK, true);
+            if (await ipcRenderer.invoke(IPC_CHANNELS.AUTO_UPDATE_AVAILABLE).catch((err) => { console.warn("[AutoUpdate] availability check failed:", err); return false; })) ipcRenderer.send(IPC_CHANNELS.AUTO_UPDATE_CHECK, true);
             else await Updater.checkForUpdates(true).catch(() => false);
             if (btn) btn.style.pointerEvents = "all";
         });
@@ -38,6 +38,12 @@ export function setupCheckUpdatesOnStartupToggle(): void {
 export function setupDiscordRpcToggle(): void {
     Helpers.waitForElm('#discordrichpresence').then(() => {
         const toggle = document.getElementById("discordrichpresence");
+        // No Discord application id configured (VERA_DISCORD_CLIENT_ID): hide the whole option
+        if (!DiscordPresence.available()) {
+            const row = toggle?.closest(".option-vFOAS") as HTMLElement | null;
+            if (row) row.style.display = "none";
+            return;
+        }
         toggle?.addEventListener("click", async () => {
             toggle.classList.toggle(CLASSES.CHECKED);
             const isChecked = toggle.classList.contains(CLASSES.CHECKED);
@@ -79,7 +85,7 @@ export function setupGpuDropdown() {
             await alertAPI.showAlert(
                 "info",
                 "Restart Required",
-                "Your hardware acceleration settings have been saved. Please restart dx.bi to apply the changes.",
+                "Your hardware acceleration settings have been saved. Please restart Vera to apply the changes.",
                 ["OK"]
             );
         });
@@ -142,8 +148,8 @@ function setupPathInput(elementId: string, storageKey: string, playerName: strin
         });
     }).catch(() => {});
 }
-// "Play videos with mpv": dx.bi's own player (mpv behind the page), or the browser's. Only shown
-// where dx.bi has mpv; the change applies after a restart.
+// "Play videos with mpv": Vera's own player (mpv behind the page), or the browser's. Only shown
+// where Vera has mpv; the change applies after a restart.
 export function setupMpvPlayerToggle(): void {
     Helpers.waitForElm('#enableTransparentThemes').then(() => {
         let status: { available: boolean; enabled: boolean };
@@ -162,14 +168,14 @@ export function setupMpvPlayerToggle(): void {
         </div>
     </div>
 </div>
-<p style="color:rgb(204, 204, 204);">mpv plays every format as it is (HEVC, Dolby Vision, AV1, DTS, TrueHD, embedded subtitles) with hardware decoding, like Stremio's own app. Switch it off to use the browser's player instead. Opening streams in VLC or mpv as separate apps is the External player setting below. Applies after restarting dx.bi.</p>`;
+<p style="color:rgb(204, 204, 204);">mpv plays every format as it is (HEVC, Dolby Vision, AV1, DTS, TrueHD, embedded subtitles) with hardware decoding, like Stremio's own app. Switch it off to use the browser's player instead. Opening streams in VLC or mpv as separate apps is the External player setting below. Applies after restarting Vera.</p>`;
         option.insertAdjacentHTML("beforebegin", html);
         const toggle = document.getElementById("dxbiMpvPlayer");
         toggle?.addEventListener("click", () => {
             toggle.classList.toggle(CLASSES.CHECKED);
             const on = toggle.classList.contains(CLASSES.CHECKED);
             ipcRenderer.send(IPC_CHANNELS.MPV_SET_ENABLED, on);
-            alertAPI.showAlert("info", "Video player changed", "Restart dx.bi to use the new player.", ["OK"]);
+            alertAPI.showAlert("info", "Video player changed", "Restart Vera to use the new player.", ["OK"]);
         });
     }).catch(() => {});
 }

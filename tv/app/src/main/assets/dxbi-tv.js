@@ -1,132 +1,980 @@
-// dx.bi TV — Copyright (C) 2026 dx.bi. GNU General Public License, version 3 or later (see LICENSE).
-// dx.bi TV: runs in web.stremio.com before the page's own scripts. It stands in for Stremio Enhanced
-// (the plugin API dx.bi expects), loads the built-in dx.bi plugin, fits the page to a TV, and hands
-// every stream to the app's native player, keeping Stremio's watch progress in step.
+// GENERATED from vera/bridge/* by `node vera/sync-modules.mjs` — edit vera/bridge/*, not this file.
 (function () {
   "use strict";
-  if (window.__dxbiTv) return;
-  // Every call to the app carries this launch's token (the app writes it in here): the app's
-  // bridge is visible to every frame, embedded trailers included, but only this page knows it
-  const TOKEN = "__DXBI_TV_TOKEN__";
-  const bridge = window.DxbiTV;
-  if (!bridge) return;
-  const native = {
-    pluginSource: () => bridge.pluginSource(TOKEN),
-    getSettings: (plugin) => bridge.getSettings(TOKEN, plugin),
-    saveSetting: (plugin, key, valueJson) => bridge.saveSetting(TOKEN, plugin, key, valueJson),
-    play: (json) => bridge.play(TOKEN, json),
-    activePlayback: () => bridge.activePlayback(TOKEN),
-    takePendingClose: () => bridge.takePendingClose(TOKEN),
-    openExternal: (url) => bridge.openExternal(TOKEN, url),
-    control: (command) => bridge.control(TOKEN, JSON.stringify(command)),
-    findServers: () => bridge.findServers(TOKEN),
-    torrentUrl: (json) => (bridge.torrentUrl ? bridge.torrentUrl(TOKEN, json) : ""),
-    // (an older app has no question to ask: null)
-    askTorrent: () => (bridge.askTorrent ? new Promise((resolve) => { tv.torrentAnswer = (n) => { tv.torrentAnswer = null; resolve(n); }; bridge.askTorrent(TOKEN); }) : Promise.resolve(null)),
-    deviceInfo: () => { try { return JSON.parse(bridge.deviceInfo ? bridge.deviceInfo(TOKEN) : "{}"); } catch (_) { return {}; } },
-    utcOffset: () => { try { return bridge.utcOffset ? bridge.utcOffset(TOKEN) : null; } catch (_) { return null; } },
-  };
+  /* VERA:MODULE vera/bridge/contract.js */
+// Single source of truth for the Vera JS <-> Native Engine Bridge contract.
+// Shared by vera/bridge/* modules, target bundle builders, and cross-platform contract tests
+// covering Android (Bridge.kt, MainActivity.kt, Engine.kt) and iOS (Page.swift, Stremio.swift).
 
-  const PLUGIN = "dxbi.plugin.js";
-  const tv = (window.__dxbiTv = {});
-  // problem reports (the plugin's `report`) add these
-  tv.deviceInfo = () => native.deviceInfo();
-  // the device clock's offset from UTC in minutes (the plugin's deviceClock)
-  tv.utcOffset = () => native.utcOffset();
-  // the app plays the intro film itself (Intro.kt): the plugin's splash stays out of the way
-  tv.nativeIntro = true;
+const BRIDGE_VERSION = 1;
 
-  // ---------------------------------------------------------------------------
-  // Fit the page to the TV: lay it out 1280 CSS pixels wide (a 10-foot size on any screen). A phone
-  // held upright gets a 600-pixel-wide page instead, which Stremio and dx.bi lay out as a column.
-  // ---------------------------------------------------------------------------
-  const PHONE = (() => { try { return !!bridge.isPhone(); } catch (_) { return false; } })();
-  tv.phone = PHONE;
-  // (Android phones download torrents themselves, with dx.bi's torrent engine: Downloads.kt. An
-  // iPhone has no engine, so no torrentUrl)
-  tv.torrentDownloads = PHONE && !!bridge.torrentUrl;
-  // Words written for a TV, as a phone shows them
-  // (and words written for a computer, as a TV or phone shows them: settings said "on this PC only")
-  const forDevice = (text) => {
-    if (typeof text !== "string") return text;
-    const own = PHONE ? "this phone" : "this TV";
-    text = text.replace(/\bthis PC\b/g, own).replace(/\bthis computer\b/g, own);
-    if (!PHONE) return text;
-    return text.replace(/ On a TV, only[^.]*\./, "").replace(/\bthis TV's\b/g, "this phone's").replace(/\bthis TV\b/g, "this phone")
-      .replace(/\bdx\.bi TV\b/g, "dx.bi").replace(/under your profile menu → /g, "in Profile → ").replace(/in your profile menu\b/g, "in Profile");
-  };
-  const upright = () => PHONE && window.screen && screen.height > screen.width;
-  let VIEWPORT = "width=1280, user-scalable=no";
-  function fitViewport() {
-    // Upright, a phone is laid out at its own width, so everything is the size Android apps are.
-    // Marked from the screen, not the page: the keyboard opening makes the page look sideways.
-    // (a phone on its side too: 1280 pixels across made everything tiny there)
-    VIEWPORT = PHONE ? "width=device-width, initial-scale=1, user-scalable=no" : "width=1280, user-scalable=no";
-    document.documentElement.classList.toggle("dx-phone", PHONE);
-    document.documentElement.classList.toggle("dx-upright", upright());
-    let meta = document.querySelector('meta[name="viewport"]');
-    if (!meta) {
-      if (!document.head) return;
-      meta = document.createElement("meta");
-      meta.name = "viewport";
-      document.head.append(meta);
+/**
+ * Stremio's 5 focus Ctx sync actions (stremio-web src/App/App.js).
+ * Hidden WebViews on Android Phone / iOS never receive window focus, so Vera triggers these
+ * explicitly on foreground resume via coreHub.resumeSync() / engine op "resumeSync".
+ */
+const CORE_RESUME_SYNC_ACTIONS = Object.freeze([
+  Object.freeze({ name: "PullAddonsFromAPI", action: Object.freeze({ action: "Ctx", args: Object.freeze({ action: "PullAddonsFromAPI" }) }) }),
+  Object.freeze({ name: "PullUserFromAPI", action: Object.freeze({ action: "Ctx", args: Object.freeze({ action: "PullUserFromAPI", args: Object.freeze({}) }) }) }),
+  Object.freeze({ name: "SyncLibraryWithAPI", action: Object.freeze({ action: "Ctx", args: Object.freeze({ action: "SyncLibraryWithAPI" }) }) }),
+  Object.freeze({ name: "PullNotifications", action: Object.freeze({ action: "Ctx", args: Object.freeze({ action: "PullNotifications" }) }) }),
+  Object.freeze({ name: "RemoteConfig", action: Object.freeze({ action: "Ctx", args: Object.freeze({ action: "RemoteConfig", args: Object.freeze({ action: "Pull" }) }) }) }),
+]);
+
+/**
+ * Core events indicating an account/session transition that requires resetting cached snapshots
+ * and waking the plugin's account watcher.
+ */
+const VERA_ACCOUNT_EVENTS = Object.freeze([
+  "UserLoggedOut",
+  "SessionDeleted",
+  "UserAuthenticated",
+  "ProfilePushedToStorage",
+]);
+const VERA_ACCOUNT_EVENT_LIST = VERA_ACCOUNT_EVENTS;
+
+/**
+ * Native host bridge methods exposed on window.DxbiTV by Android (Bridge.kt) and iOS (Page.swift).
+ * `android` / `ios` record which native hosts implement each method.
+ */
+const HOST_METHODS = Object.freeze({
+  pluginSource: Object.freeze({ android: true, ios: true }),
+  getSettings: Object.freeze({ android: true, ios: true }),
+  saveSetting: Object.freeze({ android: true, ios: true }),
+  play: Object.freeze({ android: true, ios: true }),
+  activePlayback: Object.freeze({ android: true, ios: true }),
+  takePendingClose: Object.freeze({ android: true, ios: true }),
+  control: Object.freeze({ android: true, ios: true }),
+  openExternal: Object.freeze({ android: true, ios: true }),
+  toast: Object.freeze({ android: true, ios: true }),
+  engine: Object.freeze({ android: true, ios: true }),
+  findServers: Object.freeze({ android: true, ios: true }),
+  deviceInfo: Object.freeze({ android: true, ios: true }),
+  utcOffset: Object.freeze({ android: true, ios: true }),
+  isPhone: Object.freeze({ android: true, ios: true }),
+  version: Object.freeze({ android: true, ios: true }),
+  veraProbeStream: Object.freeze({ android: true, ios: true }),
+  // Android-only host capabilities (optional on iOS; host adapter degrades gracefully)
+  torrentUrl: Object.freeze({ android: true, ios: false }),
+  askTorrent: Object.freeze({ android: true, ios: false }),
+  dismissTorrent: Object.freeze({ android: true, ios: false }),
+  veraPendingProblems: Object.freeze({ android: true, ios: false }),
+  veraProblemQueued: Object.freeze({ android: true, ios: false }),
+  veraProblemsQueued: Object.freeze({ android: true, ios: false }),
+  veraProblemAccount: Object.freeze({ android: true, ios: false }),
+  veraCheckUpdates: Object.freeze({ android: true, ios: false }),
+  veraVoiceSearch: Object.freeze({ android: true, ios: false }),
+  rankSearch: Object.freeze({ android: true, ios: false }),
+  veraOfferOtherApp: Object.freeze({ android: true, ios: false }),
+  veraNextEnd: Object.freeze({ android: true, ios: false }),
+  veraResumeFallback: Object.freeze({ android: true, ios: false }),
+  veraNetBudget: Object.freeze({ android: true, ios: false }),
+  veraFetch: Object.freeze({ android: true, ios: false }),
+  veraFetchCancel: Object.freeze({ android: true, ios: false }),
+  veraNativeSkips: Object.freeze({ android: true, ios: false }),
+  // iOS-only host capabilities (Android pages can reach http:// LAN servers directly)
+  serverUp: Object.freeze({ android: false, ios: true }),
+});
+
+/**
+ * RPC ops accepted by window.__dxbiEngine.handle({ id, op, args, at }).
+ */
+const ENGINE_OPS = Object.freeze([
+  "veraSearch",
+  "watch",
+  "get",
+  "load",
+  "unload",
+  "dispatch",
+  "loadRange",
+  "library",
+  "watched",
+  "videoWatched",
+  "dismiss",
+  "addonInstall",
+  "addonUninstall",
+  "addonFromUrl",
+  "updateSettings",
+  "signIn",
+  "signOut",
+  "play",
+  "veraResume",
+  "dx",
+  "route",
+  "veraPing",
+  "veraTimings",
+  "resumeSync",
+  "go",
+  "settings",
+  "saveSetting",
+]);
+
+/**
+ * Message types pushed from JS engine to native (Engine.kt / Page.swift).
+ */
+const ENGINE_OUTBOUND_TYPES = Object.freeze([
+  "reply",
+  "state",
+  "ready",
+  "event",
+  "addons",
+  "rules",
+  "gone",
+]);
+
+/**
+ * Native -> JS callbacks invoked by MainActivity.kt / Bridge.kt / Page.swift / Stremio.swift.
+ */
+const NATIVE_TO_JS_CALLBACKS = Object.freeze({
+  tv: Object.freeze([
+    "onProgress",
+    "playerClosed",
+    "onPartyTick",
+    "back",
+    "cancelNext",
+    "playerShown",
+    "torrentAnswer",
+    "onVoiceResult",
+    "probeDone",
+    "fetchDone",
+    "serversFound",
+  ]),
+  engine: Object.freeze([
+    "handle",
+    "veraResendSideChannels",
+  ]),
+  plugin: Object.freeze([
+    "partyLeave",
+  ]),
+});
+
+/**
+ * Plugin APIs on window.__dxbi required by the mobile engine and playback bridge.
+ */
+const PLUGIN_PHONE_API = Object.freeze([
+  "billboard",
+  "myList",
+  "forYou",
+  "airing",
+  "layout",
+  "viewers",
+  "reviews",
+  "streams",
+  "play",
+  "veraVerdict",
+  "veraDecide",
+  "veraRules",
+  "veraRulesSnapshot",
+  "veraTitle",
+  "veraKeep",
+  "veraNextUp",
+]);
+
+/**
+ * Plugin methods whose return values must pass through the Kids/hidden title filter (veraKeep).
+ */
+const VERA_FILTERED_DX_METHODS = Object.freeze([
+  "phone.billboard",
+  "phone.veraUpgradeBillboard",
+  "phone.veraBillboardLater",
+  "phone.myList",
+  "phone.airing",
+  "phone.veraAiringLater",
+  "phone.forYou",
+  "phone.veraNewForYou",
+  "phone.veraMoodRows",
+  "phone.veraMoodSeeds",
+]);
+
+/**
+ * Plugin and engine APIs on window.__dxbi / window.__dxbi.phone / window.__dxbiEngine
+ * accessed by vera/bridge/playback.js through vera/bridge/plugin-adapter.js.
+ */
+const PLUGIN_PLAYBACK_API = Object.freeze({
+  viewer: Object.freeze([
+    "veraViewer",
+    "veraResumeGeneration",
+    "veraResumeAccount",
+    "phone.viewers",
+    "phone.veraCalledOff",
+  ]),
+  resume: Object.freeze([
+    "veraResumePlaying",
+    "veraResumeRouteFailed",
+    "veraResumeRouteBrief",
+  ]),
+  streams: Object.freeze([
+    "veraStreamChoices",
+    "veraStreamOrder",
+    "veraStreamTraits",
+    "veraStreamRates",
+    "veraTraitsOfLabel",
+    "veraResolvedUrl",
+    "veraStreamMime",
+    "veraQualityLink",
+    "veraLinkVerdict",
+    "veraRetried",
+    "veraPlayed",
+    "veraPlayNote",
+    "veraTvPlaying",
+    "veraQuickPlayNext",
+    "quickPlayNext",
+    "streamHints",
+    "findStream",
+  ]),
+  nextUp: Object.freeze([
+    "veraUpNext",
+    "veraNextTick",
+    "veraNextLink",
+    "veraNextLinkAsync",
+    "veraNextPeek",
+    "veraNextPeekAsync",
+    "veraNextCommit",
+    "phone.veraNextTick",
+    "phone.veraNextLink",
+    "phone.veraNextLinkAsync",
+    "phone.veraNextPeek",
+    "phone.veraNextPeekAsync",
+    "phone.veraNextCommit",
+  ]),
+  party: Object.freeze([
+    "partyInfo",
+    "veraPartyNote",
+  ]),
+  diagnostics: Object.freeze([
+    "note",
+    "statsPlayed",
+    "settings",
+    "openTrailer",
+    "titleColourOf",
+    "skipSegments",
+    "skipSegmentsCached",
+    "veraTvSkipGaps",
+    "veraCachedLanguage",
+    "veraLookupLanguage",
+    "veraTv2Finding",
+  ]),
+  engine: Object.freeze([
+    "veraRepush",
+    "veraViewOf",
+    "veraVerdict",
+    "afterPlaying",
+    "veraPickFailed",
+    "veraResumeFailed",
+  ]),
+});
+  /* VERA:MODULE vera/bridge/host.js */
+// Deep Host Adapter for the native WebView bridge (window.DxbiTV on Android Bridge.kt and iOS Page.swift).
+// Encapsulates the per-launch security token, capability checks, safe JSON parsing, and a single
+// correlated async request channel used by probeStream, veraFetch, veraVoiceSearch, and askTorrent.
+
+/**
+ * Correlated async request channel over a fire-and-callback native bridge.
+ * Handles sequence IDs, deadlines, AbortSignal cancellation, and safe single-settlement.
+ */
+function createPendingChannel({
+  prefix = "r",
+  defaultTimeoutMs = 10000,
+  minTimeoutMs = 500,
+  maxTimeoutMs = 60000,
+  timeoutGraceMs = 0,
+  timeoutValue = null,
+  singleFlight = false,
+  busyValue = null,
+  setTimeout: setT = globalThis.setTimeout,
+  clearTimeout: clearT = globalThis.clearTimeout,
+} = {}) {
+  const pending = new Map();
+  let seq = 0;
+
+  function clampTimeout(ms) {
+    const raw = Number(ms);
+    const base = Number.isFinite(raw) && raw > 0 ? raw : defaultTimeoutMs;
+    return Math.max(minTimeoutMs, Math.min(base, maxTimeoutMs));
+  }
+
+  function settle(id, value) {
+    const key = String(id);
+    const entry = pending.get(key);
+    if (!entry) return false;
+    pending.delete(key);
+    if (entry.timer && typeof clearT === "function") clearT(entry.timer);
+    if (entry.offAbort) entry.offAbort();
+    entry.resolve(value);
+    return true;
+  }
+
+  function start(dispatchFn, { timeoutMs, signal, onCancel, errorValue = null, owner = null } = {}) {
+    if (singleFlight && pending.size > 0) return Promise.resolve(busyValue);
+    const abortSignal = signal && typeof signal.addEventListener === "function" ? signal : null;
+    if (abortSignal && abortSignal.aborted) return Promise.resolve(null);
+
+    const id = prefix + (++seq);
+    const ms = clampTimeout(timeoutMs);
+
+    return new Promise((resolve) => {
+      const entry = { id, owner, resolve, timer: null, offAbort: null };
+      if (typeof setT === "function") {
+        entry.timer = setT(() => {
+          settle(id, typeof timeoutValue === "function" ? timeoutValue() : timeoutValue);
+        }, ms + timeoutGraceMs);
+      }
+      if (abortSignal) {
+        const onAbort = () => {
+          if (pending.get(id) !== entry) return;
+          try { onCancel?.(id); } catch (_) { /* native side may already have finished */ }
+          settle(id, null);
+        };
+        abortSignal.addEventListener("abort", onAbort, { once: true });
+        entry.offAbort = () => {
+          try { abortSignal.removeEventListener("abort", onAbort); } catch (_) { /* gone */ }
+        };
+      }
+      pending.set(id, entry);
+      try {
+        dispatchFn(id, ms);
+      } catch (_) {
+        settle(id, typeof errorValue === "function" ? errorValue() : errorValue);
+      }
+    });
+  }
+
+  function cancelByOwner(owner, value, notify) {
+    for (const [id, entry] of [...pending.entries()]) {
+      if (entry.owner === owner) {
+        settle(id, value);
+        try { notify?.(id); } catch (_) { /* ignore */ }
+      }
     }
-    if (meta.content !== VIEWPORT) meta.content = VIEWPORT;
   }
-  // Watched only until <head> exists, then only <head> itself: a whole-page watcher ran on every change
-  // the page made, for as long as it was open
-  const viewportWatch = new MutationObserver(() => {
-    fitViewport();
-    if (!document.head) return;
-    viewportWatch.disconnect();
-    new MutationObserver(fitViewport).observe(document.head, { childList: true });
+
+  function clear(value = null) {
+    for (const id of [...pending.keys()]) settle(id, value);
+  }
+
+  return {
+    start,
+    settle,
+    cancelByOwner,
+    clear,
+    size: () => pending.size,
+  };
+}
+
+/**
+ * Wraps window.DxbiTV behind a clean, token-encapsulated adapter.
+ * Every bridge.<method>(...) call stays explicit so static contract checks remain exact.
+ */
+function createHostAdapter(bridge, token, {
+  setTimeout: setT = globalThis.setTimeout,
+  clearTimeout: clearT = globalThis.clearTimeout,
+  randomId = () => Math.random().toString(36).slice(2, 8),
+} = {}) {
+  if (!bridge) return null;
+
+  const isPhone = (() => {
+    try { return !!bridge.isPhone(); } catch (_) { return false; }
+  })();
+
+  const voiceSession = randomId();
+  const voiceChannel = createPendingChannel({
+    prefix: "v-" + voiceSession + "-",
+    defaultTimeoutMs: 45000,
+    minTimeoutMs: 1000,
+    maxTimeoutMs: 60000,
+    timeoutValue: () => ({ text: "", error: "timeout" }),
+    singleFlight: true,
+    busyValue: { text: "", error: "busy" },
+    setTimeout: setT,
+    clearTimeout: clearT,
   });
-  if (document.head) new MutationObserver(fitViewport).observe(document.head, { childList: true });
-  else viewportWatch.observe(document.documentElement, { childList: true, subtree: true });
-  fitViewport();
-  // a phone turned between upright and sideways
-  if (PHONE) window.addEventListener("resize", () => fitViewport());
 
-  // ---------------------------------------------------------------------------
-  // What Stremio Enhanced provides and dx.bi relies on
-  // ---------------------------------------------------------------------------
+  const probeChannel = createPendingChannel({
+    prefix: "a",
+    defaultTimeoutMs: 5500,
+    minTimeoutMs: 500,
+    maxTimeoutMs: 15000,
+    timeoutGraceMs: 500,
+    timeoutValue: () => ({ reason: "", resolvedUrl: null, status: 0, queued: true }),
+    setTimeout: setT,
+    clearTimeout: clearT,
+  });
 
-  // Stremio's router changes the address with pushState, which fires no event: dx.bi listens for hashchange
-  for (const method of ["pushState", "replaceState"]) {
-    const original = history[method];
-    history[method] = function (...args) {
-      const result = original.apply(this, args);
-      window.dispatchEvent(new Event("hashchange"));
-      return result;
-    };
+  const fetchChannel = createPendingChannel({
+    prefix: "f",
+    defaultTimeoutMs: 20000,
+    minTimeoutMs: 1000,
+    maxTimeoutMs: 60000,
+    timeoutGraceMs: 1500,
+    timeoutValue: () => ({ status: 0, body: "" }),
+    setTimeout: setT,
+    clearTimeout: clearT,
+  });
+
+  let torrentPrompt = null;
+  let torrentPromptId = 0;
+
+  function torrentAnswer(id, choice) {
+    if (torrentPrompt?.id !== id) return;
+    const prompt = torrentPrompt;
+    torrentPrompt = null;
+    prompt.resolve(choice);
   }
 
-  // Stremio drops window.core on some screens: keep the first working copy
-  const permanent = (window.__permanentCore = { getState: null, dispatch: null });
-  let services;
-  Object.defineProperty(window, "services", {
-    configurable: true,
-    get() { return services; },
-    set(value) {
-      services = value;
-      const core = value && value.core;
-      if (core && core.getState && !permanent.getState) permanent.getState = core.getState.bind(core);
-      if (core && core.dispatch && !permanent.dispatch) permanent.dispatch = core.dispatch.bind(core);
+  function dismissTorrentPrompt(owner) {
+    if (torrentPrompt?.owner === owner) {
+      const { id } = torrentPrompt;
+      torrentAnswer(id, 2);
+      bridge.dismissTorrent?.(token, id);
+    }
+  }
+
+  const capabilities = Object.freeze({
+    phone: isPhone,
+    torrentEngine: !!bridge.torrentUrl,
+    torrentDownloads: isPhone && !!bridge.torrentUrl,
+    askTorrent: !!bridge.askTorrent,
+    voiceSearch: !!bridge.veraVoiceSearch,
+    rankSearch: !!bridge.rankSearch,
+    probeStream: !!bridge.veraProbeStream,
+    nativeFetch: !!bridge.veraFetch,
+    resumeFallback: !!bridge.veraResumeFallback,
+    nativeSkips: !!bridge.veraNativeSkips,
+    serverUp: !!bridge.serverUp,
+    engine: !!bridge.engine,
+  });
+
+  const native = {
+    pluginSource: () => bridge.pluginSource(token),
+    getSettings: (plugin) => bridge.getSettings(token, plugin),
+    saveSetting: (plugin, key, valueJson) => bridge.saveSetting(token, plugin, key, valueJson),
+    play: (json) => bridge.play(token, json),
+    activePlayback: () => bridge.activePlayback(token),
+    takePendingClose: () => bridge.takePendingClose(token),
+    openExternal: (url) => bridge.openExternal(token, url),
+    control: (command) => bridge.control(token, JSON.stringify(command)),
+    findServers: () => bridge.findServers(token),
+    torrentUrl: (json) => (bridge.torrentUrl ? bridge.torrentUrl(token, json) : ""),
+    toast: (text) => { if (bridge.toast) bridge.toast(token, String(text)); },
+    engine: (message) => {
+      if (!bridge.engine) return false;
+      bridge.engine(token, typeof message === "string" ? message : JSON.stringify(message));
+      return true;
     },
-  });
-  const core = () => {
-    const live = window.core || (services && services.core);
-    return {
-      getState: (live && live.getState && live.getState.bind(live)) || permanent.getState,
-      dispatch: (live && live.dispatch && live.dispatch.bind(live)) || permanent.dispatch,
-    };
+    askTorrent: (owner) => {
+      if (!bridge.askTorrent) return Promise.resolve(null);
+      torrentPrompt?.resolve(2);
+      return new Promise((resolve) => {
+        torrentPrompt = { id: ++torrentPromptId, owner, resolve };
+        bridge.askTorrent(token, torrentPrompt.id);
+      });
+    },
+    deviceInfo: () => {
+      try { return JSON.parse(bridge.deviceInfo ? bridge.deviceInfo(token) : "{}"); }
+      catch (_) { return {}; }
+    },
+    // (REV 143: a failing bridge says so, { error }, for veraPick.adaptiveCap's log)
+    veraNetBudget: () => { try { return JSON.parse(bridge.veraNetBudget ? bridge.veraNetBudget(token) : "{}"); } catch (e) { return { error: (e && e.name) || "Error" }; } },
+    veraCheckUpdates: () => { if (bridge.veraCheckUpdates) bridge.veraCheckUpdates(token); },
+    veraVoiceSearch: (reqId, prompt) => {
+      if (bridge.veraVoiceSearch) bridge.veraVoiceSearch(token, String(reqId || ""), String(prompt || ""));
+    },
+    rankSearch: (query, rowsJson) => (
+      bridge.rankSearch
+        ? bridge.rankSearch(token, String(query || ""), typeof rowsJson === "string" ? rowsJson : JSON.stringify(rowsJson || []))
+        : ""
+    ),
+    veraOfferOtherApp: (json, reason) => { if (bridge.veraOfferOtherApp) bridge.veraOfferOtherApp(token, json, reason); },
+    veraNextEnd: (nextToken) => { if (bridge.veraNextEnd) bridge.veraNextEnd(token, Number(nextToken) || 0); },
+    veraResumeFallback: bridge.veraResumeFallback
+      ? (nextToken, info) => bridge.veraResumeFallback(token, nextToken, info.type, info.id, info.videoId ?? null, info.viewer ?? null, !!info.transient)
+      : null,
+    utcOffset: () => {
+      try { return bridge.utcOffset ? bridge.utcOffset(token) : null; }
+      catch (_) { return null; }
+    },
+    veraPendingProblems: (account) => bridge.veraPendingProblems?.(token, account) || "",
+    veraProblemsQueued: (account, ids) => {
+      if (!Array.isArray(ids) || !ids.length) return;
+      if (bridge.veraProblemsQueued) bridge.veraProblemsQueued(token, account, JSON.stringify(ids));
+      else if (bridge.veraProblemQueued) {
+        for (const id of ids) bridge.veraProblemQueued(token, account, id);
+      }
+    },
+    veraProblemAccount: (account) => { bridge.veraProblemAccount?.(token, account); },
+    veraNativeSkips: () => {
+      try { return !!(bridge.veraNativeSkips && bridge.veraNativeSkips()); }
+      catch (_) { return false; }
+    },
+    serverUp: bridge.serverUp ? (url) => bridge.serverUp(token, url) : null,
   };
 
+  const voiceSearch = bridge.veraVoiceSearch
+    ? (prompt) => voiceChannel.start(
+        (id) => native.veraVoiceSearch(id, prompt),
+        { errorValue: () => ({ text: "", error: "unavailable" }) },
+      )
+    : null;
+
+  const probeStream = bridge.veraProbeStream
+    ? (url, headers, timeoutMs) => probeChannel.start(
+        (id, ms) => bridge.veraProbeStream(token, id, String(url || ""), JSON.stringify(headers || {}), ms),
+        { timeoutMs, errorValue: null },
+      )
+    : null;
+
+  const nativeFetch = bridge.veraFetch
+    ? (url, init, timeoutMs) => {
+        const o = init || {};
+        return fetchChannel.start(
+          (id, ms) => bridge.veraFetch(
+            token,
+            id,
+            String(o.method || "GET"),
+            String(url || ""),
+            JSON.stringify(o.headers || {}),
+            o.body == null ? null : String(o.body),
+            ms,
+          ),
+          {
+            timeoutMs,
+            signal: o.signal,
+            onCancel: (id) => { bridge.veraFetchCancel?.(token, id); },
+            errorValue: null,
+          },
+        );
+      }
+    : null;
+
+  const rankSearch = bridge.rankSearch
+    ? (query, rowsOrPayload) => {
+        try {
+          const raw = native.rankSearch(query, rowsOrPayload);
+          return raw ? JSON.parse(raw) : null;
+        } catch (_) {
+          return null;
+        }
+      }
+    : null;
+
+  const callbacks = {
+    torrentAnswer,
+    dismissTorrentPrompt,
+    onVoiceResult(reqId, text, error) {
+      voiceChannel.settle(String(reqId || ""), { text: String(text || ""), error: String(error || "") });
+    },
+    probeDone(id, raw) {
+      let res = raw;
+      if (typeof raw === "string") {
+        try { res = JSON.parse(raw); } catch (_) { res = null; }
+      }
+      probeChannel.settle(String(id), res && typeof res === "object" ? res : { reason: "", resolvedUrl: null, status: 0 });
+    },
+    fetchDone(id, raw) {
+      let res = null;
+      try { res = JSON.parse(raw); } catch (_) { res = null; }
+      const ok = res && typeof res === "object" && typeof res.status === "number" && res.status >= 0;
+      fetchChannel.settle(String(id), ok ? { status: res.status, body: String(res.body || "") } : null);
+    },
+  };
+
+  return {
+    capabilities,
+    native,
+    voiceSearch,
+    probeStream,
+    nativeFetch,
+    rankSearch,
+    callbacks,
+    // Expose low-level bridge only for rare legacy feature checks
+    raw: bridge,
+  };
+}
+  /* VERA:MODULE vera/bridge/core-hub.js */
+// Deep Core Event Hub & Readiness Seam for Stremio's WASM Core (window.core / window.onCoreEvent).
+// Shared by dxbi-tv.js, dxbi-engine.js, and future headless /engine.html (Track B Phase 2/3).
+//
+// Invariants preserved:
+// - P1-2: prefer live (patched) window.core while keeping the last working getState/dispatch refs
+// - P1-3: DOCUMENT_START window.onCoreEvent multicast hub that preserves Stremio's own handler,
+//         exposes window.__veraOnCoreEvent(fn) => unsubscribe, and fans out CoreEvent to window.__veraCoreEvents
+// - W-1: listens for __veraCoreReady hook AND falls back to polling for window.core.getState
+// - Phase 3 seam: rate-limited, auth- and profile-settled-guarded resumeSync() dispatching the 5 Stremio focus Ctx actions
+
+const DEFAULT_RESUME_INTERVAL_MS = 30000;
+const RECONNECT_FLAP_MS = 10000;
+const ACCOUNT_RESET_EVENTS = new Set(["UserLoggedOut", "SessionDeleted", "UserAuthenticated"]);
+
+function createCoreHub(window = globalThis, {
+  pollMs = 100,
+  setTimeout = globalThis.setTimeout,
+  clearTimeout = globalThis.clearTimeout,
+  now = () => Date.now(),
+  console: log = globalThis.console,
+} = {}) {
+  // Stremio Web v6 exposes Core on window.core: prefer live (patched) window.core and keep the last working reference (P1-2)
+  const permanent = (window.__permanentCore = window.__permanentCore || { getState: null, dispatch: null });
+  const rememberCore = (value) => {
+    if (typeof value?.getState === "function") permanent.getState = (...args) => value.getState(...args);
+    if (typeof value?.dispatch === "function") permanent.dispatch = (...args) => value.dispatch(...args);
+  };
+  rememberCore(window.core);
+
+  function core() {
+    rememberCore(window.core);
+    return { ...permanent };
+  }
+
+  function liveCore() {
+    rememberCore(window.core);
+    return window.core || null;
+  }
+
+  // Shared DOCUMENT_START window.onCoreEvent hub (P1-3): runs before concatenated dxbi-engine.js,
+  // preserves pageHandler, exposes window.__veraOnCoreEvent(fn) => unsubscribe, and fans out CoreEvent
+  // to window.__veraCoreEvents.
+  if (typeof window.__veraOnCoreEvent !== "function") {
+    const coreEventListeners = new Set();
+    const existingCoreEventHandler = window.onCoreEvent;
+    let pageCoreEventHandler = typeof existingCoreEventHandler === "function" ? existingCoreEventHandler : null;
+    const coreEventHub = (event) => {
+      if (event && event.name === "CoreEvent" && event.args &&
+          event.args.event === "StorageRecovered" && Array.isArray(event.args.args?.keys) && event.args.args.keys.length) {
+        window.__veraStorageRecovered = event.args.args.keys.filter((k) => typeof k === "string");
+      }
+      if (pageCoreEventHandler) {
+        try { pageCoreEventHandler.call(window, event); } catch (err) { log?.warn?.("[Vera] page core event handler", err); }
+      }
+      for (const fn of [...coreEventListeners]) {
+        try { fn(event); } catch (err) { log?.warn?.("[Vera] core event listener", err); }
+      }
+      if (event && event.name === "CoreEvent" && event.args) {
+        const unwrapped = { event: event.args.event, args: event.args.args || null };
+        for (const listener of [...(window.__veraCoreEvents || [])]) {
+          try { listener(unwrapped); } catch (err) { log?.warn?.("[Vera] core event listener", err); }
+        }
+      }
+    };
+    window.__veraOnCoreEvent = (fn) => {
+      if (typeof fn !== "function") return () => {};
+      coreEventListeners.add(fn);
+      return () => { coreEventListeners.delete(fn); };
+    };
+    try {
+      Object.defineProperty(window, "onCoreEvent", {
+        configurable: true,
+        get() { return coreEventHub; },
+        set(handler) { if (handler !== coreEventHub) pageCoreEventHandler = typeof handler === "function" ? handler : null; },
+      });
+    } catch (err) {
+      log?.warn?.("[dx.bi TV] can't install core event hub", err);
+    }
+  }
+
+  // W-1 + fallback readiness promise: resolves as soon as window.core.getState is available
+  let readyResolved = false;
+  let resolveReady;
+  const coreReady = new Promise((resolve) => {
+    resolveReady = () => {
+      if (readyResolved) return;
+      readyResolved = true;
+      rememberCore(window.core);
+      resolve();
+    };
+  });
+
+  if (window.core && typeof window.core.getState === "function") {
+    resolveReady();
+  } else {
+    const prevReadyHook = typeof window.__veraCoreReady === "function" ? window.__veraCoreReady : null;
+    window.__veraCoreReady = (...args) => {
+      if (prevReadyHook) {
+        try { prevReadyHook(...args); } catch (_) { /* ignore */ }
+      }
+      if (window.core && typeof window.core.getState === "function") resolveReady();
+    };
+    const look = () => {
+      if (readyResolved) return;
+      if (window.core && typeof window.core.getState === "function") {
+        resolveReady();
+        return;
+      }
+      if (typeof setTimeout === "function") setTimeout(look, pollMs);
+    };
+    look();
+  }
+
+  const lastSyncByProfile = new Map();
+  let lastSyncAt = 0;
+  let lastAccountId = "";
+  let resetEpoch = 0;
+  let resumeInFlight = null;
+  let pendingForced = false;
+  let pendingForcedPromise = null;
+  let onlineTimer = null;
+
+  function resetResumeSync() {
+    resetEpoch += 1;
+    lastSyncByProfile.clear();
+    lastSyncAt = 0;
+    lastAccountId = "";
+    pendingForced = false;
+    pendingForcedPromise = null;
+    if (onlineTimer != null) {
+      try { if (typeof clearTimeout === "function") clearTimeout(onlineTimer); } catch (_) { /* ignore */ }
+      onlineTimer = null;
+    }
+  }
+
+  if (typeof window.__veraOnCoreEvent === "function") {
+    window.__veraOnCoreEvent((event) => {
+      if (event && event.name === "CoreEvent" && ACCOUNT_RESET_EVENTS.has(event.args?.event)) {
+        resetResumeSync();
+      }
+    });
+  }
+
+  function isOnline() {
+    return typeof window.navigator === "undefined" || window.navigator?.onLine !== false;
+  }
+
+  function selectedProfileOf(ctx) {
+    return (Array.isArray(ctx?.userProfiles) ? ctx.userProfiles : []).find((p) => p?.selected) || null;
+  }
+
+  // (REV 53: Vera's viewer and Stremio's selected profile must agree before dispatching focus syncs.)
+  function isProfileSettled(ctx) {
+    const want = window.__dxbi?.veraViewerProfile?.() || "";
+    if (!want) return true;
+    const selected = selectedProfileOf(ctx);
+    return !selected || selected._id === want;
+  }
+
+  function profileIdentityOf(ctx) {
+    const accountId = String(ctx?.profile?.auth?.user?._id || "");
+    const viewerId = String(window.__dxbi?.veraViewer?.() || "anon");
+    const selected = selectedProfileOf(ctx);
+    const stremioId = String(window.__dxbi?.veraViewerProfile?.() || selected?._id || "");
+    return { accountId, viewerId, stremioId, key: `${accountId}:${viewerId}:${stremioId}` };
+  }
+
+  /**
+   * Single foreground/reconnect sync implementation dispatching Stremio's 5 focus Ctx actions.
+   * Mirrors `vera/proofs/ResumeSyncSpec.lean`:
+   * - Repushes Continue Watching before the 30 s per-profile throttle so local progress appears promptly.
+   * - Enforces signed-out, unsettled-profile, and in-flight guards; resets cooldowns on account change/sign-out.
+   * - Skips PullNotifications while offline; opportunistically reloads an Err streaming server on non-iOS only.
+   */
+  async function resumeSync({ minIntervalMs = DEFAULT_RESUME_INTERVAL_MS, force = false, wait = false, isSettled = null } = {}) {
+    // (REV 67: Home's Continue Watching read again from Stremio's core each time, even when rate-limited)
+    try { window.__dxbiEngine?.veraRepush?.(["continue_watching_preview"]); } catch (_) { /* the sync below still runs */ }
+    if (!wait) {
+      const c = liveCore();
+      if (!c || typeof c.getState !== "function" || typeof c.dispatch !== "function") {
+        return { ok: false, skipped: "not-ready", dispatched: [], failed: [] };
+      }
+    }
+    if (resumeInFlight) {
+      if (!force) return resumeInFlight;
+      // Forced reconnect arriving during an in-flight run queues a follow-up instead of joining a non-forced run;
+      // attach to both fulfillment and rejection so a thrown in-flight run never wedges the queue.
+      if (!pendingForcedPromise) {
+        const queuedEpoch = resetEpoch;
+        pendingForced = true;
+        let queuedPromise = null;
+        const followUp = () => {
+          if (pendingForcedPromise === queuedPromise) pendingForcedPromise = null;
+          if (!pendingForced || queuedEpoch !== resetEpoch) {
+            return { ok: false, skipped: "signed-out", dispatched: [], failed: [] };
+          }
+          pendingForced = false;
+          if (!isOnline()) return { ok: false, skipped: "offline", dispatched: [], failed: [] };
+          return resumeSync({ minIntervalMs, force: true, wait, isSettled });
+        };
+        queuedPromise = resumeInFlight.then(followUp, followUp);
+        pendingForcedPromise = queuedPromise;
+      }
+      return pendingForcedPromise;
+    }
+    const runEpoch = resetEpoch;
+    const run = (async () => {
+      if (wait) await coreReady;
+      if (runEpoch !== resetEpoch) {
+        return { ok: false, skipped: "signed-out", dispatched: [], failed: [] };
+      }
+      const c = liveCore();
+      if (!c || typeof c.getState !== "function" || typeof c.dispatch !== "function") {
+        return { ok: false, skipped: "not-ready", dispatched: [], failed: [] };
+      }
+      if (typeof isSettled === "function") {
+        const settled = await Promise.resolve().then(() => isSettled()).catch(() => false);
+        if (!settled) return { ok: false, skipped: "unsettled", dispatched: [], failed: [] };
+      }
+      let ctx;
+      try {
+        ctx = await c.getState("ctx");
+      } catch (err) {
+        return { ok: false, skipped: "ctx-error", error: String(err?.message || err), dispatched: [], failed: [] };
+      }
+      if (runEpoch !== resetEpoch) {
+        return { ok: false, skipped: "signed-out", dispatched: [], failed: [] };
+      }
+      if (!ctx?.profile?.auth?.user) {
+        resetResumeSync();
+        return { ok: false, skipped: "signed-out", dispatched: [], failed: [] };
+      }
+      if (!isProfileSettled(ctx)) {
+        return { ok: false, skipped: "unsettled", dispatched: [], failed: [] };
+      }
+      const { accountId, stremioId, key } = profileIdentityOf(ctx);
+      if (lastAccountId && accountId !== lastAccountId) {
+        resetResumeSync();
+      }
+      const ts = now();
+      const lastAt = lastSyncByProfile.get(key) || 0;
+      if (!force && lastAt > 0 && ts - lastAt < minIntervalMs) {
+        return { ok: false, skipped: "rate-limited", dispatched: [], failed: [] };
+      }
+      lastSyncByProfile.set(key, ts);
+      lastSyncAt = ts;
+      lastAccountId = accountId;
+      const online = isOnline();
+      const dispatched = [];
+      const failed = [];
+      for (const entry of CORE_RESUME_SYNC_ACTIONS) {
+        if (!online && entry.name === "PullNotifications") continue;
+        try {
+          await c.dispatch(entry.action);
+          dispatched.push(entry.name);
+        } catch (err) {
+          failed.push({ name: entry.name, error: String(err?.message || err) });
+        }
+      }
+      if (dispatched.includes("SyncLibraryWithAPI")) {
+        try { window.__dxbi?.veraNoteLibrarySync?.(stremioId, ts); } catch (_) { /* best-effort */ }
+      }
+      // (P6-4c: opportunistically reload an Err streaming server on non-iOS devices when freshening;
+      // fire-and-forget so it does not hold resumeInFlight open)
+      if (!window.__dxbiIos) {
+        try {
+          Promise.resolve(c.getState("streaming_server")).then((ss) => {
+            if (ss && ss.settings && ss.settings.type === "Err") {
+              try { Promise.resolve(c.dispatch({ action: "StreamingServer", args: { action: "Reload" } })).catch(() => {}); } catch (_) { /* best-effort */ }
+            }
+          }).catch(() => {});
+        } catch (_) { /* best-effort */ }
+      }
+      return { ok: failed.length === 0, skipped: null, dispatched, failed };
+    })();
+    const tracked = run.finally(() => {
+      if (resumeInFlight === tracked) resumeInFlight = null;
+    });
+    resumeInFlight = tracked;
+    return tracked;
+  }
+
+  // (REV 67: back online on phone or TV, re-sync with a 10 s flap guard and bypass the 30 s per-profile cooldown
+  // so a reconnect 10-29 s after an offline freshen is never silently skipped. Browser "online" events stay
+  // bounded by the 10 s flap window plus signed-out/unsettled guards; safeResumeSync itself strips all caller options.)
+  if (!window.__veraOnlineResumeSync && typeof window.addEventListener === "function") {
+    window.__veraOnlineResumeSync = true;
+    const onOnline = () => {
+      if (onlineTimer != null) return;
+      const go = () => {
+        onlineTimer = null;
+        if (!isOnline()) return;
+        const left = lastSyncAt > 0 ? RECONNECT_FLAP_MS - (now() - lastSyncAt) : 0;
+        if (left > 0) {
+          if (typeof setTimeout === "function") onlineTimer = setTimeout(go, left);
+          return;
+        }
+        void resumeSync({ force: true }).catch((err) => log?.warn?.("[Vera] reconnect sync", err));
+      };
+      const wait = lastSyncAt > 0 ? RECONNECT_FLAP_MS - (now() - lastSyncAt) : 0;
+      if (wait <= 0) go();
+      else if (typeof setTimeout === "function") onlineTimer = setTimeout(go, wait);
+    };
+    window.addEventListener("online", onOnline);
+  }
+
+  // Public page-safe wrapper: ignores any caller-supplied options (cannot bypass rate limit or settled guard).
+  const safeResumeSync = () => resumeSync();
+
+  return {
+    core,
+    liveCore,
+    coreReady,
+    isReady: () => readyResolved,
+    onCoreEvent: (fn) => window.__veraOnCoreEvent(fn),
+    resumeSync,
+    safeResumeSync,
+    resetResumeSync,
+    permanent,
+  };
+}
+  /* VERA:MODULE vera/bridge/plugin-loader.js */
+// Stremio Enhanced API shim and built-in Vera plugin loader for Android TV, Android Phone, and iOS.
+// Shared across mobile and TV targets; TV-only alert/prompt dialogs are injected at the seam.
+
+const PLUGIN_FILENAME = "dxbi.plugin.js";
+const PLUGIN_KEY = PLUGIN_FILENAME.replace(/\.plugin\.js$/, "");
+
+// Options for desktop's in-page player, which Android TV / Phone / iOS don't use (they have native players).
+const DESKTOP_ONLY_SETTINGS = new Set([
+  "playerExtras",
+  "enhance",
+  "seekPreviews",
+  "subtitleStyle",
+  "subtitleFont",
+  "subtitleCustomFont",
+  "convertVideo",
+  "subtitlesStart",
+  "hdrSubtitles",
+  "pictureSound",
+  "streamStats",
+  "preloadNext",
+  "skipFiller",
+  "rememberPlayback",
+  "playerKeys",
+  "pip",
+  "externalPlayer",
+  "remainingTime",
+]);
+
+/** Words written for a computer or TV, adapted for phone or TV display. */
+function forDeviceText(text, isPhone) {
+  if (typeof text !== "string") return text;
+  const own = isPhone ? "this phone" : "this TV";
+  let out = text.replace(/\bthis PC\b/g, own).replace(/\bthis computer\b/g, own);
+  if (!isPhone) return out;
+  return out
+    .replace(/ On a TV, only[^.]*\./, "")
+    .replace(/\bthis TV's\b/g, "this phone's")
+    .replace(/\bthis TV\b/g, "this phone")
+    .replace(/\b(?:Vera|dx\.bi) TV\b/g, "Vera")
+    .replace(/\bdx\.bi\b(?!'s developer)/g, "Vera")
+    .replace(/under your profile menu → /g, "in Profile → ")
+    .replace(/in your profile menu\b/g, "in Profile");
+}
+
+function createPluginHost({
+  native,
+  voiceSearch = null,
+  showAlert = () => Promise.resolve(-1),
+  showPrompt = () => Promise.resolve(null),
+  isPhone = false,
+  win: window = globalThis,
+  doc: document = globalThis.document,
+} = {}) {
   const schemas = {};
   const savedListeners = {};
 
   function readSettings(plugin) {
-    try { return JSON.parse(native.getSettings(plugin) || "{}") || {}; } catch (_) { return {}; }
+    try {
+      return JSON.parse(native.getSettings(plugin) || "{}") || {};
+    } catch (_) {
+      return {};
+    }
   }
 
   const api = {
@@ -140,38 +988,3496 @@
     getSettings: async (plugin) => readSettings(plugin),
     saveSetting: async (plugin, key, value) => {
       native.saveSetting(plugin, key, JSON.stringify(value === undefined ? null : value));
-      const all = readSettings(plugin);
-      for (const callback of savedListeners[plugin] || []) {
-        try { callback(all); } catch (err) { console.error(err); }
+      const listeners = savedListeners[plugin];
+      if (listeners && listeners.length) {
+        const all = readSettings(plugin);
+        for (const callback of listeners) {
+          try { callback(all); } catch (err) { console.error(err); }
+        }
       }
       return true;
     },
     // a promise, like Stremio Enhanced's (dx.bi chains on it: without one it stopped before loading
-    // the TV's saved settings, so changes in dx.bi settings never took effect)
+    // the TV's saved settings, so changes in Vera settings never took effect)
     registerSettings: async (plugin, schema) => { schemas[plugin] = schema; },
     onSettingsSaved: (plugin, callback) => { (savedListeners[plugin] = savedListeners[plugin] || []).push(callback); },
-    showAlert: (type, title, message, buttons) => dialog({ title, message, buttons: buttons && buttons.length ? buttons : ["OK"] }),
-    showPrompt: (plugin, title, message, defaultValue) => dialog({ title, message, buttons: ["OK", "Cancel"], input: defaultValue == null ? "" : String(defaultValue) })
-      .then((r) => (r && r.button === 0 ? r.value : null)),
+    showAlert,
+    showPrompt,
     // dx.bi's "Open in mpv / VLC" goes to the app's own player here
     launchExternalPlayer: async (player, url) => {
-      native.play(JSON.stringify({ url, title: document.title || "dx.bi", hash: location.hash }));
+      native.play(JSON.stringify({ url, title: document.title || "Vera", hash: window.location.hash }));
       return { success: true };
     },
     getExternalPlayerPaths: async () => ({ vlc: null, mpv: null }),
     applyTheme: () => {},
     getGpuRenderer: async () => "auto",
+    veraCheckUpdates: () => native.veraCheckUpdates(),
+    veraVoiceSearch: voiceSearch || null,
     setGpuRenderer: async () => {},
   };
+
   window.StremioEnhancedAPI = api;
 
-  // ---------------------------------------------------------------------------
-  // Dialogs (alerts, prompts, settings): plain page elements, so the remote's arrows and OK work
-  // ---------------------------------------------------------------------------
-  // Stremio's "A new version of Stremio is available · Reload the user interface" bar: on a remote it
-  // took the focus coming back to Home (Down then did nothing, so the TV looked frozen), and OK on it
-  // reloaded everything. Hidden: Stremio's new version is used from the next start instead.
-  const STYLE = `
+  function listPhoneSettings() {
+    const values = readSettings(PLUGIN_KEY);
+    return (schemas[PLUGIN_KEY] || [])
+      .filter((o) => !DESKTOP_ONLY_SETTINGS.has(o.key) && o.key !== "focusColour")
+      .map((o) => ({
+        key: o.key,
+        type: o.type,
+        label: forDeviceText(o.label, isPhone),
+        description: forDeviceText(o.description || "", isPhone),
+        sharedBy: window.__dxbi?.keySharedBy(o.key) || "",
+        group: o.group || "",
+        options: (o.options || []).map((x) => ({ value: x.value, label: x.label })),
+        value: values[o.key] === undefined ? o.defaultValue : values[o.key],
+      }));
+  }
+
+  function savePhoneSetting(key, value) {
+    return api.saveSetting(PLUGIN_KEY, key, value);
+  }
+
+  function loadInlinePlugin() {
+    const PLUGIN = PLUGIN_FILENAME;
+    if (!document || document.getElementById(PLUGIN)) return;
+    const source = native.pluginSource();
+    if (!source) return;
+    const script = document.createElement("script");
+    script.id = PLUGIN;
+    // (REV 189: everything before the plugin on its first line, so an error's stack line is the plugin's own line)
+    const key = JSON.stringify(PLUGIN_KEY);
+    script.textContent = `(function () { if (window.__veraPluginLoaded) return; window.__veraPluginLoaded = true; ` +
+      `const StremioEnhancedAPI = { ` +
+      `logger: { info: (m) => window.StremioEnhancedAPI.info(${key}, m), warn: (m) => window.StremioEnhancedAPI.warn(${key}, m), ` +
+      `error: (m) => window.StremioEnhancedAPI.error(${key}, m) }, ` +
+      `getSetting: (key) => window.StremioEnhancedAPI.getSetting(${key}, key), ` +
+      `getSettings: () => window.StremioEnhancedAPI.getSettings(${key}), ` +
+      `saveSetting: (key, value) => window.StremioEnhancedAPI.saveSetting(${key}, key, value), ` +
+      `registerSettings: (schema) => window.StremioEnhancedAPI.registerSettings(${key}, schema), ` +
+      `onSettingsSaved: (cb) => window.StremioEnhancedAPI.onSettingsSaved(${key}, cb), ` +
+      `showAlert: window.StremioEnhancedAPI.showAlert, ` +
+      `showPrompt: (t, m, d) => window.StremioEnhancedAPI.showPrompt(${key}, t, m, d) }; ` +
+      `try { ${source}
+      } catch (err) {
+        console.error("[dx.bi TV] plugin crashed", err);
+      }
+    })();
+//# sourceURL=${PLUGIN}`;
+    (document.body || document.head || document.documentElement).append(script);
+  }
+
+  function loadPlugin(onReady) {
+    const finish = () => {
+      if (typeof onReady === "function") {
+        const cb = onReady;
+        onReady = null;
+        cb();
+      }
+    };
+    const PLUGIN = PLUGIN_FILENAME;
+    if (!document || document.getElementById(PLUGIN)) { finish(); return; }
+    const scriptUrl = typeof window.__veraPluginUrl === "string" && window.__veraPluginUrl ? window.__veraPluginUrl : "";
+    if (scriptUrl) {
+      let settled = false;
+      let timer = null;
+      const script = document.createElement("script");
+      script.id = PLUGIN;
+      script.src = scriptUrl;
+      const fallback = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null && typeof clearTimeout === "function") clearTimeout(timer);
+        try { script.remove(); } catch (_) { /* ignore */ }
+        if (!window.__veraPluginLoaded) loadInlinePlugin();
+        finish();
+      };
+      script.onload = () => {
+        if (settled) return;
+        if (!window.__veraPluginLoaded) { fallback(); return; }
+        settled = true;
+        if (timer !== null && typeof clearTimeout === "function") clearTimeout(timer);
+        finish();
+      };
+      script.onerror = fallback;
+      if (typeof setTimeout === "function") timer = setTimeout(fallback, 3000);
+      (document.head || document.body || document.documentElement).append(script);
+      return;
+    }
+    loadInlinePlugin();
+    finish();
+  }
+
+  return {
+    api,
+    schemas,
+    readSettings,
+    listPhoneSettings,
+    savePhoneSetting,
+    loadPlugin,
+  };
+}
+  /* VERA:MODULE vera/bridge/playback-session.js */
+// Pure Playback Session State Machine & Classifiers for Android TV, Android Phone, and iOS.
+// Zero DOM/window dependencies; directly importable in Node tests and bundled into dxbi-tv.js.
+// Replaces the former window-global resume and start-at-zero handoff flags.
+
+const VERA_CREDITS_SLACK_MS = 10000;
+const VERA_SPARE_START_ZERO_TTL_MS = 30000;
+
+const PLAYBACK_PHASES = Object.freeze([
+  "idle",
+  "preparing",
+  "playing",
+  "holding_party",
+  "closing_saving",
+  "closing_resolving",
+  "finding_next",
+  "restoring",
+]);
+
+// Move streams sharing every failed trait after the rest, preserving relative order.
+function veraFailOrder(next, traitsByLink, failed) {
+  if (!failed || !failed.length || !traitsByLink) return next;
+  const same = (link) => { const t = traitsByLink[link.split("?")[0]]; return !!t && failed.every((k) => t.includes(k)); };
+  return [...next.filter((link) => !same(link)), ...next.filter(same)];
+}
+
+// After a confirmed bandwidth-bound failure, try lighter streams (<= 0.70 * failedMbps) first.
+function veraBandwidthOrder(next, ratesByLink, maxMbps) {
+  if (!(maxMbps > 0) || !ratesByLink) return next;
+  const light = (link) => { const r = ratesByLink[link.split("?")[0]]; return r > 0 && r <= maxMbps; };
+  return [...next.filter(light), ...next.filter((link) => !light(link))];
+}
+
+function orderRetryStreams(next, { traitsByLink, failedTraits, ratesByLink, maxRetryMbps, tried } = {}) {
+  const seen = tried instanceof Set ? tried : new Set(tried || []);
+  return veraBandwidthOrder(
+    veraFailOrder(next || [], traitsByLink, failedTraits),
+    ratesByLink,
+    maxRetryMbps,
+  ).filter((link) => /^#\/player\//.test(link) && !seen.has(link.split("?")[0]));
+}
+
+function narrowRetryFailure(closing, { veraFailed, traitsOfLabel } = {}) {
+  if (!closing) return { failedTraits: null, maxRetryMbps: 0 };
+  if (/^ERROR_CODE_(DECOD|AUDIO_TRACK)/.test(veraFailed) && closing.veraRelease && typeof traitsOfLabel === "function") {
+    const these = traitsOfLabel(closing.veraRelease);
+    if (these.length) {
+      closing.veraFailedTraits = closing.veraFailedTraits
+        ? closing.veraFailedTraits.filter((k) => these.includes(k))
+        : these;
+    }
+  }
+  if (veraFailed === "ERROR_CODE_IO_VERA_BANDWIDTH") {
+    const failedKey = String(closing.hash || "").split("?")[0];
+    const failedMbps = (closing.veraNextRates && closing.veraNextRates[failedKey]) ||
+      ((closing.qualities || []).find((q) => q && q.current)?.mbps || 0);
+    if (failedMbps > 0) {
+      const ceil = Math.round(failedMbps * 0.70 * 10) / 10;
+      closing.veraMaxRetryMbps = closing.veraMaxRetryMbps > 0 ? Math.min(closing.veraMaxRetryMbps, ceil) : ceil;
+    }
+  }
+  return { failedTraits: closing.veraFailedTraits || null, maxRetryMbps: closing.veraMaxRetryMbps || 0 };
+}
+
+// The formats the player's cantHandle() hands to another app (PlayerActivity.kt; rev64.test.mjs keeps the two equal).
+// Compile-time __VERA_TARGET__ guard strips this set from tv/dxbi-tv.js while keeping it in mobile/dxbi-tv.js.
+const VERA_OFFER_ELSEWHERE = (() => {
+  if (typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ === "tv") return new Set();
+  const VERA_OFFER_ELSEWHERE = new Set(["ERROR_CODE_DECODER_INIT_FAILED", "ERROR_CODE_DECODER_QUERY_FAILED", "ERROR_CODE_DECODING_FAILED",
+    "ERROR_CODE_DECODING_FORMAT_UNSUPPORTED", "ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES", "ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED",
+    "ERROR_CODE_PARSING_CONTAINER_MALFORMED", "ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED", "ERROR_CODE_AUDIO_TRACK_INIT_FAILED"]);
+  return VERA_OFFER_ELSEWHERE;
+})();
+
+function isResumeLinkError(code, err) {
+  const kind = String(code || "").toUpperCase();
+  const message = String(err?.message || err || "").toUpperCase();
+  const format = /ERROR_CODE_(?:DECOD|AUDIO_TRACK|PARSING)|FORMAT|CODEC|DECOD|AUDIO[ _-]TRACK/;
+  const link = /\b(?:IO|I\/O|HTTP|TIME[ -]?OUT|TIMED OUT|NETWORK|SOURCE|CONNECTION|403|404|410|5\d\d)\b|SERVER REFUSED|FILE NOT FOUND/;
+  if (format.test(kind)) return false;
+  if (link.test(kind.replace(/_/g, " "))) return true;
+  return !format.test(message) && link.test(message.replace(/_/g, " "));
+}
+
+// (Vera, REV 144, PickerSpec.lean's countsAgainstKind: only the decoders' or the audio output's failures count against a
+// kind of stream, as Chrome's GPU fallback counts GPU crashes alone. A player error code says it; with no code, a
+// resumed stream's message naming a decoder, codec, format or audio track that isn't a link's or the network's)
+function isDecoderFailure(code, err, resumed) {
+  const kind = String(code || "").toUpperCase();
+  if (kind) return /^ERROR_CODE_(?:DECOD|AUDIO_TRACK)/.test(kind);
+  // (a container or parser that can't read the file is a broken file's, never the decoder's)
+  const message = String(err?.message || err || "");
+  return !!resumed && /decod|codec|audio[ _-]track|format (?:isn't|is not|not) supported|unsupported (?:\w+ )?format/i.test(message)
+    && !/extractor|container|malformed|unrecognized|pars(?:e|er|ing)/i.test(message) && !isResumeLinkError(code, err);
+}
+
+// (Vera: the server said the link itself is gone or forbidden (HTTP 403, 404 or 410), not a dropped connection)
+function isGoneLinkError(code, err) {
+  const text = `${code || ""} ${err?.message || err || ""}`.toUpperCase().replace(/_/g, " ");
+  return /\b(?:403|404|410)\b|FORBIDDEN|NOT FOUND|\bGONE\b/.test(text);
+}
+
+function classifyFailure({ code, message, isPhone = true, resumed = false } = {}) {
+  const linkError = isResumeLinkError(code, message);
+  const decoderFailure = isDecoderFailure(code, message, resumed);
+  const goneLinkError = isGoneLinkError(code, message);
+  const transientLinkError = linkError && !goneLinkError;
+  const offerOtherApp = (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "mobile")
+    && !!isPhone && !resumed && VERA_OFFER_ELSEWHERE.has(code);
+  return {
+    isResumeLinkError: linkError,
+    isDecoderFailure: decoderFailure,
+    isGoneLinkError: goneLinkError,
+    isTransientLinkError: transientLinkError,
+    offerOtherApp,
+  };
+}
+
+function classifyCloseOutcome({ error, veraFailed, veraResumed, veraRendered, playedMs }) {
+  const linkError = !!error && isResumeLinkError(veraFailed, error);
+  const transient = linkError && !isGoneLinkError(veraFailed, error);
+  const lateDrop = transient && !!veraRendered && playedMs >= 10000;
+  const played10 = (!error || lateDrop) && !!veraRendered && playedMs >= 10000;
+  const closeFailed = !!error && !lateDrop;
+  const closeTransient = closeFailed && transient;
+  return { linkError, transient, lateDrop, played10, closeFailed, closeTransient };
+}
+
+// Vera (REV 140): finished, as a close counts it (marked watched, Continue Watching moves on): played to the end; at
+// 90% or more (Stremio's own line: past it, its core starts the episode over next time, so it must be marked too); or
+// closed in the credits, or in the 10 s before them (left as they start: the credit times are a few seconds off, and
+// the page's and the player's can differ, so either counts). A credits time counts only in the second half and 5 s or
+// more before the end (REV 131: an end-of-file marker or one near the start would mark a barely started episode watched);
+// the slack is at most 2% of the video and the close itself past half way, so a short clip isn't watched at its start.
+function veraFinished(timeMs, durationMs, ended, error, creditsAt) {
+  if (error) return false;
+  if (ended) return true;
+  if (!(durationMs > 0) || !(timeMs > 0)) return false;
+  if (timeMs >= durationMs * 0.9) return true;
+  return (Array.isArray(creditsAt) ? creditsAt : [creditsAt]).some((sec) => {
+    const c = Number(sec) * 1000;
+    return c > durationMs * 0.5 && c <= durationMs - 5000 && timeMs > durationMs * 0.5 &&
+      timeMs >= c - Math.min(VERA_CREDITS_SLACK_MS, durationMs * 0.02);
+  });
+}
+
+// Pure decision helper for veraContinueCheck (REV 67 / REV 140).
+function shouldCheckContinueWatching({
+  isPhone,
+  closing,
+  timeMs,
+  durationMs,
+  ended,
+  error,
+  next,
+  currentViewer = "",
+  logEnabled = false,
+}) {
+  if (!isPhone || !closing || !closing.veraTitle || !logEnabled) return null;
+  if (String(currentViewer || "") !== String(closing.viewer || "")) return null;
+  const finished = veraFinished(timeMs, durationMs, ended, error, [closing.creditsAt, closing.veraPlayerCreditsAt]);
+  if (finished || next || !(Number.isFinite(closing.veraPlayedMs) && closing.veraPlayedMs >= 60000)) return null;
+  const title = closing.veraLogTitle || closing.veraTitle;
+  const owner = {
+    viewer: closing.viewer,
+    account: typeof closing.veraLogAccount === "string" ? closing.veraLogAccount : undefined,
+  };
+  return { id: closing.veraTitle, title, owner };
+}
+
+// The film or episode a player route is for: its video ("#/player/<stream>/<addon>/<addon>/<type>/<id>/<video>"),
+// else the title's own id (a film's route can end there).
+function veraRouteVideoId(hash) {
+  const parts = String(hash || "").split("?")[0].split("/");
+  if (parts[1] !== "player") return "";
+  const decode = (part) => { try { return decodeURIComponent(part || ""); } catch (_) { return part || ""; } };
+  return decode(parts[7]) || decode(parts[6]) || "";
+}
+
+function veraDetailRouteForPlayer(hash) {
+  const parts = String(hash || "").split("?")[0].split("/").map((p) => {
+    try { return decodeURIComponent(p); } catch (_) { return p; }
+  });
+  if (parts[1] !== "player" || !parts[5] || !parts[6]) return "";
+  const suffix = parts[7] && parts[7] !== parts[6] ? `/${encodeURIComponent(parts[7])}` : "";
+  return `#/detail/${encodeURIComponent(parts[5])}/${encodeURIComponent(parts[6])}${suffix}`;
+}
+
+function matchesNextDetail(hash, target) {
+  if (!target || !target.type || !target.metaId) return false;
+  const parts = String(hash || "").split("?")[0].split("/").map((p) => {
+    try { return decodeURIComponent(p); } catch (_) { return p; }
+  });
+  return parts[1] === "detail" && parts[2] === target.type && parts[3] === target.metaId && (!parts[4] || parts[4] === target.videoId);
+}
+
+function parseDetailRoute(hash) {
+  const parts = String(hash || "").split("?")[0].split("/").map((p) => {
+    try { return decodeURIComponent(p); } catch (_) { return p; }
+  });
+  return parts[1] === "detail" && parts[2] && parts[3]
+    ? { type: parts[2], id: parts[3], videoId: parts[4] || "" }
+    : null;
+}
+
+function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_SPARE_START_ZERO_TTL_MS } = {}) {
+  let armedLaunch = null;
+  let startZeroFor = null;
+  let switchedAt = null;
+  let active = null;
+  let restoring = false;
+  let phase = "idle";
+  const cancelledTokens = new Set();
+
+  function derivePhase(h, isRes) {
+    if (!h) return "idle";
+    if (isRes) return "restoring";
+    if (h.pending) return "preparing";
+    if (h.veraClosed) {
+      if (typeof h.findingNext === "function") return "finding_next";
+      return h.savingClose ? "closing_saving" : "closing_resolving";
+    }
+    if (h.partyRoute) return "holding_party";
+    return "playing";
+  }
+
+  function markCalledOff(token) {
+    const t = Number(token) || 0;
+    if (t > 0) {
+      cancelledTokens.add(t);
+      if (cancelledTokens.size > 16) cancelledTokens.delete(cancelledTokens.values().next().value);
+    }
+    return t;
+  }
+
+  function isCalledOff(token) {
+    const t = Number(token) || 0;
+    return t > 0 && cancelledTokens.has(t);
+  }
+
+  function discardLaunch() {
+    const previous = armedLaunch;
+    armedLaunch = null;
+    if (previous && switchedAt?.hash === previous.hash) switchedAt = null;
+    return previous;
+  }
+
+  function armLaunch({
+    hash,
+    nextToken = 0,
+    target,
+    savedReplay,
+    viewer,
+    fromStart = false,
+    resume = null,
+    switched,
+    activeHandoff,
+  } = {}) {
+    const tok = Number(nextToken) || 0;
+    const curActive = activeHandoff !== undefined ? activeHandoff : active;
+    if (tok && isCalledOff(tok)) return { armed: false, reason: "calledOff", replaced: null };
+    if (tok && armedLaunch?.hash === hash && armedLaunch.nextToken === tok) {
+      return { armed: false, reason: "duplicate", replaced: null };
+    }
+    if (tok && curActive?.hash === hash && (curActive.requestToken || curActive.nextToken) === tok && !curActive.veraClosed) {
+      return { armed: false, reason: "active", replaced: null };
+    }
+    const replaced = discardLaunch();
+    // An explicit play or resume decides its own start point; any spare-retry 0:00 from an earlier Restart is cleared.
+    startZeroFor = null;
+    const cleanResume = resume && typeof resume === "object" ? resume : null;
+    armedLaunch = {
+      hash,
+      token: tok,
+      nextToken: tok,
+      target,
+      savedReplay,
+      viewer,
+      fromStart: !cleanResume && !!fromStart,
+      resume: cleanResume,
+    };
+    if (switched !== undefined) switchedAt = switched;
+    return { armed: true, reason: null, replaced, launch: armedLaunch };
+  }
+
+  function consumeLaunch(hash, fallbackViewer = "") {
+    if (armedLaunch?.hash === hash) {
+      const launch = armedLaunch;
+      armedLaunch = null;
+      const viewer = launch.viewer ?? fallbackViewer;
+      const nextToken = launch.nextToken || 0;
+      const rawResume = launch.resume;
+      const resume = rawResume && rawResume.link === hash && rawResume.viewer === viewer && (rawResume.nextToken || 0) === nextToken
+        ? rawResume
+        : null;
+      const startZero = !resume && !!launch.fromStart;
+      return {
+        matched: true,
+        discarded: null,
+        hash,
+        nextToken,
+        target: launch.target,
+        savedReplay: launch.savedReplay,
+        viewer,
+        resume,
+        startZero,
+      };
+    }
+    const discarded = discardLaunch();
+    return {
+      matched: false,
+      discarded,
+      hash,
+      nextToken: 0,
+      target: undefined,
+      savedReplay: undefined,
+      viewer: fallbackViewer,
+      resume: null,
+      startZero: false,
+    };
+  }
+
+  function supersede(hash, nextToken = 0) {
+    const t = markCalledOff(nextToken);
+    // Tokenless cancel (t === 0) clears any queued launch regardless of the active handoff's hash,
+    // while still honoring `hash` for Quality-switch cleanup below.
+    const pendingMatch = !!(armedLaunch && (!t || armedLaunch.nextToken === t));
+    let clearedLaunch = null;
+    if (pendingMatch) {
+      clearedLaunch = armedLaunch;
+      armedLaunch = null;
+    } else if (hash && armedLaunch?.hash === hash && armedLaunch.fromStart) {
+      armedLaunch.fromStart = false;
+    }
+    const matchHash = (clearedLaunch && clearedLaunch.hash) || hash || "";
+    if (switchedAt && ((hash && switchedAt.hash === hash) || (clearedLaunch?.hash && switchedAt.hash === clearedLaunch.hash))) {
+      switchedAt = null;
+    }
+    return { token: t, pendingMatch, clearedLaunch, requestedHash: matchHash };
+  }
+
+  function cancel() {
+    startZeroFor = null;
+    restoring = false;
+    phase = "idle";
+    const discarded = discardLaunch();
+    const previous = active;
+    active = null;
+    return { discarded, previous };
+  }
+
+  function clearResume() {
+    startZeroFor = null;
+    if (armedLaunch) {
+      armedLaunch.fromStart = false;
+      armedLaunch.resume = null;
+    }
+  }
+
+  function takePendingResume(hash) {
+    if (!armedLaunch?.resume || armedLaunch.resume.link !== hash) return null;
+    const r = armedLaunch.resume;
+    armedLaunch.resume = null;
+    return r;
+  }
+
+  function carryStartZeroOnSpare(closing, at = now()) {
+    if (!closing?.veraFromZero) return false;
+    startZeroFor = { videoId: closing.videoId, viewer: closing.viewer, until: at + spareZeroTtlMs };
+    return true;
+  }
+
+  function shouldStartAtZero({ pending, videoId, viewer, now: at = now() } = {}) {
+    // (M5: the Restart's own request (pending.startZero), never a Resume's)
+    if (pending?.resume) return false;
+    const effViewer = viewer !== undefined ? viewer : (pending?.viewer ?? "");
+    const fromPending = pending?.startZero === true;
+    const fromSpare = !!startZeroFor &&
+      startZeroFor.videoId === videoId &&
+      startZeroFor.viewer === effViewer &&
+      startZeroFor.until > at;
+    const startZero = fromPending || fromSpare;
+    if (startZero) startZeroFor = null;
+    return startZero;
+  }
+
+  function canReplaySaved(currentHash, hasActive) {
+    const activeNow = hasActive !== undefined ? !!hasActive : !!active;
+    return !activeNow && !armedLaunch && !/^#\/player\//.test(String(currentHash || ""));
+  }
+
+  function setSwitched(switched) {
+    switchedAt = switched || null;
+  }
+
+  function consumeSwitched(hash, viewer) {
+    const matched = switchedAt?.hash === hash && switchedAt.viewer === viewer ? switchedAt : null;
+    switchedAt = null;
+    return matched;
+  }
+
+  function getSwitched() {
+    return switchedAt;
+  }
+
+  function setActive(h) {
+    active = h || null;
+    if (!active) restoring = false;
+    phase = derivePhase(active, restoring);
+  }
+
+  function clearActive() {
+    const previous = active;
+    active = null;
+    restoring = false;
+    phase = "idle";
+    return previous;
+  }
+
+  function getActive() {
+    return active;
+  }
+
+  function getPhase() {
+    phase = derivePhase(active, restoring);
+    return phase;
+  }
+
+  function isActive(target) {
+    return !!target && active === target;
+  }
+
+  function matchesPlayback(playbackId) {
+    return !!(active && !active.pending && playbackId && active.playbackId === playbackId);
+  }
+
+  function beginPrepare(pending) {
+    active = pending || null;
+    restoring = false;
+    phase = active ? "preparing" : "idle";
+    return active;
+  }
+
+  function promotePlaying(nextHandoff) {
+    active = nextHandoff || null;
+    restoring = false;
+    phase = active ? (active.partyRoute ? "holding_party" : "playing") : "idle";
+    return active;
+  }
+
+  function beginRestoring(restored) {
+    active = restored || null;
+    restoring = !!active;
+    phase = active ? "restoring" : "idle";
+    return active;
+  }
+
+  function finishRestoring() {
+    restoring = false;
+    phase = derivePhase(active, false);
+    return phase;
+  }
+
+  function isRestoring() {
+    return restoring;
+  }
+
+  function beginClosing(closing, { saving = false, nextToken = 0 } = {}) {
+    if (!closing) return false;
+    if (nextToken) closing.veraNextToken = nextToken;
+    closing.veraClosed = true;
+    closing.savingClose = !!saving;
+    if (active === closing) {
+      restoring = false;
+      phase = saving ? "closing_saving" : "closing_resolving";
+    }
+    return true;
+  }
+
+  function finishSavingClose(closing) {
+    if (!closing) return false;
+    closing.savingClose = false;
+    if (active === closing) phase = derivePhase(closing, restoring);
+    return true;
+  }
+
+  function setFindingNext(closing, matcher) {
+    if (!closing) return false;
+    closing.findingNext = matcher || null;
+    if (active === closing) phase = derivePhase(closing, restoring);
+    return true;
+  }
+
+  function holdPartyRoute(playing, route) {
+    if (!playing || !route) return false;
+    if (active !== playing) active = playing;
+    playing.partyRoute = route;
+    restoring = false;
+    phase = "holding_party";
+    return true;
+  }
+
+  function releasePartyRoute(playing, route) {
+    if (!playing || playing.partyRoute !== route) return false;
+    playing.partyRoute = null;
+    if (active === playing) phase = derivePhase(playing, restoring);
+    return true;
+  }
+
+  function peekLaunch() {
+    return armedLaunch;
+  }
+
+  function getStartZeroFor() {
+    return startZeroFor;
+  }
+
+  return {
+    armLaunch,
+    consumeLaunch,
+    discardLaunch,
+    peekLaunch,
+    cancel,
+    supersede,
+    markCalledOff,
+    isCalledOff,
+    canReplaySaved,
+    clearResume,
+    takePendingResume,
+    carryStartZeroOnSpare,
+    shouldStartAtZero,
+    setSwitched,
+    consumeSwitched,
+    getSwitched,
+    setActive,
+    clearActive,
+    getActive,
+    getPhase,
+    isActive,
+    matchesPlayback,
+    beginPrepare,
+    promotePlaying,
+    beginRestoring,
+    finishRestoring,
+    isRestoring,
+    beginClosing,
+    finishSavingClose,
+    setFindingNext,
+    holdPartyRoute,
+    releasePartyRoute,
+    getStartZeroFor,
+  };
+}
+  /* VERA:MODULE vera/bridge/plugin-adapter.js */
+// Injectable Plugin & Engine Adapter for vera/bridge/playback.js.
+// Centralizes all window.__dxbi, window.__dxbi.phone, window.__dxbiEngine, window.veraLog, and
+// window.__veraSaved interactions behind cohesive sub-capabilities so playback.js stays decoupled
+// and tests can supply a fake adapter.
+
+function createPluginAdapter({ win: window = globalThis } = {}) {
+  const log = () => window?.veraLog || null;
+  const eng = () => window?.__dxbiEngine || null;
+
+  const viewer = {
+    current: () => {
+      const dx = window.__dxbi;
+      return (dx && dx.veraViewer && dx.veraViewer()) || "";
+    },
+    rawCurrent: () => window.__dxbi?.veraViewer?.(),
+    resumeGeneration: () => window.__dxbi?.veraResumeGeneration?.(),
+    resumeAccount: () => {
+      try { return String(window.__dxbi?.veraResumeAccount?.() || ""); } catch (_) { return ""; }
+    },
+    resumeAccountStrict: () => {
+      const dx = window.__dxbi;
+      if (typeof dx?.veraResumeAccount !== "function") return null;
+      try { return String(dx.veraResumeAccount() || ""); } catch (_) { return null; }
+    },
+    phoneAccent: () => {
+      try {
+        const dx = window.__dxbi;
+        return (dx && dx.phone && typeof dx.phone.viewers === "function" && dx.phone.viewers().accent) || "";
+      } catch (_) {
+        return "";
+      }
+    },
+    calledOff: (hash, token) => window.__dxbi?.phone?.veraCalledOff?.(hash, token),
+  };
+
+  const resume = {
+    playing: (videoId, hash, opts) => {
+      try { window.__dxbi?.veraResumePlaying?.(videoId, hash, opts); } catch (_) { /* native playback has already started */ }
+    },
+    routeFailed: (videoId, hash, viewerId) => {
+      try { window.__dxbi?.veraResumeRouteFailed?.(videoId, hash, viewerId); } catch (_) { /* fall back even if storage fails */ }
+    },
+    routeBrief: (videoId, hash, viewerId) => {
+      try { window.__dxbi?.veraResumeRouteBrief?.(videoId, hash, viewerId); } catch (_) { /* fall back anyway */ }
+    },
+  };
+
+  const streams = {
+    choices: (videoId, hash) => {
+      const dx = window.__dxbi;
+      return (dx && dx.veraStreamChoices && dx.veraStreamChoices(videoId, hash)) || [];
+    },
+    order: (videoId) => window.__dxbi?.veraStreamOrder?.(videoId) || [],
+    traits: (videoId, links) => window.__dxbi?.veraStreamTraits?.(videoId, links) || {},
+    rates: (videoId, links) => window.__dxbi?.veraStreamRates?.(videoId, links) || {},
+    traitsOfLabel: (label) => {
+      try { return window.__dxbi?.veraTraitsOfLabel?.(label) || []; } catch (_) { return []; }
+    },
+    resolvedUrl: (url) => {
+      const dx = window.__dxbi;
+      return dx && typeof dx.veraResolvedUrl === "function" ? dx.veraResolvedUrl(url) : "";
+    },
+    streamMime: (url) => {
+      const dx = window.__dxbi;
+      return dx && typeof dx.veraStreamMime === "function" ? dx.veraStreamMime(url) : "";
+    },
+    hasQualityLink: () => typeof window.__dxbi?.veraQualityLink === "function",
+    qualityLink: (link, opts) => {
+      const dx = window.__dxbi;
+      if (!dx?.veraQualityLink) return link;
+      return opts === undefined ? dx.veraQualityLink(link) : dx.veraQualityLink(link, opts);
+    },
+    retried: (link) => {
+      try { window.__dxbi?.veraRetried?.(link); } catch (_) { /* plays without being kept */ }
+    },
+    hasPlayed: () => typeof window.__dxbi?.veraPlayed === "function",
+    played: (played10, failed, opts) => {
+      const dx = window.__dxbi;
+      if (!dx?.veraPlayed) return null;
+      return opts === undefined ? dx.veraPlayed(played10, failed) : dx.veraPlayed(played10, failed, opts);
+    },
+    playNote: (label, failed) => {
+      const dx = window.__dxbi;
+      if (!dx?.veraPlayNote) return;
+      try { dx.veraPlayNote(label, failed); } catch (_) { /* playback can continue without the note */ }
+    },
+    hasTvPlaying: () => typeof window.__dxbi?.veraTvPlaying === "function",
+    tvPlaying: (videoId, hash, opts) => window.__dxbi?.veraTvPlaying?.(videoId, hash, opts),
+    hasQuickPlayNext: (isPhone) => {
+      const dx = window.__dxbi;
+      return !!(dx && (isPhone ? (dx.veraQuickPlayNext || dx.quickPlayNext) : dx.veraQuickPlayNext));
+    },
+    hasScopedQuickPlayNext: () => typeof window.__dxbi?.veraQuickPlayNext === "function",
+    quickPlayNext: (isPhone, videoId, hash, opts) => {
+      const dx = window.__dxbi;
+      if (!dx) return null;
+      if (opts !== undefined) return dx.veraQuickPlayNext?.(videoId, hash, opts);
+      if (!isPhone) return dx.veraQuickPlayNext?.(videoId, hash);
+      return dx.veraQuickPlayNext ? dx.veraQuickPlayNext() : dx.quickPlayNext?.();
+    },
+    hints: (stream) => window.__dxbi?.streamHints?.(stream) || {},
+    // (P0-A HIGH 1) What a download of [stream] would keep about itself: "clean" | "adult" | "legacy". A plugin
+    // without the check, or one that fails, is "legacy": never stored as clean.
+    adultStored: (stream, meta) => {
+      const dx = window.__dxbi;
+      if (typeof dx?.veraAdultStoredOf !== "function") return "legacy";
+      try {
+        const s = dx.veraAdultStoredOf(stream, meta);
+        return s === "clean" || s === "adult" ? s : "legacy";
+      } catch (_) {
+        return "legacy";
+      }
+    },
+    hasFindStream: () => typeof window.__dxbi?.findStream === "function",
+    findStream: (media, stillWanted, opts) => window.__dxbi?.findStream?.(media, stillWanted, opts),
+    // (P0-A, AdultSafetySpec playAnswer) one player link checked now against its title: "allow" | "deny" |
+    // "unavailable". A plugin without the check, or one that fails, is "unavailable": never played as allowed.
+    linkVerdict: async (link) => {
+      const dx = window.__dxbi;
+      if (typeof dx?.veraLinkVerdict !== "function") return "unavailable";
+      try {
+        const v = await dx.veraLinkVerdict(link);
+        return v === "allow" || v === "deny" ? v : "unavailable";
+      } catch (_) {
+        return "unavailable";
+      }
+    },
+  };
+
+  const nextUp = {
+    delay: () => {
+      const dx = window.__dxbi;
+      return (dx && (dx.veraUpNext ? dx.veraUpNext() : dx.settings && dx.settings.upNext)) || "10";
+    },
+    apiFor: (isPhone) => {
+      const dx = window.__dxbi;
+      return isPhone ? (dx && dx.phone) : dx;
+    },
+    tick: (isPhone, timeMs, durationMs, playbackId, creditsAtSec, nextCardSec) => {
+      const nextApi = nextUp.apiFor(isPhone);
+      if (!nextApi || !nextApi.veraNextTick) return;
+      try { nextApi.veraNextTick(timeMs, durationMs, playbackId, creditsAtSec, nextCardSec); }
+      catch (err) { console.warn("[Vera] next episode pick", err); }
+    },
+    hasPeek: (isPhone) => typeof nextUp.apiFor(isPhone)?.veraNextPeek === "function",
+    peek: (isPhone, playbackId, opts) => nextUp.apiFor(isPhone)?.veraNextPeek?.(playbackId, opts) ?? null,
+    peekAsync: (isPhone, timeoutMs, opts) => {
+      const nextApi = nextUp.apiFor(isPhone);
+      return typeof nextApi?.veraNextPeekAsync === "function"
+        ? nextApi.veraNextPeekAsync(timeoutMs, opts)
+        : Promise.resolve(null);
+    },
+    commit: (isPhone, candidate) => {
+      const nextApi = nextUp.apiFor(isPhone);
+      return candidate && typeof nextApi?.veraNextCommit === "function"
+        ? (nextApi.veraNextCommit(candidate) || null)
+        : null;
+    },
+    link: (isPhone) => nextUp.apiFor(isPhone)?.veraNextLink?.() ?? null,
+    linkAsync: (isPhone, timeoutMs, opts) => {
+      const nextApi = nextUp.apiFor(isPhone);
+      return typeof nextApi?.veraNextLinkAsync === "function"
+        ? nextApi.veraNextLinkAsync(timeoutMs, opts)
+        : Promise.resolve(null);
+    },
+    savedNext: (hash) => {
+      const after = window.__veraSaved || {};
+      return hash && Object.prototype.hasOwnProperty.call(after, hash) ? after[hash] : null;
+    },
+  };
+
+  const party = {
+    hasInfo: () => typeof window.__dxbi?.partyInfo === "function",
+    info: () => {
+      const dx = window.__dxbi;
+      return dx && typeof dx.partyInfo === "function" ? dx.partyInfo() : null;
+    },
+    isGuest: () => {
+      const info = party.info();
+      return !!(info && !info.host);
+    },
+    isHost: () => !!(party.info()?.host),
+    note: (kind, details) => {
+      try { window.__dxbi?.veraPartyNote?.(kind, details); } catch (_) { /* a diagnostic never gets in the way */ }
+    },
+  };
+
+  const diagnostics = {
+    note: (text) => {
+      try {
+        const dx = window.__dxbi;
+        if (dx && typeof dx.note === "function") dx.note(`[TV] ${text}`);
+        else console.info("[dx.bi TV]", text);
+      } catch (_) { /* never in the way */ }
+    },
+    settings: () => {
+      const dx = window.__dxbi;
+      return (dx && dx.settings) || null;
+    },
+    statsPlayed: (seconds) => {
+      const dx = window.__dxbi;
+      if (window.__dxbiEngine && dx && dx.statsPlayed) dx.statsPlayed(seconds);
+    },
+    openTrailer: (opts) => {
+      const dx = window.__dxbi;
+      if (dx && dx.openTrailer) {
+        dx.openTrailer(opts);
+        return true;
+      }
+      return false;
+    },
+    titleColourOf: (url) => {
+      const dx = window.__dxbi;
+      return dx && dx.titleColourOf ? dx.titleColourOf(url) : null;
+    },
+    hasSkipSegments: () => typeof window.__dxbi?.skipSegments === "function",
+    skipSegmentsCached: (videoId) => {
+      const dx = window.__dxbi;
+      return dx && dx.skipSegmentsCached ? dx.skipSegmentsCached(videoId) : null;
+    },
+    skipSegments: (type, metaId, videoId, opts) => window.__dxbi?.skipSegments?.(type, metaId, videoId, opts),
+    hasTvSkipGaps: () => typeof window.__dxbi?.veraTvSkipGaps === "function",
+    tvSkipGaps: (hash, videoId) => window.__dxbi?.veraTvSkipGaps?.(hash, videoId),
+    cachedLanguage: (id, type) => {
+      const dx = window.__dxbi;
+      return dx && typeof dx.veraCachedLanguage === "function" ? dx.veraCachedLanguage(id, type) : undefined;
+    },
+    lookupLanguage: (id, type, timeout) => window.__dxbi?.veraLookupLanguage?.(id, type, timeout),
+    tv2Finding: (active, opts) => {
+      if (opts === undefined) window.__dxbi?.veraTv2Finding?.(active);
+      else window.__dxbi?.veraTv2Finding?.(active, opts);
+    },
+    logAccount: () => log()?.account?.() || "",
+    logAccountOrEmpty: () => log()?.account?.() ?? "",
+    logEnabled: () => !!log()?.enabled?.(),
+    logAttemptId: () => log()?.attemptId?.() || "",
+    logAdd: (kind, code, details) => log()?.add?.(kind, code, details),
+    logLibraryState: (item, watched) => log()?.libraryState?.(item, watched),
+  };
+
+  const engine = {
+    present: () => !!eng(),
+    repush: (fields) => eng()?.veraRepush?.(fields),
+    hasViewOf: () => typeof eng()?.veraViewOf === "function",
+    viewOf: (field, state) => eng()?.veraViewOf?.(field, state),
+    verdict: (type, id) => eng()?.veraVerdict?.(type, id),
+    hasAfterPlaying: () => typeof eng()?.afterPlaying === "function",
+    afterPlaying: (videoId, finished) => eng()?.afterPlaying?.(videoId, finished),
+    hasPickFailed: () => typeof eng()?.veraPickFailed === "function",
+    pickFailed: (videoId) => eng()?.veraPickFailed?.(videoId),
+    hasResumeFailed: () => typeof eng()?.veraResumeFailed === "function",
+    resumeFailed: (info) => eng()?.veraResumeFailed?.(info),
+  };
+
+  return {
+    viewer,
+    resume,
+    streams,
+    nextUp,
+    party,
+    diagnostics,
+    engine,
+  };
+}
+  /* VERA:MODULE vera/bridge/playback/media-intercept.js */
+// DOM/WebView media interception for #/player/ routes.
+// Prevents WebView from fetching or playing media under the native player without throwing or firing error events.
+
+function installMediaInterception({
+  win = globalThis,
+  doc = win?.document,
+  loc = win?.location,
+} = {}) {
+  const onPlayerRoute = () => /^#\/player\//.test(loc?.hash || "");
+  const MediaEl = win?.HTMLMediaElement ?? (typeof HTMLMediaElement !== "undefined" ? HTMLMediaElement : undefined);
+  const SourceEl = win?.HTMLSourceElement ?? (typeof HTMLSourceElement !== "undefined" ? HTMLSourceElement : undefined);
+  const DomEl = win?.Element ?? (typeof Element !== "undefined" ? Element : undefined);
+
+  const realPlay = MediaEl && MediaEl.prototype ? MediaEl.prototype.play : null;
+  const realLoad = MediaEl && MediaEl.prototype ? MediaEl.prototype.load : null;
+
+  if (MediaEl && MediaEl.prototype) {
+    const mediaSrcDesc = Object.getOwnPropertyDescriptor(MediaEl.prototype, "src");
+    if (mediaSrcDesc && mediaSrcDesc.set && mediaSrcDesc.configurable !== false) {
+      Object.defineProperty(MediaEl.prototype, "src", {
+        configurable: true,
+        enumerable: mediaSrcDesc.enumerable,
+        get() { return mediaSrcDesc.get ? mediaSrcDesc.get.call(this) : ""; },
+        set(value) {
+          if (onPlayerRoute()) {
+            this.preload = "none";
+            this.muted = true;
+            return;
+          }
+          mediaSrcDesc.set.call(this, value);
+        },
+      });
+    }
+    if (realLoad) {
+      MediaEl.prototype.load = function () {
+        if (onPlayerRoute()) {
+          this.preload = "none";
+          this.muted = true;
+          return;
+        }
+        return realLoad.apply(this, arguments);
+      };
+    }
+    if (realPlay) {
+      MediaEl.prototype.play = function () {
+        if (onPlayerRoute()) {
+          this.preload = "none";
+          this.muted = true;
+          try { this.pause(); } catch (_) { /* not ready */ }
+          return Promise.resolve();
+        }
+        return realPlay.apply(this, arguments);
+      };
+    }
+  }
+
+  if (SourceEl && SourceEl.prototype) {
+    const sourceSrcDesc = Object.getOwnPropertyDescriptor(SourceEl.prototype, "src");
+    if (sourceSrcDesc && sourceSrcDesc.set && sourceSrcDesc.configurable !== false) {
+      Object.defineProperty(SourceEl.prototype, "src", {
+        configurable: true,
+        enumerable: sourceSrcDesc.enumerable,
+        get() { return sourceSrcDesc.get ? sourceSrcDesc.get.call(this) : ""; },
+        set(value) {
+          if (onPlayerRoute()) {
+            const parent = this.parentElement;
+            if (MediaEl && parent instanceof MediaEl) {
+              parent.preload = "none";
+              parent.muted = true;
+            }
+            return;
+          }
+          sourceSrcDesc.set.call(this, value);
+        },
+      });
+    }
+  }
+
+  if (DomEl && DomEl.prototype && DomEl.prototype.setAttribute) {
+    const realSetAttribute = DomEl.prototype.setAttribute;
+    DomEl.prototype.setAttribute = function (name, value) {
+      if (onPlayerRoute() && typeof name === "string" && name.toLowerCase() === "src") {
+        const isMedia = MediaEl && this instanceof MediaEl;
+        const isSource = SourceEl && this instanceof SourceEl;
+        if (isMedia) {
+          this.preload = "none";
+          this.muted = true;
+          return;
+        }
+        if (isSource) {
+          const parent = this.parentElement;
+          if (MediaEl && parent instanceof MediaEl) {
+            parent.preload = "none";
+            parent.muted = true;
+          }
+          return;
+        }
+      }
+      return realSetAttribute.apply(this, arguments);
+    };
+  }
+
+  function silenceWebPlayer() {
+    if (!doc || typeof doc.querySelectorAll !== "function") return;
+    doc.querySelectorAll('[class*="player-container"] video').forEach((v) => {
+      v.preload = "none";
+      v.muted = true;
+      try { if (!v.paused) v.pause(); } catch (_) { /* not ready */ }
+      try { v.removeAttribute("src"); } catch (_) { /* ignore */ }
+      try { v.querySelectorAll("source").forEach((s) => s.remove()); } catch (_) { /* ignore */ }
+      try { if (realLoad) realLoad.call(v); } catch (_) { /* not ready */ }
+    });
+  }
+
+  return { onPlayerRoute, silenceWebPlayer };
+}
+  /* VERA:MODULE vera/bridge/playback/subtitles.js */
+// Subtitle language normalization, bounded addon wait, and per-language selection for native playback.
+
+function subtitleLabel(lang) {
+  // OpenSubtitles' own code, which Intl doesn't recognize.
+  if (/^pob$/i.test(lang || "")) return "Portuguese (Brazil)";
+  try { return new Intl.DisplayNames(["en"], { type: "language" }).of(lang) || lang; } catch (_) { return lang; }
+}
+
+function sameLanguage(a, b) {
+  if (!a || !b) return false;
+  const norm = (x) => { x = String(x).toLowerCase(); return /^(pob|pb|pt-br)$/.test(x) ? "por" : x; };
+  a = norm(a); b = norm(b);
+  return a === b || subtitleLabel(a).toLowerCase() === subtitleLabel(b).toLowerCase();
+}
+
+function createSubtitleHelper({
+  core,
+  api,
+  playerState,
+  loc,
+  win = globalThis,
+  isPhone = false,
+} = {}) {
+  async function profileSettings() {
+    try {
+      const ctx = await core().getState("ctx");
+      return (ctx && ctx.profile && ctx.profile.settings) || {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  // The phone has its own switch, "Start subtitles automatically" (on unless turned off); the desktop's
+  // "Subtitles when a video starts" (off by default) isn't shown there, so it never decides the phone's.
+  function subtitlesAutoStart() {
+    const settings = api.diagnostics.settings();
+    if (isPhone) return !(settings && settings.veraSubtitlesAutoStart === false);
+    return !(settings && settings.subtitlesStart === "off");
+  }
+
+  async function startSubtitleLanguage(profile = null) {
+    if (!subtitlesAutoStart()) return "";
+    return ((profile || (await profileSettings())).subtitlesLanguage) || "";
+  }
+
+  async function subtitlesSoon(state, language, hash, ms) {
+    if (!language) return state;
+    const subs = (s) => (s && s.subtitles || []).filter((x) => x && x.url);
+    const has = (s) => subs(s).some((x) => sameLanguage(x.lang, language));
+    if (has(state)) return state;
+    const cap = Math.min(ms || 800, 800);
+    const until = Date.now() + cap;
+    const subscribe = win && typeof win.__veraOnCoreEvent === "function" ? win.__veraOnCoreEvent : null;
+    let off = null;
+    let wake = null;
+    let dirty = false;
+    try {
+      if (subscribe) {
+        try {
+          off = subscribe((ev) => {
+            if (ev && ev.name === "NewState" && (!Array.isArray(ev.args) || ev.args.includes("player"))) {
+              dirty = true;
+              if (wake) {
+                const w = wake;
+                wake = null;
+                w();
+              }
+            }
+          });
+        } catch (_) {}
+      }
+      const wait = (waitMs) => {
+        if (dirty) { dirty = false; return Promise.resolve(); }
+        return new Promise((resolve) => {
+          let done = false;
+          let t = null;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            if (t !== null && typeof clearTimeout === "function") clearTimeout(t);
+            if (wake === finish) wake = null;
+            resolve();
+          };
+          wake = finish;
+          if (typeof setTimeout === "function") t = setTimeout(finish, waitMs);
+          else finish();
+        });
+      };
+      for (let ticks = 0; ticks < 60 && Date.now() < until && loc.hash === hash; ticks++) {
+        dirty = false;
+        const next = await playerState(until);
+        if (loc.hash !== hash) break;
+        if (next) state = next;
+        if (has(state)) break;
+        const left = until - Date.now();
+        if (left <= 0) break;
+        await wait(Math.min(250, left));
+      }
+    } finally {
+      if (off) { try { off(); } catch (_) {} }
+    }
+    return state;
+  }
+
+  // Keep up to 3 in start/second/English and 2 in every other language (capped at 120),
+  // marking the first match in start language (or second language fallback) to auto-enable.
+  async function pickSubtitles(list, language, veraSecond, count = {}, profile = null) {
+    const preferred = language || (profile || (await profileSettings())).subtitlesLanguage || "";
+    const rank = (lang) => (sameLanguage(lang, preferred) ? 0 : (veraSecond && sameLanguage(lang, veraSecond)) || /^(eng|en)$/.test(lang) ? 1 : 2);
+    const out = [];
+    let started = false;
+    for (const sub of list.filter((x) => x && x.url).sort((a, b) => rank(a.lang || "") - rank(b.lang || ""))) {
+      const lang = sub.lang || "";
+      if ((count[lang] || 0) >= (rank(lang) < 2 ? 3 : 2)) continue;
+      count[lang] = (count[lang] || 0) + 1;
+      const pick = { url: sub.url, lang, label: subtitleLabel(lang) + (count[lang] > 1 ? ` ${count[lang]}` : ""), source: sub.source || "addon" };
+      if (language && !started && sameLanguage(lang, language)) pick.start = started = true;
+      out.push(pick);
+      if (out.length >= 120) break;
+    }
+    if (language && !started && veraSecond) {
+      const second = out.find((x) => sameLanguage(x.lang, veraSecond));
+      if (second) second.start = true;
+    }
+    return out;
+  }
+
+  return {
+    subtitleLabel,
+    sameLanguage,
+    profileSettings,
+    startSubtitleLanguage,
+    subtitlesAutoStart,
+    subtitlesSoon,
+    pickSubtitles,
+  };
+}
+  /* VERA:MODULE vera/bridge/playback/stream-resolve.js */
+// Stream link decoding, transport classification, Core player wait, streaming server probes, and URL resolution.
+
+async function linkedStream(hash) {
+  try {
+    const encoded = hash.split("?")[0].split("/")[2];
+    const bytes = Uint8Array.from(atob(decodeURIComponent(encoded)), (ch) => ch.charCodeAt(0));
+    return JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))).text());
+  } catch (_) {
+    return null;
+  }
+}
+
+function selectsLinkedStream(selected, linked) {
+  if (!linked) return true;
+  if (!selected) return false;
+  const normal = (key, value) => {
+    if (key === "infoHash") return value.toLowerCase();
+    if (key === "url") {
+      try { return new URL(value).href; } catch (_) { /* compare opaque URLs as supplied */ }
+    }
+    return value;
+  };
+  const sameSource = ["url", "infoHash", "fileIdx", "ytId", "externalUrl", "nzbUrl"].every((key) =>
+    normal(key, String(selected[key] ?? "")) === normal(key, String(linked[key] ?? "")));
+  if (!sameSource) return false;
+  const headers = (stream, kind) => Object.entries(stream.behaviorHints?.proxyHeaders?.[kind] || {})
+    .map(([key, value]) => [key.toLowerCase(), value]).sort(([a], [b]) => a.localeCompare(b));
+  return ["request", "response"].every((kind) => JSON.stringify(headers(selected, kind)) === JSON.stringify(headers(linked, kind))) &&
+    ["rarUrls", "zipUrls", "7zipUrls", "tgzUrls", "tarUrls", "nzbUrls", "fileMustInclude"].every((key) =>
+      JSON.stringify(selected[key] || []) === JSON.stringify(linked[key] || []));
+}
+
+function selectsLinkedTitle(selected, [type, metaId, videoId]) {
+  const meta = selected?.metaRequest?.path;
+  const video = selected?.streamRequest?.path;
+  return (!meta || ((!type || meta.type === type) && (!metaId || meta.id === metaId))) &&
+    (!video || !videoId || video.id === videoId);
+}
+
+// Stream transport classification helpers (P4-1 / P6-4b)
+const isArchiveOrNzb = (s) => !!(s && (
+  (Array.isArray(s.rarUrls) && s.rarUrls.length > 0) ||
+  (Array.isArray(s.zipUrls) && s.zipUrls.length > 0) ||
+  (Array.isArray(s["7zipUrls"]) && s["7zipUrls"].length > 0) ||
+  (Array.isArray(s.tgzUrls) && s.tgzUrls.length > 0) ||
+  (Array.isArray(s.tarUrls) && s.tarUrls.length > 0) ||
+  s.nzbUrl ||
+  (Array.isArray(s.nzbUrls) && s.nzbUrls.length > 0)
+));
+
+const hasResponseProxyHeaders = (s) => {
+  const r = s && s.behaviorHints && s.behaviorHints.proxyHeaders && s.behaviorHints.proxyHeaders.response;
+  return !!(r && typeof r === "object" && Object.keys(r).length > 0);
+};
+
+const isDirectHttp = (u) => typeof u === "string" && /^https?:\/\//i.test(u);
+const isFtp = (u) => typeof u === "string" && /^ftps?:\/\//i.test(u);
+const isMagnet = (u) => typeof u === "string" && /^magnet:/i.test(u);
+const isTorrent = (s) => !!(s?.infoHash && (!s.url || isMagnet(s.url)));
+const requiresServer = (s) => !!(s && (isFtp(s.url) || isArchiveOrNzb(s)));
+const wantsServer = (s) => isTorrent(s) || hasResponseProxyHeaders(s) || requiresServer(s);
+
+function createCoreWaiter(modelName, win = globalThis) {
+  const subscribe = win && typeof win.__veraOnCoreEvent === "function" ? win.__veraOnCoreEvent : null;
+  let wake = null;
+  let dirty = false;
+  let off = null;
+  if (subscribe) {
+    try {
+      off = subscribe((ev) => {
+        if (ev && ev.name === "NewState" && (!Array.isArray(ev.args) || ev.args.includes(modelName))) {
+          dirty = true;
+          if (wake) {
+            const w = wake;
+            wake = null;
+            w();
+          }
+        }
+      });
+    } catch (_) {}
+  }
+  return {
+    resetDirty: () => { dirty = false; },
+    isDirty: () => dirty,
+    wait(maxMs) {
+      if (dirty) { dirty = false; return Promise.resolve(); }
+      return new Promise((resolve) => {
+        let done = false;
+        let t = null;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (t !== null && typeof clearTimeout === "function") clearTimeout(t);
+          if (wake === finish) wake = null;
+          resolve();
+        };
+        wake = finish;
+        if (typeof setTimeout === "function") t = setTimeout(finish, maxMs);
+        else finish();
+      });
+    },
+    stop() {
+      wake = null;
+      if (off) { try { off(); } catch (_) {} }
+    },
+  };
+}
+
+function createStreamResolver({
+  core,
+  bridge,
+  native,
+  api,
+  session,
+  readSettings,
+  dialog,
+  toast,
+  findServer,
+  dismissTorrentPrompt,
+  silenceWebPlayer,
+  stopPartyPoll,
+  profileSettings,
+  playerState,
+  pluginName,
+  isPhone,
+  loc,
+  hist,
+  win = globalThis,
+} = {}) {
+  let playHereOnce = null;
+
+  async function streamingServerUp({ reload = false } = {}) {
+    if (bridge.serverUp) {
+      const url = (await profileSettings()).streamingServerUrl;
+      try { return !!url && !!(await native.serverUp(url)); } catch (_) { return false; }
+    }
+    try {
+      const c = core();
+      if (!c.getState) return false;
+      const deadline = Date.now() + 2500;
+      const TIMEOUT = Symbol("timeout");
+      const timed = (promise) => {
+        const left = deadline - Date.now();
+        if (left <= 0) return Promise.resolve(TIMEOUT);
+        return new Promise((resolve, reject) => {
+          let done = false;
+          const t = typeof setTimeout === "function" ? setTimeout(() => {
+            if (done) return;
+            done = true;
+            resolve(TIMEOUT);
+          }, left) : null;
+          Promise.resolve(promise).then(
+            (v) => { if (!done) { done = true; if (t && typeof clearTimeout === "function") clearTimeout(t); resolve(v); } },
+            (e) => { if (!done) { done = true; if (t && typeof clearTimeout === "function") clearTimeout(t); reject(e); } },
+          );
+        });
+      };
+      let s = await timed(c.getState("streaming_server"));
+      if (s === TIMEOUT) return false;
+      const initialType = s && s.settings && s.settings.type;
+      if (initialType === "Ready") return true;
+      // P6-4b: Core never auto-retries a startup Err; dispatch StreamingServer / Reload (or join Loading)
+      // under one bounded 2.5 s deadline on non-iOS.
+      const canWait = reload && !(win && win.__dxbiIos) &&
+        (initialType === "Loading" || (initialType === "Err" && typeof c.dispatch === "function"));
+      if (canWait) {
+        const sub = win && typeof win.__veraOnCoreEvent === "function" ? win.__veraOnCoreEvent : null;
+        let off = null;
+        let dirty = false;
+        let sawUpdate = initialType === "Loading";
+        let wake = null;
+        try {
+          if (sub) {
+            off = sub((ev) => {
+              if (ev && ev.name === "NewState" && Array.isArray(ev.args) && ev.args.includes("streaming_server")) {
+                dirty = true;
+                sawUpdate = true;
+                if (wake) {
+                  const w = wake;
+                  wake = null;
+                  w();
+                }
+              }
+            });
+          }
+          if (initialType === "Err") {
+            const dispatched = await timed(c.dispatch({ action: "StreamingServer", args: { action: "Reload" } }));
+            if (dispatched === TIMEOUT) return false;
+          }
+          for (let i = 0; i < 20; i++) {
+            dirty = false;
+            const next = await timed(c.getState("streaming_server"));
+            if (next === TIMEOUT) return false;
+            s = next;
+            const type = s && s.settings && s.settings.type;
+            if (type === "Ready") return true;
+            if (type === "Loading") sawUpdate = true;
+            if (type && type !== "Loading" && sawUpdate) return false;
+            const left = deadline - Date.now();
+            if (left <= 0) break;
+            if (!dirty) {
+              await new Promise((resolve) => {
+                let done = false;
+                let t = null;
+                const finish = () => {
+                  if (done) return;
+                  done = true;
+                  if (t && typeof clearTimeout === "function") clearTimeout(t);
+                  if (wake === finish) wake = null;
+                  resolve();
+                };
+                wake = finish;
+                if (typeof setTimeout === "function") t = setTimeout(finish, Math.min(250, left));
+                else finish();
+              });
+            }
+          }
+          const finalState = await timed(c.getState("streaming_server"));
+          return finalState !== TIMEOUT && !!(finalState && finalState.settings && finalState.settings.type === "Ready");
+        } finally {
+          wake = null;
+          if (off) { try { off(); } catch (_) {} }
+        }
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  const probeServer = async (s) => {
+    if (await streamingServerUp()) return true;
+    return !bridge.serverUp && (isTorrent(s) || requiresServer(s)) && streamingServerUp({ reload: true });
+  };
+
+  async function waitForPlayerReady(hash, linked, linkedTitle, current, pending) {
+    let state = null;
+    let serverUp = false;
+    let serverUpPromise = null;
+    const waiter = createCoreWaiter("player", win);
+    const loopDeadline = Date.now() + 15000;
+    let firstKnownAt = 0;
+    try {
+      for (let i = 0; i < 120 && Date.now() <= loopDeadline && loc.hash === hash; i++) {
+        waiter.resetDirty();
+        const next = await playerState(loopDeadline);
+        if (!current()) return null;
+        if (!next && Date.now() >= loopDeadline) break;
+        state = next;
+        const stream = state && state.selected && state.selected.stream;
+        const sameStream = selectsLinkedStream(stream, linked);
+        const sameTitle = selectsLinkedTitle(state?.selected, linkedTitle);
+        const veraSelId = state?.selected?.streamRequest?.path?.id || state?.selected?.streamPath?.id;
+        if (sameTitle && veraSelId) pending.veraVideoId = String(veraSelId);
+        if (sameTitle && sameStream && stream?.ytId) break;
+        if (sameTitle && sameStream && wantsServer(stream) && !serverUpPromise) {
+          serverUpPromise = probeServer(stream).catch(() => false);
+        }
+        const streamKnown = sameTitle && sameStream && stream && (stream.url || (state.stream && state.stream.type === "Ready") || stream.infoHash || stream.externalUrl || isArchiveOrNzb(stream));
+        if (streamKnown) {
+          if (!firstKnownAt) firstKnownAt = Date.now();
+          const metaReady = state.metaItem && state.metaItem.type !== "Loading";
+          if (serverUpPromise && wantsServer(stream)) serverUp = await serverUpPromise;
+          const waitingForServer = serverUp && (isTorrent(stream) || requiresServer(stream)) && !(state.stream && /^(Ready|Err)$/.test(state.stream.type));
+          const waitMs = Date.now() - firstKnownAt;
+          if ((metaReady && state.libraryItem !== undefined && !waitingForServer) || waitMs >= (waitingForServer ? 10000 : 3000)) break;
+        }
+        const left = loopDeadline - Date.now();
+        if (left <= 0) break;
+        await waiter.wait(Math.min(250, left));
+      }
+    } finally {
+      waiter.stop();
+    }
+    return { state, serverUp, serverUpPromise };
+  }
+
+  async function resolveStreamUrl(hash, state, stream, linked, linkedTitle, pending, current, serverProbe) {
+    let { serverUp, serverUpPromise } = serverProbe;
+    if (stream.ytId) {
+      const youtube = () => native.openExternal(`https://www.youtube.com/watch?v=${encodeURIComponent(stream.ytId)}`);
+      const meta = state.metaItem && state.metaItem.type === "Ready" ? state.metaItem.content : {};
+      session.clearActive();
+      api.diagnostics.tv2Finding(false);
+      pending.endCover();
+      if (!api.diagnostics.openTrailer({ id: stream.ytId, start: 0, title: meta.name || "Trailer", logo: meta.logo, onFail: youtube })) {
+        youtube();
+      }
+      hist?.back();
+      return null;
+    }
+    silenceWebPlayer();
+
+    let ready = state.stream && state.stream.type === "Ready" && state.stream.content;
+    let readyUrl = ready && ready.url && !isMagnet(ready.url) ? ready.url : null;
+    // P4-1: Core converts proxyHeaders/ftp/archive/nzb/torrent streams unconditionally even with no server running.
+    // Direct http(s):// prefers stream.url unless serverUp && proxyHeaders.response; ftp(s)://, archives, and NZB
+    // require serverUp === true; magnet: is never passed directly to ExoPlayer.
+    let url = null;
+    if (isDirectHttp(stream.url)) {
+      if (hasResponseProxyHeaders(stream) && !serverUp && serverUpPromise) {
+        serverUp = await serverUpPromise;
+        if (!current()) return null;
+      }
+      url = (serverUp && hasResponseProxyHeaders(stream) && readyUrl) ? readyUrl : stream.url;
+    } else if (isMagnet(stream.url)) {
+      if (!stream.infoHash) {
+        toast("Magnet links need a streaming server or a debrid stream.", 6000);
+        return null;
+      }
+    } else if (requiresServer(stream)) {
+      if (!serverUp) {
+        serverUp = await (serverUpPromise || probeServer(stream).catch(() => false));
+        if (!current()) return null;
+      }
+      if (serverUp && !readyUrl) {
+        const refreshed = await playerState(Date.now() + 2500);
+        if (!current()) return null;
+        if (refreshed && selectsLinkedTitle(refreshed.selected, linkedTitle) && selectsLinkedStream(refreshed.selected?.stream, linked)) {
+          state = refreshed;
+          ready = state.stream && state.stream.type === "Ready" && state.stream.content;
+          readyUrl = ready && ready.url && !isMagnet(ready.url) ? ready.url : null;
+        }
+      }
+      if (!serverUp) {
+        pending.transient = true;
+        toast("This stream needs a streaming server: set one in Settings, or pick a direct or debrid stream.", 7000);
+        return null;
+      }
+      if (!readyUrl) {
+        pending.transient = true;
+        pending.brief = true;
+        toast("The streaming server is still getting this stream ready. Try again in a moment.", 7000);
+        return null;
+      }
+      url = readyUrl;
+    } else if (stream.url) {
+      url = stream.url;
+    } else if (readyUrl && serverUp) {
+      url = readyUrl;
+    }
+
+    let torrent = false;
+    if (!url && stream.infoHash && !serverUp) {
+      serverUp = await (serverUpPromise || probeServer(stream).catch(() => false));
+      if (!current()) return null;
+      if (readyUrl && serverUp) url = readyUrl;
+    }
+    const server = bridge.serverUp && stream.infoHash ? (await profileSettings()).streamingServerUrl : "";
+    if (!current()) return null;
+    if (!url && server && serverUp) {
+      const trackers = [...(stream.announce || []), ...(stream.sources || [])].filter((x) => /^tracker:/.test(x)).map((x) => `tr=${encodeURIComponent(x.replace(/^tracker:/, ""))}`);
+      url = `${server.replace(/\/?$/, "/")}${encodeURIComponent(stream.infoHash)}/${Number.isInteger(stream.fileIdx) ? stream.fileIdx : -1}${trackers.length ? `?${trackers.join("&")}` : ""}`;
+    }
+    if (!url && stream.infoHash && pending.target === "Cast") {
+      pending.transient = true;
+      toast("Torrents need a streaming server to cast. Pick a debrid or direct stream.");
+      return null;
+    }
+    if (!url && stream.infoHash && !bridge.torrentUrl) {
+      session.clearActive();
+      stopPartyPoll();
+      api.diagnostics.tv2Finding(false);
+      pending.endCover();
+      if (loc.hash === hash) hist?.back();
+      toast(server
+        ? `Couldn't reach your streaming server (${server.replace(/^https?:\/\/|\/$/g, "")}). Check that Vera is running there, and that this iPhone is on the same network (or the same VPN, like Tailscale).`
+        : "This is a torrent, and it needs a streaming server: set one in Settings, or pick a debrid stream.", 9000);
+      return null;
+    }
+    if (!url && stream.infoHash) {
+      const settingsId = pluginName.replace(/\.plugin\.js$/, "");
+      let onTv = playHereOnce === hash || readSettings(settingsId).tvTorrents === true;
+      playHereOnce = null;
+      if (!onTv && isPhone) {
+        pending.endCover();
+        pending.dismissTorrent = () => dismissTorrentPrompt(pending);
+        const choice = await native.askTorrent(pending);
+        if (!current()) return null;
+        if ((choice === 0 || choice === 1) && loc.hash === hash) {
+          onTv = true;
+          if (choice === 1) native.saveSetting(settingsId, "tvTorrents", "true");
+        } else {
+          session.clearActive();
+          stopPartyPoll();
+          api.diagnostics.tv2Finding(false);
+          if (loc.hash === hash) hist?.back();
+          if (choice === null) toast("This is a torrent, and it needs a streaming server. Pick a debrid stream, set a streaming server in Profile → Playback, or turn on Vera settings → Player → Play torrents on this phone.", 9000);
+          return null;
+        }
+      }
+      if (!onTv) {
+        api.diagnostics.tv2Finding(false);
+        pending.endCover();
+        pending.dismissTorrent = () => dismissTorrentPrompt(pending);
+        const choice = await dialog({
+          owner: pending, current,
+          title: "This stream needs a streaming server",
+          message: "It's a torrent, and this TV has no streaming server. Use the one in Vera or Stremio on a computer on your network, or let this TV download it itself (it connects to other people sharing the file).\n\nDebrid streams play without either. To always play torrents on this TV: Vera settings → Play torrents on this TV.",
+          buttons: ["Find one on my network", "Play it on this TV", "Cancel"],
+        });
+        if (!current()) return null;
+        if (choice === 1) onTv = true;
+        else {
+          session.clearActive();
+          stopPartyPoll();
+          if (loc.hash === hash) hist?.back();
+          if (choice === 0) findServer(() => { playHereOnce = hash; loc.hash = hash; });
+          return null;
+        }
+      }
+      const trackers = [...(stream.announce || []), ...(stream.sources || [])].filter((x) => /^tracker:/.test(x)).map((x) => x.replace(/^tracker:/, ""));
+      const name = (stream.behaviorHints && stream.behaviorHints.filename) || "";
+      url = native.torrentUrl(JSON.stringify({ infoHash: stream.infoHash, fileIdx: Number.isInteger(stream.fileIdx) ? stream.fileIdx : -1, trackers, name })) || null;
+      torrent = !!url;
+      if (!url) {
+        session.clearActive();
+        stopPartyPoll();
+        api.diagnostics.tv2Finding(false);
+        pending.endCover();
+        hist?.back();
+        toast("Couldn't start the torrent. Try another stream.", 5000);
+        return null;
+      }
+    }
+    if (!url && stream.externalUrl) {
+      session.clearActive();
+      stopPartyPoll();
+      api.diagnostics.tv2Finding(false);
+      pending.endCover();
+      const inside = /^(?:stremio:\/\/\/?|#?\/?)((?:detail|discover|library|search|addons)\/.*)$/.exec(stream.externalUrl);
+      if (inside) loc.replace(`#/${inside[1]}`);
+      else {
+        native.openExternal(stream.externalUrl);
+        hist?.back();
+      }
+      return null;
+    }
+    if (!url) {
+      toast("That stream didn't load. Try again.");
+      return null;
+    }
+    return { state, url, readyUrl, torrent };
+  }
+
+  return {
+    streamingServerUp,
+    probeServer,
+    waitForPlayerReady,
+    resolveStreamUrl,
+  };
+}
+  /* VERA:MODULE vera/bridge/playback/payload.js */
+// Playback payload construction, audio/accent enrichment, resume carry/restore, late skips/subtitles, and late next checks.
+
+// Stream summary for problem logs: never includes host/URL.
+function describeStream(stream, url, torrent, headers) {
+  const name = String((stream.behaviorHints && stream.behaviorHints.filename) || (url || "").split("?")[0].split("/").pop() || "");
+  const ext = (name.match(/\.(mkv|mp4|m4v|avi|webm|ts|m3u8|mpd|mov)$/i) || [])[1] || "?";
+  let host = "?";
+  try { host = new URL(url).host; } catch (_) { /* no address yet */ }
+  const tags = [
+    torrent ? "torrent" : /^(127\.0\.0\.1|localhost)/.test(host) ? "local" : "http",
+    `file .${ext.toLowerCase()}`,
+    Object.keys(headers || {}).length ? `headers ${Object.keys(headers).join("/")}` : "",
+    stream.behaviorHints && stream.behaviorHints.notWebReady ? "notWebReady" : "",
+    /\b(hevc|x265|h\.?265)\b/i.test(`${stream.title || ""} ${stream.name || ""} ${name}`) ? "hevc" : "",
+    /\b(dv|dovi|dolby.?vision)\b/i.test(`${stream.title || ""} ${stream.name || ""} ${name}`) ? "dv" : "",
+    /\b(dts|truehd|atmos)\b/i.test(`${stream.title || ""} ${stream.name || ""} ${name}`) ? "dts/truehd" : "",
+  ];
+  return tags.filter(Boolean).join(", ");
+}
+
+const nextTitle = (v) => `${v.season != null ? `S${v.season} · ` : ""}E${v.episode}${v.title || v.name ? ` · ${v.title || v.name}` : ""}`;
+
+function nextLink(state) {
+  const links = state && state.nextVideo && state.nextVideo.deepLinks;
+  return links && (links.player || links.metaDetailsStreams);
+}
+
+function isAiredNext(v) {
+  if (!v || !v.id || v.upcoming) return false;
+  if (!v.released) return true;
+  const ts = Date.parse(v.released);
+  return Number.isNaN(ts) || ts <= Date.now();
+}
+
+function nextRouteType(target, state) {
+  if (target && target.metaType) return String(target.metaType);
+  const fromState = state && ((state.metaItem && state.metaItem.content && state.metaItem.content.type) ||
+    (state.selected && state.selected.metaRequest && state.selected.metaRequest.path && state.selected.metaRequest.path.type));
+  if (fromState) return String(fromState);
+  const parts = String((target && target.hash) || "").split("?")[0].split("/");
+  if (parts[1] === "player" && parts[5]) {
+    try { return decodeURIComponent(parts[5]); } catch (_) { return parts[5]; }
+  }
+  return "";
+}
+
+function createPayloadHelper({
+  api,
+  native,
+  session,
+  playerState,
+  pickSubtitles,
+  isPhone,
+  loc,
+  doc,
+  nav,
+  win = globalThis,
+} = {}) {
+  const veraOriginal = new Map();
+  const lateNextPolling = new WeakSet();
+  const lateNextInFlight = new WeakSet();
+
+  async function accentFor(meta) {
+    if (isPhone) return api.viewer.phoneAccent();
+    const pendingColour = api.diagnostics.titleColourOf(meta.background || meta.poster);
+    const colour = pendingColour
+      ? await Promise.race([pendingColour, new Promise((r) => setTimeout(r, 900))]).catch(() => "")
+      : "";
+    return colour || (typeof getComputedStyle === "function" && doc ? getComputedStyle(doc.documentElement).getPropertyValue("--dx-accent").trim() : "");
+  }
+
+  async function veraOriginalLanguage(id, type) {
+    if (veraOriginal.has(id)) return veraOriginal.get(id);
+    const cached = api.diagnostics.cachedLanguage(id, type);
+    if (cached !== undefined) {
+      veraOriginal.set(id, cached);
+      return cached;
+    }
+    const timeout = typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ === "mobile" ? 450 : 900;
+    const lang = await api.diagnostics.lookupLanguage(id, type, timeout);
+    if (lang !== undefined) veraOriginal.set(id, lang);
+    return lang ?? null;
+  }
+
+  // Japanese and Korean titles start in their own audio language first unless veraOriginalAudio is off.
+  async function veraAudio(meta, state, profile) {
+    const settings = api.diagnostics.settings();
+    const path = state && state.selected && state.selected.metaRequest && state.selected.metaRequest.path;
+    const id = String((path && path.id) || meta.id || "");
+    const mine = profile.audioLanguage || "";
+    const plain = { audioLanguage: mine, audioLanguage2: profile.secondaryAudioLanguage || "" };
+    if (settings && settings.veraOriginalAudio === false) return plain;
+    let original = await veraOriginalLanguage(id, (path && path.type) || meta.type);
+    if (original === null) {
+      const first = String(meta.country || "").split(",")[0].trim().toLowerCase();
+      original = /korea/.test(first) ? "ko" : first === "japan" || /^(kitsu|mal|anilist|anidb):/.test(id) || meta.type === "anime" ? "ja" : "";
+    }
+    const own = original === "ja" ? "jpn" : original === "ko" ? "kor" : "";
+    if (!own) return plain;
+    return { audioLanguage: own, audioLanguage2: mine && mine !== own ? mine : profile.secondaryAudioLanguage || "" };
+  }
+
+  function veraCarryResume(r) {
+    if (!r || typeof r !== "object") return null;
+    const accountId = api.viewer.resumeAccount();
+    return { link: r.link, type: r.type || "", id: r.id || "", videoId: r.videoId || "", viewer: r.viewer || "", accountId };
+  }
+
+  function veraRestoreResume(h, info) {
+    const r = h && h.veraResumeCarried;
+    if (h) h.veraResumeCarried = null;
+    if (!r || typeof r !== "object" || !r.link || r.link !== h.hash || !r.viewer) return null;
+    if (r.viewer !== (h.viewer || "") || r.viewer !== api.viewer.current()) return null;
+    const account = api.viewer.resumeAccountStrict();
+    if (account === null || account !== String(r.accountId || "")) return null;
+    const videoId = r.videoId || (info && info.videoId) || h.videoId || "";
+    const playbackId = (info && info.playbackId) || h.playbackId;
+    api.resume.playing(videoId, h.hash, { playbackId, viewer: r.viewer });
+    return { link: r.link, type: r.type, id: r.id, videoId, viewer: r.viewer, nextToken: 0 };
+  }
+
+  async function buildPlaybackPayload({
+    hash,
+    pending,
+    state,
+    stream,
+    url,
+    readyUrl,
+    torrent,
+    meta,
+    videoId,
+    episode,
+    startZero,
+    veraStart,
+    resumeMs,
+    headers,
+    profile,
+    subtitleLanguage,
+    veraSubtitleLanguage2,
+    veraSubtitleMenuLanguage = "",
+    veraSubtitlesStartOff = false,
+    subtitles,
+    skips,
+    accentSoon,
+    veraAudioSoon,
+    metaPath,
+    skipType,
+  }) {
+    const switched = pending.switched;
+    const settings = api.diagnostics.settings();
+    const veraResolvedRaw = !torrent && !stream.infoHash ? api.streams.resolvedUrl(url) : "";
+    const veraStreamMime = !torrent && !stream.infoHash ? api.streams.streamMime(url) : "";
+    let veraResolvedOk = !!veraResolvedRaw;
+    if (veraResolvedOk && Object.keys(headers).length) {
+      try { veraResolvedOk = new URL(url).origin === new URL(veraResolvedRaw).origin; } catch (_) { veraResolvedOk = false; }
+    }
+    const pInfo = api.party.info();
+    const guestInParty = !!(pInfo && !pInfo.host);
+    const savedNext = api.nextUp.savedNext(hash);
+    const online = !nav || nav.onLine !== false;
+    const credits = (skips || []).find((s) => s && s.type === "credits");
+    // (P0-A HIGH 1: what a download of this stream keeps about itself; the iPhone saves this payload as it is. Only
+    // the player's own ready details of this title count: anything else is "legacy", checked when connected)
+    const titleMeta = state && state.metaItem && state.metaItem.type === "Ready" && meta &&
+      (!metaPath || !metaPath.id || !meta.id || meta.id === metaPath.id) ? meta : null;
+    const veraAdult = titleMeta && typeof api.streams.adultStored === "function" ? api.streams.adultStored(stream, titleMeta) : "legacy";
+    const playback = {
+      playbackId: Date.now().toString(36) + ":" + Math.random().toString(36).slice(2),
+      nextToken: pending.nextToken || 0,
+      ...(pending.target ? { veraTarget: pending.target } : {}),
+      ...(pending.savedReplay ? { veraSavedReplay: pending.savedReplay } : {}),
+      party: !!pInfo,
+      partyHost: !!(pInfo && pInfo.host),
+      hash,
+      videoId,
+      skips,
+      torrent,
+      autoSkip: (settings && settings.autoSkip) || "off",
+      skipCredits: !!(settings && settings.veraSkipCredits === true),
+      clock: !settings || settings.playerClock !== false,
+      accent: await (accentSoon || accentFor(meta)),
+      next: guestInParty ? null
+        : savedNext && savedNext.link ? { title: savedNext.title || "Next episode", thumbnail: "" }
+        : savedNext && !online ? null
+        : nextLink(state) && !state.nextVideo.upcoming && (!state.nextVideo.released || Date.parse(state.nextVideo.released) <= Date.now())
+          ? { title: nextTitle(state.nextVideo), thumbnail: state.nextVideo.thumbnail || "" } : null,
+      upNext: api.nextUp.delay(),
+      nextCardMs: ((v) => (v === "0" || v === 0 ? 0 : (Number(v) || 50) * 1000))(settings && settings.veraUpNextCard),
+      ...(await veraAudioSoon),
+      viewer: pending.viewer,
+      veraTitle: (metaPath && metaPath.id) || "",
+      metaType: skipType || "",
+      qualities: api.streams.choices(videoId, hash),
+      veraNext: switched?.retry?.veraNext ?? api.streams.order(videoId),
+      veraTried: switched?.retry?.veraTried || switched?.tried || [],
+      veraLogRetry: !!switched?.retry,
+      veraRelease: [stream.name, stream.description || stream.title, pending.resume && stream.behaviorHints?.filename].filter(Boolean).join("\n"),
+      veraTraitLabel: [stream.name, stream.description || stream.title].filter(Boolean).join("\n"),
+      subtitleLanguage,
+      subtitleLanguage2: veraSubtitleLanguage2,
+      subtitleMenuLanguage: veraSubtitleMenuLanguage,
+      subtitlesStartOff: veraSubtitlesStartOff,
+      subtitleStyle: {
+        size: profile.subtitlesSize,
+        offset: profile.subtitlesOffset,
+        bold: profile.subtitlesBold,
+        text: profile.subtitlesTextColor,
+        background: profile.subtitlesBackgroundColor,
+        outline: profile.subtitlesOutlineColor,
+        opacity: profile.subtitlesOpacity,
+      },
+      url,
+      resolvedUrl: veraResolvedOk ? veraResolvedRaw : "",
+      mimeType: veraStreamMime || "",
+      veraProbed: !!veraStreamMime,
+      title: meta.name || state.title || stream.title || "Vera",
+      subtitle: episode,
+      startMs: veraStart >= 0 ? veraStart : resumeMs,
+      headers,
+      subtitles,
+      background: meta.background || meta.poster || "",
+      poster: meta.poster || "",
+      veraAdult,
+    };
+    if (!playback.veraNext.length) playback.veraNext = playback.qualities.map((item) => item.link);
+    if (pending.resume) playback.veraResume = veraCarryResume(pending.resume);
+    const nextHandoff = {
+      ...playback,
+      started: Date.now(),
+      veraFromZero: startZero || !!switched?.retry?.veraFromZero,
+      ...(!isPhone && switched?.restarted ? { resumed: true } : {}),
+      // JS-only retry traits & bitrates kept off playback so native.play / Intent / Downloads stay small.
+      veraNextTraits: switched?.retry?.veraNextTraits ?? api.streams.traits(videoId, playback.veraNext),
+      veraFailedTraits: switched?.retry?.veraFailedTraits || null,
+      veraNextRates: switched?.retry?.veraNextRates ?? api.streams.rates(videoId, [...(playback.veraNext || []), playback.hash]),
+      veraMaxRetryMbps: switched?.retry?.veraMaxRetryMbps || 0,
+      creditsAt: credits && credits.start > 0 ? credits.start : 0,
+      requestToken: pending.requestToken,
+      veraResume: pending.resume,
+      previousPlaybackId: pending.previousPlaybackId,
+      hasNextSent: !!playback.next,
+    };
+    playback.veraLogKind = nextHandoff.veraLogKind = torrent ? "torrent" : "http";
+    playback.veraLogTitle = nextHandoff.veraLogTitle = typeof videoId === "string" ? videoId : "";
+    playback.veraLogAccount = nextHandoff.veraLogAccount = api.diagnostics.logAccount();
+    nextHandoff.veraLogRetry = playback.veraLogRetry;
+    if (nextHandoff.veraLogRetry) {
+      playback.veraLogAttempt = nextHandoff.veraLogAttempt = api.diagnostics.logAttemptId();
+      api.diagnostics.logAdd("player", "trying", {
+        title: nextHandoff.veraLogTitle,
+        streamKind: nextHandoff.veraLogKind,
+        release: nextHandoff.veraRelease,
+        attempt: nextHandoff.veraLogAttempt,
+      });
+    }
+    return { playback, nextHandoff };
+  }
+
+  function startTvSkipPoll(playback, hash, videoId, viewer) {
+    if (isPhone || !api.diagnostics.hasTvSkipGaps() || !videoId || typeof setTimeout !== "function") return;
+    const stillPlaying = () => {
+      const active = session.getActive();
+      return !!(active && active.playbackId === playback.playbackId && loc.hash === hash && api.viewer.current() === viewer);
+    };
+    (async () => {
+      await new Promise((r) => setTimeout(r, 3000));
+      for (let i = 0; i < 6 && stillPlaying(); i++) {
+        const r = await Promise.resolve(api.diagnostics.tvSkipGaps(hash, videoId)).catch(() => ({ pending: true }));
+        if (!stillPlaying()) return;
+        if (!r || r.pending) { await new Promise((w) => setTimeout(w, 2000)); continue; }
+        if (r.none) return;
+        const list = [];
+        if (r.intro && Number.isFinite(r.intro.start) && Number.isFinite(r.intro.end)) list.push({ type: "intro", start: r.intro.start, end: r.intro.end });
+        if (Number.isFinite(r.outro) && r.outro > 0) list.push({ type: "credits", start: r.outro, end: null });
+        if (list.length && native && typeof native.control === "function") native.control({ cmd: "skips", playbackId: playback.playbackId, source: "stremio", list });
+        return;
+      }
+    })().catch((err) => console.warn("[Vera] Stremio skip times", err));
+  }
+
+  function attachLateEnrichment({
+    playback,
+    hash,
+    videoId,
+    viewer,
+    skipType,
+    skipMetaId,
+    nativeSkips,
+    needAsyncSkips,
+    subtitles,
+    subtitleLanguage,
+    veraSubtitleLanguage2,
+    subCounts,
+    stillPlaying,
+  }) {
+    if (!nativeSkips && api.diagnostics.hasTvSkipGaps() && videoId) {
+      startTvSkipPoll(playback, hash, videoId, viewer);
+    }
+    if (needAsyncSkips && api.diagnostics.hasSkipSegments()) {
+      Promise.resolve(api.diagnostics.skipSegments(skipType, skipMetaId, videoId, { async: true })).then((late) => {
+        if (!Array.isArray(late) || !late.length) return;
+        if (!stillPlaying()) return;
+        const active = session.getActive();
+        if (!active) return;
+        const c = late.find((s) => s && s.type === "credits");
+        if (c && c.start > 0 && !active.creditsAt) active.creditsAt = c.start;
+        active.skips = late;
+        if (native && typeof native.control === "function") native.control({ cmd: "skips", playbackId: playback.playbackId, list: late });
+      }).catch(() => {});
+    }
+    const subscribe = win && typeof win.__veraOnCoreEvent === "function" ? win.__veraOnCoreEvent : null;
+    if (subscribe && typeof setTimeout === "function") {
+      const sentUrls = new Set(subtitles.map((s) => s && s.url).filter(Boolean));
+      let subTimer = null;
+      let subStopTimer = null;
+      let offSubs = null;
+      let checkingSubs = false;
+      const stopSubs = () => {
+        if (subTimer) { if (typeof clearTimeout === "function") clearTimeout(subTimer); subTimer = null; }
+        if (subStopTimer) { if (typeof clearTimeout === "function") clearTimeout(subStopTimer); subStopTimer = null; }
+        if (offSubs) { const u = offSubs; offSubs = null; try { u(); } catch (_) {} }
+      };
+      const activeAtAttach = session.getActive();
+      if (activeAtAttach) activeAtAttach.stopSubs = stopSubs;
+      const flushSubs = async () => {
+        subTimer = null;
+        if (checkingSubs || !stillPlaying()) {
+          if (!stillPlaying()) stopSubs();
+          return;
+        }
+        checkingSubs = true;
+        try {
+          const next = await playerState();
+          if (!next || !stillPlaying()) return;
+          const fresh = (next.subtitles || []).filter((s) => s && s.url && !sentUrls.has(s.url));
+          if (!fresh.length) return;
+          const picked = await pickSubtitles(fresh.map((s) => ({ ...s, source: "addon" })), subtitleLanguage, veraSubtitleLanguage2, subCounts);
+          const added = [];
+          for (const s of picked) {
+            if (s && s.url && !sentUrls.has(s.url)) {
+              sentUrls.add(s.url);
+              added.push({ ...s, start: false });
+            }
+          }
+          if (added.length && native && typeof native.control === "function" && stillPlaying()) {
+            native.control({ cmd: "subtitles", playbackId: playback.playbackId, list: added });
+          }
+        } finally {
+          checkingSubs = false;
+        }
+      };
+      const onSubState = (ev) => {
+        if (!ev || ev.name !== "NewState" || !Array.isArray(ev.args) || !ev.args.includes("player")) return;
+        if (!stillPlaying()) { stopSubs(); return; }
+        if (subTimer && typeof clearTimeout === "function") clearTimeout(subTimer);
+        subTimer = setTimeout(flushSubs, 250);
+      };
+      try {
+        offSubs = subscribe(onSubState);
+        subTimer = setTimeout(flushSubs, 250);
+        subStopTimer = setTimeout(stopSubs, 12000);
+      } catch (_) {
+        stopSubs();
+      }
+    }
+  }
+
+  async function checkLateNext(target, { poll = false } = {}) {
+    if (!target || target.hasNextSent) return false;
+    if (nextRouteType(target) === "movie") return false;
+    const stillSame = () => {
+      const active = session.getActive();
+      return !!(active && active === target && !active.pending && active.started &&
+        target.playbackId && active.playbackId === target.playbackId &&
+        loc.hash === target.hash && api.viewer.current() === (target.viewer || ""));
+    };
+    const isGuest = () => api.party.isGuest();
+    if (!stillSame() || isGuest()) return false;
+    const saved = api.nextUp.savedNext(target.hash);
+    if (saved) {
+      if (saved.link) {
+        if (!target.hasNextSent && stillSame() && !isGuest()) {
+          target.hasNextSent = true;
+          if (native && typeof native.control === "function") {
+            native.control({ cmd: "next", playbackId: target.playbackId, next: { title: saved.title || "Next episode", thumbnail: "" } });
+          }
+          return true;
+        }
+        return false;
+      }
+      if (nav && nav.onLine === false) return false;
+    }
+    if (poll) {
+      if (lateNextPolling.has(target)) return false;
+      lateNextPolling.add(target);
+    } else if (lateNextInFlight.has(target)) {
+      return false;
+    }
+    const maxAttempts = poll && typeof setTimeout === "function" ? 7 : 1;
+    const intervalMs = 1300;
+    try {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (attempt > 0 || (poll && lateNextInFlight.has(target))) {
+          if (typeof setTimeout !== "function") break;
+          await new Promise((r) => setTimeout(r, intervalMs));
+        }
+        if (!stillSame() || target.hasNextSent || isGuest()) return false;
+        if (lateNextInFlight.has(target)) continue;
+        lateNextInFlight.add(target);
+        let state = null;
+        try {
+          state = await playerState();
+        } catch (_) {
+          state = null;
+        } finally {
+          lateNextInFlight.delete(target);
+        }
+        if (!stillSame() || target.hasNextSent || isGuest()) return false;
+        if (nextRouteType(target, state) === "movie") return false;
+        const stateVideoId = state && state.selected && state.selected.streamRequest && state.selected.streamRequest.path && state.selected.streamRequest.path.id;
+        if (target.videoId && stateVideoId && String(stateVideoId) !== String(target.videoId)) continue;
+        const nv = state && state.nextVideo;
+        if (!nv || !nv.id) continue;
+        if (target.videoId && String(nv.id) === String(target.videoId)) continue;
+        if (!isAiredNext(nv)) { target.hasNextSent = true; return false; }
+        if (!nextLink(state)) continue;
+        const title = nextTitle(nv);
+        target.hasNextSent = true;
+        if (native && typeof native.control === "function") {
+          native.control({ cmd: "next", playbackId: target.playbackId, next: { title, thumbnail: nv.thumbnail || "" } });
+        }
+        return true;
+      }
+      return false;
+    } finally {
+      if (poll) lateNextPolling.delete(target);
+    }
+  }
+
+  return {
+    describeStream,
+    accentFor,
+    veraOriginalLanguage,
+    veraAudio,
+    nextTitle,
+    nextLink,
+    isAiredNext,
+    nextRouteType,
+    veraCarryResume,
+    veraRestoreResume,
+    buildPlaybackPayload,
+    attachLateEnrichment,
+    startTvSkipPoll,
+    checkLateNext,
+  };
+}
+  /* VERA:MODULE vera/bridge/playback/party-video.js */
+// Watch Party stand-in NativeVideo adapter, membership poll, route-hold lifecycle, and tick/toast bridges.
+
+function createPartyController({
+  tv,
+  native,
+  api,
+  session,
+  onRoute,
+  startHandoff,
+  checkLateNext,
+  loc,
+  hist,
+  win = globalThis,
+} = {}) {
+  const EventCtor = win?.Event || (typeof Event !== "undefined" ? Event : null);
+
+  // Stand-in for the native player so Watch Party's sync engine can read and control playback.
+  class NativeVideo extends EventTarget {
+    constructor(playbackId, hash, videoId) {
+      super();
+      Object.assign(this, { time: 0, length: NaN, stopped: true, rate: 1, buffering: true, seeking: false, checked: 0 });
+      this.playbackId = playbackId || "";
+      this.hash = hash;
+      this.videoId = videoId;
+    }
+    get currentTime() { return this.time; }
+    set currentTime(s) {
+      this.time = s;
+      native.control({ cmd: "seek", playbackId: this.playbackId, ms: Math.round(s * 1000) });
+    }
+    get duration() { return this.length; }
+    get paused() { return this.stopped; }
+    get readyState() { return !this.checked || (this.buffering && !Number.isFinite(this.length)) ? 0 : this.buffering ? 2 : 4; }
+    get playbackRate() { return this.rate; }
+    set playbackRate(r) {
+      this.rate = r;
+      native.control({ cmd: "rate", playbackId: this.playbackId, rate: r });
+    }
+    play() {
+      native.control({ cmd: "play", playbackId: this.playbackId });
+      return Promise.resolve();
+    }
+    pause() { native.control({ cmd: "pause", playbackId: this.playbackId }); }
+    update(ms, durationMs, paused, buffering, rate) {
+      const now = Date.now();
+      const expected = this.time + (this.stopped ? 0 : ((now - this.checked) / 1000) * this.rate);
+      const jumped = this.checked && Math.abs(ms / 1000 - expected) > 1.5;
+      const changed = paused !== this.stopped;
+      Object.assign(this, { time: ms / 1000, length: durationMs > 0 ? durationMs / 1000 : NaN, stopped: paused, buffering, checked: now });
+      this.rate = rate;
+      if (jumped) {
+        this.dispatchEvent(new EventCtor("seeking"));
+        this.dispatchEvent(new EventCtor("seeked"));
+      }
+      if (changed) this.dispatchEvent(new EventCtor(paused ? "pause" : "play"));
+      this.dispatchEvent(new EventCtor("timeupdate"));
+    }
+  }
+
+  tv.partyToast = (text) => native.control({ cmd: "toast", text });
+
+  // Android names the playback a tick is from so stale ticks are dropped; iOS omits playbackId.
+  tv.onPartyTick = (ms, durationMs, paused, buffering, rate, playbackId) => {
+    const active = session.getActive();
+    if (playbackId && (!active || active.pending || active.playbackId !== playbackId)) return;
+    if (tv.partyVideo) tv.partyVideo.update(ms, durationMs, paused, buffering, rate);
+  };
+
+  let partySeen = "";
+  let partyPollTimer = null;
+
+  function resetPartySeen() {
+    partySeen = "";
+  }
+
+  function stopPartyPoll() {
+    if (partyPollTimer) { clearInterval(partyPollTimer); partyPollTimer = null; }
+    partySeen = "";
+  }
+
+  function partyClosing(route, reason) {
+    try {
+      if (!route || !route.started || route.veraClosed || !api.party.info()) return;
+      api.party.note("closedPlayer", { reason });
+    } catch (_) { /* diagnostic never blocks close */ }
+  }
+
+  function startPartyPoll() {
+    if (partyPollTimer) return;
+    const poll = () => {
+      const active = session.getActive();
+      if (!active || !active.started) { stopPartyPoll(); return; }
+      if (!api.party.hasInfo()) return;
+      const following = active.partyRoute?.hash === loc.hash;
+      if (active.findingNext && active.findingNext(loc.hash)) return;
+      if (!following && active.hash !== loc.hash) {
+        if (/^#\/player\//.test(loc.hash)) {
+          startHandoff();
+          return;
+        }
+        const pid = active.playbackId;
+        partyClosing(active, "route left");
+        session.clearActive();
+        stopPartyPoll();
+        native.control({ cmd: "close", playbackId: pid });
+        return;
+      }
+      const info = api.party.info();
+      const now = JSON.stringify(info);
+      if (now === partySeen) return;
+      partySeen = now;
+      native.control({
+        cmd: "party",
+        playbackId: active.playbackId,
+        on: !!info,
+        host: !!(info && info.host),
+        code: info ? info.code : "",
+        people: info ? info.people : [],
+      });
+      if ((!info || info.host) && session.isActive(active) && !active.hasNextSent) {
+        checkLateNext(active, { poll: true });
+      }
+    };
+    poll();
+    const active = session.getActive();
+    if (active && active.started) partyPollTimer = setInterval(poll, 1000);
+  }
+
+  // Following a party host resolves the stream on a detail route under the still-open guest player.
+  tv.holdPartyRoute = (media) => {
+    const active = session.getActive();
+    const playing = active?.pending ? active.previousPlayback : active;
+    if (!playing?.started || playing.veraClosed || api.party.isHost()) return null;
+    if (active !== playing) {
+      active.cancel?.();
+      session.promotePlaying(playing);
+      startPartyPoll();
+    }
+    const route = { hash: "#/detail/" + [media.type, media.metaId, media.videoId].map(encodeURIComponent).join("/") };
+    session.holdPartyRoute(playing, route);
+    const release = (how) => {
+      if (!session.releasePartyRoute(playing, route)) return;
+      if (!session.isActive(playing) || loc.hash !== route.hash) return;
+      if (how === "restore" && !playing.veraClosed && /^#\/player\//.test(playing.hash || "")) {
+        hist?.replaceState(hist.state, "", playing.hash);
+        const PopEv = win.PopStateEvent || (typeof PopStateEvent !== "undefined" ? PopStateEvent : EventCtor);
+        win.dispatchEvent(new PopEv("popstate", { state: hist?.state }));
+        return;
+      }
+      onRoute();
+    };
+    release.current = () => session.isActive(playing) && playing.partyRoute === route && loc.hash === route.hash;
+    return release;
+  };
+
+  tv.partyHolding = (video) => {
+    const active = session.getActive();
+    return !!video && tv.partyVideo === video && !!active && !active.pending && !active.veraClosed &&
+      active.playbackId === video.playbackId && (active.hash === loc.hash || active.partyRoute?.hash === loc.hash);
+  };
+
+  tv.queuePartyRoute = (link, wanted) => {
+    const hash = tv.playHash(link);
+    if (hash !== loc.hash) tv.partyRouteRequest = { hash, wanted };
+  };
+
+  tv.partyFindingNext = () => {
+    const active = session.getActive();
+    return !!(active?.veraClosed && active.findingNext?.(loc.hash));
+  };
+
+  return {
+    NativeVideo,
+    resetPartySeen,
+    startPartyPoll,
+    stopPartyPoll,
+    partyClosing,
+    isPollRunning: () => !!partyPollTimer,
+  };
+}
+  /* VERA:MODULE vera/bridge/playback/retry-close.js */
+// Automatic stream retry, Continue Watching verification, and the 5-step closeHandoff state machine.
+
+// Speculative 500 ms pre-fetch hedge on the next candidate while strictly preserving
+// PickerSpec priority order and tried-set semantics.
+async function veraRetryStream(playback, check, current) {
+  const key = (link) => link.split("?")[0];
+  const tried = new Set([...playback.veraTried, key(playback.hash)]);
+  const ordered = orderRetryStreams(playback.veraNext, {
+    traitsByLink: playback.veraNextTraits,
+    failedTraits: playback.veraFailedTraits,
+    ratesByLink: playback.veraNextRates,
+    maxRetryMbps: playback.veraMaxRetryMbps,
+    tried,
+  });
+  const hedged = new Map();
+  for (let i = 0; i < ordered.length; i++) {
+    const link = ordered[i];
+    if (!current()) { hedged.clear(); return null; }
+    if (tried.has(key(link))) continue;
+    tried.add(key(link));
+    const p = hedged.has(link) ? hedged.get(link) : check(link);
+    hedged.delete(link);
+    let hedgeTimer = null;
+    const nextCandidate = ordered[i + 1];
+    if (nextCandidate && !tried.has(key(nextCandidate)) && !hedged.has(nextCandidate) && typeof setTimeout === "function") {
+      hedgeTimer = setTimeout(() => {
+        hedgeTimer = null;
+        if (!current() || tried.has(key(nextCandidate)) || hedged.has(nextCandidate)) return;
+        hedged.set(nextCandidate, Promise.resolve(check(nextCandidate)).catch(() => null));
+      }, 500);
+    }
+    const checked = await p;
+    if (hedgeTimer !== null && typeof clearTimeout === "function") clearTimeout(hedgeTimer);
+    if (!current()) { hedged.clear(); return null; }
+    // Only accept the exact candidate (ignore same-resolution substitutions from qualityLink).
+    if (checked && key(checked) === key(link)) {
+      hedged.clear();
+      playback.veraTried = [...tried];
+      return checked;
+    }
+  }
+  hedged.clear();
+  playback.veraTried = [...tried];
+  return null;
+}
+
+function createRetryCloseController({
+  tv,
+  native,
+  api,
+  session,
+  core,
+  dispatch,
+  playerState,
+  note,
+  toast,
+  isPhone: PHONE,
+  stopPartyPoll,
+  discardNextRoute,
+  startHandoff,
+  nextLink,
+  isAiredNext,
+  loc,
+  hist,
+  nav,
+  win = globalThis,
+} = {}) {
+  const veraViewerAt = () => api.viewer.current();
+
+  // (P0-A) A player link may play only when its own stream is allowed for its title now (a detail route opens the
+  // title page, whose list is already filtered)
+  const isPlayerLink = (link) => /^#?\/player\//.test(String(link || ""));
+  const linkAllowed = async (link) => !isPlayerLink(link) || (await api.streams.linkVerdict(link).catch(() => "unavailable")) === "allow";
+
+  async function nextLinkFor(state, stillWanted = () => true) {
+    const sel = state && state.selected;
+    const mp = sel && sel.metaRequest && sel.metaRequest.path;
+    if (!isAiredNext(state?.nextVideo)) return null;
+    if (api.streams.hasFindStream() && mp && state.nextVideo) {
+      const h = api.streams.hints(sel.stream);
+      const media = { type: mp.type, metaId: mp.id, videoId: state.nextVideo.id, hints: { bingeGroup: h.bingeGroup, quality: h.quality } };
+      const found = await api.streams.findStream(media, stillWanted, { replace: true, timeoutMs: 8000 }).catch(() => null);
+      if (!stillWanted()) return null;
+      if (found && found.link) return found.link.startsWith("#") ? found.link : `#${found.link}`;
+    }
+    if (!stillWanted()) return null;
+    // (P0-A #6: Stremio's own next-episode link is the last fallback; one not allowed now ends autoplay)
+    const fallback = nextLink(state) || null;
+    if (!fallback) return null;
+    const ok = await linkAllowed(fallback);
+    return ok && stillWanted() ? fallback : null;
+  }
+
+  async function markFinished(videoId, current, state) {
+    if (state === undefined) state = await playerState(Date.now() + 4000);
+    if (!current()) return;
+    const selectedVideo = state?.selected?.streamRequest?.path?.id;
+    if (videoId && selectedVideo && selectedVideo !== videoId) return;
+    const meta = (state && state.metaItem && state.metaItem.content) || {};
+    if (meta.id && meta.type === "movie") {
+      if (state?.libraryItem?.state?.flaggedWatched) return;
+      try { core().dispatch({ action: "Ctx", args: { action: "LibraryItemMarkAsWatched", args: { id: meta.id, is_watched: true } } }); } catch (_) { /* best-effort */ }
+    } else {
+      const video = videoId && (meta.videos || []).find((v) => v.id === videoId);
+      if (video) dispatch({ action: "Player", args: { action: "MarkVideoAsWatched", args: [video, true] } });
+    }
+  }
+
+  // Mobile-only Continue Watching diagnostic check (stripped from tv target via __VERA_TARGET__).
+  function veraContinueCheck(closing, timeMs, durationMs, ended, error, next) {
+    if (typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ === "tv") return;
+    try {
+      const check = shouldCheckContinueWatching({
+        isPhone: PHONE,
+        closing,
+        timeMs,
+        durationMs,
+        ended,
+        error,
+        next,
+        currentViewer: veraViewerAt(),
+        logEnabled: api.diagnostics.logEnabled(),
+      });
+      if (!check) return;
+      setTimeout(() => veraCheckContinue(check.id, check.title, check.owner, true), 10000);
+    } catch (_) { /* diagnostic only */ }
+  }
+
+  const veraCheckContinue = typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "tv" ? async function veraCheckContinue(id, title, owner, first) {
+    try {
+      const same = () => veraViewerAt() === (owner.viewer || "") &&
+        (owner.account === undefined || api.diagnostics.logAccountOrEmpty() === owner.account);
+      if (!same() || !win.core?.getState || !api.engine.hasViewOf()) return;
+      const raw = await win.core.getState("continue_watching_preview");
+      if (!same() || !raw || !Array.isArray(raw.items)) return;
+      const coreItem = (Array.isArray(raw?.items) ? raw.items : []).find((i) => i && ((i.libraryItem && i.libraryItem._id) || i._id || i.id) === id);
+      const sent = api.engine.viewOf("continue_watching_preview", raw);
+      const row = sent && Array.isArray(sent.items) ? sent.items.find((i) => i && i.id === id) : null;
+      const episode = title !== id && String(title).startsWith(id + ":");
+      if (row && episode && !row.videoId) return;
+      const right = !!row && !(episode && row.videoId !== title);
+      if (!first) {
+        if (right) api.diagnostics.logAdd("library", "refreshed", { title, account: owner.account });
+        return;
+      }
+      if (right) return;
+      let state, item = null;
+      if (row) state = "other episode";
+      else if (coreItem) {
+        const verdict = api.engine.verdict(coreItem.type, id);
+        if (verdict !== false) return;
+        state = "filtered";
+      } else {
+        const ctx = await win.core.getState("ctx").catch(() => null);
+        if (!same()) return;
+        const uid = ctx?.profile?.auth?.user?._id;
+        const storage = win.localStorage || (typeof localStorage !== "undefined" ? localStorage : null);
+        if (uid && storage) {
+          for (const key of ["library_recent", "library"]) {
+            try {
+              const saved = JSON.parse(storage.getItem(key) || "null");
+              if (saved && saved.uid === uid && saved.items && saved.items[id]) { item = saved.items[id]; break; }
+            } catch (_) { /* missing or malformed */ }
+          }
+        }
+        state = uid ? api.diagnostics.logLibraryState(item, false) : undefined;
+        if (state === "watched") return;
+      }
+      const s = (item && item.state) || {};
+      api.diagnostics.logAdd("home", "missing", {
+        title, state, account: owner.account,
+        position: item ? Math.round((Number(s.timeOffset) || 0) / 1000) : undefined,
+        length: s.duration > 0 ? Math.round(s.duration / 1000) : undefined,
+      });
+      api.engine.repush(["continue_watching_preview"]);
+      setTimeout(() => veraCheckContinue(id, title, owner, false), 3000);
+    } catch (_) { /* diagnostic never blocks close */ }
+  } : null;
+
+  function veraLogPlayerClose(closing, rendered, failed, code) {
+    if (closing && veraViewerAt() !== (closing.viewer || "")) return;
+    const details = {
+      title: closing?.veraLogTitle,
+      ...(typeof closing?.veraLogAccount === "string" ? { account: closing.veraLogAccount } : {}),
+      errorCode: code,
+      streamKind: closing?.veraLogKind,
+      release: closing?.veraRelease,
+      attempt: closing?.veraLogAttempt,
+    };
+    if (failed && !Number.isInteger(code)) api.diagnostics.logAdd("player", "failed", details);
+    if (closing?.veraLogRetry && !rendered) api.diagnostics.logAdd("player", failed ? "retryFailed" : "closed", details);
+  }
+
+  // Step 1 of closeHandoff: update retry trait/bandwidth narrowing, record play note & veraPlayed synchronously.
+  function recordCloseOutcome({ closing, error, veraSwitch, veraResumed, veraFailed, veraRendered, retrying }) {
+    if (retrying) {
+      narrowRetryFailure(closing, { veraFailed, traitsOfLabel: api.streams.traitsOfLabel });
+    }
+    if (closing.veraRelease) {
+      const veraLabel = closing.veraTraitLabel || closing.veraRelease;
+      if (isDecoderFailure(veraFailed, error, veraResumed)) api.streams.playNote(veraLabel, true);
+      else if (!error && (closing.veraPlayedMs || 0) >= 120000) api.streams.playNote(veraLabel, false);
+    }
+    const veraSince = closing.playingSince && Date.now() - closing.playingSince < 15000 ? Date.now() - closing.playingSince : 0;
+    const veraPlayedMs = Math.max((closing.veraPlayedMs || 0) + veraSince, !PHONE ? closing.veraNativePlayedMs || 0 : 0);
+    const outcome = classifyCloseOutcome({ error, veraFailed, veraResumed, veraRendered, playedMs: veraPlayedMs });
+    let veraWas = null;
+    if (api.streams.hasPlayed() && !veraSwitch) {
+      veraWas = veraResumed
+        ? api.streams.played(outcome.played10, outcome.closeFailed, {
+            playbackId: closing.playbackId,
+            viewer: closing.viewer,
+            linkFailed: !!(outcome.closeFailed && outcome.linkError && !outcome.transient),
+            ...(outcome.closeTransient ? { transient: true } : {}),
+          })
+        : api.streams.played(outcome.played10, outcome.closeFailed, ...(outcome.closeTransient ? [{ transient: true }] : []));
+    }
+    return { veraWas, outcome };
+  }
+
+  // Step 2 of closeHandoff: validate Quality switch or run automatic stream retry (plus external-player offer).
+  async function resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, tok, current, cancelled, endTransition }) {
+    let veraTo = veraSwitch && !error && !ended && /^#\/player\//.test(veraSwitch) ? veraSwitch : null;
+    if (veraTo && !cancelled()) {
+      try {
+        if (api.streams.hasQualityLink()) {
+          veraTo = veraResumed
+            ? await api.streams.qualityLink(veraSwitch, { resumedPlaybackId: closing.playbackId, current: () => current() && !cancelled() })
+            : await api.streams.qualityLink(veraSwitch);
+        } else {
+          veraTo = (await linkAllowed(veraSwitch)) ? veraSwitch : null;
+        }
+      } catch (_) {
+        // (P0-A #8: a failed Quality check plays the switch only when the link itself is allowed now)
+        veraTo = (await linkAllowed(veraSwitch)) ? veraSwitch : null;
+      }
+    }
+    if (veraResumed && veraSwitch) api.streams.played(false, false, { playbackId: closing.playbackId, viewer: closing.viewer });
+    if (!current()) return { aborted: true, veraTo: null };
+    if (retrying && !cancelled()) {
+      veraTo = await veraRetryStream(closing, async (link) => {
+        try { return api.streams.hasQualityLink() ? await api.streams.qualityLink(link, { exact: true }) : (await linkAllowed(link)) ? link : null; }
+        catch (_) { return null; }
+      }, () => current() && !cancelled());
+      if (!current()) return { aborted: true, veraTo: null };
+      const retryCancelled = cancelled();
+      if (veraTo && !retryCancelled) {
+        api.streams.retried(veraTo);
+        toast(`That stream couldn't play on ${PHONE ? "this phone" : "this TV"}. Trying the next one…`, 4000);
+      } else if (!retryCancelled && !veraResumed && VERA_OFFER_ELSEWHERE.has(veraFailed) && !closing.torrent) {
+        if (tok) endTransition();
+        try {
+          const { veraNextTraits: _nt, veraFailedTraits: _ft, veraNextRates: _nr, veraMaxRetryMbps: _mr, ...veraOffer } = closing;
+          native.veraOfferOtherApp(JSON.stringify(veraOffer), error || "this phone can't play its format");
+        } catch (_) { /* error stays as reported */ }
+      }
+    }
+    return { aborted: false, veraTo };
+  }
+
+  // Step 3 of closeHandoff: bounded 4 s wait for Core metaItem & libraryItem before markFinished.
+  async function waitForFinishedDetails(videoId, current) {
+    const waiter = createCoreWaiter("player", win);
+    const deadline = Date.now() + 4000;
+    let finishedState = null;
+    try {
+      for (let i = 0; i < 64 && Date.now() < deadline; i++) {
+        waiter.resetDirty();
+        const st = await playerState(deadline);
+        if (!current()) return { aborted: true, state: undefined };
+        if (st) finishedState = st;
+        const mt = st && st.metaItem && st.metaItem.type;
+        const selectedVideo = st?.selected?.streamRequest?.path?.id;
+        if (mt && mt !== "Loading" && (!selectedVideo || selectedVideo === videoId) && (st.libraryItem || mt !== "Ready")) break;
+        const left = deadline - Date.now();
+        if (left <= 0) break;
+        if (waiter.isDirty()) continue;
+        await waiter.wait(Math.min(250, left));
+      }
+      const lastMt = finishedState && finishedState.metaItem && finishedState.metaItem.type;
+      const lastVideo = finishedState?.selected?.streamRequest?.path?.id;
+      if (!lastMt || lastMt === "Loading" || (lastVideo && lastVideo !== videoId) ||
+          (lastMt === "Ready" && !finishedState.libraryItem)) {
+        finishedState = undefined;
+      }
+      return { aborted: false, state: finishedState };
+    } finally {
+      waiter.stop();
+    }
+  }
+
+  // Step 4 of closeHandoff: resolve Play Next link (saved download -> pre-prepared peek/link -> findStream fallback).
+  async function resolveNextEpisode({ closing, hash, playbackId, veraSavedTo, allowNext, current, cancelled }) {
+    let link = null;
+    let veraNextCandidate = null;
+    let findingNext = false;
+    let nextTarget = null;
+    if (!allowNext) return { aborted: false, link, veraNextCandidate, findingNext, nextTarget };
+    if (veraSavedTo && veraSavedTo.link) {
+      link = veraSavedTo.link;
+    } else if (veraSavedTo && nav && nav.onLine === false) {
+      link = null;
+    } else {
+      let veraPicked = null;
+      if (api.nextUp.hasPeek(PHONE)) {
+        veraNextCandidate = api.nextUp.peek(PHONE, playbackId, { force: true });
+        if (!veraNextCandidate) {
+          veraNextCandidate = await api.nextUp.peekAsync(PHONE, 8000, { playbackId, force: true }).catch(() => null);
+          if (!current()) return { aborted: true };
+        }
+        if (veraNextCandidate && veraNextCandidate.hash) veraPicked = veraNextCandidate.hash;
+      } else {
+        veraPicked = api.nextUp.link(PHONE);
+        if (!veraPicked) {
+          veraPicked = await api.nextUp.linkAsync(PHONE, 8000, { force: true }).catch(() => null);
+          if (!current()) return { aborted: true };
+        }
+      }
+      if (veraPicked) {
+        link = veraPicked;
+      } else if (!cancelled()) {
+        const ps = await playerState(Date.now() + 4000);
+        if (!current()) return { aborted: true };
+        const mp = ps && ps.selected && ps.selected.metaRequest && ps.selected.metaRequest.path;
+        const nvId = ps && ps.nextVideo && ps.nextVideo.id;
+        nextTarget = mp && mp.type && mp.id && nvId ? { type: String(mp.type), metaId: String(mp.id), videoId: String(nvId) } : null;
+        const stillWanted = () => session.isActive(closing) && closing.viewer === veraViewerAt() && !closing.veraNextCancelled &&
+          (loc.hash === hash || (nextTarget ? matchesNextDetail(loc.hash, nextTarget) : false));
+        findingNext = true;
+        session.setFindingNext(closing, (h) => (nextTarget ? matchesNextDetail(h, nextTarget) : false));
+        link = await nextLinkFor(ps, stillWanted);
+        session.setFindingNext(closing, null);
+      }
+    }
+    // (P0-A #6, #7: whatever Play Next found, a prepared pick, a saved episode or Stremio's, plays only when allowed for
+    // its title now. A saved episode whose title can't be looked up (offline) still plays when it was saved as clean,
+    // as VeraSaved.kt plays such a file on its own: AdultSafetySpec.savedOutcome)
+    if (link && isPlayerLink(link)) {
+      // (the caller checks the closing is still current, as it does for a findStream answer that left the player)
+      const verdict = await api.streams.linkVerdict(link).catch(() => "unavailable");
+      const savedClean = !!veraSavedTo && veraSavedTo.link === link && veraSavedTo.veraAdult === "clean";
+      if (verdict !== "allow" && !(verdict === "unavailable" && savedClean)) {
+        if (veraNextCandidate) veraNextCandidate = null;
+        link = null;
+      }
+    }
+    return { aborted: false, link, veraNextCandidate, findingNext, nextTarget };
+  }
+
+  // Step 5 of closeHandoff: handle post-close errors (manual pick failure, direct-resume fallback, spare retry).
+  async function handlePostCloseError({ closing, error, retrying, canResumeFallback, veraWas, veraResumed, outcome, tok, cancelled, markHanded }) {
+    if (cancelled()) return;
+    if (error && !canResumeFallback && veraWas && veraWas.manual && api.engine.hasPickFailed()) {
+      toast(`That stream didn't play: ${error}. Pick another one.`, 7000);
+      api.engine.pickFailed(veraWas.videoId);
+      return;
+    }
+    if (error && canResumeFallback) {
+      const veraFallback = outcome.transient ? { ...veraResumed, transient: true } : veraResumed;
+      note(`[vera:resume] closed with error ${JSON.stringify({ id: String(veraResumed.videoId || veraResumed.id || "").slice(0, 60), transient: !!outcome.transient, lateDrop: !!outcome.lateDrop })}`);
+      if (tok && native.veraResumeFallback && veraResumed.type && veraResumed.id) {
+        native.veraResumeFallback(tok, veraFallback);
+        markHanded();
+      } else {
+        api.engine.resumeFailed({ ...veraFallback, nextToken: 0 });
+      }
+      return;
+    }
+    if (!tok && error && !retrying && api.streams.hasQuickPlayNext(PHONE)) {
+      session.carryStartZeroOnSpare(closing);
+      await new Promise((r) => setTimeout(r, 500));
+      const exp = parseDetailRoute(closing._veraExpectedDetail);
+      const cur = parseDetailRoute(loc.hash);
+      const detailOk = !exp || (!!cur && cur.type === exp.type && cur.id === exp.id && (!cur.videoId || !exp.videoId || cur.videoId === exp.videoId));
+      if (!PHONE && (session.getActive() || !detailOk || veraViewerAt() !== closing.viewer)) return;
+      const label = await api.streams.quickPlayNext(PHONE, closing.videoId, loc.hash);
+      if (label) return toast(`That stream didn't play. Trying ${label}.`, 5000);
+    }
+    if (error) toast(`This stream couldn't play: ${error}. Try another one.`, 7000);
+  }
+
+  async function closeHandoff(timeMs, durationMs, ended, error, next, veraSwitch, veraResumed, hash, playbackId, veraFailed, veraRendered, veraLogCode, nextToken = 0) {
+    const tok = Number(nextToken) || 0;
+    let handedToNextRoute = false;
+    let endedToken = false;
+    const endTransition = () => {
+      if (endedToken) return;
+      endedToken = true;
+      native?.veraNextEnd?.(tok);
+    };
+    const closing = session.getActive();
+    const replaceWith = (link, switched = null, { unload = false } = {}) => {
+      if (!/^#\/player\//.test(link)) return false;
+      link = tv.playHash(link);
+      discardNextRoute();
+      session.armLaunch({
+        hash: link,
+        nextToken: tok,
+        viewer: closing.viewer,
+        fromStart: false,
+        resume: null,
+        switched: switched && { ...switched, hash: link },
+        activeHandoff: null,
+      });
+      closing?.stopSubs?.();
+      session.clearActive();
+      const sameRoute = loc.hash === link;
+      // P2-3: Play Next staying on #/player/... skips Stremio Web's route unmount, so flush Action::Unload synchronously.
+      if (unload && /^#\/player\//.test(loc.hash)) {
+        try { dispatch({ action: "Unload" }); } catch (_) { /* best-effort unload */ }
+      }
+      loc.replace(link);
+      handedToNextRoute = !!tok;
+      if (sameRoute) startHandoff();
+      return true;
+    };
+    try {
+      const logPlayback = closing?.hash === hash && playbackId && closing.playbackId === playbackId ? closing : null;
+      veraLogPlayerClose(logPlayback, veraRendered, !!(error || veraFailed || veraLogCode), veraLogCode);
+      if (PHONE && logPlayback && typeof setTimeout === "function") setTimeout(() => api.engine.repush(["continue_watching_preview"]), 1500);
+      const current = () => session.isActive(closing) && loc.hash === hash &&
+        closing.viewer === veraViewerAt() &&
+        (veraResumed?.accountGen == null || veraResumed.accountGen === api.viewer.resumeGeneration());
+      if (!logPlayback || closing.pending || !current()) {
+        if (logPlayback && !closing.pending) {
+          logPlayback.stopSubs?.();
+          session.clearActive();
+          stopPartyPoll();
+          if (!PHONE) api.diagnostics.tv2Finding(false);
+          if (loc.hash === hash) hist?.back();
+        }
+        if (error) note(`player closed (page had moved on), error: ${error}`);
+        return;
+      }
+      closing.stopSubs?.();
+      stopPartyPoll();
+      if (!PHONE) api.diagnostics.tv2Finding(false);
+      session.beginClosing(closing, { saving: !error && !veraSwitch, nextToken: tok });
+      const cancelled = () => !!(closing.veraNextCancelled || (tok && session.isCalledOff(tok)));
+      if (cancelled() && !closing.savingClose) {
+        tv.cancelNext(tok);
+        return;
+      }
+      note(`player closed at ${Math.round(timeMs / 1000)}/${Math.round(durationMs / 1000)} s${ended ? ", ended" : ""}${next ? ", next" : ""}${error ? `, error: ${error}` : ""}`);
+
+      const canResumeFallback = veraResumed && api.engine.hasResumeFailed();
+      const retrying = !canResumeFallback && !!veraFailed && closing.veraNext?.length > 0;
+      const { veraWas, outcome } = recordCloseOutcome({ closing, error, veraSwitch, veraResumed, veraFailed, veraRendered, retrying });
+      tv.partyVideo = null;
+
+      const veraSavedTo = api.nextUp.savedNext(closing.hash);
+      if (!error && durationMs > 0 && timeMs === 0 && closing.veraAtZero === true) {
+        dispatch({ action: "Player", args: { action: "Seek", args: { time: 0, duration: Math.round(durationMs), device: "dxbi-tv" } } });
+        dispatch({ action: "Player", args: { action: "PausedChanged", args: { paused: true } } });
+      }
+      if (timeMs > 0 && !error) tv.onProgress(timeMs, durationMs, true, playbackId);
+
+      const qr = await resolveQualityOrRetry({ closing, ended, error, veraSwitch, veraResumed, veraFailed, retrying, tok, current, cancelled, endTransition });
+      if (qr.aborted) return;
+      if (qr.veraTo && /^#\/player\//.test(qr.veraTo) && !cancelled()) {
+        replaceWith(qr.veraTo, {
+          hash: qr.veraTo,
+          ms: timeMs,
+          viewer: closing.viewer,
+          retry: retrying ? closing : null,
+          tried: closing.veraTried || [],
+          ...(!PHONE && closing.resumed ? { restarted: true } : {}),
+        });
+        return;
+      }
+      if (tok && error && !retrying && !veraWas?.manual && !veraResumed && !cancelled() && api.streams.hasScopedQuickPlayNext()) {
+        const label = await api.streams.quickPlayNext(PHONE, closing.videoId, hash, {
+          current: () => current() && !cancelled(),
+          replaceWith: (link) => {
+            const spare = "#" + String(link || "").replace(/^#/, "");
+            return current() && !cancelled() &&
+              replaceWith(spare, closing.veraFromZero ? { hash: spare, ms: 0, viewer: closing.viewer } : null);
+          },
+        });
+        if (handedToNextRoute) {
+          if (label) toast(`That stream didn't play. Trying ${label}.`, 5000);
+          return;
+        }
+        if (!current()) return;
+      }
+
+      veraContinueCheck(closing, timeMs, durationMs, ended, error, next);
+      if (veraSwitch && !error && !ended && !cancelled()) toast("That quality's streams aren't answering right now. Your place was saved.", 6000);
+      if (ended) dispatch({ action: "Player", args: { action: "Ended" } });
+
+      const finished = !veraSwitch && veraFinished(timeMs, durationMs, ended, error, [closing.creditsAt, closing.veraPlayerCreditsAt]);
+      const phone = api.engine.present();
+      const videoId = closing.videoId;
+      // (REV 140: the TV too; it left a close in the credits unmarked, and past 90% Stremio started it over)
+      if (finished) {
+        if (!ended && durationMs > 0 && timeMs <= durationMs * 0.9) tv.onProgress(Math.ceil(durationMs * 0.95), durationMs, true, playbackId, 0, true);
+        let finishedState;
+        if (!error && !veraSwitch) {
+          const waited = await waitForFinishedDetails(videoId, current);
+          if (waited.aborted) return;
+          finishedState = waited.state;
+        }
+        await markFinished(videoId, current, finishedState);
+        if (!current()) return;
+      }
+
+      session.finishSavingClose(closing);
+      if (cancelled()) {
+        tv.cancelNext(tok);
+        return;
+      }
+      const guestInParty = api.party.isGuest();
+      const allowNext = !!next && !guestInParty && !cancelled();
+      const nextRes = await resolveNextEpisode({ closing, hash, playbackId, veraSavedTo, allowNext, current, cancelled });
+      if (nextRes.aborted) return;
+      let { link, veraNextCandidate } = nextRes;
+      const { findingNext, nextTarget } = nextRes;
+      const stillCurrent = findingNext
+        ? (session.isActive(closing) && closing.viewer === veraViewerAt() && (loc.hash === hash || (nextTarget ? matchesNextDetail(loc.hash, nextTarget) : false)))
+        : current();
+      if (!stillCurrent) return;
+      const nextCancelled = cancelled();
+      if (nextCancelled) {
+        link = null;
+        veraNextCandidate = null;
+      }
+
+      const veraRestarted = !PHONE && !!closing.resumed;
+      const veraExpectedDetail = veraDetailRouteForPlayer(closing.hash);
+      session.clearActive();
+      stopPartyPoll();
+      if (veraNextCandidate) link = api.nextUp.commit(PHONE, veraNextCandidate);
+      if (next && PHONE && !(link && /^#\/player\//.test(link))) {
+        endTransition();
+        if (!link && allowNext && !nextCancelled && typeof toast === "function") toast("Couldn't find a stream for the next episode.", 5000);
+      }
+      if (link) {
+        const switched = veraRestarted ? { hash: link, ms: -1, viewer: closing.viewer, retry: null, tried: [], restarted: true } : null;
+        if (!allowNext || !replaceWith(link, switched, { unload: true })) loc.replace(link);
+      } else if (veraRestarted && veraExpectedDetail) {
+        loc.replace(veraExpectedDetail);
+      } else if (loc.hash === hash) hist?.back();
+      if (phone && api.engine.hasAfterPlaying() && !(link && /^#\/player\//.test(link))) {
+        setTimeout(() => api.engine.afterPlaying(videoId, finished), 1200);
+      }
+      closing._veraExpectedDetail = veraExpectedDetail;
+
+      await handlePostCloseError({
+        closing, error, retrying, canResumeFallback, veraWas, veraResumed, outcome, tok, cancelled,
+        markHanded: () => { handedToNextRoute = true; },
+      });
+    } catch (err) {
+      console.warn("[Vera] couldn't finish the Android playback", err);
+      if (session.isActive(closing) && closing?.veraClosed) {
+        session.clearActive();
+        if (loc.hash === hash) hist?.back();
+      }
+    } finally {
+      if (tok && !handedToNextRoute && !endedToken) {
+        if (session.peekLaunch()?.nextToken === tok) session.discardLaunch();
+        endTransition();
+      }
+    }
+  }
+
+  return {
+    nextLinkFor,
+    markFinished,
+    veraContinueCheck,
+    veraLogPlayerClose,
+    recordCloseOutcome,
+    resolveQualityOrRetry,
+    waitForFinishedDetails,
+    resolveNextEpisode,
+    handlePostCloseError,
+    closeHandoff,
+  };
+}
+  /* VERA:MODULE vera/bridge/playback.js */
+// Playback Handoff Orchestrator for Android TV, Android Phone, and iOS.
+// Composes playback-session (single lifecycle state machine) with internal playback modules:
+// media-intercept, subtitles, stream-resolve, payload, party-video, and retry-close.
+
+function createPlaybackHandoff({
+  host,
+  hub,
+  tv,
+  readSettings,
+  dialog = async () => -1,
+  toast = () => {},
+  findServer = async () => false,
+  closeOwnedModal = () => {},
+  onBeforeRoute = () => {},
+  onAfterRoute = () => {},
+  session = createPlaybackSession(),
+  plugin = null,
+  win: window = globalThis,
+  doc: document = window.document,
+  loc: location = window.location,
+  hist: history = window.history,
+  nav: navigator = window.navigator,
+} = {}) {
+  const native = host.native;
+  const bridge = host.raw;
+  const PHONE = host.capabilities.phone;
+  const core = hub.core;
+  const api = plugin || createPluginAdapter({ win: window });
+  const dismissTorrentPrompt = (owner) => {
+    host.callbacks.dismissTorrentPrompt(owner);
+    closeOwnedModal(owner);
+  };
+
+  const { silenceWebPlayer } = installMediaInterception({ win: window, doc: document, loc: location });
+
+  function note(text) {
+    api.diagnostics.note(text);
+  }
+
+  function dispatch(action) {
+    const d = core().dispatch;
+    if (!d) return;
+    try { d(action, "player"); } catch (err) { console.warn("[dx.bi TV] dispatch failed", err); }
+  }
+
+  async function playerState(deadline) {
+    const get = core().getState;
+    if (!get) return null;
+    let timer = null;
+    try {
+      if (deadline === undefined) return await get("player");
+      const left = deadline - Date.now();
+      if (left <= 0) return null;
+      const read = get("player");
+      if (typeof setTimeout !== "function") return await read;
+      return await Promise.race([read, new Promise((resolve) => { timer = setTimeout(() => resolve(null), left); })]);
+    } catch (_) {
+      return null;
+    } finally {
+      if (timer !== null && typeof clearTimeout === "function") clearTimeout(timer);
+    }
+  }
+
+  function veraViewerAt() {
+    return api.viewer.current();
+  }
+
+  function discardNextRoute() {
+    const pending = session.discardLaunch();
+    if (pending?.nextToken) native?.veraNextEnd?.(pending.nextToken);
+  }
+
+  function closeRoutePlayback(route) {
+    if (route?.playbackId && !route.veraClosed) native?.control?.({ cmd: "close", playbackId: route.playbackId });
+    if (route?.previousPlaybackId && route.previousPlaybackId !== route.playbackId) {
+      native?.control?.({ cmd: "close", playbackId: route.previousPlaybackId });
+    }
+  }
+
+  const {
+    profileSettings,
+    startSubtitleLanguage,
+    subtitlesAutoStart,
+    subtitlesSoon,
+    pickSubtitles,
+  } = createSubtitleHelper({ core, api, playerState, loc: location, win: window, isPhone: !!PHONE });
+
+  const {
+    accentFor,
+    veraAudio,
+    veraRestoreResume,
+    buildPlaybackPayload,
+    attachLateEnrichment,
+    startTvSkipPoll,
+    checkLateNext,
+  } = createPayloadHelper({
+    api,
+    native,
+    session,
+    playerState,
+    pickSubtitles,
+    isPhone: PHONE,
+    loc: location,
+    doc: document,
+    nav: navigator,
+    win: window,
+  });
+
+  const {
+    NativeVideo,
+    resetPartySeen,
+    startPartyPoll,
+    stopPartyPoll,
+    partyClosing,
+  } = createPartyController({
+    tv,
+    native,
+    api,
+    session,
+    onRoute,
+    startHandoff,
+    checkLateNext,
+    loc: location,
+    hist: history,
+    win: window,
+  });
+
+  const {
+    waitForPlayerReady,
+    resolveStreamUrl,
+  } = createStreamResolver({
+    core,
+    bridge,
+    native,
+    api,
+    session,
+    readSettings,
+    dialog,
+    toast,
+    findServer,
+    dismissTorrentPrompt,
+    silenceWebPlayer,
+    stopPartyPoll,
+    profileSettings,
+    playerState,
+    pluginName: PLUGIN_FILENAME,
+    isPhone: PHONE,
+    loc: location,
+    hist: history,
+    win: window,
+  });
+
+  const { closeHandoff } = createRetryCloseController({
+    tv,
+    native,
+    api,
+    session,
+    core,
+    dispatch,
+    playerState,
+    note,
+    toast,
+    isPhone: PHONE,
+    stopPartyPoll,
+    discardNextRoute,
+    startHandoff,
+    nextLink,
+    isAiredNext,
+    loc: location,
+    hist: history,
+    nav: navigator,
+    win: window,
+  });
+
+  tv.cancelHandoff = () => {
+    const active = session.getActive();
+    const had = !!active;
+    if (active?.pending) active.cancel?.();
+    active?.stopSubs?.();
+    const { discarded, previous } = session.cancel();
+    tv.partyRouteRequest = null;
+    if (discarded?.nextToken) native?.veraNextEnd?.(discarded.nextToken);
+    stopPartyPoll();
+    closeRoutePlayback(previous);
+    if (had && !PHONE) api.diagnostics.tv2Finding(false);
+    return had;
+  };
+
+  tv.clearResume = () => session.clearResume();
+
+  tv.playHash = (hash) => {
+    const url = new URL(location.href);
+    url.hash = hash;
+    return url.hash;
+  };
+  tv.playCalledOff = (token) => session.isCalledOff(token);
+  tv.canReplaySaved = () => session.canReplaySaved(location.hash);
+
+  tv.playRoute = (hash, token, target, savedReplay, opts = {}) => {
+    hash = tv.playHash(hash);
+    const viewer = opts && opts.viewer !== undefined ? opts.viewer : api.viewer.rawCurrent();
+    const armed = session.armLaunch({
+      hash,
+      nextToken: token,
+      target,
+      savedReplay,
+      viewer,
+      fromStart: !!(opts && opts.fromStart),
+      resume: (opts && opts.resume) || null,
+    });
+    if (!armed.armed) return;
+    if (armed.replaced?.nextToken) native?.veraNextEnd?.(armed.replaced.nextToken);
+    if (location.hash === hash) {
+      startHandoff(true);
+    } else {
+      location.hash = hash;
+    }
+  };
+
+  tv.discardSavedReplay = (playbackId) => {
+    const active = session.getActive();
+    if (!playbackId || active?.playbackId !== playbackId || !active.veraSavedReplay) return;
+    const hash = active.hash;
+    session.clearActive();
+    stopPartyPoll();
+    if (location.hash === hash && !session.peekLaunch()) history?.back();
+  };
+
+  async function startHandoff(reopen = false) {
+    const hash = location.hash;
+    const prev = session.getActive();
+    if (!/^#\/player\//.test(hash) || (!reopen && prev?.hash === hash)) return;
+    const launch = session.consumeLaunch(hash, veraViewerAt());
+    if (!launch.matched && launch.discarded?.nextToken) {
+      native?.veraNextEnd?.(launch.discarded.nextToken);
+    }
+    const pending = {
+      hash,
+      pending: true,
+      viewer: launch.viewer,
+      nextToken: launch.nextToken,
+      requestToken: launch.nextToken,
+      ...(launch.target !== undefined ? { target: launch.target } : {}),
+      ...(launch.savedReplay !== undefined ? { savedReplay: launch.savedReplay } : {}),
+      ...(launch.resume ? { resume: launch.resume } : {}),
+      startZero: launch.startZero,
+    };
+    if (pending.resume) {
+      note(`[vera:resume] handoff ${JSON.stringify({ id: String(pending.resume.videoId || pending.resume.id || "").slice(0, 60) })}`);
+    }
+    pending.switched = session.consumeSwitched(hash, pending.viewer);
+    pending.partyWanted = tv.partyRouteRequest?.hash === hash ? tv.partyRouteRequest.wanted : null;
+    tv.partyRouteRequest = null;
+    if (prev?.pending) prev.cancel?.();
+    prev?.stopSubs?.();
+    pending.previousPlayback = prev?.pending ? prev.previousPlayback
+      : prev?.findingNext || prev?.veraClosed ? null : prev;
+    pending.previousPlaybackId = pending.previousPlayback?.playbackId || "";
+    pending.endCover = () => {
+      const token = pending.nextToken;
+      pending.nextToken = 0;
+      if (token) native?.veraNextEnd?.(token);
+    };
+    pending.cancel = () => {
+      pending.dismissTorrent?.();
+      pending.endCover();
+    };
+    session.beginPrepare(pending);
+    const sameAccount = () => pending.resume?.accountGen == null || pending.resume.accountGen === api.viewer.resumeGeneration();
+    const current = () => session.isActive(pending) && !pending.veraNextCancelled && location.hash === hash &&
+      veraViewerAt() === pending.viewer && sameAccount() && (!pending.partyWanted || pending.partyWanted());
+    if (!PHONE && !pending.previousPlaybackId && !pending.nextToken) {
+      api.diagnostics.tv2Finding(true, {
+        status: "Starting playback…",
+        allowChoose: false,
+        onCancel: () => {
+          if (!session.isActive(pending) && (!pending.prepared || !session.isActive(pending.prepared))) return;
+          tv.cancelHandoff();
+          if (location.hash === hash) history?.back();
+        },
+      });
+    }
+    try {
+      if (current()) await prepareHandoff(hash, pending, current, veraViewerAt);
+    } catch (err) {
+      pending.transient = true;
+      console.warn("[Vera] couldn't prepare the Android player", err);
+    } finally {
+      if (!pending.launched) {
+        const owned = session.isActive(pending) || (pending.prepared && session.isActive(pending.prepared));
+        if (owned && pending.resume && !pending.veraNextCancelled && location.hash === hash && veraViewerAt() === pending.viewer && sameAccount()) {
+          const failedId = pending.resume.videoId || pending.veraVideoId || veraRouteVideoId(hash);
+          if (!pending.transient) {
+            if (failedId) api.resume.routeFailed(failedId, hash, pending.viewer);
+          } else if (pending.brief && failedId) {
+            api.resume.routeBrief(failedId, hash, pending.viewer);
+          }
+          const fallbackInfo = pending.transient ? { ...pending.resume, transient: true } : pending.resume;
+          note(`[vera:resume] prepare failed ${JSON.stringify({ id: String(failedId || "").slice(0, 60), transient: !!pending.transient, brief: !!pending.brief })}`);
+          if (pending.nextToken && native.veraResumeFallback) {
+            native.veraResumeFallback(pending.nextToken, fallbackInfo);
+            pending.nextToken = 0;
+          } else if (!pending.requestToken) {
+            api.engine.resumeFailed(fallbackInfo);
+          }
+        }
+        pending.cancel();
+        if (owned) {
+          session.clearActive();
+          stopPartyPoll();
+          api.diagnostics.tv2Finding(false);
+          if (location.hash === hash && typeof history !== "undefined") history.back();
+        }
+        if (pending.previousPlaybackId && !session.getActive()) {
+          native.control?.({ cmd: "close", playbackId: pending.previousPlaybackId });
+        }
+      }
+    }
+  }
+
+  async function prepareHandoff(hash, pending, current, viewerAt) {
+    const profilePromise = Promise.resolve().then(() => profileSettings());
+    profilePromise.catch(() => {});
+    const linked = await linkedStream(hash);
+    if (!current()) return;
+    const linkedTitle = hash.split("?")[0].split("/").slice(5, 8).map((part) => {
+      try { return decodeURIComponent(part); } catch (_) { return part; }
+    });
+    const readyWait = await waitForPlayerReady(hash, linked, linkedTitle, current, pending);
+    if (!readyWait || !current()) return;
+    let { state } = readyWait;
+    if (!selectsLinkedTitle(state?.selected, linkedTitle)) {
+      pending.transient = true;
+      toast("That episode didn't load. Try again.");
+      return;
+    }
+    if (!state?.selected || !selectsLinkedStream(state.selected.stream, linked)) {
+      pending.transient = true;
+      toast("That stream didn't load. Try again.");
+      return;
+    }
+    const stream = state.selected.stream || {};
+    const resolved = await resolveStreamUrl(hash, state, stream, linked, linkedTitle, pending, current, readyWait);
+    if (!resolved || !current()) return;
+    state = resolved.state;
+    const { url, readyUrl, torrent } = resolved;
+
+    const meta = state.metaItem && state.metaItem.type === "Ready" ? state.metaItem.content : (state.metaItem && state.metaItem.content) || {};
+    const videoId = state.selected.streamRequest && state.selected.streamRequest.path && state.selected.streamRequest.path.id;
+    const video = (meta.videos || []).find((v) => v.id === videoId);
+    const lib = state.libraryItem && state.libraryItem.state;
+    const resumeMs = lib && lib.video_id === videoId && Number(lib.timeOffset) >= 1000 ? Number(lib.timeOffset) : 0;
+    const switched = pending.switched;
+    const startZero = session.shouldStartAtZero({ pending, videoId, viewer: pending.viewer });
+    const veraStart = switched && switched.ms >= 0 ? switched.ms : startZero ? 0 : -1;
+    // P4-1: never double-send proxyHeaders.request when playing via Core's streaming server proxy URL.
+    const headers = (readyUrl && url === readyUrl && url !== stream.url)
+      ? {}
+      : ((stream.behaviorHints && stream.behaviorHints.proxyHeaders && stream.behaviorHints.proxyHeaders.request) || {});
+    const episode = video && video.season != null ? `S${video.season} E${video.episode}${video.title || video.name ? ` · ${video.title || video.name}` : ""}` : "";
+
+    const profile = await profilePromise;
+    const subtitleLanguage = await startSubtitleLanguage(profile);
+    if (!current()) return;
+    const veraSubtitleLanguage2 = subtitleLanguage ? (profile.secondarySubtitlesLanguage || "") : "";
+    // The subtitle menu still ranks the viewer's subtitle language first when subtitles don't start on
+    // their own; and a phone with "Start subtitles automatically" off starts them off (unless that show
+    // remembers them on).
+    const veraSubtitleMenuLanguage = profile.subtitlesLanguage || "";
+    const veraSubtitlesStartOff = !!PHONE && !subtitlesAutoStart();
+    const veraAudioSoon = Promise.resolve().then(() => veraAudio(meta, state, profile));
+    veraAudioSoon.catch(() => {});
+    const accentSoon = Promise.resolve().then(() => accentFor(meta));
+    accentSoon.catch(() => {});
+    const metaPath = state.selected.metaRequest && state.selected.metaRequest.path;
+    const skipType = meta.type || (metaPath && metaPath.type);
+    const skipMetaId = meta.id || (metaPath && metaPath.id);
+    const nativeSkips = !!(bridge && typeof bridge.veraNativeSkips === "function" && bridge.veraNativeSkips());
+    const skipsWanted = !nativeSkips && !!(api.diagnostics.hasSkipSegments() && videoId);
+    let skips = skipsWanted ? api.diagnostics.skipSegmentsCached(videoId) : [];
+    const needAsyncSkips = skipsWanted && !Array.isArray(skips);
+    if (!Array.isArray(skips)) skips = [];
+    const tvPlayingPromise = (async () => {
+      if (!PHONE && api.streams.hasTvPlaying()) {
+        try { await api.streams.tvPlaying(videoId, hash, { state, automatic: !!switched?.retry || !!switched?.restarted, current }); }
+        catch (err) { console.warn("[Vera] stream kept for next time", err); }
+      }
+    })();
+    const [withSubtitles] = await Promise.all([
+      subtitlesSoon(state, subtitleLanguage, hash, 800),
+      tvPlayingPromise,
+    ]);
+    if (!current()) return;
+    const subCounts = {};
+    const subtitles = await pickSubtitles([
+      ...(stream.subtitles || []).map((s) => ({ ...s, source: "stream" })),
+      ...(withSubtitles.subtitles || []).map((s) => ({ ...s, source: "addon" })),
+    ], subtitleLanguage, veraSubtitleLanguage2, subCounts, profile);
+
+    const { playback, nextHandoff } = await buildPlaybackPayload({
+      hash, pending, state, stream, url, readyUrl, torrent, meta, videoId, episode,
+      startZero, veraStart, resumeMs, headers, profile, subtitleLanguage, veraSubtitleLanguage2,
+      veraSubtitleMenuLanguage, veraSubtitlesStartOff,
+      subtitles, skips, accentSoon, veraAudioSoon, metaPath, skipType,
+    });
+    if (!current()) return;
+
+    session.promotePlaying(nextHandoff);
+    pending.prepared = nextHandoff;
+    tv.partyVideo = new NativeVideo(playback.playbackId, hash, videoId);
+    resetPartySeen();
+    note(`playing in dx.bi's player: ${describeStream(stream, url, torrent, headers)}`);
+    native.play(JSON.stringify(playback));
+    pending.launched = true;
+    if ((typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "desktop") && pending.resume) {
+      api.resume.playing(videoId, hash, { state, playbackId: playback.playbackId, viewer: pending.viewer });
+    }
+    startPartyPoll();
+    if (!playback.next) checkLateNext(nextHandoff, { poll: true });
+    const stillPlaying = () => {
+      const active = session.getActive();
+      return !!(active && !active.veraClosed && active.playbackId === playback.playbackId && location.hash === hash && viewerAt() === pending.viewer);
+    };
+    attachLateEnrichment({
+      playback, hash, videoId, viewer: pending.viewer, skipType, skipMetaId,
+      nativeSkips, needAsyncSkips, subtitles, subtitleLanguage, veraSubtitleLanguage2, subCounts, stillPlaying,
+    });
+  }
+
+  tv.onProgress = (timeMs, durationMs, paused, playbackId, creditsAtSec, seek = false) => {
+    const active = session.getActive();
+    if (!active || active.pending || !playbackId || active.playbackId !== playbackId ||
+        active.hash !== location.hash || active.viewer !== veraViewerAt()) return;
+    if (typeof creditsAtSec === "boolean") { seek = creditsAtSec; creditsAtSec = 0; }
+    const playingSince = active.playingSince || 0;
+    const now = Date.now();
+    if (!paused && playingSince && now - playingSince < 15000) {
+      api.diagnostics.statsPlayed((now - playingSince) / 1000);
+      active.veraPlayedMs = (active.veraPlayedMs || 0) + (now - playingSince);
+    }
+    active.playingSince = paused ? 0 : now;
+    silenceWebPlayer();
+    const time = Math.max(0, Math.round(timeMs));
+    const duration = Math.max(0, Math.round(durationMs));
+    const isSeek = seek === true;
+    const prev = active.veraLastTick || null;
+    if (!prev) {
+      // P2-2: initialize video_id via TimeChanged(0, duration) first; only emit Seek when time > 0 or explicit seek.
+      dispatch({ action: "Player", args: { action: "TimeChanged", args: { time: 0, duration, device: "dxbi-tv" } } });
+      if (time > 0 || isSeek) {
+        dispatch({ action: "Player", args: { action: "Seek", args: { time, duration, device: "dxbi-tv" } } });
+      }
+      dispatch({ action: "Player", args: { action: "PausedChanged", args: { paused: !!paused } } });
+    } else {
+      const elapsed = Math.max(0, now - prev.at);
+      const delta = time - prev.time;
+      const jumped = isSeek || delta < 0 || delta > Math.max(15000, elapsed * 2);
+      dispatch({ action: "Player", args: { action: jumped ? "Seek" : "TimeChanged", args: { time, duration, device: "dxbi-tv" } } });
+      dispatch({ action: "Player", args: { action: "PausedChanged", args: { paused: !!paused } } });
+    }
+    active.veraLastTick = { time, at: now, paused: !!paused };
+    const guestInParty = api.party.isGuest();
+    const veraSaved = api.nextUp.savedNext(active.hash);
+    if (!guestInParty && !active.hasNextSent) {
+      checkLateNext(active, { poll: false });
+    }
+    if (!guestInParty && !(veraSaved && veraSaved.link) && (typeof navigator === "undefined" || navigator?.onLine !== false)) {
+      const nextCardSec = Number.isFinite(active.nextCardMs) ? active.nextCardMs / 1000 : 50;
+      api.nextUp.tick(PHONE, timeMs, durationMs, playbackId, Number(creditsAtSec) || 0, nextCardSec);
+    }
+  };
+
+  tv.playerClosed = () => {
+    if (session.isRestoring()) return;
+    const raw = native.takePendingClose();
+    if (!raw) return;
+    try {
+      const c = JSON.parse(raw);
+      const active = session.getActive();
+      if (!PHONE && active && active.playbackId === c.playbackId) active.veraNativePlayedMs = c.veraNativePlayedMs;
+      if (c.creditsAt > 0 && active && active.playbackId === c.playbackId) active.veraPlayerCreditsAt = c.creditsAt;
+      if (active && active.playbackId === c.playbackId) active.veraAtZero = c.veraAtZero === true;
+      const veraResumed = active?.playbackId === c.playbackId
+        ? active.veraResume || session.takePendingResume(c.hash) || veraRestoreResume(active, c)
+        : null;
+      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0);
+    } catch (err) {
+      console.warn("[dx.bi TV] couldn't read how the player closed", err);
+    }
+  };
+
+  tv.cancelNext = (tok) => {
+    const t = Number(tok) || 0;
+    const active = session.getActive();
+    const request = active?.requestToken || active?.nextToken;
+    const handoffMatch = !!(active && !active.veraClosed && request && (!t || request === t));
+    const closingMatch = !!(active?.veraClosed && (!t || active.veraNextToken === t));
+    if (closingMatch && active.savingClose) {
+      session.markCalledOff(t);
+      active.veraNextCancelled = true;
+      return;
+    }
+    const sup = session.supersede(handoffMatch ? active.hash : "", t);
+    const pendingMatch = sup.pendingMatch;
+    const requestedHash = (sup.clearedLaunch && sup.clearedLaunch.hash) || (handoffMatch && active.hash) || "";
+    if (pendingMatch || handoffMatch || closingMatch) {
+      const cancelledHash = requestedHash || (closingMatch && active.hash) || "";
+      if (handoffMatch || closingMatch) {
+        active.stopSubs?.();
+        active.veraNextCancelled = true;
+        const previous = session.clearActive();
+        stopPartyPoll();
+        if (handoffMatch) {
+          previous?.cancel?.();
+          closeRoutePlayback(previous);
+        }
+      }
+      if (!PHONE) api.diagnostics.tv2Finding(false);
+      if (cancelledHash && location.hash === cancelledHash) history?.back();
+    }
+    if (t || requestedHash) api.viewer.calledOff(requestedHash, t);
+  };
+
+  tv.playerShown = (playbackId) => {
+    const active = session.getActive();
+    if (active?.playbackId !== playbackId) return;
+    active.previousPlaybackId = "";
+    if (!PHONE) api.diagnostics.tv2Finding(false);
+  };
+
+  // Restore active/closed playback if Android restarted the WebView while a video played.
+  async function resumePlayback() {
+    let target = null;
+    try {
+      const active = native.activePlayback();
+      const closed = active ? null : native.takePendingClose();
+      const info = JSON.parse(active || closed || "null");
+      if (info && /^#\/player\//.test(info.hash || "")) target = { info, closed };
+    } catch (_) { /* nothing to pick up */ }
+    if (!target) return;
+    const { info, closed } = target;
+    const { veraResume: veraCarried, ...veraInfo } = info;
+    note(`[vera:resume] restore ${JSON.stringify({ id: String(info.videoId || "").slice(0, 60), resumed: !!veraCarried })}`);
+    const restored = {
+      ...veraInfo,
+      hasNextSent: !!info.next,
+      veraNext: info.veraNext?.length ? info.veraNext : (info.qualities || []).map((item) => item.link),
+      veraTried: info.veraTried || [],
+      started: Date.now(),
+      resumed: true,
+      veraResumeCarried: veraCarried && typeof veraCarried === "object" ? veraCarried : null,
+    };
+    session.beginRestoring(restored);
+    if (location.hash !== info.hash) location.hash = info.hash;
+    for (let i = 0; i < 60 && location.hash === info.hash; i++) {
+      const state = await playerState();
+      const selected = state?.selected;
+      if (PHONE && selected) break;
+      if (!PHONE && selected?.stream && selected.streamRequest?.path?.id === info.videoId) {
+        const current = () => session.isActive(restored) && location.hash === info.hash && veraViewerAt() === info.viewer;
+        if (current()) {
+          try { await api.streams.tvPlaying(info.videoId, info.hash, { state, automatic: true, current, refresh: false }); }
+          catch (err) { console.warn("[Vera] restored stream kept for next time", err); }
+        }
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    silenceWebPlayer();
+    session.finishRestoring();
+    if (closed) {
+      stopPartyPoll();
+      closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0);
+    } else {
+      tv.partyVideo = new NativeVideo(info.playbackId, info.hash, info.videoId);
+      startPartyPoll();
+      if (!PHONE && info.videoId) startTvSkipPoll({ playbackId: info.playbackId }, info.hash, info.videoId, info.viewer || "");
+      if (!info.next && session.isActive(restored)) checkLateNext(restored, { poll: true });
+      tv.playerClosed();
+    }
+  }
+
+  function onRoute() {
+    if (typeof onBeforeRoute === "function") onBeforeRoute();
+    const pendingLaunch = session.peekLaunch();
+    if (pendingLaunch && pendingLaunch.hash !== location.hash) discardNextRoute();
+    if (tv.partyRouteRequest && tv.partyRouteRequest.hash !== location.hash) tv.partyRouteRequest = null;
+    const active = session.getActive();
+    if (/^#\/player\//.test(location.hash)) { silenceWebPlayer(); startHandoff(); }
+    else if (active?.partyRoute?.hash !== location.hash &&
+        !(active && typeof active.findingNext === "function" && active.findingNext(location.hash))) {
+      const previous = session.clearActive();
+      previous?.stopSubs?.();
+      if (previous?.pending) previous.cancel?.();
+      partyClosing(previous, "route left");
+      closeRoutePlayback(previous);
+      stopPartyPoll();
+      if (previous && !PHONE) api.diagnostics.tv2Finding(false);
+    }
+    if (typeof onAfterRoute === "function") onAfterRoute();
+  }
+
+  window.addEventListener("hashchange", onRoute);
+  window.addEventListener("popstate", onRoute);
+
+  return {
+    onRoute,
+    resumePlayback,
+    session,
+    plugin: api,
+  };
+}
+  /* VERA:MODULE vera/bridge/tv-shell.js */
+// TV-only WebView shell (viewport, modals, settings sheet, server scanner UI, remote input lock, Back ladder).
+// Excluded from the mobile bundle at the module-graph level (imported only by TV / universal entries).
+
+const STYLE = `
     div[class*="web-update-banner-"] { display: none !important; }
     .dxtv-modal { position: fixed; inset: 0; z-index: 2147483600; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.72); font-family: Inter, system-ui, sans-serif; }
     .dxtv-sheet { width: min(640px, 86vw); max-height: 84vh; overflow: auto; padding: 28px 30px; border-radius: 14px; background: #1c1c1c; color: #fff; box-shadow: 0 24px 80px rgba(0,0,0,.6); }
@@ -194,6 +4500,48 @@
     [class*="board-warning-container"] { display: none !important; }
     .dxtv-toast { position: fixed; left: 50%; bottom: 48px; z-index: 2147483600; transform: translateX(-50%); padding: 14px 22px; border-radius: 10px; background: rgba(20,20,20,.94); color: #fff; font: 500 16px Inter, system-ui, sans-serif; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
   `;
+
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function createTvShell({
+  isPhone: PHONE = false,
+  native,
+  core,
+  tv,
+  getPluginHost,
+  win: window = globalThis,
+  doc: document = globalThis.document,
+} = {}) {
+  const forDevice = (text) => forDeviceText(text, PHONE);
+
+  function installViewport() {
+    const upright = () => PHONE && window.screen && window.screen.height > window.screen.width;
+    let VIEWPORT = "width=1280, user-scalable=no";
+    const fitViewport = () => {
+      VIEWPORT = PHONE ? "width=device-width, initial-scale=1, user-scalable=no" : "width=1280, user-scalable=no";
+      document.documentElement.classList.toggle("dx-phone", PHONE);
+      document.documentElement.classList.toggle("dx-upright", upright());
+      let meta = document.querySelector('meta[name="viewport"]');
+      if (!meta) {
+        if (!document.head) return;
+        meta = document.createElement("meta");
+        meta.name = "viewport";
+        document.head.append(meta);
+      }
+      if (meta.content !== VIEWPORT) meta.content = VIEWPORT;
+    };
+    const viewportWatch = new MutationObserver(() => {
+      fitViewport();
+      if (!document.head) return;
+      viewportWatch.disconnect();
+      new MutationObserver(fitViewport).observe(document.head, { childList: true });
+    });
+    if (document.head) new MutationObserver(fitViewport).observe(document.head, { childList: true });
+    else viewportWatch.observe(document.documentElement, { childList: true, subtree: true });
+    fitViewport();
+    if (PHONE) window.addEventListener("resize", () => fitViewport());
+  }
+
   function ensureStyle() {
     if (document.getElementById("dxtv-style")) return;
     const style = document.createElement("style");
@@ -202,18 +4550,22 @@
     (document.head || document.documentElement).append(style);
   }
 
-  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   let openModal = null;
 
-  // Resolves with the button index (or { button, value } when there's an input); -1 when dismissed
-  async function dialog({ title, message, buttons, input, qr }) {
+  function closeModal() {
+    if (openModal) openModal.dismiss();
+  }
+
+  function closeOwnedModal(owner) {
+    if (openModal?.owner === owner) closeModal();
+  }
+
+  async function dialog({ title, message, buttons, input, qr, inputHint, reportPreview, owner, current }) {
     message = forDevice(message);
     ensureStyle();
     closeModal();
-    // One dialog at a time: Stremio's own (a promotion, an addon to install) goes first, since it
-    // holds on to the remote's focus while it's open
-    while (document.querySelector('[class*="modal-container"]')) await new Promise((r) => setTimeout(r, 400));
-    // (where the remote was before: it goes back there when the dialog closes)
+    while ((!current || current()) && document.querySelector('[class*="modal-container"]')) await new Promise((r) => setTimeout(r, 400));
+    if (current && !current()) return -1;
     const before = document.activeElement;
     return new Promise((resolve) => {
       const el = document.createElement("div");
@@ -222,6 +4574,9 @@
         <h2>${esc(title)}</h2>${message ? `<p>${esc(String(message).replace(/<[^>]+>/g, ""))}</p>` : ""}
         ${qr ? `<svg class="dxtv-qr" viewBox="-4 -4 37 37" aria-hidden="true"><path d="${qr}"/></svg>` : ""}
         ${input != null ? `<input type="text" value="${esc(input)}">` : ""}
+        ${inputHint ? `<p>${esc(inputHint)}</p>` : ""}
+        ${reportPreview ? `<p style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:8em;overflow:auto" tabindex="0">Note to send: ${esc(reportPreview.note || "(empty)")}</p>
+        <p style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:10em;overflow:auto" tabindex="0">Also sent: ${esc(reportPreview.context)}</p>` : ""}
         <div class="dxtv-buttons">${buttons.map((b, i) => `<button class="dxtv-btn" data-i="${i}">${esc(b)}</button>`).join("")}</div>
       </div>`;
       const field = el.querySelector("input");
@@ -237,21 +4592,15 @@
         if (b) finish(Number(b.dataset.i));
       });
       document.body.append(el);
-      openModal = { el, dismiss: () => finish(-1) };
+      openModal = { el, owner, dismiss: () => finish(-1) };
       const first = field || el.querySelector(".dxtv-btn");
       first.focus();
-      // a dialog of Stremio's that just closed hands focus back a moment later: take it again
       for (const ms of [150, 450]) setTimeout(() => { if (el.isConnected && !el.contains(document.activeElement)) first.focus(); }, ms);
     });
   }
 
-  function closeModal() {
-    if (openModal) openModal.dismiss();
-  }
-
   function toast(text, ms = 4500) {
-    // Behind the phone app's own screens the page can't be seen: the app shows it
-    if (window.__dxbiEngine && bridge.toast) { bridge.toast(TOKEN, String(text)); return; }
+    if (window.__dxbiEngine && native.toast) { native.toast(text); return; }
     ensureStyle();
     document.querySelectorAll(".dxtv-toast").forEach((n) => n.remove());
     const el = document.createElement("div");
@@ -261,12 +4610,8 @@
     setTimeout(() => el.remove(), ms);
   }
 
-  // ---------------------------------------------------------------------------
-  // Streaming server: a TV has none of its own, and torrents need one. dx.bi or Stremio running on
-  // a computer on the same network has one (it listens on the network), so the app looks for it.
-  // ---------------------------------------------------------------------------
+  // Streaming server discovery modal
   let serversWaiting = null;
-  let playHereOnce = null; // the one stream chosen to play on this TV when no server turned up
   tv.serversFound = (urls) => {
     if (serversWaiting) serversWaiting(Array.isArray(urls) ? urls : []);
     serversWaiting = null;
@@ -287,19 +4632,17 @@
     return true;
   }
 
-  const serverName = (url) => /\/\/127\.0\.0\.1:/.test(url) ? "This TV (Stremio's app)" : url.replace(/^http:\/\/|\/$/g, "");
+  const serverName = (url) => (/\/\/127\.0\.0\.1:/.test(url) ? "This TV (Stremio's app)" : url.replace(/^http:\/\/|\/$/g, ""));
 
-  // Resolves true once a server has been picked. `playHere`: a stream is waiting, so if there's no
-  // server the choice to let this TV play it is still there
   async function findServer(playHere) {
     for (;;) {
-      toast("Looking for dx.bi on your network…", 6000);
+      toast("Looking for Vera on your network…", 6000);
       const urls = await scanForServers();
       document.querySelectorAll(".dxtv-toast").forEach((n) => n.remove());
       if (!urls.length) {
         const again = await dialog({
           title: "No streaming server found",
-          message: "Open dx.bi or Stremio on a computer connected to the same network as this TV, leave it running, then try again. On Windows, it also has to be allowed through the firewall on private networks.\n\nDebrid streams play without a streaming server.",
+          message: "Open Vera or Stremio on a computer connected to the same network as this TV, leave it running, then try again. On Windows, it also has to be allowed through the firewall on private networks.\n\nDebrid streams play without a streaming server.",
           buttons: playHere ? ["Try again", "Play it on this TV", "Close"] : ["Try again", "Close"],
         });
         if (again === 0) continue;
@@ -318,65 +4661,74 @@
     }
   }
 
-  // Report a problem: a description typed with the remote, then the plugin's report goes to the developer
-  const reportProblem = tv.reportProblem = async () => {
+  const reportProblem = (tv.reportProblem = async () => {
     const dx = window.__dxbi;
-    if (!dx || !dx.report) { toast("dx.bi hasn't finished loading yet. Try again in a moment."); return; }
+    if (!dx || !dx.report) { toast("Vera hasn't finished loading yet. Try again in a moment."); return; }
     const r = await dialog({
       title: "Report a problem",
-      message: "What went wrong, and what were you doing? dx.bi adds its version, this TV's model, your settings, addon names and recent errors. No passwords, keys or stream links are sent.",
-      buttons: ["Send report", "Cancel"],
+      message: "What went wrong, and what were you doing?",
+      buttons: ["Preview", "Cancel"],
       input: "",
+      inputHint: "Don't include passwords or keys. Sent to your configured sync server if remote logging is enabled.",
     });
     if (!r || r.button !== 0) return;
+    let note = r.value || "";
+    let draftId = "";
+    for (;;) {
+      const preview = await dx.report.preview(note, draftId).catch((err) => ({ failed: err?.message || "Couldn't collect the report's details." }));
+      if (preview.failed) { toast(preview.failed, 6000); return; }
+      draftId = preview.draftId;
+      const choice = await dialog({
+        title: "Preview report",
+        reportPreview: preview,
+        buttons: ["Send report", "Edit note", "Cancel"],
+      });
+      if (choice === 1) {
+        const again = await dialog({ title: "Report a problem", message: "What went wrong, and what were you doing?", buttons: ["Preview", "Cancel"], input: note, inputHint: "Don't include passwords or keys. Sent to your configured sync server if remote logging is enabled." });
+        if (!again || again.button !== 0) return;
+        note = again.value || "";
+        continue;
+      }
+      if (choice !== 0) return;
+      break;
+    }
     toast("Sending…", 8000);
     try {
-      const code = await dx.report.send(r.value || "");
+      const code = await dx.report.send(note, draftId);
       document.querySelectorAll(".dxtv-toast").forEach((n) => n.remove());
-      await dialog({ title: "Report sent", message: `Thanks! Your report code is ${code}.\nPost it in dx.bi's Discord (#bug-reports) so it can be matched to you.`, buttons: ["OK"] });
+      await dialog({ title: "Report sent", message: `Thanks! Your report code is ${code}.\nSent to your configured sync server with the details of what happened.`, buttons: ["OK"] });
     } catch (err) {
       document.querySelectorAll(".dxtv-toast").forEach((n) => n.remove());
       await dialog({ title: "Couldn't send the report", message: (err && err.message) || "Try again in a moment.", buttons: ["OK"] });
     }
-  };
-
-  // Support dx.bi: many TVs have no browser, so a TV shows a code for the phone instead of a link
-  const DONATE_URL = "https://buymeacoffee.com/notdxbi";
-  const DONATE_QR = "M0 0h7v1h-7zM8 0h1v1h-1zM10 0h2v1h-2zM13 0h1v1h-1zM17 0h4v1h-4zM22 0h7v1h-7zM0 1h1v1h-1zM6 1h1v1h-1zM12 1h2v1h-2zM22 1h1v1h-1zM28 1h1v1h-1zM0 2h1v1h-1zM2 2h3v1h-3zM6 2h1v1h-1zM8 2h1v1h-1zM12 2h4v1h-4zM20 2h1v1h-1zM22 2h1v1h-1zM24 2h3v1h-3zM28 2h1v1h-1zM0 3h1v1h-1zM2 3h3v1h-3zM6 3h1v1h-1zM8 3h1v1h-1zM11 3h2v1h-2zM15 3h1v1h-1zM18 3h1v1h-1zM20 3h1v1h-1zM22 3h1v1h-1zM24 3h3v1h-3zM28 3h1v1h-1zM0 4h1v1h-1zM2 4h3v1h-3zM6 4h1v1h-1zM8 4h1v1h-1zM11 4h1v1h-1zM15 4h2v1h-2zM19 4h2v1h-2zM22 4h1v1h-1zM24 4h3v1h-3zM28 4h1v1h-1zM0 5h1v1h-1zM6 5h1v1h-1zM8 5h2v1h-2zM12 5h2v1h-2zM17 5h3v1h-3zM22 5h1v1h-1zM28 5h1v1h-1zM0 6h7v1h-7zM8 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM14 6h1v1h-1zM16 6h1v1h-1zM18 6h1v1h-1zM20 6h1v1h-1zM22 6h7v1h-7zM9 7h5v1h-5zM16 7h3v1h-3zM20 7h1v1h-1zM2 8h6v1h-6zM10 8h1v1h-1zM13 8h1v1h-1zM18 8h1v1h-1zM21 8h1v1h-1zM23 8h4v1h-4zM28 8h1v1h-1zM0 9h6v1h-6zM7 9h2v1h-2zM14 9h1v1h-1zM17 9h2v1h-2zM21 9h1v1h-1zM25 9h4v1h-4zM0 10h2v1h-2zM3 10h2v1h-2zM6 10h2v1h-2zM13 10h3v1h-3zM18 10h2v1h-2zM24 10h1v1h-1zM0 11h1v1h-1zM3 11h1v1h-1zM10 11h2v1h-2zM17 11h1v1h-1zM20 11h1v1h-1zM25 11h2v1h-2zM28 11h1v1h-1zM0 12h4v1h-4zM5 12h2v1h-2zM8 12h3v1h-3zM16 12h1v1h-1zM18 12h1v1h-1zM20 12h4v1h-4zM27 12h2v1h-2zM0 13h3v1h-3zM9 13h3v1h-3zM17 13h3v1h-3zM25 13h2v1h-2zM0 14h2v1h-2zM3 14h1v1h-1zM6 14h2v1h-2zM9 14h2v1h-2zM12 14h1v1h-1zM15 14h1v1h-1zM17 14h2v1h-2zM20 14h1v1h-1zM23 14h1v1h-1zM25 14h3v1h-3zM0 15h5v1h-5zM9 15h5v1h-5zM17 15h3v1h-3zM22 15h1v1h-1zM24 15h1v1h-1zM26 15h2v1h-2zM1 16h1v1h-1zM4 16h1v1h-1zM6 16h3v1h-3zM10 16h1v1h-1zM13 16h1v1h-1zM15 16h1v1h-1zM18 16h1v1h-1zM21 16h1v1h-1zM25 16h1v1h-1zM28 16h1v1h-1zM0 17h2v1h-2zM3 17h2v1h-2zM8 17h3v1h-3zM12 17h3v1h-3zM16 17h3v1h-3zM20 17h1v1h-1zM24 17h1v1h-1zM28 17h1v1h-1zM0 18h1v1h-1zM4 18h1v1h-1zM6 18h1v1h-1zM8 18h2v1h-2zM13 18h1v1h-1zM15 18h1v1h-1zM17 18h1v1h-1zM23 18h1v1h-1zM25 18h1v1h-1zM27 18h1v1h-1zM0 19h1v1h-1zM2 19h1v1h-1zM4 19h1v1h-1zM7 19h3v1h-3zM13 19h1v1h-1zM17 19h1v1h-1zM19 19h1v1h-1zM22 19h2v1h-2zM26 19h1v1h-1zM28 19h1v1h-1zM0 20h2v1h-2zM4 20h1v1h-1zM6 20h2v1h-2zM10 20h2v1h-2zM13 20h3v1h-3zM17 20h1v1h-1zM19 20h7v1h-7zM27 20h1v1h-1zM9 21h1v1h-1zM13 21h2v1h-2zM17 21h2v1h-2zM20 21h1v1h-1zM24 21h1v1h-1zM26 21h1v1h-1zM0 22h7v1h-7zM8 22h2v1h-2zM13 22h1v1h-1zM17 22h1v1h-1zM19 22h2v1h-2zM22 22h1v1h-1zM24 22h1v1h-1zM26 22h3v1h-3zM0 23h1v1h-1zM6 23h1v1h-1zM8 23h4v1h-4zM13 23h2v1h-2zM16 23h5v1h-5zM24 23h3v1h-3zM0 24h1v1h-1zM2 24h3v1h-3zM6 24h1v1h-1zM8 24h3v1h-3zM13 24h2v1h-2zM17 24h8v1h-8zM26 24h1v1h-1zM28 24h1v1h-1zM0 25h1v1h-1zM2 25h3v1h-3zM6 25h1v1h-1zM8 25h1v1h-1zM11 25h2v1h-2zM14 25h1v1h-1zM16 25h1v1h-1zM21 25h2v1h-2zM25 25h3v1h-3zM0 26h1v1h-1zM2 26h3v1h-3zM6 26h1v1h-1zM8 26h1v1h-1zM12 26h1v1h-1zM14 26h1v1h-1zM16 26h3v1h-3zM20 26h3v1h-3zM24 26h3v1h-3zM28 26h1v1h-1zM0 27h1v1h-1zM6 27h1v1h-1zM11 27h1v1h-1zM15 27h1v1h-1zM19 27h3v1h-3zM23 27h5v1h-5zM0 28h7v1h-7zM9 28h1v1h-1zM13 28h1v1h-1zM17 28h1v1h-1zM20 28h2v1h-2zM25 28h1v1h-1z";
-  const donate = () => {
-    if (PHONE) { native.openExternal(DONATE_URL); return; }
-    dialog({ title: "Support dx.bi", message: "Scan this with your phone, or go to buymeacoffee.com/notdxbi", qr: DONATE_QR, buttons: ["Done"] });
-  };
-
-  // dx.bi's settings: an entry at the top of Stremio's Settings, opening a list made for the remote
-  // Options for dx.bi's in-page player, which the TV doesn't use (it has its own player)
-  const DESKTOP_ONLY = new Set(["playerExtras", "enhance", "seekPreviews", "subtitleStyle", "subtitleFont", "subtitleCustomFont",
-    "convertVideo", "subtitlesStart", "hdrSubtitles", "pictureSound", "streamStats", "preloadNext", "skipFiller",
-    "rememberPlayback", "playerKeys", "pip", "externalPlayer", "remainingTime"]);
+  });
 
   function settingsSheet() {
-    const plugin = PLUGIN.replace(/\.plugin\.js$/, "");
-    // (no remote on a phone, so no highlight for it)
-    const schema = (schemas[plugin] || []).filter((o) => !DESKTOP_ONLY.has(o.key) && !(PHONE && o.key === "focusColour"))
+    const pluginHost = getPluginHost();
+    const schema = (pluginHost.schemas[PLUGIN_KEY] || [])
+      .filter((o) => !DESKTOP_ONLY_SETTINGS.has(o.key) && !(PHONE && o.key === "focusColour"))
       .map((o) => ({ ...o, label: forDevice(o.label), description: forDevice(o.description) }));
     ensureStyle();
     closeModal();
     const el = document.createElement("div");
     el.className = "dxtv-modal";
-    const values = () => readSettings(plugin);
+    const values = () => pluginHost.readSettings(PLUGIN_KEY);
     const shown = (o, v) => {
       if (o.type === "toggle") return v ? "On" : "Off";
       if (o.type === "select") return ((o.options || []).find((x) => x.value === v) || {}).label || v;
-      return v ? "Set" : "Not set";
+      const from = window.__dxbi?.keySharedBy(o.key);
+      return from ? "Shared by " + from : v ? "Set" : "Not set";
     };
     const render = (focusKey) => {
       const current = values();
-      el.innerHTML = `<div class="dxtv-sheet" role="dialog"><h2>dx.bi settings</h2>
+      el.innerHTML = `<div class="dxtv-sheet" role="dialog"><h2>Vera settings</h2>
         ${schema.map((o, i) => {
           const v = current[o.key] === undefined ? o.defaultValue : current[o.key];
-          // a heading wherever a new group of settings starts
           const heading = o.group && o.group !== (schema[i - 1] || {}).group ? `<h3 class="dxtv-group">${esc(o.group)}</h3>` : "";
-          return `${heading}<button class="dxtv-row" data-key="${esc(o.key)}"><span>${esc(o.label)}${o.description ? `<small>${esc(o.description)}</small>` : ""}</span><b>${esc(shown(o, v))}</b></button>`;
+          const homeRowsBtn = !PHONE && o.key === "myList"
+            ? `<button class="dxtv-row" data-action="home-rows"><span>Home rows<small>Move, hide or rename Home's rows, whichever addon they come from</small></span><b>Open</b></button>`
+            : "";
+          return `${heading}${homeRowsBtn}<button class="dxtv-row" data-key="${esc(o.key)}"><span>${esc(o.label)}${o.description ? `<small>${esc(o.description)}</small>` : ""}</span><b>${esc(shown(o, v))}</b></button>`;
         }).join("")}
         <div class="dxtv-buttons"><button class="dxtv-btn" data-close>Done</button></div></div>`;
       const target = (focusKey && el.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)) || el.querySelector(".dxtv-row, .dxtv-btn");
@@ -384,24 +4736,48 @@
     };
     el.addEventListener("click", async (e) => {
       if (e.target.closest("[data-close]")) { closeModal(); return; }
+      const actionRow = e.target.closest("[data-action]");
+      if (actionRow) {
+        if (actionRow.dataset.action === "home-rows") {
+          el.style.display = "none";
+          openModal = null;
+          let restored = false;
+          const restoreSettingsSheet = () => {
+            if (restored) return;
+            restored = true;
+            if (!el.isConnected) return;
+            el.style.display = "";
+            openModal = { el, dismiss: () => { el.remove(); openModal = null; } };
+            const target = el.querySelector('[data-action="home-rows"]') || el.querySelector(".dxtv-row, .dxtv-btn");
+            if (target) target.focus();
+          };
+          const homeLayoutApi = window.__dxbi?.homeLayout;
+          if (homeLayoutApi && typeof homeLayoutApi.open === "function") {
+            Promise.resolve(homeLayoutApi.open({ onClose: restoreSettingsSheet, anchorEl: actionRow })).catch(() => restoreSettingsSheet());
+          } else {
+            restoreSettingsSheet();
+          }
+        }
+        return;
+      }
       const row = e.target.closest("[data-key]");
       if (!row) return;
       const o = schema.find((x) => x.key === row.dataset.key);
       const current = values();
       const v = current[o.key] === undefined ? o.defaultValue : current[o.key];
       if (o.type === "toggle") {
-        await api.saveSetting(plugin, o.key, !v);
+        await pluginHost.api.saveSetting(PLUGIN_KEY, o.key, !v);
       } else if (o.type === "select") {
         const options = o.options || [];
         const next = options[(options.findIndex((x) => x.value === v) + 1) % options.length];
-        if (next) await api.saveSetting(plugin, o.key, next.value);
+        if (next) await pluginHost.api.saveSetting(PLUGIN_KEY, o.key, next.value);
       } else {
         el.style.display = "none";
         openModal = null;
         const r = await dialog({ title: o.label, message: o.description || "", buttons: ["Save", "Cancel"], input: v || "" });
         el.style.display = "";
         openModal = { el, dismiss: () => { el.remove(); openModal = null; } };
-        if (r && r.button === 0) await api.saveSetting(plugin, o.key, r.value.trim());
+        if (r && r.button === 0) await pluginHost.api.saveSetting(PLUGIN_KEY, o.key, r.value.trim());
       }
       render(o.key);
     });
@@ -410,50 +4786,51 @@
     render();
   }
 
-  // dx.bi's phone app draws the same list itself: what's in it, and saving a change
-  tv.settings = () => {
-    const plugin = PLUGIN.replace(/\.plugin\.js$/, "");
-    const values = readSettings(plugin);
-    return (schemas[plugin] || []).filter((o) => !DESKTOP_ONLY.has(o.key) && o.key !== "focusColour").map((o) => ({
-      key: o.key,
-      type: o.type,
-      label: forDevice(o.label),
-      description: forDevice(o.description || ""),
-      group: o.group || "",
-      options: (o.options || []).map((x) => ({ value: x.value, label: x.label })),
-      value: values[o.key] === undefined ? o.defaultValue : values[o.key],
-    }));
-  };
-  tv.saveSetting = (key, value) => api.saveSetting(PLUGIN.replace(/\.plugin\.js$/, ""), key, value);
-
   function ensureSettingsEntry() {
-    if (!/^#\/settings/.test(location.hash)) return;
-    // also in Settings' own list (General, Interface… Shortcuts), where people look for it
+    if (!/^#\/settings/.test(window.location.hash)) return;
     const shortcuts = document.querySelector('[class*="settings-container"] [data-section="shortcuts"], [class*="settings-content"] [data-section="shortcuts"]');
     if (shortcuts && !shortcuts.parentElement.querySelector(".dxtv-side")) {
       const side = document.createElement("div");
       side.className = `${shortcuts.className} dxtv-side`;
       side.tabIndex = 0;
-      side.title = "dx.bi";
-      side.textContent = "dx.bi";
+      side.title = "Vera";
+      side.textContent = "Vera";
       side.addEventListener("click", settingsSheet);
-      side.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); settingsSheet(); } });
+      side.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " " || e.keyCode === 23) { e.preventDefault(); settingsSheet(); } });
       shortcuts.after(side);
+    } else if (!shortcuts) {
+      const navMenu = document.querySelector('[class*="settings-content"] nav[class*="menu-"]');
+      if (navMenu && !navMenu.querySelector(".dxtv-side")) {
+        const sampleItem = navMenu.querySelector('a[class*="item-"]');
+        const sampleGroup = navMenu.querySelector('[class*="group-"]');
+        const side = document.createElement("div");
+        side.className = `${sampleItem ? sampleItem.className.replace(/\bselected-\S+/g, "").trim() : "dxtv-row"} dxtv-side`;
+        side.setAttribute("role", "button");
+        side.tabIndex = 0;
+        side.title = "Vera settings";
+        side.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><div class="${(sampleItem && sampleItem.querySelector('[class*="item-label"]') || {}).className || ""}">Vera settings</div>`;
+        side.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); settingsSheet(); });
+        side.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " " || e.keyCode === 23) { e.preventDefault(); e.stopPropagation(); settingsSheet(); } });
+        if (sampleGroup && sampleGroup.parentElement === navMenu) sampleGroup.prepend(side);
+        else navMenu.append(side);
+      }
     }
-    const content = document.querySelector('[class*="settings-content"] [class*="sections-container"]');
+    const oldContent = document.querySelector('[class*="settings-content"] [class*="sections-container"]');
+    const newPage = !oldContent ? document.querySelector('[class*="settings-content"] [class*="pane-"] [class*="page-"]') : null;
+    const content = oldContent || newPage;
     if (!content || content.querySelector(".dxtv-settings-entry")) return;
     ensureStyle();
     const entry = document.createElement("button");
     entry.className = "dxtv-row dxtv-settings-entry";
-    entry.innerHTML = `<span>dx.bi settings<small>Look, Home rows, previews, trailers, reviews, sounds and more</small></span><b>Open</b>`;
+    entry.innerHTML = `<span>Vera settings<small>Look, Home rows, previews, trailers, reviews, sounds and more</small></span><b>Open</b>`;
     entry.addEventListener("click", settingsSheet);
     const problem = document.createElement("button");
     problem.className = "dxtv-row dxtv-settings-entry";
-    problem.innerHTML = `<span>Report a problem<small>Sends dx.bi's developer the details that help fix it (no passwords, keys or stream links)</small></span><b>Report</b>`;
+    problem.innerHTML = `<span>Report a problem<small>Send a note and recent errors to your configured sync server</small></span><b>Report</b>`;
     problem.addEventListener("click", reportProblem);
     const server = document.createElement("button");
     server.className = "dxtv-row dxtv-settings-entry";
-    server.innerHTML = forDevice(`<span>Streaming server for torrents<small>Torrents play through dx.bi running on a computer on your network, or on this TV if you switch on Play torrents on this TV (dx.bi settings). Debrid streams don't need either</small></span><b>Find</b>`);
+    server.innerHTML = forDevice(`<span>Streaming server for torrents<small>Torrents play through Vera running on a computer on your network, or on this TV if you switch on Play torrents on this TV (Vera settings). Debrid streams don't need either</small></span><b>Find</b>`);
     server.addEventListener("click", () => findServer());
     const who = document.createElement("button");
     who.className = "dxtv-row dxtv-settings-entry";
@@ -463,682 +4840,53 @@
     layout.className = "dxtv-row dxtv-settings-entry";
     layout.innerHTML = `<span>Customise Home<small>Move, hide or rename Home's rows, whichever addon they come from</small></span><b>Open</b>`;
     layout.addEventListener("click", () => { if (window.__dxbi && window.__dxbi.homeLayout) window.__dxbi.homeLayout.open(); });
-    const support = document.createElement("button");
-    support.className = "dxtv-row dxtv-settings-entry";
-    support.innerHTML = `<span>Support dx.bi<small>dx.bi is free. If you enjoy it, you can buy its developer a coffee</small></span><b>Open</b>`;
-    support.addEventListener("click", donate);
-    content.prepend(entry, who, layout, server, problem, support);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Playback: every stream plays in the app's native player. Stremio's own player screen stays
-  // underneath, silent, so its watch progress (Continue Watching, watched marks) keeps working.
-  // ---------------------------------------------------------------------------
-  let handoff = null; // { hash, video id } of the stream the native player has
-
-  // Stremio's in-page video never plays while the native player has the stream
-  const realPlay = HTMLMediaElement.prototype.play;
-  HTMLMediaElement.prototype.play = function () {
-    if (handoff && /^#\/player\//.test(location.hash)) {
-      this.muted = true;
-      try { this.pause(); } catch (_) { /* not ready */ }
-      return Promise.resolve();
-    }
-    return realPlay.apply(this, arguments);
-  };
-
-  function silenceWebPlayer() {
-    document.querySelectorAll('[class*="player-container"] video').forEach((v) => {
-      v.muted = true;
-      if (!v.paused) v.pause();
-    });
-  }
-
-  // Into dx.bi's own log, which Report a problem sends: what the native player was given and how it
-  // ended (on its own the console isn't in a report, so a stream that wouldn't play left no trace)
-  function note(text) {
-    try {
-      const dx = window.__dxbi;
-      if (dx && typeof dx.note === "function") dx.note(`[TV] ${text}`);
-      else console.info("[dx.bi TV]", text);
-    } catch (_) { /* never in the way */ }
-  }
-
-  // What kind of stream, for the log: no address, only what helps tell why one didn't play
-  function describeStream(stream, url, torrent, headers) {
-    const name = String((stream.behaviorHints && stream.behaviorHints.filename) || (url || "").split("?")[0].split("/").pop() || "");
-    const ext = (name.match(/\.(mkv|mp4|m4v|avi|webm|ts|m3u8|mpd|mov)$/i) || [])[1] || "?";
-    let host = "?";
-    try { host = new URL(url).host; } catch (_) { /* no address yet */ }
-    const tags = [
-      torrent ? "torrent" : /^(127\.0\.0\.1|localhost)/.test(host) ? "local" : "http",
-      `file .${ext.toLowerCase()}`,
-      `host ${host}`,
-      Object.keys(headers || {}).length ? `headers ${Object.keys(headers).join("/")}` : "",
-      stream.behaviorHints && stream.behaviorHints.notWebReady ? "notWebReady" : "",
-      /\b(hevc|x265|h\.?265)\b/i.test(`${stream.title || ""} ${stream.name || ""} ${name}`) ? "hevc" : "",
-      /\b(dv|dovi|dolby.?vision)\b/i.test(`${stream.title || ""} ${stream.name || ""} ${name}`) ? "dv" : "",
-      /\b(dts|truehd|atmos)\b/i.test(`${stream.title || ""} ${stream.name || ""} ${name}`) ? "dts/truehd" : "",
-    ];
-    return tags.filter(Boolean).join(", ");
-  }
-
-  function dispatch(action) {
-    const d = core().dispatch;
-    if (!d) return;
-    try { d(action, "player"); } catch (err) { console.warn("[dx.bi TV] dispatch failed", err); }
-  }
-
-  async function playerState() {
-    const get = core().getState;
-    if (!get) return null;
-    try { return await get("player"); } catch (_) { return null; }
-  }
-
-  function subtitleLabel(lang) {
-    // (OpenSubtitles' own code, which Intl doesn't know)
-    if (/^pob$/i.test(lang || "")) return "Portuguese (Brazil)";
-    try { return new Intl.DisplayNames(["en"], { type: "language" }).of(lang) || lang; } catch (_) { return lang; }
-  }
-
-  // Stremio's own settings (Settings → Player): the languages to start a video in
-  async function profileSettings() {
-    try {
-      const ctx = await core().getState("ctx");
-      return (ctx && ctx.profile && ctx.profile.settings) || {};
-    } catch (_) {
-      return {};
-    }
-  }
-
-  // One language, however it's written: "por" and "pt" are both Portuguese (and OpenSubtitles'
-  // Brazilian Portuguese "pob" counts as Portuguese too)
-  function sameLanguage(a, b) {
-    if (!a || !b) return false;
-    const norm = (x) => { x = String(x).toLowerCase(); return /^(pob|pb|pt-br)$/.test(x) ? "por" : x; };
-    a = norm(a); b = norm(b);
-    return a === b || subtitleLabel(a).toLowerCase() === subtitleLabel(b).toLowerCase();
-  }
-
-  // The subtitle language a video starts in: Stremio's (Settings → Player), unless dx.bi's
-  // "Subtitles when a video starts" is Off
-  async function startSubtitleLanguage() {
-    const dx = window.__dxbi;
-    if (dx && dx.settings && dx.settings.subtitlesStart === "off") return "";
-    return (await profileSettings()).subtitlesLanguage || "";
-  }
-
-  // Subtitle addons answer a moment after the player opens, one after another, and the TV's player
-  // only gets what had arrived by the hand-off (the desktop's list keeps filling in). Wait (up to
-  // [ms]) for one in the start language, and for the list to stop growing, so a slower addon's
-  // languages (a Bulgarian-only addon, say) make it into the subtitles menu too
-  async function subtitlesSoon(state, language, hash, ms) {
-    const subs = (s) => (s && s.subtitles || []).filter((x) => x && x.url);
-    const has = (s) => !language || subs(s).some((x) => sameLanguage(x.lang, language));
-    const until = Date.now() + ms;
-    let count = subs(state).length;
-    let changed = Date.now();
-    while (Date.now() < until && location.hash === hash) {
-      // (settled: the start language is there and nothing new came for a while)
-      // (none at all after 2 s: no subtitle addons to wait for)
-      if (has(state) && count > 0 && Date.now() - changed >= 1500) break;
-      if (count === 0 && Date.now() - changed >= 2000) break;
-      await new Promise((r) => setTimeout(r, 250));
-      const next = await playerState();
-      if (next) state = next;
-      const n = subs(state).length;
-      if (n !== count) { count = n; changed = Date.now(); }
-    }
-    return state;
-  }
-
-  // Addons can offer hundreds of subtitle files: keep up to three in the start language and English
-  // and two in every other language (so every language is there, as on the desktop: a cap on the
-  // total used to drop whole languages), the start language and English first. The first in the
-  // start language is marked to switch on as the video starts
-  async function pickSubtitles(list, language) {
-    const preferred = language || (await profileSettings()).subtitlesLanguage || "";
-    const rank = (lang) => (sameLanguage(lang, preferred) ? 0 : /^(eng|en)$/.test(lang) ? 1 : 2);
-    const count = {};
-    const out = [];
-    let started = false;
-    for (const sub of list.filter((x) => x && x.url).sort((a, b) => rank(a.lang || "") - rank(b.lang || ""))) {
-      const lang = sub.lang || "";
-      if ((count[lang] || 0) >= (rank(lang) < 2 ? 3 : 2)) continue;
-      count[lang] = (count[lang] || 0) + 1;
-      // "English", "English 2", "English 3"
-      // (where it came from: the stream's own, or a subtitle addon's search by title, which may not fit this release)
-      const pick = { url: sub.url, lang, label: subtitleLabel(lang) + (count[lang] > 1 ? ` ${count[lang]}` : ""), source: sub.source || "addon" };
-      if (language && !started && sameLanguage(lang, language)) pick.start = started = true;
-      out.push(pick);
-      if (out.length >= 120) break;
-    }
-    return out;
-  }
-
-  // Whether Stremio's streaming server (on this TV, or a computer picked in Settings) is answering
-  async function streamingServerUp() {
-    // An iPhone: Stremio's page (https) isn't allowed to reach a server at an http:// address, so
-    // Stremio always thinks it's offline there. The app asks the server itself
-    if (bridge.serverUp) {
-      const url = (await profileSettings()).streamingServerUrl;
-      try { return !!url && !!(await bridge.serverUp(TOKEN, url)); } catch (_) { return false; }
-    }
-    try {
-      const s = await core().getState("streaming_server");
-      return !!(s && s.settings && s.settings.type === "Ready");
-    } catch (_) {
-      return false;
-    }
-  }
-
-  async function startHandoff() {
-    const hash = location.hash;
-    if (!/^#\/player\//.test(hash) || (handoff && handoff.hash === hash)) return;
-    handoff = { hash, pending: true };
-    let state = null;
-    // With no streaming server online, torrents play on the TV itself: nothing to wait for
-    const serverUp = await streamingServerUp();
-    // The player screen fills in over a moment: wait until the stream is known, and give the
-    // title's details (name, episode, saved position) a few seconds more to arrive
-    let known = 0;
-    for (let i = 0; i < 60 && location.hash === hash; i++) {
-      state = await playerState();
-      const stream = state && state.selected && state.selected.stream;
-      if (stream && stream.ytId) break;
-      const streamKnown = stream && (stream.url || (state.stream && state.stream.type === "Ready") || stream.infoHash || stream.externalUrl);
-      if (streamKnown) {
-        known++;
-        const metaReady = state.metaItem && state.metaItem.type !== "Loading";
-        // A torrent's address comes from the streaming server, which can take a while to answer:
-        // wait for it (up to ~10 s) before saying there's no server
-        const waitingForServer = serverUp && !stream.url && stream.infoHash && !(state.stream && /^(Ready|Err)$/.test(state.stream.type));
-        if ((metaReady && state.libraryItem !== undefined && !waitingForServer) || known >= (waitingForServer ? 40 : 12)) break;
-      }
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    if (location.hash !== hash || !state || !state.selected) { handoff = null; return; }
-    const stream = state.selected.stream || {};
-    // Trailers are YouTube videos, which Stremio plays through a streaming server (none on a TV).
-    // dx.bi's trailer player shows them; only one whose owner forbids embedding goes to the YouTube app
-    if (stream.ytId) {
-      const youtube = () => native.openExternal(`https://www.youtube.com/watch?v=${encodeURIComponent(stream.ytId)}`);
-      const dx = window.__dxbi;
-      const meta = state.metaItem && state.metaItem.type === "Ready" ? state.metaItem.content : {};
-      handoff = null;
-      if (dx && dx.openTrailer) dx.openTrailer({ id: stream.ytId, start: 0, title: meta.name || "Trailer", logo: meta.logo, onFail: youtube });
-      else youtube();
-      history.back();
-      return;
-    }
-    silenceWebPlayer();
-
-    const ready = state.stream && state.stream.type === "Ready" && state.stream.content;
-    // (for a torrent, Stremio gives a streaming server address even when none is running)
-    let url = (ready && ready.url && (serverUp || !stream.infoHash) ? ready.url : null) || stream.url || null;
-    // A torrent and no streaming server. dx.bi TV can download it itself, but only when that's switched
-    // on in dx.bi settings (off by default: debrid, or a computer's streaming server, is the usual way);
-    // otherwise the choice is offered for this stream
-    let torrent = false;
-    // (an iPhone can't download torrents itself: without a streaming server they can't play)
-    // (an iPhone's page can't reach the server, so Stremio may not have made its address: made here)
-    const server = bridge.serverUp && stream.infoHash ? (await profileSettings()).streamingServerUrl : "";
-    if (!url && server && serverUp) {
-      const trackers = [...(stream.announce || []), ...(stream.sources || [])].filter((x) => /^tracker:/.test(x)).map((x) => `tr=${encodeURIComponent(x.replace(/^tracker:/, ""))}`);
-      url = `${server.replace(/\/?$/, "/")}${encodeURIComponent(stream.infoHash)}/${Number.isInteger(stream.fileIdx) ? stream.fileIdx : -1}${trackers.length ? `?${trackers.join("&")}` : ""}`;
-    }
-    if (!url && stream.infoHash && !bridge.torrentUrl) {
-      handoff = null;
-      if (location.hash === hash) history.back();
-      toast(server
-        ? `Couldn't reach your streaming server (${server.replace(/^https?:\/\/|\/$/g, "")}). Check that dx.bi is running there, and that this iPhone is on the same network (or the same VPN, like Tailscale).`
-        : "This is a torrent, and it needs a streaming server: set one in Settings, or pick a debrid stream.", 9000);
-      return;
-    }
-    if (!url && stream.infoHash) {
-      let onTv = playHereOnce === hash || readSettings(PLUGIN.replace(/\.plugin\.js$/, "")).tvTorrents === true;
-      playHereOnce = null;
-      // The phone app's screens cover the page, so the question below would be asked where nobody
-      // can see it (the video just never started): the app asks instead
-      if (!onTv && PHONE) {
-        const choice = await native.askTorrent();
-        if ((choice === 0 || choice === 1) && location.hash === hash) {
-          onTv = true;
-          if (choice === 1) native.saveSetting(PLUGIN.replace(/\.plugin\.js$/, ""), "tvTorrents", "true");
-        } else {
-          handoff = null;
-          if (location.hash === hash) history.back();
-          if (choice === null) toast("This is a torrent, and it needs a streaming server. Pick a debrid stream, set a streaming server in Profile → Playback, or turn on dx.bi settings → Player → Play torrents on this phone.", 9000);
-          return;
-        }
-      }
-      if (!onTv) {
-        const choice = await dialog({
-          title: "This stream needs a streaming server",
-          message: "It's a torrent, and this TV has no streaming server. Use the one in dx.bi or Stremio on a computer on your network, or let this TV download it itself (it connects to other people sharing the file).\n\nDebrid streams play without either. To always play torrents on this TV: dx.bi settings → Play torrents on this TV.",
-          buttons: ["Find one on my network", "Play it on this TV", "Cancel"],
-        });
-        if (choice === 1 && location.hash === hash) onTv = true;
-        else {
-          handoff = null;
-          if (location.hash === hash) history.back();
-          if (choice === 0) findServer(() => { playHereOnce = hash; location.hash = hash; });
-          return;
-        }
-      }
-      // (an addon's "sources" reach the player as "announce")
-      const trackers = [...(stream.announce || []), ...(stream.sources || [])].filter((x) => /^tracker:/.test(x)).map((x) => x.replace(/^tracker:/, ""));
-      const name = (stream.behaviorHints && stream.behaviorHints.filename) || "";
-      url = native.torrentUrl(JSON.stringify({ infoHash: stream.infoHash, fileIdx: Number.isInteger(stream.fileIdx) ? stream.fileIdx : -1, trackers, name })) || null;
-      torrent = !!url;
-      if (!url) {
-        handoff = null;
-        history.back();
-        toast("Couldn't start the torrent. Try another stream.", 5000);
-        return;
-      }
-    }
-    if (!url && stream.externalUrl) {
-      handoff = null;
-      // A link to another of Stremio's own pages ("detail/movie/tt…", stremio:///detail/…): that page,
-      // in place of this player screen. It used to go to Android as an outside link and open nothing
-      const inside = /^(?:stremio:\/\/\/?|#?\/?)((?:detail|discover|library|search|addons)\/.*)$/.exec(stream.externalUrl);
-      if (inside) location.replace(`#/${inside[1]}`);
-      else {
-        native.openExternal(stream.externalUrl);
-        history.back();
-      }
-      return;
-    }
-    if (!url) { handoff = null; return; }
-
-    const meta = state.metaItem && state.metaItem.type === "Ready" ? state.metaItem.content : (state.metaItem && state.metaItem.content) || {};
-    const videoId = state.selected.streamRequest && state.selected.streamRequest.path && state.selected.streamRequest.path.id;
-    const video = (meta.videos || []).find((v) => v.id === videoId);
-    const lib = state.libraryItem && state.libraryItem.state;
-    const resumeMs = lib && lib.video_id === videoId && lib.timeOffset > 0 ? lib.timeOffset : 0;
-    const headers = (stream.behaviorHints && stream.behaviorHints.proxyHeaders && stream.behaviorHints.proxyHeaders.request) || {};
-    const episode = video && video.season != null ? `S${video.season} E${video.episode}${video.title || video.name ? ` · ${video.title || video.name}` : ""}` : "";
-
-    const profile = await profileSettings();
-    const subtitleLanguage = await startSubtitleLanguage();
-    // Skip intro / recap / credits: the times dx.bi has for this episode (looked up while the player
-    // gets ready, never holding it up for long). Meanwhile the subtitle addons get a moment to answer
-    const metaPath = state.selected.metaRequest && state.selected.metaRequest.path;
-    const dx = window.__dxbi;
-    const [withSubtitles, skips] = await Promise.all([
-      subtitlesSoon(state, subtitleLanguage, hash, 4000),
-      dx && dx.skipSegments && videoId
-        ? Promise.race([dx.skipSegments(meta.type || (metaPath && metaPath.type), meta.id || (metaPath && metaPath.id), videoId).catch(() => []), new Promise((r) => setTimeout(() => r([]), 4000))])
-        : [],
-    ]);
-    if (location.hash !== hash) { handoff = null; return; }
-    // the stream's own subtitle files first, then the subtitle addons'
-    const subtitles = await pickSubtitles([
-      ...(stream.subtitles || []).map((s) => ({ ...s, source: "stream" })),
-      ...(withSubtitles.subtitles || []).map((s) => ({ ...s, source: "addon" })),
-    ], subtitleLanguage);
-    // (where the end credits start, in seconds: stopped past there counts as finished)
-    const credits = (skips || []).find((s) => s && s.type === "credits");
-    handoff = { hash, videoId, started: Date.now(), creditsAt: credits && credits.start > 0 ? credits.start : 0 };
-    tv.partyVideo = new NativeVideo();
-    partySeen = "";
-    note(`playing in dx.bi's player: ${describeStream(stream, url, torrent, headers)}`);
-    native.play(JSON.stringify({
-      hash,
-      videoId,
-      skips,
-      torrent,
-      autoSkip: (dx && dx.settings && dx.settings.autoSkip) || "off",
-      clock: !(dx && dx.settings) || dx.settings.playerClock !== false,
-      accent: await accentFor(meta),
-      next: nextLink(state) ? { title: nextTitle(state.nextVideo), thumbnail: state.nextVideo.thumbnail || "" } : null,
-      upNext: (dx && dx.settings && dx.settings.upNext) || "10",
-      audioLanguage: profile.audioLanguage || "",
-      // (empty: subtitles start off)
-      subtitleLanguage,
-      // Stremio's subtitle settings (Settings → Player), drawn the same way by the native player
-      subtitleStyle: {
-        size: profile.subtitlesSize,
-        offset: profile.subtitlesOffset,
-        bold: profile.subtitlesBold,
-        text: profile.subtitlesTextColor,
-        background: profile.subtitlesBackgroundColor,
-        outline: profile.subtitlesOutlineColor,
-        opacity: profile.subtitlesOpacity,
-      },
-      url,
-      title: meta.name || state.title || stream.title || "dx.bi",
-      subtitle: episode,
-      startMs: resumeMs,
-      headers,
-      subtitles,
-      background: meta.background || meta.poster || "",
-      // (the lock screen's picture)
-      poster: meta.poster || "",
-    }));
-  }
-
-  // Watch party: the party works with a video element, so it gets this stand-in for the native player
-  class NativeVideo extends EventTarget {
-    constructor() {
-      super();
-      Object.assign(this, { time: 0, length: NaN, stopped: true, rate: 1, buffering: true, seeking: false, checked: 0 });
-    }
-    get currentTime() { return this.time; }
-    set currentTime(s) {
-      this.time = s;
-      native.control({ cmd: "seek", ms: Math.round(s * 1000) });
-    }
-    get duration() { return this.length; }
-    get paused() { return this.stopped; }
-    get readyState() { return this.buffering ? 2 : 4; }
-    get playbackRate() { return this.rate; }
-    set playbackRate(r) {
-      this.rate = r;
-      native.control({ cmd: "rate", rate: r });
-    }
-    play() {
-      native.control({ cmd: "play" });
-      return Promise.resolve();
-    }
-    pause() { native.control({ cmd: "pause" }); }
-    // The native player's latest: plays, pauses and jumps show as the events a video would fire
-    update(ms, durationMs, paused, buffering, rate) {
-      const now = Date.now();
-      const expected = this.time + (this.stopped ? 0 : ((now - this.checked) / 1000) * this.rate);
-      const jumped = this.checked && Math.abs(ms / 1000 - expected) > 1.5;
-      const changed = paused !== this.stopped;
-      Object.assign(this, { time: ms / 1000, length: durationMs > 0 ? durationMs / 1000 : NaN, stopped: paused, buffering, checked: now });
-      this.rate = rate;
-      if (jumped) {
-        this.dispatchEvent(new Event("seeking"));
-        this.dispatchEvent(new Event("seeked"));
-      }
-      if (changed) this.dispatchEvent(new Event(paused ? "pause" : "play"));
-      this.dispatchEvent(new Event("timeupdate"));
-    }
-  }
-
-  tv.partyToast = (text) => native.control({ cmd: "toast", text });
-  tv.onPartyTick = (ms, durationMs, paused, buffering, rate) => {
-    if (tv.partyVideo) tv.partyVideo.update(ms, durationMs, paused, buffering, rate);
-  };
-  // Who's in the party, for the player's Party button (and a stream changed by the host: the player
-  // on screen closes, and the new one opens)
-  let partySeen = "";
-  setInterval(() => {
-    if (!handoff || !handoff.started || !window.__dxbi || !window.__dxbi.partyInfo) return;
-    if (handoff.hash !== location.hash) {
-      handoff = null;
-      native.control({ cmd: "close" });
-      return;
-    }
-    const info = window.__dxbi.partyInfo();
-    const now = JSON.stringify(info);
-    if (now === partySeen) return;
-    partySeen = now;
-    native.control({ cmd: "party", on: !!info, code: info ? info.code : "", people: info ? info.people : [] });
-  }, 1000);
-
-  // The native player reports where it is every few seconds, and once more when it closes.
-  // The phone apps: Watch stats count the time between reports while it plays (a long gap, asleep
-  // or stalled, doesn't)
-  let playingSince = 0;
-  tv.onProgress = (timeMs, durationMs, paused) => {
-    if (!handoff || !/^#\/player\//.test(location.hash)) return;
-    const now = Date.now();
-    const dx = window.__dxbi;
-    if (window.__dxbiEngine && !paused && playingSince && now - playingSince < 15000 && dx && dx.statsPlayed) dx.statsPlayed((now - playingSince) / 1000);
-    playingSince = paused ? 0 : now;
-    silenceWebPlayer();
-    dispatch({ action: "Player", args: { action: "TimeChanged", args: { time: Math.max(0, Math.round(timeMs)), duration: Math.max(0, Math.round(durationMs)), device: "dxbi-tv" } } });
-    dispatch({ action: "Player", args: { action: "PausedChanged", args: { paused: !!paused } } });
-  };
-
-  // The title's own colour for the player's seek bar when dx.bi has one quickly, else the accent
-  async function accentFor(meta) {
-    const dx = window.__dxbi;
-    const colour = dx && dx.titleColourOf
-      ? await Promise.race([dx.titleColourOf(meta.background || meta.poster), new Promise((r) => setTimeout(r, 900))]).catch(() => "")
-      : "";
-    return colour || getComputedStyle(document.documentElement).getPropertyValue("--dx-accent").trim();
-  }
-
-  const nextTitle = (v) => `S${v.season} · E${v.episode}${v.title || v.name ? ` · ${v.title || v.name}` : ""}`;
-
-  // The next episode's list of streams, or its own player screen
-  function nextLink(state) {
-    const links = state && state.nextVideo && state.nextVideo.deepLinks;
-    return links && (links.player || links.metaDetailsStreams);
-  }
-
-  // Straight into the next episode with the same release, as on a computer, when one is found quickly
-  async function nextLinkFor(state) {
-    const dx = window.__dxbi;
-    const sel = state && state.selected;
-    const mp = sel && sel.metaRequest && sel.metaRequest.path;
-    if (dx && dx.findStream && mp && state.nextVideo) {
-      const media = { type: mp.type, metaId: mp.id, videoId: state.nextVideo.id, hints: dx.streamHints(sel.stream) };
-      const found = await Promise.race([dx.findStream(media, () => true), new Promise((r) => setTimeout(r, 8000))]).catch(() => null);
-      if (found && found.link) return found.link.startsWith("#") ? found.link : `#${found.link}`;
-    }
-    return nextLink(state);
-  }
-
-  // An episode: its watched tag (on its own: the season's others stay as they are). A film: marked
-  // watched unless the 70% rule already did (that would count it watched twice)
-  async function markFinished(videoId) {
-    const state = await playerState();
-    const meta = (state && state.metaItem && state.metaItem.content) || {};
-    const video = videoId && (meta.videos || []).find((v) => v.id === videoId);
-    const lib = state && state.libraryItem && state.libraryItem.state;
-    if (video) dispatch({ action: "Player", args: { action: "MarkVideoAsWatched", args: [video, true] } });
-    else if (meta.id && meta.type === "movie" && !(lib && lib.flaggedWatched)) {
-      try { core().dispatch({ action: "Ctx", args: { action: "LibraryItemMarkAsWatched", args: { id: meta.id, is_watched: true } } }); } catch (_) { /* not this time */ }
-    }
-  }
-
-  async function closeHandoff(timeMs, durationMs, ended, error, next) {
-    tv.partyVideo = null;
-    if (handoff && /^#\/player\//.test(location.hash)) {
-      if (timeMs > 0) tv.onProgress(timeMs, durationMs, true);
-      if (ended) dispatch({ action: "Player", args: { action: "Ended" } });
-      // The phone apps: finished (played to the end, or closed past the end credits) is marked
-      // watched, as Mark as watched does. Stremio only marks a video it saw 70% of playing, so one
-      // with its intro skipped, or closed in the credits, moved Continue Watching on without it
-      const finished = ended || (durationMs > 0 && timeMs >= durationMs * 0.9) || (handoff.creditsAt > 0 && timeMs >= handoff.creditsAt * 1000);
-      const phone = !!window.__dxbiEngine;
-      const videoId = handoff.videoId;
-      if (phone && finished) {
-        // Stremio moves Continue Watching on to the next episode as the player closes, when it's
-        // past 90%: closed in the credits before that, it's told it got there
-        if (durationMs > 0 && timeMs < durationMs * 0.9) tv.onProgress(Math.ceil(durationMs * 0.95), durationMs, true);
-        await markFinished(videoId);
-      }
-      handoff = null;
-      const link = next && await nextLinkFor(await playerState());
-      note(`player closed at ${Math.round(timeMs / 1000)}/${Math.round(durationMs / 1000)} s${ended ? ", ended" : ""}${next ? ", next" : ""}${error ? `, error: ${error}` : ""}`);
-      if (link) location.replace(link);
-      else history.back();
-      // The phone apps: its series page picks the next episode (or the one it closed on), once the
-      // page has left the player (a page it goes back to may load the old one first)
-      if (phone && window.__dxbiEngine.afterPlaying && !(link && /^#\/player\//.test(link))) {
-        setTimeout(() => window.__dxbiEngine.afterPlaying(videoId, finished), 1200);
-      }
+    if (newPage) {
+      const head = newPage.querySelector('[class*="head-"]');
+      if (head && head.parentElement === newPage) head.after(entry, who, layout, server, problem);
+      else newPage.prepend(entry, who, layout, server, problem);
     } else {
-      if (error) note(`player closed (page had moved on), error: ${error}`);
-      handoff = null;
-    }
-    // A stream dx.bi picked by itself: on to the next best before asking the viewer to choose
-    const dx = window.__dxbi;
-    if (error && dx && dx.quickPlayNext) {
-      await new Promise((r) => setTimeout(r, 500));
-      const label = dx.quickPlayNext();
-      if (label) return toast(`That stream didn't play. Trying ${label}.`, 5000);
-    }
-    if (error) toast(`This stream couldn't play: ${error}. Try another one.`, 7000);
-  }
-
-  // The native player closed: the app keeps how (see PlaybackBus) until the page takes it
-  let resuming = false;
-  tv.playerClosed = () => {
-    if (resuming) return; // picked up once the restarted page is back on the player screen
-    const raw = native.takePendingClose();
-    if (!raw) return;
-    try {
-      const c = JSON.parse(raw);
-      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next);
-    } catch (err) {
-      console.warn("[dx.bi TV] couldn't read how the player closed", err);
-    }
-  };
-
-  // Android restarted the page while a video played (TVs short of memory): go back to that video's
-  // player screen, silently, so its watch progress is still recorded, and finish up if it has closed
-  async function resumePlayback() {
-    let target = null;
-    try {
-      const active = native.activePlayback();
-      const closed = active ? null : native.takePendingClose();
-      const info = JSON.parse(active || closed || "null");
-      if (info && /^#\/player\//.test(info.hash || "")) target = { info, closed };
-    } catch (_) { /* nothing to pick up */ }
-    if (!target) return;
-    const { info, closed } = target;
-    resuming = true;
-    handoff = { hash: info.hash, videoId: info.videoId || null, started: Date.now(), resumed: true };
-    if (location.hash !== info.hash) location.hash = info.hash;
-    // Stremio needs a moment to load the player screen before it takes progress
-    for (let i = 0; i < 60 && location.hash === info.hash; i++) {
-      const state = await playerState();
-      if (state && state.selected) break;
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    silenceWebPlayer();
-    resuming = false;
-    if (closed) {
-      closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next);
-    } else {
-      tv.playerClosed(); // it may have closed while we waited
+      content.prepend(entry, who, layout, server, problem);
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // The remote's Back button: closes what's open, otherwise goes back a screen.
-  // Returns false on Home, where the app decides (it leaves).
-  // ---------------------------------------------------------------------------
-  tv.back = () => {
-    if (openModal) { closeModal(); return true; }
-    const who = window.__dxbi && window.__dxbi.whoIsWatching;
-    if (who && who.el) { who.back(); return true; }
-    const sheet = document.querySelector(".dxe-modal");
-    if (sheet) {
-      const close = sheet.querySelector("[data-act=close]");
-      if (close) close.click(); else sheet.remove();
-      return true;
-    }
-    if (window.__dxbi && typeof window.__dxbi.closeTrailer === "function" && window.__dxbi.closeTrailer()) return true;
-    if (window.__dxbi && typeof window.__dxbi.closeParty === "function" && window.__dxbi.closeParty()) return true;
-    if (window.__dxbi && typeof window.__dxbi.closePreview === "function" && window.__dxbi.closePreview()) return true;
-    // Stremio's own dialogs (addon install, promotions…) close with their × button
-    const stremioModal = document.querySelector('[class*="modal-container"]');
-    if (stremioModal) {
-      const close = stremioModal.querySelector('[class*="close-button"]');
-      if (close) { close.click(); return true; }
-    }
-    // (an open popup menu: the profile menu's is only marked by its direction class, so it was
-    // missed and Back left the remote stuck in it)
-    const menu = document.querySelector('[class*="menu-container"][class*="open"], [class*="popup-menu-container"], [class*="menu-container"][class*="menu-direction"]');
-    if (menu) {
-      const toggle = menu.parentElement;
-      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-      // the remote carries on from the button that opened it
-      setTimeout(() => { if (toggle && toggle.isConnected) toggle.focus({ preventScroll: true }); }, 60);
-      return true;
-    }
-    const route = (location.hash || "#/").replace(/^#\/?/, "").split(/[/?]/)[0];
-    if (!route || route === "board") return false;
-    history.back();
-    return true;
-  };
-
-  // ---------------------------------------------------------------------------
-  // Load the built-in dx.bi plugin once the page is up, the way Stremio Enhanced does
-  // ---------------------------------------------------------------------------
-  function loadPlugin() {
-    if (document.getElementById(PLUGIN)) return;
-    const source = native.pluginSource();
-    if (!source) return;
-    const base = PLUGIN.replace(/\.plugin\.js$/, "");
-    const script = document.createElement("script");
-    script.id = PLUGIN;
-    script.textContent = `(function () {
-      const StremioEnhancedAPI = {
-        logger: {
-          info: (m) => window.StremioEnhancedAPI.info(${JSON.stringify(base)}, m),
-          warn: (m) => window.StremioEnhancedAPI.warn(${JSON.stringify(base)}, m),
-          error: (m) => window.StremioEnhancedAPI.error(${JSON.stringify(base)}, m),
-        },
-        getSetting: (key) => window.StremioEnhancedAPI.getSetting(${JSON.stringify(base)}, key),
-        saveSetting: (key, value) => window.StremioEnhancedAPI.saveSetting(${JSON.stringify(base)}, key, value),
-        registerSettings: (schema) => window.StremioEnhancedAPI.registerSettings(${JSON.stringify(base)}, schema),
-        onSettingsSaved: (cb) => window.StremioEnhancedAPI.onSettingsSaved(${JSON.stringify(base)}, cb),
-        showAlert: window.StremioEnhancedAPI.showAlert,
-        showPrompt: (t, m, d) => window.StremioEnhancedAPI.showPrompt(${JSON.stringify(base)}, t, m, d),
-      };
-      try {
-        ${source}
-      } catch (err) {
-        console.error("[dx.bi TV] plugin crashed", err);
+  function installRemoteInputLock() {
+    const typable = (t) => t && t.tagName === "INPUT" && !/^(checkbox|radio|button|submit|reset|color|file|range|hidden)$/.test(t.type);
+    let lastTouch = 0;
+    window.addEventListener("pointerdown", () => { lastTouch = Date.now(); }, true);
+    window.addEventListener("focusin", (e) => {
+      const t = e.target;
+      if (!typable(t) || t.readOnly || t.dataset.dxtvTyping || t.closest(".dxtv-modal")) return;
+      if (Date.now() - lastTouch < 1000) return;
+      t.readOnly = true;
+      t.dataset.dxtvLocked = "1";
+    }, true);
+    window.addEventListener("focusout", (e) => {
+      const t = e.target;
+      if (!t || !t.dataset) return;
+      if (t.dataset.dxtvLocked) {
+        t.readOnly = false;
+        delete t.dataset.dxtvLocked;
       }
-    })();`;
-    document.body.append(script);
+      delete t.dataset.dxtvTyping;
+    }, true);
+    window.addEventListener("keydown", (e) => {
+      const t = e.target;
+      if (e.key !== "Enter" || !typable(t) || !t.dataset.dxtvLocked) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      t.blur();
+      t.dataset.dxtvTyping = "1";
+      t.focus();
+      t.click();
+    }, true);
   }
 
-  // Text boxes (Search, an episode list's search): the TV's keyboard opened the moment the
-  // selection reached one and took over the arrows, so the remote seemed stuck. A box is just a
-  // stop on the way until OK is pressed on it; then the keyboard opens.
-  // (only for the remote: a tap on a phone or tablet has no OK to press, so it types straight away)
-  const typable = (t) => t && t.tagName === "INPUT" && !/^(checkbox|radio|button|submit|reset|color|file|range|hidden)$/.test(t.type);
-  let lastTouch = 0;
-  window.addEventListener("pointerdown", () => { lastTouch = Date.now(); }, true);
-  window.addEventListener("focusin", (e) => {
-    const t = e.target;
-    if (!typable(t) || t.readOnly || t.dataset.dxtvTyping || t.closest(".dxtv-modal")) return;
-    if (Date.now() - lastTouch < 1000) return;
-    t.readOnly = true;
-    t.dataset.dxtvLocked = "1";
-  }, true);
-  window.addEventListener("focusout", (e) => {
-    const t = e.target;
-    if (!t || !t.dataset) return;
-    if (t.dataset.dxtvLocked) {
-      t.readOnly = false;
-      delete t.dataset.dxtvLocked;
-    }
-    delete t.dataset.dxtvTyping;
-  }, true);
-  window.addEventListener("keydown", (e) => {
-    const t = e.target;
-    if (e.key !== "Enter" || !typable(t) || !t.dataset.dxtvLocked) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    t.blur();
-    t.dataset.dxtvTyping = "1";
-    t.focus();
-    t.click(); // what makes Android bring up its keyboard
-  }, true);
-
-  // An actor's or director's name on a title opens Search with the name filled in. Stremio then
-  // puts the cursor in the search box, and the TV's keyboard covered the results: the results get
-  // the remote instead (Up still reaches the box to type)
   let searchWatch = 0;
   function resultsFirst() {
     clearInterval(searchWatch);
     const since = Date.now();
     searchWatch = setInterval(() => {
-      if (!/^#\/search\?search=./.test(location.hash) || Date.now() - since > 4000) {
+      if (!/^#\/search\?search=./.test(window.location.hash) || Date.now() - since > 4000) {
         clearInterval(searchWatch);
         return;
       }
@@ -1152,20 +4900,246 @@
     }, 100);
   }
 
-  function onRoute() {
-    ensureSettingsEntry();
-    if (/^#\/player\//.test(location.hash)) startHandoff();
-    if (/^#\/search\?search=./.test(location.hash) && document.activeElement && document.activeElement.tagName !== "INPUT") resultsFirst();
+  // The remote's Back button: closes what's open, otherwise goes back a screen.
+  const back = (tv.back = () => {
+    if (openModal) { closeModal(); return true; }
+    if (window.__dxbi && typeof window.__dxbi.veraTv2HasModal === "function" && window.__dxbi.veraTv2HasModal() && typeof window.__dxbi.veraTv2Back === "function" && window.__dxbi.veraTv2Back()) return true;
+    if (window.__dxbi && typeof window.__dxbi.closeTrailer === "function" && window.__dxbi.closeTrailer()) return true;
+    const sheet = document.querySelector(".dxe-modal");
+    if (sheet) {
+      const close = sheet.querySelector("[data-act=close]");
+      if (close) close.click(); else sheet.remove();
+      return true;
+    }
+    if (window.__dxbi && typeof window.__dxbi.closeParty === "function" && window.__dxbi.closeParty()) return true;
+    if (window.__dxbi && typeof window.__dxbi.closePreview === "function" && window.__dxbi.closePreview()) return true;
+    const who = window.__dxbi && window.__dxbi.whoIsWatching;
+    if (who && who.el) { who.back(); return true; }
+    const stremioModal = document.querySelector('[class*="modal-container"]');
+    if (stremioModal) {
+      const close = stremioModal.querySelector('[class*="close-button"]');
+      if (close) { close.click(); return true; }
+    }
+    if (window.__dxbi && typeof window.__dxbi.veraTv2Back === "function" && window.__dxbi.veraTv2Back()) return true;
+    const menu = document.querySelector('[class*="menu-container"][class*="open"], [class*="popup-menu-container"], [class*="menu-container"][class*="menu-direction"]');
+    if (menu) {
+      const toggle = menu.parentElement;
+      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      setTimeout(() => { if (toggle && toggle.isConnected) toggle.focus({ preventScroll: true }); }, 60);
+      return true;
+    }
+    const route = (window.location.hash || "#/").replace(/^#\/?/, "").split(/[/?]/)[0];
+    if (!route || route === "board") return false;
+    window.history.back();
+    return true;
+  });
+
+  function startShell() {
+    ensureStyle();
+    new MutationObserver(ensureSettingsEntry).observe(document.body, { childList: true, subtree: true });
   }
 
-  window.addEventListener("hashchange", onRoute);
-  const start = () => {
-    ensureStyle();
-    loadPlugin();
-    resumePlayback();
-    onRoute();
-    new MutationObserver(ensureSettingsEntry).observe(document.body, { childList: true, subtree: true });
+  return {
+    installViewport,
+    ensureStyle,
+    dialog,
+    closeModal,
+    closeOwnedModal,
+    toast,
+    findServer,
+    reportProblem,
+    donate,
+    settingsSheet,
+    ensureSettingsEntry,
+    installRemoteInputLock,
+    resultsFirst,
+    back,
+    startShell,
   };
-  if (document.readyState === "complete") start();
-  else window.addEventListener("load", start);
+}
+  /* VERA:MODULE vera/bridge/bootstrap.js */
+// Unified bootstrap for dxbi-tv.js across Android TV, Android Phone, and iOS.
+// Composes host adapter, core event hub, plugin loader, optional TV shell, and playback handoff,
+// publishing both the unified window.__veraBridge handle and backwards-compatible window.__dxbiTv.
+
+function bootBridgeRuntime({
+  token,
+  target = "universal",
+  createShell = null,
+  includePhoneSettings = true,
+  win: window = globalThis,
+  doc: document = globalThis.document,
+} = {}) {
+  if (window.__dxbiTv) return null;
+  const host = createHostAdapter(window.DxbiTV, token);
+  if (!host) return null;
+
+  const { native, capabilities, callbacks } = host;
+  const PHONE = capabilities.phone;
+  const tv = (window.__dxbiTv = {});
+
+  tv.torrentAnswer = callbacks.torrentAnswer;
+  tv.onVoiceResult = callbacks.onVoiceResult;
+  tv.veraVoiceSearch = host.voiceSearch;
+  tv.probeDone = callbacks.probeDone;
+  tv.veraProbeStream = host.probeStream;
+  tv.probeStream = host.probeStream;
+  tv.fetchDone = callbacks.fetchDone;
+  tv.veraFetch = host.nativeFetch;
+  tv.deviceInfo = () => native.deviceInfo();
+  tv.veraNetBudget = () => native.veraNetBudget();
+  tv.utcOffset = () => native.utcOffset();
+  tv.rankSearch = host.rankSearch;
+  tv.phone = PHONE;
+  tv.torrentDownloads = capabilities.torrentDownloads;
+
+  window.__veraLogApp ||= PHONE ? "Android phone" : "Android TV";
+  window.__veraPendingProblems = (account) => {
+    const raw = native.veraPendingProblems(account);
+    if (!raw) return;
+    const queued = [];
+    for (const entry of JSON.parse(raw)) {
+      // (REV 189: and the app version it happened on, so a problem staged before an update is counted against it)
+      const { kind, code, at, firstAt, count, error, errorCode, id, traits, streamKind, attempt, title, position, length, where, stats, version } = entry;
+      if (window.veraLog?.add(kind, code, { ...(stats && typeof stats === "object" ? stats : {}), at, firstAt, count, error, errorCode, traits, streamKind, attempt, title, position, length, where, profile: "", nativeId: id, version })) {
+        queued.push(id);
+      }
+    }
+    native.veraProblemsQueued(account, queued);
+  };
+  window.__veraProblemAccount = (account) => native.veraProblemAccount(account);
+
+  // Stremio's router changes the address with pushState, which fires no event: dx.bi listens for hashchange
+  if (window.history) {
+    for (const method of ["pushState", "replaceState"]) {
+      const original = window.history[method];
+      if (typeof original === "function") {
+        window.history[method] = function (...args) {
+          const result = original.apply(this, args);
+          window.dispatchEvent(new Event("hashchange"));
+          return result;
+        };
+      }
+    }
+  }
+
+  // Track B (W-3): tell Oldales/stremio-video to use NativeVideo + withVideoParams directly
+  // instead of initializing a hidden HTMLVideo element on Android TV / Phone / iOS.
+  window.__veraNativePlayer = true;
+
+  const hub = createCoreHub(window);
+
+  let pluginHost = null;
+  const shell = createShell
+    ? createShell({
+        isPhone: PHONE,
+        native,
+        core: hub.core,
+        tv,
+        getPluginHost: () => pluginHost,
+        win: window,
+        doc: document,
+      })
+    : null;
+
+  if (shell) {
+    shell.installViewport();
+    shell.installRemoteInputLock();
+    tv.back = shell.back;
+  } else {
+    tv.back = () => false;
+  }
+
+  pluginHost = createPluginHost({
+    native,
+    voiceSearch: host.voiceSearch,
+    showAlert: shell
+      ? (type, title, message, buttons) => shell.dialog({ title, message, buttons: buttons && buttons.length ? buttons : ["OK"] })
+      : () => Promise.resolve(-1),
+    showPrompt: shell
+      ? (plugin, title, message, defaultValue) => shell.dialog({ title, message, buttons: ["OK", "Cancel"], input: defaultValue == null ? "" : String(defaultValue) })
+          .then((r) => (r && r.button === 0 ? r.value : null))
+      : () => Promise.resolve(null),
+    isPhone: PHONE,
+    win: window,
+    doc: document,
+  });
+
+  if (includePhoneSettings) {
+    tv.settings = pluginHost.listPhoneSettings;
+    tv.saveSetting = pluginHost.savePhoneSetting;
+  }
+
+  const toast = shell
+    ? shell.toast
+    : (text) => {
+        if (window.__dxbiEngine && native.toast) native.toast(text);
+      };
+
+  const playback = createPlaybackHandoff({
+    host,
+    hub,
+    tv,
+    readSettings: pluginHost.readSettings,
+    dialog: shell ? shell.dialog : async () => -1,
+    toast,
+    findServer: shell ? shell.findServer : async () => false,
+    closeOwnedModal: shell ? shell.closeOwnedModal : () => {},
+    onBeforeRoute: () => { if (shell) shell.ensureSettingsEntry(); },
+    onAfterRoute: () => {
+      if (shell && /^#\/search\?search=./.test(window.location.hash) && document.activeElement && document.activeElement.tagName !== "INPUT") {
+        shell.resultsFirst();
+      }
+    },
+    win: window,
+  });
+
+  // Publish only the narrow, non-privileged public bridge handle on window.
+  // Token-bound host/native closures, raw DxbiTV, core hub, and playback internals stay closure-private.
+  const bridgeHandle = Object.assign(window.__veraBridge || {}, {
+    version: BRIDGE_VERSION,
+    target,
+    capabilities,
+    tv,
+    coreReady: hub.coreReady,
+    resumeSync: hub.safeResumeSync,
+  });
+  window.__veraBridge = bridgeHandle;
+  window.__veraResumeSync = hub.safeResumeSync;
+
+  let started = false;
+  const start = () => {
+    if (started) return;
+    started = true;
+    if (shell) shell.startShell();
+    pluginHost.loadPlugin(() => {
+      playback.resumePlayback();
+      playback.onRoute();
+    });
+  };
+
+  if (document.readyState === "complete" || document.readyState === "interactive") start();
+  else {
+    document.addEventListener("DOMContentLoaded", start, { once: true });
+    window.addEventListener("load", start, { once: true });
+  }
+
+  return {
+    bridge: bridgeHandle,
+    host,
+    core: hub,
+    tv,
+    playback,
+  };
+}
+  /* VERA:MODULE vera/bridge/entries/universal-tv.js */
+// dx.bi TV — Copyright (C) 2026 dx.bi. GNU General Public License, version 3 or later (see LICENSE).
+// Universal entry used to generate tv/app/src/main/assets/dxbi-tv.js (keeps target-conditional branches for direct inspection/tests).
+
+bootBridgeRuntime({
+  token: "__DXBI_TV_TOKEN__",
+  target: typeof __VERA_TARGET__ !== "undefined" ? __VERA_TARGET__ : "universal",
+  createShell: typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile" ? createTvShell : null,
+  includePhoneSettings: typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "tv",
+});
 })();

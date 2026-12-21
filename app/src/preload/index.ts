@@ -1,4 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame } from "electron";
+import { readFileSync } from "fs";
+import { join } from "path";
 import Updater from "../core/Updater";
 import DiscordPresence from "../core/DiscordPresence";
 import { discordTracker } from "./ui/discordTracker";
@@ -59,32 +61,24 @@ webFrame.executeJavaScript(`
     });
 `);
 
-// For some reason with the new Stremio Web version they made it so window.core functions aren't available when the user watches a stream. This caches the functions permanently so we can still use them in our injected code.
-const PermanentCore = {
-    getState: null as Function | null,
-    dispatch: null as Function | null,
-};
-
-let originalServices: any = undefined;
-Object.defineProperty(window, 'services', {
-    get() {
-        return originalServices;
-    },
-    set(val) {
-        originalServices = val;
-        if (val && val.core) {
-            if (val.core.getState && !PermanentCore.getState) {
-                PermanentCore.getState = val.core.getState.bind(val.core);
-            }
-            if (val.core.dispatch && !PermanentCore.dispatch) {
-                PermanentCore.dispatch = val.core.dispatch.bind(val.core);
-            }
-        }
-    },
-    configurable: true
-});
+// Vera's bridge for the computer (vera/bridge/desktop-bridge.js, built into static/ by copyComponents.js): the
+// same DOCUMENT_START core event hub, reconnect sync and empty-addons retry the phone and TV run. It must be in
+// the page before Stremio's scripts are, so it's read here, not loaded with the plugin.
+// (REV 189: the flag on the bundle's first line and the script named for its file, so an error's stack says
+// "dxbi-desktop.js:120" at the bundle's own line 120, which the problem log can keep)
+webFrame.executeJavaScript(
+    (isMini ? "window.__veraMiniPlayer = true; " : "") +
+    readFileSync(join(__dirname, "..", "..", "static", "dxbi-desktop.js"), "utf8") +
+    "\n//# sourceURL=dxbi-desktop.js\n",
+);
 
 contextBridge.exposeInMainWorld('StremioEnhancedAPI', stremioEnhancedAPI);
+
+// Minimised or back (main.ts): the plugin reads the attribute when the event comes
+ipcRenderer.on(IPC_CHANNELS.WINDOW_MINIMIZED, (_, minimised: boolean) => {
+    document.documentElement.toggleAttribute("data-dx-minimised", minimised);
+    window.dispatchEvent(new Event("dx-window-minimised"));
+});
 
 function parseRuntime(runtime: string | undefined): number | undefined {
     if (!runtime) return undefined;
@@ -125,8 +119,13 @@ window.addEventListener("load", () => {
     // Auto update check
     if (!isMini && localStorage.getItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP) === "true") {
         // The whole app updates itself where it can (Windows installer, Linux AppImage); elsewhere the popup
-        if (ipcRenderer.sendSync(IPC_CHANNELS.AUTO_UPDATE_AVAILABLE)) ipcRenderer.send(IPC_CHANNELS.AUTO_UPDATE_CHECK, false);
-        else Updater.checkForUpdates(false).catch(console.error);
+        void ipcRenderer.invoke(IPC_CHANNELS.AUTO_UPDATE_AVAILABLE).then((avail) => {
+            if (avail) ipcRenderer.send(IPC_CHANNELS.AUTO_UPDATE_CHECK, false);
+            else Updater.checkForUpdates(false).catch(console.error);
+        }).catch((err) => {
+            console.warn("[AutoUpdate] availability check failed:", err);
+            Updater.checkForUpdates(false).catch(console.error);
+        });
     }
 
     // Discord RPC
@@ -184,10 +183,11 @@ window.addEventListener("load", () => {
     // UI Hooks (Transparency)
     getTransparencyStatus().then((status) => {
         isTransparencyEnabled = status && !isMini; // the mini player has its own buttons
-        if (isTransparencyEnabled) {
-            const observer = new MutationObserver(() => addTitleBar());
+        if (isTransparencyEnabled && !addTitleBar()) {
+            const observer = new MutationObserver(() => {
+                if (addTitleBar()) observer.disconnect();
+            });
             observer.observe(document.body, { childList: true, subtree: true });
-            addTitleBar();
         }
     }).catch(console.error);
 });

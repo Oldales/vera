@@ -1,37 +1,20 @@
-# Problem-report relay
+# Problem-Report Relay (Legacy dx.bi)
 
-dx.bi's *Report a problem* sends reports here (a Cloudflare Worker), and the Worker posts them to a
-private Discord channel. The channel's webhook is a secret of the Worker, so it isn't in dx.bi's
-code and can be replaced without updating the apps.
+Upstream dx.bi Cloudflare Worker that relays *Report a problem* payloads to a Discord webhook.
 
-What the Worker lets through:
+> **Vera note:** For Vera accounts with profile sync enabled, manual reports and automatic problem logs go to `vera-sync`'s `/log` endpoint instead (see [tools/profile-sync/README.md](../profile-sync/README.md)). This Worker is retained for upstream compatibility and unlinked fallback setups.
 
-- Only well-formed dx.bi reports (report code, version, where it came from, route, errors list), up
-  to 256 KB, from any address at most 3 times a minute.
-- The Discord message is written by the Worker from those checked fields. Nothing in it can ping
-  anyone, links don't preview, and the full report is attached as a JSON file.
+## What It Accepts
 
-## Set up
+- Well-formed JSON reports (report code, version, platform, route, errors list) up to 256 KB, rate-limited to 3 requests/min per IP.
+- Formats a safe Discord message (no pings, no link previews) with the full report attached as JSON.
 
-From this folder:
+## Setup & Local Testing
 
-```
+```sh
+cd tools/report-relay
 npx wrangler login
 npx wrangler deploy
 ```
 
-Then add the Discord webhook as a secret: Cloudflare dashboard → *Workers & Pages* → *dxbi-reports*
-→ *Settings* → *Variables and Secrets* → *Add* → type *Secret*, name `DISCORD_WEBHOOK`, value = the
-webhook URL (Discord: channel → *Edit Channel* → *Integrations* → *Webhooks*).
-
-The apps use `REPORT_ENDPOINT` in `dxbi.plugin.js`: the Worker's address followed by `/report`.
-
-## If reports get abused
-
-Delete the webhook in Discord, make a new one and replace the secret. The apps keep working. To stop
-everything for a while, remove the secret: the Worker then answers "Reporting isn't set up yet".
-
-## Test locally
-
-Put `DISCORD_WEBHOOK=<a test webhook or a local catcher>` in `.dev.vars` (not committed), then
-`npx wrangler dev`, and POST a report to `http://127.0.0.1:8787/report`.
+Add `DISCORD_WEBHOOK` as a Worker secret in the Cloudflare dashboard (or in `.dev.vars` locally for `npx wrangler dev`, then POST to `http://127.0.0.1:8787/report`).

@@ -25,12 +25,30 @@ final class Stremio {
     var myList: [ListRow] = []
     var forYou: ListRow?
     var airing: [Airing] = []
+    // Vera: the row asked for again once its list is built (vera/patch.mjs section 29)
+    @ObservationIgnored private var veraAiringTask: Task<Void, Never>?
     var layout = HomeLayout()
     var viewers: [Viewer] = []
     var viewer: Viewer?
+    // Vera (REV 90): increments on sign-out / account switch so App.swift re-enables "Who's watching?"
+    var veraSignOutSeq = 0
+    @ObservationIgnored private var veraCacheViewer: String?
+    @ObservationIgnored private var veraBillboardViewer: String?
+    @ObservationIgnored private var veraLastAccount = ""
+    @ObservationIgnored private var veraLastAccountHasId = false
+    @ObservationIgnored private var veraSwitchDepth = 0
+    @ObservationIgnored private var veraSigningOut = false
+    @ObservationIgnored private var veraRefreshGen = 0
+    @ObservationIgnored private var searchRequestId = 0
+
+    private func veraTag(_ v: Viewer?) -> String? {
+        guard let v else { return nil }
+        return "\(v.id):\(v.kids ? 1 : 0)"
+    }
 
     var details: Details?
     var search: [Row] = []
+    private(set) var searchLoading = false
     var discover: Discover?
     var library: [Title] = []
     var installedAddons: [Addon] = []
@@ -60,16 +78,24 @@ final class Stremio {
     init() {
         guest = cache.bool(forKey: "guest")
         otherApp = cache.string(forKey: "otherApp")
-        // the last of each, from the launch before
+        // the last of each, from the launch before (Home caches only when viewer-tagged, REV 90)
+        veraCacheViewer = cache.string(forKey: "x.cacheViewer")
+        veraBillboardViewer = cache.string(forKey: "x.billboardViewer")
         apply("ctx", remembered("ctx"))
-        apply("board", remembered("board"))
-        apply("continue_watching_preview", remembered("continue_watching_preview"))
-        billboard = (savedList("x.billboard") ?? []).map(Title.init)
-        myList = (savedList("x.myList") ?? []).map(ListRow.init)
-        forYou = savedList("x.forYou")?.first.map(ListRow.init).flatMap { $0.items.isEmpty ? nil : $0 }
-        airing = (savedList("x.airing") ?? []).map(Airing.init)
-        layout = HomeLayout(cache.string(forKey: "x.layout").flatMap { Json.decode($0) as? JSON })
-        rows = layout.arrange(Row.list(board))
+        veraLastAccount = account?.accountKey ?? ""
+        veraLastAccountHasId = account?.signedIn == true && !(account?.accountId ?? "").isEmpty
+        if veraCacheViewer != nil {
+            apply("board", remembered("board"))
+            apply("continue_watching_preview", remembered("continue_watching_preview"))
+            if veraBillboardViewer != nil && veraBillboardViewer == veraCacheViewer {
+                billboard = (savedList("x.billboard") ?? []).map(Title.init)
+            }
+            myList = (savedList("x.myList") ?? []).map(ListRow.init)
+            forYou = savedList("x.forYou")?.first.map(ListRow.init).flatMap { $0.items.isEmpty ? nil : $0 }
+            airing = (savedList("x.airing") ?? []).map(Airing.init)
+            layout = HomeLayout(cache.string(forKey: "x.layout").flatMap { Json.decode($0) as? JSON })
+            rows = layout.arrange(Row.list(board))
+        }
 
         page.onState = { [weak self] field, data in self?.apply(field, data, save: true) }
         page.onReady = { [weak self] in self?.started() }
@@ -104,13 +130,51 @@ final class Stremio {
 
     private func apply(_ field: String, _ data: JSON?, save: Bool = false) {
         guard let data else { return }
+        if veraSigningOut { return }
+        if field != "ctx", veraSwitchDepth > 0 { return }
         if save, ["ctx", "board", "continue_watching_preview"].contains(field) {
             cache.set(Json.encode(data), forKey: "state.\(field)")
+            if field != "ctx", let tag = veraTag(viewer) {
+                veraCacheViewer = tag
+                cache.set(tag, forKey: "x.cacheViewer")
+            }
         }
         switch field {
         case "ctx":
-            account = Account(data)
+            let nextAccount = Account(data)
+            let signedIn = nextAccount?.signedIn == true
+            let nextKey = nextAccount?.accountKey ?? ""
+            let nextHasId = signedIn && !(nextAccount?.accountId ?? "").isEmpty
+            let prevKey = veraLastAccount
+            let prevHasId = veraLastAccountHasId
+            let upgradingKey = !prevHasId && !prevKey.isEmpty && nextHasId
+            var needsReload = false
+            if save {
+                if !signedIn && !prevKey.isEmpty {
+                    veraClearAccountState(signingOut: true)
+                } else if signedIn && !nextKey.isEmpty && !prevKey.isEmpty && nextKey != prevKey && !upgradingKey {
+                    veraClearAccountState(signingOut: false)
+                    needsReload = ready
+                } else if signedIn && !nextKey.isEmpty && prevKey.isEmpty && ready {
+                    needsReload = true
+                }
+            }
+            if !signedIn {
+                veraLastAccount = ""
+                veraLastAccountHasId = false
+            } else if !nextKey.isEmpty {
+                veraLastAccount = nextKey
+                veraLastAccountHasId = nextHasId || (nextKey == prevKey && prevHasId)
+            }
+            account = nextAccount
             profileSettings = data.object("settings") ?? [:]
+            if needsReload {
+                Task {
+                    _ = await self.dx("phone.veraSignedIn")
+                    await self.loadHome()
+                    self.refreshExtras()
+                }
+            }
         case "board":
             board = data
             allRows = Row.list(data)
@@ -122,7 +186,14 @@ final class Stremio {
             if lastContinue != nil, sig != lastContinue, ready { refreshExtras() }
             lastContinue = sig
         case "meta_details": details = Details(data)
-        case "search": search = Row.list(data)
+        case "search":
+            // P5-1: ignore stale Search pushes from an earlier query or prior viewer after a profile switch
+            let req = data.int("request")
+            let currentViewer = veraTag(viewer) ?? ""
+            if req > 0 && req == searchRequestId && data.string("viewer") == currentViewer {
+                search = Row.list(data)
+                searchLoading = false
+            }
         case "discover": discover = Discover(data)
         case "library": library = data.objects("items").map(Title.init)
         case "installed_addons": installedAddons = data.objects("items").map(Addon.init)
@@ -137,11 +208,11 @@ final class Stremio {
     private func started() {
         ready = true
         Task {
-            // The page itself waits on an empty screen: its own Home would keep working away out of sight
+            // The page itself boots at #/dxbi so its own Home never mounts out of sight; keep parking as a guard.
             await ask("go", ["hash": Self.parked])
-            try? await Task.sleep(for: .milliseconds(400))
-            await loadHome()
+            // Run Home catalogs and profile extras concurrently instead of serializing extras behind loadHome().
             refreshExtras()
+            await loadHome()
         }
     }
 
@@ -160,46 +231,136 @@ final class Stremio {
         await ask("dx", ["method": method, "args": args])
     }
 
+    /** Pulls fresh library, account, addons, notifications and sync when the app comes back to the foreground */
+    internal func freshen() {
+        Task { await dx("phone.veraFreshen") }
+    }
+
     private func loadHome() async {
         await ask("load", ["field": "board", "model": "CatalogsWithExtra", "args": ["extra": [Any]()]])
         await ask("loadRange", ["field": "board", "start": 0, "end": 30])
+        if veraSwitchDepth == 0, !veraSigningOut, let cw = await ask("get", ["field": "continue_watching_preview"]) as? JSON {
+            apply("continue_watching_preview", cw, save: true)
+        }
     }
 
     func refreshExtras() {
         extrasTask?.cancel()
         extrasTask = Task {
+            let gen = veraRefreshGen
             if let v = await dx("phone.viewers") as? JSON {
-                viewers = v.objects("list").map { Viewer(id: $0.string("id"), name: $0.string("name")) }
+                guard !Task.isCancelled, gen == veraRefreshGen else { return }
+                viewers = v.objects("list").map { Viewer(id: $0.string("id"), name: $0.string("name"), kids: $0.bool("kids")) }
                 viewer = viewers.first { $0.id == v.string("current") } ?? viewers.first
+                VeraAccent.shared.set(v.text("accent"))
             }
-            if let l = await dx("phone.layout") as? JSON {
-                layout = HomeLayout(l)
-                rows = layout.arrange(allRows)
-                cache.set(Json.encode(l), forKey: "x.layout")
+            let whoTag = veraTag(viewer)
+            if let whoTag, let prev = veraCacheViewer, whoTag != prev {
+                billboard = []
+                veraBillboardViewer = nil
+                myList = []
+                forYou = nil
+                airing = []
+                layout = HomeLayout()
+                board = nil
+                allRows = []
+                rows = []
+                continueWatching = []
+                lastContinue = nil
+                searchRequestId += 1
+                search = []
+                searchLoading = false
+                veraCacheViewer = whoTag
+                for k in ["state.board", "state.continue_watching_preview", "x.billboard", "x.billboardViewer", "x.myList", "x.forYou", "x.airing", "x.layout"] {
+                    cache.removeObject(forKey: k)
+                }
+                cache.set(whoTag, forKey: "x.cacheViewer")
+                await loadHome()
+                guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
+            } else if let whoTag, veraCacheViewer == nil {
+                veraCacheViewer = whoTag
+                cache.set(whoTag, forKey: "x.cacheViewer")
             }
-            if let list = await dx("phone.myList") as? [Any] {
-                myList = list.compactMap { $0 as? JSON }.map(ListRow.init)
-                cache.set(Json.encode(list), forKey: "x.myList")
+            // Run layout, myList, airing, billboard, and For you concurrently instead of awaiting all five serially.
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { @MainActor [weak self] in await self?.refreshLayout(gen: gen, whoTag: whoTag) }
+                group.addTask { @MainActor [weak self] in await self?.refreshMyList(gen: gen, whoTag: whoTag) }
+                group.addTask { @MainActor [weak self] in await self?.refreshAiring(gen: gen, whoTag: whoTag) }
+                group.addTask { @MainActor [weak self] in await self?.refreshBillboard(gen: gen, whoTag: whoTag) }
+                group.addTask { @MainActor [weak self] in await self?.refreshForYou(gen: gen, whoTag: whoTag) }
             }
-            if let list = await dx("phone.airing") as? [Any] {
-                airing = list.compactMap { $0 as? JSON }.map(Airing.init)
-                cache.set(Json.encode(list), forKey: "x.airing")
-            }
-            // the billboard and Because you watched fetch from the internet: they can take a few seconds
-            if let list = await dx("phone.billboard") as? [Any], !list.isEmpty || billboard.isEmpty {
-                billboard = list.compactMap { $0 as? JSON }.map(Title.init)
-                cache.set(Json.encode(list), forKey: "x.billboard")
-            }
-            for _ in 0..<10 {
-                if Task.isCancelled { return }
-                if let answer = await dx("phone.forYou") as? JSON {
-                    let row = ListRow(answer)
-                    forYou = row.items.isEmpty ? nil : row
-                    cache.set(Json.encode([answer]), forKey: "x.forYou")
+        }
+    }
+
+    private func refreshLayout(gen: Int, whoTag: String?) async {
+        if let l = await dx("phone.layout") as? JSON {
+            guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
+            layout = HomeLayout(l)
+            rows = layout.arrange(allRows)
+            cache.set(Json.encode(l), forKey: "x.layout")
+            if let whoTag { cache.set(whoTag, forKey: "x.cacheViewer") }
+        }
+    }
+
+    private func refreshMyList(gen: Int, whoTag: String?) async {
+        if let list = await dx("phone.myList") as? [Any] {
+            guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
+            myList = list.compactMap { $0 as? JSON }.map(ListRow.init)
+            cache.set(Json.encode(list), forKey: "x.myList")
+            if let whoTag { cache.set(whoTag, forKey: "x.cacheViewer") }
+        }
+    }
+
+    private func refreshAiring(gen: Int, whoTag: String?) async {
+        if let list = await dx("phone.airing") as? [Any] {
+            guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
+            airing = list.compactMap { $0 as? JSON }.map(Airing.init)
+            cache.set(Json.encode(list), forKey: "x.airing")
+            if let whoTag { cache.set(whoTag, forKey: "x.cacheViewer") }
+        }
+        // Vera: a list still being built (just after a profile switch) comes when it's done (vera/patch.mjs section 29)
+        veraAiringTask?.cancel()
+        veraAiringTask = Task {
+            for _ in 0..<8 {
+                if Task.isCancelled || gen != veraRefreshGen || veraTag(viewer) != whoTag { return }
+                if let list = await dx("phone.veraAiringLater") as? [Any] {
+                    if Task.isCancelled || gen != veraRefreshGen || veraTag(viewer) != whoTag { return }
+                    airing = list.compactMap { $0 as? JSON }.map(Airing.init)
+                    cache.set(Json.encode(list), forKey: "x.airing")
+                    if let whoTag { cache.set(whoTag, forKey: "x.cacheViewer") }
                     return
                 }
-                try? await Task.sleep(for: .seconds(1.5))
             }
+        }
+    }
+
+    private func refreshBillboard(gen: Int, whoTag: String?) async {
+        // the billboard and Because you watched fetch from the internet: they can take a few seconds
+        // Vera (REV 90): always overwrite when viewer or Kids flag changed so Adult billboard never sticks on Kids Home
+        if let list = await dx("phone.billboard") as? [Any] {
+            guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
+            let mapped = list.compactMap { $0 as? JSON }.map(Title.init)
+            if !mapped.isEmpty || billboard.isEmpty || veraBillboardViewer != whoTag {
+                billboard = mapped
+                veraBillboardViewer = whoTag
+                cache.set(Json.encode(list), forKey: "x.billboard")
+                if let whoTag { cache.set(whoTag, forKey: "x.billboardViewer") }
+            }
+        }
+    }
+
+    private func refreshForYou(gen: Int, whoTag: String?) async {
+        for _ in 0..<36 {
+            if Task.isCancelled || gen != veraRefreshGen || veraTag(viewer) != whoTag { return }
+            if let answer = await dx("phone.forYou") as? JSON {
+                guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
+                let row = ListRow(answer)
+                forYou = row.items.isEmpty ? nil : row
+                cache.set(Json.encode([answer]), forKey: "x.forYou")
+                if let whoTag { cache.set(whoTag, forKey: "x.cacheViewer") }
+                return
+            }
+            try? await Task.sleep(for: .seconds(1.5))
         }
     }
 
@@ -209,9 +370,14 @@ final class Stremio {
         ["resource": resource, "type": type, "id": id, "extra": [Any]()]
     }
 
-    /** A title's details, and the streams for [videoId] (a film's streams are its own; a series' wait for an episode) */
+    func isCanonicalMovieId(_ type: String, _ id: String) -> Bool {
+        guard type == "movie" else { return false }
+        return id.wholeMatch(of: /tt\d+/) != nil || id.wholeMatch(of: /tmdb:\d+/) != nil
+    }
+
+    /** A title's details, and the streams for [videoId] (a canonical film's streams are its own; others wait for an episode or defaultVideoId) */
     func open(_ type: String, _ id: String, videoId: String? = nil) {
-        let streamsFor = videoId ?? (type != "series" ? id : nil)
+        let streamsFor = videoId ?? (isCanonicalMovieId(type, id) ? id : nil)
         let args: JSON = [
             "metaPath": path("meta", type, id),
             "streamPath": streamsFor.map { path("stream", type, $0) } ?? NSNull(),
@@ -245,23 +411,59 @@ final class Stremio {
 
     func removeFromContinue(_ id: String) { Task { await ask("dismiss", ["id": id]) } }
 
+    /** RecSys v3: passive title-page dwell and explicit taste signals (non-kids viewers) */
+    func veraNoteDwell(type: String, id: String, name: String, ms: Int) {
+        guard let v = viewer, !v.kids, ms >= 400, id.hasPrefix("tt") else { return }
+        let vid = v.id
+        Task {
+            _ = await dx("phone.veraForYouSignal", vid, ["kind": "dwell", "type": type, "id": id, "name": name, "ms": ms])
+        }
+    }
+
+    func veraNoteSignal(kind: String, type: String, id: String, name: String) {
+        guard let v = viewer, !v.kids, id.hasPrefix("tt") else { return }
+        let vid = v.id
+        Task {
+            _ = await dx("phone.veraForYouSignal", vid, ["kind": kind, "type": type, "id": id, "name": name])
+        }
+    }
+
     /** The open title's streams, described by dx.bi, with Just press Play's pick */
-    func streams() async -> StreamChoices? {
-        (await dx("phone.streams") as? JSON).map(StreamChoices.init)
+    func streams(immediate: Bool = false) async -> StreamChoices? {
+        let raw = immediate ? await dx("phone.streams", "meta_details", ["direct": true]) : await dx("phone.streams")
+        return (raw as? JSON).map(StreamChoices.init)
     }
 
     /** Plays one of [streams] (dx.bi keeps the next best ready in case it won't play) */
     func play(_ option: StreamOption, in target: Target = .player) {
-        nextTarget = target == .player && otherApp != nil ? .otherApp : target
+        let allowOther = viewer?.kids != true
+        nextTarget = !allowOther && (target == .otherApp || target == .download) ? .player : (target == .player && allowOther && otherApp != nil ? .otherApp : target)
         Task {
-            let link = await dx("phone.play", option.index) as? String ?? option.play
-            await ask("play", ["link": link])
+            // (P0-A: a denial or a failed check never plays; the listed link stands in only with 18+ on)
+            let answer = await dx("phone.play", option.index)
+            if let link = answer as? String { await ask("play", ["link": link]); return }
+            if let denied = answer as? JSON, let kind = denied.text("veraDenied") {
+                return show(denied.text("message") ?? (kind == "deny" ? Self.adultDenied : Self.adultUnavailable))
+            }
+            guard await adultOn() else { return show(Self.adultUnavailable) }
+            await ask("play", ["link": option.play])
         }
+    }
+
+    static let adultDenied = "That isn't available on this profile."
+    static let adultUnavailable = "Couldn't check that title. Try again."
+    static let adultVerify = "Connect once to verify this download"
+
+    /** 18+ is on for the viewer on screen now (the page's own rules; unreadable means off) */
+    private func adultOn() async -> Bool {
+        guard let rules = await dx("phone.veraRulesSnapshot") as? JSON else { return false }
+        return viewer?.kids != true && rules.int("kidsAge") <= 0 && rules.bool("adultContent")
+            && (viewer == nil || rules.string("viewerId") == viewer?.id)
     }
 
     /** Continue Watching: Stremio's own player link for where they left off */
     func play(link: String) {
-        nextTarget = otherApp != nil ? .otherApp : .player
+        nextTarget = viewer?.kids != true && otherApp != nil ? .otherApp : .player
         Task { await ask("play", ["link": link]) }
     }
 
@@ -272,8 +474,14 @@ final class Stremio {
     // MARK: - Search, Discover, Library
 
     func search(_ query: String) {
+        searchRequestId += 1
+        search = []
+        searchLoading = true
+        let reqId = searchRequestId
+        let reqViewer = veraTag(viewer) ?? ""
         Task {
-            await ask("load", ["field": "search", "model": "CatalogsWithExtra", "args": ["extra": [["search", query]]]])
+            await ask("load", ["field": "search", "model": "CatalogsWithExtra", "args": ["extra": [["search", query]]], "veraSearchRequest": reqId, "veraSearchViewer": reqViewer])
+            guard reqId == searchRequestId, (veraTag(viewer) ?? "") == reqViewer else { return }
             await ask("loadRange", ["field": "search", "start": 0, "end": 20])
         }
     }
@@ -343,13 +551,37 @@ final class Stremio {
             }
         }
         guard let answer else { return "Stremio didn't answer. Check your connection and try again." }
-        if answer.0 == "UserAuthenticated" { return nil }
+        if answer.0 == "UserAuthenticated" {
+            veraSigningOut = false
+            _ = await dx("phone.veraSignedIn")
+            await loadHome()
+            refreshExtras()
+            return nil
+        }
         return answer.1?.object("error")?.text("message") ?? "That email and password didn't work."
     }
 
+    /** "Continue Without an Account": with the last account's marker still in the page (a cold start that lost the
+        account) and Stremio confirming no one is signed in, its viewers go as on a sign-out (REV 194, cloudSync.enterGuest) */
+    /* Vera (REV 195): guest mode starts only once the page has done that: before, it started at once and a page that
+        couldn't confirm left the last account's viewers on show, and what the guest made went to that account on its
+        next sign-in. Returns the problem to show (the page keeps the choice and carries it out once it confirms). */
+    func continueAsGuest() async -> String? {
+        let r = await dx("phone.veraContinueAsGuest") as? JSON
+        guard r?.bool("ok") == true else { return "Stremio hasn't finished signing out on this iPhone yet. Try again in a moment." }
+        guest = true
+        return nil
+    }
+
     func signOut() {
+        veraSigningOut = true
+        veraClearAccountState(signingOut: true)
         guest = false
-        Task { await ask("signOut") }
+        Task {
+            _ = await dx("phone.veraSignOut")
+            await ask("signOut")
+            veraSigningOut = false
+        }
     }
 
     // MARK: - Addons
@@ -403,11 +635,108 @@ final class Stremio {
         }
     }
 
+    // Vera (REV 90): clear all viewer-scoped Home/Search/Library state and caches immediately on profile switch
+    func veraOnViewerSwitch(to next: Viewer? = nil) {
+        veraRefreshGen += 1
+        extrasTask?.cancel()
+        extrasTask = nil
+        veraAiringTask?.cancel()
+        veraAiringTask = nil
+        viewer = next
+        billboard = []
+        veraBillboardViewer = nil
+        veraCacheViewer = veraTag(next)
+        myList = []
+        forYou = nil
+        airing = []
+        layout = HomeLayout()
+        board = nil
+        allRows = []
+        rows = []
+        continueWatching = []
+        lastContinue = nil
+        searchRequestId += 1
+        search = []
+        searchLoading = false
+        library = []
+        discover = nil
+        details = nil
+        pendingSearch = nil
+        for k in ["state.board", "state.continue_watching_preview", "x.billboard", "x.billboardViewer", "x.cacheViewer", "x.myList", "x.forYou", "x.airing", "x.layout"] {
+            cache.removeObject(forKey: k)
+        }
+        if let tag = veraCacheViewer { cache.set(tag, forKey: "x.cacheViewer") }
+    }
+
+    // Vera (REV 90): clear all account- and viewer-scoped state on sign-out or account change
+    func veraClearAccountState(signingOut: Bool) {
+        veraOnViewerSwitch(to: nil)
+        viewers = []
+        viewer = nil
+        installedAddons = []
+        remoteAddons = []
+        profileSettings = [:]
+        VeraAccent.shared.set("#E5A93C")
+        cache.removeObject(forKey: "partyName")
+        cache.removeObject(forKey: "recentSearches")
+        for k in cache.dictionaryRepresentation().keys where k.hasPrefix("recentSearches.") {
+            cache.removeObject(forKey: k)
+        }
+        veraSignOutSeq += 1
+        if signingOut {
+            veraLastAccount = ""
+            veraLastAccountHasId = false
+            account = nil
+            cache.removeObject(forKey: "state.ctx")
+        }
+    }
+
     func chooseViewer(_ id: String) {
         Task {
+            veraSwitchDepth += 1
+            let target = viewers.first { $0.id == id }
+            let targetTag = veraTag(target)
+            let switched = viewer?.id != id || (veraCacheViewer != nil && veraCacheViewer != targetTag) || (veraBillboardViewer != nil && veraBillboardViewer != targetTag)
             await dx("viewers.select", id)
+            if switched { veraOnViewerSwitch(to: target) }
+            veraSwitchDepth -= 1
+            if switched { await loadHome() }
             refreshExtras()
         }
+    }
+
+    // Vera: "Who's watching?" (UI/VeraWho.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
+    func veraWho() async -> JSON? { await dx("phone.veraWho") as? JSON }
+
+    func veraSyncServer(_ action: String, _ value: String = "") async -> JSON? { await ask("dx", ["method": "phone.veraSyncServer", "args": [action, value]], timeout: 30) as? JSON }
+
+    func veraSyncVault(_ action: String, _ key: String = "", _ account: String = "") async -> JSON? { await ask("dx", ["method": "phone.veraSyncVault", "args": [action, key, account]], timeout: 90) as? JSON }
+
+    func veraViewers() async -> JSON? { await dx("phone.viewers") as? JSON }
+
+    func veraChooseViewer(_ id: String, pin: String?) async -> JSON? {
+        let arg: Any = pin.map { $0 as Any } ?? NSNull()
+        // (a switch waits up to 30 s for Stremio's answer: vera/profiles.js, switchTo)
+        veraSwitchDepth += 1
+        let r = await ask("dx", ["method": "phone.veraChooseViewer", "args": [id, arg]], timeout: 40) as? JSON
+        if r?.bool("ok") == true {
+            let target = viewers.first { $0.id == id }
+            let targetTag = veraTag(target)
+            let switched = viewer?.id != id || (veraCacheViewer != nil && veraCacheViewer != targetTag) || (veraBillboardViewer != nil && veraBillboardViewer != targetTag)
+            if switched { veraOnViewerSwitch(to: target) }
+            veraSwitchDepth -= 1
+            if switched { await loadHome() }
+            refreshExtras()
+            return r
+        }
+        veraSwitchDepth -= 1
+        return r
+    }
+
+    func veraAddViewer(_ name: String) async -> JSON? {
+        let r = await dx("phone.veraAddViewer", name) as? JSON
+        if r?.bool("ok") == true { refreshExtras() }
+        return r
     }
 
     // MARK: - Watch party (dx.bi's own: end-to-end encrypted, everyone streams from their own addons)
@@ -435,14 +764,14 @@ final class Stremio {
         if target == .download {
             Downloads.shared.add(payload)
             // nothing plays: the page goes back to where it was
-            closed(position: 0, duration: 0, ended: false, error: nil)
+            closed(position: 0, duration: 0, ended: false, error: nil, payload: payload)
             return
         }
         if target == .otherApp {
             if let app = OtherApp.find(otherApp), let url = app.link(payload) {
                 UIApplication.shared.open(url)
                 watchedElsewhere(payload)
-                closed(position: 0, duration: 0, ended: false, error: nil)
+                closed(position: 0, duration: 0, ended: false, error: nil, payload: payload)
                 return
             }
             show("No external player found: install Infuse, VLC, Outplayer or SenPlayer. Playing it here.")
@@ -456,6 +785,7 @@ final class Stremio {
 
     /** The player's external player button: carries on in another app */
     func playExternally(_ playback: Playback) {
+        guard viewer?.kids != true else { return }
         if playback.payload.text("offline") != nil { return playback.show("Downloads play here only") }
         guard let app = OtherApp.find(otherApp), let url = app.link(playback.payload) else {
             show("No external player found: install Infuse, VLC, Outplayer or SenPlayer.")
@@ -475,7 +805,7 @@ final class Stremio {
         setWatched(video: video, true)
     }
 
-    /** The cast with their photos (TMDB, with a key in dx.bi settings), or nil */
+    /** The cast with their photos (TMDB, with a key in Vera settings), or nil */
     func cast(_ type: String, _ imdb: String, names: [JSON]) async -> [JSON]? {
         (await ask("dx", ["method": "phone.cast", "args": [type, imdb, names]], timeout: 25) as? [Any])?.compactMap { $0 as? JSON }
     }
@@ -490,9 +820,13 @@ final class Stremio {
      * settings, addon names and recent errors (no passwords, keys or stream links). The report's code
      * to post in dx.bi's Discord, or what went wrong
      */
-    func report(_ description: String) async -> Result<String, Page.Failure> {
+    func veraReportPreview(_ description: String, draftId: String = "") async -> JSON? {
+        await dx("report.preview", description, draftId) as? JSON
+    }
+
+    func report(_ description: String, draftId: String = "") async -> Result<String, Page.Failure> {
         do {
-            let code = try await page.call("dx", ["method": "report.send", "args": [description]], timeout: 30)
+            let code = try await page.call("dx", ["method": "report.send", "args": [description, draftId]], timeout: 30)
             return .success((code as? String) ?? "")
         } catch {
             return .failure(Page.Failure(message: error.localizedDescription))
@@ -502,9 +836,35 @@ final class Stremio {
     /** A download, from the phone */
     func play(download item: Downloads.Item) {
         guard let payload = Downloads.shared.playback(item) else { return }
-        let playback = Playback(payload: payload, stremio: self)
-        self.playback = playback
-        PlayerHost.show(playback, stremio: self)
+        Task {
+            // (P0-A #7: a saved file is checked under the viewer's 18+ setting now, as Play checks a stream. A download
+            // keeps its class from when it was saved (the play payload's veraAdult); offline with 18+ off only a clean
+            // one plays, and one saved before P0-A waits for one connected check)
+            let original = item.payload
+            let url = original.string("url")
+            var saved: [String: Any] = [
+                "url": url, "type": original.string("metaType"), "metaId": original.string("veraTitle"),
+                "videoId": original.string("videoId"),
+                "filename": String((url.split(separator: "?").first ?? "").split(separator: "/").last ?? ""),
+            ]
+            if item.adultClass != .legacy { saved["veraAdult"] = item.adultClass.rawValue }
+            let answer = await dx("phone.veraSavedLink", saved, [Any]())
+            let reply = answer as? JSON
+            // (P0-A HIGH 1: the class the page found for the title online, never from one it couldn't find; a legacy
+            // download keeps it. AdultSafetySpec foundStored, reclassify)
+            let found = reply.flatMap { r in r.text("veraDenied") == "unavailable" ? nil : Downloads.AdultClass(rawValue: r.string("veraAdult")) }
+            let stored = Downloads.shared.reclassify(item, found: found)
+            if let reply = reply, reply.text("veraDenied") == "deny" {
+                return show(reply.text("message") ?? Self.adultDenied)
+            }
+            let allowed = answer is String || reply?["link"] is String
+            if !allowed, stored != .clean, !(await adultOn()) {
+                return show(stored == .adult ? Self.adultDenied : Self.adultVerify)
+            }
+            let playback = Playback(payload: payload, stremio: self)
+            self.playback = playback
+            PlayerHost.show(playback, stremio: self)
+        }
     }
 
     /** One video of the open title watched or not (a film: its own id); [upTo]: and the episodes before it in its season */
@@ -515,17 +875,20 @@ final class Stremio {
     /** Your stats (dx.bi's Watch stats), or nil when they're switched off */
     func stats() async -> JSON? { await dx("phone.stats") as? JSON }
 
-    func progress(position: Double, duration: Double, paused: Bool) {
-        page.js("window.__dxbiTv && window.__dxbiTv.onProgress(\(Int(position * 1000)), \(Int(duration * 1000)), \(paused))")
+    func progress(position: Double, duration: Double, paused: Bool, seek: Bool = false) {
+        let playbackId = Json.quote(playback?.payload.string("playbackId") ?? "")
+        page.js("window.__dxbiTv && window.__dxbiTv.onProgress(\(Int(position * 1000)), \(Int(duration * 1000)), \(paused), \(playbackId), 0, \(seek))")
     }
 
     func partyTick(position: Double, duration: Double, paused: Bool, buffering: Bool, rate: Double) {
-        page.js("window.__dxbiTv && window.__dxbiTv.onPartyTick(\(Int(position * 1000)), \(Int(duration * 1000)), \(paused), \(buffering), \(rate))")
+        let playbackId = Json.quote(playback?.payload.string("playbackId") ?? "")
+        page.js("window.__dxbiTv && window.__dxbiTv.onPartyTick(\(Int(position * 1000)), \(Int(duration * 1000)), \(paused), \(buffering), \(rate), \(playbackId))")
     }
 
     /** The player closed: the page records where it got to, and goes on to the next episode when asked */
-    func closed(position: Double, duration: Double, ended: Bool, error: String?, next: Bool = false) {
-        let active = playback?.payload
+    func closed(position: Double, duration: Double, ended: Bool, error: String?, next: Bool = false, payload: JSON? = nil, atZero: Bool = false) {
+        if error != nil { page.js("window.veraLog?.add('player', 'ios')") }
+        let active = payload ?? playback?.payload
         // a download: it keeps its own place (the page didn't hand it over, so there's nothing to tell it)
         if let id = active?.text("offline") {
             Downloads.shared.leftAt(id, ms: position * 1000, ended: ended)
@@ -533,7 +896,7 @@ final class Stremio {
             PlayerHost.hide()
             return
         }
-        let close: JSON = [
+        var close: JSON = [
             "timeMs": Int(position * 1000),
             "durationMs": Int(duration * 1000),
             "ended": ended,
@@ -541,7 +904,9 @@ final class Stremio {
             "error": error ?? NSNull(),
             "hash": active?.string("hash") ?? "",
             "videoId": active?.string("videoId") ?? "",
+            "playbackId": active?.string("playbackId") ?? "",
         ]
+        if atZero { close["veraAtZero"] = true }
         page.js("window.__dxbiIos.active = ''; window.__dxbiIos.pendingClose = \(Json.quote(Json.encode(close))); window.__dxbiTv && window.__dxbiTv.playerClosed && window.__dxbiTv.playerClosed()")
         playback = nil
         PlayerHost.hide()

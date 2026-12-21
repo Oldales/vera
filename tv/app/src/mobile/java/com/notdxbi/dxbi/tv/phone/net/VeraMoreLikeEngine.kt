@@ -1,0 +1,944 @@
+package com.notdxbi.dxbi.tv.phone.net
+
+import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicReferenceArray
+import kotlin.math.log10
+
+/** Internal provider port for TMDB entity/discovery/video/external-ID lookups used by [VeraMoreLikeEngine]. */
+internal interface MoreLikeTmdbPort {
+    val imageBase: String
+    fun authState(): VeraTmdbClient.AuthSnapshot?
+    suspend fun findByImdbDetailed(imdbId: String): VeraTmdbClient.TmdbFetchResult
+    suspend fun fetchJson(
+        auth: VeraTmdbClient.AuthSnapshot,
+        path: String,
+        params: Map<String, String> = emptyMap(),
+    ): VeraTmdbClient.TmdbFetchResult
+    suspend fun resolveImdbExternalId(
+        auth: VeraTmdbClient.AuthSnapshot,
+        media: String,
+        tmdbId: Int,
+        imdbDeadlineMs: Long = Long.MAX_VALUE,
+    ): Pair<String?, Boolean>
+}
+
+/** Internal provider port for Layer 2 catalog neighbors and cached TMDB IDs. */
+internal interface MoreLikeCatalogPort {
+    fun cachedTmdbId(id: String, media: String): Int?
+    suspend fun fetchNeighbors(media: String, tmdbId: Int, limit: Int): VeraCatalogClient.NeighborResult
+    suspend fun fetchNeighbors(
+        media: String,
+        tmdbId: Int,
+        limit: Int,
+        kidsSafe: Boolean,
+        maxAge: Int?,
+        includeAdult: Boolean,
+    ): VeraCatalogClient.NeighborResult = fetchNeighbors(media, tmdbId, limit)
+}
+
+/**
+ * More-Like-This pool assembly, Bayesian scoring, trailer ranking, and franchise coordination
+ * (Domain 3), mirroring `vera/reco/more-like.js` and `CatalogVectorSpec.lean`.
+ */
+class VeraMoreLikeEngine internal constructor(
+    private val settings: () -> PluginSettings,
+    private val tmdbPort: MoreLikeTmdbPort,
+    private val franchises: VeraFranchiseResolver,
+    private val catalogPort: MoreLikeCatalogPort?,
+    private val moreDeadlineMs: Long = MORE_DEADLINE_MS,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    constructor(
+        settings: () -> PluginSettings,
+        tmdb: VeraTmdbClient,
+        franchises: VeraFranchiseResolver,
+        catalog: VeraCatalogClient? = null,
+        moreDeadlineMs: Long = MORE_DEADLINE_MS,
+        clock: () -> Long = System::currentTimeMillis,
+    ) : this(
+        settings = settings,
+        tmdbPort = object : MoreLikeTmdbPort {
+            override val imageBase: String get() = tmdb.normalizedImageBase
+            override fun authState(): VeraTmdbClient.AuthSnapshot? = tmdb.authState()
+            override suspend fun findByImdbDetailed(imdbId: String) = tmdb.findByImdbDetailed(imdbId)
+            override suspend fun fetchJson(
+                auth: VeraTmdbClient.AuthSnapshot,
+                path: String,
+                params: Map<String, String>,
+            ) = tmdb.fetchTmdbJson(auth.token, path, params, policy = VeraHttp.VeraCachePolicy(1800, 0))
+            override suspend fun resolveImdbExternalId(
+                auth: VeraTmdbClient.AuthSnapshot,
+                media: String,
+                tmdbId: Int,
+                imdbDeadlineMs: Long,
+            ) = tmdb.resolveImdbExternalId(auth, media, tmdbId, imdbDeadlineMs)
+        },
+        franchises = franchises,
+        catalogPort = catalog?.let { c ->
+            object : MoreLikeCatalogPort {
+                override fun cachedTmdbId(id: String, media: String): Int? = c.cachedTmdbId(id, media)
+                override suspend fun fetchNeighbors(media: String, tmdbId: Int, limit: Int) =
+                    c.fetchNeighbors(media, tmdbId, limit)
+                override suspend fun fetchNeighbors(
+                    media: String,
+                    tmdbId: Int,
+                    limit: Int,
+                    kidsSafe: Boolean,
+                    maxAge: Int?,
+                    includeAdult: Boolean,
+                ) = c.fetchNeighbors(
+                    media,
+                    tmdbId,
+                    limit = limit,
+                    kidsSafe = kidsSafe,
+                    maxAge = maxAge,
+                    includeAdult = includeAdult,
+                )
+            }
+        },
+        moreDeadlineMs = moreDeadlineMs,
+        clock = clock,
+    )
+
+    data class MoreVideoRaw(val key: String, val name: String, val type: String)
+
+    data class MoreLikeCandidate(
+        val id: String,
+        val type: String,
+        val name: String,
+        val year: String?,
+        val poster: String,
+        val own: List<String>,
+    )
+
+    data class MoreRaw(
+        val tmdb: Boolean,
+        val candidates: List<MoreLikeCandidate>,
+        val videos: List<MoreVideoRaw>,
+        val complete: Boolean,
+        val collection: VeraCollectionRules.CollectionRaw? = null,
+    )
+
+    private data class MoreLikeOutcome(
+        val candidates: List<MoreLikeCandidate>,
+        val collection: VeraCollectionRules.CollectionRaw?,
+        val complete: Boolean,
+    )
+
+    private data class PoolEntry(
+        val x: JSONObject,
+        val why: MutableMap<String, Double> = HashMap(),
+        var hits: Int = 0,
+        var catRel: String? = null,
+        var catWhy: List<String> = emptyList(),
+        var catSim: Int = 0,
+    )
+
+    private data class ScoredCandidate(
+        val x: JSONObject,
+        val score: Double,
+        val own: List<String>,
+    )
+
+    private data class CachedMore(
+        val raw: MoreRaw,
+        val day: String,
+        val tmdbFp: String,
+        val tvdbFp: String,
+    )
+
+    private data class MoreLikeSources(
+        val colOutcome: VeraFranchiseResolver.CollectionResolveResult,
+        val byStudio: JSONObject?,
+        val byNetwork: JSONObject?,
+        val madeList: List<JSONObject?>,
+        val byWord: List<JSONObject?>,
+        val catNeighbors: List<VeraCatalogClient.CatalogNeighbor>,
+    )
+
+    private val moreCache = CoalescedCache<String, CachedMore>(maxSize = 300, clock = clock)
+
+    /** Clears in-memory More Like This answers. */
+    fun clearMemory() {
+        moreCache.clear()
+    }
+
+    /**
+     * Deterministic More Like This + Trailers & Extras (`vera/reco/more-like.js` `moreOf`/`moreLike`/`moreVideos`).
+     */
+    suspend fun moreRaw(
+        type: String,
+        id: String,
+        kidsSafe: Boolean = false,
+        maxAge: Int? = null,
+        includeAdult: Boolean = false,
+    ): MoreRaw {
+        val clean = id.trim()
+        if (!IMDB_ID_RE.matches(clean) || (type != "movie" && type != "series")) {
+            return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = true)
+        }
+        val allowAdult = includeAdult && !kidsSafe && maxAge == null
+        val audTag = when {
+            maxAge != null -> ":a$maxAge"
+            kidsSafe -> ":k"
+            allowAdult -> ":ad"
+            else -> ""
+        }
+        val today = VeraCollectionRules.localTodayIso()
+        val auth = tmdbPort.authState()
+        if (auth == null) {
+            if (!franchises.hasCatalog) {
+                return MoreRaw(tmdb = false, candidates = emptyList(), videos = emptyList(), complete = true)
+            }
+            val key = "$type:$clean:keyless$audTag"
+            moreCache.get(key)?.takeIf { it.day == today && it.tmdbFp.isEmpty() }?.let { return it.raw }
+            val startGen = moreCache.generation()
+            val budgetMs = minOf(2_500L, moreDeadlineMs)
+            val deadlineMs = System.currentTimeMillis() + budgetMs
+            val completeFlag = AtomicBoolean(true)
+            val colRes = withTimeoutOrNull(budgetMs) {
+                franchises.resolveKeylessCatalog(
+                    type,
+                    clean,
+                    today,
+                    deadlineMs,
+                    completeFlag,
+                    kidsSafe = kidsSafe,
+                    maxAge = maxAge,
+                    includeAdult = allowAdult,
+                )
+            }
+            if (colRes == null) completeFlag.set(false)
+            val ans = MoreRaw(
+                tmdb = false,
+                candidates = emptyList(),
+                videos = emptyList(),
+                complete = completeFlag.get(),
+                collection = colRes?.collection,
+            )
+            if (ans.complete) {
+                moreCache.put(key, CachedMore(ans, today, "", ""), expectedGen = startGen)
+            }
+            return ans
+        }
+
+        val rawTvdb = settings().tvdbKey.trim()
+        val tvdbTag = if (rawTvdb.isNotEmpty()) ":tvdb" else ""
+        val tvdbFp = VeraPluginSettings.fingerprint(rawTvdb)
+        val key = "$type:$clean$tvdbTag$audTag"
+        moreCache.get(key)?.takeIf { it.day == today && it.tmdbFp == auth.fp && it.tvdbFp == tvdbFp }?.let { return it.raw }
+
+        val startGen = moreCache.generation()
+        val deadlineMs = System.currentTimeMillis() + moreDeadlineMs
+        val ans = withTimeoutOrNull(moreDeadlineMs) {
+            moreFresh(type, clean, auth, deadlineMs, kidsSafe = kidsSafe, maxAge = maxAge, includeAdult = allowAdult)
+        } ?: MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = false)
+        if (ans.complete && tmdbPort.authState()?.let { it.fp == auth.fp && it.gen == auth.gen } == true) {
+            moreCache.put(key, CachedMore(ans, today, auth.fp, tvdbFp), expectedGen = startGen)
+        }
+        return ans
+    }
+
+    private suspend fun moreFresh(
+        type: String,
+        clean: String,
+        auth: VeraTmdbClient.AuthSnapshot,
+        deadlineMs: Long,
+        kidsSafe: Boolean = false,
+        maxAge: Int? = null,
+        includeAdult: Boolean = false,
+    ): MoreRaw {
+        val media = if (type == "movie") "movie" else "tv"
+        val cachedCatId = catalogPort?.cachedTmdbId(clean, media)
+        suspend fun findTmdbId(): Pair<Int?, Boolean> {
+            val findRes = tmdbPort.findByImdbDetailed(clean)
+            if (!findRes.ok) return null to false
+            val hit = findRes.json
+                ?.optJSONArray(if (type == "movie") "movie_results" else "tv_results")
+                .firstJsonObject()
+            return hit?.optInt("id", 0)?.takeIf { it > 0 } to true
+        }
+        suspend fun runForId(tmdbId: Int): MoreRaw = coroutineScope {
+            val likeDef = async {
+                moreLike(auth, type, media, tmdbId, clean, deadlineMs, kidsSafe = kidsSafe, maxAge = maxAge, includeAdult = includeAdult)
+            }
+            val videosDef = async { moreVideos(auth, media, tmdbId) }
+            val likeRes = likeDef.await()
+            val videosRes = videosDef.await()
+            MoreRaw(
+                tmdb = true,
+                candidates = likeRes?.candidates ?: emptyList(),
+                videos = videosRes ?: emptyList(),
+                complete = likeRes != null && likeRes.complete && videosRes != null,
+                collection = likeRes?.collection,
+            )
+        }
+        if (cachedCatId != null) {
+            val fromCat = runForId(cachedCatId)
+            if (fromCat.complete || fromCat.candidates.isNotEmpty() || fromCat.videos.isNotEmpty() || fromCat.collection != null) return fromCat
+            // Catalog ID may be stale or deleted on TMDB: fall back once to `/find`.
+            val (foundId, findOk) = findTmdbId()
+            if (!findOk) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = false)
+            if (foundId == null) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = true)
+            return if (foundId == cachedCatId) fromCat else runForId(foundId)
+        }
+        val (tmdbId, findOk) = findTmdbId()
+        if (!findOk) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = false)
+        if (tmdbId == null) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = true)
+        return runForId(tmdbId)
+    }
+
+    private fun franchisePortFor(
+        auth: VeraTmdbClient.AuthSnapshot,
+        softGet: suspend (String, Map<String, String>) -> JSONObject?,
+        allowAdult: Boolean = false,
+    ): FranchiseTmdbPort = object : FranchiseTmdbPort {
+        override val imageBase: String get() = tmdbPort.imageBase
+        override suspend fun softGet(path: String, params: Map<String, String>): JSONObject? = softGet(path, params)
+        override suspend fun searchMedia(media: String, query: String): Pair<JSONObject?, Boolean> {
+            val params = if (allowAdult) mapOf("query" to query, "include_adult" to "true") else mapOf("query" to query)
+            val sr = tmdbPort.fetchJson(auth, "search/$media", params)
+            return if (sr.ok && sr.json != null) sr.json to true else null to false
+        }
+        override suspend fun findByImdb(imdbId: String): Pair<JSONObject?, Int> {
+            val r = tmdbPort.findByImdbDetailed(imdbId)
+            return r.json to r.code
+        }
+        override suspend fun resolveImdbId(media: String, tmdbId: Int, imdbDeadlineMs: Long): Pair<String?, Boolean> =
+            tmdbPort.resolveImdbExternalId(auth, media, tmdbId, imdbDeadlineMs)
+    }
+
+    private suspend fun moreLike(
+        auth: VeraTmdbClient.AuthSnapshot,
+        type: String,
+        media: String,
+        tmdbId: Int,
+        imdbId: String,
+        deadlineMs: Long,
+        kidsSafe: Boolean = false,
+        maxAge: Int? = null,
+        includeAdult: Boolean = false,
+    ): MoreLikeOutcome? {
+        val allowAdult = includeAdult && !kidsSafe && maxAge == null
+        val imgBase = tmdbPort.imageBase.trimEnd('/')
+        val dRes = tmdbPort.fetchJson(
+            auth = auth,
+            path = "$media/$tmdbId",
+            params = mapOf("append_to_response" to "keywords,credits,recommendations,similar"),
+        )
+        val d = if (dRes.ok) dRes.json else null
+        if (d == null) return null
+
+        val recObj = d.optJSONObject("recommendations")
+        val simObj = d.optJSONObject("similar")
+        val creditsObj = d.optJSONObject("credits")
+        val keywordsObj = d.optJSONObject("keywords")
+        val kwKey = if (type == "movie") "keywords" else "results"
+
+        val completeFlag = AtomicBoolean(
+            d.optBoolean("success", true) &&
+                recObj != null && recObj.optBoolean("success", true) && recObj.optJSONArray("results") != null &&
+                simObj != null && simObj.optBoolean("success", true) && simObj.optJSONArray("results") != null &&
+                creditsObj != null && creditsObj.optBoolean("success", true) && creditsObj.optJSONArray("crew") != null &&
+                keywordsObj != null && keywordsObj.optBoolean("success", true) && keywordsObj.optJSONArray(kwKey) != null,
+        )
+
+        val genres = ArrayList<Int>()
+        d.optJSONArray("genres")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val gid = arr.optJSONObject(i)?.optInt("id", 0) ?: 0
+                if (gid > 0) genres.add(gid)
+            }
+        }
+        val genreSet = genres.toHashSet()
+
+        val words = ArrayList<Int>()
+        keywordsObj?.optJSONArray(kwKey)?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val kid = arr.optJSONObject(i)?.optInt("id", 0) ?: 0
+                if (kid > 0) {
+                    words.add(kid)
+                    if (words.size >= MORE_KEYWORDS) break
+                }
+            }
+        }
+
+        val makers = ArrayList<Int>(2)
+        if (type == "movie") {
+            val crew = creditsObj?.optJSONArray("crew")
+            if (crew != null) {
+                for (i in 0 until crew.length()) {
+                    val c = crew.optJSONObject(i) ?: continue
+                    val cid = c.optInt("id", 0)
+                    if (cid > 0 && c.optStr("job") == "Director") {
+                        makers.add(cid)
+                        break
+                    }
+                }
+            }
+        } else {
+            d.optJSONArray("created_by")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val cid = arr.optJSONObject(i)?.optInt("id", 0) ?: 0
+                    if (cid > 0) {
+                        makers.add(cid)
+                        if (makers.size >= 2) break
+                    }
+                }
+            }
+        }
+
+        var studioId: Int? = null
+        d.optJSONArray("production_companies")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val cid = arr.optJSONObject(i)?.optInt("id", 0) ?: 0
+                if (cid > 0) {
+                    studioId = cid
+                    break
+                }
+            }
+        }
+
+        var networkId: Int? = null
+        if (type == "series") {
+            d.optJSONArray("networks")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val nid = arr.optJSONObject(i)?.optInt("id", 0) ?: 0
+                    if (nid > 0) {
+                        networkId = nid
+                        break
+                    }
+                }
+            }
+        }
+
+        val belongsCol = if (type == "movie") d.optJSONObject("belongs_to_collection") else null
+        val collectionId = belongsCol?.optInt("id", 0)?.takeIf { it > 0 }
+        val today = VeraCollectionRules.localTodayIso()
+        val isAnime = d.optStr("original_language") == "ja" && 16 in genreSet
+
+        val subSem = Semaphore(6)
+        suspend fun softGet(path: String, params: Map<String, String> = emptyMap()): JSONObject? {
+            return subSem.withPermit {
+                currentCoroutineContext().ensureActive()
+                val res = tmdbPort.fetchJson(auth, path, params)
+                if (!res.ok || res.json == null) {
+                    completeFlag.set(false)
+                    null
+                } else {
+                    res.json
+                }
+            }
+        }
+
+        val franchiseTmdb = franchisePortFor(auth, ::softGet, allowAdult = allowAdult)
+
+        val (colOutcome, byStudio, byNetwork, madeList, byWord, catNeighbors) = coroutineScope {
+            val colDef = async {
+                val availableMs = deadlineMs - System.currentTimeMillis() - POST_COLLECTION_RESERVE_MS
+                if (availableMs < 400L) {
+                    if (franchises.hasCatalog || collectionId != null || franchises.hasTvdbConfigured() || isAnime) {
+                        completeFlag.set(false)
+                    }
+                    VeraFranchiseResolver.CollectionResolveResult(null, emptySet())
+                } else {
+                    val colBudgetMs = minOf(
+                        VeraFranchiseResolver.COLLECTION_DEADLINE_MS + VeraFranchiseResolver.COLLECTION_ENRICH_DEADLINE_MS,
+                        availableMs,
+                    )
+                    val colDeadlineMs = System.currentTimeMillis() + colBudgetMs
+                    val tmdbResultRef = AtomicReference<VeraFranchiseResolver.CollectionResolveResult?>(null)
+                    val bounded = withTimeoutOrNull(colBudgetMs + 200L) {
+                        franchises.resolveCollection(
+                            tmdbPort = franchiseTmdb,
+                            type = type,
+                            tmdbId = tmdbId,
+                            imdbId = imdbId,
+                            details = d,
+                            collectionId = collectionId,
+                            fallbackColName = belongsCol?.optNonBlank("name"),
+                            isAnime = isAnime,
+                            today = today,
+                            colDeadlineMs = colDeadlineMs,
+                            completeFlag = completeFlag,
+                            tmdbResultRef = tmdbResultRef,
+                            kidsSafe = kidsSafe,
+                            maxAge = maxAge,
+                            includeAdult = allowAdult,
+                        )
+                    }
+                    if (bounded == null) {
+                        completeFlag.set(false)
+                        tmdbResultRef.get() ?: VeraFranchiseResolver.CollectionResolveResult(null, emptySet())
+                    } else {
+                        bounded
+                    }
+                }
+            }
+            val adultDiscover = if (allowAdult) mapOf("include_adult" to "true") else emptyMap()
+            val studioDef = async {
+                studioId?.let { softGet("discover/$media", mapOf("with_companies" to it.toString(), "sort_by" to "vote_count.desc") + adultDiscover) }
+            }
+            val netDef = async {
+                networkId?.let { softGet("discover/$media", mapOf("with_networks" to it.toString(), "sort_by" to "vote_count.desc") + adultDiscover) }
+            }
+            val madeDefs = makers.map { mk -> async { softGet("person/$mk/${media}_credits") } }
+            val wordDefs = words.map { kw ->
+                async { softGet("discover/$media", mapOf("with_keywords" to kw.toString(), "sort_by" to "vote_count.desc") + adultDiscover) }
+            }
+            val catDef = async {
+                catalogPort?.let { c ->
+                    val res = c.fetchNeighbors(
+                        media,
+                        tmdbId,
+                        limit = 18,
+                        kidsSafe = kidsSafe,
+                        maxAge = maxAge,
+                        includeAdult = allowAdult,
+                    )
+                    if (res.failed) completeFlag.set(false)
+                    res.items
+                }.orEmpty()
+            }
+            MoreLikeSources(colDef.await(), studioDef.await(), netDef.await(), madeDefs.awaitAll(), wordDefs.awaitAll(), catDef.await())
+        }
+
+        var builtCollection = colOutcome.collection
+        var excludedTmdbIds: Set<Int> = HashSet(colOutcome.tmdbIds)
+        val initialTmdbByImdb = HashMap<String, Int>(colOutcome.tmdbByImdb).apply {
+            if (tmdbId > 0 && IMDB_ID_RE.matches(imdbId)) put(imdbId, tmdbId)
+        }
+        var excludedImdbIds: Set<String> = HashSet<String>().apply {
+            if (IMDB_ID_RE.matches(imdbId)) add(imdbId)
+            VeraCollectionRules.previewCollectionWindow(builtCollection).forEach { add(it.id) }
+        }
+
+        if (type == "series" && IMDB_ID_RE.matches(imdbId) && !colOutcome.fromCatalog) {
+            val expanded = franchises.expandSeriesFranchise(
+                tmdbPort = franchiseTmdb,
+                tmdbId = tmdbId,
+                imdbId = imdbId,
+                details = d,
+                genreSet = genreSet,
+                makers = makers,
+                madeList = madeList,
+                catNeighbors = catNeighbors,
+                initialCollection = builtCollection,
+                initialExcludedTmdbIds = excludedTmdbIds,
+                initialExcludedImdbIds = excludedImdbIds,
+                initialTmdbByImdb = initialTmdbByImdb,
+                today = today,
+                moreDeadlineMs = moreDeadlineMs,
+                deadlineMs = deadlineMs,
+                completeFlag = completeFlag,
+                kidsSafe = kidsSafe,
+                maxAge = maxAge,
+                includeAdult = allowAdult,
+            )
+            builtCollection = expanded.collection
+            excludedImdbIds = expanded.excludedImdbIds
+            excludedTmdbIds = expanded.excludedTmdbIds
+        }
+
+        val pool = LinkedHashMap<Int, PoolEntry>()
+        fun addItem(x: JSONObject?, i: Int, why: String, valueFn: (Int) -> Double): Boolean {
+            if (x == null) return false
+            val xId = x.optInt("id", 0)
+            val date = x.optStr("release_date").ifEmpty { x.optStr("first_air_date") }
+            val posterPath = x.optStr("poster_path")
+            if (xId <= 0 || xId == tmdbId || xId in excludedTmdbIds || !TMDB_PATH_RE.matches(posterPath) ||
+                (x.optBoolean("adult", false) && !allowAdult) || date.isEmpty() || date > today
+            ) {
+                return false
+            }
+            val entry = pool.getOrPut(xId) { PoolEntry(x) }
+            val v = valueFn(i)
+            if (why == "words") {
+                entry.why["words"] = (entry.why["words"] ?: 0.0) + v
+                entry.hits += 1
+            } else {
+                entry.why[why] = maxOf(entry.why[why] ?: 0.0, v)
+            }
+            return true
+        }
+
+        fun addList(arr: JSONArray?, why: String, valueFn: (Int) -> Double) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) addItem(arr.optJSONObject(i), i, why, valueFn)
+        }
+
+        fun addItems(items: List<JSONObject>, why: String, valueFn: (Int) -> Double) {
+            for (i in items.indices) addItem(items[i], i, why, valueFn)
+        }
+
+        if (builtCollection == null && colOutcome.rawParts != null) addList(colOutcome.rawParts, "collection") { 1.0 }
+        addList(recObj?.optJSONArray("results"), "recs") { i -> 1.0 - i / 40.0 }
+        addList(simObj?.optJSONArray("results"), "similar") { i -> 1.0 - i / 40.0 }
+
+        for (made in madeList) {
+            val crew = made?.optJSONArray("crew") ?: continue
+            val crewItems = (0 until crew.length()).mapNotNull { crew.optJSONObject(it) }
+            if (type == "movie") {
+                val theirs = crewItems
+                    .filter { it.optStr("job") == "Director" }
+                    .sortedByDescending { it.optDouble("vote_count", 0.0).let { v -> if (v.isFinite()) v else 0.0 } }
+                    .take(15)
+                addItems(theirs, "maker") { 1.0 }
+            } else {
+                val created = crewItems
+                    .filter { it.optStr("job") == "Creator" }
+                    .sortedByDescending { it.optDouble("vote_count", 0.0).let { v -> if (v.isFinite()) v else 0.0 } }
+                    .take(15)
+                addItems(created, "maker") { 1.0 }
+                val runner = crewItems
+                    .filter {
+                        val job = it.optStr("job")
+                        (job == "Executive Producer" || job == "Writer") &&
+                            (it.isNull("episode_count") || it.optDouble("episode_count", 0.0) >= 2.0)
+                    }
+                    .sortedByDescending { it.optDouble("vote_count", 0.0).let { v -> if (v.isFinite()) v else 0.0 } }
+                    .take(15)
+                addItems(runner, "showrunner") { 0.75 }
+            }
+        }
+
+        if (byStudio != null) {
+            val total = byStudio.optInt("total_results", 0)
+            if (total in 1..MORE_STUDIO_MAX) {
+                addList(byStudio.optJSONArray("results"), "studio") { 1.0 / log10(10.0 + total) }
+            }
+        }
+        if (byNetwork != null) {
+            val total = byNetwork.optInt("total_results", 0)
+            if (total in 1..MORE_NETWORK_MAX) {
+                addList(byNetwork.optJSONArray("results"), "network") { 1.0 / log10(10.0 + total) }
+            }
+        }
+        for (r in byWord) {
+            if (r == null) continue
+            val total = r.optInt("total_results", 0)
+            if (total in 0..MORE_COMMON) {
+                addList(r.optJSONArray("results"), "words") { 1.0 / log10(10.0 + total) }
+            }
+        }
+        // Layer 2 precomputed cross-DB neighbors added last so native TMDB metadata wins while carrying known IMDb IDs.
+        val knownImdbByTmdb = HashMap<Int, String>(catNeighbors.size)
+        for (i in catNeighbors.indices) {
+            val nb = catNeighbors[i]
+            if (!nb.imdbId.isNullOrEmpty() && nb.imdbId in excludedImdbIds) continue
+            if (!nb.imdbId.isNullOrEmpty()) knownImdbByTmdb.putIfAbsent(nb.tmdbId, nb.imdbId)
+            val simWeight = maxOf(0.2, minOf(1.0, (if (nb.sim > 0) nb.sim else 500) / 1000.0))
+            if (addItem(nb.toTmdbRow(), i, "catalog") { simWeight }) {
+                pool[nb.tmdbId]?.let { entry ->
+                    if (entry.catRel == null && !nb.rel.isNullOrEmpty()) entry.catRel = nb.rel
+                    if (entry.catWhy.isEmpty() && nb.why.isNotEmpty()) entry.catWhy = nb.why
+                    if (nb.sim > entry.catSim) entry.catSim = nb.sim
+                }
+            }
+        }
+
+        val m = if (type == "movie") MORE_VOTES_MOVIE else MORE_VOTES_SERIES
+        val all = pool.values.toList()
+        val rated = all.filter { it.x.optDouble("vote_count", 0.0) > 0.0 }
+        val mean = if (rated.isNotEmpty()) {
+            rated.sumOf { it.x.optDouble("vote_average", 0.0).let { v -> if (v.isFinite()) v else 0.0 } } / rated.size
+        } else {
+            6.0
+        }
+        val targetTitle = d.optStr("title").ifEmpty { d.optStr("name") }
+        val targetExact = normalizeMoreTitle(targetTitle)
+        val targetStem = franchiseStem(targetTitle)
+
+        val scored = ArrayList<ScoredCandidate>(all.size)
+        for (c in all) {
+            val candTitle = c.x.optStr("title").ifEmpty { c.x.optStr("name") }
+            val candExact = normalizeMoreTitle(candTitle)
+            val candStem = franchiseStem(candTitle)
+            val v = c.x.optDouble("vote_count", 0.0).let { if (it.isFinite()) it else 0.0 }
+            val voteAvg = c.x.optDouble("vote_average", 0.0).let { if (it.isFinite()) it else 0.0 }
+            val candGenres = c.x.optJSONArray("genre_ids")
+            var shared = 0
+            if (candGenres != null && genreSet.isNotEmpty()) {
+                for (i in 0 until candGenres.length()) {
+                    if (candGenres.optInt(i, 0) in genreSet) shared++
+                }
+            }
+            val promoted = promoteMoreSignals(
+                isSeries = type == "series",
+                hasCollection = (c.why["collection"] ?: 0.0) > 0.0,
+                hasMaker = (c.why["maker"] ?: 0.0) > 0.0,
+                hasShowrunner = (c.why["showrunner"] ?: 0.0) > 0.0,
+                hasCatalogRel = c.catRel != null && c.catRel in EXPLICIT_CATALOG_RELS,
+                hasCatalogMaker = c.catWhy.any { it.startsWith("Creator: ") || it.startsWith("Director: ") },
+                sameStem = targetStem != null && candStem == targetStem,
+                sameExactTitle = targetExact.length >= 5 && candExact == targetExact,
+                catalogSim = c.catSim,
+                semanticSim = 0,
+                hasTmdbRecOrSim = (c.why["recs"] ?: 0.0) > 0.0 || ((c.why["similar"] ?: 0.0) > 0.0 && shared > 0),
+            )
+            if (promoted.collection && (c.why["collection"] ?: 0.0) <= 0.0) c.why["collection"] = 1.0
+            if (promoted.maker && (c.why["maker"] ?: 0.0) <= 0.0) c.why["maker"] = 1.0
+            if (promoted.remake) c.why["remake"] = 1.0
+            val collectionScore = c.why["collection"] ?: 0.0
+            val makerScore = c.why["maker"] ?: 0.0
+            val showrunnerScore = c.why["showrunner"] ?: 0.0
+            val remakeScore = c.why["remake"] ?: 0.0
+            val studioRaw = c.why["studio"] ?: 0.0
+            val networkRaw = c.why["network"] ?: 0.0
+            val wordsRaw = c.why["words"] ?: 0.0
+            val catalogScore = c.why["catalog"] ?: 0.0
+            val recsScore = c.why["recs"] ?: 0.0
+            val similarScore = c.why["similar"] ?: 0.0
+
+            val ownMatch = collectionScore > 0.0 || makerScore > 0.0 || remakeScore > 0.0
+            val strongCatalog = catalogScore >= 0.45
+            if (!ownMatch && !strongCatalog && (shared == 0 || v < m / 4.0)) continue
+
+            val weighted = (v / (v + m)) * voteAvg + (m / (v + m)) * mean
+            val makerBoost = maxOf(makerScore, showrunnerScore)
+            val studioBoost = minOf(1.2, 2.0 * studioRaw)
+            val networkBoost = minOf(0.8, 1.5 * networkRaw)
+            val wordsScore = 2.0 * minOf(1.0, (wordsRaw * if (c.hits > 1) 1.0 else 0.5) / 1.2)
+            val genreScore = if (genres.isNotEmpty()) shared.toDouble() / genres.size else 0.5
+            val qualityScore = 1.5 * minOf(1.0, maxOf(0.0, (weighted - 5.5) / 2.5))
+
+            val score = 3.0 * collectionScore +
+                2.5 * makerBoost +
+                3.0 * remakeScore +
+                studioBoost +
+                networkBoost +
+                wordsScore +
+                1.6 * catalogScore +
+                1.5 * recsScore +
+                0.8 * similarScore +
+                genreScore +
+                qualityScore
+
+            val pure = recsScore == 0.0 && similarScore == 0.0 && wordsRaw == 0.0 && catalogScore == 0.0 && remakeScore == 0.0
+            val own = buildList {
+                if (collectionScore > 0.0 || remakeScore > 0.0) add("collection")
+                if (makerScore > 0.0 || showrunnerScore > 0.0) add("maker")
+                if (pure && studioRaw > 0.0) add("studio")
+                if (pure && networkRaw > 0.0) add("network")
+            }
+            scored.add(ScoredCandidate(c.x, score, own))
+        }
+        scored.sortByDescending { it.score }
+
+        val extraSlots = if (builtCollection != null && excludedTmdbIds.isEmpty()) minOf(8, builtCollection.items.size) else 0
+        val targetKept = MORE_KEPT + extraSlots
+        val groupCounts = HashMap<String, Int>()
+        val ranked = ArrayList<ScoredCandidate>(targetKept)
+        for (c in scored) {
+            if (c.own.any { (groupCounts[it] ?: 0) >= MORE_SAME * 2 }) continue
+            for (g in c.own) {
+                groupCounts[g] = (groupCounts[g] ?: 0) + 1
+            }
+            ranked.add(c)
+            if (ranked.size >= targetKept) break
+        }
+
+        val imdbSem = Semaphore(3)
+        val resolvedIds = AtomicReferenceArray<String?>(ranked.size)
+        val toResolve = ArrayList<Pair<Int, Int>>()
+        for (i in ranked.indices) {
+            val pickId = ranked[i].x.optInt("id", 0)
+            val known = knownImdbByTmdb[pickId]
+            if (known != null) {
+                resolvedIds.set(i, known)
+            } else {
+                toResolve.add(i to pickId)
+            }
+        }
+        if (toResolve.isNotEmpty()) {
+            val softMarginMs = minOf(500L, moreDeadlineMs / 10L)
+            val imdbDeadlineMs = deadlineMs - softMarginMs
+            val imdbWaitMs = (imdbDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            if (imdbWaitMs == 0L) {
+                completeFlag.set(false)
+            } else {
+                val allResolved = withTimeoutOrNull(imdbWaitMs) {
+                    coroutineScope {
+                        for ((idx, pickId) in toResolve) {
+                            launch(Dispatchers.IO) {
+                                imdbSem.withPermit {
+                                    currentCoroutineContext().ensureActive()
+                                    val (tt, ok) = tmdbPort.resolveImdbExternalId(auth, media, pickId, imdbDeadlineMs)
+                                    if (!ok) completeFlag.set(false)
+                                    resolvedIds.set(idx, tt)
+                                }
+                            }
+                        }
+                    }
+                    true
+                }
+                if (allResolved == null) completeFlag.set(false)
+            }
+        }
+
+        val seenTt = HashSet<String>()
+        val out = ArrayList<MoreLikeCandidate>(MORE_KEPT)
+        for (i in ranked.indices) {
+            val tt = resolvedIds.get(i) ?: continue
+            if (!IMDB_ID_RE.matches(tt) || tt in excludedImdbIds || !seenTt.add(tt)) continue
+            val x = ranked[i].x
+            val date = x.optStr("release_date").ifEmpty { x.optStr("first_air_date") }
+            val name = x.optStr("title").ifEmpty { x.optStr("name") }
+            out.add(
+                MoreLikeCandidate(
+                    id = tt,
+                    type = type,
+                    name = name,
+                    year = date.take(4).ifEmpty { null },
+                    poster = "$imgBase/w342${x.optStr("poster_path")}",
+                    own = ranked[i].own,
+                ),
+            )
+            if (out.size >= MORE_KEPT) break
+        }
+        return MoreLikeOutcome(candidates = out, collection = builtCollection, complete = completeFlag.get())
+    }
+
+    private suspend fun moreVideos(
+        auth: VeraTmdbClient.AuthSnapshot,
+        media: String,
+        tmdbId: Int,
+    ): List<MoreVideoRaw>? {
+        val res = tmdbPort.fetchJson(
+            auth = auth,
+            path = "$media/$tmdbId/videos",
+            params = mapOf("include_video_language" to "en,null"),
+        )
+        val results = if (res.ok) res.json?.optJSONArray("results") else null
+        if (!res.ok || res.json == null) return null
+        if (results == null) return emptyList()
+
+        val filtered = ArrayList<JSONObject>()
+        for (i in 0 until results.length()) {
+            val v = results.optJSONObject(i) ?: continue
+            val site = v.optStr("site")
+            val key = v.optStr("key")
+            if (site == "YouTube" && YT_KEY_RE.matches(key)) {
+                filtered.add(v)
+            }
+        }
+        filtered.sortWith(
+            compareBy<JSONObject> { videoRank(it.optStr("type")) }
+                .thenBy { if (it.optBoolean("official", false)) 0 else 1 }
+                .thenByDescending { it.optStr("published_at") },
+        )
+        val seen = HashSet<String>()
+        val out = ArrayList<MoreVideoRaw>(20)
+        for (v in filtered) {
+            val key = v.optStr("key")
+            if (!seen.add(key)) continue
+            val vType = v.optStr("type").ifEmpty { "Video" }
+            val vName = v.optStr("name").ifEmpty { vType }
+            out.add(MoreVideoRaw(key = key, name = vName, type = vType))
+            if (out.size >= 20) break
+        }
+        return out
+    }
+
+    companion object {
+        private const val MORE_DEADLINE_MS = 12_000L
+        private const val POST_COLLECTION_RESERVE_MS = 5_000L
+        private const val MORE_VOTES_MOVIE = 200.0
+        private const val MORE_VOTES_SERIES = 50.0
+        private const val MORE_KEYWORDS = 16
+        private const val MORE_COMMON = 1500
+        private const val MORE_STUDIO_MAX = 600
+        private const val MORE_NETWORK_MAX = 1200
+        private const val MORE_KEPT = 30
+        private const val MORE_SAME = 4
+
+        private val YT_KEY_RE = Regex("^[\\w-]{6,20}$")
+        private val VIDEO_ORDER = listOf(
+            "Trailer",
+            "Teaser",
+            "Clip",
+            "Featurette",
+            "Behind the Scenes",
+            "Bloopers",
+            "Opening Credits",
+        )
+
+        private val EXPLICIT_CATALOG_RELS = setOf("collection", "prequel", "sequel", "spin_off", "side_story")
+        private val LEADING_ARTICLE_RE = Regex("^(?:the|a|an)\\s+")
+        private val STEM_SPLIT_RE = Regex("\\s*(?::| - | \u2013 | \u2014 )\\s*")
+        private val TRAILING_PART_RE = Regex("\\s+(?:part\\s*)?(?:\\d+|ii|iii|iv|v|vi|vii|viii|ix|x)$", RegexOption.IGNORE_CASE)
+        private val NON_ALNUM_SPACE_RE = Regex("[^a-z0-9\\s]")
+        private val MULTI_SPACE_RE = Regex("\\s+")
+        private const val REMAKE_MIN_CATALOG_SIM = 300
+        private const val REMAKE_MIN_SEMANTIC_SIM = 850
+
+        internal data class PromotedMoreSignals(
+            val collection: Boolean,
+            val maker: Boolean,
+            val remake: Boolean,
+        )
+
+        internal fun normalizeMoreTitle(title: String?): String =
+            (title ?: "").lowercase(Locale.US)
+                .replace(NON_ALNUM_SPACE_RE, "")
+                .replace(MULTI_SPACE_RE, " ")
+                .trim()
+
+        internal fun franchiseStem(title: String?): String? {
+            val base = (title ?: "").lowercase(Locale.US)
+                .replace(LEADING_ARTICLE_RE, "")
+                .split(STEM_SPLIT_RE, limit = 2)
+                .firstOrNull()
+                .orEmpty()
+                .replace(TRAILING_PART_RE, "")
+                .replace(NON_ALNUM_SPACE_RE, "")
+                .replace(MULTI_SPACE_RE, " ")
+                .trim()
+            return if (base.length >= 4) base else null
+        }
+
+        /** 1:1 with `CatalogVectorSpec.lean` `promoteMoreSignals` and JS `veraVectors.promoteMoreSignals`. */
+        internal fun promoteMoreSignals(
+            isSeries: Boolean,
+            hasCollection: Boolean,
+            hasMaker: Boolean,
+            hasShowrunner: Boolean,
+            hasCatalogRel: Boolean,
+            hasCatalogMaker: Boolean,
+            sameStem: Boolean,
+            sameExactTitle: Boolean,
+            catalogSim: Int,
+            semanticSim: Int,
+            hasTmdbRecOrSim: Boolean,
+        ): PromotedMoreSignals {
+            val maker = hasMaker || hasCatalogMaker
+            val seriesFranchise = isSeries && sameStem && (maker || hasShowrunner)
+            val collection = hasCollection || hasCatalogRel || seriesFranchise
+            val corroborated = catalogSim >= REMAKE_MIN_CATALOG_SIM ||
+                semanticSim >= REMAKE_MIN_SEMANTIC_SIM ||
+                hasTmdbRecOrSim
+            val remake = !collection && sameExactTitle && corroborated
+            return PromotedMoreSignals(collection = collection, maker = maker, remake = remake)
+        }
+
+        private fun videoRank(type: String): Int {
+            val idx = VIDEO_ORDER.indexOf(type)
+            return if (idx < 0) VIDEO_ORDER.size else idx
+        }
+    }
+}

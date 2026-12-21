@@ -1,0 +1,416 @@
+package com.notdxbi.dxbi.tv.phone.ui.settings
+
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.notdxbi.dxbi.tv.phone.ui.Dx
+import com.notdxbi.dxbi.tv.phone.ui.Gutter
+import com.notdxbi.dxbi.tv.phone.ui.VeraHeading
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiAppearance
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiCatalog
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiStageArt
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiStagePhysics
+import com.notdxbi.dxbi.tv.phone.ui.shared.drawLumiModularEye
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiStageReaction
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLumiFlareStage
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLumiSpiralStage
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLumiStage
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
+
+private val CUSTOMIZER_TABS = listOf("Body", "Flame", "Eyes", "Smile", "Accessory")
+
+/**
+ * Interactive Projection Darkroom customizer for Lumi (Settings -> Look & sound -> Customize Lumi).
+ * Shows a live 120fps preview stage where changes apply immediately and taps trigger reactions / replay.
+ */
+@Composable
+internal fun LumiCustomizerSheet(
+    appearance: LumiAppearance,
+    onChange: (LumiAppearance) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val view = LocalView.current
+    val calm = VeraCalm.current()
+    val startScreenStyle by VeraLook.startScreenStyle
+    val previewClassic = startScreenStyle == "lumi"
+    val previewSpiral = startScreenStyle == "lumi_spiral"
+    var activeTab by remember { mutableIntStateOf(0) }
+    val previewPhysics = remember(previewClassic, previewSpiral) {
+        LumiStagePhysics(flareMode = !previewClassic && !previewSpiral, spiralMode = previewSpiral).apply {
+            // Start settled so the user immediately sees Lumi clearly while editing, and can tap Replay anytime
+            setPreviewState(LumiStageReaction.Awe, 0.5f)
+        }
+    }
+
+    // Replay the preview when the viewer changes the light palette.
+    LaunchedEffect(appearance.flameId) {
+        if (!calm && activeTab == 1) {
+            previewPhysics.replayIntro()
+        }
+    }
+
+    SettingSheet(onDismiss = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState()),
+        ) {
+            // Reserve the Reset target before the first choice so the sheet stays put.
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = Gutter),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "Customise Lumi",
+                    color = Dx.Text,
+                    fontFamily = VeraHeading,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                    modifier = Modifier.semantics { heading() },
+                )
+                if (!appearance.isDefault) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(VeraRadius.Control))
+                            .veraPress()
+                            .clickable(role = Role.Button) {
+                                VeraHaptics.tick(view)
+                                onChange(LumiAppearance.Default)
+                            }
+                            .padding(horizontal = VeraSpace.xs),
+                    ) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(VeraRadius.Control))
+                                .background(VeraTokens.ChipBg)
+                                .padding(horizontal = VeraSpace.md, vertical = VeraSpace.sm),
+                        ) {
+                            Text("Reset", color = Dx.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(VeraSpace.md))
+
+            // Live 120fps interactive preview stage
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Gutter)
+                    .height(256.dp)
+                    .clip(RoundedCornerShape(VeraRadius.Hero))
+                    .background(VeraTokens.ObsidianGround)
+                    .border(1.dp, VeraTokens.Hairline, RoundedCornerShape(VeraRadius.Hero)),
+            ) {
+                if (previewClassic) {
+                    VeraLumiStage(
+                        physics = previewPhysics,
+                        apertureIntensity = 1f,
+                        calm = calm,
+                        appearance = appearance,
+                        consumeDrag = true,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (previewSpiral) {
+                    VeraLumiSpiralStage(
+                        physics = previewPhysics,
+                        apertureIntensity = 1f,
+                        calm = calm,
+                        appearance = appearance,
+                        consumeDrag = true,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    VeraLumiFlareStage(
+                        physics = previewPhysics,
+                        apertureIntensity = 1f,
+                        calm = calm,
+                        appearance = appearance,
+                        consumeDrag = true,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                // Quiet hint top-left
+                Text(
+                    "Tap Lumi to react",
+                    color = VeraTokens.TextTertiary,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(horizontal = VeraSpace.lg, vertical = VeraSpace.md),
+                )
+                // Replay button top-right (48dp touch target wrapper around compact visual pill)
+                if (!calm) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clickable(role = Role.Button) {
+                                VeraHaptics.tick(view)
+                                previewPhysics.replayIntro()
+                            }
+                            .padding(VeraSpace.sm),
+                    ) {
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(VeraTokens.GlassButton)
+                                .border(1.dp, VeraTokens.BorderSubtle, CircleShape)
+                                .veraPress()
+                                .padding(horizontal = VeraSpace.md, vertical = VeraSpace.sm),
+                        ) {
+                            Text("Replay", color = VeraTokens.Ivory, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+
+            // Helpful one-tap switch when Video loading screen is still on Cinema backdrop
+            if (startScreenStyle == "cinema") {
+                Spacer(Modifier.height(VeraSpace.md))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Gutter)
+                        .clip(RoundedCornerShape(VeraRadius.Control))
+                        .background(VeraTokens.ChipBg)
+                        .border(1.dp, VeraTokens.Hairline, RoundedCornerShape(VeraRadius.Control))
+                        .padding(start = VeraSpace.md, end = VeraSpace.sm, top = VeraSpace.xs, bottom = VeraSpace.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "Loading screen is Cinema backdrop",
+                        color = Dx.Muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(CircleShape)
+                            .veraPress()
+                            .clickable(role = Role.Button) {
+                                VeraHaptics.tick(view)
+                                VeraLook.setStartScreenStyle("lumi_flare")
+                            }
+                            .padding(horizontal = VeraSpace.sm),
+                    ) {
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(VeraTokens.ChipSelectedBg)
+                                .padding(horizontal = VeraSpace.md, vertical = VeraSpace.sm),
+                        ) {
+                            Text("Use Lumi flare", color = VeraTokens.OnLight, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(VeraSpace.md))
+
+            // Category selector tabs (48dp vertical touch target around compact pill)
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = Gutter),
+                horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(CUSTOMIZER_TABS.indices.toList()) { idx ->
+                    val isSel = activeTab == idx
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(CircleShape)
+                            .veraPress()
+                            .clickable(role = Role.Tab) {
+                                VeraHaptics.tick(view)
+                                activeTab = idx
+                            }
+                            .semantics { selected = isSel },
+                    ) {
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(if (isSel) VeraTokens.ChipSelectedBg else VeraTokens.ChipBg)
+                                .padding(horizontal = VeraSpace.lg, vertical = VeraSpace.sm),
+                        ) {
+                            Text(
+                                CUSTOMIZER_TABS[idx],
+                                color = if (isSel) VeraTokens.OnLight else Dx.Text,
+                                fontSize = 13.sp,
+                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(VeraSpace.lg))
+
+            // Keep each slot independent so glasses never obscure the eye options.
+            val options = when (activeTab) {
+                0 -> LumiCatalog.BODIES.map { it.label to LumiAppearance(bodyId = it.id) }
+                1 -> LumiCatalog.FLAMES.map { it.label to LumiAppearance(flameId = it.id) }
+                2 -> LumiCatalog.EYES.map { it.label to LumiAppearance(bodyId = appearance.bodyId, eyeId = it.id) }
+                3 -> LumiCatalog.SMILES.map { it.label to LumiAppearance(bodyId = appearance.bodyId, smileId = it.id) }
+                else -> LumiCatalog.ACCESSORIES.map { it.label to LumiAppearance(
+                    bodyId = appearance.bodyId, flameId = appearance.flameId, accessoryId = it.id,
+                ) }
+            }
+            key(activeTab) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = Gutter),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(options, key = { it.first }) { (label, sample) ->
+                        val choice = when (activeTab) {
+                            0 -> appearance.copy(bodyId = sample.bodyId)
+                            1 -> appearance.copy(flameId = sample.flameId)
+                            2 -> appearance.copy(eyeId = sample.eyeId)
+                            3 -> appearance.copy(smileId = sample.smileId)
+                            else -> appearance.copy(accessoryId = sample.accessoryId)
+                        }
+                        val picked = choice == appearance
+                        val shape = RoundedCornerShape(VeraRadius.Control)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(shape)
+                                .background(if (picked) VeraTokens.ChipBg else VeraTokens.ObsidianGround)
+                                .border(1.dp, if (picked) VeraTokens.Ivory else VeraTokens.Hairline, shape)
+                                .veraPress()
+                                .clickable(role = Role.RadioButton) {
+                                    VeraHaptics.tick(view)
+                                    onChange(choice)
+                                }
+                                .semantics { selected = picked }
+                                .padding(horizontal = 6.dp, vertical = 7.dp),
+                        ) {
+                            Box(Modifier.size(64.dp, 46.dp).clip(RoundedCornerShape(8.dp)).lumiSample(sample, activeTab))
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                label, color = if (picked) Dx.Text else Dx.Muted,
+                                fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(VeraSpace.md))
+        }
+    }
+}
+
+/** Static crops of the stage artwork. No physics, frame loop or touch listener per option. */
+private fun Modifier.lumiSample(sample: LumiAppearance, slot: Int) = drawWithCache {
+    val cx = size.width / 2f
+    val width = when (slot) {
+        2 -> size.width * 1.34f
+        3 -> size.width * 2.6f
+        4 -> size.width * 0.77f // leave headroom for the halo rays
+        else -> size.width * 0.94f
+    }
+    val baseline = when (slot) {
+        2 -> size.height / 2f + 33f * width / 136f
+        3 -> size.height / 2f + 24f * width / 136f
+        else -> size.height - 2.dp.toPx()
+    }
+    val art = LumiStageArt(sample, width, cx, size.height, density, baseLine = baseline)
+    val scratch = Path()
+    val eyes = if (art.dotEyes) emptyList() else listOf(-1, 1).map { side ->
+        val center = Offset(cx + side * art.eyeOffset, art.eyeY)
+        center to Path().apply { addOval(Rect(center, art.eyeRadius)) }
+    }
+    onDrawBehind {
+        val canvas = drawContext.canvas.nativeCanvas
+        if (slot == 1) {
+            val save = canvas.save()
+            canvas.translate(cx, size.height / 2f)
+            val scale = size.height / 86f
+            canvas.scale(scale, scale)
+            canvas.rotate(-6f)
+            art.drawStarShape(canvas)
+            canvas.restoreToCount(save)
+        } else {
+            art.drawBody(canvas, starPop = 0f, clock = 0f, calm = true)
+            art.drawFace(canvas, blink = 0f, happy = false, showEyes = slot != 3)
+            if (!art.simpleSmile) art.drawSmile(canvas, false)
+            if (sample.accessoryId == "glasses") art.drawGlasses(canvas)
+            val u = width / 320f
+            for ((center, clip) in eyes) {
+                drawLumiModularEye(
+                    sample.eyeId, sample.body, center, art.eyeRadius, clip, null, 0f, 0f, 0f,
+                    glisten = false, beamAlpha = 0f, u = u, lidStrokeW = 6.8f * u,
+                    scratch = scratch, overheadRim = false,
+                )
+            }
+        }
+    }
+}

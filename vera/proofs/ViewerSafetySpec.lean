@@ -1,0 +1,620 @@
+/-
+  Vera Viewer Safety Specification (Lean 4), REV 195.
+  Nine seams around Vera's own viewers (`viewers` in dxbi.plugin.js, `vera/phone/profiles-bridge.js`,
+  `vera/tv2/who.js`, `vera/sync/cloud-sync.js`, `vera/profiles/stremio.js`):
+
+  1. Startup lock: a current viewer with "Ask for the PIN", or with a Stremio PIN while Stremio's profiles can't be
+     read (Premium ended, or the list is briefly empty), that was not opened in this run (and this account epoch)
+     forces the picker, with Who's watching off or a single viewer too, and the picker can't be dismissed into it.
+     Opening it (the parental PIN; a Stremio-verified switch; for the main profile a password sign-in to this account
+     in this run) lets the app go on. The viewer already selected is guarded exactly like a switch to it.
+  2. Names: a device never makes two of its viewers share a name (trim + lower case, the JS boundary). Merging pairs
+     two viewers by name only when they came from different sides (made apart on two devices), never two that already
+     lived side by side in one copy, and never two different Stremio profiles.
+  3. Upload queue: what's waiting to go up is kept per account across a restart; a restart under another account
+     never sends it; a mirror save never queues anything.
+  4. Last viewer: two devices deleting different ones of the last two never leave an empty list. The one kept is
+     picked the same way whichever order the copies meet in (a restricted viewer first, then the smaller id), and it
+     keeps its restrictions.
+  5. Async edits: a change worked out before an await (the PIN hash, Stremio) is applied only when the account epoch
+     and the target viewer are both still the same.
+  6. Stremio PIN without Stremio: a viewer with Stremio's PIN never opens while Stremio's profiles can't be read,
+     unless the parental PIN set on this device is typed (never a Stremio PIN checked locally), or it is the main
+     profile and this account's password was typed to sign in during this run. A locked user can't make the parental
+     PIN that would open it, and the owner is never stranded: signing in again opens the main profile.
+  7. Removing the parental PIN takes every "Ask for the PIN" lock off with it: no lock outlives the PIN.
+  8. Purge: a deleted viewer's own data goes only for a confirmed deletion, never for a viewer in the list, set aside,
+     or an alias's either end.
+  9. Create: the new Stremio profile is the one new since the request with the name asked for, and only when there is
+     exactly one such; another device's new profile is never taken for it.
+  10. Held viewer: the viewer in use here, with a kids or age cap, deleted on another device: this device keeps
+      that viewer's cap in force (veraHeld) and the picker stays up, so no fallback opens the first viewer (an adult,
+      or a locked main profile) without its PIN.
+  11. Partial read: a viewer whose Stremio profile is missing from one read of Stremio's list is set aside whole,
+      never deleted, and comes back with its kids cap when its profile is listed again.
+  12. Title owners: two devices' owners of a title are merged owner by owner against the account's copy both came
+      from: one added on either side stays (two viewers saving the same title both own it), one taken off stays off,
+      whichever order the devices sync in.
+  13. At most eight: two devices that each add the eighth viewer list eight; the extra one waits whole (veraOver),
+      never deleted, and comes back when there is room.
+  14. Reset floor (store.markReset / store.load): a clear marks a time later than every entry it cleared, and a
+      later clear never lowers it (signing out and in again in one millisecond), so a disk copy an interrupted write
+      left behind never brings a cleared entry back under the next account.
+-/
+
+namespace Vera.ViewerSafety
+
+-- ---------------------------------------------------------------------------
+-- 1. Startup lock
+-- ---------------------------------------------------------------------------
+
+structure Here where
+  whoOn : Bool            -- Who's watching on and more than one viewer
+  stremioNeedsPin : Bool  -- veraStremio.needsPin()
+  stremioOn : Bool        -- Stremio's own profiles in charge
+  currentLocked : Bool    -- current viewer's veraPin = "1"
+  currentStremioPin : Bool -- current viewer's stremioPin = "1" (Stremio's own PIN: unreadable while Stremio is away)
+  proven : Bool           -- current is the main profile and this account signed in with its password this run
+  pinRemoved : Bool       -- the parental PIN was removed on purpose (issue 7: an orphan lock is inert)
+  openedId : Option Nat   -- viewers.opened
+  openedEpoch : Nat
+  current : Nat
+  epoch : Nat
+  deriving DecidableEq, Repr
+
+def opened (h : Here) : Bool := h.openedId == some h.current && h.openedEpoch == h.epoch
+/-- viewers.stremioLockedAway on the current viewer. -/
+def awayLocked (h : Here) : Bool := !h.stremioOn && h.currentStremioPin && !h.proven
+def lockedNow (h : Here) : Bool := ((!h.stremioOn && h.currentLocked && !h.pinRemoved) || awayLocked h) && !opened h
+def showPicker (h : Here) : Bool := h.whoOn || h.stremioNeedsPin || lockedNow h
+def mayDismiss (h : Here) : Bool := !lockedNow h
+
+/-- Opening the current viewer with the PIN. -/
+def openWithPin (h : Here) : Here := { h with openedId := some h.current, openedEpoch := h.epoch }
+/-- An account switch moves the epoch on. -/
+def switchAccount (h : Here) : Here := { h with epoch := h.epoch + 1 }
+
+theorem locked_forces_picker (h : Here) (hs : h.stremioOn = false) (hl : h.currentLocked = true)
+    (hr : h.pinRemoved = false) (ho : opened h = false) : showPicker h = true ∧ mayDismiss h = false := by
+  simp [showPicker, mayDismiss, lockedNow, awayLocked, hs, hl, hr, ho]
+
+theorem pin_opens (h : Here) (hw : h.whoOn = false) (hn : h.stremioNeedsPin = false) :
+    showPicker (openWithPin h) = false ∧ mayDismiss (openWithPin h) = true := by
+  simp [showPicker, mayDismiss, lockedNow, opened, openWithPin, hw, hn]
+
+theorem switch_relocks (h : Here) (hs : h.stremioOn = false) (hl : h.currentLocked = true)
+    (hr : h.pinRemoved = false) : showPicker (switchAccount (openWithPin h)) = true := by
+  simp [showPicker, lockedNow, opened, switchAccount, openWithPin, hs, hl, hr]
+
+theorem unlocked_single_goes_on (h : Here) (hw : h.whoOn = false) (hn : h.stremioNeedsPin = false)
+    (hl : h.currentLocked = false) (hp : h.currentStremioPin = false) : showPicker h = false := by
+  simp [showPicker, lockedNow, awayLocked, hw, hn, hl, hp]
+
+/-- The viewer already selected has a Stremio PIN, Stremio's profiles are away (Premium null or []), Who's watching
+    is off, one viewer, a parental PIN set or not: the picker shows and can't be dismissed (the fresh-device bug). -/
+theorem away_current_forces_picker (h : Here) (hs : h.stremioOn = false) (hp : h.currentStremioPin = true)
+    (hv : h.proven = false) (ho : opened h = false) : showPicker h = true ∧ mayDismiss h = false := by
+  simp [showPicker, mayDismiss, lockedNow, awayLocked, hs, hp, hv, ho]
+
+/-- An account switch locks it again too. -/
+theorem away_switch_relocks (h : Here) (hs : h.stremioOn = false) (hp : h.currentStremioPin = true)
+    (hv : h.proven = false) : showPicker (switchAccount (openWithPin h)) = true := by
+  simp [showPicker, lockedNow, awayLocked, opened, switchAccount, openWithPin, hs, hp, hv]
+
+/-- Stremio's profiles back: Stremio's own PIN screen decides (stremioNeedsPin), not this lock. -/
+theorem stremio_back_lifts_away (h : Here) (hs : h.stremioOn = true) : awayLocked h = false := by
+  simp [awayLocked, hs]
+
+-- ---------------------------------------------------------------------------
+-- 2. Names (keys are already normalised: trim + lower case is the JS boundary)
+-- ---------------------------------------------------------------------------
+
+structure V where
+  id : Nat
+  key : Nat
+  stremio : Option Nat
+  deriving DecidableEq, Repr
+
+def keyTaken (l : List V) (self : Option Nat) (k : Nat) : Bool :=
+  l.any (fun x => x.key == k && some x.id != self)
+
+/-- Add: refused (none) when the name is taken. -/
+def addV (l : List V) (id k : Nat) : Option (List V) :=
+  if keyTaken l none k then none else some (l ++ [{ id := id, key := k, stremio := none }])
+
+/-- Rename: refused when another viewer has the name. -/
+def renameV (l : List V) (id k : Nat) : Option (List V) :=
+  if keyTaken l (some id) k then none else some (l.map (fun x => if x.id == id then { x with key := k } else x))
+
+theorem add_refuses_taken (l : List V) (id k : Nat) (h : keyTaken l none k = true) : addV l id k = none := by
+  simp [addV, h]
+
+theorem rename_refuses_taken (l : List V) (id k : Nat) (h : keyTaken l (some id) k = true) :
+    renameV l id k = none := by
+  simp [renameV, h]
+
+/-- Pairing by name in `syncMerge.viewers`: same key, not both from one side, not two different Stremio profiles. -/
+def pairs (mine theirs : List Nat) (a b : V) : Bool :=
+  a.key == b.key && a.id != b.id
+    && !((mine.contains a.id && mine.contains b.id) || (theirs.contains a.id && theirs.contains b.id))
+    && !(match a.stremio, b.stremio with
+         | some x, some y => x != y
+         | _, _ => false)
+
+theorem side_by_side_kept (mine theirs : List Nat) (a b : V) (ha : mine.contains a.id = true)
+    (hb : mine.contains b.id = true) : pairs mine theirs a b = false := by
+  unfold pairs; rw [ha, hb]; simp
+
+theorem distinct_premium_kept (mine theirs : List Nat) (a b : V) (x y : Nat) (hx : a.stremio = some x)
+    (hy : b.stremio = some y) (hne : x ≠ y) : pairs mine theirs a b = false := by
+  simp [pairs, hx, hy, hne]
+
+-- the cross-device alias still happens: Sam made on A (id 5), Sam made on B (id 9)
+example : pairs [5] [9] ⟨5, 1, none⟩ ⟨9, 1, none⟩ = true := by decide
+-- Sam and " sam " made on one device (5 and 9 both in mine): kept apart
+example : pairs [5, 9] [5] ⟨5, 1, none⟩ ⟨9, 1, none⟩ = false := by decide
+
+-- ---------------------------------------------------------------------------
+-- 3. Upload queue
+-- ---------------------------------------------------------------------------
+
+structure Q where
+  marker : Option Nat          -- dxbi.syncAccount
+  pending : List Nat           -- in memory
+  saved : List (Nat × List Nat) -- vera.syncQueue:<account>
+  deriving DecidableEq, Repr
+
+def savedFor (q : Q) (a : Nat) : List Nat := ((q.saved.find? (fun p => p.1 == a)).map (·.2)).getD []
+
+def persist (q : Q) : Q :=
+  match q.marker with
+  | none => q
+  | some a => { q with saved := (a, q.pending) :: q.saved.filter (fun p => p.1 != a) }
+
+def edit (q : Q) (k : Nat) : Q := persist { q with pending := k :: q.pending }
+def mirror (q : Q) (_k : Nat) : Q := q
+def restart (q : Q) (auth : Option Nat) : Q :=
+  match q.marker with
+  | none => { q with pending := [] }
+  | some a =>
+    if auth == none || auth == some a then { q with pending := savedFor q a }
+    else -- another account: the last one's data and queue are forgotten
+      { marker := auth, pending := [], saved := q.saved.filter (fun p => p.1 != a) }
+
+theorem edit_survives_restart (q : Q) (a k : Nat) (hm : q.marker = some a) :
+    k ∈ (restart (edit q k) (some a)).pending := by
+  simp [edit, persist, restart, hm, savedFor]
+
+theorem edit_survives_cold_null (q : Q) (a k : Nat) (hm : q.marker = some a) :
+    k ∈ (restart (edit q k) none).pending := by
+  simp [edit, persist, restart, hm, savedFor]
+
+theorem other_account_never_sends (q : Q) (a b k : Nat) (hm : q.marker = some a) (hab : b ≠ a) :
+    (restart (edit q k) (some b)).pending = [] := by
+  have : (some b == some a) = false := by simp [hab]
+  simp [edit, persist, restart, hm, this]
+
+theorem mirror_queues_nothing (q : Q) (k : Nat) : (mirror q k).pending = q.pending := rfl
+
+-- ---------------------------------------------------------------------------
+-- 4. Last viewer
+-- ---------------------------------------------------------------------------
+
+structure P where
+  id : Nat
+  restricted : Bool   -- a kids age or a lock
+  deriving DecidableEq, Repr
+
+/-- a is kept over b: restricted first, then the smaller id. -/
+def better (a b : P) : Bool := (a.restricted && !b.restricted) || (a.restricted == b.restricted && a.id < b.id)
+def pick (a b : P) : P := if better a b then a else b
+
+theorem pick_comm (a b : P) (h : a.id ≠ b.id) : pick a b = pick b a := by
+  unfold pick better
+  cases ha : a.restricted <;> cases hb : b.restricted <;> simp
+  all_goals
+    rcases Nat.lt_trichotomy a.id b.id with hlt | heq | hgt
+    · simp [hlt, Nat.not_lt.mpr (Nat.le_of_lt hlt)]
+    · exact absurd heq h
+    · simp [hgt, Nat.not_lt.mpr (Nat.le_of_lt hgt)]
+
+structure L where
+  list : List P
+  removed : List Nat
+  deriving DecidableEq, Repr
+
+def best : List P → Option P
+  | [] => none
+  | x :: xs => some (xs.foldl pick x)
+
+/-- `syncMerge.viewers`' list and removed ids, with the last-viewer rule. -/
+def mergeL (mine theirs : L) : L :=
+  let removed := (mine.removed ++ theirs.removed).eraseDups
+  let all := (mine.list ++ theirs.list).eraseDups
+  let kept := all.filter (fun x => !removed.contains x.id)
+  if kept.isEmpty then
+    match best all with
+    | none => { list := [], removed := removed }
+    | some s => { list := [s], removed := removed.filter (· != s.id) }
+  else { list := kept, removed := removed }
+
+-- A: kids profile, B: owner. Device 1 deleted A, device 2 deleted B, before either synced.
+def kidsA : P := ⟨1, true⟩
+def ownerB : P := ⟨2, false⟩
+def dev1 : L := ⟨[ownerB], [1]⟩
+def dev2 : L := ⟨[kidsA], [2]⟩
+
+example : mergeL dev1 dev2 = ⟨[kidsA], [2]⟩ := by decide
+example : mergeL dev2 dev1 = ⟨[kidsA], [2]⟩ := by decide
+-- and once settled, meeting either stale copy again keeps it
+example : mergeL ⟨[kidsA], [2]⟩ dev1 = ⟨[kidsA], [2]⟩ := by decide
+example : mergeL dev2 ⟨[kidsA], [2]⟩ = ⟨[kidsA], [2]⟩ := by decide
+-- an ordinary deletion with others left is untouched
+example : mergeL ⟨[kidsA, ownerB, ⟨3, false⟩], []⟩ ⟨[ownerB, ⟨3, false⟩], [1]⟩ = ⟨[ownerB, ⟨3, false⟩], [1]⟩ := by decide
+
+theorem merge_never_empties (mine theirs : L) (x : P) (xs : List P)
+    (h : (mine.list ++ theirs.list).eraseDups = x :: xs) : (mergeL mine theirs).list ≠ [] := by
+  unfold mergeL
+  simp only [h]
+  split
+  · simp [best]
+  · rename_i hk
+    intro he
+    apply hk
+    simp only at he
+    rw [he]
+    rfl
+
+-- ---------------------------------------------------------------------------
+-- 5. Async edits
+-- ---------------------------------------------------------------------------
+
+/-- The edit lands only when the epoch and the target are the same as when it began. -/
+def lands (epochAt epochNow : Nat) (targetAt targetNow : Option Nat) : Bool :=
+  epochAt == epochNow && targetAt.isSome && targetAt == targetNow
+
+theorem account_switch_drops (e : Nat) (t : Option Nat) : lands e (e + 1) t t = false := by
+  simp [lands]
+
+theorem target_gone_drops (e : Nat) (t : Nat) : lands e e (some t) none = false := by
+  simp [lands]
+
+-- ---------------------------------------------------------------------------
+-- 6. Stremio PIN without Stremio
+-- ---------------------------------------------------------------------------
+
+inductive Out where
+  | opens
+  | needPin
+  | wrongPin
+  | refused
+  deriving DecidableEq, Repr
+
+/-- A viewer with Stremio's PIN while Stremio's profiles are away: only the parental PIN set on this device opens it. -/
+def chooseAway (parentSet : Bool) (typed : Option Bool) : Out :=
+  if !parentSet then .refused
+  else match typed with
+    | none => .needPin
+    | some true => .opens
+    | some false => .wrongPin
+
+theorem away_never_opens_without_parent_pin (typed : Option Bool) : chooseAway false typed = .refused := by
+  simp [chooseAway]
+
+theorem away_opens_only_with_right_pin (p : Bool) (typed : Option Bool) (h : chooseAway p typed = .opens) :
+    p = true ∧ typed = some true := by
+  cases p <;> cases typed with
+  | none => simp [chooseAway] at h
+  | some b => cases b <;> simp [chooseAway] at h ⊢
+  all_goals simp [chooseAway] at h
+
+/-- Choosing a viewer with a Stremio PIN while Stremio is away. Whether it is the one already selected changes
+    nothing: it goes through the same gate as a switch to it. `proven`: it is the main profile and this account's
+    password was typed to sign in during this run. -/
+def chooseStremioPinned (_isCurrent : Bool) (proven parentSet : Bool) (typed : Option Bool) : Out :=
+  if proven then .opens else chooseAway parentSet typed
+
+theorem current_guarded_like_switch (proven p : Bool) (typed : Option Bool) :
+    chooseStremioPinned true proven p typed = chooseStremioPinned false proven p typed := rfl
+
+theorem current_never_opens_unproven_without_parent_pin (typed : Option Bool) :
+    chooseStremioPinned true false false typed = .refused := by
+  simp [chooseStremioPinned, chooseAway]
+
+/-- The proof is bound to the account that signed in (viewers.provenId): another account or a sign-out and it is
+    gone, and it only ever counts for the main profile. -/
+def provenFor (master : Bool) (provenId authId : Option Nat) : Bool :=
+  master && provenId.isSome && provenId == authId
+
+theorem proof_is_per_account (m : Bool) (a b : Nat) (h : a ≠ b) : provenFor m (some a) (some b) = false := by
+  simp [provenFor, h]
+
+theorem proof_needs_sign_in (m : Bool) (auth : Option Nat) : provenFor m none auth = false := by
+  simp [provenFor]
+
+theorem proof_only_main (p auth : Option Nat) : provenFor false p auth = false := by
+  simp [provenFor]
+
+/-- No owner is stranded: signing in again with the account's password opens the main profile, with no parental
+    PIN and no Stremio. -/
+theorem owner_recovers (a : Nat) (p : Bool) (typed : Option Bool) :
+    chooseStremioPinned true (provenFor true (some a) (some a)) p typed = .opens := by
+  simp [chooseStremioPinned, provenFor]
+
+/-- parentPin.mayCreate: a new parental PIN opens Stremio-PIN viewers, so it is never made while the viewer in use
+    is still locked (an override the locked user would make for themselves), and otherwise only from a profile that
+    could open them (one with a Stremio PIN, the main one, or when no other has one). -/
+def mayCreate (pinSet lockedNowB curStremioPin curMaster otherStremioPin : Bool) : Bool :=
+  pinSet || (!lockedNowB && (curStremioPin || curMaster || !otherStremioPin))
+
+theorem locked_never_creates (s m o : Bool) : mayCreate false true s m o = false := by
+  simp [mayCreate]
+
+theorem opened_owner_creates (o : Bool) : mayCreate false false false true o = true := by
+  simp [mayCreate]
+
+-- ---------------------------------------------------------------------------
+-- 7. Removing the parental PIN
+-- ---------------------------------------------------------------------------
+
+structure Pins where
+  parent : Bool
+  locks : List Bool  -- each viewer's veraPin
+  deriving DecidableEq, Repr
+
+def clearParent (p : Pins) : Pins := { parent := false, locks := p.locks.map (fun _ => false) }
+
+theorem no_orphan_lock (p : Pins) : (clearParent p).locks.all (· == false) = true := by
+  simp [clearParent]
+
+-- ---------------------------------------------------------------------------
+-- 8. Purge
+-- ---------------------------------------------------------------------------
+
+/-- A viewer's own data goes only when its deletion is confirmed and nothing else claims the id. -/
+def purge (confirmed listed aside aliasEnds : List Nat) (id : Nat) : Bool :=
+  confirmed.contains id && !listed.contains id && !aside.contains id && !aliasEnds.contains id
+
+theorem purge_spares_listed (c l a e : List Nat) (id : Nat) (h : l.contains id = true) : purge c l a e id = false := by
+  unfold purge; rw [h]; simp
+
+theorem purge_spares_aside (c l a e : List Nat) (id : Nat) (h : a.contains id = true) : purge c l a e id = false := by
+  unfold purge; rw [h]; simp
+
+theorem purge_spares_alias (c l a e : List Nat) (id : Nat) (h : e.contains id = true) : purge c l a e id = false := by
+  unfold purge; rw [h]; simp
+
+theorem purge_needs_confirmed (c l a e : List Nat) (id : Nat) (h : c.contains id = false) : purge c l a e id = false := by
+  unfold purge; rw [h]; simp
+
+/-- What a purge cleared is kept on the deleting device (stash) while the id is still deleted. -/
+structure Kept where
+  live : Option Nat
+  stash : Option Nat
+
+def purgeStep (go : Bool) (k : Kept) : Kept :=
+  if go then { live := none, stash := k.live } else k
+
+/-- Back in the list (two devices each deleted one of the last two, and this one was kept): its data comes back. -/
+def restoreStep (listed : Bool) (k : Kept) : Kept :=
+  if listed then
+    match k.live with
+    | none => { live := k.stash, stash := none }
+    | some _ => { k with stash := none }
+  else k
+
+theorem overruled_comes_back (d : Nat) :
+    (restoreStep true (purgeStep true { live := some d, stash := none })).live = some d := by
+  simp [purgeStep, restoreStep]
+
+theorem restore_never_overwrites (k : Kept) (d : Nat) (h : k.live = some d) : (restoreStep true k).live = some d := by
+  unfold restoreStep; simp [h]
+
+-- ---------------------------------------------------------------------------
+-- 9. Create
+-- ---------------------------------------------------------------------------
+
+structure SP where
+  id : Nat
+  name : Nat
+  deriving DecidableEq, Repr
+
+def created (before : List Nat) (now : List SP) (name : Nat) : Option Nat :=
+  match now.filter (fun p => !before.contains p.id && p.name == name) with
+  | [p] => some p.id
+  | _ => none
+
+theorem created_is_named (before : List Nat) (now : List SP) (name id : Nat)
+    (h : created before now name = some id) : ∃ p ∈ now, p.id = id ∧ p.name = name ∧ !before.contains p.id := by
+  unfold created at h
+  split at h
+  · rename_i p hp
+    have hm : p ∈ now.filter (fun p => !before.contains p.id && p.name == name) := by rw [hp]; simp
+    simp at hm h
+    exact ⟨p, hm.1, h, by simpa using hm.2.2, by simpa using hm.2.1⟩
+  · simp at h
+
+-- 'Other' from another device appears first, then 'New': New's id, not Other's
+example : created [1] [⟨1, 0⟩, ⟨7, 5⟩, ⟨8, 6⟩] 6 = some 8 := by decide
+-- two new profiles of the asked name (made on two devices at once): neither is claimed
+example : created [1] [⟨1, 0⟩, ⟨7, 6⟩, ⟨8, 6⟩] 6 = none := by decide
+
+-- ---------------------------------------------------------------------------
+-- 10. Held viewer (syncMerge.viewers veraHeld, viewers.current / held / lockedNow)
+-- ---------------------------------------------------------------------------
+
+structure CV where
+  id : Nat
+  cap : Nat  -- kids or age cap, 0 = none
+  deriving DecidableEq, Repr
+
+/-- The merge's current viewer and held copy: `here` kept when it's still listed; deleted elsewhere with a cap, it is
+held (its copy from this device); otherwise the first viewer. -/
+def mergeCur (list : List CV) (here : Nat) (was : Option CV) : Nat × Option CV :=
+  if list.any (fun x => x.id == here) then (here, none)
+  else match was with
+    | some w => if w.id == here && w.cap > 0 then (here, some w) else ((list.head?.map (·.id)).getD here, none)
+    | none => ((list.head?.map (·.id)).getD here, none)
+
+/-- viewers.current(): the listed one, else the held copy, else the first. -/
+def effective (list : List CV) (st : Nat × Option CV) : Option CV :=
+  match list.find? (fun x => x.id == st.1) with
+  | some x => some x
+  | none => match st.2 with
+    | some h => if h.id == st.1 then some h else list.head?
+    | none => list.head?
+
+/-- viewers.lockedNow(): a held viewer always forces the picker. -/
+def lockedHeld (st : Nat × Option CV) (base : Bool) : Bool := st.2.isSome || base
+
+theorem held_keeps_cap (list : List CV) (w : CV) (hn : list.any (fun x => x.id == w.id) = false) (hc : w.cap > 0) :
+    (effective list (mergeCur list w.id (some w))).map (·.cap) = some w.cap := by
+  have hf : list.find? (fun x => x.id == w.id) = none := by
+    rw [List.find?_eq_none]
+    intro x hx
+    have := List.any_eq_false.mp hn x hx
+    simpa using this
+  simp [mergeCur, hn, hc, effective, hf]
+
+theorem held_forces_picker (list : List CV) (w : CV) (base : Bool) (hn : list.any (fun x => x.id == w.id) = false)
+    (hc : w.cap > 0) : lockedHeld (mergeCur list w.id (some w)) base = true := by
+  simp [mergeCur, hn, hc, lockedHeld]
+
+-- the audit's case: kids Sam (cap 7) deleted elsewhere, Me (locked adult) left: Sam's cap stays in force
+example : (effective [⟨1, 0⟩] (mergeCur [⟨1, 0⟩] 2 (some ⟨2, 7⟩))).map (·.cap) = some 7 := by decide
+-- an adult deleted elsewhere: nothing to hold, the first viewer
+example : mergeCur [⟨1, 0⟩] 2 (some ⟨2, 0⟩) = (1, none) := by decide
+
+-- ---------------------------------------------------------------------------
+-- 11. Partial read (veraStremio.reconcile)
+-- ---------------------------------------------------------------------------
+
+structure SV where
+  id : Nat
+  sid : Option Nat  -- the Stremio profile it follows
+  kids : Nat
+  deriving DecidableEq, Repr
+
+def listed (read : List Nat) (y : SV) : Bool := read.any (fun s => y.sid == some s)
+
+/-- One read of Stremio's list: the ones listed (found by profile among the list and the ones set aside) and the ones
+set aside. Nothing is deleted (there is no `removed`). -/
+def reconcileP (list aside : List SV) (read : List Nat) : List SV × List SV :=
+  (read.filterMap (fun s => (list ++ aside).find? (fun y => y.sid == some s)),
+   (list ++ aside).filter (fun y => !listed read y))
+
+theorem partial_read_keeps (list aside : List SV) (read : List Nat) (y : SV) (hy : y ∈ list ++ aside)
+    (hn : listed read y = false) : y ∈ (reconcileP list aside read).2 := by
+  simp only [reconcileP, List.mem_filter]
+  exact ⟨hy, by simp [hn]⟩
+
+theorem listed_comes_back_whole (list aside : List SV) (read : List Nat) (y : SV) (s : Nat) (hs : s ∈ read)
+    (hy : (list ++ aside).find? (fun z => z.sid == some s) = some y) : y ∈ (reconcileP list aside read).1 := by
+  simp only [reconcileP, List.mem_filterMap]
+  exact ⟨s, hs, hy⟩
+
+-- the audit's case: Owner (profile 1) and Sam (profile 2, kids 7); a stale read lists only the owner: Sam is set aside
+-- whole; the full list again brings Sam back with kids 7
+def ownerSV : SV := ⟨10, some 1, 0⟩
+def samSV : SV := ⟨11, some 2, 7⟩
+example : reconcileP [ownerSV, samSV] [] [1] = ([ownerSV], [samSV]) := by decide
+example : reconcileP [ownerSV] [samSV] [1, 2] = ([ownerSV, samSV], []) := by decide
+
+-- ---------------------------------------------------------------------------
+-- 12. Title owners (syncMerge.owners, libraryOwners with a base)
+-- ---------------------------------------------------------------------------
+
+/-- One title's owners from two devices and the account's copy both came from: an owner either side added stays,
+one either side took off (it was in the base) goes. -/
+def ownersMerge (b m t : List Nat) : List Nat :=
+  (m ++ t).filter (fun x => !(b.contains x && (!m.contains x || !t.contains x)))
+
+theorem owner_added_kept (b m t : List Nat) (x : Nat) (hb : b.contains x = false) (hx : x ∈ m ∨ x ∈ t) :
+    x ∈ ownersMerge b m t := by
+  simp only [ownersMerge, List.mem_filter, List.mem_append, hb, Bool.false_and, Bool.not_false, and_true]
+  exact hx
+
+theorem owner_removed_gone (b m t : List Nat) (x : Nat) (hb : b.contains x = true) (hm : m.contains x = false) :
+    x ∉ ownersMerge b m t := by
+  intro h
+  have h2 := (List.mem_filter.mp h).2
+  rw [hb, hm] at h2
+  simp at h2
+
+theorem owners_order_free (b m t : List Nat) (x : Nat) : x ∈ ownersMerge b m t ↔ x ∈ ownersMerge b t m := by
+  simp only [ownersMerge, List.mem_filter, List.mem_append]
+  constructor
+  · rintro ⟨h1, h2⟩; exact ⟨h1.symm, by rw [Bool.or_comm]; exact h2⟩
+  · rintro ⟨h1, h2⟩; exact ⟨h1.symm, by rw [Bool.or_comm]; exact h2⟩
+
+-- the audit's case: main adds the title on one device, Pat on the other, before either syncs: both own it
+example : ownersMerge [] [1] [2] = [1, 2] := by decide
+-- Pat took it off on one device: it stays off
+example : ownersMerge [1, 2] [1] [1, 2] = [1, 1] := by decide
+
+-- ---------------------------------------------------------------------------
+-- 13. At most eight (syncMerge.viewers, veraOver)
+-- ---------------------------------------------------------------------------
+
+def MAXV : Nat := 8
+
+/-- The viewers ranked (the main one and Stremio's profiles first, then restricted ones, then the older id): the first
+eight are listed, the rest wait whole in veraOver. -/
+def capV (ranked : List Nat) : List Nat × List Nat := (ranked.take MAXV, ranked.drop MAXV)
+
+theorem cap_holds (ranked : List Nat) : (capV ranked).1.length ≤ MAXV := by
+  simp only [capV, List.length_take]
+  exact Nat.min_le_left _ _
+
+theorem cap_loses_none (ranked : List Nat) : (capV ranked).1 ++ (capV ranked).2 = ranked := by
+  simp [capV, List.take_append_drop]
+
+-- two devices at seven each add an eighth: nine ranked, eight listed, one waiting
+example : capV [1, 2, 3, 4, 5, 6, 7, 8, 9] = ([1, 2, 3, 4, 5, 6, 7, 8], [9]) := by decide
+
+-- ---------------------------------------------------------------------------
+-- 14. Reset floor (store.markReset, cloudSync.forgetAccountStorage, store.load)
+-- ---------------------------------------------------------------------------
+
+/-- forgetAccountStorage's time: the clock, or one past the newest entry it clears. -/
+def clearAt (clock : Nat) (entries : List Nat) : Nat := entries.foldl (fun n t => if t ≥ n then t + 1 else n) clock
+/-- markReset: never earlier than the last clear. -/
+def markReset (floor at_ : Nat) : Nat := max at_ floor
+/-- store.load: a disk entry older than the floor is the cleared one's (written again cleared, not read back). -/
+def revived (floor t : Nat) : Bool := !(t < floor)
+
+theorem clear_after_entry (clock : Nat) (entries : List Nat) (t : Nat) (h : t ∈ entries) : t < clearAt clock entries := by
+  unfold clearAt
+  suffices ∀ (l : List Nat) (n : Nat), (t ∈ l → t < l.foldl (fun n t => if t ≥ n then t + 1 else n) n) ∧
+      n ≤ l.foldl (fun n t => if t ≥ n then t + 1 else n) n from (this entries clock).1 h
+  intro l
+  induction l with
+  | nil => intro n; simp
+  | cons x xs ih =>
+    intro n
+    simp only [List.foldl_cons, List.mem_cons]
+    have step : x < (if x ≥ n then x + 1 else n) ∧ n ≤ (if x ≥ n then x + 1 else n) := by
+      split <;> omega
+    refine ⟨?_, Nat.le_trans step.2 (ih _).2⟩
+    rintro (rfl | hm)
+    · exact Nat.lt_of_lt_of_le step.1 (ih _).2
+    · exact (ih _).1 hm
+
+theorem reset_monotone (floor at_ : Nat) : floor ≤ markReset floor at_ := Nat.le_max_right _ _
+
+/-- A cleared entry stays cleared through any number of later clears, whatever their clock says. -/
+theorem cleared_stays (clock : Nat) (entries : List Nat) (t : Nat) (h : t ∈ entries) (later : List Nat) :
+    revived (later.foldl markReset (clearAt clock entries)) t = false := by
+  have hlt := clear_after_entry clock entries t h
+  suffices ∀ (l : List Nat) (f : Nat), t < f → t < l.foldl markReset f by simp [revived, this later _ hlt]
+  intro l
+  induction l with
+  | nil => intro f hf; exact hf
+  | cons x xs ih => intro f hf; exact ih _ (Nat.lt_of_lt_of_le hf (reset_monotone f x))
+
+-- the audit's case: A's viewers written at 874, cleared at sign-out (875), then signing in to B in the same ms (874)
+example : revived ([874].foldl markReset (clearAt 874 [874])) 874 = false := by decide
+-- without markReset's max the second clear lowered the floor to 874 and A's copy came back
+example : revived 874 874 = true := by decide
+
+end Vera.ViewerSafety

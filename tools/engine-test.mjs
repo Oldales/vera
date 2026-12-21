@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { createCoreHub } from "../vera/bridge/core-hub.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const source = readFileSync(join(root, "tv/app/src/mobile/assets/dxbi-engine.js"), "utf8").replace("__DXBI_TV_TOKEN__", "t0ken");
@@ -58,12 +59,16 @@ const states = {
 const window = {
   DxbiTV: { engine: (token, json) => { assert.equal(token, "t0ken"); sent.push(JSON.parse(json)); } },
   location: { hash: "#/" },
+  __dxbiTv: { playHash: (link) => link, playCalledOff: () => false, playRoute: (link) => { window.location.hash = link; } },
   console,
   setTimeout,
   clearTimeout,
 };
 window.window = window;
+createCoreHub(window, { setTimeout });
 vm.runInNewContext(source, window);
+// Vera: the engine waits for dx.bi's plugin (kids profiles and hidden titles); a stand-in that lets everything through, as dx.bi
+window.__dxbi = { phone: { veraVerdict: () => true, veraDecide: async () => true, veraRules: () => "", veraTitle: () => ({ block: "no" }), veraKeep: async (list) => list } };
 assert.ok(window.__dxbiEngine, "engine installed");
 assert.equal(typeof window.onCoreEvent, "function", "listens to the core before the page does");
 

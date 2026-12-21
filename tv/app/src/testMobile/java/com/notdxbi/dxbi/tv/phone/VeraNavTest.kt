@@ -1,0 +1,161 @@
+package com.notdxbi.dxbi.tv.phone
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VeraNavTest {
+    @Test
+    fun homeNeverRestoresASavedStack() {
+        // Search (or Title → cast → Library) → Home: the stack saved under Home is the one just left
+        assertFalse(veraRestoresTab("home", "home"))
+    }
+
+    @Test
+    fun otherTabsRestoreTheirStack() {
+        assertTrue(veraRestoresTab("library", "library"))
+        assertTrue(veraRestoresTab("profile", "profile"))
+        assertTrue(veraRestoresTab("search", "search"))
+    }
+
+    @Test
+    fun aRouteWithArgumentsStartsFresh() {
+        assertFalse(veraRestoresTab("search", "search?focus=true"))
+        assertFalse(veraRestoresTab("search", "search?focus=false"))
+    }
+
+    @Test
+    fun theFirstProfileDoesNotResetTheScreens() {
+        assertEquals("a" to 0, veraNavGeneration(null, "a", 0))
+        assertEquals("a" to 0, veraNavGeneration("a", "a", 0))
+    }
+
+    @Test
+    fun anotherProfileResetsTheScreens() {
+        assertEquals("b" to 1, veraNavGeneration("a", "b", 0))
+        assertEquals("a" to 2, veraNavGeneration("b", "a", 1))
+    }
+
+    @Test
+    fun noProfileInBetweenKeepsTheLastOne() {
+        // (signing out, or a switch clearing it first: the next one is still compared with the last)
+        assertEquals("a" to 3, veraNavGeneration("a", null, 3))
+        assertEquals("b" to 4, veraNavGeneration("a", "b", 3))
+    }
+
+    @Test
+    fun theFirstEpisodeShowsItsSeasonUnlessOneWasTapped() {
+        assertTrue(veraSeasonFollows(null, "tt1:1:5", seasonTapped = false))
+        // a season tapped while the page loaded stays (the bug: the next episode's season took over)
+        assertFalse(veraSeasonFollows(null, "tt1:1:5", seasonTapped = true))
+    }
+
+    @Test
+    fun aNewEpisodeShowsItsSeason() {
+        // picked, or the next one back from the player
+        assertTrue(veraSeasonFollows("tt1:1:5", "tt1:1:6", seasonTapped = true))
+        assertTrue(veraSeasonFollows("tt1:1:9", "tt1:2:1", seasonTapped = false))
+    }
+
+    @Test
+    fun theSameEpisodeOrNoneLeavesTheSeason() {
+        // (coming back to the page: the season tapped there stays)
+        assertFalse(veraSeasonFollows("tt1:1:5", "tt1:1:5", seasonTapped = true))
+        assertFalse(veraSeasonFollows("tt1:1:5", null, seasonTapped = false))
+        assertFalse(veraSeasonFollows(null, null, seasonTapped = false))
+    }
+
+    @Test
+    fun aFallbackTitlePageOpensOnItsResumeEpisodeOnlyOnce() {
+        // the back-stack entry's saved flag, as DetailScreen keeps it (rememberSaveable)
+        var consumed = false
+        fun enter(resumeVideoId: String?): String? {
+            val active = veraActiveResumeId(resumeVideoId, consumed)
+            if (active != null) consumed = true
+            return active
+        }
+        // first entry from Continue Watching's fallback: the resume episode, streams asked again
+        assertEquals("tt1:1:3", enter("tt1:1:3"))
+        // E3 finished, E4 picked; a cast search or "More like this", then Back: the entry composes again with
+        // the same nav argument, and opens as any title page (dx.bi's episode, the next-episode pick)
+        assertNull(enter("tt1:1:3"))
+        assertNull(enter("tt1:1:3"))
+    }
+
+    @Test
+    fun aPlainTitlePageHasNoResumeEpisode() {
+        assertNull(veraActiveResumeId(null, consumed = false))
+        assertNull(veraActiveResumeId(null, consumed = true))
+        assertEquals("tt9", veraActiveResumeId("tt9", consumed = false))
+    }
+
+    @Test
+    fun anotherTabSwitches() {
+        assertEquals(VeraBarTap.Switch, veraBarTap("search", "home"))
+        assertEquals(VeraBarTap.Switch, veraBarTap("profile", "search"))
+        assertEquals(VeraBarTap.Switch, veraBarTap("home", "library"))
+    }
+
+    @Test
+    fun homeTappedAgainGoesBackToTheTop() {
+        assertEquals(VeraBarTap.ScrollTop, veraBarTap("home", "home"))
+    }
+
+    @Test
+    fun libraryAndProfileTappedAgainOpenTheirSheetAndSettingsLikeSearch() {
+        // one tap on the tab showing is enough, as on Search: no double tap needed
+        assertEquals(VeraBarTap.LibrarySheet, veraBarTap("library", "library"))
+        assertEquals(VeraBarTap.OpenSettings, veraBarTap("profile", "profile"))
+        // from another tab a single tap only opens the tab
+        assertEquals(VeraBarTap.Switch, veraBarTap("library", "home"))
+        assertEquals(VeraBarTap.Switch, veraBarTap("profile", "library"))
+    }
+
+    @Test
+    fun searchTappedAgainFocusesItsBox() {
+        assertEquals(VeraBarTap.FocusSearch, veraBarTap("search", "search"))
+    }
+
+    @Test
+    fun noTabShowingNothingHappens() {
+        assertNull(veraBarTap("home", null))
+        assertNull(veraBarTap("search", null))
+    }
+
+    @Test
+    fun searchTabOpensUnfocusedAndALongPressTypes() {
+        assertEquals("search?focus=false", veraSearchTabRoute(focus = false))
+        assertEquals("search?focus=true", veraSearchTabRoute(focus = true))
+        // (a route with arguments is a fresh Search, never the saved stack)
+        assertFalse(veraRestoresTab("search", veraSearchTabRoute(false)))
+        assertFalse(veraRestoresTab("search", veraSearchTabRoute(true)))
+    }
+
+    @Test
+    fun aSecondTapOnTheSameTabWithin300msIsADoubleTap() {
+        assertFalse(veraBarDouble(null, "library", 1000))
+        assertTrue(veraBarDouble("library" to 1000L, "library", 1300))
+        assertTrue(veraBarDouble("library" to 1000L, "library", 1000))
+        assertFalse(veraBarDouble("library" to 1000L, "library", 1301))
+        assertFalse(veraBarDouble("home" to 1000L, "library", 1100))
+        // (a clock that went back is never a double tap)
+        assertFalse(veraBarDouble("library" to 1000L, "library", 900))
+    }
+
+    @Test
+    fun doubleTapsOpenLibrarysSheetAndSettings() {
+        // the first tap already switched; the second asks for the sheet, the tab on screen or not yet
+        assertEquals(VeraBarTap.LibrarySheet, veraBarTap("library", "library", double = true))
+        assertEquals(VeraBarTap.LibrarySheet, veraBarTap("library", "home", double = true))
+        assertEquals(VeraBarTap.OpenSettings, veraBarTap("profile", "profile", double = true))
+        assertEquals(VeraBarTap.OpenSettings, veraBarTap("profile", "search", double = true))
+        // Search's double tap is open, then focus; Home's is its glide to the top
+        assertEquals(VeraBarTap.FocusSearch, veraBarTap("search", "search", double = true))
+        assertEquals(VeraBarTap.FocusSearch, veraBarTap("search", "home", double = true))
+        assertEquals(VeraBarTap.ScrollTop, veraBarTap("home", "home", double = true))
+        // a pushed screen: nothing, double or not
+        assertNull(veraBarTap("library", null, double = true))
+    }
+}

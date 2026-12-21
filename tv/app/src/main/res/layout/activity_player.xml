@@ -68,7 +68,9 @@
                     android:layout_marginEnd="16dp"
                     android:layout_weight="1"
                     android:contentDescription="Seek bar"
-                    android:focusable="true" />
+                    android:focusable="true"
+                    android:nextFocusDown="@+id/ctl_play"
+                    android:nextFocusUp="@+id/ctl_back" />
 
                 <TextView
                     android:id="@+id/time_left"
@@ -170,6 +172,13 @@
                     style="@style/PlayerButton"
                     android:contentDescription="Audio"
                     android:src="@drawable/ic_audio" />
+                <!-- Vera: another stream for this episode (PlayerControls shows it when there are two or more) -->
+                <ImageButton
+                    android:id="@+id/ctl_quality"
+                    style="@style/PlayerButton"
+                    android:contentDescription="Quality"
+                    android:src="@drawable/ic_quality"
+                    android:visibility="gone" />
                 <ImageButton
                     android:id="@+id/ctl_party"
                     style="@style/PlayerButton"
@@ -181,10 +190,10 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- The menu of whichever button was pressed: subtitles, audio, speed, picture or stats -->
+    <!-- The menu of whichever button was pressed: subtitles, audio, speed, quality, picture or stats -->
     <LinearLayout
         android:id="@+id/panel"
-        android:layout_width="340dp"
+        android:layout_width="380dp"
         android:layout_height="wrap_content"
         android:layout_gravity="end|bottom"
         android:layout_marginEnd="56dp"

@@ -1,0 +1,64 @@
+name: Bug report
+description: Something in Vera doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste your Stremio auth key, API keys (TMDB, MDBList, OpenRouter, TVDB), debrid tokens or addon URLs that contain tokens.** Issues are public. Remove them from logs and screenshots too.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android phone / tablet
+        - Android TV / Google TV / Fire TV
+        - Windows
+        - iPhone / iPad
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Vera version
+      description: Shown in the app's settings, or the name of the release you downloaded.
+      placeholder: "2.38.615"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and OS version
+      placeholder: "e.g. Android 15 phone, Fire TV Stick 4K, Windows 11, iPadOS 18"
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: stock
+    attributes:
+      label: Does this also happen in stock Stremio?
+      description: Many playback problems come from an addon or the stream itself. Trying the same title in Stremio helps tell them apart.
+      options:
+        - "Yes, Stremio has the same problem"
+        - "No, it only happens in Vera"
+        - "I haven't checked"
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots or logs, with any keys or tokens removed.

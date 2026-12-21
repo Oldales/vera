@@ -25,7 +25,7 @@ import DeviceClock from "./core/DeviceClock";
 import FolderPicker from "./core/FolderPicker";
 import Downloads from "./core/Downloads";
 import { externalPlayerController } from "./controllers/externalPlayerController";
-import { offerEnhancedImport, seedBuiltInPlugin } from "./core/BuiltIn";
+import { offerEnhancedImport, seedBuiltInPlugin, cleanupLegacyVeraPlugin } from "./core/BuiltIn";
 import MpvShell from "./core/MpvShell";
 import MiniPlayer from "./core/MiniPlayer";
 import { ipcMain } from "electron";
@@ -41,11 +41,11 @@ const gotLock = app.requestSingleInstanceLock();
 const transparencyFlagPath = join(app.getPath("userData"), "transparency");
 const useStremioServiceFlagPath = join(app.getPath("userData"), "use_stremio_service_for_streaming");
 // Videos play in mpv behind a transparent window (core/MpvShell.ts), like the official Stremio app
-const mpvEnabled = MpvShell.isEnabled();
-const transparencyEnabled = existsSync(transparencyFlagPath) || mpvEnabled;
+let mpvEnabled = false;
+let transparencyEnabled = existsSync(transparencyFlagPath);
 // Native resizing breaks transparent Windows windows, covering mpv with an opaque surface.
 // The custom edge controls resize with setBounds(), which still works with native resizing off.
-const nativeResizeEnabled = process.platform !== "win32" || !transparencyEnabled;
+let nativeResizeEnabled = process.platform !== "win32" || !transparencyEnabled;
 ipcMain.on(IPC_CHANNELS.MPV_ENABLED, (event) => { event.returnValue = mpvEnabled; });
 MpvShell.setupSetting();
 const MIN_ZOOM = 0.3;
@@ -144,6 +144,16 @@ async function createWindow() {
         });
     }
     
+    // The page is never told it's out of sight (backgroundThrottling is off, for playback): dx.bi's billboard holds
+    // still while the window is minimised. Restoring to full size can come as "maximize" or "focus", not "restore".
+    let minimised = false;
+    const tellMinimised = () => {
+        if (win.isDestroyed() || win.isMinimized() === minimised) return;
+        minimised = win.isMinimized();
+        win.webContents.send(IPC_CHANNELS.WINDOW_MINIMIZED, minimised);
+    };
+    for (const event of ["minimize", "restore", "maximize", "unmaximize", "show", "focus"]) win.on(event as any, tellMinimised);
+
     // Links open in the browser (web and mail links only), and the window stays on Stremio's page
     keepOnStremio(mainWindow);
     
@@ -179,7 +189,7 @@ async function useStremioService() {
 }
 
 app.on("ready", async () => {
-    logger.info("dx.bi version: v" + Updater.getCurrentVersion());
+    logger.info("Vera version: v" + Updater.getCurrentVersion());
     logger.info("Running on NodeJS version: " + process.version);
     logger.info("Running on Electron version: v" + process.versions.electron);
     logger.info("Running on Chromium version: v" + process.versions.chrome);
@@ -188,6 +198,8 @@ app.on("ready", async () => {
     logger.info("Themes path: " + Properties.themesPath);
     logger.info("Plugins path: " + Properties.pluginsPath);
     
+    const mpvProbe = MpvShell.probeEnabledAsync();
+
     try {
         const basePath = Properties.enhancedPath;
         
@@ -204,31 +216,50 @@ app.on("ready", async () => {
         logger.error("Failed to create necessary directories: " + err);
     }
 
-    // First launch: bring Stremio Enhanced's setup over if wanted, then put the built-in dx.bi in place
+    // First launch: bring Stremio Enhanced's setup over if wanted, then put the built-in Vera plugin in place
     await offerEnhancedImport();
     seedBuiltInPlugin();
+    cleanupLegacyVeraPlugin();
     
-    if(!process.argv.includes("--no-stremio-server")) {
-        if(!await StremioService.isProcessRunning()) {
-            let platform = process.platform;
-            
-            // Windows used to ask "Stremio Service or server.js?" on first launch, and the
-            // recommended answer left people with "Streaming server is not available" when the
-            // Service installed somewhere dx.bi didn't look. Now every system runs server.js by
-            // itself; someone who chose the Service before keeps it while it's installed.
-            if(platform === "win32" && existsSync(useStremioServiceFlagPath) && await StremioService.isServiceInstalled()) {
-                await useStremioService();
-            } else if (platform === "win32" || platform === "darwin" || platform === "linux") {
-                useServerJS();
-                tellStremioWhenServerIsUp();
-            }
-        } else {
-            logger.info("Stremio Service is already running.");
-            StremioService.repairFFmpeg();
+    // Kick off streaming server probe/start concurrently before waiting on mpvProbe or window creation
+    // so Stremio Web and the streaming server initialize in parallel.
+    const startStreamingServer = () => {
+        if (process.argv.includes("--no-stremio-server")) {
+            logger.info("Launching without Stremio streaming server.");
+            return;
         }
-    } else logger.info("Launching without Stremio streaming server.");
-    
-    // setup IPC and create window
+        void (async () => {
+            try {
+                if (!await StremioService.isProcessRunning()) {
+                    const platform = process.platform;
+                    // Windows used to ask "Stremio Service or server.js?" on first launch, and the
+                    // recommended answer left people with "Streaming server is not available" when the
+                    // Service installed somewhere dx.bi didn't look. Now every system runs server.js by
+                    // itself; someone who chose the Service before keeps it while it's installed.
+                    if (platform === "win32" && existsSync(useStremioServiceFlagPath) && await StremioService.isServiceInstalled()) {
+                        await useStremioService();
+                        await tellStremioWhenServerIsUp();
+                    } else if (platform === "win32" || platform === "darwin" || platform === "linux") {
+                        await useServerJS();
+                        await tellStremioWhenServerIsUp();
+                    }
+                } else {
+                    logger.info("Stremio Service is already running.");
+                    StremioService.repairFFmpeg();
+                }
+            } catch (err) {
+                logger.error("Failed to initialize streaming server: " + err);
+            }
+        })();
+    };
+    startStreamingServer();
+
+    // Resolve mpv availability before creating the window (transparency & native resizing depend on it).
+    mpvEnabled = await mpvProbe;
+    transparencyEnabled = existsSync(transparencyFlagPath) || mpvEnabled;
+    nativeResizeEnabled = process.platform !== "win32" || !transparencyEnabled;
+
+    // setup IPC and create window immediately without blocking on StremioService.isProcessRunning().
     setupPluginSettingsAPI();
     setupPluginAlertAPI();
     createWindow();
@@ -291,6 +322,16 @@ async function tellStremioWhenServerIsUp() {
 }
 
 async function useServerJS() {
+    const fastBins = StreamingServer.getFastReadyBins();
+    if (fastBins) {
+        logger.info("Fast-starting streaming server from cached binaries...");
+        StreamingServer.start(fastBins);
+        void StreamingServer.checkServerJsUpdate().catch((err) => {
+            logger.warn("Background server.js update check failed: " + err);
+        });
+        return;
+    }
+
     // Check for server.js updates from Cargo.toml first
     await StreamingServer.checkServerJsUpdate();
 

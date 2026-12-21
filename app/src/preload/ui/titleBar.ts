@@ -12,21 +12,21 @@ export async function getTransparencyStatus(): Promise<boolean> {
     return transparencyStatusCache ?? false;
 }
 
-// The empty parts of these bars move the window: Stremio's top bar, a title page's, the player's
-const DRAG_AREAS = '#app [class*="horizontal-nav-bar"], #app [class*="player-container"] [class*="player-nav"]';
+// The empty parts of these bars move the window: Stremio's top bar, a title or catalog page's, the player's
+const DRAG_AREAS = '#vera-title nav, #vera-catalog .vc-top, #app [class*="horizontal-nav-bar"], #app [class*="player-container"] [class*="player-nav"]';
 // …but never anything in them that does something when pressed
 const INTERACTIVE = 'a, button, input, select, textarea, label, [tabindex]:not([tabindex="-1"]), [role="button"], [class*="button"], [class*="search-bar"], [class*="menu"], [class*="logo"]';
 
-export function addTitleBar(): void {
+export function addTitleBar(): boolean {
     // Once, on the page itself, above everything
-    if (!document.body || document.querySelector(SELECTORS.ROUTE_CONTAINER) === null) return;
-    if (document.body.querySelector(":scope > .title-bar")) return;
+    if (!document.body || document.querySelector(SELECTORS.ROUTE_CONTAINER) === null) return false;
+    if (document.body.querySelector(":scope > .title-bar")) return true;
 
     logger.info("Adding window controls...");
     document.body.insertAdjacentHTML("afterbegin", getTitleBarTemplate());
 
     const titleBar = document.body.querySelector(":scope > .title-bar") as HTMLElement;
-    if (!titleBar) return;
+    if (!titleBar) return false;
 
     const setMaximized = (isMax: boolean) => {
         document.body.classList.toggle("is-maximized", isMax);
@@ -54,7 +54,7 @@ export function addTitleBar(): void {
     };
 
     document.addEventListener("pointerdown", (e: PointerEvent) => {
-        if (e.button !== 0 || !dragArea(e.target)) return;
+        if (e.button !== 0 || !dragArea(e.composedPath()[0])) return;
         e.preventDefault();
         const move = (ev: PointerEvent) => ipcRenderer.send(IPC_CHANNELS.WINDOW_DRAG, "move", ev.screenX, ev.screenY);
         const end = () => {
@@ -71,7 +71,7 @@ export function addTitleBar(): void {
 
     // Double-click an empty part of a top bar: maximize or restore
     document.addEventListener("dblclick", (e: MouseEvent) => {
-        if (!dragArea(e.target)) return;
+        if (!dragArea(e.composedPath()[0])) return;
         ipcRenderer.send(IPC_CHANNELS.MAXIMIZE_WINDOW);
     }, true);
 
@@ -103,6 +103,8 @@ export function addTitleBar(): void {
 
     // In the player, the buttons hide and show with the player's own controls
     let watched: Element | null = null;
+    let playerWait: MutationObserver | null = null;
+    let watchedParentObs: MutationObserver | null = null;
     const idle = new MutationObserver(() => {
         document.body.classList.toggle("dx-player-idle", !!watched && /overlayHidden/.test(String((watched as HTMLElement).className)));
     });
@@ -110,10 +112,45 @@ export function addTitleBar(): void {
         const player = document.querySelector('#app [class*="player-container"]');
         if (player === watched) return;
         idle.disconnect();
+        watchedParentObs?.disconnect();
+        watchedParentObs = null;
         watched = player;
-        if (player) idle.observe(player, { attributes: true, attributeFilter: ["class"] });
-        else document.body.classList.remove("dx-player-idle");
+        if (player) {
+            idle.observe(player, { attributes: true, attributeFilter: ["class"] });
+            if (player.parentElement) {
+                watchedParentObs = new MutationObserver(() => {
+                    if (!watched || !watched.isConnected) syncPlayerRoute();
+                });
+                watchedParentObs.observe(player.parentElement, { childList: true });
+            }
+        } else {
+            document.body.classList.remove("dx-player-idle");
+        }
     };
-    new MutationObserver(followPlayer).observe(document.getElementById("app") || document.body, { childList: true, subtree: true });
-    followPlayer();
+    const syncPlayerRoute = () => {
+        playerWait?.disconnect();
+        playerWait = null;
+        if (!location.hash.startsWith("#/player")) {
+            idle.disconnect();
+            watchedParentObs?.disconnect();
+            watchedParentObs = null;
+            watched = null;
+            document.body.classList.remove("dx-player-idle");
+            return;
+        }
+        followPlayer();
+        if (!watched) {
+            playerWait = new MutationObserver(() => {
+                followPlayer();
+                if (watched) {
+                    playerWait?.disconnect();
+                    playerWait = null;
+                }
+            });
+            playerWait.observe(document.getElementById("app") || document.body, { childList: true, subtree: true });
+        }
+    };
+    window.addEventListener("hashchange", syncPlayerRoute);
+    syncPlayerRoute();
+    return true;
 }

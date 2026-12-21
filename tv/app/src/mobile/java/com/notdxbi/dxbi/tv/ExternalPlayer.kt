@@ -15,7 +15,8 @@ import org.json.JSONObject
  */
 object ExternalPlayer {
 
-    @Volatile private var torrent = false
+    private data class Launch(val playbackId: String, val torrent: Boolean)
+    private var pending: Launch? = null
 
     /** Where it got to when it closed: position, duration (ms) and whether it reached the end */
     class Result(val positionMs: Long, val durationMs: Long, val ended: Boolean)
@@ -61,8 +62,18 @@ object ExternalPlayer {
     /** A stream the page handed over, straight to another app */
     fun open(activity: MainActivity, json: String, launcher: ActivityResultLauncher<Intent>) {
         val stream = JSONObject(json)
-        val intent = chooser(stream) ?: return PlaybackBus.closed(0, 0, ended = false, error = "no stream address")
-        torrent = stream.optBoolean("torrent")
+        val playbackId = stream.optString("playbackId")
+        if (pending != null) {
+            Toast.makeText(activity, "Close the other video app before opening another stream there.", Toast.LENGTH_SHORT).show()
+            PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = playbackId)
+            return
+        }
+        val intent = chooser(stream)
+        if (intent == null) {
+            PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = playbackId)
+            return
+        }
+        pending = Launch(playbackId, stream.optBoolean("torrent"))
         try {
             launcher.launch(intent)
         } catch (_: Exception) {
@@ -72,9 +83,11 @@ object ExternalPlayer {
     }
 
     fun finished(data: Intent?) {
+        val launch = pending ?: return
+        pending = null
+        if (!PlaybackBus.ownsPlayback(launch.playbackId)) return
         val r = result(data)
-        if (torrent) TorrentEngine.close()
-        torrent = false
-        PlaybackBus.closed(r.positionMs, r.durationMs, r.ended, error = null)
+        if (launch.torrent) TorrentEngine.close()
+        PlaybackBus.closed(r.positionMs, r.durationMs, r.ended, error = null, playbackId = launch.playbackId)
     }
 }

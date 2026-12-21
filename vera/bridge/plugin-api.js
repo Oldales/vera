@@ -1,0 +1,290 @@
+    ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "desktop" ? { // (phone and TV: dxbi-tv.js calls these)
+    veraResolvedUrl(url) {
+      return typeof veraLink !== "undefined" && veraLink.resolved ? veraLink.resolved(url) : "";
+    },
+    veraStreamMime(url) {
+      return typeof veraLink !== "undefined" && veraLink.mime ? veraLink.mime(url) : "";
+    },
+    veraCachedLanguage(id, type) {
+      return typeof veraSearch !== "undefined" && veraSearch.cachedLanguage ? veraSearch.cachedLanguage(id, type) : undefined;
+    },
+    } : {}),
+    // (Vera, REV 131: { async: true } from a caller that doesn't hold the player up waiting, so AniSkip's times aren't
+    // cut off at 3 s; nothing found because no source answered isn't kept)
+    async skipSegments(type, metaId, videoId, opts) {
+      if (!settings.skipButtons) return [];
+      const key = String(videoId);
+      if (skip.cache.has(key)) return skip.cache.get(key);
+      const got = await skip.veraFetch({ type, metaId, videoId: key }, opts);
+      if (got.keep) skip.cache.set(key, got.segs);
+      return got.segs;
+    },
+    // dx.bi TV's Back button: closes an open hover card, keeping its title selected (true if one was open)
+    ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile" ? {
+      openTrailer: (info) => theatre.open(info),
+    } : {}),
+    partyInfo() {
+      const p = watchParty.party;
+      if (!p || !p.active) return null;
+      return { code: watchParty.prettyCode(p.code), people: [...p.peers.values()].map((x) => x.name).filter(Boolean), host: !!p.isHost() };
+    },
+    partyLeave: () => watchParty.party.leave(),
+    // (REV 145) dxbi-tv.js: the page closing a party guest's or host's player, for the problem log ("closedPlayer")
+    veraPartyNote: (code, details) => watchParty.note(code, details),
+    closeParty: () => watchParty.closePanel(),
+    findStream: (media, stillWanted, opts) => watchParty.findStream(media, stillWanted, opts),
+    quickPlayNext: () => quickPlay.next(),
+    ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "desktop" ? { // (phone and TV: dxbi-tv.js calls these)
+    // Vera: how the phone's player closed (dxbi-tv.js): kept for next time, or forgotten (section 24)
+    veraPlayed: (played, failed, opts) => { try { stats.flush(); } catch (_) { /* no stats here */ } return veraLast.closed(!!played, !!failed, opts); }, // (and the stats it counted go to the profile's other devices now: section 17b)
+    // Vera: direct resume launched a player link without phone.play (dxbi-tv.js): bind to playbackId + viewer so close refreshes veraLast
+    veraResumeGeneration: () => veraLast.accountGen,
+    // (M6) The signed-in account's id, which a direct resume carries through a page restart ("" when signed out)
+    veraResumeAccount: () => { try { return typeof cloudSync !== "undefined" && cloudSync ? String((cloudSync.auth() || {}).id || "") : ""; } catch (_) { return ""; } },
+    veraResumePlaying: (videoId, link, opts) => veraLast.trackResume(videoId, link, opts),
+    veraResumeRouteFailed: (videoId, link, viewer) => veraLast.invalidateRoute(videoId, link, viewer),
+    // Vera (L11): a route a slow streaming server hadn't ready yet: passed over for a few minutes, in memory only
+    veraResumeRouteBrief: (videoId, link, viewer) => veraLast.recordTransientRoute(videoId, link, viewer),
+    // Vera: the stream the phone's player went on to after one that couldn't play (dxbi-tv.js, REV 60): kept once it plays, as a spare is
+    veraRetried: (link) => { const item = phoneStreams && phoneStreams.items.find((x) => veraLast.key(x.st.deepLinks.player) === veraLast.key(link)); if (item) veraLast.again(item); },
+    // Vera (REV 124): the TV's player is opening [link] for [videoId] (dxbi-tv.js): which stream it is, kept for next
+    // time once it plays (the phone's title page says so itself, phone.play)
+    veraTvPlaying: (videoId, link, playback) => veraTvList?.playing(videoId, link, playback),
+    // Vera (REV 124): Vera's next-episode pick for the TV's player as for the phone's (veraNextApp)
+    veraNextTick: (timeMs, durationMs, playbackId, creditsAtSec, nextCardSec) => veraNextApp.tick(timeMs, durationMs, playbackId, creditsAtSec, nextCardSec),
+    veraNextPeek: (playbackId, opts) => veraNextApp.peek(playbackId, opts),
+    veraNextPeekAsync: (timeoutMs, opts) => veraNextApp.peekAsync(timeoutMs, opts),
+    veraNextCommit: (r) => veraNextApp.commit(r),
+    veraNextLink: (opts) => veraNextApp.link(opts),
+    veraNextLinkAsync: (timeoutMs, opts) => veraNextApp.linkAsync(timeoutMs, opts),
+    // Vera (REV 124): Stremio's own skip intro and credits (profiles.js, skipGaps) for the TV's player, which
+    // has no hash of the video to give: the core had them within 5 s of Play without one (seen on the phone)
+    veraTvSkipGaps: (route, videoId) => (settings.skipButtons && typeof veraStremio !== "undefined" ? veraStremio.skipGaps("", 0, "", route, videoId) : { none: true }),
+    // Vera: the same, but the next spare whose link answers with the file (the TV's and phone's
+    // player, through dxbi-tv.js); its label, or "" when none is left
+    // Vera: the next episode countdown for this profile ("off" when its autoplay is off; section 20)
+    veraUpNext: () => (viewers.current().veraAutoplay === "off" ? "off" : settings.upNext),
+    // Vera: who's watching (the phone player remembers its choices per profile)
+    veraViewer: () => viewers.current().id,
+    // Vera: the Stremio profile that viewer is ("": Stremio's profiles off, or a viewer of Vera's own)
+    veraViewerProfile: () => (typeof veraStremio !== "undefined" && veraStremio.on() ? viewers.current().stremioId || "" : ""),
+    // Vera: records when coreHub.resumeSync dispatched SyncLibraryWithAPI so an empty library stays in loading state
+    veraNoteLibrarySync: (id, at) => {
+      if (typeof veraSearch === "undefined") return;
+      const cur = typeof viewers !== "undefined" && viewers.current ? viewers.current() : null;
+      veraSearch.librarySyncAsked = { id: cur ? cur.stremioId : (id || undefined), at: Number(at) || Date.now() };
+    },
+    ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "desktop" ? {
+      veraTv2Finding: (on, opts) => {
+        if ((typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") && typeof VERA_TV2 !== "undefined" && VERA_TV2) {
+          if (on) return !!VERA_TV2.showFinding?.(opts);
+          VERA_TV2.hideFinding?.();
+          return true;
+        }
+        return false;
+      },
+    } : {}),
+    ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv" ? {
+      veraTv2Back: () => (typeof VERA_TV2 !== "undefined" && VERA_TV2 && typeof VERA_TV2.handleBack === "function" ? VERA_TV2.handleBack() : false),
+      veraTv2HasModal: () => (typeof VERA_TV2 !== "undefined" && VERA_TV2 && typeof VERA_TV2.hasModal === "function" ? VERA_TV2.hasModal() : false),
+    } : {}),
+    veraQuickPlayNext: async (videoId, expectedHash, { current: stillWanted, replaceWith } = {}) => {
+      // Android phone WebView also includes `dxbi-tv` in UA; scope strict videoId guard to TV only
+      const isTvOnly = IN_TV && (typeof window === "undefined" || !window.__dxbiEngine) && (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv");
+      if ((isTvOnly || replaceWith) && (!videoId || quickPlay.veraSparesVideoId !== videoId)) return "";
+      if (isTvOnly && expectedHash && location.hash !== expectedHash) return "";
+      if (typeof veraLink !== "undefined" && quickPlay.spares.length) {
+        // (those spares only: another Play meanwhile replaces them, and then this one is over)
+        const list = quickPlay.spares;
+        const from = expectedHash || location.hash;
+        const current = () => quickPlay.spares === list && (!isTvOnly || location.hash === from) && (!stillWanted || stillWanted());
+        const good = await veraLink.first(list.slice(), new Set(), current, 12000);
+        if (!current()) return "";
+        quickPlay.spares = good ? list.slice(list.indexOf(good)) : [];
+      }
+      // (P0-A #12, AdultSafetySpec nextPick: a spare goes on only if it passes the viewer's setting now against its
+      // title now, as Quality's stand-ins do. 18+ turned off mid-playback, or a title not known with 18+ off, leaves
+      // no spare to go on to. The title: the stream list's, else the player's, else looked up)
+      if (quickPlay.spares.length) {
+        const list = quickPlay.spares;
+        const first = list[0] && list[0].st && list[0].st.deepLinks ? list[0].st.deepLinks.player : "";
+        const route = veraPlayerLinkRoute(first);
+        const ofTitle = (m) => (m && typeof m === "object" && (!route || !route.metaId || !m.id || m.id === route.metaId) ? m : null);
+        let meta = ofTitle(phoneStreams ? veraReadyMeta(phoneStreams.state) : null);
+        if (!meta && typeof core === "function") {
+          const ps = await Promise.resolve().then(() => core().getState("player")).catch(() => null);
+          meta = ofTitle(ps && ps.metaItem && ps.metaItem.type === "Ready" ? ps.metaItem.content : null);
+        }
+        if (!meta && route && route.metaId && list.some((x) => veraItemAdultVerdict(x, null) === "unavailable")) {
+          meta = ofTitle(await Promise.resolve().then(() => veraAdultTitleLookup(route.type, route.metaId)).catch(() => null));
+        }
+        if (quickPlay.spares !== list || (isTvOnly && expectedHash && location.hash !== expectedHash) || (stillWanted && !stillWanted())) return "";
+        quickPlay.spares = list.filter((x) => veraItemAdultVerdict(x, meta) === "allow");
+      }
+      const veraNextItem = quickPlay.spares[0];
+      const veraLabel = quickPlay.next(replaceWith);
+      if (veraLabel && veraNextItem) veraLast.again(veraNextItem); // (Vera: section 24)
+      return veraLabel;
+    },
+    veraStreamChoices: (videoId, playing) => {
+      const ps = phoneStreams;
+      const sel = ps && ps.state && ps.state.selected;
+      if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return [];
+      const hash = (link) => (String(link).startsWith("#") ? String(link) : `#${link}`);
+      const key = (link) => String(link || "").split("?")[0];
+      const torrents = !!ps.options.torrents;
+      // (P0-A #12: only streams the viewer may play now; the 18+ switch may have changed since the list was made)
+      const veraMeta = veraReadyMeta(ps.state);
+      const usable = ps.items.filter((x) => (!x.torrent || torrents) && veraItemAdultVerdict(x, veraMeta) === "allow");
+      const now = usable.find((x) => key(hash(x.st.deepLinks.player)) === key(playing));
+      // one row per quality: the stream playing for its own, else the one Play would pick at it
+      const tiers = [...new Set(usable.map((x) => x.d.res))].filter((r) => r > 0).sort((a, b) => b - a);
+      return tiers.map((r) => {
+        const pick = now && now.d.res === r ? now : (veraPick.choose(usable.filter((x) => x.d.res === r), null, { torrents, desiredLangs: ps.options.desiredLangs }) || {}).item;
+        if (!pick || (pick !== now && !veraPick.playable(pick.d))) return null;
+        return {
+          link: hash(pick.st.deepLinks.player),
+          label: quickPlay.label(pick.d),
+          detail: [pick.d.instant ? "Ready to play" : "", pick.d.size > 0 ? `${(pick.d.size / 1e9).toFixed(1)} GB` : "", pick.addon].filter(Boolean).join(" · "),
+          current: pick === now,
+          res: pick.d.res || 0,
+          mbps: pick.d.rate > 0 ? Math.round(pick.d.rate * 10) / 10 : 0,
+        };
+      }).filter(Boolean);
+    },
+    // Vera: the episode's streams in Best match's order, for the player to go on to when one can't play on this
+    // phone (REV 56; the Quality list has one per resolution, and the stream that worked for the owner was the
+    // fifth): ready-to-play and decodable ones first, the kinds that failed here before last (veraPick.failsHere).
+    // Only those within the viewer's Play quality, as Play's pick and its spares (REV 59: a 1080p pick that failed
+    // under a 1080p limit went on to 4K); none within it: the lowest quality listed, as Play's pick then takes.
+    veraStreamOrder: (videoId) => {
+      const ps = phoneStreams;
+      const sel = ps && ps.state && ps.state.selected;
+      if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return [];
+      const hash = (link) => (String(link).startsWith("#") ? String(link) : `#${link}`);
+      const torrents = !!ps.options.torrents;
+      // (P0-A #12: Play's backup rules, veraNamedPool, over copies the viewer may play now)
+      const veraMeta = veraReadyMeta(ps.state);
+      const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => veraPick.playable(d) : null;
+      const listed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, torrents) && veraItemAdultVerdict(x, veraMeta) === "allow"), veraPlayable);
+      if (!listed.length) return [];
+      const within = listed.filter((x) => x.d.res <= ps.options.limit);
+      const lowest = Math.min(...listed.map((x) => x.d.res));
+      let pool = within.length ? within : listed.filter((x) => x.d.res === lowest);
+      if (typeof veraLast !== "undefined" && veraLast.healthyPool) pool = veraLast.healthyPool(pool, videoId);
+      const ordered = typeof veraPick !== "undefined" && typeof veraPick.order === "function"
+        ? veraPick.order(pool, ps.options)
+        : pool.slice().sort((a, b) => veraPick.rank(b.d) - veraPick.rank(a.d));
+      // (REV 91: deduplicate identical torrent/release copies across scrapers so retries try distinct files)
+      const seen = new Set();
+      return ordered.filter((x) => {
+        const dk = typeof veraPick !== "undefined" && veraPick.dedupeKey ? veraPick.dedupeKey(x) : null;
+        if (dk && seen.has(dk)) return false;
+        if (dk) seen.add(dk);
+        return true;
+      }).slice(0, 15).map((x) => hash(x.st.deepLinks.player));
+    },
+    // Vera: how a stream did on this device, by its label (the player page, dxbi-tv.js): failed to play, or played
+    // two minutes; kept here for the picker (vera/picker/core.js, veraPick.note)
+    veraPlayNote: (text, failed) => veraPick.note(veraTraitsOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")), !!failed),
+    // Vera (REV 77/78): what each of veraStreamOrder's streams says it is (veraTraitsOf: codec, sound, 4K), by its link without
+    // the query (scoped to links when passed so only the retry queue's streams are kept), and the same read of one label
+    veraStreamTraits: (videoId, links) => {
+      const ps = phoneStreams;
+      const sel = ps && ps.state && ps.state.selected;
+      if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return {};
+      const norm = (link) => (String(link).startsWith("#") ? String(link) : `#${link}`).split("?")[0];
+      const want = Array.isArray(links) ? new Set(links.map(norm)) : null;
+      const out = {};
+      for (const x of ps.items) {
+        const link = x.st && x.st.deepLinks && x.st.deepLinks.player;
+        if (!link) continue;
+        const k = norm(link);
+        if (want && !want.has(k)) continue;
+        out[k] = (x.d && x.d.veraTraits) || [];
+      }
+      return out;
+    },
+    // Vera (REV 92): estimated or stated Mbit/s for requested stream links (for bandwidth-aware retry order)
+    veraStreamRates: (videoId, links) => {
+      const ps = phoneStreams;
+      const sel = ps && ps.state && ps.state.selected;
+      if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return {};
+      const norm = (link) => (String(link).startsWith("#") ? String(link) : `#${link}`).split("?")[0];
+      const want = Array.isArray(links) ? new Set(links.map(norm)) : null;
+      const out = {};
+      for (const x of ps.items) {
+        const link = x.st && x.st.deepLinks && x.st.deepLinks.player;
+        if (!link) continue;
+        const k = norm(link);
+        if (want && !want.has(k)) continue;
+        if (x.d && x.d.rate > 0) out[k] = Math.round(x.d.rate * 10) / 10;
+      }
+      return out;
+    },
+    // (P0-A #6, #8, AdultSafetySpec playAnswer) One player link checked now against its own title (looked up when no
+    // page holds it): "allow" | "deny" | "unavailable"; only "allow" plays
+    veraLinkVerdict: async (link) => {
+      try { return (await veraPlayerLinkVerdict(link, { meta: phoneStreams ? veraReadyMeta(phoneStreams.state) : null })).verdict; }
+      catch (_) { return "unavailable"; }
+    },
+    veraTraitsOfLabel: (text) => veraTraitsOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
+    // (P0-A HIGH 1) What a download of [stream] keeps about itself, as phone.download's spec stores it on Android
+    // (AdultSafetySpec storedAtSave): "clean" | "adult" | "legacy" (the title isn't known: checked when connected).
+    // The iPhone's downloads keep the play payload, which carries it.
+    veraAdultStoredOf: (stream, meta) => {
+      try { return veraAdultStored(veraAdultTitleClass(meta), veraStreamAdultMarked(stream, meta)); }
+      catch (_) { return "legacy"; }
+    },
+    // Vera: the stream Quality picked, its link checked as Play's pick is (veraLink): it, else the next of
+    // the same quality this device can play whose link answers with the file; null when every one was
+    // checked and none answers; as picked when it isn't known here or the check can't run.
+    // (REV 132) exact: that stream alone (an automatic retry already has its own order), and not kept as chosen
+    veraQualityLink: async (link, { exact = false, resumedPlaybackId, current } = {}) => {
+      const ps = phoneStreams;
+      const hash = (l) => (String(l).startsWith("#") ? String(l) : `#${l}`);
+      const key = (l) => String(l || "").split("?")[0];
+      // (P0-A #8, #12: the link itself is checked against its title now, wherever it came from; a copy that doesn't
+      // name the title is never an automatic retry nor a same-quality stand-in)
+      const veraMeta = ps ? veraReadyMeta(ps.state) : null;
+      const item = ps ? ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(link)) : null;
+      if (!item) return (await veraPlayerLinkVerdict(link, { meta: veraMeta })).verdict === "allow" ? link : null;
+      if (veraItemAdultVerdict(item, veraMeta) !== "allow") return null;
+      const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => veraPick.playable(d) : null;
+      const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta) === "allow"), veraPlayable);
+      if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return null;
+      if (typeof veraLink === "undefined") return link;
+      const samePool = veraNamed.filter((x) => x !== item && x.d.res === item.d.res && veraPick.playable(x.d) && !(x.d && x.d.offTitle));
+      const same = typeof veraPick !== "undefined" && typeof veraPick.order === "function"
+        ? veraPick.order(samePool, ps.options)
+        : samePool.sort((a, b) => veraPick.rank(b.d) - veraPick.rank(a.d));
+      const good = await veraStreamPicker.probeFirst(exact ? [item] : [item, ...same], { budgetMs: 8000 });
+      if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
+      return good ? hash(good.st.deepLinks.player) : null;
+    },
+    } : {}),
+    saveYear: () => { if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile") { stats.flush(); if (!stats.data) stats.load(); statsPanel.saveYear(); } },
+    lite,
+    streamHints: (stream) => watchParty.streamHints(stream),
+    async titleColourOf(url) {
+      if (typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ === "mobile") return "";
+      if (!url || !settings.posterAccent || veraAccent() === "white") return "";
+      if (!titleColour.colours.has(url)) titleColour.colours.set(url, await titleColour.read(url));
+      return titleColour.colours.get(url);
+    },
+    closeTrailer() {
+      if (typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ === "mobile") return false;
+      if (!theatre.el) return false;
+      theatre.close();
+      return true;
+    },
+    closePreview() {
+      if (typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ === "mobile") return false;
+      if (!preview.el || !preview.el.classList.contains("is-open")) return false;
+      const card = preview.card;
+      preview.close();
+      const link = card && card.querySelector("a[href], [tabindex]");
+      if (link && keyNav.on) link.focus({ preventScroll: true });
+      return true;
+    },
+    veraEnsureCore: core,

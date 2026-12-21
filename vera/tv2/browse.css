@@ -1,0 +1,449 @@
+/* Vera TV2: Discover / Browse (Step 5) — 1280x720 CSS px (1920x1080 ÷ 1.5) */
+html.vera-tv2.vera-tv2-on-browse #app [class*="discover-container"] [class*="discover-content"] {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+html.vera-tv2.vera-tv2-on-browse #app [class*="main-nav-bars-container"] > nav[class*="horizontal-nav-bar"] {
+  background: var(--tv2-bg) !important;
+  box-shadow: 0 1px 0 var(--tv2-line) !important;
+  z-index: 90010 !important;
+}
+html.vera-tv2.vera-tv2-on-browse #app [class*="main-nav-bars-container"] > nav[class*="vertical-nav-bar"] {
+  z-index: 90011 !important;
+}
+
+.vera-tv2-browse {
+  position: fixed;
+  inset: 61px 0 0 0;
+  z-index: 90000;
+  background: var(--tv2-bg);
+  color: var(--tv2-text);
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.vera-tv2-browse .vera-tv2-dh {
+  flex: none;
+  padding: 14px 64px 10px 51px;
+  background: var(--tv2-bg);
+  z-index: 6;
+}
+.vera-tv2-browse .vera-tv2-dh .t {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.vera-tv2-browse .vera-tv2-dh .t i {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  flex: none;
+}
+.vera-tv2-browse .vera-tv2-dh h1 {
+  margin: 0;
+  font-size: 29px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+}
+.vera-tv2-browse .vera-tv2-dh .line {
+  font-size: 13.5px;
+  color: var(--tv2-t2);
+  margin: 4px 0 12px;
+}
+.vera-tv2-browse .vera-tv2-dh .bar,
+.vera-tv2-lib .vera-tv2-dh .bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.vera-tv2-browse .vera-tv2-dh .bar .sp,
+.vera-tv2-lib .vera-tv2-dh .bar .sp {
+  flex: 1;
+}
+.vera-tv2-btab {
+  position: relative;
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  font: 700 15px/1 Inter, system-ui, sans-serif;
+  color: var(--tv2-t2);
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.16s, color 0.16s;
+}
+.vera-tv2-btab.sel {
+  color: #ffffff;
+}
+.vera-tv2-btab.sel::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--tv2-red);
+}
+.vera-tv2-btab:focus {
+  background: #ffffff;
+  color: #000000;
+}
+.vera-tv2-btab:focus::after {
+  display: none;
+}
+.vera-tv2-vbtn {
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--tv2-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 700 14px/1 Inter, system-ui, sans-serif;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.16s, color 0.16s;
+}
+.vera-tv2-vbtn svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+.vera-tv2-vbtn .n {
+  background: var(--tv2-red);
+  color: var(--tv2-on-accent, #ffffff);
+  border-radius: 8px;
+  min-width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  padding: 0 5px;
+}
+.vera-tv2-vbtn:focus {
+  background: #ffffff;
+  color: #000000;
+}
+.vera-tv2-browse .cline,
+.vera-tv2-lib .cline {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--tv2-t2);
+  margin-top: 10px;
+  white-space: nowrap;
+}
+.vera-tv2-browse .dchips,
+.vera-tv2-lib .dchips {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.vera-tv2-browse .dchips::-webkit-scrollbar,
+.vera-tv2-lib .dchips::-webkit-scrollbar {
+  display: none;
+}
+.vera-tv2-vchip {
+  height: 27px;
+  padding: 0 10px 0 12px;
+  border: 0;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.08);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 12.5px/1 Inter, system-ui, sans-serif;
+  color: #e4e4e7;
+  flex: none;
+  cursor: pointer;
+  outline: none;
+}
+.vera-tv2-vchip svg {
+  width: 12px;
+  height: 12px;
+}
+.vera-tv2-vchip:focus {
+  background: #ffffff;
+  color: #000000;
+}
+.vera-tv2-browse-gridwrap {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px 51px 40px 51px;
+  scrollbar-width: none;
+}
+.vera-tv2-browse-gridwrap::-webkit-scrollbar {
+  display: none;
+}
+.vera-tv2-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 173px);
+  gap: 19px 17px;
+  contain: layout style;
+}
+.vera-tv2-gp {
+  width: 173px;
+  outline: none;
+  cursor: pointer;
+  contain: layout style;
+}
+.vera-tv2-gp .pt {
+  position: relative;
+  width: 173px;
+  height: 260px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #1c1c21;
+  transition: box-shadow 0.18s var(--tv2-ease);
+}
+.vera-tv2-gp .pt img.pp {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.vera-tv2-gp .pt .art-name {
+  position: absolute;
+  inset: 12px;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 700;
+  color: #ffffff;
+}
+.vera-tv2-gp .pt:has(img.pp) .art-name {
+  display: none;
+}
+.vera-tv2-gp .pt .ib {
+  position: absolute;
+  left: 7px;
+  top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(0, 0, 0, 0.72);
+  border-radius: 4px;
+  padding: 2px 6px 2px 3px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffffff;
+}
+.vera-tv2-gp .pt .ib i {
+  font-style: normal;
+  background: #f5c518;
+  color: #000000;
+  font-weight: 800;
+  font-size: 9px;
+  padding: 1px 3px;
+  border-radius: 2px;
+}
+.vera-tv2-gp .pt .tk {
+  position: absolute;
+  right: 7px;
+  top: 7px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #f5c518;
+  color: #000000;
+  display: grid;
+  place-items: center;
+}
+.vera-tv2-gp .pt .tk svg {
+  width: 13px;
+  height: 13px;
+}
+.vera-tv2-gp .pt .pr {
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  bottom: 8px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.25);
+}
+.vera-tv2-gp .pt .pr i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--tv2-red);
+}
+.vera-tv2-gp .ttl {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #e4e4e7;
+  margin-top: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vera-tv2-gp .yr {
+  font-size: 12px;
+  color: var(--tv2-t3);
+  margin-top: 2px;
+}
+.vera-tv2-gp:focus .pt,
+.vera-tv2-gp.vera-tv2-held .pt {
+  box-shadow: 0 0 0 3px #ffffff, 0 10px 26px rgba(0, 0, 0, 0.8);
+}
+.vera-tv2-gp:focus .ttl {
+  color: #ffffff;
+  font-weight: 700;
+}
+.vera-tv2-gridempty {
+  padding: 20px 0;
+  color: var(--tv2-t2);
+  font-size: 15px;
+}
+
+/* Dwell details card beside the poster */
+.vera-tv2-dwell {
+  position: fixed;
+  width: 360px;
+  border-radius: 11px;
+  overflow: hidden;
+  background: var(--tv2-surface);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.8), inset 0 0 0 1px var(--tv2-line);
+  z-index: 90020;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: scale(0.92);
+  transition: opacity 0.2s var(--tv2-ease), transform 0.26s var(--tv2-out);
+}
+.vera-tv2-dwell.show {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
+.vera-tv2-dwell .art {
+  position: relative;
+  height: 202px;
+  background: #000000;
+}
+.vera-tv2-dwell .art img.bgi {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.vera-tv2-dwell .art .fade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(0deg, var(--tv2-surface) 0, rgba(24, 24, 29, 0) 55%);
+}
+.vera-tv2-dwell .logo {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 10px;
+  height: 64px;
+  display: flex;
+  align-items: flex-end;
+}
+.vera-tv2-dwell .logo img {
+  max-height: 64px;
+  max-width: 226px;
+  object-fit: contain;
+  object-position: left bottom;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.8));
+}
+.vera-tv2-dwell .logo span {
+  font-size: 24px;
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1.1;
+}
+.vera-tv2-dwell .in {
+  padding: 11px 18px 15px;
+}
+.vera-tv2-dwell .ym {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: #e4e4e7;
+  margin-bottom: 8px;
+}
+.vera-tv2-dwell .ym i {
+  font-style: normal;
+  background: #f5c518;
+  color: #000000;
+  font-weight: 800;
+  font-size: 10px;
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+.vera-tv2-dwell p {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: #d4d4d8;
+  margin: 0 0 8px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.vera-tv2-dwell .gn {
+  font-size: 12px;
+  color: var(--tv2-t2);
+  margin-bottom: 10px;
+}
+.vera-tv2-dwell .hint {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--tv2-t2);
+}
+.vera-tv2-dwell .hint kbd {
+  font: 700 10.5px Inter, system-ui, sans-serif;
+  background: rgba(255, 255, 255, 0.14);
+  color: #e4e4e7;
+  border-radius: 4px;
+  padding: 2px 6px;
+  margin-right: 5px;
+}
+.vera-tv2-grp {
+  margin: 16px 0 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--tv2-t3);
+}
+.vera-tv2-hold-head {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.vera-tv2-hold-head img,
+.vera-tv2-hold-head .ph {
+  width: 60px;
+  height: 88px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #27272e;
+  flex: none;
+}
+.vera-tv2-hold-head h2 {
+  margin: 0 0 4px;
+  font-size: 19px;
+}
+.vera-tv2-hold-head span {
+  font-size: 13px;
+  color: var(--tv2-t2);
+}

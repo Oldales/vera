@@ -1,0 +1,232 @@
+name: Vera Beta
+
+# The Android phone app as "Vera Beta" and the TV app as "Vera TV Beta", built natively in Gradle (-PveraBetaBuild) directly from any branch
+# and published as a GitHub pre-release that the installed beta updates itself from: work can be tried on the
+# owner's phone without merging it to main. Released apps read only "latest", never a pre-release.
+#   - push to a branch named beta/<anything>: builds that branch
+#   - or Actions → Vera Beta → Run workflow on any branch
+on:
+  workflow_dispatch:
+  push:
+    branches: ["beta/**"]
+
+permissions:
+  contents: read
+
+# (a newer push to the same branch replaces a build still running)
+concurrency:
+  group: vera-beta-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Private ubuntu-latest runners have 7-8 GB RAM: 4g Gradle heap + 2g Kotlin daemon leaves headroom for OS/metaspace
+  CI_GRADLE_JVMARGS: "-Xmx4g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+  # Offset above historical private-repo beta run numbers so public beta versionCode & tags stay strictly greater.
+  VERA_BETA_RUN_OFFSET: "300"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      upstream: ${{ steps.v.outputs.upstream }}
+      version: ${{ steps.v.outputs.version }}
+      beta_number: ${{ steps.v.outputs.beta_number }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - id: v
+        shell: bash
+        run: |
+          upstream="v$(tr -d '[:space:]' < vera/UPSTREAM)"
+          rev=$(tr -d '[:space:]' < vera/REV)
+          version=$(node vera/version.mjs --print)
+          beta_number=$((GITHUB_RUN_NUMBER + VERA_BETA_RUN_OFFSET))
+          echo "base $upstream, Vera revision $rev -> Vera Beta $version.$beta_number from $GITHUB_REF_NAME"
+          { echo "upstream=$upstream"; echo "version=$version"; echo "beta_number=$beta_number"; } >> "$GITHUB_OUTPUT"
+
+  js-tests:
+    needs: [check]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install bundler dependencies
+        run: npm ci
+      - name: Verify Vera modules and version are in sync
+        run: |
+          node vera/sync-modules.mjs --check
+          node vera/version.mjs --check
+          node vera/build-bundles.mjs --check
+      - name: Run JS tests
+        run: |
+          npm test
+          node vera/test/dxbi-tests.mjs
+
+  android-tests:
+    needs: [check]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+      - name: Run Android unit tests
+        working-directory: tv
+        run: ./gradlew testMobileDebugUnitTest testTvDebugUnitTest -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" --build-cache --no-daemon
+
+  android-mobile:
+    needs: [check]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install bundler dependencies
+        run: npm ci
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+      # Built unsigned: the signing key is only used in "publish". Vital lint stays on build.yml.
+      - name: Build mobile beta
+        working-directory: tv
+        env:
+          VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+        run: |
+          ./gradlew assembleMobileRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" -x lintVitalMobileRelease -x lintVitalAnalyzeMobileRelease -x lintVitalReportMobileRelease --build-cache --no-daemon -PveraBetaBuild=${{ needs.check.outputs.beta_number }}
+          cp app/build/outputs/apk/mobile/release/app-mobile-universal-release-unsigned.apk ../Vera-Beta-unsigned.apk
+          cp app/build/outputs/apk/mobile/release/app-mobile-arm64-v8a-release-unsigned.apk ../Vera-Beta-arm64-v8a-unsigned.apk
+          cp app/build/outputs/apk/mobile/release/app-mobile-armeabi-v7a-release-unsigned.apk ../Vera-Beta-armeabi-v7a-unsigned.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vera-beta-mobile
+          path: |
+            Vera-Beta-unsigned.apk
+            Vera-Beta-arm64-v8a-unsigned.apk
+            Vera-Beta-armeabi-v7a-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  android-tv:
+    needs: [check]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install bundler dependencies
+        run: npm ci
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+      # Built unsigned: the signing key is only used in "publish". Vital lint stays on build.yml.
+      - name: Build TV beta
+        working-directory: tv
+        env:
+          VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+        run: |
+          ./gradlew assembleTvRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" -x lintVitalTvRelease -x lintVitalAnalyzeTvRelease -x lintVitalReportTvRelease --build-cache --no-daemon -PveraBetaBuild=${{ needs.check.outputs.beta_number }}
+          cp app/build/outputs/apk/tv/release/app-tv-universal-release-unsigned.apk ../Vera-TV-Beta-unsigned.apk
+          cp app/build/outputs/apk/tv/release/app-tv-arm64-v8a-release-unsigned.apk ../Vera-TV-Beta-arm64-v8a-unsigned.apk
+          cp app/build/outputs/apk/tv/release/app-tv-armeabi-v7a-release-unsigned.apk ../Vera-TV-Beta-armeabi-v7a-unsigned.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vera-beta-tv
+          path: |
+            Vera-TV-Beta-unsigned.apk
+            Vera-TV-Beta-arm64-v8a-unsigned.apk
+            Vera-TV-Beta-armeabi-v7a-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: [check, js-tests, android-tests, android-mobile, android-tv]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: vera-beta-mobile
+          path: out
+      - uses: actions/download-artifact@v8
+        with:
+          name: vera-beta-tv
+          path: out
+      # Signed with Vera's key here, isolated from the build jobs
+      - name: Sign the Android beta apps
+        shell: bash
+        working-directory: out
+        env:
+          KEYSTORE_B64: ${{ secrets.VERA_ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.VERA_ANDROID_KEYSTORE_PASSWORD }}
+          VERA_CERT_SHA256: 5cbc566f325372f47210281ae2b59cab39ebb28b24d2c04428472bb477f323a0
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "::error::VERA_ANDROID_KEYSTORE_B64 and VERA_ANDROID_KEYSTORE_PASSWORD must be set"; exit 1
+          fi
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/vera.jks"
+          for name in Vera-Beta Vera-Beta-arm64-v8a Vera-Beta-armeabi-v7a Vera-TV-Beta Vera-TV-Beta-arm64-v8a Vera-TV-Beta-armeabi-v7a; do
+            "$bt/zipalign" -p -f 4 "$name-unsigned.apk" "$RUNNER_TEMP/a.apk"
+            "$bt/apksigner" sign --ks "$RUNNER_TEMP/vera.jks" --ks-key-alias vera --ks-pass env:KS_PASS --key-pass env:KS_PASS --out "$name.apk" "$RUNNER_TEMP/a.apk"
+            certs=$("$bt/apksigner" verify --print-certs "$name.apk")
+            grep -qi "$VERA_CERT_SHA256" <<< "$certs" || { echo "::error::$name.apk isn't signed with Vera's key"; exit 1; }
+            rm -f "$name-unsigned.apk" "$name.apk.idsig" "$RUNNER_TEMP/a.apk"
+          done
+          rm -rf "$RUNNER_TEMP/vera.jks"
+          ls -la
+      - name: Publish the pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: beta-${{ needs.check.outputs.version }}.${{ needs.check.outputs.beta_number }}
+          UPSTREAM: ${{ needs.check.outputs.upstream }}
+        run: |
+          cd out
+          {
+            echo "Vera Beta ${TAG#beta-}: the Android phone and TV test apps, from branch \`$GITHUB_REF_NAME\` ($GITHUB_SHA), forked from dx.bi $UPSTREAM."
+            echo
+            echo "Phone: Vera-Beta.apk (or its arm64-v8a / armeabi-v7a copy). Fire TV, Android TV, Google TV: Vera-TV-Beta.apk (or its arm64-v8a / armeabi-v7a copy)."
+            echo
+            echo "Each installs beside Vera (as **Vera Beta** / **Vera TV Beta**) and updates itself from the newest beta. Not for everyone: the released apps never see it."
+          } > notes.md
+          gh release create "$TAG" Vera-Beta.apk Vera-Beta-arm64-v8a.apk Vera-Beta-armeabi-v7a.apk Vera-TV-Beta.apk Vera-TV-Beta-arm64-v8a.apk Vera-TV-Beta-armeabi-v7a.apk -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+            --title "Vera Beta ${TAG#beta-}" --notes-file notes.md
+          # (the highest 5 builds are kept, even when runs finish out of order)
+          gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName,isPrerelease \
+            --jq '[.[] | select(.isPrerelease and (.tagName | test("^beta-[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$")))] | sort_by(.tagName | split(".") | last | tonumber) | reverse | .[5:][] | .tagName' |
+            while read -r old; do gh release delete "$old" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag; done

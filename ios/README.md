@@ -1,25 +1,26 @@
-# dx.bi for iPhone
+# Vera for iOS / iPadOS
 
-dx.bi for iPhone (iOS 26 and later). For what it does and how to install it, see the [main README](../README.md#on-an-iphone).
+SwiftUI + MPVKit app for iPhone and iPad (iOS 18+, Liquid Glass on iOS 26+). Shares the same `dxbi-tv.js` + `dxbi-engine.js` WebView bridge and `dxbi.plugin.js` logic as Android phone (`vera/dist/mobile/`). See the root [AGENTS.md](../AGENTS.md).
 
-How it works:
+## Architecture (`ios/Dxbi/`)
 
-- Like dx.bi for Android phones, it runs Stremio's web app (web.stremio.com) out of sight, in a `WKWebView` kept in the window, with the same scripts: `tv/app/src/main/assets/dxbi-tv.js`, `tv/app/src/mobile/assets/dxbi-engine.js` and the dx.bi plugin at the repository root, bundled at build time. Its identity includes `dxbi-tv/<version> dxbi-ios`, so the plugin runs as it does in the TV and phone apps.
-- `Engine/Page.swift` hosts the page. A WKWebView can only post messages, so the page gets a stand-in for Android's `DxbiTV` bridge that answers from what the app wrote into it (settings, the plugin, the player's state) and posts the rest. There's no `torrentUrl`: an iPhone can't download torrents itself, so they need a streaming server on the network.
-- `Engine/Stremio.swift` is Stremio as the screens see it, through `dxbi-engine.js`, as Android's `phone/Stremio.kt` is. The screens (`UI/`) are SwiftUI with Liquid Glass.
-- Playing goes through Stremio's player route and `dxbi-tv.js`'s handoff, as on Android. The player (`Player/`) is mpv through MPVKit (Streamyfin's GPL build, whose AVFoundation video output makes picture-in-picture possible), presented in its own sideways screen (`PlayerHost`), with lock screen controls, downloads (`Downloads`, a background `URLSession`) and other players (`OtherApp`: Infuse, VLC, Outplayer, SenPlayer).
-- `Engine/Updates.swift` offers new releases of the repository the app was built from (`DXBI_UPDATE_REPO`), opening the release page for the IPA.
+- **`Engine/`:** `Page.swift` hosts the hidden `WKWebView` pointing at `https://vera-web-cxg.pages.dev/` with a JS bridge matching Android's `DxbiTV` / `__veraBridge` contract (`vera/bridge/contract.js`); `Stremio.swift` and `Models.swift` expose reactive state to SwiftUI; `Updates.swift` checks `Oldales/vera` releases once a day for `Vera-iOS.ipa`.
+- **`Player/`:** `MPV.swift` (MPVKit with AVFoundation video output for Picture-in-Picture), `Playback.swift`, `PlayerHost.swift`, `Downloads.swift` (background `URLSession`), and `OtherApp.swift` (Infuse, VLC, Outplayer, SenPlayer). Because iOS cannot run a local torrent engine, torrents require a Stremio streaming server on the network or debrid streams.
+- **`UI/`:** Native SwiftUI views including `VeraWho.swift` ("Who's watching?") and `VeraSyncVault.swift` (encrypted API-key sync).
 
 ## Building
 
-There's no Xcode project in git: [XcodeGen](https://github.com/yonaskolb/XcodeGen) makes it from `project.yml`. On a Mac with Xcode 26:
+The Xcode project is generated from `ios/project.yml` using [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```sh
+# From repo root: build the mobile JS bundle into vera/dist/mobile/
+npm ci
+node vera/build-bundles.mjs --target mobile
+
+# On macOS with Xcode & XcodeGen
 cd ios
 xcodegen generate
 open Dxbi.xcodeproj
 ```
 
-GitHub Actions builds it on every push that touches the app (`.github/workflows/ios.yml`) and keeps an unsigned `dxbi.ipa` as the run's artifact; publishing a release attaches it to the release. It needs no signing key: SideStore, AltStore and Sideloadly sign the IPA with the user's own Apple ID when they install it. When GitHub's Apple-chip Macs are all busy, run the workflow by hand with `macos-15-intel`.
-
-The app's version is the dx.bi plugin's, as the Android apps' is.
+CI (`.github/workflows/build.yml`) builds an unsigned `Vera-iOS.ipa` with `MARKETING_VERSION` computed from `vera/UPSTREAM` + `vera/REV` (`ios/project.yml` intentionally keeps a static version so CI's SPM cache stays warm). Sideload via SideStore, AltStore, or Sideloadly.

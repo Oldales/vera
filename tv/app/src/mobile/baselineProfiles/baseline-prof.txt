@@ -1,0 +1,27 @@
+# Vera mobile baseline profile rules: hot startup, navigation, billboard, bar, search, library, detail & playback paths.
+HSPLcom/notdxbi/dxbi/tv/VeraApplication**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/diagnostics/VeraHttp**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/MainActivity**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/Phone**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/Engine**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/Downloads**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/PlayerActivity**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/playback/VeraPlayback**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/Stremio**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ModelsKt**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/Title**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/Continue**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/PhoneAppKt**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/HomeScreenKt**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/ComponentsKt**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/home/VeraBillboard**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/home/VeraLogoPick**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/shared/VeraBar**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/shared/VeraLook**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/detail/VeraFilmPage**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/detail/VeraDetail**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/detail/VeraSeriesPage**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/search/VeraSearch**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/search/Search**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/library/VeraLibrary**;->**(**)**
+Lcom/notdxbi/dxbi/tv/**;

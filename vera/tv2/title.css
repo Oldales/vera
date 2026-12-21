@@ -1,0 +1,534 @@
+/* Vera TV2: Title pages (Step 4). dx/tv.html's title page (1920x1080) at 1280x720 CSS px: every size ÷ 1.5.
+   Left edge 51px (77 ÷ 1.5, in line with the VERA wordmark). Stremio's own detail page stays mounted underneath. */
+.vera-tv2-title {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  overflow: hidden;
+  background: #000;
+  color: var(--tv2-text, #f4f4f5);
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+}
+/* the shared header stays above the page; solid once the shelves are under it */
+html.vera-tv2-title-on #app nav[class*="horizontal-nav-bar"] {
+  position: fixed !important;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 9001 !important;
+  transition: background-color 0.3s, box-shadow 0.3s;
+}
+html.vera-tv2-title-on #app nav[class*="horizontal-nav-bar"].solid {
+  background: var(--tv2-bg, #0b0b0d) !important;
+  box-shadow: 0 1px 0 var(--tv2-line, rgba(255, 255, 255, 0.08));
+  transition: none;
+}
+
+/* backdrop: picture on the right, fading into black; GPU-composited scrim crossfade under the shelves */
+.vera-tv2-title .vt-bg { position: absolute; inset: 0; pointer-events: none; contain: strict; }
+.vera-tv2-title .vt-tint {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(70% 70% at 15% 30%, rgba(80, 80, 96, 0.5) 0, transparent 70%), #000;
+  transition: opacity 0.28s var(--tv2-out);
+}
+.vera-tv2-title .vt-tint::after { content: ""; position: absolute; inset: 0; background: rgba(0, 0, 0, 0.35); }
+.vera-tv2-title .vt-bd {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 1000px;
+  height: 720px;
+  object-fit: cover;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 40%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 40%);
+  transform: translateZ(0);
+  transition: opacity 0.28s var(--tv2-out);
+}
+.vera-tv2-title .vt-fade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.75) 0, rgba(0, 0, 0, 0.5) 30%, transparent 60%),
+    linear-gradient(0deg, #000 0, rgba(0, 0, 0, 0.82) 30%, transparent 62%);
+}
+.vera-tv2-title .vt-fade::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(11, 11, 13, 0.48);
+  opacity: 0;
+  transition: opacity 0.28s var(--tv2-out);
+}
+.vera-tv2-title.shelves .vt-bd { filter: blur(10px); opacity: 0.24; }
+.vera-tv2-title.shelves .vt-tint { opacity: 0.32; }
+.vera-tv2-title.shelves .vt-fade::after { opacity: 1; }
+html.vera-tv2-reduce-motion .vera-tv2-title.shelves .vt-bd { filter: none; opacity: 0.18; }
+html[data-dx-lite] .vera-tv2-title.shelves .vt-bd { filter: none; opacity: 0.18; }
+
+/* the page scrolls shelf by shelf under the header */
+.vera-tv2-title .vt-scroll { position: absolute; inset: 0; overflow: hidden; }
+.vera-tv2-title .vt-inner { position: relative; padding-top: 83px; }
+.vera-tv2-title .vt-spacer { height: 373px; }
+
+/* Title page's own TV2 header bar (always above the overlay, solid when scrolled into shelves) */
+.vera-tv2-title .vt-nav {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 61px;
+  z-index: 20;
+  padding: 0 64px 0 51px;
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0) 100%);
+  transition: background-color 0.28s var(--tv2-ease), box-shadow 0.28s var(--tv2-ease);
+}
+.vera-tv2-title.shelves .vt-nav {
+  background: var(--tv2-bg, #0b0b0d);
+  box-shadow: 0 1px 0 var(--tv2-line, rgba(255, 255, 255, 0.08));
+  transition: none;
+}
+.vera-tv2-title .vt-wm {
+  font: 30px/1 'Bebas Neue', Impact, sans-serif;
+  color: var(--tv2-red, #e50914);
+  letter-spacing: 2px;
+  user-select: none;
+}
+.vera-tv2-title .vt-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.vera-tv2-title .vt-tab {
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 17px;
+  background: transparent;
+  color: #d4d4d8;
+  font: 600 14.5px/1 Inter, system-ui, sans-serif;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.16s, color 0.16s;
+}
+.vera-tv2-title .vt-tab:focus,
+.vera-tv2-title .vt-tab:hover {
+  background: #ffffff;
+  color: #000000;
+}
+.vera-tv2-title .vt-nav-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.vera-tv2-title .vt-nav-btn {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #e8e8ea;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.16s, color 0.16s;
+}
+.vera-tv2-title .vt-nav-btn svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+}
+.vera-tv2-title .vt-nav-btn:focus,
+.vera-tv2-title .vt-nav-btn:hover {
+  background: #ffffff;
+  color: #000000;
+}
+.vera-tv2-title .vt-nav-av {
+  position: relative;
+  width: 31px;
+  height: 31px;
+  border: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  font: 700 13.5px/1 Inter, system-ui, sans-serif;
+  cursor: pointer;
+  outline: none;
+  transition: box-shadow 0.16s, transform 0.16s var(--tv2-out);
+}
+.vera-tv2-title .vt-nav-av img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.vera-tv2-title .vt-nav-av:focus,
+.vera-tv2-title .vt-nav-av:hover {
+  box-shadow: 0 0 0 2.5px #ffffff;
+  transform: scale(1.08);
+}
+
+/* the top: logo sitting on the facts line, facts, ratings, summary, credit, buttons */
+.vera-tv2-title .vt-head { padding-left: 51px; width: auto; max-width: 980px; }
+.vera-tv2-title .vt-logo { height: 120px; display: flex; align-items: flex-end; margin-bottom: 16px; }
+.vera-tv2-title .vt-logo img {
+  max-height: 120px;
+  max-width: 440px;
+  object-fit: contain;
+  object-position: left bottom;
+  filter: drop-shadow(0 3px 12px rgba(0, 0, 0, 0.6));
+}
+.vera-tv2-title .vt-name { display: none; margin: 0; font-size: 40px; line-height: 1.05; font-weight: 800; letter-spacing: -0.5px; }
+.vera-tv2-title .vt-logo.nologo .vt-name,
+.vera-tv2-title .vt-logo:not(:has(img)) .vt-name { display: block; }
+.vera-tv2-title .vt-facts {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 9px;
+  font-size: 15px;
+  color: #ececf0;
+  white-space: nowrap;
+}
+.vera-tv2-title .vt-facts .dot { width: 3px; height: 3px; border-radius: 50%; background: rgba(255, 255, 255, 0.63); flex: none; }
+.vera-tv2-title .vt-facts .cert { border: 1px solid rgba(255, 255, 255, 0.44); border-radius: 4px; padding: 0 6px; font-size: 12px; font-weight: 700; }
+.vera-tv2-title .vt-facts .vt-rel { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 600; letter-spacing: 0.1px; }
+.vera-tv2-title .vt-facts .vt-rel-amber { background: rgba(245, 185, 66, 0.15); border: 1px solid rgba(245, 185, 66, 0.36); color: #f7cf78; }
+.vera-tv2-title .vt-facts .vt-rel-neutral { background: rgba(255, 255, 255, 0.11); border: 1px solid rgba(255, 255, 255, 0.24); color: #e4e4e7; }
+.vt-rel-note { margin: 0 0 12px; padding: 9px 12px; border-radius: 8px; font-size: 13.5px; line-height: 1.35; }
+.vt-rel-note.vt-rel-amber { background: rgba(245, 185, 66, 0.13); border: 1px solid rgba(245, 185, 66, 0.32); color: #f7cf78; }
+.vt-rel-note.vt-rel-neutral { background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.18); color: #e4e4e7; }
+.vera-tv2-title .vt-ratings { display: flex; align-items: center; gap: 15px; margin-bottom: 15px; font-size: 15px; font-weight: 700; }
+.vera-tv2-title .vt-ratings span { display: flex; align-items: center; gap: 5px; }
+.vera-tv2-title .vt-ratings i { font-style: normal; font-weight: 800; font-size: 11.5px; border-radius: 3px; padding: 1px 4px; color: #000; }
+.vera-tv2-title .vt-ratings .ib { background: #f5c518; }
+.vera-tv2-title .vt-ratings .rt { background: #ff7454; }
+.vera-tv2-title .vt-ratings .mc { background: #66cc33; }
+.vera-tv2-title .vt-ratings .tm { background: linear-gradient(90deg, #90cea1, #01b4e4); }
+.vera-tv2-title .vt-desc {
+  max-width: 587px;
+  margin: 0 0 7px;
+  font-size: 16px;
+  line-height: 1.45;
+  color: #e4e4e7;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.vera-tv2-title .vt-credit { margin-bottom: 20px; font-size: 13.5px; color: #b8b8c0; }
+.vera-tv2-title .vt-credit b { color: #fff; font-weight: 500; }
+.vera-tv2-title .vt-actions { display: flex; align-items: flex-start; gap: 16px; }
+.vera-tv2-title .vt-f { outline: none; cursor: pointer; }
+.vera-tv2-title .vt-play {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 9px;
+  height: 48px;
+  min-width: 220px;
+  width: auto;
+  padding: 0 26px;
+  border-radius: 24px;
+  background: #fff;
+  color: #111;
+  font-size: 16.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: transform 0.16s var(--tv2-out), box-shadow 0.16s;
+}
+.vera-tv2-title .vt-play svg { width: 19px; height: 19px; flex: none; }
+.vera-tv2-title .vt-play .sm { font-weight: 400; color: #444; font-size: 14px; }
+.vera-tv2-title .vt-play:is(.on, :focus) { box-shadow: 0 0 0 3px #000, 0 0 0 6px #fff; transform: scale(1.03); }
+.vera-tv2-title .vt-rnd {
+  width: 84px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.15;
+  color: #d8d8de;
+  text-align: center;
+}
+.vera-tv2-title .vt-rnd .c {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  transition: background-color 0.18s, color 0.18s;
+}
+.vera-tv2-title .vt-rnd .c svg { width: 20px; height: 20px; }
+.vera-tv2-title .vt-rnd:is(.on, :focus) { color: #fff; }
+.vera-tv2-title .vt-rnd:is(.on, :focus) .c { background: #fff; color: #111; }
+.vera-tv2-title .vt-wait .vt-loading { padding-top: 190px; font-size: 18px; color: #b8b8c0; }
+
+/* shelves */
+.vera-tv2-title .vt-sec { position: relative; padding-top: 31px; contain: layout style; }
+.vera-tv2-title .vt-sech { display: flex; align-items: baseline; padding-left: 51px; margin-bottom: 5px; }
+.vera-tv2-title .vt-sech h2 { margin: 0; font-size: 19.5px; font-weight: 700; }
+.vera-tv2-title .vt-sech span { margin-left: 11px; font-size: 13px; color: #b8b8c0; }
+.vera-tv2-title .vt-track {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 7px 51px 11px;
+  overflow: hidden;
+  contain: layout style;
+}
+.vera-tv2-title .vt-track > .vt-f { flex: none; position: relative; }
+.vera-tv2-title .art-name {
+  position: absolute;
+  inset: 11px;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font-size: 17px;
+  font-weight: 750;
+  line-height: 1.18;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+/* Seasons: posters, the chosen season in red, the selected one ringed white */
+.vera-tv2-title .vt-season { width: 173px; height: 260px; border-radius: 6px; overflow: hidden; background: #1a1a1a; contain: layout style; }
+.vera-tv2-title .vt-season img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.vera-tv2-title .vt-season:has(img) .art-name { display: none; }
+.vera-tv2-title .vt-season .sn {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 27px 12px 11px;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.85), transparent);
+  font-size: 15px;
+  font-weight: 700;
+}
+.vera-tv2-title .vt-season.sel::after { content: ""; position: absolute; inset: 0; border-radius: 6px; box-shadow: inset 0 0 0 3px var(--tv2-red, #e50914); }
+.vera-tv2-title .vt-season:is(.on, :focus) { box-shadow: 0 0 0 3px #fff; }
+
+/* Episodes: picture with E#, progress and watched tick; title, length, summary under it */
+.vera-tv2-title .vt-ep { width: 320px; border-radius: 7px; contain: layout style; }
+.vera-tv2-title .vt-ep .im {
+  position: relative;
+  width: 320px;
+  height: 180px;
+  border-radius: 6px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(rgba(12, 12, 16, 0.86), rgba(12, 12, 16, 0.95)), var(--episode-bg) center / cover, #1a1a1a;
+}
+.vera-tv2-title .vt-ep .im img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.vera-tv2-title .vt-ep .im:has(img) .placeholder { display: none; }
+.vera-tv2-title .vt-ep .placeholder { font-size: 21px; font-weight: 700; color: #e4e4e7; }
+.vera-tv2-title .vt-ep .en { position: absolute; left: 0; top: 0; padding: 3px 9px 5px; border-radius: 0 0 7px 0; background: rgba(0, 0, 0, 0.8); font-size: 12px; font-weight: 700; }
+.vera-tv2-title .vt-ep .pr { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255, 255, 255, 0.22); }
+.vera-tv2-title .vt-ep .pr i { display: block; height: 100%; background: var(--tv2-red, #e50914); }
+.vera-tv2-title .vt-ep .tk { position: absolute; right: 7px; top: 7px; width: 20px; height: 20px; border-radius: 50%; background: #f5c518; color: #000; display: grid; place-items: center; }
+.vera-tv2-title .vt-ep .tk svg { width: 13px; height: 13px; }
+.vera-tv2-title .vt-ep.watched .im img { filter: brightness(0.5); }
+.vera-tv2-title .vt-ep .t { padding: 8px 2px 1px; font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vera-tv2-title .vt-ep .m { padding: 0 2px; font-size: 12px; color: #b8b8c0; }
+.vera-tv2-title .vt-ep .d {
+  padding: 4px 2px 0;
+  font-size: 12px;
+  color: #9a9aa2;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.vera-tv2-title .vt-ep:is(.on, :focus) .im { box-shadow: 0 0 0 3px #fff; }
+
+/* Network / Production */
+.vera-tv2-title .vt-brand {
+  height: 43px;
+  min-width: 133px;
+  padding: 0 20px;
+  border-radius: 8px;
+  border: 1.5px solid rgba(255, 255, 255, 0.31);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font: 16px Georgia, serif;
+  letter-spacing: 2px;
+  color: #fff;
+}
+.vera-tv2-title .vt-brand img { max-height: 22px; max-width: 70px; object-fit: contain; filter: brightness(0) invert(1); }
+.vera-tv2-title .vt-brand:is(.on, :focus) { background: #fff; color: #111; border-color: #fff; }
+.vera-tv2-title .vt-brand:is(.on, :focus) img { filter: brightness(0); }
+
+/* Cast & Crew */
+.vera-tv2-title .vt-cast { width: 120px; padding: 7px 0; border-radius: 12px; text-align: center; }
+.vera-tv2-title .vt-cast .ph {
+  position: relative;
+  width: 100px;
+  height: 100px;
+  margin: 0 auto 8px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: #3a4a5c;
+  font-size: 29px;
+  font-weight: 700;
+  color: #fff;
+}
+.vera-tv2-title .vt-cast .ph img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.vera-tv2-title .vt-cast .n { font-size: 13.5px; font-weight: 700; }
+.vera-tv2-title .vt-cast .c { font-size: 11.5px; color: var(--tv2-t2, #a1a1aa); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
+.vera-tv2-title .vt-cast:is(.on, :focus) { background: rgba(255, 255, 255, 0.08); }
+.vera-tv2-title .vt-cast:is(.on, :focus) .ph { box-shadow: 0 0 0 3px #fff; }
+
+/* Trailers & Extras */
+.vera-tv2-title .vt-vid { width: 320px; }
+.vera-tv2-title .vt-vid .im { position: relative; width: 320px; height: 180px; border-radius: 6px; overflow: hidden; background: #1a1a1a; }
+.vera-tv2-title .vt-vid .im img { width: 100%; height: 100%; object-fit: cover; }
+.vera-tv2-title .vt-vid .pcx {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  margin: -24px 0 0 -24px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  display: grid;
+  place-items: center;
+}
+.vera-tv2-title .vt-vid .pcx svg { width: 21px; height: 21px; margin-left: 3px; }
+.vera-tv2-title .vt-vid .t { padding: 8px 2px 1px; font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vera-tv2-title .vt-vid .m { padding: 0 2px; font-size: 12px; color: #b8b8c0; }
+.vera-tv2-title .vt-vid:is(.on, :focus) .im { box-shadow: 0 0 0 3px #fff; }
+
+/* Collection / Franchise shelf directly above More Like This */
+.vera-tv2-title .vt-col { width: 173px; }
+.vera-tv2-title .vt-col .im {
+  position: relative;
+  width: 173px;
+  height: 260px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #1c1c21;
+  transition: box-shadow 0.18s var(--tv2-out), transform 0.18s var(--tv2-out);
+}
+.vera-tv2-title .vt-col .im img.pp { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.vera-tv2-title .vt-col .im .art-name {
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  bottom: 9px;
+  display: none;
+  font-size: 15px;
+  font-weight: 700;
+}
+.vera-tv2-title .vt-col .im.no-art .art-name,
+.vera-tv2-title .vt-col .im:not(:has(img.pp)) .art-name { display: block; }
+.vera-tv2-title .vt-col.cur .im { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.55); }
+.vera-tv2-title .vt-col .t { padding: 8px 2px 1px; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vera-tv2-title .vt-col .m { padding: 0 2px; font-size: 12.5px; color: #b8b8c0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vera-tv2-title .vt-col .m.up { color: #f5a524; font-weight: 600; }
+.vera-tv2-title .vt-col:is(.on, :focus) .im { box-shadow: 0 0 0 3px #fff, 0 11px 27px rgba(0, 0, 0, 0.8); }
+
+/* More Like This: Home's posters, the selected one opening wide with its picture and logo */
+.vera-tv2-title .vt-poster {
+  width: 173px;
+  height: 260px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #1c1c21;
+  contain: layout style;
+  transition: width 0.28s var(--tv2-out);
+}
+.vera-tv2-title .vt-poster img.pp,
+.vera-tv2-title .vt-poster img.pb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: opacity 0.26s; }
+.vera-tv2-title .vt-poster img.pb { opacity: 0; }
+.vera-tv2-title .vt-poster img.lg {
+  position: absolute;
+  left: 16px;
+  bottom: 19px;
+  max-width: 200px;
+  max-height: 67px;
+  object-fit: contain;
+  object-position: left bottom;
+  opacity: 0;
+  transition: opacity 0.26s 0.08s;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.8));
+}
+.vera-tv2-title .vt-poster .nm { position: absolute; left: 9px; right: 9px; bottom: 9px; display: none; font-size: 15px; font-weight: 700; }
+.vera-tv2-title .vt-poster .nm small { font-weight: 400; color: #c8c8d0; }
+.vera-tv2-title .vt-poster:not(:has(img.pp)) .nm { display: block; }
+.vera-tv2-title .vt-poster:is(.on, :focus) { width: 462px; box-shadow: 0 0 0 3px #fff, 0 11px 27px rgba(0, 0, 0, 0.8); z-index: 2; }
+.vera-tv2-title .vt-poster:is(.on, :focus):has(img.pb) img.pb { opacity: 1; }
+.vera-tv2-title .vt-poster:is(.on, :focus):has(img.pb) img.pp { opacity: 0; }
+.vera-tv2-title .vt-poster:is(.on, :focus) img.lg { opacity: 1; }
+.vera-tv2-title .vt-poster:is(.on, :focus):not(:has(img.lg)) .nm { display: block; left: 16px; bottom: 19px; font-size: 21px; }
+.vera-tv2-title .vt-f.vera-tv2-held { box-shadow: 0 0 0 3px #fff; }
+
+/* the windows opened from this page (Streams, More, Reviews, Info & Credits, Share, Hide, cast, hold menus) */
+.vt-win .vera-tv2-sheet { max-width: 454px; }
+.vt-win.vt-streams .vera-tv2-sheet { width: 454px; }
+.vt-win.vt-reviews .vera-tv2-sheet,
+.vt-win.vt-credits .vera-tv2-sheet,
+.vt-win.vt-castinfo .vera-tv2-sheet { width: 420px; }
+.vt-win.vt-hold .vera-tv2-sheet { width: 360px; }
+.vt-win .vera-tv2-row small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 300px; }
+.vt-win .vt-facts-list { display: flex; flex-direction: column; gap: 2px; margin: 0 0 12px; }
+.vt-win .vt-facts-list > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  color: #c8c8c8;
+  outline: none;
+}
+.vt-win .vt-facts-list > div b { color: #fff; font-weight: 600; text-align: right; }
+.vt-win .vt-facts-list > div:focus { background: rgba(255, 255, 255, 0.1); }
+.vt-win .vt-quote,
+.vt-win .vt-bio { padding: 6px 8px; border-radius: 8px; outline: none; }
+.vt-win .vt-quote:focus,
+.vt-win .vt-bio:focus { background: rgba(255, 255, 255, 0.08); }
+.vt-win .vt-link {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  font: 500 14px/1.35 ui-monospace, Menlo, Consolas, monospace;
+  color: #fff;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+.vt-win .vt-link:focus { box-shadow: 0 0 0 2px #fff; }
+.vt-win .vt-wait-line { color: #a1a1aa; }
+.vt-more .vera-tv2-sheet .vera-tv2-row { margin-bottom: 3px; padding: 10px 13px; font-size: 15px; background: none; }
+.vt-more .vera-tv2-sheet .vera-tv2-row:focus { background: #fff; }
+
+html.vera-tv2-reduce-motion .vera-tv2-title *,
+html.vera-tv2-reduce-motion .vera-tv2-title *::before,
+html.vera-tv2-reduce-motion .vera-tv2-title *::after,
+html[data-dx-lite] .vera-tv2-title *,
+html[data-dx-lite] .vera-tv2-title *::before,
+html[data-dx-lite] .vera-tv2-title *::after { transition: none !important; animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .vera-tv2-title.shelves .vt-bd { filter: none; opacity: 0.18; }
+  .vera-tv2-title *,
+  .vera-tv2-title *::before,
+  .vera-tv2-title *::after { transition: none !important; animation: none !important; }
+}

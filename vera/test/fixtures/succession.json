@@ -1,0 +1,430 @@
+{
+ "note": "Synthetic addon answer for Succession S1 E1 and E2, shaped like a debrid aggregator's stream list (names, descriptions, file names and binge groups; no links). Addon, scraper and release-group names are made up.",
+ "lists": {
+  "tt7660850:1:1": [
+   {
+    "name": "⚡ FHD       \n⌜ʙʟᴜʀᴀʏ⌟    \n◆◆◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DTS-HD MA  🎧  5.1 \n📦  7.25 GB · 15.8 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|BluRay|debrid",
+     "filename": "Succession.S01E01.Celebration.1080p.BluRay.Dts-HDMa5.1.AVC-Gerenuk.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ʙʟᴜʀᴀʏ⌟    \n◆◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DTS  🎧  5.1 \n🗃️  4.69 GB · 10.2 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|BluRay|debrid",
+     "filename": "Succession.S01E01.1080p.BluRay.x264-Quokka.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ʙʟᴜʀᴀʏ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  5.1 \n🗃️  4.35 GB · 9.4 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper C\n🔊  🇬🇧 · 🇷🇺  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|BluRay|debrid",
+     "filename": "Succession.S01E01.BDRip.1080p.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ʀᴇᴍᴜx⌟    \n◆◆◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DTS-HD MA  🎧  5.1 \n🗃️  12.5 GB · 27.1 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|BluRay REMUX|debrid",
+     "filename": "Succession.S01E01.Celebration.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-NOGRP.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆⬖◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  5.1 \n📦  6.33 GB · 13.7 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|WEB-DL|debrid",
+     "filename": "Succession S01E01 1080p AMZN WEB-DL DDP5 1 H 264-NTb.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆⬖◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  5.1 \n📦  6.29 GB · 13.7 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper D\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|WEB-DL|debrid",
+     "filename": "Succession.S01E01.1080p.WEB.H264-Uakari.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆⬖◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  2.0 · 5.1 \n🗃️  3.86 GB · 8.75 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇵🇱  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|WEB-DL|debrid",
+     "filename": "Succession.S01E01.Celebration.MULTi.1080p.HMAX.WEB-DL.DD2.0.H264-Potoo.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  5.1 \n🗃️  1.99 GB · 4.34 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇫🇷  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|WEB-DL|debrid",
+     "filename": "Succession.S01E01.MULTi.1080p.HMAX.WEB.H264-Hoopoe.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+ · DD  🎧  5.1 \n📦  6.5 GB · 14 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇷🇺  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|WEB-DL|debrid",
+     "filename": "Succession.S01E01.1080p.TVShows.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  5.1 \n📦  6.37 GB · 14.3 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇷🇺  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|WEB-DL|debrid",
+     "filename": "Succession.S01E01.Celebration.1080p.AMZN.WEB-DL.DD5.1.H.264.Fossa.PAL.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  2.0 · 5.1 \n📦  4.14 GB · 9.01 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper C\n🔊  🇬🇧 · 🇪🇸  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|WEB-DL|debrid",
+     "filename": "Succession.S01E01.2018.WEB-DL.1080p-Dual-Lat.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙʀɪᴘ⌟    \n◆◆⬖◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  5.1 \n🗃️  6.33 GB · 3.35 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper D\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|WEBRip|debrid",
+     "filename": "Succession.S01E01.Celebration.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙʀɪᴘ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  5.1 \n📦  6.72 GB · 14.5 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B\n🔊  🇬🇧 · 🇷🇺  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|WEBRip|debrid",
+     "filename": "Succession.s01e01.HD1080p.WEBRip.Rus.Eng.Tamarin.tv.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  AAC  🎧  2.0 \n📦  2.54 GB · 5.52 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|debrid",
+     "filename": "Succession.2018.S01E01.BD1080P.X264.AAC.English.CHS-ENG.Quoll.mp4"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  AAC  🎧  2.0 \n📦  1.45 GB · 3.28 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B\n🔊  🇬🇧 · 🇹🇭  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|debrid",
+     "filename": "SUCCESSION S1 01_ CELEBRATION.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  5.1 \n🗃️  1.93 GB · 4.16 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|1080p|debrid",
+     "filename": "Succession S01E01.mp4"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆◆◆ ",
+    "description": "🎞️  HEVC  🎥  HDR10 · DV · 10bit  \n🎵  Atmos · DD+  🎧  5.1 \n📦  10 GB · 21.8 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper E\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|2160p|WEB-DL|debrid",
+     "filename": "Succession S01E01 Celebration 2160p MAX WEB-DL DD 5 1 Atmos DoVi HDR H 265-playWEB.mkv"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆⬖◇ ",
+    "description": "🎞️  HEVC  \n🎵  Atmos · DD+  🎧  5.1 \n📦  7.06 GB · 15.4 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|2160p|WEB-DL|debrid",
+     "filename": "Succession S01E01 Celebration 2160p AMZN WEB-DL DDP5 1 Atmos H 265-Bilby.mkv"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆⬖◇ ",
+    "description": "🎞️  HEVC  🎥  HDR10 · DV · 10bit  \n🎵  Atmos · DD+  🎧  5.1 \n🗃️  10.1 GB · 21.9 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|2160p|WEB-DL|debrid",
+     "filename": "Succession.S01E01.2160p.MAX.WEB-DL.DDPA5.1.HDR.DV.HEVC-Jerboa.mkv"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆⬖◇ ",
+    "description": "🎞️  HEVC  🎥  HDR10 · DV  \n🎵  Atmos · DD+ · DD  🎧  5.1 \n📦  10.6 GB · 22.9 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇷🇺  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|2160p|WEB-DL|debrid",
+     "filename": "Succession.S01E01.2160p.MAX.WEB-DL.DDPA5.1.HDR.DV.HEVC.Narwhal.mkv"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆⬖◇ ",
+    "description": "🎞️  HEVC  🎥  HDR10 · DV  \n🎵  Atmos · DD+  🎧  5.1 \n📦  10.3 GB · 22.5 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B\n🔊  🇬🇧 · 🇫🇷  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|2160p|WEB-DL|debrid",
+     "filename": "Succession (2018) - S01E01 - Celebration [WEBDL-2160p][DV HDR10][EAC3 Atmos 5.1][EN+FR][x265]-Jacana.mkv"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆⬖◇ ",
+    "description": "🎞️  HEVC  🎥  HDR10 · DV  \n🎵  Atmos · DD+  🎧  5.1 \n📦  9.45 GB · 20.6 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B\n🔊  🇬🇧 · 🇫🇷  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|2160p|WEB-DL|debrid",
+     "filename": "Succession.S01E01.Celebration.MULTi.2160p.HMAX.WEB.DV.HDR.H265-Impala.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ʙʟᴜʀᴀʏ⌟    \n◆◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DTS  🎧  5.1 \n🗃️  2.84 GB · 6.19 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|720p|BluRay|debrid",
+     "filename": "Succession.S01E01.720p.BluRay.X264-Vicuna.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ʙʟᴜʀᴀʏ⌟    \n◆◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD · DTS  🎧  5.1 \n🗃️  2.33 GB · 5.06 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper C\n🔊  🇬🇧 · 🇩🇪  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|720p|BluRay|debrid",
+     "filename": "Succession.S01E01.German.DL.720p.BluRay.x264-Raccoon.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆⬖◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  5.1 \n📦  2.1 GB · 4.54 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|720p|WEB-DL|debrid",
+     "filename": "Succession S01E01 Celebration 720p AMZN WEB-DL DDP5 1 H 264-NTb.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD · AAC  🎧  2.0 \n🗃️  929 MB · 2.02 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇵🇹  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|720p|WEB-DL|debrid",
+     "filename": "Sucession.S01E01.720p.WEB-DL.x264.DUAL-Tapir.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  AAC  🎧  2.0 \n🗃️  884 MB · 1.91 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|720p|WEB-DL|debrid",
+     "filename": "Succession S01E01 Celebration.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  5.1 \n🗃️  2.15 GB · 4.83 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇷🇺  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|720p|WEB-DL|debrid",
+     "filename": "Succession.S01E01.Celebration.720p.AMZN.WEB-DL.DD5.1.H.264.Fossa.PAL.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  2.0 · 5.1 \n📦  2.04 GB · 4.64 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper C\n🔊  🇬🇧 · 🇮🇹  ",
+    "behaviorHints": {
+     "bingeGroup": "addon.example.test|720p|WEB-DL|debrid",
+     "filename": "Succession.1x01.Il.Compleanno.ITA.ENG.720p.AMZN.WEB-DLMux.H.264-Serval.mkv"
+    }
+   }
+  ],
+  "tt7660850:1:2": [
+   {
+    "name": "⚡ FHD       \n⌜ʙʟᴜʀᴀʏ⌟    \n◆◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DTS  🎧  5.1 \n🗃️  4.69 GB · 10.7 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.1080p.BluRay.x264-Quokka.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ʙʟᴜʀᴀʏ⌟    ",
+    "description": "🎞️  AVC  \n📦  6.89 GB · 15.6 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.Sht.Show.at.the.Fk.Factory.1080p.BluRay.Dts-HDMa5.1.AVC-Gerenuk.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ʀᴇᴍᴜx⌟    \n◆◆◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DTS-HD MA  🎧  5.1 \n🗃️  11.8 GB · 27 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.Sht.Show.at.the.Fk.Factory.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-NOGRP.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆⬖◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  5.1 \n📦  6.28 GB · 13.8 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession S01E02 1080p AMZN WEB-DL DDP5 1 H 264-NTb.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆⬖◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  2.0 · 5.1 \n🗃️  3.68 GB · 8.76 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇵🇱  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.Shit.Show.at.the.Fuck.Factory.MULTi.1080p.HMAX.WEB-DL.DD2.0.H264-Potoo.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  5.1 \n🗃️  1.73 GB · 3.96 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇫🇷  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.MULTi.1080p.HMAX.WEB.H264-Hoopoe.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+ · DD  🎧  5.1 \n📦  6.46 GB · 14.2 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇷🇺  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.1080p.TVShows.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  2.0 \n🗃️  2.52 GB · 5.7 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇵🇱  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02 [1080p.AMZN.WEB-DL.DD2.0.x264-Potoo][Lektor PL][Xerus][FT].mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  5.1 \n📦  6.33 GB · 14.5 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇷🇺  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.Sht.Show.at.the.Fk.Factory.1080p.AMZN.WEB-DL.DD5.1.H.264.Fossa.PAL.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙ-ᴅʟ⌟    ",
+    "description": "📦  1.44 GB · 3.25 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B\n🔊  🌎  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.1080p.MULTi.WEB-DL.Walrus.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙʀɪᴘ⌟    \n◆◆⬖◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  5.1 \n🗃️  6.28 GB · 14.2 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper F\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.Sht.Show.at.the.Fk.Factory.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⌜ᴡᴇʙʀɪᴘ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  5.1 \n📦  6.67 GB · 14.5 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B\n🔊  🇬🇧 · 🇷🇺  ",
+    "behaviorHints": {
+     "filename": "Succession.s01e02.HD1080p.WEBRip.Rus.Eng.Tamarin.tv.mkv"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  AAC  🎧  2.0 \n📦  2.24 GB · 5.12 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession.2018.S01E02.BD1080P.X264.AAC.English.CHS-ENG.Quoll.mp4"
+    }
+   },
+   {
+    "name": "⚡ FHD       \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  5.1 \n🗃️  1.89 GB · 4.16 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession S01E02.mp4"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆◆◆ ",
+    "description": "🎞️  HEVC  🎥  HDR10 · DV  \n🎵  Atmos · DD+  🎧  5.1 \n📦  9.73 GB · 22.2 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession S01E02 Sht Show at The Fk Factory 2160p MAX WEB-DL DD 5 1 Atmos DoVi HDR H 265-playWEB.mkv"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆⬖◇ ",
+    "description": "🎞️  HEVC  \n🎵  Atmos · DD+  🎧  5.1 \n📦  6.74 GB · 15.4 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession S01E02 Sht Show at the Fk Factory 2160p AMZN WEB-DL DDP5 1 Atmos H 265-Bilby.mkv"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆⬖◇ ",
+    "description": "🎞️  HEVC  🎥  HDR10 · DV · 10bit  \n🎵  Atmos · DD+  🎧  5.1 \n🗃️  9.74 GB · 22.2 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.2160p.MAX.WEB-DL.DDPA5.1.HDR.DV.HEVC-Jerboa.mkv"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆⬖◇ ",
+    "description": "🎞️  HEVC  🎥  HDR10 · DV  \n🎵  Atmos · DD+ · DD  🎧  5.1 \n📦  10.3 GB · 23 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇷🇺  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.2160p.MAX.WEB-DL.DDPA5.1.HDR.DV.HEVC.Narwhal.mkv"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆⬖◇ ",
+    "description": "🎞️  HEVC  🎥  HDR10 · DV  \n🎵  Atmos · DD+  🎧  5.1 \n📦  10 GB · 22.9 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B\n🔊  🇬🇧 · 🇫🇷  ",
+    "behaviorHints": {
+     "filename": "Succession (2018) - S01E02 - Sh-t Show at the F-k Factory [WEBDL-2160p][DV HDR10][EAC3 Atmos 5.1][EN+FR][x265]-Jacana.mkv"
+    }
+   },
+   {
+    "name": "⚡ UHD ⁴ᴷ   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆◆⬖◇ ",
+    "description": "🎞️  HEVC  🎥  HDR10 · DV  \n🎵  Atmos · DD+  🎧  5.1 \n📦  9.03 GB · 20.6 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B\n🔊  🇬🇧 · 🇫🇷  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.Sht.Show.at.the.Fk.Factory.MULTi.2160p.HMAX.WEB.DV.HDR.H265-Impala.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ʙʟᴜʀᴀʏ⌟    \n◆◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DTS  🎧  5.1 \n🗃️  2.84 GB · 6.49 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.720p.BluRay.X264-Vicuna.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆⬖◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  5.1 \n📦  2.04 GB · 4.49 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession S01E02 Sht Show at the Fk Factory 720p AMZN WEB-DL DDP5 1 H 264-NTb.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◆⬖◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+  🎧  5.1 \n📦  2 GB · 4.49 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.720p.WEB.H264-Uakari[Sifaka].mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD+ · DD  🎧  2.0 · 5.1 \n🗃️  2.13 GB · 4.68 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧 · 🇵🇹  ",
+    "behaviorHints": {
+     "filename": "Sucession.S01E02.720p.WEB-DL.x264.DUAL-Tapir.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n◆◇◇◇◇ ",
+    "description": "🎞️  AVC  \n📦  2 GB · 4.52 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper B",
+    "behaviorHints": {
+     "filename": "Succession.S01E02.720p.WEB.H264-Uakari[Tenrec].mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  AAC  🎧  2.0 \n🗃️  779 MB · 1.75 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper A\n🔊  🇬🇧  ",
+    "behaviorHints": {
+     "filename": "Succession S01E02 Sht Show at the Fk Factory.mkv"
+    }
+   },
+   {
+    "name": "⚡ 720P   \n⌜ᴡᴇʙ-ᴅʟ⌟    \n⬖◇◇◇◇ ",
+    "description": "🎞️  AVC  \n🎵  DD  🎧  2.0 · 5.1 \n🗃️  1.96 GB · 4.59 ᴹᵇᵖˢ  \n🛠️ [DB] Scraper C\n🔊  🇬🇧 · 🇮🇹  ",
+    "behaviorHints": {
+     "filename": "Succession.1x02.Casino.Nella.Fabbrica.Dei.Casini.ITA.ENG.720p.AMZN.WEB-DLMux.H.264-Serval.mkv"
+    }
+   }
+  ]
+ }
+}

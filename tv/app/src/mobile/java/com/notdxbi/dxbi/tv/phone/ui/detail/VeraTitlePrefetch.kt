@@ -1,0 +1,213 @@
+package com.notdxbi.dxbi.tv.phone.ui.detail
+
+import android.content.Context
+import android.net.ConnectivityManager
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import com.notdxbi.dxbi.tv.phone.Title
+import com.notdxbi.dxbi.tv.phone.net.AddonDescriptor
+import com.notdxbi.dxbi.tv.phone.net.VeraNet
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.notdxbi.dxbi.tv.phone.ui.veraGridPoster
+
+/**
+ * A title's page made ready while its card is on screen (README, REV 112): its About (the textless poster, logo,
+ * cast and the rest) and, on Wi-Fi, the poster and logo pictures on disk, so the page opens with them. A card on
+ * screen half a second (more on mobile data) is fetched; Home's banner and Search's top result first, a card under a
+ * finger before anything. On mobile data only the banner's title and the top result get their pictures ahead. Off screen 10 s: its fetch
+ * stops (VeraPrefetchQueue.kt). What's fetched stays: About on disk 3 days, pictures in the image cache.
+ */
+internal object VeraTitlePrefetch {
+    private const val SEEN_MS = 500L
+    private const val SEEN_METERED_MS = 1_200L
+    // (the banner's title and Search's top result: soon, but not each one typing goes through)
+    private const val LIKELY_MS = 300L
+
+    @Volatile private var app: Context? = null
+    private val titles = HashMap<String, Title>()
+    private var settledAddons: List<AddonDescriptor> = emptyList()
+    private val pressedMeta = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val queue = VeraPrefetchQueue(CoroutineScope(SupervisorJob() + Dispatchers.IO), work = ::fetch)
+
+    private fun key(t: Title) = "${t.type}:${t.id}"
+
+    /** Settled addon list for the active viewer so likely/pressed prefetches can also warm `fetchMeta`. */
+    fun setAddons(addons: List<AddonDescriptor>) {
+        synchronized(titles) { settledAddons = addons }
+    }
+
+    /** About is IMDb's titles' (Cinemeta, TMDB and TVDB look them up by IMDb id) */
+    fun eligible(t: Title) = (t.type == "movie" || t.type == "series") && t.id.startsWith("tt")
+
+    fun show(context: Context, t: Title) {
+        app = context.applicationContext
+        synchronized(titles) {
+            titles[key(t)] = t
+            if (titles.size > 400) titles.keys.retainAll { queue.state(it) != null }
+        }
+        queue.show(key(t))
+    }
+
+    fun hide(t: Title) = queue.hide(key(t))
+
+    fun want(t: Title, level: VeraPrefetchLevel) {
+        if (app == null || !eligible(t)) return
+        val k = key(t)
+        synchronized(titles) { titles.putIfAbsent(k, t) }
+        if (level == VeraPrefetchLevel.Pressed) {
+            pressedMeta.add(k)
+            if (pressedMeta.size > 64) pressedMeta.retainAll { queue.state(it) != null || it == k }
+        }
+        queue.want(k, level)
+    }
+
+    fun dwell(context: Context, level: VeraPrefetchLevel): Long = when (level) {
+        VeraPrefetchLevel.Seen -> if (metered(context)) SEEN_METERED_MS else SEEN_MS
+        VeraPrefetchLevel.Likely -> LIKELY_MS
+        VeraPrefetchLevel.Pressed -> 0L
+    }
+
+    /** Another profile or account: nothing carries over */
+    fun clear() {
+        queue.clear()
+        pressedMeta.clear()
+        synchronized(titles) {
+            titles.clear()
+            settledAddons = emptyList()
+        }
+    }
+
+    @Volatile private var meteredCachedAt = 0L
+    @Volatile private var meteredCachedValue = true
+
+    private fun metered(context: Context): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (meteredCachedAt != 0L && now - meteredCachedAt < 5_000L) return meteredCachedValue
+        val value = runCatching {
+            (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
+        }.getOrDefault(true)
+        meteredCachedValue = value
+        meteredCachedAt = now
+        return value
+    }
+
+    private suspend fun fetch(key: String, likely: Boolean): Boolean {
+        val context = app ?: return true
+        val (t, addonsSnap) = synchronized(titles) { titles[key] to settledAddons }
+        if (t == null) return true
+        val onMetered = metered(context)
+        val allowPictures = likely || !onMetered
+        // Keep mobile-data prefetch light (Pressed is also finger-down at the start of a scroll):
+        // warm addon meta on Likely always, and on Pressed only when unmetered.
+        val pressed = pressedMeta.remove(key)
+        val wantMeta = (likely || (pressed && !onMetered)) && addonsSnap.isNotEmpty()
+        val net = VeraNet.get(context)
+        // Run About, likely/unmetered-pressed Meta (episodes/seasons), and Wikidata review warm in parallel instead of serially.
+        val about = coroutineScope {
+            val metaJob = if (wantMeta) launch {
+                try { net.addons.fetchMeta(addonsSnap, t.type, t.id) }
+                catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                catch (_: Exception) { /* best effort */ }
+            } else null
+            val reviewsJob = if (likely && allowPictures) launch {
+                try { net.reviews.warm(t.type, t.id) }
+                catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                catch (_: Exception) { /* best effort */ }
+            } else null
+            val aboutDeferred = async {
+                VeraAboutCache[t.type, t.id] ?: run {
+                    val o = net.about.about(t.type, t.id)
+                    // (an answer made without TMDB, as it was too slow, isn't kept: the page asks again for the full one)
+                    VeraAbout.from(o)?.also { if (o?.optBoolean("withoutTmdb") != true) VeraAboutCache[t.type, t.id] = it }
+                }
+            }
+            val resolvedAbout = aboutDeferred.await()
+            if (resolvedAbout == null) {
+                metaJob?.join()
+                reviewsJob?.join()
+                return@coroutineScope null
+            }
+            if (!allowPictures) {
+                metaJob?.join()
+                return@coroutineScope resolvedAbout
+            }
+            // Choose the hero poster concurrently while meta/reviews finish, then warm hero, logo, ambient palette, and face framing in parallel.
+            val card = veraGridPoster(t.art)
+            val hero = VeraHeroPick.choose(context, VeraHeroPick.key(t.type, t.id, card), card, resolvedAbout.heroPosters)
+            val loader = SingletonImageLoader.get(context)
+            val logoUrl = t.logo ?: resolvedAbout.logo
+            if (logoUrl != null) {
+                launch {
+                    try {
+                        loader.execute(
+                            ImageRequest.Builder(context).data(logoUrl).size(96).memoryCachePolicy(CachePolicy.DISABLED).build(),
+                        )
+                    } catch (ce: kotlinx.coroutines.CancellationException) { throw ce } catch (_: Exception) {}
+                }
+            }
+            if (hero != null) {
+                launch {
+                    try {
+                        loader.execute(
+                            ImageRequest.Builder(context).data(hero).size(96).memoryCachePolicy(CachePolicy.DISABLED).build(),
+                        )
+                    } catch (ce: kotlinx.coroutines.CancellationException) { throw ce } catch (_: Exception) {}
+                    // Hero is now on disk: extract dual ambient palette and face crop concurrently so Detail opens with both ready.
+                    launch {
+                        try { VeraDetailBlur.extract(context, hero) }
+                        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                        catch (_: Exception) {}
+                    }
+                    launch {
+                        try { VeraHeroFrame.face(context, hero) }
+                        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+                        catch (_: Exception) {}
+                    }
+                }
+            }
+            resolvedAbout
+        } ?: return true
+        return allowPictures
+    }
+}
+
+/** Fetches [t]'s page ahead while this is on screen (VeraTitlePrefetch) */
+@Composable
+internal fun VeraPrefetchOnScreen(t: Title, level: VeraPrefetchLevel = VeraPrefetchLevel.Seen) {
+    if (!VeraTitlePrefetch.eligible(t)) return
+    val context = LocalContext.current
+    DisposableEffect(t.type, t.id) {
+        VeraTitlePrefetch.show(context, t)
+        onDispose { VeraTitlePrefetch.hide(t) }
+    }
+    LaunchedEffect(t.type, t.id, level) {
+        delay(VeraTitlePrefetch.dwell(context, level))
+        VeraTitlePrefetch.want(t, level)
+    }
+}
+
+/** A finger on the card puts its title first in the queue, before the tap even counts (it doesn't take the touch) */
+internal fun Modifier.veraPrefetchPress(t: Title): Modifier =
+    if (!VeraTitlePrefetch.eligible(t)) this
+    else pointerInput(t.type, t.id) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            VeraTitlePrefetch.want(t, VeraPrefetchLevel.Pressed)
+        }
+    }

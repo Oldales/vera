@@ -1,0 +1,210 @@
+export default {
+  async scheduled(event, env) {
+    const cutoff = event.scheduledTime - LOG_AGE;
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM logs WHERE at < ?").bind(cutoff),
+      env.DB.prepare("DELETE FROM log_receipts WHERE received < ?").bind(cutoff),
+      env.DB.prepare("DELETE FROM log_report_receipts WHERE received < ?").bind(event.scheduledTime - VERA_LOG_REPORT_RETRY - 86400000),
+      env.DB.prepare("DELETE FROM log_spend WHERE day < ?").bind(Math.floor(event.scheduledTime / 86400000) - 2),
+    ]);
+    const now = event.scheduledTime;
+    // Preserve fingerprints before removing legacy copies or the last record of a stopped share.
+    const oldCopies = await env.DB.prepare("SELECT member, v FROM share_copy WHERE json_type(v, '$.keys') = 'object' " +
+      "UNION ALL SELECT l.member, o.v FROM share_links l JOIN share_offers o ON o.owner = l.owner " +
+      "WHERE l.stopped < ? AND (l.added IS NULL OR l.added = '[]') AND json_type(o.v, '$.keys') = 'object'")
+      .bind(now - SHARE_STOPPED_KEPT).all();
+    for (const copy of oldCopies.results) await shareRememberCopy(env.DB, copy.member, copy.v);
+    const unusedOffer = "NOT EXISTS (SELECT 1 FROM share_links l WHERE l.owner = share_offers.owner AND l.stopped IS NULL) " +
+      "AND NOT EXISTS (SELECT 1 FROM share_codes c WHERE c.owner = share_offers.owner AND c.used_by IS NULL AND c.expires > ?) AND at < ?";
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM share_codes WHERE expires < ?").bind(now - SHARE_CODE_KEPT),
+      env.DB.prepare("DELETE FROM share_links WHERE stopped IS NOT NULL AND stopped < ? AND (added IS NULL OR added = '[]')").bind(now - SHARE_STOPPED_KEPT),
+      env.DB.prepare("DELETE FROM share_addon_locks WHERE until <= ?").bind(now),
+      env.DB.prepare("DELETE FROM share_offers WHERE json_type(v, '$.shareKeys') IS NULL AND " + unusedOffer).bind(now, now - SHARE_CODE_AGE),
+      env.DB.prepare("UPDATE share_offers SET name = '', v = json_object('shareKeys', json(v -> '$.shareKeys')), rev = rev + 1 " +
+        "WHERE json_type(v, '$.addons') = 'array' AND json_type(v, '$.shareKeys') IN ('true', 'false') AND " + unusedOffer).bind(now, now - SHARE_CODE_AGE),
+      env.DB.prepare("UPDATE share_copy SET v = json_remove(v, '$.keys') WHERE json_type(v, '$.keys') = 'object'"),
+      env.DB.prepare("DELETE FROM share_tries WHERE hour < ?").bind(Math.floor(now / 3600000) - 2),
+    ]);
+    // Activity-based idle-account pruning (never prune on entries.s, which tracks writes, not reads).
+    // Backfill accounts that predate account_activity with `now` so active users get a full grace window,
+    // prune only accounts inactive for idleDays (default 120, within 90-180 days), and preserve pending share_links cleanup records.
+    const rawDays = Number(env?.IDLE_ACCOUNT_DAYS);
+    const idleDays = Number.isFinite(rawDays) && rawDays >= 90 && rawDays <= 180 ? rawDays : IDLE_ACCOUNT_DAYS_DEFAULT;
+    const idleCutoff = now - idleDays * 86400000;
+    try {
+      await env.DB.batch([
+        env.DB.prepare("INSERT OR IGNORE INTO account_activity(account, last_seen) SELECT DISTINCT account, ? FROM entries").bind(now),
+        env.DB.prepare("DELETE FROM entries WHERE account IN (SELECT account FROM account_activity WHERE last_seen < ?)").bind(idleCutoff),
+        env.DB.prepare(
+          "DELETE FROM account_activity WHERE last_seen < ? " +
+          "AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.account = account_activity.account) " +
+          "AND NOT EXISTS (SELECT 1 FROM share_links l WHERE (l.owner = account_activity.account OR l.member = account_activity.account) " +
+          "AND (l.stopped IS NULL OR (l.added IS NOT NULL AND l.added <> '[]')))",
+        ).bind(idleCutoff),
+      ]);
+    } catch { /* account_activity table not present on unmigrated DB */ }
+  },
+
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.protocol !== "https:") return reply(request, 426, { error: "Sync requires HTTPS." });
+    if (url.pathname !== "/sync" && url.pathname !== "/log" && url.pathname !== "/share") return reply(request, 404, { error: "not found" });
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: headers(request) });
+    if (request.method !== "POST") return reply(request, 405, { error: "POST only" });
+    if (!env.DB || typeof env.IP_LIMIT?.limit !== "function" || typeof env.ACCOUNT_LIMIT?.limit !== "function")
+      return reply(request, 503, { error: "Sync security bindings are missing." });
+    const limitPrefix = url.pathname === "/log" ? "log:" : url.pathname === "/share" ? "share:" : "";
+    try {
+      if (!(await env.IP_LIMIT.limit({ key: limitPrefix + (request.headers.get("CF-Connecting-IP") || "unknown") })).success)
+        return reply(request, 429, { error: "Too many requests: try again in a minute." });
+    } catch { return reply(request, 503, { error: "Sync protection is unavailable." }); }
+    const auth = request.headers.get("Authorization") || "", key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
+    if (!key || key.length > 200) return reply(request, 401, { error: "Sign in to Stremio to sync profiles." });
+    let user;
+    try { user = await userOf(key); } catch { return reply(request, 503, { error: "Stremio can't be reached right now." }); }
+    if (!user) return reply(request, 401, { error: "Stremio doesn't know this session: sign in again." });
+    const account = user.account;
+    try {
+      if (!(await env.ACCOUNT_LIMIT.limit({ key: limitPrefix + account })).success) return reply(request, 429, { error: "Too many requests: try again in a minute." });
+    } catch { return reply(request, 503, { error: "Sync protection is unavailable." }); }
+    if (url.pathname === "/log") return keepLogs(request, env, account);
+    if (url.pathname === "/share") return share(request, env, account, user.email);
+    const parsed = await bodyOf(request);
+    if (parsed.status) return reply(request, parsed.status, { error: parsed.status === 413 ? "Too much at once." : "That isn't a Vera sync." });
+    const body = parsed.body, now = Date.now();
+    if (!object(body) || (body.entries !== undefined && !Array.isArray(body.entries))) return reply(request, 400, { error: "That isn't a Vera sync." });
+    // Protocol version lives in the body (not a custom header) to stay compatible with older CORS allowlists.
+    const v2 = body.protocol === 2;
+    const since = body.since === undefined ? 0 : Number(body.since), incoming = body.entries || [];
+    if (!Number.isFinite(since) || since < 0) return reply(request, 400, { error: "Invalid sync cursor." });
+    if (incoming.length > 200) return reply(request, 413, { error: "Too much at once." });
+    const requireEncryptedKeys = envBool(env?.REQUIRE_ENCRYPTED_KEYS, false);
+    const entries = [], seen = new Set();
+    for (const e of incoming) {
+      if (!object(e) || typeof e.k !== "string" || !KEY.test(e.k)) return reply(request, 400, { error: `Not something dx.bi syncs: ${String(e?.k).slice(0, 200)}` });
+      if (seen.has(e.k)) return reply(request, 400, { error: "Duplicate sync key." });
+      seen.add(e.k);
+      const raw = e.v === undefined ? null : e.v;
+      const t = Number(e.t), v = JSON.stringify(raw);
+      if (!Number.isFinite(t) || t <= 0 || t > now + 86400000) return reply(request, 400, { error: "Invalid sync revision." });
+      if (bytes(v) > MAX_VALUE) return reply(request, 413, { error: `Too big to sync: ${e.k}` });
+      if (e.k === "settings" && !validSettings(e.v, now)) return reply(request, 400, { error: "Invalid settings schema or revision." });
+      if (e.k === "settings" && requireEncryptedKeys && hasPlaintextKeys(e.v)) {
+        return reply(request, 403, { error: "This sync server requires encrypted API keys. Set up encrypted API-key sync in Settings.", reason: "encryptedKeysRequired" });
+      }
+      const b = e.b === undefined || e.k === "settings" ? undefined : Number(e.b);
+      if (b !== undefined && (!Number.isFinite(b) || b < 0)) return reply(request, 400, { error: "Invalid sync revision." });
+      entries.push({ k: e.k, t: Math.floor(t), v, raw, b: b === undefined ? undefined : Math.floor(b) });
+    }
+    try {
+      // Protocol-2 read-only requests go straight to indexed deltas; clients decode envelopes and cannot write/downgrade.
+      let current = null, initialStored = null;
+      if (entries.length) {
+        const initRows = (await env.DB.prepare(
+          "SELECT 0 AS meta, name AS k, 0 AS t, 0 AS l, NULL AS v FROM sqlite_master " +
+          "WHERE type = 'trigger' AND name IN ('vera_sync_insert_quota', 'vera_sync_update_quota', 'vera_sync_no_downgrade') " +
+          "UNION ALL " +
+          "SELECT 1 AS meta, k, t, LENGTH(CAST(v AS BLOB)) AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?",
+        ).bind(account).all()).results || [];
+        let triggerCount = 0;
+        initialStored = [];
+        for (const r of initRows) {
+          if (r.meta === 0) triggerCount++;
+          else {
+            if (r.k === "settings") current = r;
+            initialStored.push(r);
+          }
+        }
+        const currentSettings = current ? JSON.parse(current.v) : {};
+        if (hasEncryptedKeys(currentSettings)) {
+          if (!v2) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
+          const submitted = entries.find(e => e.k === "settings");
+          if (submitted) {
+            const next = submitted.raw;
+            if (API_KEYS.some(k => next[k] && !encrypted(next[k].v))) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext. Enter the recovery key." });
+          }
+        }
+        if (entries.some(e => e.k === "settings" && hasEncryptedKeys(e.raw)) && !v2)
+          return reply(request, 426, { error: "Encrypted API keys require Vera sync protocol 2." });
+        if (triggerCount !== 3) return reply(request, 503, { error: "Sync quota migration is required." });
+      } else if (!v2) {
+        current = (await env.DB.prepare("SELECT v FROM entries WHERE account = ? AND k = 'settings'").bind(account).all()).results?.[0] || null;
+        const currentSettings = current ? JSON.parse(current.v) : {};
+        if (hasEncryptedKeys(currentSettings)) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
+      }
+      let echoSettings = false, written = new Map(), behind = new Set();
+      for (let attempt = 0; entries.length; attempt++) {
+        if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
+        const stored = attempt === 0
+          ? initialStored
+          : (await env.DB.prepare("SELECT k, t, LENGTH(CAST(v AS BLOB)) AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?").bind(account).all()).results || [];
+        const have = new Map(stored.map(r => [r.k, r]));
+        let size = stored.reduce((n, r) => n + r.l, 0);
+        const writes = []; written = new Map(); echoSettings = false; behind = new Set();
+        for (const e of entries) {
+          const old = have.get(e.k);
+          if (e.k === "settings") {
+            const kept = old ? JSON.parse(old.v) : {};
+            if (!object(kept)) return reply(request, 503, { error: "Stored settings need repair." });
+            const sent = e.raw, merged = newestEach(kept, sent, now), value = JSON.stringify(merged);
+            if (bytes(value) > MAX_VALUE) return reply(request, 413, { error: "Merged settings are too big to sync." });
+            const delta = bytes(value) - (old?.l || 0);
+            size += delta;
+            const changed = !old || !same(merged, kept);
+            const t = old && changed ? Math.max(e.t, old.t + 1) : old?.t || e.t;
+            if (changed) {
+              const statement = old
+                ? env.DB.prepare("UPDATE entries SET t = ?, v = ?, s = ? WHERE account = ? AND k = 'settings' AND t = ? AND v = ?").bind(t, value, now, account, old.t, old.v)
+                : env.DB.prepare(`INSERT INTO entries(account,k,t,v,s)
+                    SELECT ?, 'settings', ?, ?, ?
+                    WHERE NOT EXISTS (SELECT 1 FROM entries WHERE account = ? AND k = 'settings')`)
+                    .bind(account, t, value, now, account);
+              writes.push({ k: e.k, t, delta, statement });
+            }
+            if (same(merged, sent)) written.set(e.k, t); else echoSettings = true;
+          } else {
+            // Skip stale/unbased mergeable keys and echo the stored row via behind so the rest of the batch still writes.
+            if (old && (e.b !== undefined ? old.t > e.b : REQUIRE_BASE.test(e.k))) { behind.add(e.k); continue; }
+            if (old && old.t >= e.t) continue;
+            const delta = bytes(e.v) - (old?.l || 0);
+            size += delta;
+            // Guard against a concurrent newer revision committed after the inventory read before BEFORE INSERT triggers run.
+            const statement = env.DB.prepare(
+              "INSERT INTO entries(account,k,t,v,s) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM entries WHERE account=? AND k=? AND (t>=? OR t>?)) " +
+              "ON CONFLICT(account,k) DO UPDATE SET t=excluded.t,v=excluded.v,s=excluded.s WHERE excluded.t > entries.t",
+            ).bind(account, e.k, e.t, e.v, now, account, e.k, e.t, e.b ?? (REQUIRE_BASE.test(e.k) ? -1 : e.t));
+            writes.push({ k: e.k, t: e.t, b: e.b, delta, statement });
+          }
+        }
+        if (size > MAX_ACCOUNT) return reply(request, 413, { error: "These profiles are too big to sync." });
+        if (writes.length) {
+          // Quota triggers run per row: free up space before growing the account.
+          writes.sort((a, b) => a.delta - b.delta);
+          const settingsIndex = writes.findIndex(e => e.k === "settings");
+          const result = await env.DB.batch(writes.map(e => e.statement));
+          if (settingsIndex >= 0 && Number(result[settingsIndex]?.meta?.changes) !== 1) continue;
+          for (const [index, e] of writes.entries()) {
+            if (e.k !== "settings" && Number(result[index]?.meta?.changes) === 1) written.set(e.k, e.t);
+            else if (e.k !== "settings" && (e.b !== undefined || REQUIRE_BASE.test(e.k))) behind.add(e.k);
+          }
+        }
+        break;
+      }
+      const again = [...behind].slice(0, 60);
+      const window = echoSettings || again.length
+        ? "(s > ?" + (echoSettings ? " OR k = 'settings'" : "") + (again.length ? " OR k IN (" + again.map(() => "?").join(",") + ")" : "") + ")"
+        : "s > ?";
+      const changed = (await env.DB.prepare("SELECT k,t,v FROM entries WHERE account = ? AND " + window).bind(account, Math.max(0, since - 60000), ...again).all()).results || [];
+      const out = changed.filter(r => written.get(r.k) !== r.t).map(r => ({ k: r.k, t: r.t, v: JSON.parse(r.v) }));
+      if (!v2 && out.some(e => e.k === "settings" && hasEncryptedKeys(e.v)))
+        return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
+      await touchAccountActivity(env.DB, account, now);
+      return reply(request, 200, { now, entries: out });
+    } catch (error) {
+      if (String(error?.message).includes("VERA_SYNC_QUOTA")) return reply(request, 413, { error: "These profiles are too big to sync." });
+      if (String(error?.message).includes("VERA_SYNC_ENCRYPTION")) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext." });
+      return reply(request, 503, { error: "Sync storage is unavailable. Try again." });
+    }
+  },
+};

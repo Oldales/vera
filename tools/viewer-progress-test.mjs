@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { createAccountSession } from "../vera/sync/session.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const source = readFileSync(join(root, "dxbi.plugin.js"), "utf8").replace(/\r\n/g, "\n");
@@ -19,7 +20,7 @@ function device(list, current, owners = {}) {
   const store = { get: (k, f) => (data.has(k) ? data.get(k) : f), set: (k, v) => data.set(k, v) };
   const viewers = { list: () => ({ list: list.map((id) => ({ id })) }), current: () => ({ id: current }), key: (s) => `${s}:${current}` };
   const localStorage = { getItem: (k) => (local.has(k) ? local.get(k) : null), setItem: (k, v) => local.set(k, String(v)) };
-  const ctx = { store, viewers, localStorage, JSON, Object, Map, Set, Array, Date, String, Number, Math, Promise, setTimeout, log() {}, core: () => ({}), window: {}, preview: { library: {} }, libraryWatched: {}, episodes: { index: new Map() }, scheduleSync() {} };
+  const ctx = { store, viewers, localStorage, JSON, Object, Map, Set, Array, Date, String, Number, Math, Promise, setTimeout, log() {}, core: () => ({}), window: {}, preview: { library: {} }, libraryWatched: {}, episodes: { index: new Map() }, scheduleSync() {}, accountSession: createAccountSession({ readAuth: () => null }) };
   const [progress] = vm.runInNewContext(`${source.slice(start, end)}\n[viewerProgress, viewerLibrary]`, ctx);
   return { progress, store, set: (id) => { current = id; } };
 }
@@ -116,9 +117,9 @@ console.log("PASS devices merge to the newest place per title");
 // The card's progress bar and links follow this viewer's own episode
 const cards = device(["main", "vmum"], "main", { tt9: ["main", "vmum"] });
 cards.store.set("progress:main", { tt9: { v: "tt9:1:2", t: 600, d: 3000, at: 5 } });
-const card = { _id: "tt9", progress: 0.9, state: { timeOffset: 2700, duration: 3000, video_id: "tt9:1:5" }, deepLinks: { player: "#/player/abc", metaDetailsStreams: "#/detail/series/tt9/tt9%3A1%3A5", metaDetailsVideos: "#/detail/series/tt9" } };
+const card = { _id: "tt9", progress: 90, state: { timeOffset: 2700, duration: 3000, video_id: "tt9:1:5" }, deepLinks: { player: "#/player/abc", metaDetailsStreams: "#/detail/series/tt9/tt9%3A1%3A5", metaDetailsVideos: "#/detail/series/tt9" } };
 cards.progress.apply(card);
-assert.equal(card.progress, 0.2, "the bar shows this viewer's place");
+assert.equal(card.progress, 20, "the bar shows this viewer's place (Core 0..100 percentage scale)");
 assert.equal(card.deepLinks.player, null, "no jumping into the other viewer's episode");
 assert.equal(card.deepLinks.metaDetailsStreams, "#/detail/series/tt9/tt9%3A1%3A2", "opens this viewer's episode");
 console.log("PASS the card's bar and links are this viewer's");

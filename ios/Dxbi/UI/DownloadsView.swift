@@ -30,7 +30,7 @@ struct DownloadsView: View {
 
     private func row(_ item: Downloads.Item) -> some View {
         HStack(spacing: 14) {
-            Art(url: item.art)
+            Art(url: item.art, maxPixelSize: 384)
                 .frame(width: 112, height: 63)
                 .clipShape(.rect(cornerRadius: 10))
                 .overlay {
@@ -66,6 +66,8 @@ struct ReportView: View {
     @State private var text = ""
     @State private var sending = false
     @State private var sent: String?
+    @State private var preview: JSON?
+    @State private var veraDraft = ""
     @State private var problem: String?
 
     var body: some View {
@@ -74,17 +76,26 @@ struct ReportView: View {
                 Section {
                     VStack(alignment: .leading, spacing: 10) {
                         Label("Report sent", systemImage: "checkmark.circle.fill").font(.headline).foregroundStyle(.green)
-                        Text("Thanks! Your report code is **\(sent)**. Post it in dx.bi's Discord (#bug-reports) so it can be matched to you.")
+                        Text("Thanks! Your report code is **\(sent)**. Sent to Vera's owner with the details of what happened.")
                         Button("Copy the Code") { UIPasteboard.general.string = sent }
                     }
                     .padding(.vertical, 6)
                 }
             } else {
-                Section {
-                    TextField("What went wrong, and what were you doing?", text: $text, axis: .vertical)
-                        .lineLimit(5...12)
-                } footer: {
-                    Text("dx.bi adds its version, this phone's model, your settings, addon names and recent errors. No passwords, keys or stream links are sent.")
+                if let preview {
+                    Section("Preview report") {
+                        let note = preview.string("note")
+                        Text("Note to send: " + (note.isEmpty ? "(empty)" : note))
+                        Text("Also sent: " + preview.string("context")).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Section {
+                        TextField("What went wrong, and what were you doing?", text: $text, axis: .vertical)
+                            .lineLimit(5...12)
+                            .disabled(sending)
+                    } footer: {
+                        Text("Don't include passwords or keys. It goes to Vera's owner, on Vera's own server.")
+                    }
                 }
                 if let problem { Section { Text(problem).foregroundStyle(.red) } }
                 Section {
@@ -92,19 +103,27 @@ struct ReportView: View {
                         sending = true
                         problem = nil
                         Task {
-                            switch await stremio.report(text) {
-                            case .success(let code): sent = code
-                            case .failure(let failure): problem = failure.message
+                            if preview != nil {
+                                switch await stremio.report(String(text.prefix(1500)), draftId: preview?.string("draftId") ?? "") {
+                                case .success(let code): sent = code
+                                case .failure(let failure): problem = failure.message
+                                }
+                            } else {
+                                let got = await stremio.veraReportPreview(String(text.prefix(1500)), draftId: veraDraft)
+                                let failed = got?.string("failed") ?? ""
+                                if got == nil || !failed.isEmpty { problem = failed.isEmpty ? "Couldn't preview the report." : failed }
+                                else { preview = got; veraDraft = got?.string("draftId") ?? "" }
                             }
                             sending = false
                         }
                     } label: {
                         HStack {
-                            Text(sending ? "Sending…" : "Send Report")
+                            Text(sending ? "Working…" : preview == nil ? "Preview" : "Send Report")
                             if sending { Spacer(); ProgressView() }
                         }
                     }
                     .disabled(sending)
+                    if preview != nil { Button("Edit Note") { preview = nil }.disabled(sending) }
                 }
             }
         }

@@ -1,0 +1,123 @@
+// The update popup across Android phone/TV, iOS/iPad, and Windows:
+// "Time to update, honey" with the two versions under it ("<have> → <latest>"),
+// checking once a day on mobile/TV and once a week on Windows.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import vm from "node:vm";
+import { androidRoot, buildRoot, iosRoot, repoRoot } from "../repo.mjs";
+
+const readme = readFileSync(join(repoRoot, "README.md"), "utf8");
+const updatesKt = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/Updates.kt"), "utf8").replace(/\r\n/g, "\n");
+const autoUpdateTs = readFileSync(join(buildRoot, "app/src/core/AutoUpdate.ts"), "utf8").replace(/\r\n/g, "\n");
+const updateModalTs = readFileSync(join(buildRoot, "app/src/components/update-modal/updateModal.ts"), "utf8").replace(/\r\n/g, "\n");
+const iosApp = readFileSync(join(iosRoot, "ios/Dxbi/App.swift"), "utf8").replace(/\r\n/g, "\n");
+const iosUpdates = readFileSync(join(iosRoot, "ios/Dxbi/Engine/Updates.swift"), "utf8").replace(/\r\n/g, "\n");
+
+function loadReleaseNotesRenderer() {
+    const start = updateModalTs.indexOf("function escapeHtml(");
+    const end = updateModalTs.indexOf("\nexport async function getUpdateModalTemplate(");
+    assert.ok(start >= 0 && end > start, "Could not locate renderReleaseNotes helpers in updateModal.ts");
+    const js = updateModalTs
+        .slice(start, end)
+        .replace(/^export\s+/gm, "")
+        .replace(/\(([^)]*)\):\s*string\s*\{/g, (_, params) => `(${params.replace(/:\s*string\b/g, "")}) {`)
+        .replace(/:\s*string\[\]\s*=/g, " =")
+        .replace(/\s+as string\b/g, "");
+    return vm.runInNewContext(`${js}\n({ escapeHtml, formatInline, renderReleaseNotes })`);
+}
+
+test('the phone and TV pop up "Time to update, honey", then the two versions, with two buttons', () => {
+    assert.match(updatesKt, /\.setTitle\("Time to update, honey"\)/);
+    assert.match(updatesKt, /\.setMessage\("\$current → \$latest"\)/);
+    assert.match(updatesKt, /setPositiveButton\("Update now"\) \{ _, _ -> download\(activity, found\.url, found\.size, latest\) \}/);
+    assert.match(updatesKt, /setNegativeButton\("Not now", null\)/);
+    assert.doesNotMatch(updatesKt, /setNeutralButton/);
+    assert.match(updatesKt, /if \(!asked\(\) && veraOffered == latest\) return/);
+    assert.match(updatesKt, /dialog\.getButton\(AlertDialog\.BUTTON_POSITIVE\)\?\.requestFocus\(\)/);
+});
+
+test("the phone and TV look for a release once a day, and write the clock only after a look that worked", () => {
+    assert.match(updatesKt, /private const val VERA_CHECK_MS = 24 \* 60 \* 60 \* 1000L/);
+    assert.doesNotMatch(updatesKt, /VERA_WEEK_MS/, "the week wait is gone");
+    assert.match(updatesKt, /val checkMs = if \(BuildConfig\.IS_BETA\) BETA_CHECK_MS else VERA_CHECK_MS/);
+    assert.match(updatesKt, /if \(!asked\(\) && since in 0 until checkMs\) return\n/);
+    assert.match(updatesKt, /fun checkApp\(activity: MainActivity, veraAsked: Boolean = false\)/);
+    assert.match(updatesKt, /if \(!asked\(\) && prefs\.getString\("skipped", null\) == latest\) return/);
+    assert.match(updatesKt, /val found = try \{ fromApi\(\) \}[^\n]*\n(?:\s*\?: run[^\n]*\n)?\s*prefs\.edit\(\)\.putLong\("veraLastCheck", System\.currentTimeMillis\(\)\)\.apply\(\)/);
+});
+
+test("the iPad looks once a day too, and its popup says it in the same words", () => {
+    assert.match(iosUpdates, /return last == 0 \|\| age < 0 \|\| age >= 24 \* 60 \* 60/);
+    assert.doesNotMatch(iosUpdates, /age >= 7 \* 24 \* 60 \* 60/);
+    assert.match(iosUpdates, /private static let asset = "Vera-iOS\.ipa"/);
+    assert.match(iosApp, /\.alert\("Time to update, honey", isPresented:/);
+    assert.match(iosApp, /Text\("\\\(Page\.version\) → \\\(update\?\.version \?\? ""\)"\)/);
+    assert.match(iosApp, /Button\("Open the Release"\) \{ UIApplication\.shared\.open\(release\.page\) \}/);
+    assert.match(iosApp, /Button\("Skip This Version"\) \{ Updates\.skip\(release\) \}/);
+    assert.match(iosApp, /Button\("Not Now", role: \.cancel\)/);
+});
+
+test("Step 0.1 transition: iOS and Android updaters fall back cleanly when private token is revoked", () => {
+    // iOS: fallback repo is Oldales/vera, retries unauthenticated on 401/403, and falls back to fromPage()
+    assert.doesNotMatch(iosUpdates, /notdxbi\/dxbi-stremio/, "iOS fallback repo must not point at upstream dxbi");
+    assert.match(iosUpdates, /"Oldales\/vera"/);
+    assert.match(iosUpdates, /if authToken != nil, status == 401 \|\| status == 403/);
+    assert.match(iosUpdates, /var found = await fromApi\(\)\n\s*if found == nil \{ found = await fromPage\(\) \}/);
+    assert.match(iosUpdates, /page\.path\.hasPrefix\("\/\\\(repo\)\/releases\/tag\/"\)/);
+
+    // Android: VERA_PRIVATE is false for public repo updates, while PLUGIN_SELF_UPDATE stays false
+    // (keeping checkPlugin disabled), fromPage() is unblocked, and both get() and fetchApk() retry once without Authorization on HTTP 401/403
+    assert.match(updatesKt, /private const val VERA_PRIVATE = false/);
+    assert.match(updatesKt, /private const val PLUGIN_SELF_UPDATE = false/);
+    assert.match(updatesKt, /if \(!ENABLED \|\| !PLUGIN_SELF_UPDATE\) return@thread/);
+    const fromPageSection = updatesKt.slice(updatesKt.indexOf("fun fromPage("), updatesKt.indexOf("private val veraLock"));
+    assert.doesNotMatch(fromPageSection, /if \(VERA_PRIVATE\) return null/);
+    assert.match(updatesKt, /firstRes\.code == 401 \|\| firstRes\.code == 403/);
+});
+
+test("Windows offers the update as ready in the same words", () => {
+    assert.match(autoUpdateTs, /title: "Time to update, honey",/);
+    assert.match(autoUpdateTs, /message: `\$\{app\.getVersion\(\)\} → \$\{info\.version\}`/);
+    assert.doesNotMatch(autoUpdateTs, /is ready to install\./);
+});
+
+test("README says once a day for the Android apps and the iPad, once a week for Windows, and quotes the popup", () => {
+    assert.match(readme, /The Android phone, Android TV and iPad look for a new release at most once a day, and Windows at most once a week\./);
+    assert.match(readme, /\*\*"Time to update, honey"\*\* with your version and the new one/);
+    assert.match(readme, /To check right away: \*Profile → Check for updates\* on the phone,\nthe profile menu on TV, or \*Settings → Check for updates\* on Windows\./);
+    assert.doesNotMatch(readme, /every app looks for an update by itself at most once a week/);
+    assert.doesNotMatch(readme, /update[- ]token|VERA_UPDATE_TOKEN|private repo/i, "the public README has no update-token steps");
+});
+
+test("renderReleaseNotes escapes untrusted HTML/XSS while rendering headings, lists, bold, and code", () => {
+    const { renderReleaseNotes } = loadReleaseNotesRenderer();
+    const untrusted = [
+        "# Heading <script>alert(1)</script>",
+        "",
+        "- list item with **bold**, `code`, and <script>alert(1)</script>",
+        "2. second item with `x < y` & **strong**",
+        "",
+        'Plain <img src=x onerror="alert(\'xss\')"> line 1',
+        "line 2 & <script>alert(1)</script>",
+    ].join("\n");
+
+    const html = renderReleaseNotes(untrusted);
+    assert.doesNotMatch(html, /<script>/i);
+    assert.doesNotMatch(html, /<\/script>/i);
+    assert.doesNotMatch(html, /<img\b/i);
+    assert.equal(
+        html,
+        [
+            "<h1>Heading &lt;script&gt;alert(1)&lt;/script&gt;</h1>",
+            "<ul>",
+            "<li>list item with <strong>bold</strong>, <code>code</code>, and &lt;script&gt;alert(1)&lt;/script&gt;</li>",
+            "<li>second item with <code>x &lt; y</code> &amp; <strong>strong</strong></li>",
+            "</ul>",
+            "<p>Plain &lt;img src=x onerror=&quot;alert(&#39;xss&#39;)&quot;&gt; line 1<br>line 2 &amp; &lt;script&gt;alert(1)&lt;/script&gt;</p>",
+        ].join("\n"),
+    );
+
+    assert.equal(renderReleaseNotes(""), "<p>No release notes available.</p>");
+});

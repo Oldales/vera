@@ -1,0 +1,62 @@
+package com.notdxbi.dxbi.tv.playback
+
+import android.content.Context
+
+/**
+ * Vera: what the phone player remembers, per profile. For each series or film: subtitles on or off
+ * (and their language), the audio language and the speed. Everywhere: the subtitle size, the sound
+ * mode and the picture's fit and zoom. Subtitle timing and the stream aren't kept: they belong to one
+ * file. The series page's episode filter and order are kept here too, per series. Kept on this phone.
+ */
+class VeraPlayerPrefs(context: Context, viewer: String, title: String) {
+    private val prefs = context.getSharedPreferences("vera-player", Context.MODE_PRIVATE)
+    private val everywhere = "v:${viewer.ifEmpty { "-" }}|"
+    private val forTitle = everywhere + "t:${title.ifEmpty { "-" }}|"
+
+    private fun get(key: String): String? = prefs.getString(key, null)
+    private fun put(key: String, value: String?) = prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
+
+    /** "off", or "on" with a language ("on:eng"; "on:" when the language isn't known) */
+    var subtitles: String?
+        get() = get(forTitle + "subs")
+        set(v) = put(forTitle + "subs", v)
+    var audioLanguage: String?
+        get() = get(forTitle + "audio")
+        set(v) = put(forTitle + "audio", v)
+    var speed: Float?
+        get() = get(forTitle + "speed")?.toFloatOrNull()
+        set(v) = put(forTitle + "speed", v?.takeIf { it != 1f }?.toString())
+
+    /** The series page's episode filter ("Not watched", "Started", "Downloaded"; null for all) and order */
+    var episodeFilter: String?
+        get() = get(forTitle + "epFilter")
+        set(v) = put(forTitle + "epFilter", v)
+    var episodeReverse: Boolean
+        get() = get(forTitle + "epReverse") == "1"
+        set(v) = put(forTitle + "epReverse", if (v) "1" else null)
+
+    var subtitleSize: Float?
+        get() = get(everywhere + "subSize")?.toFloatOrNull()
+        set(v) = put(everywhere + "subSize", v?.toString())
+    var sound: String?
+        get() = get(everywhere + "sound")
+        set(v) = put(everywhere + "sound", v)
+    var fit: Int?
+        get() = get(everywhere + "fit")?.toIntOrNull()
+        set(v) = put(everywhere + "fit", v?.toString())
+    var zoom: String?
+        get() = get(everywhere + "zoom")
+        set(v) = put(everywhere + "zoom", v)
+
+    companion object {
+        /** Clears only per-viewer ("v:") player preferences on sign-out or account switch, preserving device-local VeraGestures settings (REV 88). */
+        fun clearAll(context: Context) {
+            val p = context.applicationContext.getSharedPreferences("vera-player", Context.MODE_PRIVATE)
+            val ed = p.edit()
+            for (k in p.all.keys) {
+                if (k.startsWith("v:")) ed.remove(k)
+            }
+            ed.apply()
+        }
+    }
+}

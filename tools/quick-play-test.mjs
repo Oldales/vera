@@ -10,8 +10,8 @@ const source = readFileSync(join(root, "dxbi.plugin.js"), "utf8");
 const start = source.indexOf("  const FLAG_LANG = {");
 const end = source.indexOf("  const streamTools = {");
 assert.ok(start > 0 && end > start, "stream parser found");
-const { describeStream, streamChoice, NOT_LISTED } = vm.runInNewContext(`${source.slice(start, end)}
-  ({ describeStream, streamChoice, NOT_LISTED })`);
+const { describeStream, veraPick, NOT_LISTED } = vm.runInNewContext(`${source.slice(start, end)}
+  ({ describeStream, veraPick, NOT_LISTED })`, { settings: { veraMaxRate: "0", veraHdrScreen: "yes" }, window: {} });
 
 const item = (name, desc, hint = {}, torrent = false) => ({ d: describeStream(name, `${name}\n${desc}`), hint, torrent, label: desc });
 const cached4k = item("[RD+] Torrentio\n4k", "Film.2160p.WEB-DL.HDR 👤 40 💾 18 GB ⚙️ RARBG");
@@ -21,7 +21,7 @@ const remux = item("[RD+] Torrentio\n4k", "Film.2160p.Remux.HDR 💾 80 GB");
 const uncached = item("[RD download] Torrentio\n4k", "Film.2160p.Remux.HDR 👤 900 💾 80 GB");
 const cam = item("[RD+] Torrentio\n1080p", "Film.1080p.HDCAM 💾 2 GB");
 const torrent = item("Torrentio\n1080p", "Film.1080p.BluRay 👤 300 💾 9 GB", {}, true);
-const pick = (items, memory, options) => streamChoice.choose(items, memory, options)?.item.label ?? null;
+const pick = (items, memory, options) => veraPick.choose(items, memory, options)?.item.label ?? null;
 
 assert.equal(describeStream("[RD download] Torrentio", "").pending, true);
 assert.equal(describeStream("[RD+] Torrentio", "").pending, false);
@@ -55,9 +55,13 @@ assert.equal(pick([cached4k], null, { limit: 1080 }), cached4k.label, "better to
 assert.equal(pick([torrent], null, { torrents: false }), null, "no torrents without a server");
 console.log("PASS quality limit and torrents without a server");
 
+// (Vera, REV 144: among the streams as good as Best match's own; a remembered 1080p never lowers a listed 4K)
 const hinted = item("[RD+] Other\n1080p", "Show.S01E02.1080p", { bingeGroup: "group-a" });
-assert.equal(streamChoice.choose([cached4k, hinted], { bingeGroup: "group-a" }).how, "same");
-assert.equal(pick([cached4k, cached1080], { res: 1080, provider: "Torrentio", langs: [NOT_LISTED] }), cached1080.label, "stays at the chosen quality");
+assert.equal(veraPick.choose([cached1080, hinted], { bingeGroup: "group-a" }).item, hinted);
+assert.equal(veraPick.choose([cached1080, hinted], { bingeGroup: "group-a" }).how, "same");
+assert.equal(veraPick.choose([cached4k, hinted], { bingeGroup: "group-a" }).item, cached4k, "never below Best match");
+assert.equal(pick([cached4k, cached1080], { res: 1080, provider: "Torrentio", langs: [NOT_LISTED] }, { limit: 1080 }), cached1080.label, "stays at the chosen quality");
+assert.equal(pick([cached4k, cached1080], { res: 1080, provider: "Torrentio", langs: [NOT_LISTED] }), cached4k.label, "never below Best match");
 const italian = item("[RD+] Torrentio\n1080p", "Film.1080p.WEB 🇮🇹 💾 4 GB");
 assert.equal(pick([cached4k, cached1080, italian], { res: 1080, provider: "Torrentio", langs: ["Italian"] }), italian.label, "stays in the chosen language");
 console.log("PASS remembers release, quality and language");
@@ -71,11 +75,11 @@ const spareA = item("[RD+] Torrentio\n1080p", "A.1080p.WEB 💾 4 GB", { infoHas
 const spareB = item("[RD+] Torrentio\n720p", "B.720p.WEB 💾 1 GB", { infoHash: "b" });
 const sameRelease = item("[RD+] Other\n4k", "A.2160p.WEB 💾 9 GB", { infoHash: "a" });
 const labels = (list) => Array.from(list, (x) => x.label);
-assert.deepEqual(labels(streamChoice.spares([spareA, spareB, uncached, cam], spareA)), [spareB.label], "never a download or a cam");
-assert.deepEqual(labels(streamChoice.spares([spareA, sameRelease, spareB], spareA)), [spareB.label], "not the same release again");
-assert.equal(streamChoice.spares([cached4k, cachedDv, cached1080, remux, spareB], cached4k).length, 2, "two tries at most");
-assert.deepEqual(labels(streamChoice.spares([cached4k, cachedDv, cached1080], cached4k)), [cached1080.label, cachedDv.label], "Dolby Vision is the last resort");
-assert.deepEqual(labels(streamChoice.spares([cached4k, cachedDv], cached4k)), [cachedDv.label], "but still tried when it's all there is");
+assert.deepEqual(labels(veraPick.spares([spareA, spareB, uncached, cam], spareA)), [spareB.label], "never a download or a cam");
+assert.deepEqual(labels(veraPick.spares([spareA, sameRelease, spareB], spareA)), [spareB.label], "not the same release again");
+assert.equal(veraPick.spares([cached4k, cachedDv, cached1080, remux, spareB], cached4k).length, 2, "two tries at most");
+assert.deepEqual(labels(veraPick.spares([cached4k, cachedDv, cached1080], cached4k)), [cached1080.label, cachedDv.label], "Dolby Vision is the last resort");
+assert.deepEqual(labels(veraPick.spares([cached4k, cachedDv], cached4k)), [cachedDv.label], "but still tried when it's all there is");
 console.log("PASS a failed pick moves on to a different safe release");
 
 const upscaled = item("[RD+] Torrentio\n4k", "Breaking Bad. S01. 2008 2160P.Ai Upscaled.BluRay.60FPS.H265");

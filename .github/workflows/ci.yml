@@ -1,0 +1,63 @@
+name: CI
+
+# Tests-only pull request verification: read-only permissions, zero secrets.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI_GRADLE_JVMARGS: "-Xmx4g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+
+jobs:
+  js-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            app/package-lock.json
+      - name: Install root dependencies
+        run: npm ci
+      - name: Verify Vera modules, version, and bundles
+        run: |
+          node vera/sync-modules.mjs --check
+          node vera/version.mjs --check
+          node vera/build-bundles.mjs --check
+      - name: Run Vera Node test suite
+        run: |
+          npm test
+          node vera/test/dxbi-tests.mjs
+      - name: Typecheck Desktop app
+        working-directory: app
+        run: |
+          npm ci
+          npx tsc --noEmit
+
+  android-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+      - name: Run Android unit tests
+        working-directory: tv
+        run: ./gradlew testMobileDebugUnitTest testTvDebugUnitTest -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" --build-cache --no-daemon

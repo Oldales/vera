@@ -5,15 +5,19 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
+import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 
 /**
  * Keeps dx.bi current on the TV:
@@ -26,6 +30,8 @@ object Updates {
     private const val REPO = BuildConfig.UPDATE_REPO
     private const val PLUGIN_URL = "https://github.com/$REPO/releases/latest/download/dxbi.plugin.js"
     private const val RELEASES_URL = "https://api.github.com/repos/$REPO/releases/latest"
+    private const val BETA_RELEASES_URL = "https://api.github.com/repos/$REPO/releases?per_page=30"
+    private val BETA_TAG = Regex("""beta-\d+\.\d+\.\d+\.(\d+)""")
     private const val LATEST_PAGE = "https://github.com/$REPO/releases/latest"
     // A debug build runs the plugin it was built with: a released one fetched over it would hide the work being tested
     private val ENABLED = BuildConfig.SELF_UPDATE
@@ -35,7 +41,53 @@ object Updates {
     private const val UPDATED_PLUGIN = "dxbi.plugin.js"
 
     private val http by lazy {
-        OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+        VeraHttp.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+    }
+
+    // Vera: releases are in a private repository, read with a read-only token the app carries
+    // (assets/vera-update-token, added when the release is signed). Only GitHub's API gets it: GitHub
+    // sends the file itself from another host, and OkHttp drops the token when it follows it there.
+    private const val VERA_CHECK_MS = 24 * 60 * 60 * 1000L
+    private const val BETA_CHECK_MS = 15 * 60 * 1000L
+    private const val VERA_PRIVATE = false
+    // Separate from VERA_PRIVATE so public app updates never turn on remote dxbi.plugin.js self-updates.
+    private const val PLUGIN_SELF_UPDATE = false
+    @Volatile internal var veraToken: String? = null
+
+    private fun logWarn(message: String) {
+        try {
+            Log.w("Updates", message)
+        } catch (_: Throwable) {
+            // JVM unit tests run without android.util.Log mocked
+        }
+    }
+
+    private fun readToken(context: Context): String? = try {
+        context.assets.open("vera-update-token").bufferedReader().use { it.readText().trim() }.ifEmpty { null }
+    } catch (_: Exception) { null }
+
+    private fun veraAuth(builder: Request.Builder, url: String): Request.Builder {
+        val token = veraToken
+        if (token != null && url.startsWith("https://api.github.com/")) builder.header("Authorization", "Bearer $token")
+        return builder
+    }
+
+    /**
+     * Runs an OkHttp request with the bundled private-repo token when applicable; if GitHub answers
+     * HTTP 401/403 (e.g. token revoked after repository goes public), retries once without Authorization.
+     */
+    private fun executeWithAuthFallback(
+        client: OkHttpClient = http,
+        buildRequest: (withAuth: Boolean) -> Request.Builder,
+    ): okhttp3.Response {
+        val firstReq = buildRequest(true).build()
+        val firstRes = client.newCall(firstReq).execute()
+        if ((firstRes.code == 401 || firstRes.code == 403) && firstReq.header("Authorization") != null) {
+            firstRes.close()
+            logWarn("GitHub returned HTTP ${firstRes.code} with token; retrying unauthenticated")
+            return client.newCall(buildRequest(false).build()).execute()
+        }
+        return firstRes
     }
 
     /** The plugin to run: the bundled one, or a newer one fetched earlier */
@@ -50,19 +102,80 @@ object Updates {
         return bundled
     }
 
-    /**
-     * The plugin as the TV runs it: without the intro film and the picture enhancer's shaders, which
-     * dx.bi TV never uses: about 40% smaller, so a 2 GB TV has that much less to hold while starting.
-     */
-    fun forTv(source: String): String = source
-        .replace(Regex("""(\n  function introVideoData\(\) \{\n    return )"[^\n]*"""), "$1\"\";")
-        .replace(Regex("""(\n  function anime4kShaders\(\) \{\n    return )\{[^\n]*"""), "$1{};")
+    /** Cheap cache-busting token for the active plugin script (no full file read on Main thread). */
+    fun pluginVersionKey(context: Context): String {
+        val updated = File(context.filesDir, UPDATED_PLUGIN)
+        val extra = if (updated.isFile) "-${updated.length()}-${updated.lastModified()}" else ""
+        return "${BuildConfig.VERSION_CODE}-${BuildConfig.VERSION_NAME}$extra"
+    }
+
+    private fun readHeaderPrefix(stream: java.io.InputStream, maxBytes: Int = 2048): String = stream.use { s ->
+        val buf = ByteArray(maxBytes)
+        var total = 0
+        while (total < maxBytes) {
+            val n = s.read(buf, total, maxBytes - total)
+            if (n <= 0) break
+            total += n
+        }
+        String(buf, 0, total, Charsets.UTF_8)
+    }
+
+    /** Streams [pluginSource] wrapped in the same StremioEnhancedAPI scope without holding extra full-file String copies. */
+    fun wrappedPluginStream(context: Context): java.io.InputStream? {
+        val rawStream: java.io.InputStream = run {
+            val updated = File(context.filesDir, UPDATED_PLUGIN)
+            if (updated.exists()) {
+                val bundledHeader = readHeaderPrefix(context.assets.open("dxbi.plugin.js"))
+                val updatedHeader = readHeaderPrefix(updated.inputStream())
+                if (isNewer(version(updatedHeader), version(bundledHeader))) {
+                    updated.inputStream()
+                } else {
+                    updated.delete()
+                    context.assets.open("dxbi.plugin.js")
+                }
+            } else {
+                context.assets.open("dxbi.plugin.js")
+            }
+        }
+        // (REV 189: all on the plugin's first line, no line break, so an error's stack line is the plugin's own line)
+        val prefix = (
+            "(function () { " +
+                "if (window.__veraPluginLoaded) return; " +
+                "window.__veraPluginLoaded = true; " +
+                "const StremioEnhancedAPI = { " +
+                "logger: { " +
+                "info: (m) => window.StremioEnhancedAPI.info(\"dxbi\", m), " +
+                "warn: (m) => window.StremioEnhancedAPI.warn(\"dxbi\", m), " +
+                "error: (m) => window.StremioEnhancedAPI.error(\"dxbi\", m), " +
+                "}, " +
+                "getSetting: (key) => window.StremioEnhancedAPI.getSetting(\"dxbi\", key), " +
+                "getSettings: () => window.StremioEnhancedAPI.getSettings(\"dxbi\"), " +
+                "saveSetting: (key, value) => window.StremioEnhancedAPI.saveSetting(\"dxbi\", key, value), " +
+                "registerSettings: (schema) => window.StremioEnhancedAPI.registerSettings(\"dxbi\", schema), " +
+                "onSettingsSaved: (cb) => window.StremioEnhancedAPI.onSettingsSaved(\"dxbi\", cb), " +
+                "showAlert: window.StremioEnhancedAPI.showAlert, " +
+                "showPrompt: (t, m, d) => window.StremioEnhancedAPI.showPrompt(\"dxbi\", t, m, d), " +
+                "}; " +
+                "try { "
+            ).toByteArray(Charsets.UTF_8)
+        val suffix = (
+            "\n  } catch (err) {\n" +
+                "    console.error(\"[dx.bi TV] plugin crashed\", err);\n" +
+                "  }\n" +
+                "})();\n" +
+                "//# sourceURL=dxbi.plugin.js\n"
+            ).toByteArray(Charsets.UTF_8)
+        return java.io.SequenceInputStream(
+            java.util.Collections.enumeration(listOf(prefix.inputStream(), rawStream, suffix.inputStream())),
+        )
+    }
 
     fun checkPlugin(context: Context) = thread(name = "dxbi-plugin-update") {
-        if (!ENABLED) return@thread
+        // Vera: the plugin comes with the app, so it never fetches one
+        if (!ENABLED || !PLUGIN_SELF_UPDATE) return@thread
         try {
             val text = get(PLUGIN_URL) ?: return@thread
-            if (!text.contains("@name dx.bi")) return@thread
+            if (!text.contains("@name dx.bi") && !text.contains("@name Vera")) return@thread
             if (isNewer(version(text), version(pluginSource(context)))) {
                 // Written next to it and swapped in whole: a half-written copy (power cut, app closed)
                 // would otherwise keep its new version number and be loaded, and never fetched again
@@ -81,7 +194,8 @@ object Updates {
                 retry(activity)
             }
         }
-        if (lastCheck != 0L && System.currentTimeMillis() - lastCheck > RECHECK_MS) {
+        val recheckMs = if (BuildConfig.IS_BETA) BETA_CHECK_MS else RECHECK_MS
+        if (lastCheck != 0L && System.currentTimeMillis() - lastCheck >= recheckMs) {
             checkPlugin(activity)
             checkApp(activity)
         }
@@ -91,55 +205,141 @@ object Updates {
     @Volatile private var offering = false
     private var pendingInstall: ((MainActivity) -> Unit)? = null
 
-    private class Latest(val version: String, val url: String, val size: Long)
+    internal data class Latest(val version: String, val url: String, val size: Long)
 
-    private fun fromApi(): Latest? {
-        val release = JSONObject(get(RELEASES_URL) ?: return null)
+    /**
+     * Picks the best uploaded release APK for this device's ABI preference order
+     * (`<prefix>-arm64-v8a.apk`, `<prefix>-armeabi-v7a.apk`), falling back to the universal `baseName` APK.
+     */
+    internal fun pickAsset(
+        assets: JSONArray,
+        baseName: String = APK_ASSET,
+        supportedAbis: Array<String> = Build.SUPPORTED_ABIS,
+    ): JSONObject? {
+        val uploaded = (0 until assets.length())
+            .mapNotNull { assets.optJSONObject(it) }
+            .filter { it.optString("state", "uploaded") == "uploaded" }
+        val abis = supportedAbis
+            .filter { it == "arm64-v8a" || it == "armeabi-v7a" }
+            .distinct()
+        val prefix = baseName.removeSuffix(".apk")
+        for (abi in abis) {
+            val wanted = "$prefix-$abi.apk"
+            uploaded.firstOrNull { it.optString("name") == wanted }?.let { return it }
+        }
+        return uploaded.firstOrNull { it.optString("name") == baseName }
+    }
+
+    internal fun fromApi(client: OkHttpClient = http): Latest? {
+        synchronized(veraLock) {
+            lastApiCode = null
+            lastApiError = null
+        }
+        if (VERA_PRIVATE && veraToken == null) {
+            synchronized(veraLock) { lastApiCode = -1 }
+            logWarn("Missing vera-update-token asset for private update check")
+            return null
+        }
+        if (BuildConfig.IS_BETA) {
+            val list = org.json.JSONArray(get(BETA_RELEASES_URL, client) ?: return null)
+            // (runs on different branches can publish out of order: highest build with an uploaded APK wins)
+            val best = (0 until list.length()).asSequence().mapNotNull { i ->
+                val r = list.getJSONObject(i)
+                val build = BETA_TAG.matchEntire(r.optString("tag_name"))?.groupValues?.get(1)?.toIntOrNull()
+                if (build == null || !r.optBoolean("prerelease") || r.optBoolean("draft")) return@mapNotNull null
+                val assets = r.optJSONArray("assets") ?: return@mapNotNull null
+                val asset = pickAsset(assets) ?: return@mapNotNull null
+                Triple(build, r.optString("tag_name").removePrefix("beta-"), asset)
+            }.maxByOrNull { it.first } ?: return null
+            return Latest(best.second, best.third.optString("url"), best.third.optLong("size", -1))
+        }
+        val release = JSONObject(get(RELEASES_URL, client) ?: return null)
         val assets = release.optJSONArray("assets") ?: return null
         // (only once GitHub has the whole file: an asset still uploading is listed too)
-        val asset = (0 until assets.length()).map { assets.getJSONObject(it) }
-            .firstOrNull { it.optString("name") == APK_ASSET && it.optString("state", "uploaded") == "uploaded" } ?: return null
-        return Latest(release.optString("tag_name").removePrefix("v"), asset.optString("browser_download_url"), asset.optLong("size", -1))
+        val asset = pickAsset(assets) ?: return null
+        return Latest(release.optString("tag_name").removePrefix("v"), asset.optString("url"), asset.optLong("size", -1))
     }
 
     /** GitHub's API allows few checks per home connection. The releases page has no such limit: it redirects to the latest tag */
-    private fun fromPage(): Latest? {
-        val tag = http.newCall(Request.Builder().url(LATEST_PAGE).head().build()).execute().use { it.request.url.pathSegments.lastOrNull() }
+    internal fun fromPage(client: OkHttpClient = http): Latest? {
+        if (BuildConfig.IS_BETA) return null
+        val tag = client.newCall(Request.Builder().url(LATEST_PAGE).head().build()).execute().use {
+            if (it.isSuccessful) it.request.url.pathSegments.lastOrNull() else null
+        }
         val version = tag?.takeIf { it.startsWith("v") }?.removePrefix("v") ?: return null
         // That release's own copy (just after a release, "latest" can differ from page to file), once attached
         val url = "https://github.com/$REPO/releases/download/$tag/$APK_ASSET"
-        val found = http.newCall(Request.Builder().url(url).head().build()).execute().use { it.isSuccessful }
+        val found = client.newCall(Request.Builder().url(url).head().build()).execute().use { it.isSuccessful }
         return if (found) Latest(version, url, -1) else null
     }
 
-    fun checkApp(activity: MainActivity) = thread(name = "dxbi-app-update") {
-        if (offering || !ENABLED) return@thread
-        lastCheck = System.currentTimeMillis()
+    // Vera: veraAsked = "Check for updates" was pressed: no daily wait or skipped version, and it says what
+    // it found. One look at a time: a press while another look runs waits for it, then looks itself (so it
+    // always gets its own answer); an automatic look skips when one runs, and never offers again a version
+    // already offered since the app started (two looks finishing apart offered the same update twice)
+    private val veraLock = Object()
+    private var veraRunning = false
+    @Volatile private var veraOffered: String? = null
+    @Volatile private var lastApiCode: Int? = null
+    @Volatile private var lastApiError: String? = null
+
+    fun checkApp(activity: MainActivity, veraAsked: Boolean = false) = thread(name = "dxbi-app-update") {
+        synchronized(veraLock) {
+            if (veraRunning && !veraAsked) return@thread
+            while (veraRunning) veraLock.wait()
+            veraRunning = true
+        }
         try {
-            val found = try { fromApi() } catch (_: Exception) { null } ?: fromPage() ?: return@thread
+            veraCheckApp(activity) { veraAsked }
+        } finally {
+            synchronized(veraLock) {
+                veraRunning = false
+                veraLock.notifyAll()
+            }
+        }
+    }
+
+    private fun veraCheckApp(activity: MainActivity, asked: () -> Boolean) {
+        fun veraSay(text: String) {
+            if (asked()) activity.runOnUiThread { Toast.makeText(activity, text, Toast.LENGTH_LONG).show() }
+        }
+        if (offering) return
+        if (!ENABLED) { veraSay("This build doesn't update itself."); return }
+        lastCheck = System.currentTimeMillis()
+        val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        // Vera: looks for a new release at most once a day (every 15 minutes on Vera Beta); a failed look tries next start
+        val since = System.currentTimeMillis() - prefs.getLong("veraLastCheck", 0L)
+        val checkMs = if (BuildConfig.IS_BETA) BETA_CHECK_MS else VERA_CHECK_MS
+        if (!asked() && since in 0 until checkMs) return
+        veraSay("Looking for an update…")
+        if (veraToken == null) veraToken = readToken(activity)
+        try {
+            val found = try { fromApi() } catch (e: Exception) { synchronized(veraLock) { lastApiError = e.javaClass.simpleName }; null } ?: fromPage()
+                ?: run { VeraCrashLog.record(activity, "update", "noRelease", lastApiError, lastApiCode); veraSay("Couldn't check for updates right now. Try again in a moment."); return }
+            prefs.edit().putLong("veraLastCheck", System.currentTimeMillis()).apply()
             val latest = found.version
             val current = BuildConfigVersion.name(activity)
-            if (!isNewer(latest, current)) return@thread
-            val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
-            if (prefs.getString("skipped", null) == latest) return@thread
+            if (!isNewer(latest, current)) { veraSay("You have the latest: Vera $current"); return }
+            if (!asked() && prefs.getString("skipped", null) == latest) return
+            if (!asked() && veraOffered == latest) return
             activity.runOnUiThread {
-                if (activity.isFinishing || offering) return@runOnUiThread
+                if (activity.isFinishing || offering || (!asked() && veraOffered == latest)) return@runOnUiThread
                 offering = true
+                veraOffered = latest
                 val dialog = AlertDialog.Builder(activity)
-                    .setTitle("dx.bi $latest is out")
-                    .setMessage(
-                        if (BuildConfig.PHONE_UI) "You have $current. Update now? It downloads in the background and installs (Android may ask you to confirm)."
-                        else "You have $current. Update now? It downloads in the background, then Android asks you to install it.",
-                    )
-                    .setPositiveButton("Update") { _, _ -> download(activity, found.url, found.size, latest) }
+                    .setTitle("Time to update, honey")
+                    .setMessage("$current → $latest")
+                    .setPositiveButton("Update now") { _, _ -> download(activity, found.url, found.size, latest) }
                     .setNegativeButton("Not now", null)
-                    .setNeutralButton("Skip this version") { _, _ -> prefs.edit().putString("skipped", latest).apply() }
                     .setOnDismissListener { offering = false }
                     .show()
                 // Android selects the first button on a remote: OK must never mean Skip
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
             }
-        } catch (_: Exception) { /* offline: try again next launch */ }
+        } catch (e: Exception) {
+            VeraCrashLog.record(activity, "update", "check", e.javaClass.simpleName)
+            veraSay("Couldn't check for updates right now. Try again in a moment.")
+        }
     }
 
     private val downloading = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -151,10 +351,10 @@ object Updates {
             pendingInstall = { download(it, url, size, version) }
             try {
                 activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
-                Toast.makeText(activity, "Allow dx.bi to install apps, then come back", Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, "Allow Vera to install apps, then come back", Toast.LENGTH_LONG).show()
             } catch (_: Exception) {
                 // Some TVs (Fire OS among them) have no such screen to open directly
-                Toast.makeText(activity, "Allow dx.bi to install apps in the TV's settings (on Fire TV: My Fire TV → Developer options → Install unknown apps), then come back", Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, "Allow Vera to install apps in the TV's settings (on Fire TV: My Fire TV → Developer options → Install unknown apps), then come back", Toast.LENGTH_LONG).show()
             }
             return
         }
@@ -178,6 +378,7 @@ object Updates {
                 if (problem != null) throw IllegalStateException(problem)
                 install(activity, apk)
             } catch (e: Exception) {
+                VeraCrashLog.record(activity, "update", "download", e.javaClass.simpleName)
                 activity.runOnUiThread {
                     if (activity.isFinishing) return@runOnUiThread
                     AlertDialog.Builder(activity)
@@ -207,10 +408,27 @@ object Updates {
      * Downloads the APK and makes sure Android will be able to install it: every byte there, and a
      * readable dx.bi package of the version expected. Returns null when it's good, else what's wrong.
      */
-    private fun fetchApk(url: String, apk: File, size: Long, version: String, activity: MainActivity): String? {
+    private fun fetchApk(url: String, apk: File, size: Long, version: String, activity: MainActivity): String? =
+        fetchApkWith(url, apk, size, version, http) { path ->
+            @Suppress("DEPRECATION")
+            val info = activity.packageManager.getPackageArchiveInfo(path, 0)
+            info != null && info.packageName == activity.packageName && info.versionName == version
+        }
+
+    internal fun fetchApkWith(
+        url: String,
+        apk: File,
+        size: Long,
+        version: String,
+        client: OkHttpClient = http,
+        isValidApk: (String) -> Boolean,
+    ): String? {
         val partial = File(apk.parentFile, apk.name + ".part")
         try {
-            http.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            executeWithAuthFallback(client) { withAuth ->
+                val b = Request.Builder().url(url).header("Accept", "application/octet-stream")
+                if (withAuth) veraAuth(b, url) else b
+            }.use { response ->
                 if (!response.isSuccessful) return "the server answered ${response.code}"
                 partial.outputStream().use { out -> response.body!!.byteStream().copyTo(out) }
             }
@@ -223,25 +441,33 @@ object Updates {
             partial.delete()
             return "the download was incomplete ($got of $size bytes)"
         }
-        @Suppress("DEPRECATION")
-        val info = activity.packageManager.getPackageArchiveInfo(partial.path, 0)
-        if (info == null || info.packageName != activity.packageName || info.versionName != version) {
+        if (!isValidApk(partial.path)) {
             partial.delete()
-            return "the downloaded file isn't a dx.bi $version app"
+            return "the downloaded file isn't a Vera $version app"
         }
         apk.delete()
         if (!partial.renameTo(apk)) return "the update couldn't be saved"
         return null
     }
 
-    private fun get(url: String): String? =
-        http.newCall(Request.Builder().url(url).header("User-Agent", "dxbi-tv").build()).execute().use { r ->
-            if (r.isSuccessful) r.body?.string() else null
+    internal fun get(url: String, client: OkHttpClient = http): String? =
+        executeWithAuthFallback(client) { withAuth ->
+            val b = Request.Builder().url(url).header("User-Agent", "dxbi-tv")
+            if (withAuth) veraAuth(b, url) else b
+        }.use { r ->
+            synchronized(veraLock) { lastApiCode = r.code }
+            if (r.isSuccessful) r.body?.string() else {
+                logWarn("Update check HTTP ${r.code}")
+                null
+            }
         }
 
     private fun version(source: String): String = Regex("""@version\s+([\d.]+)""").find(source)?.groupValues?.get(1) ?: "0"
 
     fun isNewer(candidate: String, current: String): Boolean {
+        if (BuildConfig.IS_BETA && candidate.count { it == '.' } == 3 && current.count { it == '.' } == 3) {
+            return (candidate.substringAfterLast('.').toIntOrNull() ?: 0) > (current.substringAfterLast('.').toIntOrNull() ?: 0)
+        }
         val a = candidate.split(".").map { it.toIntOrNull() ?: 0 }
         val b = current.split(".").map { it.toIntOrNull() ?: 0 }
         for (i in 0 until maxOf(a.size, b.size)) {

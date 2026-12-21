@@ -1,10 +1,10 @@
 /**
- * @name dx.bi
- * @description Cinematic, Netflix-inspired interface for dx.bi. Pair it with the dx.bi plugin for the billboard, carousels, previews, ratings and player extras.
+ * @name Vera
+ * @description Cinematic interface for Vera. Pair it with the Vera plugin for the billboard, carousels, previews, ratings and player extras.
  * @version 2.17.0
- * @author dx.bi
+ * @author Vera
  * @requirements ["dxbi.plugin.js"]
- * @updateUrl https://raw.githubusercontent.com/notdxbi/dxbi-stremio/main/dxbi.theme.css
+ * @updateUrl none
  */
 /* dx.bi — Copyright (C) 2026 dx.bi. Free software under the GNU General Public License, version 3
    or later (see LICENSE and NOTICE.md at github.com/notdxbi/dxbi-stremio). Versions up to 2.15.9: MIT. */
@@ -26,7 +26,8 @@
 
 :root {
     /* Accent is overridable by the plugin (Settings → dx.bi) */
-    --dx-accent: #e50914;
+    --dx-accent: #e5a93c;
+    --dx-on-accent: #000000;
     --dx-accent-hover: color-mix(in srgb, var(--dx-accent) 85%, white);
     --dx-accent-soft: color-mix(in srgb, var(--dx-accent) 18%, transparent);
 
@@ -97,7 +98,7 @@ html body {
 
 ::selection {
     background: var(--dx-accent);
-    color: #fff;
+    color: var(--dx-on-accent, #000000);
 }
 
 * {
@@ -174,7 +175,7 @@ body #app [class*="main-nav-bars-container"] > nav[class*="horizontal-nav-bar"][
 }
 
 #app nav[class*="horizontal-nav-bar"] [class*="logo-container"]::before {
-    content: "DX.BI";
+    content: "VERA";
     font-family: "Bebas Neue", "Inter", sans-serif;
     font-size: 2.35rem;
     line-height: 1;
@@ -725,15 +726,19 @@ body:not(.dx-discover-picked) #app [class*="discover-content"] [class*="meta-ite
 }
 
 #app [class*="meta-item-container"] [class*="play-icon-background"] {
-    background: rgba(0, 0, 0, 0.55) !important;
+    background: rgba(0, 0, 0, 0.72) !important;
     border: 2px solid rgba(255, 255, 255, 0.9);
     opacity: 1 !important;
-    backdrop-filter: blur(6px);
 }
 
 #app [class*="meta-item-container"].hovered [class*="play-icon-background"] {
     background: var(--dx-accent) !important;
     border-color: var(--dx-accent);
+}
+
+#app [class*="meta-item-container"].hovered [class*="play-icon"] {
+    color: var(--dx-on-accent, #000000) !important;
+    fill: currentColor !important;
 }
 
 #app [class*="meta-item-container"] [class*="play-icon-outer"] {
@@ -742,9 +747,8 @@ body:not(.dx-discover-picked) #app [class*="discover-content"] [class*="meta-ite
 
 /* Watched tick */
 #app [class*="meta-item-container"] [class*="watched-icon-layer"] {
-    background: rgba(0, 0, 0, 0.7);
+    background: rgba(0, 0, 0, 0.78);
     border-radius: 50%;
-    backdrop-filter: blur(4px);
 }
 
 #app [class*="meta-item-container"] [class*="watched-icon"] {
@@ -763,7 +767,7 @@ body:not(.dx-discover-picked) #app [class*="discover-content"] [class*="meta-ite
 
 #app [class*="meta-item-container"] [class*="new-videos"] [class*="label"],
 #app [class*="meta-item-container"] [class*="new-videos"] svg {
-    color: #fff !important;
+    color: var(--dx-on-accent, #000000) !important;
 }
 
 /* Dismiss on Continue Watching: a slim glass tab that opens out into "Remove" when pointed at.
@@ -781,9 +785,8 @@ body:not(.dx-discover-picked) #app [class*="discover-content"] [class*="meta-ite
     align-items: center;
     justify-content: center;
     border-radius: 0.4rem;
-    background: rgba(12, 12, 14, 0.62);
+    background: rgba(12, 12, 14, 0.82);
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16), 0 4px 14px rgba(0, 0, 0, 0.35);
-    backdrop-filter: blur(8px);
     opacity: 0;
     transform: translateY(-2px);
     transition: opacity 0.18s ease, transform 0.18s ease, background-color 0.15s ease, box-shadow 0.15s ease;
@@ -826,10 +829,16 @@ body:not(.dx-discover-picked) #app [class*="discover-content"] [class*="meta-ite
     box-shadow: 0 4px 16px color-mix(in srgb, var(--dx-accent) 45%, transparent);
 }
 
+#app [class*="meta-item-container"] [class*="dismiss-icon-layer"]:hover svg,
+#app [class*="meta-item-container"] [class*="dismiss-icon-layer"]:focus-visible svg {
+    color: var(--dx-on-accent, #000000) !important;
+}
+
 #app [class*="meta-item-container"] [class*="dismiss-icon-layer"]:hover::before,
 #app [class*="meta-item-container"] [class*="dismiss-icon-layer"]:focus-visible::before {
     max-width: 4.5rem;
     margin-right: 0.4rem;
+    color: var(--dx-on-accent, #000000);
 }
 
 /* the "+N" badge steps aside while the remove tab is showing */
@@ -1169,6 +1178,12 @@ body:not(.dx-discover-picked) #app [class*="discover-content"] [class*="meta-ite
     animation: none;
 }
 
+/* Out of sight (scrolled away, or the window minimised): it holds still where it is (class managed by the plugin) */
+.dx-hero.is-paused .dx-hero-backdrop.kb,
+.dx-hero.is-paused .dx-hero-dot.is-active::after {
+    animation-play-state: paused;
+}
+
 @keyframes dx-progress {
     from { transform: scaleX(0); }
     to { transform: scaleX(1); }
@@ -1420,7 +1435,7 @@ html[data-dx-lite] .dx-hero-dot.is-active::after {
     z-index: 3;
 }
 
-/* Hover preview — unfolds out of the card like Netflix's mini-modal. The outer box carries the
+/* Hover preview — unfolds out of the card as a small panel. The outer box carries the
    shadow (it follows the clipped shape), the inner layer is revealed from the card's outline. */
 /* The title under an open hover card: hidden once the card has grown over it, back at once as it closes */
 #app [data-dx-covered] [class*="poster-container"] {
@@ -1792,7 +1807,7 @@ html[data-dx-lite] .dx-hero-dot.is-active::after {
     color: #646464;
 }
 
-/* ---------- Intro (pre-rendered film, see plugin) ---------- */
+/* ---------- Intro (name mark, see plugin) ---------- */
 .dx-splash {
     position: fixed;
     inset: 0;
@@ -1807,16 +1822,7 @@ html[data-dx-lite] .dx-hero-dot.is-active::after {
     visibility: hidden;
 }
 
-.dx-splash-video {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    background: #000;
-}
-
-/* Fallback when video can't play: opacity/transform only, so it stays on the compositor */
+/* Opacity/transform only, so it stays on the compositor */
 .dx-splash-mark {
     position: absolute;
     left: 50%;
@@ -2067,9 +2073,8 @@ html[data-dx-lite] .dx-hero-dot.is-active::after {
     width: clamp(28rem, 31vw, 42rem);
     margin: 0.75rem var(--dx-gutter) 1.5rem 0;
     border-radius: var(--dx-radius-l);
-    background: rgba(19, 19, 23, 0.82);
+    background: rgba(19, 19, 23, 0.94);
     border: 1px solid var(--dx-line);
-    backdrop-filter: blur(24px) saturate(140%);
     box-shadow: var(--dx-shadow-2);
     animation: dx-slide-in 0.5s var(--dx-ease-out) both;
 }
@@ -2392,7 +2397,7 @@ html[data-dx-lite] .dx-hero-dot.is-active::after {
 }
 
 #app [class*="addons-content"] [class*="add-button-container"] * {
-    color: #fff !important;
+    color: var(--dx-on-accent, #000000) !important;
     font-weight: 700;
 }
 
@@ -2460,7 +2465,7 @@ html[data-dx-lite] .dx-hero-dot.is-active::after {
 
 #app [class*="install-button-container"] *,
 #app [class*="configure-button-container"] * {
-    color: #fff !important;
+    color: var(--dx-on-accent, #000000) !important;
 }
 
 #app [class*="uninstall-button-container"],
@@ -2718,7 +2723,7 @@ html[data-dx-lite] .dx-hero-dot.is-active::after {
 }
 
 /* =====================================================================
-   12. PLAYER — Netflix-style controls and panels
+   12. PLAYER — controls and panels
    ===================================================================== */
 
 /* Top bar: just a large back arrow (title moves to the bottom when the plugin is on) */
@@ -3103,7 +3108,7 @@ html[class*="active-slider-within"] #app [class*="player-container"] [class*="co
     padding: 0 !important;
 }
 
-/* Short, Netflix-style column titles */
+/* Short column titles */
 #app [class*="player-container"] [class*="menu-layer"][class*="subtitles-menu-container"] [class*="languages-header"],
 #app [class*="player-container"] [class*="menu-layer"][class*="subtitles-menu-container"] [class*="variants-header"],
 #app [class*="player-container"] [class*="menu-layer"][class*="subtitles-menu-container"] [class*="settings-header"],
@@ -3616,7 +3621,7 @@ body .am-header-btn:focus-visible {
 body .am-header-btn.active {
     background: var(--dx-accent);
     border-color: var(--dx-accent);
-    color: #fff;
+    color: var(--dx-on-accent, #000000);
 }
 
 body .am-modal {
@@ -4079,7 +4084,7 @@ body[data-dx-ptitle] #app .custom-episode-title {
 }
 
 /* =====================================================================
-   19b. CLEAN STREAM LIST (plugin): one Netflix-style row per stream
+   19b. CLEAN STREAM LIST (plugin): one row per stream
    ===================================================================== */
 
 #app [class*="streams-list-container"] [class*="streams-container"] > [data-dxv] {
@@ -4094,6 +4099,8 @@ body[data-dx-ptitle] #app .custom-episode-title {
     border-radius: 0;
     border-bottom: 1px solid var(--dx-line);
     --dxv-tile: rgba(255, 255, 255, 0.09);
+    --dxv-tile-fg: #fff;
+    --dxv-tile-sub: rgba(255, 255, 255, 0.82);
 }
 
 #app [class*="streams-list-container"] [class*="streams-container"] > [data-dxv]:hover,
@@ -4101,6 +4108,8 @@ body[data-dx-ptitle] #app .custom-episode-title {
     background: rgba(255, 255, 255, 0.08);
     transform: none;
     --dxv-tile: var(--dx-accent);
+    --dxv-tile-fg: var(--dx-on-accent, #000000);
+    --dxv-tile-sub: color-mix(in srgb, var(--dx-on-accent, #000000) 82%, transparent);
 }
 
 /* Not drawn until dx.bi's row is ready, and loading rows match the finished ones */
@@ -4167,12 +4176,12 @@ html[data-dx-rows] [class*="streams-list-container"] [class*="stream-placeholder
 
 .dxv-q b {
     font: 800 1.15rem/1 Inter, system-ui, sans-serif !important;
-    color: #fff;
+    color: var(--dxv-tile-fg, #fff);
 }
 
 .dxv-q i {
     font: 600 0.66rem/1 Inter, system-ui, sans-serif !important;
-    color: rgba(255, 255, 255, 0.82);
+    color: var(--dxv-tile-sub, rgba(255, 255, 255, 0.82));
     white-space: nowrap;
 }
 
@@ -4339,6 +4348,8 @@ html[data-dx-rows] [class*="streams-list-container"] [class*="stream-placeholder
     border-bottom: 1px solid var(--dx-line);
     background: none;
     --dxv-tile: rgba(255, 255, 255, 0.09);
+    --dxv-tile-fg: #fff;
+    --dxv-tile-sub: rgba(255, 255, 255, 0.82);
 }
 
 #app section[class*="streams-"] [class*="group-"] > [data-dxv]:hover,
@@ -4346,6 +4357,8 @@ html[data-dx-rows] [class*="streams-list-container"] [class*="stream-placeholder
     background: rgba(255, 255, 255, 0.08);
     transform: none;
     --dxv-tile: var(--dx-accent);
+    --dxv-tile-fg: var(--dx-on-accent, #000000);
+    --dxv-tile-sub: color-mix(in srgb, var(--dx-on-accent, #000000) 82%, transparent);
 }
 
 html[data-dx-rows] section[class*="streams-"] [class*="group-"] > a[class*="stream-"]:not([data-dxv]) {
@@ -4563,7 +4576,7 @@ html[data-dx-rows] section[class*="streams-"] [class*="group-"] > a[class*="stre
 .dx-sb-opt.is-on .dx-sb-check {
     background: var(--dx-accent);
     box-shadow: none;
-    color: #fff;
+    color: var(--dx-on-accent, #000000);
 }
 
 .dx-sb-check svg {
@@ -4701,7 +4714,7 @@ html[data-dx-rows] section[class*="streams-"] [class*="group-"] > a[class*="stre
     white-space: nowrap;
 }
 
-/* Next Episode sits at the start of the right-hand group, like Netflix */
+/* Next Episode sits at the start of the right-hand group */
 #app [class*="player-container"] [class*="control-bar-buttons-container"] > [class*="spacing"] {
     order: 3;
 }
@@ -5064,8 +5077,8 @@ html.dx-tv {
 
 /* Kids profiles and hidden titles (plugin): titles that mustn't show, and rows left with none, are
    out; titles still being checked keep their place but stay unseen. A kids profile has no Addons or
-   Settings tabs (the parental PIN opens them). */
-#app [data-dx-off] {
+   Settings tabs (the parental PIN opens them). Two #app ids outrank Home-row block rules. */
+#app#app [data-dx-off] {
     display: none !important;
 }
 
@@ -5078,6 +5091,15 @@ body[data-dx-kids] #app [class*="horizontal-nav-bar"] a[href="#/settings"],
 body[data-dx-kids] #app [class*="vertical-nav-bar"] a[href="#/addons"],
 body[data-dx-kids] #app [class*="vertical-nav-bar"] a[href="#/settings"] {
     display: none !important;
+}
+
+/* Top bar: Downloads where Addons was (Addons stays in the profile menu) */
+#app nav[class*="vertical-nav-bar"] a[href="#/addons"].vera-has-downloads {
+    display: none !important;
+}
+
+#app nav[class*="vertical-nav-bar"] a.vera-downloads {
+    cursor: pointer;
 }
 
 /* Phones held upright: laid out at the phone's own width, with the tabs in a bar under the thumb */

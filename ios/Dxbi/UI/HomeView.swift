@@ -1,7 +1,7 @@
 import SwiftUI
 
 /**
- * Home, the Apple TV way: a tall billboard to swipe through (logo, what it is, Play and +), then
+ * Home: a tall billboard to swipe through (logo, what it is, Play and +), then
  * Continue Watching, dx.bi's own rows and the addons' catalogs in the viewer's order.
  */
 struct HomeView: View {
@@ -47,7 +47,7 @@ struct HomeView: View {
                     let rows = stremio.rows.filter { kind == nil || $0.type == kind }
                     ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
                         if row.state == .ready && !row.items.isEmpty {
-                            // Netflix's Top 10: the first row is numbered
+                            // Top 10: the first row is numbered
                             titleRow(row.heading, row.items, rank: i == 0, see: row.discover.map { .browse(link: $0, name: row.heading) })
                         } else if row.state == .loading {
                             loadingRow(row.heading)
@@ -60,7 +60,7 @@ struct HomeView: View {
                 .padding(.bottom, 40)
             }
             .scrollIndicators(.hidden)
-            // the billboard shows through the top bar, as on Apple TV; once it's scrolled away, rows
+            // the billboard shows through the top bar; once it's scrolled away, rows
             // fade out under the title instead of running into it
             .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > min(g.size.height * 0.74, width * 1.55) - 140 } action: { _, past in
                 pastBillboard = past
@@ -76,9 +76,10 @@ struct HomeView: View {
         .sheet(isPresented: $account) { AccountView() }
         .sheet(isPresented: $party) { PartyView() }
         .refreshable { stremio.refreshExtras() }
+        .onChange(of: stremio.viewer?.id) { oldId, newId in if oldId != nil && oldId != newId { kind = nil } }
     }
 
-    /** Netflix's Movies · Series chips */
+    /** Movies · Series chips */
     private var kinds: some View {
         let types = ["movie", "series", "anime"].filter { t in stremio.rows.contains { $0.type == t } }
         return ScrollView(.horizontal) {
@@ -195,6 +196,7 @@ private struct ContinueTile: View {
  */
 private struct Billboard: View {
     @Environment(Stremio.self) private var stremio
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var titles: [Title]
     var height: CGFloat
     @State private var index = 0
@@ -207,7 +209,9 @@ private struct Billboard: View {
         ZStack(alignment: .bottom) {
             ZStack {
                 ForEach(Array(titles.enumerated()), id: \.element.id) { i, title in
-                    if i == index { picture(title).transition(.opacity.combined(with: .scale(scale: 1.04))) }
+                    if i == index {
+                        picture(title).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.04)))
+                    }
                 }
             }
             info(current)
@@ -217,17 +221,21 @@ private struct Billboard: View {
         }
         .frame(height: height)
         .clipped()
-        .offset(x: drag * 0.15)
+        .offset(x: reduceMotion ? 0 : drag * 0.15)
         .contentShape(.rect)
         // a tap opens the title; a swipe only changes the slide (and Home still scrolls up and down)
         .onTapGesture { opened = current.ref }
         .navigationDestination(item: $opened) { TitleView(ref: $0) }
         .simultaneousGesture(
             DragGesture(minimumDistance: 20)
-                .onChanged { v in if abs(v.translation.width) > abs(v.translation.height) { drag = v.translation.width } }
+                .onChanged { v in
+                    if !reduceMotion && abs(v.translation.width) > abs(v.translation.height) {
+                        drag = v.translation.width
+                    }
+                }
                 .onEnded { v in
                     let swipe = v.translation.width
-                    withAnimation(.snappy) { drag = 0 }
+                    if reduceMotion { drag = 0 } else { withAnimation(.snappy) { drag = 0 } }
                     guard abs(swipe) > 50, abs(swipe) > abs(v.translation.height) else { return }
                     go(swipe < 0 ? index + 1 : index - 1)
                 }
@@ -241,7 +249,12 @@ private struct Billboard: View {
 
     private func go(_ i: Int) {
         guard !titles.isEmpty else { return }
-        withAnimation(.easeInOut(duration: 0.7)) { index = (i + titles.count) % titles.count }
+        let next = (i + titles.count) % titles.count
+        if reduceMotion {
+            index = next
+        } else {
+            withAnimation(.easeInOut(duration: 0.7)) { index = next }
+        }
     }
 
     private func picture(_ title: Title) -> some View {

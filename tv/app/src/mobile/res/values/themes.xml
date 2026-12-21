@@ -1,0 +1,4 @@
+<resources>
+    <!-- The phone app's screen: dx.bi's theme, with Vera's own launch splash from Android 12 (values-v31) -->
+    <style name="Theme.Vera.Phone" parent="Theme.Dxbi" />
+</resources>

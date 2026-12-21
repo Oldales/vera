@@ -1,0 +1,223 @@
+package com.notdxbi.dxbi.tv.playback
+
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import org.json.JSONObject
+import com.notdxbi.dxbi.tv.LateSubtitle
+
+/**
+ * Shared Media3 / ExoPlayer adapter backing [PlayerTrackController] for both TV ([PlayerControls])
+ * and Phone ([PhoneControls]). Kept free of Compose and mobile-only imports so `src/main` stays clean.
+ */
+@OptIn(UnstableApi::class)
+class ExoTrackPlayerAdapter(
+    private val exo: ExoPlayer,
+    private val onAttachLateSubtitle: (LateSubtitle, List<LateSubtitle>) -> Unit,
+    private val onUserSubtitleActionCallback: () -> Unit = {},
+    private val onStateChangedCallback: () -> Unit = {},
+    private val onNoSubtitlesCallback: (String) -> Unit = {},
+) : TrackPlayerPort {
+
+    private fun subtitlesOn(): Boolean =
+        exo.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected } &&
+            !exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+
+    override fun snapshot(): TrackSnapshot {
+        val groups = exo.currentTracks.groups
+        val on = subtitlesOn()
+        val audio = ArrayList<AudioTrackOption>()
+        val subtitles = ArrayList<SubtitleChoice>()
+        for (gIndex in groups.indices) {
+            val g = groups[gIndex]
+            when (g.type) {
+                C.TRACK_TYPE_AUDIO -> {
+                    for (i in 0 until g.length) {
+                        val f = g.getTrackFormat(i)
+                        val supported = g.isTrackSupported(i)
+                        val commentary = PlayerTrackController.isCommentaryLabel(f.label) ||
+                            (f.roleFlags and C.ROLE_FLAG_COMMENTARY != 0)
+                        audio += AudioTrackOption(
+                            id = f.id,
+                            groupIndex = gIndex,
+                            trackIndex = i,
+                            lang = f.language,
+                            label = f.label,
+                            channels = f.channelCount,
+                            mimeType = f.sampleMimeType,
+                            bitrate = f.bitrate,
+                            isCommentary = commentary,
+                            isSelected = g.isTrackSelected(i),
+                            detail = PlayerTrackController.audioDetail(f.channelCount, f.sampleMimeType, supported),
+                            isSupported = supported,
+                        )
+                    }
+                }
+                C.TRACK_TYPE_TEXT -> {
+                    for (i in 0 until g.length) {
+                        if (!g.isTrackSupported(i)) continue
+                        val f = g.getTrackFormat(i)
+                        subtitles += SubtitleChoice(
+                            id = f.id,
+                            groupIndex = gIndex,
+                            trackIndex = i,
+                            lang = f.language,
+                            label = f.label,
+                            url = null,
+                            isForced = f.selectionFlags and C.SELECTION_FLAG_FORCED != 0,
+                            isLate = false,
+                            isSelected = on && g.isTrackSelected(i),
+                            source = VeraSubtitles.sourceOf(f.id),
+                            late = null,
+                        )
+                    }
+                }
+            }
+        }
+        return TrackSnapshot(
+            audio = audio,
+            subtitles = subtitles,
+            subtitlesOn = on,
+            hasAnyTracks = groups.isNotEmpty(),
+        )
+    }
+
+    override fun selectAudio(option: AudioTrackOption) {
+        selectByPositionOrId(C.TRACK_TYPE_AUDIO, option.groupIndex, option.trackIndex, option.id)
+    }
+
+    override fun selectSubtitle(choice: SubtitleChoice) {
+        selectByPositionOrId(C.TRACK_TYPE_TEXT, choice.groupIndex, choice.trackIndex, choice.id)
+    }
+
+    override fun disableSubtitles() {
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .build()
+    }
+
+    override fun attachLateSubtitle(choice: SubtitleChoice, allLate: List<LateSubtitle>) {
+        val sub = choice.late ?: choice.url?.let {
+            LateSubtitle(
+                url = it,
+                lang = choice.lang.orEmpty(),
+                label = choice.label ?: choice.lang.orEmpty(),
+                source = if (choice.source == VeraSubtitles.WITH_STREAM) "stream" else "addon",
+            )
+        } ?: return
+        onAttachLateSubtitle(sub, allLate)
+    }
+
+    override fun onUserSubtitleAction() {
+        onUserSubtitleActionCallback()
+    }
+
+    override fun onStateChanged() {
+        onStateChangedCallback()
+    }
+
+    override fun onNoSubtitles(language: String) {
+        onNoSubtitlesCallback(language)
+    }
+
+    private fun selectByPositionOrId(trackType: Int, groupIndex: Int, trackIndex: Int, id: String?) {
+        val groups = exo.currentTracks.groups
+        val direct = groups.getOrNull(groupIndex)?.takeIf { it.type == trackType && trackIndex in 0 until it.length }
+        if (direct != null && (id == null || direct.getTrackFormat(trackIndex).id == id)) {
+            selectTrack(direct, trackIndex)
+            return
+        }
+        if (id != null) {
+            for (g in groups) {
+                if (g.type != trackType) continue
+                for (i in 0 until g.length) {
+                    if (g.getTrackFormat(i).id == id) {
+                        selectTrack(g, i)
+                        return
+                    }
+                }
+            }
+        }
+        if (direct != null) selectTrack(direct, trackIndex)
+    }
+
+    private fun selectTrack(group: Tracks.Group, index: Int) {
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(group.type, false)
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+            .build()
+    }
+}
+
+class VeraTrackPrefsAdapter(private val prefs: VeraPlayerPrefs) : TrackPrefsPort {
+    override fun read(): TrackPrefs = TrackPrefs(
+        audioLanguage = prefs.audioLanguage,
+        subtitles = prefs.subtitles,
+    )
+
+    override fun saveAudio(lang: String?) {
+        prefs.audioLanguage = lang
+    }
+
+    override fun saveSubtitles(value: String?) {
+        prefs.subtitles = value
+    }
+}
+
+object MonotonicTrackClock : TrackClock {
+    override fun elapsedMs(): Long = SystemClock.elapsedRealtime()
+}
+
+class HandlerTrackScheduler(private val handler: Handler = Handler(Looper.getMainLooper())) : TrackScheduler {
+    private var pending: Runnable? = null
+
+    override fun scheduleOnce(delayMs: Long, action: () -> Unit) {
+        cancel()
+        val runnable = Runnable {
+            pending = null
+            action()
+        }
+        pending = runnable
+        handler.postDelayed(runnable, delayMs)
+    }
+
+    override fun cancel() {
+        pending?.let { handler.removeCallbacks(it) }
+        pending = null
+    }
+}
+
+@OptIn(UnstableApi::class)
+fun createExoTrackController(
+    exo: ExoPlayer,
+    prefs: VeraPlayerPrefs,
+    stream: JSONObject,
+    handler: Handler = Handler(Looper.getMainLooper()),
+    onAttachLateSubtitle: (LateSubtitle, List<LateSubtitle>) -> Unit,
+    onUserSubtitleAction: () -> Unit = {},
+    onStateChanged: () -> Unit = {},
+    onNoSubtitles: (String) -> Unit = {},
+): PlayerTrackController = PlayerTrackController(
+    player = ExoTrackPlayerAdapter(
+        exo = exo,
+        onAttachLateSubtitle = onAttachLateSubtitle,
+        onUserSubtitleActionCallback = onUserSubtitleAction,
+        onStateChangedCallback = onStateChanged,
+        onNoSubtitlesCallback = onNoSubtitles,
+    ),
+    prefs = VeraTrackPrefsAdapter(prefs),
+    clock = MonotonicTrackClock,
+    scheduler = HandlerTrackScheduler(handler),
+    subtitleLanguage = stream.optString("subtitleLanguage"),
+    subtitleLanguage2 = stream.optString("subtitleLanguage2"),
+    audioLanguage = stream.optString("audioLanguage"),
+    subtitleMenuLanguage = stream.optString("subtitleMenuLanguage"),
+    subtitlesStartOff = stream.optBoolean("subtitlesStartOff", false),
+)

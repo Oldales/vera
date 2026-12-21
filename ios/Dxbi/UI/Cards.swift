@@ -1,6 +1,6 @@
 import SwiftUI
 
-/** A title in a row: its poster, and (Netflix's Top 10) a large number in the corner */
+/** A title in a row: its poster, and (on a Top 10 row) a large number in the corner */
 struct PosterCard: View {
     var title: Title
     var width: CGFloat = 150
@@ -10,7 +10,7 @@ struct PosterCard: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             // (the poster names the title itself)
-            Art(url: title.art)
+            Art(url: veraGridPoster(title.art), maxPixelSize: 640)
                 .frame(width: width, height: width * 1.5)
             if let progress, progress > 0 {
                 ProgressLine(value: progress, colour: Dx.accent).padding(.horizontal, 10).padding(.bottom, 10)
@@ -46,8 +46,8 @@ struct ContinueCard: View {
     var body: some View {
         let title = item.title
         ZStack(alignment: .bottom) {
-            Art(url: title.backdrop).frame(width: width, height: width * 0.62)
-            BlurFade(url: title.backdrop, from: 0.55).frame(width: width, height: width * 0.62)
+            Art(url: title.backdrop, maxPixelSize: 1024).frame(width: width, height: width * 0.62)
+            BlurFade(url: title.backdrop, from: 0.55, maxPixelSize: 1024).frame(width: width, height: width * 0.62)
             TitleLogo(title: title, maxHeight: width * 0.2, textSize: 22)
                 .frame(maxWidth: width * 0.7)
                 .frame(maxHeight: .infinity)
@@ -76,7 +76,7 @@ struct AiringCard: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            Art(url: URL(string: item.still ?? item.background ?? "")).frame(width: width, height: width * 0.56)
+            Art(url: URL(string: item.still ?? item.background ?? ""), maxPixelSize: 1024).frame(width: width, height: width * 0.56)
             LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .center, endPoint: .bottom)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.out ? "NEW EPISODE" : item.countdown.uppercased())
@@ -94,7 +94,7 @@ struct AiringCard: View {
     }
 }
 
-/** An episode, as Apple TV shows them: a tall card, the picture above and the words on glass below */
+/** An episode: a tall card, the picture above and the words on glass below */
 struct EpisodeCard: View {
     var video: Video
     var width: CGFloat
@@ -103,9 +103,9 @@ struct EpisodeCard: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Art(url: URL(string: video.thumbnail ?? "") ?? fallbackArt)
+            Art(url: URL(string: video.thumbnail ?? "") ?? fallbackArt, maxPixelSize: 1024)
                 .frame(width: width, height: width * 0.92)
-            BlurFade(url: URL(string: video.thumbnail ?? "") ?? fallbackArt, from: 0.36)
+            BlurFade(url: URL(string: video.thumbnail ?? "") ?? fallbackArt, from: 0.36, maxPixelSize: 1024)
                 .frame(width: width, height: width * 0.92)
             VStack(alignment: .leading, spacing: 4) {
                 Text(video.episode.map { "EPISODE \($0)" } ?? "SPECIAL")
@@ -148,16 +148,17 @@ extension String {
 }
 
 /**
- * The bottom of an Apple TV card: the card's own picture, more and more blurred toward the bottom,
+ * The bottom of an episode card: the card's own picture, more and more blurred toward the bottom,
  * coming in from clear (no line where the glass starts), with a little shade for the words on it
  */
 struct BlurFade: View {
     var url: URL?
     /** Where the blur starts, from the top (0…1) */
     var from: CGFloat
+    var maxPixelSize: Int = 1024
 
     var body: some View {
-        Art(url: url)
+        Art(url: url, maxPixelSize: maxPixelSize)
             .blur(radius: 26, opaque: true)
             .mask(LinearGradient(stops: [.init(color: .clear, location: from), .init(color: .black, location: min(from + 0.25, 1))], startPoint: .top, endPoint: .bottom))
             .overlay(LinearGradient(stops: [.init(color: .clear, location: from), .init(color: .black.opacity(0.4), location: 1)], startPoint: .top, endPoint: .bottom))

@@ -1,0 +1,42 @@
+[
+  {
+    "sample": "Film 2160p DV HDR10+ x265 10bit Atmos TrueHD 7.1",
+    "traits": "hevc, 10bit, dv, hdr10+, atmos, truehd, 2160p"
+  },
+  {
+    "sample": "Show S01E01 1080p WEB-DL DDP5.1 H.264",
+    "traits": "h264, eac3"
+  },
+  {
+    "sample": "Movie 4K UHD BluRay DoVi HEVC Main 10 DTS-HD",
+    "traits": "hevc, 10bit, dv, dts, 2160p"
+  },
+  {
+    "sample": "Anime 1080p AV1 Opus",
+    "traits": "av1, opus"
+  },
+  {
+    "sample": "Clip 720p VP9 E-AC3",
+    "traits": "vp9, eac3"
+  },
+  {
+    "sample": "Plain name with no traits",
+    "traits": ""
+  },
+  {
+    "sample": "Docu 2160p HDR10Plus Dolby Vision HEVC Hi10P DD+ 5.1",
+    "traits": "hevc, 10bit, dv, hdr10+, eac3, 2160p"
+  },
+  {
+    "sample": "Old 480p x264 AVC AAC",
+    "traits": "h264"
+  },
+  {
+    "sample": "Adventure.Time.S04E10.Goliad.1080p.BluRay.REMUX.VC-1.DD.2.0-EPSiLON.mkv",
+    "traits": "vc1"
+  },
+  {
+    "sample": "Courage.S01E01.480p.DVD.REMUX.MPEG-2.DD.2.0.mkv",
+    "traits": "mpeg2"
+  }
+]

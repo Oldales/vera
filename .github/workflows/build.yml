@@ -1,0 +1,456 @@
+name: Build Vera
+
+# Builds Vera directly from this repository (Windows, Android phones and tablets, Fire TV / Android TV,
+# and iPhone / iPad) and publishes a GitHub release that installed apps update themselves from.
+# Raise vera/REV (and run `node vera/version.mjs`) and push to main to build and publish a release.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "tv/**"
+      - "ios/**"
+      - "tools/**"
+      - "dxbi.plugin.js"
+      - "dxbi.theme.css"
+      - "vera/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/build.yml"
+
+# Read-only unless a job says otherwise: only "publish" can write and touch signing secrets
+permissions:
+  contents: read
+
+concurrency:
+  group: build-vera
+  cancel-in-progress: false
+
+env:
+  # Private ubuntu-latest runners have 7-8 GB RAM: 4g Gradle heap + 2g Kotlin daemon leaves headroom for OS/metaspace
+  CI_GRADLE_JVMARGS: "-Xmx4g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.v.outputs.build }}
+      upstream: ${{ steps.v.outputs.upstream }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - id: v
+        # bash -eo pipefail: any failed GitHub request stops the check (never guess)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          upstream="v$(tr -d '[:space:]' < vera/UPSTREAM)"
+          rev=$(tr -d '[:space:]' < vera/REV)
+          version=$(node vera/version.mjs --print)
+          # A release counts only when it is published with every file the apps update from (vera/FILES);
+          # one left half-made (a build stopped while uploading) is built again. "Not found" is the
+          # only error that means it doesn't exist; any other error stops the check.
+          files=$(jq -R . vera/FILES | jq -sc .)
+          complete=false
+          if info=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" 2> err.txt); then
+            have=$(jq --argjson want "$files" '[.assets[].name | select(. as $n | $want | index($n))] | length' <<< "$info")
+            [ "$(jq -r .draft <<< "$info")" = false ] && [ "$have" = "$(jq length <<< "$files")" ] && complete=true
+          elif ! grep -q "HTTP 404" err.txt; then
+            cat err.txt; exit 1
+          fi
+          # Never publish below the newest Vera (installed Vera would not go back to it anyway)
+          # (releases only: Vera Beta's pre-releases, beta-<version>.<build>, aren't Vera versions: beta.yml)
+          tags=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName')
+          newest=$(sed 's/^v//' <<< "$tags" | sort -V | tail -1)
+          if [ "$complete" = true ]; then
+            build=false
+          elif [ -n "$newest" ] && [ "$newest" != "$version" ] && [ "$({ echo "$newest"; echo "$version"; } | sort -V | tail -1)" = "$newest" ]; then
+            echo "::warning::Vera $version is below Vera $newest already published: not building"
+            build=false
+          else
+            build=true
+          fi
+          echo "base $upstream, Vera revision $rev -> Vera $version (newest published: ${newest:-none}; build: $build)"
+          { echo "upstream=$upstream"; echo "version=$version"; echo "build=$build"; } >> "$GITHUB_OUTPUT"
+
+  # Full Vera + upstream dx.bi JS/source test suite. The platform builds run alongside it; "publish" needs it
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install bundler dependencies
+        run: npm ci
+      - name: Verify Vera modules, version, and bundles
+        run: |
+          node vera/sync-modules.mjs --check
+          node vera/version.mjs --check
+          node vera/build-bundles.mjs --check
+      - name: Vera's tests
+        run: npm test
+      - name: Core plugin & engine tests
+        run: node vera/test/dxbi-tests.mjs
+
+  build:
+    needs: [check]
+    if: needs.check.outputs.build == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Keep line ends as they are
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            app/package-lock.json
+
+      - name: Install bundler dependencies
+        run: npm ci
+
+      - name: Install
+        working-directory: app
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: app
+        run: npx tsc --noEmit
+
+      # Windows plays videos with mpv, bundled into the app (the token here is read-only)
+      - name: mpv
+        working-directory: app
+        shell: bash
+        run: bash scripts/fetch-mpv.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Build
+        working-directory: app
+        env:
+          VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+        run: npm run build:win:x64 -- --publish never
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vera-windows
+          path: |
+            app/release-builds/Vera-Setup-x64.exe
+            app/release-builds/Vera-Setup-x64.exe.blockmap
+            app/release-builds/latest.yml
+          if-no-files-found: error
+          retention-days: 3
+
+  # The Android unit tests and the two apps build side by side, each with Gradle's build cache (as beta.yml)
+  android-tests:
+    needs: [check]
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Android unit tests
+        working-directory: tv
+        run: ./gradlew testMobileDebugUnitTest testTvDebugUnitTest -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" --build-cache --no-daemon
+
+  android-mobile:
+    needs: [check]
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install bundler dependencies
+        run: npm ci
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      # Built unsigned: the signing key is only used in "publish". Vital lint runs here (beta.yml skips it).
+      - name: Build
+        working-directory: tv
+        env:
+          VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+        run: |
+          ./gradlew assembleMobileRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" --build-cache --no-daemon
+          cp app/build/outputs/apk/mobile/release/app-mobile-universal-release-unsigned.apk ../Vera-Android-unsigned.apk
+          cp app/build/outputs/apk/mobile/release/app-mobile-arm64-v8a-release-unsigned.apk ../Vera-Android-arm64-v8a-unsigned.apk
+          cp app/build/outputs/apk/mobile/release/app-mobile-armeabi-v7a-release-unsigned.apk ../Vera-Android-armeabi-v7a-unsigned.apk
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vera-android-mobile
+          path: |
+            Vera-Android-unsigned.apk
+            Vera-Android-arm64-v8a-unsigned.apk
+            Vera-Android-armeabi-v7a-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  android-tv:
+    needs: [check]
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install bundler dependencies
+        run: npm ci
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      # Built unsigned: the signing key is only used in "publish". Vital lint runs here (beta.yml skips it).
+      - name: Build
+        working-directory: tv
+        env:
+          VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+        run: |
+          ./gradlew assembleTvRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" --build-cache --no-daemon
+          cp app/build/outputs/apk/tv/release/app-tv-universal-release-unsigned.apk ../Vera-TV-unsigned.apk
+          cp app/build/outputs/apk/tv/release/app-tv-arm64-v8a-release-unsigned.apk ../Vera-TV-arm64-v8a-unsigned.apk
+          cp app/build/outputs/apk/tv/release/app-tv-armeabi-v7a-release-unsigned.apk ../Vera-TV-armeabi-v7a-unsigned.apk
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vera-android-tv
+          path: |
+            Vera-TV-unsigned.apk
+            Vera-TV-arm64-v8a-unsigned.apk
+            Vera-TV-armeabi-v7a-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  ios:
+    needs: [check]
+    if: needs.check.outputs.build == 'true'
+    # an Apple-chip Mac with Xcode 26 (the app needs iOS 26's SDK)
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Tools
+        run: |
+          brew install xcodegen
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode"; fi
+          xcodebuild -version
+
+      # MPVKit (the player) is a large download: kept between runs
+      - uses: actions/cache@v6
+        with:
+          path: ios/build/SourcePackages
+          key: spm-${{ hashFiles('ios/project.yml') }}
+
+      - name: Build mobile JS bundles
+        env:
+          VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+        run: |
+          npm ci
+          node vera/build-bundles.mjs --target mobile --out vera/dist/mobile
+
+      # Not signed: SideStore, AltStore or Sideloadly sign it with your own Apple ID when they install it
+      - name: Build
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild build \
+            -project Dxbi.xcodeproj -scheme Dxbi -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            MARKETING_VERSION="${{ needs.check.outputs.version }}" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            DXBI_UPDATE_REPO="${{ github.repository }}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | xcbeautify --renderer github-actions
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Dxbi.app Payload/
+          zip -qry ../Vera-iOS-unsigned.ipa Payload
+          ls -lh ../Vera-iOS-unsigned.ipa
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vera-ios
+          path: Vera-iOS-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: [check, test, android-tests, build, android-mobile, android-tv, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            vera/FILES
+            vera/brand.json
+            vera/notes/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: vera-{windows,android-mobile,android-tv,ios}
+          merge-multiple: true
+          path: out
+
+      # The Android apps are signed here, isolated from the build jobs.
+      - name: Sign the Android apps
+        shell: bash
+        working-directory: out
+        env:
+          KEYSTORE_B64: ${{ secrets.VERA_ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.VERA_ANDROID_KEYSTORE_PASSWORD }}
+          # SHA-256 of Vera's Android signing certificate
+          VERA_CERT_SHA256: 5cbc566f325372f47210281ae2b59cab39ebb28b24d2c04428472bb477f323a0
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "::error::VERA_ANDROID_KEYSTORE_B64 and VERA_ANDROID_KEYSTORE_PASSWORD must be set"; exit 1
+          fi
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/vera.jks"
+          for app in Android Android-arm64-v8a Android-armeabi-v7a TV TV-arm64-v8a TV-armeabi-v7a; do
+            "$bt/zipalign" -p -f 4 "Vera-$app-unsigned.apk" "$RUNNER_TEMP/a.apk"
+            "$bt/apksigner" sign --ks "$RUNNER_TEMP/vera.jks" --ks-key-alias vera --ks-pass env:KS_PASS --key-pass env:KS_PASS --out "Vera-$app.apk" "$RUNNER_TEMP/a.apk"
+            # It must verify, and be signed with Vera's key (the one installed apps have): a different key
+            # in the secrets would give an update Android refuses to install
+            certs=$("$bt/apksigner" verify --print-certs "Vera-$app.apk")
+            echo "$certs" | grep -i "sha-256"
+            if ! grep -qi "$VERA_CERT_SHA256" <<< "$certs"; then
+              echo "::error::Vera-$app.apk isn't signed with Vera's key ($VERA_CERT_SHA256)"; exit 1
+            fi
+            rm -f "Vera-$app-unsigned.apk" "Vera-$app.apk.idsig" "$RUNNER_TEMP/a.apk"
+          done
+          # The iPhone/iPad app isn't signed (the sideloading app signs it)
+          mv Vera-iOS-unsigned.ipa Vera-iOS.ipa
+          rm -rf "$RUNNER_TEMP/vera.jks"
+          ls -la
+
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          UPSTREAM: ${{ needs.check.outputs.upstream }}
+        run: |
+          mapfile -t files < vera/FILES
+          name=$(jq -r .name vera/brand.json)
+          want=$(printf '%s\n' "${files[@]}" | jq -R . | jq -sc .)
+          cd out
+          # SHA256SUMS.txt (listed in vera/FILES) holds the checksums of every other release file
+          sums=()
+          for f in "${files[@]}"; do [ "$f" = SHA256SUMS.txt ] || sums+=("$f"); done
+          for f in "${sums[@]}"; do [ -s "$f" ] || { echo "::error::$f is missing"; exit 1; }; done
+          sha256sum "${sums[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          for f in "${files[@]}"; do [ -s "$f" ] || { echo "::error::$f is missing"; exit 1; }; done
+          # A half-made release of this version (see "check") is replaced. Checked again here: a
+          # complete one is never deleted, and any error other than "not found" stops.
+          if info=$(gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" --json isDraft,assets 2> err.txt); then
+            have=$(jq --argjson want "$want" '[.assets[].name | select(. as $n | $want | index($n))] | length' <<< "$info")
+            if [ "$(jq -r .isDraft <<< "$info")" = false ] && [ "$have" = "${#files[@]}" ]; then
+              echo "$name $VERSION is already published complete; nothing to do"
+              exit 0
+            fi
+            gh release delete "v$VERSION" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          elif ! grep -qi "not found" err.txt; then
+            cat err.txt; exit 1
+          fi
+          {
+            echo "$name $VERSION (forked from dx.bi $UPSTREAM)."
+            echo
+            echo "Which file do I download?"
+            echo
+            echo "- Android phones and tablets: Vera-Android-arm64-v8a.apk (most devices), Vera-Android-armeabi-v7a.apk (older 32-bit), or Vera-Android.apk (universal)"
+            echo "- Fire TV, Android TV, Google TV: Vera-TV-arm64-v8a.apk, Vera-TV-armeabi-v7a.apk, or Vera-TV.apk (universal)"
+            echo "- Windows: Vera-Setup-x64.exe (installed copies update themselves). The installer isn't code-signed, so SmartScreen may warn: choose More info, then Run anyway."
+            echo "- iPhone and iPad: Vera-iOS.ipa. It isn't signed: install it with SideStore, AltStore or Sideloadly, which sign it with your own Apple ID."
+            echo
+            echo "Check a download against SHA256SUMS.txt (\`sha256sum -c SHA256SUMS.txt --ignore-missing\` on Linux, \`shasum -a 256 <file>\` on macOS, \`Get-FileHash <file>\` in PowerShell)."
+            # This release's own notes, when it has some (vera/notes/<version>.md)
+            if [ -s "$GITHUB_WORKSPACE/vera/notes/$VERSION.md" ]; then
+              echo
+              cat "$GITHUB_WORKSPACE/vera/notes/$VERSION.md"
+            fi
+          } > notes.md
+          gh release create "v$VERSION" "${files[@]}" \
+            -R "$GITHUB_REPOSITORY" --title "$name $VERSION" --notes-file notes.md

@@ -17,10 +17,11 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.notdxbi.dxbi.tv.playback.VeraGestures
 
 /**
  * Phones: the player by touch, the way streaming apps do it.
- *  - a tap in the middle plays or pauses; anywhere else it shows or hides the controls
+ *  - a tap shows or hides the controls (Vera: the middle too; pausing is the pause button's)
  *  - a double tap on the left or right skips back or forward (keep tapping for more)
  *  - sliding sideways seeks, with where it'll land shown until the finger lifts
  *  - sliding up or down: brightness on the left, volume on the right
@@ -79,19 +80,12 @@ class PlayerGestures(
         override fun onDown(e: MotionEvent) = true
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            // the middle of the picture is the play button, whether or not the controls are up
-            val x = e.x / playerView.width
-            val y = e.y / playerView.height
-            if (x in 0.35f..0.65f && y in 0.3f..0.7f) {
-                exo.playWhenReady = !exo.playWhenReady
-                if (!controls.visible) flash(if (exo.playWhenReady) "▶  Playing" else "❚❚  Paused", 800)
-                else controls.poke()
-            } else if (controls.visible) controls.hide() else controls.show()
+            if (controls.visible) controls.hide() else controls.show()
             return true
         }
 
         override fun onLongPress(e: MotionEvent) {
-            if (drag != Drag.None || pinches.isInProgress) return
+            if (drag != Drag.None || pinches.isInProgress || !VeraGestures.on(activity, "hold")) return
             holding = true
             holdFrom = exo.playbackParameters.speed
             holdX = e.x
@@ -105,6 +99,7 @@ class PlayerGestures(
         override fun onDoubleTap(e: MotionEvent): Boolean {
             val x = e.x / playerView.width
             // (the middle is a single tap: play or pause)
+            if (!VeraGestures.on(activity, "doubleTap")) return true // (Vera: switched off in Settings → Player)
             if (x < 0.35f) seek(-1) else if (x > 0.65f) seek(+1)
             return true
         }
@@ -118,11 +113,14 @@ class PlayerGestures(
                 val edge = playerView.height * 0.08f
                 if (start.y < edge || start.y > playerView.height - edge) return false
                 if (abs(moveX) < slop && abs(moveY) < slop) return false
-                drag = when {
+                val kind = when {
                     abs(moveX) > abs(moveY) -> Drag.Seek
                     start.x < playerView.width / 2f -> Drag.Brightness
                     else -> Drag.Volume
                 }
+                // Vera: only the slides switched on in Settings → Player
+                if (!VeraGestures.on(activity, when (kind) { Drag.Seek -> "seek"; Drag.Brightness -> "brightness"; else -> "volume" })) return false
+                drag = kind
                 dragFrom = exo.currentPosition
                 startBrightness = activity.window.attributes.screenBrightness.takeIf { it >= 0 } ?: systemBrightness()
                 startVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -165,6 +163,7 @@ class PlayerGestures(
         }
 
         override fun onScaleEnd(detector: ScaleGestureDetector) {
+            if (!VeraGestures.on(activity, "pinch")) return // (Vera: switched off in Settings → Player)
             val fill = when {
                 pinch > 1.12f -> true
                 pinch < 0.88f -> false

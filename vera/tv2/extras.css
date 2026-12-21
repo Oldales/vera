@@ -1,0 +1,527 @@
+/* Vera TV2: Addons, Settings & Avatar Windows (Step 8) — 1280x720 CSS px */
+html.vera-tv2.vera-tv2-on-addons #app [class*="main-nav-bars-container"] > nav[class*="horizontal-nav-bar"],
+html.vera-tv2.vera-tv2-on-settings #app [class*="main-nav-bars-container"] > nav[class*="horizontal-nav-bar"] {
+  background: var(--tv2-bg) !important;
+  box-shadow: 0 1px 0 var(--tv2-line) !important;
+}
+
+/* Clear white TV focus rings on Addons and Settings controls */
+html.vera-tv2.vera-tv2-on-settings #app [class*="settings-content"] :is(.dxtv-side, .dxtv-settings-entry, a[class*="item-"], button, input, select, [role="option"], [role="button"][tabindex="0"], [tabindex="0"]):focus,
+html.vera-tv2.vera-tv2-on-settings #app [class*="settings-content"] :is(.dxtv-side, .dxtv-settings-entry, a[class*="item-"], button, input, select, [role="option"], [role="button"][tabindex="0"], [tabindex="0"]):focus-visible,
+html.vera-tv2.vera-tv2-on-addons #app [class*="addons-container"] :is([class*="addon-container"], .dxe-addon-btn, button, a, input, select, [role="option"], [role="button"][tabindex="0"], [tabindex="0"]):focus,
+html.vera-tv2.vera-tv2-on-addons #app [class*="addons-container"] :is([class*="addon-container"], .dxe-addon-btn, button, a, input, select, [role="option"], [role="button"][tabindex="0"], [tabindex="0"]):focus-visible,
+html.vera-tv2 [class*="modal-container"] :is(button, a, input, select, [role="option"], [role="button"][tabindex="0"], [tabindex="0"]):focus,
+html.vera-tv2 [class*="modal-container"] :is(button, a, input, select, [role="option"], [role="button"][tabindex="0"], [tabindex="0"]):focus-visible,
+html.vera-tv2 .dxe-modal :is(.dxe-move, .dxe-btn, button, input, [tabindex="0"]):focus {
+  outline: 3px solid #ffffff !important;
+  outline-offset: 2px !important;
+}
+
+html.vera-tv2 .vera-tv2-btn-danger:not(:focus) {
+  color: #ff6b6b;
+}
+
+html.vera-tv2 .vera-tv2-signedout {
+  position: fixed;
+  inset: 0;
+  z-index: 99980;
+  background: var(--tv2-bg);
+  color: var(--tv2-text);
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+html.vera-tv2 .vera-tv2-signedout .wm {
+  position: absolute;
+  left: 51px;
+  top: 22px;
+  font: 37px/1 "Bebas Neue", Inter, sans-serif;
+  color: var(--tv2-red);
+  letter-spacing: 0.5px;
+}
+html.vera-tv2 .vera-tv2-signedout h1 {
+  margin: 0;
+  font-size: 42px;
+  font-weight: 700;
+}
+html.vera-tv2 .vera-tv2-signedout p {
+  margin: 0;
+  font-size: 16px;
+  color: var(--tv2-t2);
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+   TV2 windows: Share your setup, Watch party, Your stats, Report a problem (1280x720 CSS px; mockup px / 1.5).
+   Everything sits under html.vera-tv2 .vx-win: with New TV screens off none of it applies.
+   --------------------------------------------------------------------------------------------------------------- */
+html.vera-tv2 .vx-win .vera-tv2-sheet {
+  width: 680px;
+  max-height: calc(100vh - 40px);
+  padding: 22px 26px 20px;
+  background: var(--tv2-surface);
+  scroll-padding: 16px;
+}
+html.vera-tv2 .vx-win.vx-stats .vera-tv2-sheet { width: 860px; }
+html.vera-tv2 .vx-win.vx-party .vera-tv2-sheet { width: 800px; }
+html.vera-tv2 .vx-win.vx-report .vera-tv2-sheet { width: 720px; }
+html.vera-tv2 .vx-win.vx-homelayout .vera-tv2-sheet { width: 740px; }
+html.vera-tv2 .vx-win h2 { margin: 0 0 6px; font-size: 22px; }
+html.vera-tv2 .vx-win h3 { margin: 0 0 4px; font-size: 18px; font-weight: 700; color: var(--tv2-text); }
+html.vera-tv2 .vx-win p { margin: 0 0 10px; font-size: 14px; }
+html.vera-tv2 .vx-win .vx-muted { color: var(--tv2-t2); }
+html.vera-tv2 .vx-win .vx-err { color: #ff6b6b; font-weight: 500; }
+html.vera-tv2 .vx-win .vx-ok { color: #4ade80; font-weight: 600; }
+html.vera-tv2 .vx-win .vx-note {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #d4d4d8;
+}
+html.vera-tv2 .vx-win .vx-label {
+  margin: 14px 0 7px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--tv2-t3);
+}
+html.vera-tv2 .vx-win .vx-label span { text-transform: none; letter-spacing: 0; font-weight: 500; }
+html.vera-tv2 .vx-win .vx-empty { padding: 26px 8px 10px; text-align: center; }
+html.vera-tv2 .vx-win .vx-empty b { display: block; margin-bottom: 8px; font-size: 18px; color: var(--tv2-text); }
+
+/* Buttons: white focus fill, Vera red for the main action, red text for danger */
+html.vera-tv2 .vx-win .vx-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0 8px; }
+html.vera-tv2 .vx-win .vx-actions.vx-col { flex-direction: column; align-items: stretch; }
+html.vera-tv2 .vx-win :is(.vx-btn, .vx-chip, .vx-tab, .vx-key, .vx-toggle) {
+  border: 0;
+  outline: none;
+  cursor: pointer;
+  font-family: Inter, system-ui, sans-serif;
+  color: var(--tv2-text);
+  transition: background-color 0.16s, color 0.16s, box-shadow 0.16s, transform 0.16s var(--tv2-out);
+}
+html.vera-tv2 .vx-win .vx-btn {
+  padding: 10px 20px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.12);
+  font-size: 15px;
+  font-weight: 600;
+}
+html.vera-tv2 .vx-win .vx-btn.vx-primary { background: var(--tv2-red); color: var(--tv2-on-accent, #ffffff); }
+html.vera-tv2 .vx-win .vx-btn.vx-danger,
+html.vera-tv2 .vx-win .vx-chip.vx-danger { color: #ff6b6b; }
+html.vera-tv2 .vx-win .vx-chip.vx-danger.is-armed { background: rgba(229, 9, 20, 0.28); color: #ffffff; }
+html.vera-tv2 .vx-win :is(.vx-btn, .vx-chip, .vx-tab, .vx-key):focus {
+  background: #ffffff;
+  color: #0b0b0d;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35);
+  transform: scale(1.05);
+}
+html.vera-tv2 .vx-win :is(.vx-btn, .vx-chip, .vx-key)[disabled] { opacity: 0.5; cursor: default; }
+
+/* Tabs */
+html.vera-tv2 .vx-win .vx-head { margin-bottom: 4px; }
+html.vera-tv2 .vx-win .vx-tabs {
+  display: flex;
+  gap: 6px;
+  width: max-content;
+  margin: 10px 0 12px;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+}
+html.vera-tv2 .vx-win .vx-tab {
+  padding: 8px 18px;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--tv2-t2);
+}
+html.vera-tv2 .vx-win .vx-tab.is-on { background: var(--tv2-accent-soft, rgba(229, 9, 20, 0.18)); color: #ffffff; box-shadow: inset 0 -2px 0 var(--tv2-red); }
+html.vera-tv2 .vx-win .vx-tab.is-on:focus { background: #ffffff; color: #0b0b0d; box-shadow: inset 0 -3px 0 var(--tv2-red), 0 0 0 3px rgba(255, 255, 255, 0.35); }
+
+/* Toggle rows (switch on the right, red when on) */
+html.vera-tv2 .vx-win .vx-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  text-align: left;
+}
+html.vera-tv2 .vx-win .vx-toggle:focus { background: #ffffff; color: #101012; transform: scale(1.012); }
+html.vera-tv2 .vx-win .vx-toggle:focus :is(b, small, em) { color: #29292d; }
+html.vera-tv2 .vx-win .vx-toggle:is([disabled], [aria-disabled="true"]) { opacity: 0.6; }
+html.vera-tv2 .vx-win .vx-lf { min-width: 0; }
+html.vera-tv2 .vx-win .vx-lf b { display: block; font-size: 14.5px; font-weight: 600; }
+html.vera-tv2 .vx-win .vx-lf small { display: block; margin-top: 2px; font-size: 12px; color: #9a9a9a; }
+html.vera-tv2 .vx-win .vx-toggle em { flex: none; font-style: normal; font-weight: 600; color: #e4e4e7; }
+html.vera-tv2 .vx-win .vx-sw {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 19px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: background-color 0.16s;
+}
+html.vera-tv2 .vx-win .vx-sw::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.16s var(--tv2-out);
+}
+html.vera-tv2 .vx-win .vx-toggle:focus .vx-sw { background: rgba(0, 0, 0, 0.22); }
+html.vera-tv2 .vx-win .vx-toggle.is-on .vx-sw { background: var(--tv2-red); }
+html.vera-tv2 .vx-win .vx-toggle.is-on .vx-sw::after { transform: translateX(15px); }
+
+/* Account, people, chips */
+html.vera-tv2 .vx-win .vx-acct { display: flex; align-items: center; gap: 12px; margin: 2px 0 4px; }
+html.vera-tv2 .vx-win .vx-acct b { display: block; font-size: 15.5px; }
+html.vera-tv2 .vx-win .vx-acct small { display: block; font-size: 12.5px; color: var(--tv2-t2); }
+html.vera-tv2 .vx-win .vx-av {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--tv2-red);
+  color: var(--tv2-on-accent, #ffffff);
+  font-size: 15px;
+  font-weight: 700;
+}
+html.vera-tv2 .vx-win .vx-person {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+}
+html.vera-tv2 .vx-win .vx-pname { flex: 1; min-width: 0; }
+html.vera-tv2 .vx-win .vx-pname b { display: block; overflow: hidden; font-size: 14.5px; text-overflow: ellipsis; white-space: nowrap; }
+html.vera-tv2 .vx-win .vx-pname small { display: block; font-size: 12px; color: var(--tv2-t2); }
+html.vera-tv2 .vx-win .vx-chip {
+  flex: none;
+  padding: 7px 13px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 13px;
+  font-weight: 600;
+}
+html.vera-tv2 .vx-win .vx-chip.is-on:not(:focus) { box-shadow: inset 0 0 0 1.5px var(--tv2-red); }
+
+/* Codes: a big spaced code, and the six slots being typed */
+html.vera-tv2 .vx-win .vx-code { display: flex; gap: 8px; margin: 6px 0 10px; }
+html.vera-tv2 .vx-win .vx-code span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 56px;
+  border-radius: 10px;
+  background: var(--tv2-bg);
+  box-shadow: inset 0 0 0 1px var(--tv2-line2);
+  font: 700 30px/1 "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  color: #ffffff;
+}
+html.vera-tv2 .vx-win .vx-code-entry span.is-next { box-shadow: inset 0 0 0 2px var(--tv2-red); }
+html.vera-tv2 .vx-win .vx-code.vx-sent {
+  display: block;
+  font: 700 30px/1.2 "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  letter-spacing: 0.12em;
+  color: #ffffff;
+}
+html.vera-tv2 .vx-win .vx-count { color: var(--tv2-t2); }
+html.vera-tv2 .vx-win .vx-count b { color: #ffffff; font-variant-numeric: tabular-nums; }
+
+/* On-screen keyboard */
+html.vera-tv2 .vx-win .vx-kb { display: flex; flex-direction: column; gap: 5px; margin: 8px 0 4px; }
+html.vera-tv2 .vx-win .vx-kb-row { display: flex; gap: 5px; }
+html.vera-tv2 .vx-win .vx-key {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 34px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 15px;
+  font-weight: 600;
+}
+html.vera-tv2 .vx-win .vx-key.wide { flex: 2.4 1 0; font-size: 13.5px; }
+html.vera-tv2 .vx-win .vx-key.on:not(:focus) { background: var(--tv2-accent-mid, rgba(229, 9, 20, 0.35)); }
+html.vera-tv2 .vx-win .vx-key:focus { transform: scale(1.08); }
+
+/* Text box (shown text with a caret; typing comes from the keyboard on screen or a real one) */
+html.vera-tv2 .vx-win .vx-text {
+  position: relative;
+  min-height: 62px;
+  max-height: 92px;
+  overflow: hidden;
+  padding: 10px 12px 18px;
+  border-radius: 9px;
+  background: var(--tv2-bg);
+  box-shadow: inset 0 0 0 1.5px var(--tv2-line2);
+  font-size: 15px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+html.vera-tv2 .vx-win .vx-text.vx-text-line { min-height: 0; padding: 10px 12px; font-size: 18px; }
+html.vera-tv2 .vx-win .vx-text.vx-roomcode { font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0.08em; }
+html.vera-tv2 .vx-win .vx-text:focus { box-shadow: inset 0 0 0 2px #ffffff; }
+html.vera-tv2 .vx-win .vx-ph { color: #71717a; }
+html.vera-tv2 .vx-win .vx-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--tv2-red);
+  animation: vx-blink 1s steps(1) infinite;
+}
+html.vera-tv2 .vx-win .vx-len { position: absolute; right: 10px; bottom: 4px; font-size: 11px; color: #71717a; }
+@keyframes vx-blink { 50% { opacity: 0; } }
+html.vera-tv2 .vx-win .vx-details {
+  max-height: 130px;
+  overflow: auto;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--tv2-bg);
+  box-shadow: inset 0 0 0 1px var(--tv2-line);
+  outline: none;
+}
+html.vera-tv2 .vx-win .vx-details:focus { box-shadow: inset 0 0 0 2px #ffffff; }
+html.vera-tv2 .vx-win .vx-details pre {
+  margin: 0;
+  font: 11.5px/1.45 ui-monospace, Menlo, Consolas, monospace;
+  color: #a1a1aa;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+html.vera-tv2 .vx-win .vx-btn.vx-switch.is-on:not(:focus) { box-shadow: inset 0 0 0 1.5px var(--tv2-red); }
+
+/* Share preview and the steps of copying it in */
+html.vera-tv2 .vx-win .vx-preview { padding: 4px 2px; }
+html.vera-tv2 .vx-win .vx-addons { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; padding: 0; list-style: none; }
+html.vera-tv2 .vx-win .vx-addons li { padding: 5px 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.07); font-size: 13px; }
+html.vera-tv2 .vx-win .vx-addons li.more { background: none; color: var(--tv2-t2); }
+html.vera-tv2 .vx-win .vx-badges { display: flex; gap: 6px; margin: 0 0 10px; }
+html.vera-tv2 .vx-win .vx-badges span {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--tv2-accent-soft, rgba(229, 9, 20, 0.18));
+  box-shadow: inset 0 0 0 1px var(--tv2-accent-ring, rgba(229, 9, 20, 0.6));
+  font-size: 12.5px;
+  font-weight: 600;
+}
+html.vera-tv2 .vx-win .vx-steps { margin: 10px 0 12px; padding: 0; list-style: none; }
+html.vera-tv2 .vx-win .vx-steps li { display: flex; align-items: center; gap: 10px; padding: 7px 0; font-size: 15px; color: var(--tv2-t2); }
+html.vera-tv2 .vx-win .vx-steps li i { flex: none; width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.25); }
+html.vera-tv2 .vx-win .vx-steps li em { margin-left: auto; font-size: 13px; font-style: normal; }
+html.vera-tv2 .vx-win .vx-steps li.is-work { color: #ffffff; }
+html.vera-tv2 .vx-win .vx-steps li.is-work i { box-shadow: inset 0 0 0 2px var(--tv2-red); animation: vx-blink 1s steps(1) infinite; }
+html.vera-tv2 .vx-win .vx-steps li.is-done { color: #ffffff; }
+html.vera-tv2 .vx-win .vx-steps li.is-done i { background: #4ade80; box-shadow: none; }
+html.vera-tv2 .vx-win .vx-steps li.is-fail { color: #ff6b6b; }
+html.vera-tv2 .vx-win .vx-steps li.is-fail i { background: #ff6b6b; box-shadow: none; }
+
+/* Two columns (Watch party's room, Your stats) */
+html.vera-tv2 .vx-win .vx-cols { display: grid; grid-template-columns: 1.15fr 1fr; gap: 22px; }
+html.vera-tv2 .vx-win .vx-cols > * { min-width: 0; }
+
+/* Watch party */
+html.vera-tv2 .vx-win .vx-party-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+html.vera-tv2 .vx-win .vx-party-head small { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--tv2-t3); }
+html.vera-tv2 .vx-win .vx-room { font: 700 32px/1.1 "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0.06em; color: #ffffff; }
+html.vera-tv2 .vx-win .vx-badge { flex: none; padding: 5px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+html.vera-tv2 .vx-win .vx-badge.is-ok { background: rgba(74, 222, 128, 0.16); color: #4ade80; }
+html.vera-tv2 .vx-win .vx-badge.is-wait { background: rgba(250, 204, 21, 0.14); color: #facc15; }
+html.vera-tv2 .vx-win .vx-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, var(--tv2-accent-soft, rgba(229, 9, 20, 0.22)), rgba(255, 255, 255, 0.04));
+}
+html.vera-tv2 .vx-win .vx-banner.is-empty { background: rgba(255, 255, 255, 0.05); }
+html.vera-tv2 .vx-win .vx-banner img,
+html.vera-tv2 .vx-win .vx-ph-poster { flex: none; width: 40px; height: 60px; border-radius: 5px; background: #26262b; object-fit: cover; }
+html.vera-tv2 .vx-win .vx-banner small { display: block; font-size: 12px; color: var(--tv2-t2); }
+html.vera-tv2 .vx-win .vx-banner b { display: block; font-size: 15.5px; }
+html.vera-tv2 .vx-win .vx-members,
+html.vera-tv2 .vx-win .vx-chat { margin: 0; padding: 0; list-style: none; }
+html.vera-tv2 .vx-win .vx-members li { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
+html.vera-tv2 .vx-win .vx-members .vx-av { width: 28px; height: 28px; background: #3f3f46; font-size: 13px; }
+html.vera-tv2 .vx-win .vx-members b { display: block; font-size: 14px; }
+html.vera-tv2 .vx-win .vx-members small { display: block; font-size: 12px; color: var(--tv2-t2); }
+html.vera-tv2 .vx-win .vx-host {
+  margin-left: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--tv2-red);
+  color: var(--tv2-on-accent, #ffffff);
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 700;
+  vertical-align: 1px;
+}
+html.vera-tv2 .vx-win .vx-chat { margin-top: 8px; }
+html.vera-tv2 .vx-win .vx-chat li { padding: 2px 0; font-size: 13px; color: #d4d4d8; }
+html.vera-tv2 .vx-win .vx-chat li.mine b { color: var(--tv2-red); }
+html.vera-tv2 .vx-win .vx-says { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Your stats */
+html.vera-tv2 .vx-win .vx-stats-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+html.vera-tv2 .vx-win .vx-stats-head p { margin: 0; }
+html.vera-tv2 .vx-win .vx-stats-head b { color: var(--tv2-text); }
+html.vera-tv2 .vx-win .vx-head-btns { flex: none; margin: 0; }
+html.vera-tv2 .vx-win .vx-tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 14px; }
+html.vera-tv2 .vx-win .vx-tile { padding: 10px 12px; border-radius: 10px; background: var(--tv2-bg); box-shadow: inset 0 0 0 1px var(--tv2-line); }
+html.vera-tv2 .vx-win .vx-tile span { display: block; font-size: 12px; color: var(--tv2-t2); }
+html.vera-tv2 .vx-win .vx-tile b { display: block; margin-top: 3px; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+html.vera-tv2 .vx-win .vx-tile small { display: block; font-size: 11.5px; color: var(--tv2-t3); }
+html.vera-tv2 .vx-win .vx-bars { display: flex; align-items: flex-end; gap: 3px; height: 64px; }
+html.vera-tv2 .vx-win .vx-bars i { flex: 1; min-height: 2px; border-radius: 2px 2px 0 0; background: var(--tv2-red); }
+html.vera-tv2 .vx-win .vx-bars i.is-zero { background: rgba(255, 255, 255, 0.1); }
+html.vera-tv2 .vx-win .vx-top { margin: 0; padding: 0; list-style: none; }
+html.vera-tv2 .vx-win .vx-top li { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+html.vera-tv2 .vx-win .vx-top img,
+html.vera-tv2 .vx-win .vx-top .vx-ph-poster { width: 26px; height: 39px; border-radius: 4px; }
+html.vera-tv2 .vx-win .vx-top > li > div { min-width: 0; }
+html.vera-tv2 .vx-win .vx-top b { display: block; overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+html.vera-tv2 .vx-win .vx-top small { display: block; font-size: 12px; color: var(--tv2-t2); }
+html.vera-tv2 .vx-win .vx-num { flex: none; width: 16px; font-weight: 700; color: var(--tv2-t3); text-align: right; }
+html.vera-tv2 .vx-win .vx-genre { display: grid; grid-template-columns: 96px 1fr 38px; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
+html.vera-tv2 .vx-win .vx-genre span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.vera-tv2 .vx-win .vx-genre i { height: 7px; overflow: hidden; border-radius: 4px; background: rgba(255, 255, 255, 0.08); }
+html.vera-tv2 .vx-win .vx-genre i b { display: block; height: 100%; border-radius: 4px; background: var(--tv2-red); }
+html.vera-tv2 .vx-win .vx-genre em { font-style: normal; color: var(--tv2-t2); text-align: right; font-variant-numeric: tabular-nums; }
+html.vera-tv2 .vx-win .vx-facts { display: grid; gap: 4px; }
+html.vera-tv2 .vx-win .vx-facts div { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
+html.vera-tv2 .vx-win .vx-facts span { color: var(--tv2-t2); }
+
+/* Home rows window (Customise Home in TV2) */
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-list {
+  max-height: 410px;
+  overflow: auto;
+  margin: 10px 0 6px;
+  padding-right: 4px;
+}
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+}
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-row.is-off { opacity: 0.55; }
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-name { flex: 1; min-width: 0; }
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-name b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--tv2-text);
+}
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-name small {
+  display: block;
+  font-size: 12px;
+  color: var(--tv2-t2);
+}
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--tv2-text);
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.16s, color 0.16s, box-shadow 0.16s, transform 0.16s var(--tv2-out);
+}
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-btn svg { width: 17px; height: 17px; }
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-btn.is-off { color: var(--tv2-t3); }
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-btn:focus {
+  background: #ffffff;
+  color: #0b0b0d;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35);
+  transform: scale(1.08);
+}
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-btn[disabled] {
+  opacity: 0.28;
+  cursor: default;
+  transform: none;
+}
+html.vera-tv2 .vx-win.vx-homelayout .vx-hl-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+   Stremio's Addons and Settings pages, and Vera's settings window (.dxtv-modal), in TV2's surfaces
+   --------------------------------------------------------------------------------------------------------------- */
+html.vera-tv2.vera-tv2-on-addons #app [class*="addons-container"],
+html.vera-tv2.vera-tv2-on-settings #app [class*="settings-container"] {
+  background: var(--tv2-bg) !important;
+  color: var(--tv2-text);
+}
+html.vera-tv2.vera-tv2-on-addons #app [class*="addons-container"] :is([class*="addon-container"], [class*="addon-details"]),
+html.vera-tv2.vera-tv2-on-settings #app [class*="settings-container"] :is([class*="section-container"], .dxtv-settings-entry) {
+  background: var(--tv2-surface) !important;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--tv2-line);
+}
+/* Selected tabs and side entries, switched-on toggles and Install in active accent */
+html.vera-tv2.vera-tv2-on-addons #app [class*="addons-container"] [class*="selected"],
+html.vera-tv2.vera-tv2-on-settings #app [class*="settings-container"] [class*="side-menu"] [class*="selected"] {
+  color: #ffffff !important;
+  box-shadow: inset 3px 0 0 var(--tv2-red);
+}
+html.vera-tv2.vera-tv2-on-settings #app [class*="settings-container"] [class*="toggle-container"][class*="checked"] [class*="toggle"],
+html.vera-tv2.vera-tv2-on-addons #app [class*="addons-container"] [class*="install-button"]:not([class*="uninstall-button"]) {
+  background-color: var(--tv2-red) !important;
+  color: var(--tv2-on-accent, #ffffff) !important;
+}
+html.vera-tv2 .dxtv-modal { background: rgba(0, 0, 0, 0.78); }
+html.vera-tv2 .dxtv-modal .dxtv-sheet {
+  background: var(--tv2-surface);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.7), inset 0 0 0 1px var(--tv2-line);
+}
+html.vera-tv2 .dxtv-modal .dxtv-row { background: rgba(255, 255, 255, 0.06); }
+html.vera-tv2 .dxtv-modal .dxtv-row:focus { background: #ffffff; color: #101012; box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35); }
+html.vera-tv2 .dxtv-modal .dxtv-row:focus :is(small, b) { color: #29292d; }
+html.vera-tv2 .dxtv-modal .dxtv-row b { color: var(--tv2-red); }
+html.vera-tv2 .dxtv-modal .dxtv-btn:focus { box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35); }
+html.vera-tv2 .dxtv-modal .dxtv-sheet input[type=text] { border-color: rgba(255, 255, 255, 0.16); background: var(--tv2-bg); }
+html.vera-tv2 .dxtv-modal .dxtv-sheet input[type=text]:focus { border-color: #ffffff; }

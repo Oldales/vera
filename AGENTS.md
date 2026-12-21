@@ -1,0 +1,129 @@
+# Working on Vera
+
+Notes for contributors and coding agents. Vera is a direct fork of dx.bi (a Stremio client) for Android phone and
+tablet, Android TV / Fire TV, Windows and iPhone / iPad. All source lives in this repo; nothing is patched in at build
+time. Use the terms in [CONTEXT.md](CONTEXT.md) (`Viewer`, `Franchise` vs `Collection`, `Catalog Layer 1–3`, …) and
+the visual rules in [DESIGN.md](DESIGN.md). When a feature ships, update [README.md](README.md) and
+[CHANGELOG.md](CHANGELOG.md) with it.
+
+## Codebase map
+
+| Path | What it is |
+|---|---|
+| `dxbi.plugin.js` | The shared plugin (Home, title pages, picker, sync, settings). Mixes dx.bi code with `VERA:BEGIN..END` blocks synced from `vera/` |
+| `dxbi.theme.css` | Desktop and TV theme; bundled into the plugin by `node tools/bundle-theme.mjs` |
+| `vera/` | Vera's modules: `ai`, `bridge`, `core`, `desktop`, `party`, `phone`, `picker`, `playback`, `profiles`, `reco`, `search`, `sync`, `tv2`, plus `proofs/` (Lean 4) and `test/` |
+| `tv/` | One Gradle project for the phone app (`mobile` flavor) and the TV app (`tv` flavor), Kotlin + Compose + Media3 |
+| `app/` | Windows app: Electron + mpv |
+| `ios/` | iPhone / iPad app: SwiftUI + MPVKit |
+| `tools/` | Test scripts, the sync Worker (`profile-sync`), the catalog builder and Worker, icon generator (`icons`) |
+
+Upstream dx.bi Kotlin keeps its `com.notdxbi.dxbi.tv` package and `phone/ui/` layout. Vera's Android code lives under
+`main/.../{playback,ranking,diagnostics}/` and `mobile/.../phone/{net,ui/{home,detail,search,library,settings,shared}}/`.
+Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cleanup goes through
+`SessionCleanupRegistry` (`phone/ViewerSession.kt`, `PhoneUiSessionAdapter.kt`); Search is five slices over the pure
+`SearchSessionReducer`.
+
+## Module sync and bundles
+
+- After editing anything under `vera/{ai,bridge,core,desktop,party,phone,picker,playback,profiles,reco,search,sync,tv2}/`,
+  run `node vera/sync-modules.mjs`. It copies the modules into `dxbi.plugin.js`,
+  `tools/profile-sync/{worker.js,schema.sql}`, `tv/app/src/main/assets/dxbi-tv.js` and
+  `tv/app/src/mobile/assets/dxbi-engine.js`. `--check` verifies without writing.
+- After editing `dxbi.theme.css` or `vera/tv2/*.css`, run `node tools/bundle-theme.mjs`.
+- `node vera/build-bundles.mjs` builds the `mobile`, `tv` and `desktop` targets (`__VERA_TARGET__` is folded away).
+  `mobile` leaves out `tv-shell.js`. `desktop` also emits `dxbi-desktop.js`, loaded before Stremio's scripts by
+  `app/src/preload/index.ts`. Run `npm ci` at the repo root once first (esbuild, eslint).
+- Code that `dxbi-tv.js` runs is shared by phone and TV: gate it `!== "desktop"`, never `=== "mobile"`. A name one
+  target block uses from another must be in both blocks' destructured `const { … }` and fallback objects
+  (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
+- `vera/bridge/contract.js` is checked against Android `Bridge.kt` and iOS `Page.swift`. Playback handoff runs over the
+  single `vera/bridge/playback-session.js` state machine.
+- Settings shared by every platform live in `vera/core/settings-shared.js`; TV2 screens are assembled from
+  `vera/tv2/manifest.mjs`.
+
+## Tests
+
+From the repo root, no env vars needed:
+
+```bash
+node vera/sync-modules.mjs --check && node vera/version.mjs --check && node vera/build-bundles.mjs --check
+npm test                          # vera/test/**/*.test.mjs; pass paths or --test-name-pattern=... to narrow
+node vera/test/dxbi-tests.mjs
+cd tv && ./gradlew testMobileDebugUnitTest testTvDebugUnitTest
+```
+
+`./gradlew assembleMobilePreview` builds a quick universal phone APK (`com.oldales.vera.dev`). Release builds use full
+R8 optimization; pass `-PveraR8Optimize=true` to check that locally.
+
+## Proofs first (Lean 4)
+
+Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`,
+`RecommendationSpec`, `CatalogScoringSpec`, …). Change the proof before the code, and keep each file clean:
+`lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
+
+## Stream safety
+
+- Adult and VR marker checks stay in `vera/picker/normalize.js`, ahead of ranking and the optional AI check.
+- Every last playback decision goes through `vera/core/adult-safety.js` (`veraAdultVerdict`: allow / deny /
+  unavailable, proved in `AdultSafetySpec.lean`). A failed lookup never plays with 18+ off, and the native apps keep a
+  denial apart from a failed check (`VeraPlayAnswer.kt`). The 18+ opt-in applies only to titles marked adult.
+- Test with `node --test vera/test/picker/adult-safety-flows.test.mjs vera/test/picker/adult-safety-p0.test.mjs
+  vera/test/picker/adult-off-title.test.mjs` and `lean vera/proofs/PickerSpec.lean`. Use fixtures for **Wrong video**,
+  since the phone saves a synced `file=` rule.
+
+## Android notes
+
+- **Split series:** some catalogs keep a whole franchise under one id while per-series ids are half empty. The pure
+  merge rule is `main/.../ranking/VeraSeriesMerge.kt` (proved in `SeriesMergeSpec.lean`). A merged card still matches
+  the typed words through `Title.searchName`. Continue Watching resumes a split as saved; Library opens the merged show
+  at the saved episode. Nothing is written to the account.
+- **Calls:** phone playback during calls lives in `mobile/.../playback/CallAudioFocus.kt`; TV keeps the player's
+  normal audio focus. Check with `CallAudioFocusTest` and `lean vera/proofs/CallAudioFocusSpec.lean`.
+- **`MainActivity`** is `singleTop`. External links route through `VeraLink.kt` (`CLEAR_TOP | SINGLE_TOP`); a direct
+  VIEW filter can open a second copy.
+- **Icons:** Search Mood and Genre icon art lives in `tools/icons/vera-icons.js`. Run `python3 tools/icons/icons2kt.py`
+  after editing it (`--check` verifies `SearchIconArtwork.kt`).
+- **Lumi** (the mascot) and its loading screens follow [DESIGN.md](DESIGN.md). `LumiLaunchTest` and `LumiPeekTest`
+  pin the timings; keep `LumiArtwork.kt`, `VeraLaunchIntro.kt` and `vera_splash_lumi.xml` in step.
+
+### Compose traps seen here
+
+- A text field inside a box shrunk to an icon still takes tap and focus before the box's click.
+- At the top of a list, Android's stretch eats the pull: `onPostScroll` gets nothing, `onPreScroll` only the first
+  moment.
+- `pointerInput(Unit)` captures initial values: read changing state through `rememberUpdatedState`.
+- Passing a local function as `::name` can freeze values from the first composition. Pass `@DontMemoize { name(it) }`
+  and read `remember`ed state, not a plain `val` copy.
+- Declare local `@Composable fun`s before calling them.
+- Returning to a scrolled screen must restore the folded header so it doesn't overlap content.
+- Material defaults (bottom-sheet handle area, `Switch`, `TextButton`) are bigger than the designs: use the design's
+  sizes, and animate a control's text colour together with its background.
+
+## Versions and releases
+
+- The version is `vera/UPSTREAM` (`X.Y.Z`) plus `vera/REV` (`R`): `X.Y.(Z*100+R)`. A release-worthy change bumps
+  `vera/REV` and runs `node vera/version.mjs` in the same commit.
+- Pushing to `main` runs `.github/workflows/build.yml`, which tests, builds every platform and publishes a release with
+  the files listed in `vera/FILES` (including `SHA256SUMS.txt`). `beta/<name>` branches publish pre-releases through
+  `beta.yml`.
+- Upstream dx.bi is tracked in `vera/UPSTREAM` and the `upstream` remote
+  (`https://github.com/notdxbi/dxbi-stremio`). Merge or cherry-pick upstream changes on purpose, and port any upstream
+  edit inside a `VERA:BEGIN..END` block into its module under `vera/` before syncing.
+
+## Changing the app's name
+
+`vera/brand.json` (`"name"`) drives the branding plugins and release titles. Redraw the TV banner with
+`python3 -I vera/branding/make-brand.py vera/branding/made` (see [tools/README.md](tools/README.md)), update native
+display strings in `app/`, `tv/` and `ios/`, then sync and bump `vera/REV`. **Actions → Preview a name**
+(`brand-preview.yml`) renders a banner without publishing. App IDs, release file names and the Windows data folder stay
+the same so installed apps keep updating.
+
+## Services
+
+- **Sync (`tools/profile-sync/`):** Cloudflare Worker + D1 for profiles, settings, moods, watch stats, Share your setup
+  and encrypted key sync. Self-hosting steps are in its [README](tools/profile-sync/README.md); what it stores is in
+  [PRIVACY.md](PRIVACY.md).
+- **Catalog (`tools/catalog-builder/`, `tools/catalog-worker/`):** the multi-database catalog behind Browse, Highest
+  Rated, Hidden Gems, Collections and vector Moods. See [tools/catalog-worker/README.md](tools/catalog-worker/README.md).

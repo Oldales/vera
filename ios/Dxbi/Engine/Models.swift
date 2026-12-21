@@ -329,12 +329,20 @@ struct Account {
     var signedIn: Bool
     var email: String?
     var avatar: String?
+    var accountId: String?
+
+    var accountKey: String {
+        guard signedIn else { return "" }
+        if let id = accountId, !id.isEmpty { return id }
+        return email ?? ""
+    }
 
     init?(_ o: JSON?) {
         guard let o else { return nil }
         signedIn = o.bool("signedIn")
         email = o.object("user")?.text("email")
         avatar = o.object("user")?.text("avatar")
+        accountId = o.text("veraShareAccount")
     }
 }
 
@@ -461,6 +469,7 @@ struct Setting: Identifiable {
     var label: String
     var description: String
     var group: String
+    var sharedBy: String
     var options: [Option]
     /** The value as JSON text (so any kind can be compared and saved back) */
     var value: String
@@ -472,6 +481,7 @@ struct Setting: Identifiable {
         label = o.string("label")
         description = o.string("description")
         group = o.string("group")
+        sharedBy = o.string("sharedBy")
         options = o.objects("options").map { Option(value: Json.encode($0["value"] ?? NSNull()), label: $0.string("label")) }
         value = Json.encode(o["value"] ?? NSNull())
     }
@@ -483,6 +493,7 @@ struct Setting: Identifiable {
 struct Viewer: Identifiable, Hashable {
     var id: String
     var name: String
+    var kids: Bool = false
 }
 
 struct HomeLayout {

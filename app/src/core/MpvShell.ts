@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ipcMain, nativeImage, screen } from "electron";
-import { spawn, execSync, execFileSync, type ChildProcess } from "child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
+import { spawn, execSync, execFile, execFileSync, type ChildProcess } from "child_process";
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { connect, type Socket } from "net";
 import { join } from "path";
 import { IPC_CHANNELS } from "../constants";
@@ -151,7 +151,7 @@ body.drag { cursor: grabbing; }
 body:hover .bar { opacity: 1; }
 button { border: 0; border-radius: 6px; padding: 6px 10px; background: rgba(20,20,20,.85); color: #fff; font: inherit; cursor: pointer; }
 button:hover { background: #fff; color: #000; }
-</style><div class="bar"><button data-say="pause" title="Play / pause">⏯</button><button data-say="back" title="Back to dx.bi">⤢ Back to dx.bi</button></div>
+</style><div class="bar"><button data-say="pause" title="Play / pause">⏯</button><button data-say="back" title="Back to Vera">⤢ Back to Vera</button></div>
 <script>
 let n = 0;
 const say = (what) => { document.title = what + "-" + (++n); };
@@ -201,16 +201,18 @@ export default class MpvShell {
     private static mpvChild: bigint | null = null; // mpv's own child window, in merged mode
     private static findTimer: NodeJS.Timeout | null = null;
 
-    // Settings → dx.bi → "Play videos with mpv" switched off: the browser player instead
+    // Settings → Vera → "Play videos with mpv" switched off: the browser player instead
     private static offFlag = () => join(app.getPath("userData"), "use_browser_player");
+    private static probeCachePath = () => join(app.getPath("userData"), "mpv-probe-cache.json");
+    private static cachedMpvVersion: string | null = null;
 
-    /** mpv to use, if dx.bi should play through mpv on this computer */
+    /** mpv to use, if Vera should play through mpv on this computer */
     public static mpvPath(): string | null {
         if (existsSync(this.offFlag())) return null;
         return this.bundledPath();
     }
 
-    /** mpv dx.bi could play with here, whether or not it's switched on */
+    /** mpv Vera could play with here, whether or not it's switched on */
     public static bundledPath(): string | null {
         if (process.env.DXBI_MPV === "0") return null;
         const custom = process.env.DXBI_MPV_PATH;
@@ -228,14 +230,85 @@ export default class MpvShell {
         return null;
     }
 
+    private static parseMpvVersion(stdout: string): string | null {
+        const firstLine = String(stdout || "").split(/\r?\n/)[0] || "";
+        const m = /(\d+\.\d+(?:\.\d+)?)/.exec(firstLine);
+        return m ? m[1] : null;
+    }
+
+    private static readProbeCache(bin: string): { ok: boolean; version?: string } | null {
+        try {
+            const st = statSync(bin);
+            const raw = readFileSync(this.probeCachePath(), "utf8");
+            const c = JSON.parse(raw);
+            if (c && c.path === bin && c.mtimeMs === st.mtimeMs && c.size === st.size && c.ok === true) {
+                if (typeof c.version === "string" && c.version) this.cachedMpvVersion = c.version;
+                return { ok: true, version: typeof c.version === "string" ? c.version : undefined };
+            }
+        } catch { /* cache missing or unreadable */ }
+        return null;
+    }
+
+    private static writeProbeCache(bin: string, version: string | null): void {
+        try {
+            const st = statSync(bin);
+            writeFileSync(this.probeCachePath(), JSON.stringify({
+                path: bin,
+                mtimeMs: st.mtimeMs,
+                size: st.size,
+                ok: true,
+                version: version || undefined,
+            }));
+        } catch { /* non-fatal */ }
+    }
+
+    private static execFileAsync(file: string, args: string[]): Promise<string> {
+        return new Promise((resolve, reject) => {
+            execFile(file, args, { encoding: "utf8", timeout: 8000, windowsHide: true }, (err, stdout) => {
+                if (err) reject(err);
+                else resolve(stdout || "");
+            });
+        });
+    }
+
     // mpv that won't run here (missing system files, blocked by antivirus…) means the browser player
     private static works: boolean | null = null;
+    public static async probeEnabledAsync(): Promise<boolean> {
+        const path = this.mpvPath();
+        if (!path) return false;
+        if (this.works !== null) return this.works;
+        const cached = this.readProbeCache(path);
+        if (cached?.ok) {
+            this.works = true;
+            return true;
+        }
+        try {
+            const stdout = await this.execFileAsync(path, ["--no-config", "--version"]);
+            const version = this.parseMpvVersion(stdout);
+            if (version) this.cachedMpvVersion = version;
+            this.writeProbeCache(path, version);
+            this.works = true;
+        } catch (err) {
+            logger.error(`mpv won't start here, using the browser player: ${err}`);
+            this.works = false;
+        }
+        return this.works;
+    }
+
     public static isEnabled(): boolean {
         const path = this.mpvPath();
         if (!path) return false;
         if (this.works === null) {
+            const cached = this.readProbeCache(path);
+            if (cached?.ok) {
+                this.works = true;
+                return true;
+            }
             try {
-                execFileSync(path, ["--no-config", "--version"], { timeout: 8000, windowsHide: true, stdio: "pipe" });
+                const stdout = execFileSync(path, ["--no-config", "--version"], { encoding: "utf8", timeout: 8000, windowsHide: true, stdio: "pipe" });
+                const version = this.parseMpvVersion(stdout);
+                if (version) this.cachedMpvVersion = version;
+                this.writeProbeCache(path, version);
                 this.works = true;
             } catch (err) {
                 logger.error(`mpv won't start here, using the browser player: ${err}`);
@@ -259,15 +332,9 @@ export default class MpvShell {
         });
     }
 
-    /** Call once the main window exists */
-    public static setup(mainWindow: BrowserWindow): void {
-        this.mainWindow = mainWindow;
-
-        ipcMain.on(IPC_CHANNELS.MPV_SHELL_SEND, (_, raw: string) => {
-            try { this.onPageMessage(JSON.parse(raw)); } catch (err) { logger.error(`Bad shell message: ${err}`); }
-        });
-
-        this.videoWindow = new BrowserWindow({
+    private static ensureVideoWindow(): BrowserWindow {
+        if (this.videoWindow && !this.videoWindow.isDestroyed()) return this.videoWindow;
+        const win = new BrowserWindow({
             show: false,
             frame: false,
             skipTaskbar: true,
@@ -280,17 +347,30 @@ export default class MpvShell {
             backgroundColor: "#00000000",
             webPreferences: { backgroundThrottling: false },
         });
-        // A fixed title lets tiling window managers (Hyprland, Sway…) be told to float it behind dx.bi
-        this.videoWindow.setTitle(VIDEO_TITLE);
-        this.videoWindow.on("page-title-updated", (e) => e.preventDefault());
-        this.videoWindow.loadURL("about:blank");
-        this.videoWindow.setIgnoreMouseEvents(true);
+        // A fixed title lets tiling window managers (Hyprland, Sway…) be told to float it behind Vera
+        win.setTitle(VIDEO_TITLE);
+        win.on("page-title-updated", (e) => e.preventDefault());
+        win.loadURL("about:blank");
+        win.setIgnoreMouseEvents(true);
+        this.videoWindow = win;
+        return win;
+    }
+
+    /** Call once the main window exists */
+    public static setup(mainWindow: BrowserWindow): void {
+        this.mainWindow = mainWindow;
+
+        ipcMain.on(IPC_CHANNELS.MPV_SHELL_SEND, (_, raw: string) => {
+            try { this.onPageMessage(JSON.parse(raw)); } catch (err) { logger.error(`Bad shell message: ${err}`); }
+        });
 
         this.merged = mergedWanted() && !!user32();
         if (this.merged) return this.setupMerged(mainWindow);
 
-        // The dx.bi window always stays above the video window, and still gets its own taskbar button
-        mainWindow.setParentWindow(this.videoWindow);
+        const videoWindow = this.ensureVideoWindow();
+
+        // The Vera window always stays above the video window, and still gets its own taskbar button
+        mainWindow.setParentWindow(videoWindow);
         if (HYPRLAND) useCustomFullScreen(mainWindow, (on) => { void this.hyprFullScreen(on); });
         keepInSwitcher(mainWindow);
         mainWindow.setSkipTaskbar(false);
@@ -314,14 +394,13 @@ export default class MpvShell {
         app.on("before-quit", () => this.shutdown());
 
         this.followMainWindow();
-        this.startMpv();
     }
 
-    // Merged: dx.bi is an ordinary top-level window (its own taskbar button, live Alt+Tab, Task View
+    // Merged: Vera is an ordinary top-level window (its own taskbar button, live Alt+Tab, Task View
     // and Discord pictures), so no owner pairing, no still-frame taskbar preview and nothing to follow.
-    // The video window stays, hidden, for picture-in-picture only.
+    // The video window is created lazily only when picture-in-picture is opened.
     private static setupMerged(mainWindow: BrowserWindow): void {
-        logger.info("Merged window: mpv draws into the dx.bi window");
+        logger.info("Merged window: mpv draws into the Vera window");
         const resize = () => this.fitMpvChild();
         for (const event of ["resize", "maximize", "unmaximize", "restore", "enter-full-screen", "leave-full-screen"] as const) {
             mainWindow.on(event as any, resize);
@@ -331,24 +410,31 @@ export default class MpvShell {
         mainWindow.on("restore", () => { if (this.pip) this.setPip(false); });
         mainWindow.on("closed", () => this.shutdown());
         app.on("before-quit", () => this.shutdown());
-        this.startMpv();
     }
 
     // mpv makes its child window once it's started: found by class (it's the only "mpv" window in dx.bi)
     private static findMpvChild(): void {
         const api = user32(), main = this.mainWindow;
-        if (!api || !main || main.isDestroyed() || this.findTimer) return;
+        if (!api || !this.mpv || !main || main.isDestroyed() || this.findTimer) return;
         let tries = 0;
         this.findTimer = setInterval(() => {
-            const parent = this.pip && this.videoWindow && !this.videoWindow.isDestroyed() ? this.videoWindow : main;
-            if (parent.isDestroyed()) return this.stopFind();
-            const found = BigInt(api.FindWindowExW(hwndOf(parent), BigInt(0), "mpv", null));
+            if (!this.mpv || main.isDestroyed()) return this.stopFind();
+            let inVideo = false;
+            let found = BigInt(api.FindWindowExW(hwndOf(main), BigInt(0), "mpv", null));
+            if (!found && this.videoWindow && !this.videoWindow.isDestroyed()) {
+                found = BigInt(api.FindWindowExW(hwndOf(this.videoWindow), BigInt(0), "mpv", null));
+                if (found) inVideo = true;
+            }
             if (found) {
                 this.mpvChild = found;
                 this.stopFind();
                 logger.info("Merged window: found mpv's picture");
-                this.fitMpvChild();
-                this.showMpvChild(this.playing);
+                if (this.pip && this.videoWindow && !this.videoWindow.isDestroyed() && !inVideo) {
+                    this.moveMpvChild(this.videoWindow);
+                } else {
+                    this.fitMpvChild();
+                    this.showMpvChild(this.playing);
+                }
             } else if (++tries > 100) {
                 logger.warn("Merged window: mpv's picture window never appeared");
                 this.stopFind();
@@ -409,8 +495,9 @@ export default class MpvShell {
     }
 
     private static followMainWindow(): void {
-        if (!this.mainWindow || !this.videoWindow || this.mainWindow.isDestroyed() || this.pip) return;
+        if (!this.mainWindow || this.mainWindow.isDestroyed() || this.pip) return;
         if (this.merged) return this.fitMpvChild();
+        if (!this.videoWindow || this.videoWindow.isDestroyed()) return;
         if (HYPRLAND) return this.hyprFollow(); // in full screen it only checks dx.bi wasn't dragged off
         this.videoWindow.setBounds(this.mainWindow.getContentBounds());
     }
@@ -466,7 +553,7 @@ export default class MpvShell {
     }
 
     private static hyprWatchPlayback(on: boolean): void {
-        if (on && !this.hyprWatch) this.hyprWatch = setInterval(() => this.hyprFollow(), 16);
+        if (on && !this.hyprWatch) this.hyprWatch = setInterval(() => this.hyprFollow(), 120);
         else if (!on && this.hyprWatch) {
             clearInterval(this.hyprWatch);
             this.hyprWatch = null;
@@ -518,11 +605,15 @@ export default class MpvShell {
         }
     }
 
+    private static ensureMpv(): void {
+        if (!this.mpv) this.startMpv();
+    }
+
     private static startMpv(): void {
         const path = this.mpvPath();
-        if (!path || !this.videoWindow) return;
         // Merged: mpv draws into the dx.bi window itself
-        const target = this.merged && this.mainWindow ? this.mainWindow : this.videoWindow;
+        const target = this.merged ? this.mainWindow : this.videoWindow;
+        if (!path || !target || target.isDestroyed()) return;
         const handle = target.getNativeWindowHandle();
         const wid = process.platform === "win32" && handle.length >= 8 ? handle.readBigUInt64LE(0).toString() : handle.readUInt32LE(0).toString();
         const pipe = process.platform === "win32" ? `\\\\.\\pipe\\dxbi-mpv-${process.pid}` : join(app.getPath("temp"), `dxbi-mpv-${process.pid}.sock`);
@@ -565,6 +656,12 @@ export default class MpvShell {
         this.mpv.stderr?.on("data", (d) => logger.warn(`mpv: ${String(d).trim()}`));
         this.mpv.on("exit", (code) => {
             logger.warn(`mpv exited (${code})`);
+            this.stopFind();
+            this.queue = [];
+            for (const answer of this.answers.values()) {
+                try { answer({ error: "mpv exited" }); } catch { /* ignore */ }
+            }
+            this.answers.clear();
             this.mpv = null;
             this.socket = null;
             this.mpvChild = null;
@@ -615,6 +712,35 @@ export default class MpvShell {
         else this.queue.push(line);
     }
 
+    private static lastTimePosSentAt = 0;
+    private static lastTimePosValue = -1;
+    private static pendingTimePos: number | null = null;
+    private static timePosTimer: NodeJS.Timeout | null = null;
+
+    private static clearTimePosThrottle(): void {
+        if (this.timePosTimer) {
+            clearTimeout(this.timePosTimer);
+            this.timePosTimer = null;
+        }
+        this.pendingTimePos = null;
+        this.lastTimePosSentAt = 0;
+        this.lastTimePosValue = -1;
+    }
+
+    private static flushPendingTimePos(): void {
+        if (this.timePosTimer) {
+            clearTimeout(this.timePosTimer);
+            this.timePosTimer = null;
+        }
+        const val = this.pendingTimePos;
+        this.pendingTimePos = null;
+        if (val !== null) {
+            this.lastTimePosSentAt = Date.now();
+            this.lastTimePosValue = val;
+            this.signal("mpv-prop-change", { name: "time-pos", data: val });
+        }
+    }
+
     private static onMpvLine(line: string): void {
         let msg: any;
         try { msg = JSON.parse(line); } catch { logger.warn(`mpv sent something unreadable: ${line.slice(0, 120)}`); return; }
@@ -622,9 +748,42 @@ export default class MpvShell {
         if (answer) { this.answers.delete(msg.request_id); answer(msg); }
         if (DEBUG && !(msg.event === "property-change" && msg.name === "time-pos")) logger.info(`mpv → ${line.slice(0, 200)}`);
         if (msg.event === "property-change") {
-            this.signal("mpv-prop-change", { name: msg.name, data: this.propValue(msg.name, msg.data) });
+            const val = this.propValue(msg.name, msg.data);
+            if (msg.name === "time-pos") {
+                if (typeof val === "number") {
+                    const now = Date.now();
+                    const elapsed = now - this.lastTimePosSentAt;
+                    const jumped = this.lastTimePosValue < 0 || Math.abs(val - this.lastTimePosValue) >= 1.5;
+                    if (!jumped && elapsed < 200) {
+                        this.pendingTimePos = val;
+                        if (!this.timePosTimer) {
+                            this.timePosTimer = setTimeout(() => this.flushPendingTimePos(), Math.max(1, 200 - elapsed));
+                        }
+                        return;
+                    }
+                    if (this.timePosTimer) {
+                        clearTimeout(this.timePosTimer);
+                        this.timePosTimer = null;
+                    }
+                    this.pendingTimePos = null;
+                    this.lastTimePosSentAt = now;
+                    this.lastTimePosValue = val;
+                } else {
+                    this.clearTimePosThrottle();
+                }
+            } else if (msg.name === "pause" || msg.name === "seeking" || msg.name === "path") {
+                this.flushPendingTimePos();
+                this.lastTimePosSentAt = 0;
+                this.lastTimePosValue = -1;
+            }
+            this.signal("mpv-prop-change", { name: msg.name, data: val });
         } else if (msg.event === "end-file") {
+            this.flushPendingTimePos();
+            this.clearTimePosThrottle();
             const failed = msg.reason === "error";
+            if (failed && this.mainWindow) {
+                void this.mainWindow.webContents.executeJavaScript("window.veraLog?.add('player', 'mpv')").catch(() => {});
+            }
             if (msg.reason !== "redirect") this.setPlaying(false);
             this.signal("mpv-event-ended", {
                 reason: msg.reason,
@@ -653,7 +812,7 @@ export default class MpvShell {
         if (HYPRLAND) this.hyprWatchPlayback(playing);
         if (!playing && this.pip) this.setPip(false);
         if (this.merged) {
-            if (!this.mpvChild) this.findMpvChild();
+            if (playing && !this.mpvChild) this.findMpvChild();
             this.showMpvChild(playing);
             this.fitMpvChild();
             return;
@@ -688,6 +847,7 @@ export default class MpvShell {
         const [method, data] = msg.args as [string, any];
         switch (method) {
             case "mpv-command": {
+                this.ensureMpv();
                 const args = Array.isArray(data) ? data : [data];
                 if (args[0] === "loadfile") {
                     this.taskbarPreview?.setPlaying(false);
@@ -710,15 +870,25 @@ export default class MpvShell {
                 const name = String(data);
                 if (this.observed.has(name)) {
                     // Already observed: Stremio expects the current value again (a new player screen)
-                    this.refetch(name);
-                    break;
+                    if (this.socket) {
+                        this.refetch(name);
+                        break;
+                    }
+                } else {
+                    const id = this.observed.size + 1;
+                    this.observed.set(name, id);
+                    if (this.socket) {
+                        this.socket.write(JSON.stringify({ command: ["observe_property", id, name] }) + "\n");
+                        break;
+                    }
                 }
-                const id = this.observed.size + 1;
-                this.observed.set(name, id);
-                if (this.socket) this.socket.write(JSON.stringify({ command: ["observe_property", id, name] }) + "\n");
+                if (name === "mpv-version" && this.cachedMpvVersion) {
+                    this.signal("mpv-prop-change", { name: "mpv-version", data: this.cachedMpvVersion });
+                }
                 break;
             }
             case "dxbi-shaders": {
+                this.ensureMpv();
                 // dx.bi's picture enhancement: mpv user shaders (GLSL hooks) sent as text, loaded from files
                 const shaders = Array.isArray(data) ? data as { name: string; source: string }[] : [];
                 const dir = join(app.getPath("userData"), "shaders");
@@ -732,10 +902,15 @@ export default class MpvShell {
                 break;
             }
             case "dxbi-pip":
+                this.ensureMpv();
                 this.setPip(!this.pip);
                 break;
             case "dxbi-measure-bars":
+                this.ensureMpv();
                 this.measureBars().then((bars) => this.signal("dxbi-bars", bars)).catch(() => this.signal("dxbi-bars", null));
+                break;
+            case "dxbi-warm":
+                this.ensureMpv();
                 break;
             case "win-set-visibility":
                 if (data && typeof data.fullscreen === "boolean" && this.mainWindow) setFullScreen(this.mainWindow, data.fullscreen);
@@ -753,8 +928,13 @@ export default class MpvShell {
     // minimizes. Bringing dx.bi back (taskbar, Alt+Tab) puts the video back behind it.
     private static pip = false;
     private static setPip(on: boolean): void {
-        const main = this.mainWindow, video = this.videoWindow;
-        if (!main || !video || on === this.pip || (on && !this.playing)) return;
+        const main = this.mainWindow;
+        if (!main || main.isDestroyed() || on === this.pip || (on && !this.playing)) return;
+        const video = on ? this.ensureVideoWindow() : this.videoWindow;
+        if (!video || video.isDestroyed()) {
+            if (!on) this.pip = false;
+            return;
+        }
         this.pip = on;
         if (on) {
             const area = screen.getDisplayMatching(main.getBounds()).workArea;
@@ -916,19 +1096,10 @@ export default class MpvShell {
 
     // Re-send a property's value as a change, for a player screen that observes it again
     private static refetch(name: string): void {
-        const id = ++this.requestId;
-        const listener = (chunk: Buffer) => {
-            for (const line of String(chunk).split("\n")) {
-                if (!line.includes(`"request_id":${id}`)) continue;
-                try {
-                    const msg = JSON.parse(line);
-                    if (msg.error === "success") this.signal("mpv-prop-change", { name, data: this.propValue(name, msg.data) });
-                } catch { /* partial line */ }
-                this.socket?.off("data", listener);
-            }
-        };
-        this.socket?.on("data", listener);
-        this.socket?.write(JSON.stringify({ command: ["get_property", name], request_id: id }) + "\n");
+        if (!this.socket) return;
+        this.command(["get_property", name], (msg) => {
+            if (msg.error === "success") this.signal("mpv-prop-change", { name, data: this.propValue(name, msg.data) });
+        });
     }
 
     private static sendVisibility(): void {
@@ -948,6 +1119,7 @@ export default class MpvShell {
     }
 
     private static shutdown(): void {
+        this.clearTimePosThrottle();
         this.stopFind();
         this.mpvChild = null;
         this.taskbarPreview?.dispose();

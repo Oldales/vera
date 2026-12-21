@@ -1,28 +1,64 @@
-# Viewer sync (Cloudflare Worker + D1)
+# Vera Sync Service (`vera-sync`, Cloudflare Worker + D1)
 
-The Stremio account has one library, and dx.bi keeps it apart per viewer. This Worker lets a device know what's already been decided on another: without it, a title one viewer watched on the TV lands on the first viewer on the computer.
+Cloudflare Worker + D1 service backing Vera's multi-device sync (`/sync`), Share your setup (`/share`), and optional redacted problem logs (`/log`). Derived from dx.bi's profile-sync Worker (originally Nathflix, GPL-3.0).
 
-It keeps, per Stremio account:
+> **Important:** `tools/profile-sync/worker.js`, `tools/profile-sync/schema.sql`, and `tools/profile-sync/migrations/0001_initial.sql` are **generated artifacts** synced from `vera/sync/*` (`worker/*`, `quota.sql`, `share.sql`, `logs.sql`, `log-redact.js`, `vera/core/credentials.js`). Always edit the source modules under `vera/sync/` and run `node vera/sync-modules.mjs` — never edit the generated files directly.
 
-- the viewers (names, colours, kids ages)
-- who owns which library title
-- each viewer's hidden titles, Continue Watching removals and Home layout
-- the titles allowed on kids profiles
+## What It Stores (Per Stremio Account)
 
-It's only used by signed-in accounts with two or more viewers on the device, and *Keep viewers the same on every device* in dx.bi's settings turns it off. There's no account to make. A device sends its Stremio session key, the Worker asks Stremio whose it is (`POST api.strem.io/api/getUser`) and files the data under that account's id. The key is never stored or logged: only a hash of it, in memory, for 10 minutes.
+Vera syncs for any signed-in Stremio account when Cloud Sync is enabled (including accounts with a single profile).
 
-The parental PIN, watch stats, playback positions, addon lists, stream links and caches are never sent.
+- **Profiles & settings (`/sync`):** viewer profiles (names, colors, kids ages), parental PIN hash, library ownership, hidden titles, Continue Watching removals, Home layouts, shared settings (client skips syncing API keys until client-side AES-GCM vault encryption is enabled), custom moods (`veraMoods:<viewer>`), For You caches (`forYou:<viewer>`), per-device watch stats (`statsShare:<viewer>_<device>`), recommendation signals (`forYouSignals:<viewer>_<device>`), and a throttled `account_activity.last_seen` timestamp for idle-account cleanup.
+- **Share your setup (`/share`):** owner addon lists (`transportUrl` + manifest, Home layout, and shared settings in `share_offers`), one-time codes (`share_codes`), active and pending-cleanup links (`share_links`), pending copy state (`share_copy`), and borrowed-key fingerprints (`share_key_history`). Note that configured Stremio addon URLs often embed debrid tokens inside their URLs; only share with people you trust, or self-host your own sync server.
+- **Problem log (`/log`, disabled by default):** when `ENABLE_REMOTE_LOG = "true"` on a self-hosted Worker, stores code-validated automatic failure logs, hourly operation timings, Android crash logs, and user-submitted redacted reports (30-day hourly cron retention). When disabled (`ENABLE_REMOTE_LOG = "false"`), `/log` returns a terminal HTTP `403`.
+- **Never stored:** Stremio session tokens (verified live on every request via `POST https://api.strem.io/api/getUser` with no isolate-local token cache), video stream links, or vault recovery keys.
 
-Limits: 1 MB per account, 100 KB per value, 200 entries per request, 60 requests a minute per address and 30 per account.
+## Configuration Variables (`wrangler.toml`)
 
-## Set up
+| Variable | Self-host default (`[vars]`) | Public hardened (`[env.public.vars]`) | Behavior |
+| --- | --- | --- | --- |
+| `REQUIRE_ENCRYPTED_KEYS` | `"false"` | `"true"` | Rejects unencrypted API keys (`tmdbKey`, `mdblistKey`, `tvdbKey`, `veraOpenRouterKey`) inside `settings` with HTTP `403`. |
+| `ALLOW_SHARE_CREDENTIALS` | `"true"` | `"false"` | Rejects Share API-key credential uploads with HTTP `403` while keeping addon-only Share working. |
+| `ENABLE_REMOTE_LOG` | `"false"` | `"false"` | When not `"true"`, rejects `/log` with terminal HTTP `403` so clients drop queued uploads instead of retrying. |
+| `IDLE_ACCOUNT_DAYS` | `120` (default) | `120` (default) | Hourly cron prunes `entries` for accounts whose `account_activity.last_seen` is older than 90–180 days (default 120) while preserving pending `share_links` cleanup records. |
+
+Both `IP_LIMIT` and `ACCOUNT_LIMIT` rate-limit bindings are required; the Worker returns HTTP `503` if either binding is missing.
+
+## Self-Hosting / Deploying to Cloudflare
+
+### 1. First-time setup
 
 ```sh
 cd tools/profile-sync
-npx wrangler@4.154.0 login
-npx wrangler@4.154.0 d1 create dxbi-sync     # put the database_id in wrangler.toml
-npx wrangler@4.154.0 d1 execute dxbi-sync --remote --file schema.sql
-npx wrangler@4.154.0 deploy
+npx wrangler d1 create vera-sync
 ```
 
-`node tools/profile-sync/test.mjs` runs the Worker without Cloudflare, on Node's SQLite. Viewer sync comes from Nathflix by Lavagnou (GPL-3.0).
+Paste the printed `database_id` into `tools/profile-sync/wrangler.toml` (under `[[d1_databases]]`), then apply D1 migrations and deploy:
+
+```sh
+npm run deploy
+```
+
+`npm run deploy` runs `wrangler d1 migrations apply DB --remote && wrangler deploy` so the D1 schema, quota triggers, and `account_activity` table are initialized before the Worker starts handling traffic.
+
+In Vera, open **Settings → Privacy & sync → Sync server**, enter `https://<your-worker>.<your-subdomain>.workers.dev/sync`, confirm the warning, and save.
+
+### 2. Hardened Public Deployment (`vera-sync-public`)
+
+Host `vera-sync-public` on a **separate Cloudflare account** from any personal sync Worker (Cloudflare D1 limits are account-wide). Create `vera-sync-public` D1, set its `database_id` under `[[env.public.d1_databases]]`, and run:
+
+```sh
+npm run deploy:public
+```
+
+After deploying, verify live against the deployed URL that:
+1. `POST /log` returns HTTP `403` (`remoteLogDisabled`).
+2. `POST /sync` with plaintext `tmdbKey` inside `settings` returns HTTP `403` (`encryptedKeysRequired`).
+3. `POST /share` with `op: "offerKeys"` and `keyChoice: true` returns HTTP `403` (`shareCredentialsDisabled`), while addon-only sharing still succeeds.
+
+## Testing Locally
+
+```sh
+node tools/profile-sync/test.mjs
+node --test vera/test/sync/*.test.mjs
+```

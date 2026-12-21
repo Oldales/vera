@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import UIKit
 import WebKit
@@ -18,8 +19,9 @@ import WebKit
 @MainActor
 final class Page: NSObject {
 
-    static let origin = "https://web.stremio.com"
-    static let home = URL(string: "https://web.stremio.com/")!
+    static let origin = "https://vera-web-cxg.pages.dev"
+    static let home = URL(string: "https://vera-web-cxg.pages.dev/")!
+    static let parkedHome = URL(string: "https://vera-web-cxg.pages.dev/#/dxbi")!
 
     struct Failure: LocalizedError {
         let message: String
@@ -69,7 +71,7 @@ final class Page: NSObject {
         #if DEBUG
         webView.isInspectable = true
         #endif
-        webView.load(URLRequest(url: Self.home))
+        webView.load(URLRequest(url: Self.parkedHome))
         // the clock changes (daylight saving, travelling) while the app is away
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.js("window.__dxbiIos && (window.__dxbiIos.utcOffset = \(Self.utcOffset))") }
@@ -118,8 +120,9 @@ final class Page: NSObject {
           }
           const post = (message) => { try { window.webkit.messageHandlers.dxbi.postMessage(message); } catch (_) {} };
           const ios = (window.__dxbiIos = { settings: \(Json.encode(savedSettings)), plugin: \(Json.quote(resource("dxbi.plugin.js"))), active: "", pendingClose: "", utcOffset: \(Self.utcOffset) });
+          window.__veraLogApp = /iPad/.test(navigator.userAgent) || navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform) ? "iPad" : "iPhone";
           window.DxbiTV = {
-            pluginSource: () => ios.plugin,
+            pluginSource: () => { const p = ios.plugin; ios.plugin = ""; return p || ""; },
             getSettings: (t, plugin) => JSON.stringify(ios.settings[plugin] || {}),
             saveSetting: (t, plugin, key, valueJson) => {
               const all = (ios.settings[plugin] = ios.settings[plugin] || {});
@@ -146,6 +149,13 @@ final class Page: NSObject {
             utcOffset: () => ios.utcOffset,
             isPhone: () => true,
             version: () => \(Json.quote(Self.version)),
+            veraProbeStream: (t, id, url, headersJson, timeoutMs) => {
+              let headers = {};
+              if (typeof headersJson === "string" && headersJson) {
+                try { const h = JSON.parse(headersJson); if (h && typeof h === "object") headers = h; } catch (_) {}
+              }
+              post({ op: "veraProbeStream", id: String(id || ""), url: String(url || ""), headers, timeoutMs: Number(timeoutMs) || 5500 });
+            },
             // (no torrentUrl: an iPhone can't download torrents itself; a streaming server plays them)
           };
         })();
@@ -224,13 +234,17 @@ final class Page: NSObject {
               base.scheme == "http" || base.scheme == "https" else { return false }
         var request = URLRequest(url: base.appending(path: "settings"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
         request.httpMethod = "GET"
-        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
-        return ((response as? HTTPURLResponse)?.statusCode ?? 0) < 500
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              json["values"] is [String: Any] else { return false }
+        return true
     }
 
     fileprivate func received(_ message: WKScriptMessage) {
         // Only Stremio's own page, not a trailer or anything else it embeds
-        guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "web.stremio.com",
+        guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "vera-web-cxg.pages.dev",
               let body = message.body as? JSON else { return }
         switch body.string("op") {
         case "engine": engineMessage(body.string("json"))
@@ -245,6 +259,19 @@ final class Page: NSObject {
                 let up = await Self.serverAnswers(body.string("url"))
                 js("(function (a) { const f = a && a[\(id)]; if (f) { delete a[\(id)]; f(\(up)); } })(window.__dxbiIos && window.__dxbiIos.answers)")
             }
+        case "veraProbeStream":
+            let id = body.string("id")
+            let url = body.string("url")
+            let timeoutMs = body.int("timeoutMs", 5500)
+            let rawHeaders = body["headers"] as? JSON ?? [:]
+            var headers: [String: String] = [:]
+            for (k, v) in rawHeaders {
+                if let s = v as? String, !s.isEmpty { headers[k] = s }
+            }
+            Task { @MainActor in
+                let json = await Self.probeStream(url, headers: headers, timeoutMs: timeoutMs)
+                js("window.__dxbiTv && window.__dxbiTv.probeDone && window.__dxbiTv.probeDone(\(Json.quote(id)), \(Json.quote(json)))")
+            }
         case "findServers":
             // (not looked for yet on iPhone: Settings → Streaming server takes an address)
             js("window.__dxbiTv && window.__dxbiTv.serversFound && window.__dxbiTv.serversFound([])")
@@ -257,7 +284,7 @@ extension Page: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .allow }
         // Embedded trailers stay in the page
-        if action.targetFrame?.isMainFrame == false || url.host == "web.stremio.com" || url.scheme == "about" { return .allow }
+        if action.targetFrame?.isMainFrame == false || url.host == "vera-web-cxg.pages.dev" || url.scheme == "about" { return .allow }
         if url.scheme == "stremio" { return .cancel }
         // Everything else leaves the app (sign-in pages, links in descriptions…)
         await UIApplication.shared.open(url)
@@ -269,7 +296,293 @@ extension Page: WKNavigationDelegate {
         for (_, answer) in pending { answer.resume(throwing: Failure(message: "The page restarted")) }
         pending.removeAll()
         onGone?()
-        webView.load(URLRequest(url: Self.home))
+        webView.load(URLRequest(url: Self.parkedHome))
+    }
+}
+
+private extension Page {
+    nonisolated static let probeRedirectDelegate = ProbeRedirectDelegate()
+    nonisolated static let probeSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.timeoutIntervalForResource = 15
+        return URLSession(configuration: cfg, delegate: probeRedirectDelegate, delegateQueue: nil)
+    }()
+
+    nonisolated static func isBlockedIPv4(_ ip: UInt32) -> Bool {
+        let b0 = (ip >> 24) & 0xff
+        let b1 = (ip >> 16) & 0xff
+        return b0 == 127 || ip == 0 || (b0 == 169 && b1 == 254)
+    }
+
+    nonisolated static func isBlockedIPv6(_ v6: in6_addr) -> Bool {
+        let b = withUnsafeBytes(of: v6) { Array($0) }
+        if b.allSatisfy({ $0 == 0 }) { return true }
+        if b.dropLast().allSatisfy({ $0 == 0 }) && b.last == 1 { return true }
+        if b[0] == 0xfe && (b[1] & 0xc0) == 0x80 { return true }
+        if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xff && b[11] == 0xff {
+            let ip = (UInt32(b[12]) << 24) | (UInt32(b[13]) << 16) | (UInt32(b[14]) << 8) | UInt32(b[15])
+            return isBlockedIPv4(ip)
+        }
+        return false
+    }
+
+    nonisolated static func isLoopbackHost(_ host: String) -> Bool {
+        var h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+        if let pct = h.firstIndex(of: "%") { h = String(h[..<pct]) }
+        while h.hasSuffix(".") { h.removeLast() }
+        h = h.lowercased()
+        if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") { return true }
+        if h.range(of: #"^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$"#, options: .regularExpression) != nil {
+            let parts = h.split(separator: ".")
+            let standard = parts.count == 4 && parts.allSatisfy { p in
+                !p.hasPrefix("0x") && !(p.count > 1 && p.hasPrefix("0"))
+            }
+            if !standard { return true }
+        }
+        var v4 = in_addr()
+        if inet_pton(AF_INET, h, &v4) == 1 {
+            return isBlockedIPv4(UInt32(bigEndian: v4.s_addr))
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, h, &v6) == 1 {
+            return isBlockedIPv6(v6)
+        }
+        if h.contains(":") { return true }
+        return false
+    }
+
+    nonisolated static func resolvesToBlockedAddress(_ host: String) -> Bool {
+        if isLoopbackHost(host) { return true }
+        var h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+        if let pct = h.firstIndex(of: "%") { h = String(h[..<pct]) }
+        while h.hasSuffix(".") { h.removeLast() }
+        h = h.lowercased()
+        var v4 = in_addr()
+        if inet_pton(AF_INET, h, &v4) == 1 { return false }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, h, &v6) == 1 { return false }
+
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(h, nil, &hints, &res) == 0, let first = res else {
+            return true
+        }
+        defer { freeaddrinfo(first) }
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let cur = cursor {
+            let info = cur.pointee
+            if let sa = info.ai_addr {
+                if info.ai_family == AF_INET && Int(info.ai_addrlen) >= MemoryLayout<sockaddr_in>.size {
+                    let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                    if isBlockedIPv4(UInt32(bigEndian: sin.sin_addr.s_addr)) { return true }
+                } else if info.ai_family == AF_INET6 && Int(info.ai_addrlen) >= MemoryLayout<sockaddr_in6>.size {
+                    let sin6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
+                    if isBlockedIPv6(sin6.sin6_addr) { return true }
+                }
+            }
+            cursor = info.ai_next
+        }
+        return false
+    }
+
+    nonisolated static func hostResolvesBlocked(_ host: String) async -> Bool {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                cont.resume(returning: resolvesToBlockedAddress(host))
+            }
+        }
+    }
+
+    nonisolated static func isSameOrigin(_ a: URL, _ b: URL) -> Bool {
+        let sa = a.scheme?.lowercased() ?? ""
+        let sb = b.scheme?.lowercased() ?? ""
+        let ha = a.host?.lowercased() ?? ""
+        let hb = b.host?.lowercased() ?? ""
+        let pa = a.port ?? (sa == "https" ? 443 : 80)
+        let pb = b.port ?? (sb == "https" ? 443 : 80)
+        return sa == sb && ha == hb && pa == pb
+    }
+
+    nonisolated static func encodeProbeResult(
+        _ reason: String,
+        resolvedUrl: String? = nil,
+        status: Int = 0,
+        total: Int64 = 0,
+        type: String = "",
+        start: String = ""
+    ) -> String {
+        let obj: [String: Any] = [
+            "reason": reason,
+            "resolvedUrl": resolvedUrl ?? NSNull(),
+            "status": status,
+            "total": total,
+            "type": type,
+            "start": start,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let s = String(data: data, encoding: .utf8) else {
+            return "{\"reason\":\"\",\"resolvedUrl\":null,\"status\":0,\"total\":0,\"type\":\"\",\"start\":\"\"}"
+        }
+        return s
+    }
+
+    nonisolated static func probeStream(_ rawUrl: String, headers: [String: String], timeoutMs: Int) async -> String {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let initial = URL(string: trimmed),
+              let scheme = initial.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = initial.host,
+              !isLoopbackHost(host) else {
+            return encodeProbeResult("")
+        }
+        if await hostResolvesBlocked(host) {
+            return encodeProbeResult("")
+        }
+        let secs = Double(max(500, min(timeoutMs, 15_000))) / 1000.0
+        let deadline = Date().addingTimeInterval(secs)
+        return await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                await runProbeRequest(initial: initial, headers: headers, secs: secs, deadline: deadline)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(secs * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? encodeProbeResult("")
+        }
+    }
+
+    private nonisolated static func runProbeRequest(initial: URL, headers: [String: String], secs: Double, deadline: Date) async -> String {
+        var req = URLRequest(url: initial, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: secs)
+        req.httpMethod = "GET"
+        req.setValue("bytes=0-511", forHTTPHeaderField: "Range")
+        let forbidden = Set(["range", "host", "content-length"])
+        for (k, v) in headers {
+            let key = k.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.isEmpty || forbidden.contains(key.lowercased()) { continue }
+            if key.contains("\r") || key.contains("\n") || v.contains("\r") || v.contains("\n") { continue }
+            req.setValue(v, forHTTPHeaderField: key)
+        }
+        do {
+            let (bytes, response) = try await probeSession.bytes(for: req)
+            defer { bytes.task.cancel() }
+            guard let http = response as? HTTPURLResponse else {
+                return encodeProbeResult("")
+            }
+            let code = http.statusCode
+            let finalUrl = (http.url != nil && http.url != initial) ? http.url?.absoluteString : nil
+            if code == 416 {
+                return encodeProbeResult("a short clip", status: code)
+            }
+            let rawCt = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+            if (400...599).contains(code) {
+                return encodeProbeResult("dead (HTTP \(code))", status: code, type: rawCt)
+            }
+            if !(200...299).contains(code) {
+                return encodeProbeResult("", status: code)
+            }
+
+            let ct = rawCt.lowercased()
+            if ct.contains("text/html") || ct.contains("application/xhtml+xml") {
+                return encodeProbeResult("a page", status: code, type: rawCt)
+            }
+            let small206 = code == 206 && http.expectedContentLength >= 0 && http.expectedContentLength <= 512
+            var head = Data()
+            for try await b in bytes {
+                if Task.isCancelled || Date() > deadline {
+                    return encodeProbeResult("")
+                }
+                if head.count < 512 { head.append(b) }
+                if !small206 && head.count >= 512 {
+                    break
+                }
+            }
+            let headText = String(decoding: head, as: UTF8.self)
+            let headTrim = headText.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF} \t\r\n"))
+            let lower = headTrim.lowercased()
+            let path = (http.url ?? initial).path.lowercased()
+            let isManifest = ct.contains("mpegurl") || ct.contains("dash+xml") || path.hasSuffix(".m3u8") || path.hasSuffix(".mpd")
+                || headTrim.hasPrefix("#EXTM3U") || headTrim.range(of: #"<(?:[\w-]+:)?MPD[\s>]"#, options: .regularExpression) != nil
+
+            let totalSize: Int64?
+            if code == 206 {
+                if let cr = http.value(forHTTPHeaderField: "Content-Range"), let slash = cr.lastIndex(of: "/"),
+                   let parsed = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)), parsed >= 0 {
+                    totalSize = parsed
+                } else {
+                    totalSize = nil
+                }
+            } else if code == 200 && http.expectedContentLength >= 0 {
+                totalSize = http.expectedContentLength
+            } else {
+                totalSize = nil
+            }
+
+            let reason: String
+            if isManifest {
+                reason = ""
+            } else if lower.hasPrefix("<!doctype html") || lower.hasPrefix("<html") || lower.hasPrefix("<!doctype")
+                        || ct.hasPrefix("text/") || ct.hasPrefix("application/json") || ct.hasPrefix("application/xml") {
+                reason = "a page"
+            } else if let total = totalSize, total >= 0 && total < 1_048_576 {
+                reason = "a short clip"
+            } else {
+                reason = ""
+            }
+            return encodeProbeResult(reason, resolvedUrl: reason.isEmpty ? finalUrl : nil, status: code, total: totalSize ?? 0, type: rawCt, start: headText)
+        } catch {
+            return encodeProbeResult("")
+        }
+    }
+}
+
+private final class ProbeRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var hopCounts: [Int: Int] = [:]
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let initial = task.originalRequest?.url,
+              let nextUrl = request.url,
+              let scheme = nextUrl.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = nextUrl.host,
+              !Page.isLoopbackHost(host) else {
+            completionHandler(nil)
+            return
+        }
+        let hops: Int = lock.withLock {
+            let n = (hopCounts[task.taskIdentifier] ?? 0) + 1
+            hopCounts[task.taskIdentifier] = n
+            return n
+        }
+        guard hops <= 8 else {
+            completionHandler(nil)
+            return
+        }
+        var req = request
+        req.setValue("bytes=0-511", forHTTPHeaderField: "Range")
+        if !Page.isSameOrigin(initial, nextUrl) {
+            for k in (req.allHTTPHeaderFields ?? [:]).keys where k.lowercased() != "range" {
+                req.setValue(nil, forHTTPHeaderField: k)
+            }
+        }
+        let sanitizedReq = req
+        DispatchQueue.global(qos: .utility).async {
+            let blocked = Page.resolvesToBlockedAddress(host)
+            completionHandler(blocked ? nil : sanitizedReq)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.withLock { _ = hopCounts.removeValue(forKey: task.taskIdentifier) }
     }
 }
 

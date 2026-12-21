@@ -5,7 +5,7 @@ import Properties from "../../../core/Properties";
 import helpers from '../../../utils/Helpers';
 import { getLogger } from "../../../utils/logger";
 import { STORAGE_KEYS, SELECTORS, CLASSES, FILE_EXTENSIONS } from "../../../constants";
-import { settingsAPI } from "../../api/settings";
+import { settingsAPI, shareableKeyNames } from "../../api/settings";
 import { isNewLayout } from "../settings/newSettings";
 import { pluginOptionsModal } from "../../../components/plugin-settings-modal/pluginSettingsModal";
 import PluginSettingSchema from "../../../interfaces/PluginSettingSchema";
@@ -24,33 +24,30 @@ export const modController = {
 
         const pluginBaseName = pluginName.split(FILE_EXTENSIONS.PLUGIN)[0];
 
-        const scopedScript = `
-        (function() {
-            const StremioEnhancedAPI = {
-                logger: {
-                    info: (message) => window.StremioEnhancedAPI.info('${pluginBaseName}', message),
-                    warn: (message) => window.StremioEnhancedAPI.warn('${pluginBaseName}', message),
-                    error: (message) => window.StremioEnhancedAPI.error('${pluginBaseName}', message)
-                },
-                getSetting: (key) => window.StremioEnhancedAPI.getSetting('${pluginBaseName}', key),
-                saveSetting: (key, value) => window.StremioEnhancedAPI.saveSetting('${pluginBaseName}', key, value),
-                registerSettings: (schema) => window.StremioEnhancedAPI.registerSettings('${pluginBaseName}', schema),
-                onSettingsSaved: (callback) => window.StremioEnhancedAPI.onSettingsSaved('${pluginBaseName}', callback),
-                
-                showAlert: window.StremioEnhancedAPI.showAlert,
-                showPrompt: (title, message, defaultValue) => window.StremioEnhancedAPI.showPrompt('${pluginBaseName}', title, message, defaultValue)
-            };
-
-            try {
-                ${pluginContent}
+        // (Vera REV 189: everything before the plugin on its first line, and the script named for the plugin's file, so
+        // an error's stack says "dxbi.plugin.js:1234" at the plugin's own line 1234, which the problem log can keep)
+        const api = [
+            `logger: { info: (message) => window.StremioEnhancedAPI.info('${pluginBaseName}', message), ` +
+                `warn: (message) => window.StremioEnhancedAPI.warn('${pluginBaseName}', message), ` +
+                `error: (message) => window.StremioEnhancedAPI.error('${pluginBaseName}', message) }`,
+            `getSetting: (key) => window.StremioEnhancedAPI.getSetting('${pluginBaseName}', key)`,
+            `getSettings: () => window.StremioEnhancedAPI.getSettings('${pluginBaseName}')`,
+            `saveSetting: (key, value) => window.StremioEnhancedAPI.saveSetting('${pluginBaseName}', key, value)`,
+            `registerSettings: (schema) => window.StremioEnhancedAPI.registerSettings('${pluginBaseName}', schema)`,
+            `onSettingsSaved: (callback) => window.StremioEnhancedAPI.onSettingsSaved('${pluginBaseName}', callback)`,
+            `showAlert: window.StremioEnhancedAPI.showAlert`,
+            `showPrompt: (title, message, defaultValue) => window.StremioEnhancedAPI.showPrompt('${pluginBaseName}', title, message, defaultValue)`,
+        ].join(", ");
+        const sourceName = /^[\w.-]{1,80}$/.test(pluginName) ? `\n//# sourceURL=${pluginName}` : "";
+        const scopedScript = `(function() { const StremioEnhancedAPI = { ${api} }; try { ${pluginContent}
             } catch (err) {
                 console.error('[ModController] Plugin crashed: ${pluginName}', err);
             }
-        })();
+        })();${sourceName}
         `;
 
         const script = document.createElement("script");
-        script.innerHTML = scopedScript;
+        script.textContent = scopedScript;
         script.id = pluginName;
         document.body.appendChild(script);
         
@@ -146,7 +143,8 @@ export const modController = {
                         currentValues[setting.key] = userValue;
                     }
 
-                    const modalHtml = pluginOptionsModal.getTemplate(pluginName, schema, currentValues);
+                    const sharedBy = pluginBaseName === 'dxbi' ? await settingsAPI.getSharedKeyOwners() : {};
+                    const modalHtml = pluginOptionsModal.getTemplate(pluginName, schema, currentValues, sharedBy);
                     const modalId = `${pluginName.replace(/[^a-zA-Z0-9]/g, '')}-settings-modal`;
                     
                     document.getElementById(modalId)?.remove(); 
@@ -178,6 +176,7 @@ export const modController = {
                             }
 
                             if (value !== undefined) {
+                                if (pluginBaseName === 'dxbi' && shareableKeyNames.includes(setting.key) && value === (currentValues[setting.key] ?? '')) return;
                                 let currentValue = await settingsAPI.getSetting(pluginBaseName, setting.key);
                                 if(currentValue != value) settingsAPI.saveSetting(pluginBaseName, setting.key, value);
                             }
@@ -206,9 +205,9 @@ export const modController = {
     },
         
     scrollListener: (): void => {
-        helpers.waitForElm('div > div[title="dx.bi"]').then(() => {
+        helpers.waitForElm('div > div[title="Vera"]').then(() => {
             const enhanced = document.getElementById('enhanced');
-            const enhancedNav = document.querySelector('div > div[title="dx.bi"]');
+            const enhancedNav = document.querySelector('div > div[title="Vera"]');
             if (!enhanced || !enhancedNav) return;
 
             enhancedNav.addEventListener("click", () => {

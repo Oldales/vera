@@ -59,12 +59,13 @@ const defaults = () => [
   official("https://opensubtitles-v3.strem.io/manifest.json", false),
   official("http://127.0.0.1:11470/local-addon/manifest.json", true),
 ];
-const dxbiOrder = ["v3-cinemeta.strem.io", "127.0.0.1:11470", "61ab9c85a149-tmdb-collections.baby-beamup.club", "1fe84bc728af-stremio-anime-catalogs.baby-beamup.club", "torrentio.strem.fun", "opensubtitles-v3.strem.io", "7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club"];
+const dxbiOrder = ["v3-cinemeta.strem.io", "127.0.0.1:11470", "61ab9c85a149-tmdb-collections.baby-beamup.club", "1fe84bc728af-stremio-anime-catalogs.baby-beamup.club", "opensubtitles-v3.strem.io", "7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club"];
 
 // No keys or debrid settings in anything handed to every visitor
 for (const u of STARTER_ADDONS) assert.ok(!/realdebrid|alldebrid|premiumize|debridlink|torbox|apikey|api_key|token/i.test(decodeURIComponent(u)), `no keys in ${u}`);
-assert.ok(STARTER_ADDONS.includes("https://torrentio.strem.fun/manifest.json"));
-console.log("PASS starter addons carry no keys; Torrentio is the plain one");
+// No stream addons either: catalogs and subtitles only, viewers bring their own stream addons
+for (const u of STARTER_ADDONS) assert.ok(!/torrentio|comet|mediafusion|jackett|stream/i.test(new URL(u).hostname.replace(/^[0-9a-f]+-stremio-/, "")), `no stream addon: ${u}`);
+console.log("PASS starter addons carry no keys and no stream addons");
 
 // Fresh, signed out: Stremio's extras gone, dx.bi's addons in dx.bi's order (Cinemeta and Local
 // Files can't move, so they stay first)
@@ -86,9 +87,9 @@ assert.equal(JSON.stringify(hosts()), JSON.stringify(dxbiOrder));
 console.log("PASS a 2.37.0 visitor's addons get put in order too");
 
 // Removed by the visitor: stays removed
-state.profile.addons = state.profile.addons.filter((a) => !a.transportUrl.includes("torrentio"));
+state.profile.addons = state.profile.addons.filter((a) => !a.transportUrl.includes("anime-catalogs"));
 await starterAddons.apply();
-assert.ok(!hosts().includes("torrentio.strem.fun"));
+assert.ok(!hosts().includes("1fe84bc728af-stremio-anime-catalogs.baby-beamup.club"));
 console.log("PASS a removed starter addon stays removed");
 
 // Signed in: nothing is added to the account, and the record is cleared

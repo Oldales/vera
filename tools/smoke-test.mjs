@@ -77,7 +77,7 @@ async function screenshot(name) {
 async function main() {
   const target = await waitFor("the Stremio window", async () => {
     const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
-    return list.find((t) => t.type === "page" && t.url.startsWith("https://web.stremio.com"));
+    return list.find((t) => t.type === "page" && t.url.startsWith("https://vera-web-cxg.pages.dev"));
   }, 120000);
   pass(`window opened (${target.url})`);
 
@@ -101,7 +101,7 @@ async function main() {
   listeners.push((msg) => {
     if (msg.method === "Debugger.scriptParsed" && msg.params.length > 200000 && !msg.params.url.startsWith("http")) {
       scriptChecks.push(send("Debugger.getScriptSource", { scriptId: msg.params.scriptId })
-        .then(({ scriptSource }) => { if (scriptSource.includes("@name dx.bi")) pluginScripts.add(msg.params.scriptId); })
+        .then(({ scriptSource }) => { if (scriptSource.includes("@name Vera") || scriptSource.includes("@name dx.bi")) pluginScripts.add(msg.params.scriptId); })
         .catch(() => {}));
     }
     // Anything that would freeze the page for the remaining checks: report it and carry on

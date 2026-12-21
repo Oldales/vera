@@ -1,0 +1,31 @@
+{
+ "run": "f28bc70958183e2b0dc65c4881b9c8c85ebc4010d535f7ff213b4dee1aeae6f1",
+ "reviewer": "model",
+ "method": "Non-independent Codex model judge, blind to side assignment. Read seed details and ordered title/year lists. Ties include near-identical rankings.",
+ "answers": {
+  "1": "right",
+  "2": "left",
+  "3": "right",
+  "4": "tie",
+  "5": "left",
+  "6": "right",
+  "7": "left",
+  "8": "right",
+  "9": "left",
+  "10": "left",
+  "11": "tie",
+  "12": "right",
+  "13": "left",
+  "14": "left",
+  "15": "right",
+  "16": "right",
+  "17": "tie",
+  "18": "left",
+  "19": "left",
+  "20": "left",
+  "21": "right",
+  "22": "left",
+  "23": "tie",
+  "24": "right"
+ }
+}

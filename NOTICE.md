@@ -1,6 +1,9 @@
-# dx.bi: copyright and licence
+# Vera and dx.bi: copyright and licence
 
+Copyright (C) 2026 Vera contributors (Vera, a fork of dx.bi)
 Copyright (C) 2026 dx.bi
+
+Vera is a fork of dx.bi and keeps dx.bi's licence: everything below about dx.bi applies to Vera too.
 
 dx.bi (the plugin, the theme, the desktop app, dx.bi TV and the phone apps) is free software: you can
 redistribute it and/or modify it under the terms of the GNU General Public License as
@@ -40,7 +43,12 @@ comes from or is endorsed by dx.bi, without permission. Give your fork its own n
 - [Anime4K](https://github.com/bloc97/Anime4K) shaders by bloc97, MIT licence: see
   [LICENSE-ANIME4K](LICENSE-ANIME4K).
 - The sharpening shader follows AMD FidelityFX CAS (MIT).
-- Fonts: Bebas Neue and Inter (SIL Open Font License). Country flags: Twemoji (CC-BY 4.0) via
+- Fonts (SIL Open Font License 1.1, licence text next to them in `tv/app/src/mobile/res/raw/`):
+  [Anton](https://github.com/googlefonts/AntonFont) (`ofl_anton.txt`),
+  [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) (`ofl_bricolage_grotesque.txt`),
+  [Fraunces](https://github.com/undercasetype/Fraunces) (`ofl_fraunces.txt`) and
+  [Inter](https://github.com/rsms/inter) (`ofl_inter.txt`). The desktop and TV pages load Bebas Neue and
+  Inter from Google Fonts (OFL); they aren't bundled. Country flags: Twemoji (CC-BY 4.0) via
   Twemoji Country Flags by TalkJS (MIT).
 - dx.bi for iPhone plays video with [mpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org) (both used
   under the GPL) through [MPVKit](https://github.com/mpvkit/MPVKit) (LGPL/GPL), in
@@ -56,3 +64,26 @@ comes from or is endorsed by dx.bi, without permission. Give your fork its own n
 - dx.bi TV plays torrents with [libtorrent](https://libtorrent.org) by Arvid Norberg (BSD licence)
   through [libtorrent4j](https://github.com/aldenml/libtorrent4j) by Alden Torres (MIT licence), and
   serves them to its player with [NanoHTTPD](https://github.com/NanoHttpd/nanohttpd) (BSD 3-Clause).
+
+## Corresponding source for GPL parts
+
+Every release is built from the tagged commit of this repository; its source is the source of that
+release. Binaries built by others and shipped with Vera come from these pinned sources:
+
+- **Windows mpv** (`app/scripts/fetch-mpv.sh`): shinchiro/mpv-winbuild-cmake release
+  [`20261021`](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261021)
+  (`mpv-x86_64-20261021-git-e471496c56.7z`), built from mpv commit
+  [`e471496c56`](https://github.com/mpv-player/mpv/commit/e471496c56) (GPLv2+). The build scripts that
+  make it are in that repository at the same tag.
+- **iOS mpv and FFmpeg** (`ios/project.yml`): the `MPVKit-GPL` product of
+  [streamyfin/MPVKit `0.41.0-av5`](https://github.com/streamyfin/MPVKit/tree/0.41.0-av5).
+- **Android FFmpeg audio decoder** (`tv/app/build.gradle.kts`):
+  `org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1`, source at
+  [jellyfin/jellyfin-androidx-media](https://github.com/jellyfin/jellyfin-androidx-media).
+- **Hosted web player** (`vera-web-cxg.pages.dev`, used by the phone apps): built from Vera's forks of
+  Stremio's web stack, each GPL or compatible and published with its licence:
+  [Oldales/stremio-web](https://github.com/Oldales/stremio-web),
+  [Oldales/stremio-core](https://github.com/Oldales/stremio-core),
+  [Oldales/stremio-video](https://github.com/Oldales/stremio-video) and
+  [Oldales/local-search](https://github.com/Oldales/local-search). Each deployment's commit in those
+  repositories is listed in the release notes of the Vera release that uses it.

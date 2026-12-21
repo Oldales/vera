@@ -52,6 +52,9 @@ struct RootView: View {
     @State private var tab = AppTab.home
     @State private var update: Updates.Release?
     @Environment(\.scenePhase) private var scenePhase
+    // Vera: "Who's watching?" once at start when there's more than one viewer (UI/VeraWho.swift)
+    @State private var veraWho = false
+    @State private var veraWhoAsked = false
 
     var body: some View {
         ZStack {
@@ -68,6 +71,31 @@ struct RootView: View {
             }
         }
         .screenBackground()
+        .fullScreenCover(isPresented: $veraWho) { WhoIsWatchingView { veraWho = false }.environment(stremio) }
+        .onChange(of: stremio.veraSignOutSeq) { _, _ in
+            veraWhoAsked = false
+            veraWho = false
+        }
+        .onChange(of: stremio.viewers.count, initial: true) { _, count in
+            guard !veraWhoAsked, count > 0 else { return }
+            veraWhoAsked = true
+            let seq = stremio.veraSignOutSeq
+            Task {
+                // (REV 195: a few tries for an engine still starting; no answer at all isn't proof the viewer in use
+                // may open, so the picker shows and says what's needed. mustChoose: the viewer in use is locked.)
+                var who = await stremio.veraWho()
+                var tries = 0
+                while who == nil, tries < 3, stremio.veraSignOutSeq == seq {
+                    tries += 1
+                    try? await Task.sleep(for: .seconds(1))
+                    who = await stremio.veraWho()
+                }
+                let wanted = who == nil || who?.bool("show") == true || who?.bool("mustChoose") == true
+                if wanted, stremio.veraSignOutSeq == seq, stremio.account?.signedIn == true {
+                    veraWho = true
+                }
+            }
+        }
         .overlay(alignment: .top) {
             if let message = stremio.message {
                 Text(message)
@@ -86,14 +114,15 @@ struct RootView: View {
         // A new release: offered once when the app opens or comes back (every few hours at most)
         .onChange(of: scenePhase, initial: true) { _, phase in
             guard phase == .active else { return }
-            Task { if let found = await Updates.check() { update = found } }
+            if stremio.ready { stremio.freshen() }
+            Task { if let found = await Updates.check(onFailure: { stremio.page.js("window.veraLog?.add('update', 'noRelease')") }) { update = found } }
         }
-        .alert("dx.bi \(update?.version ?? "") is out", isPresented: Binding(get: { update != nil }, set: { if !$0 { update = nil } }), presenting: update) { release in
+        .alert("Time to update, honey", isPresented: Binding(get: { update != nil }, set: { if !$0 { update = nil } }), presenting: update) { release in
             Button("Open the Release") { UIApplication.shared.open(release.page) }
             Button("Skip This Version") { Updates.skip(release) }
             Button("Not Now", role: .cancel) {}
         } message: { _ in
-            Text("You have \(Page.version). The release page has dxbi.ipa: install it over this one with SideStore, AltStore or Sideloadly, and your sign-in, settings and downloads stay.")
+            Text("\(Page.version) → \(update?.version ?? "")")
         }
     }
 

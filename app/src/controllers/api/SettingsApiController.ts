@@ -6,33 +6,43 @@ import logger from '../../utils/logger';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 
 const registeredPluginSchemas: Record<string, PluginOption[]> = {};
+const pluginConfigCache = new Map<string, Record<string, any>>();
+
+function configPathOf(pluginFileName: string): string {
+    return `${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`;
+}
+
+function readCachedConfig(pluginFileName: string): Record<string, any> | null {
+    const cached = pluginConfigCache.get(pluginFileName);
+    if (cached) return cached;
+    const p = configPathOf(pluginFileName);
+    if (!existsSync(p)) return null;
+    const parsed = JSON.parse(readFileSync(p, 'utf-8')) || {};
+    pluginConfigCache.set(pluginFileName, parsed);
+    return parsed;
+}
 
 export function setupPluginSettingsAPI() {
     ipcMain.handle(ENHANCED_PLUGINS_API.GET_SETTING, (_, pluginFileName, key) => {
-        let configFileExists = existsSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`);
-        if(!configFileExists) {
+        const jsonConfig = readCachedConfig(pluginFileName);
+        if (!jsonConfig) {
             logger.warn(`No config found for plugin ${pluginFileName}`);
-            writeFileSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`, JSON.stringify({}));
+            writeFileSync(configPathOf(pluginFileName), JSON.stringify({}));
+            pluginConfigCache.set(pluginFileName, {});
             return Promise.reject(new Error(`No config found (${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG})!`));
         }
-
-        let readConfig = readFileSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`, 'utf-8');
-        let jsonConfig = JSON.parse(readConfig);
 
         return jsonConfig[key] ?? null;
     });
 
     ipcMain.handle(ENHANCED_PLUGINS_API.GET_SETTINGS, (_, pluginFileName) => {
-        let configFileExists = existsSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`);
-        if(!configFileExists) {
+        const jsonConfig = readCachedConfig(pluginFileName);
+        if (!jsonConfig) {
             logger.warn(`No config found for plugin ${pluginFileName}`);
-            writeFileSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`, JSON.stringify({}));
+            writeFileSync(configPathOf(pluginFileName), JSON.stringify({}));
+            pluginConfigCache.set(pluginFileName, {});
             return Promise.reject(new Error(`No config found (${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG})!`));
         }
-
-        let readConfig = readFileSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`, 'utf-8');
-        let jsonConfig = JSON.parse(readConfig);
-        if(!jsonConfig) return {};
 
         return jsonConfig ?? {};
     });
@@ -40,23 +50,17 @@ export function setupPluginSettingsAPI() {
     ipcMain.handle(ENHANCED_PLUGINS_API.SAVE_SETTING, (event, pluginFileName, key, value) => {
         if (typeof pluginFileName !== 'string' || typeof key !== 'string') return false;
 
-        let configFileExists = existsSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`);
-        if(!configFileExists) {
+        const current = readCachedConfig(pluginFileName);
+        if (!current) {
             logger.info(`No config found for plugin ${pluginFileName}. Creating new config file with setting ${key}.`);
-            writeFileSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`, JSON.stringify({}));
         }
+        const updated = { ...(current || {}), [key]: value };
 
-        let readConfig = readFileSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`, 'utf-8');
-
-        let jsonConfig = JSON.parse(readConfig);
-        if (!jsonConfig) jsonConfig = {};
-
-        jsonConfig[key] = value;
-        
-        writeFileSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`, JSON.stringify(jsonConfig, null, 2));
+        writeFileSync(configPathOf(pluginFileName), JSON.stringify(updated, null, 2));
+        pluginConfigCache.set(pluginFileName, updated);
 
         const channel = `${ENHANCED_PLUGINS_API.ON_SETTINGS_SAVED}:${pluginFileName}`;
-        event.sender.send(channel, jsonConfig);
+        event.sender.send(channel, updated);
 
         return true;
     });
@@ -73,10 +77,11 @@ export function setupPluginSettingsAPI() {
             return Promise.reject(new Error("Plugin file not found."));
         }
 
-        let configFileExists = existsSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`);
+        let configFileExists = existsSync(configPathOf(pluginFileName));
         if(!configFileExists) {
             logger.info(`No config found for plugin ${pluginFileName}. Creating new config file.`);
-            writeFileSync(`${Properties.pluginsPath}//${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG}`, JSON.stringify({}));
+            writeFileSync(configPathOf(pluginFileName), JSON.stringify({}));
+            pluginConfigCache.set(pluginFileName, {});
         }
         
         if(registeredPluginSchemas[pluginFileName]) {
@@ -84,7 +89,7 @@ export function setupPluginSettingsAPI() {
         }
 
         registeredPluginSchemas[pluginFileName] = pluginSchema;
-        logger.info(`Registered options for plugin ${pluginFileName}: ${JSON.stringify(pluginSchema)}`);
+        logger.info(`Registered ${pluginSchema.length} options for plugin ${pluginFileName}`);
         
         return true;
     });

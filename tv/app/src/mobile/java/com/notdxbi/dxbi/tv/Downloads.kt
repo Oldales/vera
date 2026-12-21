@@ -26,6 +26,7 @@ import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.media3.exoplayer.scheduler.Scheduler
+import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
@@ -33,12 +34,16 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
+import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 
 /**
- * Phones: films and episodes saved to watch offline, like Netflix's downloads. A stream (an addon's
+ * Phones: films and episodes saved to watch offline. A stream (an addon's
  * link, debrid ones included) is downloaded in the background with Media3's DownloadManager, its
  * subtitles alongside, and plays from the phone in dx.bi's player, picking up where it was left.
  * dx.bi picks the stream (in the quality asked for: plugin api.phone.download), or it's the one
@@ -80,29 +85,64 @@ object Downloads {
     private val _settings = MutableStateFlow(Settings("ask", "off", false, 0))
     val settings: StateFlow<Settings> = _settings
 
+    /**
+     * Vera: Downloads → Settings chose a memory card that isn't in the phone now. The downloads' store opens on
+     * the phone's storage meanwhile (it can't wait), so nothing new is saved (the downloads stay paused, or they'd
+     * land on the phone and be lost once the card is back) and the Downloads screen says why. Choosing the
+     * phone's storage in Settings ends it.
+     */
+    private val _storageMissing = MutableStateFlow(false)
+    val storageMissing: StateFlow<Boolean> = _storageMissing
+
     /** Waiting for Wi-Fi (or any connection) before the downloads can carry on */
     private val _waiting = MutableStateFlow(false)
     val waiting: StateFlow<Boolean> = _waiting
 
-    private var manager: DownloadManager? = null
+    @Volatile private var manager: DownloadManager? = null
     // (for removals the list starts itself: watched ones)
-    private var appContext: Context? = null
-    private lateinit var cache: SimpleCache
-    private lateinit var prefs: android.content.SharedPreferences
+    @Volatile private var appContext: Context? = null
+    private val storageLock = Any()
+    @Volatile private var dbProvider: StandaloneDatabaseProvider? = null
+    @Volatile private var cacheRef: SimpleCache? = null
+    @Volatile private var prefsRef: android.content.SharedPreferences? = null
     private val handler = Handler(Looper.getMainLooper())
-    private val http by lazy { OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build() }
+    private val refreshExecutor = Executors.newSingleThreadExecutor { task -> Thread(task, "dxbi-downloads-refresh").apply { isDaemon = true } }
+    private val refreshSeq = AtomicLong(0L)
+    private val headerCache = ConcurrentHashMap<String, Map<String, String>>()
+    private val http by lazy { VeraHttp.newBuilder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build() }
 
+    @Synchronized
     private fun prefsOf(context: Context): android.content.SharedPreferences {
-        if (!::prefs.isInitialized) {
-            prefs = context.applicationContext.getSharedPreferences("downloads", Context.MODE_PRIVATE)
-            _settings.value = Settings(
-                prefs.getString("quality", "ask") ?: "ask",
-                prefs.getString("autoDelete", "off") ?: "off",
-                prefs.getBoolean("wifiOnly", false),
-                prefs.getInt("storage", 0),
-            )
+        prefsRef?.let { return it }
+        val p = context.applicationContext.getSharedPreferences("downloads", Context.MODE_PRIVATE)
+        _settings.value = Settings(
+            p.getString("quality", "ask") ?: "ask",
+            p.getString("autoDelete", "off") ?: "off",
+            p.getBoolean("wifiOnly", false),
+            p.getInt("storage", 0),
+        )
+        prefsRef = p
+        return p
+    }
+
+    private fun prepareStorage(app: Context) {
+        if (cacheRef != null && dbProvider != null) return
+        synchronized(storageLock) {
+            if (cacheRef != null && dbProvider != null) return
+            appContext = app
+            prefsOf(app)
+            val db = StandaloneDatabaseProvider(app)
+            val c = SimpleCache(folder(app), NoOpCacheEvictor(), db)
+            dbProvider = db
+            cacheRef = c
+            if (_storageMissing.value) toast(app, "Your memory card isn't in this phone: the downloads saved on it can't play, and new ones wait, until it's back.", long = true)
         }
-        return prefs
+    }
+
+    fun warm(context: Context) {
+        val app = context.applicationContext
+        prepareStorage(app)
+        if (manager == null) handler.post { runCatching { manager(app) } }
     }
 
     /** The phone's own storage, then any memory card (the app's own folder on each) */
@@ -112,6 +152,8 @@ object Downloads {
         val out = mutableListOf<Place>()
         dirs.forEachIndexed { i, d ->
             if (d == null) return@forEachIndexed
+            // (a memory card taken out or not ready yet isn't a place to save to)
+            if (i > 0 && runCatching { android.os.Environment.getExternalStorageState(d) }.getOrNull() != android.os.Environment.MEDIA_MOUNTED) return@forEachIndexed
             val free = runCatching { StatFs(d.path).availableBytes }.getOrDefault(-1L)
             out += Place(i, if (i == 0) "Phone storage" else if (dirs.size > 2) "Memory card $i" else "Memory card", File(d, "downloads"), free)
         }
@@ -121,42 +163,57 @@ object Downloads {
 
     private fun folder(context: Context): File {
         val all = places(context)
-        return (all.firstOrNull { it.index == prefsOf(context).getInt("storage", 0) } ?: all.first()).dir
+        val wanted = prefsOf(context).getInt("storage", 0)
+        val place = all.firstOrNull { it.index == wanted }
+        _storageMissing.value = place == null && wanted != 0
+        return (place ?: all.first()).dir
     }
 
-    @Synchronized
     fun manager(context: Context): DownloadManager {
         manager?.let { return it }
         val app = context.applicationContext
-        appContext = app
-        prefsOf(app)
-        val db = StandaloneDatabaseProvider(app)
-        cache = SimpleCache(folder(app), NoOpCacheEvictor(), db)
-        val m = DownloadManager(app, db, cache, withHeaders(), Executors.newFixedThreadPool(2))
+        prepareStorage(app)
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val latch = CountDownLatch(1)
+            handler.post {
+                try { manager(app) } finally { latch.countDown() }
+            }
+            latch.await()
+            return manager!!
+        }
+        manager?.let { return it }
+        val m = DownloadManager(app, dbProvider!!, cacheRef!!, withHeaders(), Executors.newFixedThreadPool(2))
         m.maxParallelDownloads = 2
         m.requirements = requirements()
+        // (the chosen memory card isn't there: nothing is saved to the phone's storage in its place)
+        if (_storageMissing.value) m.pauseDownloads()
         m.addListener(object : DownloadManager.Listener {
             override fun onDownloadChanged(manager: DownloadManager, download: Download, finalException: Exception?) {
                 // a torrent's own copy goes once the download has it all
-                if (download.state == Download.STATE_COMPLETED) TorrentEngine.hashOf(download.request.uri.toString())?.let { TorrentEngine.drop(app, it, torrentDir(app)) }
+                // (a season pack's other episodes still being saved keep the torrent's folder)
+                if (download.state == Download.STATE_COMPLETED) download.request.uri.toString().let { url ->
+                    TorrentEngine.hashOf(url)?.let { TorrentEngine.drop(app, url, torrentDir(app), torrentInUse(it, download.request.id, manager.currentDownloads)) }
+                }
                 refresh()
             }
             override fun onDownloadRemoved(manager: DownloadManager, download: Download) = refresh()
             override fun onInitialized(manager: DownloadManager) {
-                // (torrents left behind by downloads that have since gone)
-                val wanted = runCatching {
-                    manager.downloadIndex.getDownloads().use { c ->
-                        buildSet { while (c.moveToNext()) if (c.download.state != Download.STATE_COMPLETED) TorrentEngine.hashOf(c.download.request.uri.toString())?.let { add(it) } }
-                    }
-                }.getOrNull()
-                if (wanted != null) TorrentEngine.tidy(torrentDir(app), wanted)
-                // Downloads only run while the service does, and nothing else brings it back after
-                // dx.bi was updated, closed by Android or the phone restarted: they sat at
-                // "Downloading 0%" for ever
-                val unfinished = runCatching {
-                    manager.downloadIndex.getDownloads(Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING).use { it.count > 0 }
-                }.getOrDefault(false)
-                if (unfinished) runCatching { DownloadService.sendResumeDownloads(app, DownloadsService::class.java, false) }
+                refreshExecutor.execute {
+                    // (torrents left behind by downloads that have since gone)
+                    val wanted = runCatching {
+                        manager.downloadIndex.getDownloads().use { c ->
+                            buildSet { while (c.moveToNext()) if (c.download.state != Download.STATE_COMPLETED) TorrentEngine.hashOf(c.download.request.uri.toString())?.let { add(it) } }
+                        }
+                    }.getOrNull()
+                    if (wanted != null) TorrentEngine.tidy(torrentDir(app), wanted)
+                    // Downloads only run while the service does, and nothing else brings it back after
+                    // dx.bi was updated, closed by Android or the phone restarted: they sat at
+                    // "Downloading 0%" for ever
+                    val unfinished = runCatching {
+                        manager.downloadIndex.getDownloads(Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING).use { it.count > 0 }
+                    }.getOrDefault(false)
+                    if (unfinished && !_storageMissing.value) runCatching { DownloadService.sendResumeDownloads(app, DownloadsService::class.java, false) }
+                }
                 refresh()
             }
             override fun onRequirementsStateChanged(manager: DownloadManager, requirements: Requirements, notMetRequirements: Int) = refresh()
@@ -182,8 +239,17 @@ object Downloads {
         if (spec.uri.scheme == TorrentEngine.SCHEME) {
             spec.withUri(TorrentEngine.resolveDownload(app ?: throw java.io.IOException("Downloads aren't set up"), spec.uri, torrentDir(app)))
         } else {
-            val saved = prefs.getString("headers:${spec.uri}", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
-            if (saved == null) spec else spec.withAdditionalHeaders(saved.keys().asSequence().associateWith { saved.optString(it) })
+            val key = spec.uri.toString()
+            var saved = headerCache[key]
+            if (saved == null && app != null) {
+                val obj = prefsOf(app).getString("headers:$key", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+                if (obj != null && obj.length() > 0) {
+                    saved = obj.keys().asSequence().associateWith { obj.optString(it) }
+                    if (headerCache.size >= 128) headerCache.clear()
+                    headerCache[key] = saved
+                }
+            }
+            if (saved.isNullOrEmpty()) spec else spec.withAdditionalHeaders(saved)
         }
     }
 
@@ -194,9 +260,18 @@ object Downloads {
      */
     fun playback(context: Context): DataSource.Factory {
         manager(context)
-        val saved = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(withHeaders()).setCacheWriteDataSinkFactory(null)
+        val saved = CacheDataSource.Factory().setCache(cacheRef!!).setUpstreamDataSourceFactory(withHeaders()).setCacheWriteDataSinkFactory(null)
         return DefaultDataSource.Factory(context.applicationContext, saved)
     }
+
+    /**
+     * Whether a download other than [exceptId], not finished yet, saves from the torrent [hash] (a season
+     * pack's other episodes): its folder must stay. [current]: the manager's running and queued ones (read
+     * on the main thread), as the list shown may not have them yet.
+     */
+    private fun torrentInUse(hash: String, exceptId: String, current: List<Download> = emptyList()): Boolean =
+        current.any { it.request.id != exceptId && TorrentEngine.hashOf(it.request.uri.toString()) == hash } ||
+            _items.value.any { it.id != exceptId && !it.done && TorrentEngine.hashOf(it.stream.optString("url")) == hash }
 
     /** The download of one film or episode, if there is one */
     fun find(metaId: String, videoId: String): Item? = _items.value.firstOrNull { it.metaId == metaId && it.videoId == videoId }
@@ -251,11 +326,22 @@ object Downloads {
             return false
         }
         if (!quiet) toast(app, "Downloading ${listOf(stream.optString("title"), stream.optString("subtitle")).filter { it.isNotEmpty() }.joinToString(" · ")}")
-        prefs.edit().remove("watched:$id").remove("pos:$id").apply()
+        val p = prefsOf(app)
+        p.edit().remove("watched:$id").remove("pos:$id").apply()
         thread(name = "dxbi-download-prepare") {
-            stream.optJSONObject("headers")?.takeIf { it.length() > 0 }?.let { prefs.edit().putString("headers:$url", it.toString()).apply() }
+            headerCache.remove(url)
+            val headers = stream.optJSONObject("headers")?.takeIf { it.length() > 0 }
+            if (headers != null) {
+                p.edit().putString("headers:$url", headers.toString()).apply()
+                if (headerCache.size >= 128) headerCache.clear()
+                headerCache[url] = headers.keys().asSequence().associateWith { headers.optString(it) }
+            } else {
+                p.edit().remove("headers:$url").apply()
+            }
             // (a torrent's copy from a failed try is picked up again: only a different one is dropped)
-            if (old != null) TorrentEngine.hashOf(old.stream.optString("url"))?.takeIf { it != TorrentEngine.hashOf(url) }?.let { TorrentEngine.drop(app, it, torrentDir(app)) }
+            if (old != null) old.stream.optString("url").takeIf { it != url }?.let { was ->
+                TorrentEngine.hashOf(was)?.let { h -> TorrentEngine.drop(app, was, torrentDir(app), h == TorrentEngine.hashOf(url) || torrentInUse(h, id)) }
+            }
             // subtitles are small: saved straight away (up to three, already ordered by language)
             val subs = stream.optJSONArray("subtitles") ?: JSONArray()
             val saved = JSONArray()
@@ -292,9 +378,15 @@ object Downloads {
 
     fun remove(context: Context, item: Item) {
         DownloadService.sendRemoveDownload(context.applicationContext, DownloadsService::class.java, item.id, false)
-        TorrentEngine.hashOf(item.stream.optString("url"))?.let { TorrentEngine.drop(context.applicationContext, it, torrentDir(context.applicationContext)) }
+        val rawUrl = item.stream.optString("url")
+        if (rawUrl.isNotEmpty()) headerCache.remove(rawUrl)
+        TorrentEngine.hashOf(rawUrl)?.let { h ->
+            TorrentEngine.drop(context.applicationContext, rawUrl, torrentDir(context.applicationContext), torrentInUse(h, item.id, manager?.currentDownloads.orEmpty()))
+        }
         File(context.applicationContext.filesDir, "download-subs/${item.id}").deleteRecursively()
-        prefsOf(context).edit().remove("pos:${item.id}").remove("watched:${item.id}").apply()
+        prefsOf(context).edit().remove("pos:${item.id}").remove("watched:${item.id}").remove("veraAdult:${item.id}").apply {
+            if (rawUrl.isNotEmpty()) remove("headers:$rawUrl")
+        }.apply()
     }
 
     fun pause(context: Context, item: Item) =
@@ -303,13 +395,31 @@ object Downloads {
     fun resume(context: Context, item: Item) =
         DownloadService.sendSetStopReason(context.applicationContext, DownloadsService::class.java, item.id, Download.STOP_REASON_NONE, false)
 
-    /** A failed one, again (the same link: Torrentio's ask the debrid service afresh each time) */
+    /**
+     * A failed one, again (the same link: Torrentio's ask the debrid service afresh each time). Added again over
+     * itself, not removed first: removing deleted what it had saved, and it started again from 0%. Media3 queues a
+     * failed download added again with its saved parts kept, and carries on from them.
+     */
     fun retry(context: Context, item: Item) {
-        DownloadService.sendRemoveDownload(context.applicationContext, DownloadsService::class.java, item.id, false)
-        handler.postDelayed({
-            val request = DownloadRequest.Builder(item.id, Uri.parse(item.stream.optString("url"))).setData(item.stream.toString().toByteArray()).build()
-            DownloadService.sendAddDownload(context.applicationContext, DownloadsService::class.java, request, false)
-        }, 400)
+        val request = DownloadRequest.Builder(item.id, Uri.parse(item.stream.optString("url"))).setData(item.stream.toString().toByteArray()).build()
+        DownloadService.sendAddDownload(context.applicationContext, DownloadsService::class.java, request, false)
+    }
+
+    /**
+     * P0-A: the class phone.veraSavedLink found online for [item]'s title ([found]; null when it found none). A download
+     * saved before P0-A ("legacy") keeps it from now on (AdultSafetySpec reclassify: legacy only, never from a title
+     * that wasn't found; a clean or adult download keeps what it was saved as). Kept beside the download (its request
+     * can't be changed without starting it again). Returns the class it has now.
+     */
+    fun reclassify(context: Context, item: Item, found: VeraPlayAnswer.Stored?): VeraPlayAnswer.Stored {
+        val stored = VeraPlayAnswer.storedOf(item.stream)
+        val next = VeraPlayAnswer.reclassify(stored, found)
+        val name = VeraPlayAnswer.storedName(next)
+        if (next != stored && name != null) {
+            prefsOf(context).edit().putString("veraAdult:${item.id}", name).apply()
+            refresh()
+        }
+        return next
     }
 
     fun setWatched(context: Context, item: Item, watched: Boolean) {
@@ -321,21 +431,28 @@ object Downloads {
     fun removeWatched(context: Context) = _items.value.filter { it.watched && it.done }.forEach { remove(context, it) }
 
     /** Plays a download in dx.bi's player, from the phone, where it was left */
-    fun play(context: Context, item: Item) {
+    fun play(context: Context, item: Item, fromStart: Boolean = false, startingToken: Int = 0) {
         val stream = JSONObject(item.stream.toString())
             .put("offline", item.id)
-            .put("startMs", prefsOf(context).getLong("pos:${item.id}", item.stream.optLong("startMs", 0L)))
+            .put("startMs", if (fromStart) 0L else prefsOf(context).getLong("pos:${item.id}", item.stream.optLong("startMs", 0L)))
             // (no up-next card or skip times offline: those come from the internet)
             .put("next", JSONObject.NULL)
-        context.startActivity(Intent(context, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_STREAM, stream.toString()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        // The original web playback may still have delayed commands in flight.
+        stream.remove("playbackId")
+        if (!PlayerActivity.start(context, stream.toString(), seamless = true, startingToken = startingToken)) {
+            Phone.clearStartingNext(startingToken)
+            toast(context, "Couldn't open the Android player.", long = true)
+        }
     }
 
     /** Where a download was left (the player says when it closes): near the end counts as watched */
-    fun leftAt(id: String, positionMs: Long, durationMs: Long, ended: Boolean) {
-        if (!::prefs.isInitialized) return
-        val finished = ended || (durationMs > 60_000 && positionMs >= durationMs * 0.92)
-        prefs.edit().putLong("pos:$id", if (finished) 0L else positionMs).apply {
-            if (finished && !prefs.contains("watched:$id")) putLong("watched:$id", System.currentTimeMillis())
+    fun leftAt(id: String, positionMs: Long, durationMs: Long, ended: Boolean, closing: Boolean = true) {
+        val p = prefsRef ?: return
+        // (Vera, REV 140: 90%, the page's and Stremio's line, so a download's Delete watched agrees with the episode's mark;
+        // decided only as the player closes: a 5 s tick past 90% and a rewind after it isn't watched)
+        val finished = closing && (ended || (durationMs > 60_000 && positionMs >= durationMs * 0.9))
+        p.edit().putLong("pos:$id", if (finished) 0L else positionMs).apply {
+            if (finished && !p.contains("watched:$id")) putLong("watched:$id", System.currentTimeMillis())
         }.apply()
         refresh()
     }
@@ -368,7 +485,17 @@ object Downloads {
     fun moveTo(activity: Activity, place: Place, progress: (Float) -> Unit, failed: (String) -> Unit) {
         val app = activity.applicationContext
         val from = folder(app)
-        if (from == place.dir) return
+        if (from == place.dir) {
+            // (the chosen memory card is missing and the store is already on this place: only the choice changes,
+            // and Vera restarts as after a move; what's on the card stays there)
+            if (_storageMissing.value && prefsOf(app).getInt("storage", 0) != place.index) {
+                prefsOf(app).edit().putInt("storage", place.index).commit()
+                val start = activity.packageManager.getLaunchIntentForPackage(activity.packageName)?.component
+                if (start != null) activity.startActivity(Intent.makeRestartActivityTask(start))
+                Runtime.getRuntime().exit(0)
+            }
+            return
+        }
         manager?.pauseDownloads()
         thread(name = "dxbi-download-move") {
             try {
@@ -391,7 +518,7 @@ object Downloads {
                         }
                     } }
                 }
-                prefs.edit().putInt("storage", place.index).commit()
+                prefsOf(app).edit().putInt("storage", place.index).commit()
                 from.deleteRecursively()
                 handler.post {
                     // start again as a new process, in the new place
@@ -412,32 +539,49 @@ object Downloads {
     private val tick = Runnable { refresh() }
 
     fun refresh() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post(tick)
+            return
+        }
         val m = manager ?: return
-        val list = mutableListOf<Item>()
-        val now = System.currentTimeMillis()
-        runCatching {
-            m.downloadIndex.getDownloads().use { c ->
-                while (c.moveToNext()) {
-                    val d = c.download
-                    val stream = runCatching { JSONObject(String(d.request.data)) }.getOrDefault(JSONObject())
-                    list += Item(d.request.id, stream, d.state, d.percentDownloaded.coerceAtLeast(0f), d.bytesDownloaded, d.contentLength, d.stopReason != Download.STOP_REASON_NONE, prefs.getLong("watched:${d.request.id}", 0L))
+        val seq = refreshSeq.incrementAndGet()
+        val liveList = m.currentDownloads.toList()
+        val notMet = m.notMetRequirements
+        val autoDelete = _settings.value.autoDelete
+        val app = appContext ?: return
+        val p = prefsOf(app)
+        handler.removeCallbacks(tick)
+        if (liveList.isNotEmpty()) handler.postDelayed(tick, 1000)
+        refreshExecutor.execute {
+            val list = mutableListOf<Item>()
+            val now = System.currentTimeMillis()
+            runCatching {
+                m.downloadIndex.getDownloads().use { c ->
+                    while (c.moveToNext()) {
+                        val d = c.download
+                        // (P0-A: a download saved before P0-A carries the class found for its title online since, if any)
+                        val stream = VeraPlayAnswer.withReclassified(
+                            runCatching { JSONObject(String(d.request.data)) }.getOrDefault(JSONObject()),
+                            p.getString("veraAdult:${d.request.id}", null),
+                        )
+                        list += Item(d.request.id, stream, d.state, d.percentDownloaded.coerceAtLeast(0f), d.bytesDownloaded, d.contentLength, d.stopReason != Download.STOP_REASON_NONE, p.getLong("watched:${d.request.id}", 0L))
+                    }
                 }
             }
+            if (refreshSeq.get() != seq) return@execute
+            // (the index only keeps how far a download got now and then: the ones running are read live)
+            val live = liveList.associateBy { it.request.id }
+            val items = list.map { i -> live[i.id]?.let { d -> Item(i.id, i.stream, d.state, d.percentDownloaded.coerceAtLeast(0f), d.bytesDownloaded, d.contentLength, d.stopReason != Download.STOP_REASON_NONE, i.watchedAt) } ?: i }
+                .sortedWith(compareBy({ it.stream.optString("title") }, { it.season ?: 0 }, { it.number ?: 0 }))
+            // watched ones go the way Downloads → Settings says
+            val wait = when (autoDelete) { "finished" -> 0L; "day" -> 24 * 3600 * 1000L; else -> -1L }
+            val gone = if (wait < 0) emptyList() else items.filter { it.done && it.watched && now - it.watchedAt >= wait }
+            _items.value = items - gone.toSet()
+            _waiting.value = notMet != 0 && items.any { !it.done && !it.failed && !it.paused }
+            // torrents fetch only while their download runs (not paused, or waiting for Wi-Fi)
+            TorrentEngine.keepRunning(liveList.filter { it.state == Download.STATE_DOWNLOADING }.mapNotNull { TorrentEngine.hashOf(it.request.uri.toString()) }.toSet())
+            if (gone.isNotEmpty()) handler.post { gone.forEach { remove(app, it) } }
         }
-        // (the index only keeps how far a download got now and then: the ones running are read live)
-        val live = m.currentDownloads.associateBy { it.request.id }
-        val items = list.map { i -> live[i.id]?.let { d -> Item(i.id, i.stream, d.state, d.percentDownloaded.coerceAtLeast(0f), d.bytesDownloaded, d.contentLength, d.stopReason != Download.STOP_REASON_NONE, i.watchedAt) } ?: i }
-            .sortedWith(compareBy({ it.stream.optString("title") }, { it.season ?: 0 }, { it.number ?: 0 }))
-        // watched ones go the way Downloads → Settings says
-        val wait = when (_settings.value.autoDelete) { "finished" -> 0L; "day" -> 24 * 3600 * 1000L; else -> -1L }
-        val gone = if (wait < 0) emptyList() else items.filter { it.done && it.watched && now - it.watchedAt >= wait }
-        _items.value = items - gone.toSet()
-        _waiting.value = m.notMetRequirements != 0 && items.any { !it.done && !it.failed && !it.paused }
-        // torrents fetch only while their download runs (not paused, or waiting for Wi-Fi)
-        TorrentEngine.keepRunning(m.currentDownloads.filter { it.state == Download.STATE_DOWNLOADING }.mapNotNull { TorrentEngine.hashOf(it.request.uri.toString()) }.toSet())
-        appContext?.let { c -> if (gone.isNotEmpty()) handler.post { gone.forEach { remove(c, it) } } }
-        handler.removeCallbacks(tick)
-        if (m.currentDownloads.isNotEmpty()) handler.postDelayed(tick, 1000)
     }
 
 }

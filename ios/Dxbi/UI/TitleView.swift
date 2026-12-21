@@ -1,13 +1,14 @@
 import SwiftUI
 
 /**
- * A film or show, the Apple TV way: its art at the top in the art's own colour, the logo, Play (one
+ * A film or show: its art at the top in the art's own colour, the logo, Play (one
  * tap: dx.bi picks the stream), then the seasons and episodes. The art stays put as the page scrolls
  * up over it, fading and blurring away.
  */
 struct TitleView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     var ref: TitleRef
 
     @State private var choices: StreamChoices?
@@ -15,12 +16,15 @@ struct TitleView: View {
     @State private var waitingFor: String?
     @State private var streamsOpen = false
     @State private var season: Int?
+    @State private var lastStreamsKey = ""
     @State private var tint = Color(white: 0.16)
     @State private var reviews: Reviews?
     @State private var reviewsOpen = false
     @State private var moreText = false
     @State private var autoPlayed = false
-    /** The cast with photos (TMDB, with a key in dx.bi settings), else nil */
+    @State private var openedAt: Date? = nil
+    @State private var activeDwellMs: Int = 0
+    /** The cast with photos (TMDB, with a key in Vera settings), else nil */
     @State private var cast: [JSON]?
 
     private var details: Details? { stremio.details?.metaId == ref.id ? stremio.details : nil }
@@ -69,8 +73,35 @@ struct TitleView: View {
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $reviewsOpen) { ReviewsView(title: title, reviews: reviews) }
+        .onAppear {
+            activeDwellMs = 0
+            if !ref.play && scenePhase == .active { openedAt = Date() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                if !ref.play && openedAt == nil { openedAt = Date() }
+            } else if let started = openedAt {
+                activeDwellMs += max(0, Int(Date().timeIntervalSince(started) * 1000))
+                openedAt = nil
+            }
+        }
+        .onDisappear {
+            if let started = openedAt, !ref.play {
+                activeDwellMs += max(0, Int(Date().timeIntervalSince(started) * 1000))
+            }
+            openedAt = nil
+            let ms = activeDwellMs
+            activeDwellMs = 0
+            if !ref.play && ms >= 400 {
+                stremio.veraNoteDwell(type: ref.type, id: ref.id, name: title.name, ms: ms)
+            }
+        }
         .task(id: ref.id) {
             if stremio.details?.metaId != ref.id { stremio.open(ref.type, ref.id) }
+            if ref.play, !autoPlayed, isCanonicalMovieId, stremio.viewer != nil, stremio.viewer?.kids == false {
+                autoPlayed = true
+                start(nil)
+            }
             reviews = await stremio.reviews(ref.type, ref.id)
         }
         .task(id: "\(ref.id)-\(details?.state == .ready)") {
@@ -98,19 +129,39 @@ struct TitleView: View {
             season = s
         }
         // dx.bi's reading of the streams, again as more addons answer
-        .task(id: details?.streamsKey) {
-            guard details?.videoId != nil else { return }
-            choices = await stremio.streams()
+        .task(id: "\(details?.streamsKey ?? "")-\(ref.play || waitingFor != nil)") {
+            guard let key = details?.streamsKey, details?.videoId != nil else { return }
+            let direct = ref.play || waitingFor != nil
+            if key == lastStreamsKey && !direct { return }
+            lastStreamsKey = key
+            choices = await stremio.streams(immediate: direct)
             justPlayIfSure()
         }
         .task(id: waitingFor) {
             guard waitingFor != nil else { return }
             try? await Task.sleep(for: .seconds(6))
-            if let c = current, c.justPlay, waitingFor == c.videoId, let pick = c.picked { play(pick) }
+            if let c = current, c.justPlay, waitingMatches(c), let pick = c.picked { play(pick) }
+        }
+        .onChange(of: details?.videoId) { _, resolved in
+            if ref.type != "series", waitingFor == ref.id, let resolved, !resolved.isEmpty, resolved != ref.id {
+                waitingFor = resolved
+                justPlayIfSure()
+            }
+        }
+        .onChange(of: current?.videoId) { _, resolved in
+            if ref.type != "series", waitingFor == ref.id, let resolved, !resolved.isEmpty, resolved != ref.id {
+                waitingFor = resolved
+                justPlayIfSure()
+            }
         }
     }
 
     // MARK: - Playing
+
+    private var isCanonicalMovieId: Bool {
+        guard ref.type == "movie" else { return false }
+        return ref.id.wholeMatch(of: /tt\d+/) != nil || ref.id.wholeMatch(of: /tmdb:\d+/) != nil
+    }
 
     /** What Play starts: the episode they're in the middle of, else the first one that's out */
     private func nextVideo(_ d: Details) -> Video? {
@@ -130,9 +181,14 @@ struct TitleView: View {
         justPlayIfSure()
     }
 
+    private func waitingMatches(_ c: StreamChoices) -> Bool {
+        if waitingFor == c.videoId { return true }
+        return ref.type != "series" && waitingFor == ref.id && !(c.videoId ?? "").isEmpty && (details?.videoId == nil || details?.videoId == c.videoId)
+    }
+
     /** Just press Play: the stream chosen last time plays at once, anything else once every addon has answered */
     private func justPlayIfSure() {
-        guard let c = current, c.justPlay, waitingFor == c.videoId, let pick = c.picked else { return }
+        guard let c = current, c.justPlay, waitingMatches(c), let pick = c.picked else { return }
         if c.sameAsLastTime || c.settled { play(pick) }
     }
 
@@ -202,7 +258,7 @@ struct TitleView: View {
             .padding(.bottom, 24)
         }
         .background(alignment: .top) {
-            // Apple TV's: the page scrolls up over the art, which stays where it is and fades and
+            // The page scrolls up over the art, which stays where it is and fades and
             // blurs as it's covered (and grows when the page is pulled down)
             Art(url: title.backdrop)
                 .frame(width: width, height: artHeight)
@@ -242,7 +298,7 @@ struct TitleView: View {
                 if details?.videoId != nil {
                     Button { streamsOpen = true } label: { Label("Choose a Stream", systemImage: "list.bullet") }
                 }
-                if let pick = current?.picked {
+                if stremio.viewer?.kids != true, let pick = current?.picked {
                     Button { play(pick, in: .otherApp) } label: { Label("Play with External Player", systemImage: "arrow.up.forward.app") }
                     Button { play(pick, in: .download) } label: { Label("Download", systemImage: "arrow.down.circle") }
                 }

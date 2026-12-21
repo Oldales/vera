@@ -9,7 +9,11 @@
 // fields (nothing pings, no links), the full report is attached as a file, and each address can
 // send a few reports a minute at most.
 
-const ALLOWED_ORIGINS = new Set(["https://web.stremio.com"]);
+const ALLOWED_ORIGINS = new Set([
+  "https://web.stremio.com",
+  "https://vera-web-cxg.pages.dev",
+  "https://beta.vera-web-cxg.pages.dev",
+]);
 const MAX_BODY = 256 * 1024;
 const WHERE = new Set(["dx.bi app", "dx.bi TV", "Stremio Enhanced plugin"]);
 

@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { adultGlobals } from "../vera/test/adult-globals.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -41,11 +42,11 @@ for (const name of ["billboard", "myList", "forYou", "airing", "layout", "viewer
   assert.match(phone, new RegExp(`\\n\\s+(async\\s+)?${name}\\(`), `api.phone.${name}`);
 }
 assert.match(phone, /async streams\(field = "meta_details"\)/, "phone streams can read a separate Stremio detail model");
-assert.match(phone, /this\.libraryStreams\(state, items\)/, "regular detail streams include matched library files");
+assert.match(phone, /this\.libraryStreams\(veraShownState, items\)/, "regular detail streams include matched library files (a split fallback reads the shown show's meta)");
 assert.match(phone, /\n\s+async libraryLink\(/, "a library file plays through a player link");
 for (const [owner, method] of [["hero", "load"], ["hero", "background"], ["myList", "groups"], ["forYou", "seed"], ["forYou", "saved"], ["forYou", "load"],
   ["episodes", "refresh"], ["homeLayout", "data"], ["homeLayout", "save"], ["viewers", "current"], ["viewers", "list"], ["viewers", "select"],
-  ["reviews", "load"], ["reviews", "wikipedia"], ["reviews", "tmdb"], ["quickPlay", "memory"], ["quickPlay", "play"], ["streamChoice", "choose"], ["streamChoice", "spares"]]) {
+  ["reviews", "load"], ["reviews", "wikipedia"], ["reviews", "tmdb"], ["quickPlay", "memory"], ["quickPlay", "play"], ["veraPick", "choose"], ["veraPick", "spares"]]) {
   assert.match(block(plugin, `  const ${owner} = {`), new RegExp(`\\n    (async )?${method}\\(`), `${owner}.${method} (used by api.phone or the phone app)`);
 }
 console.log("PASS the plugin's api has what the phone app calls");
@@ -112,6 +113,8 @@ const libraryPacks = {
   },
 };
 const libraryPhone = vm.runInNewContext(`({${phone}})`, {
+  // (P0-A: library packs are checked against the title as Play checks a stream; a named title here, 18+ off)
+  ...adultGlobals,
   AbortSignal: { timeout: () => undefined },
   Date,
   Map,
@@ -184,7 +187,8 @@ assert.deepEqual(JSON.parse(JSON.stringify(absoluteMatches.map((match) => match.
 // A library file plays as the episode open in details (its progress is the show's)
 const libraryState = {
   selected: { metaPath: { type: "series", id: "tt123" }, streamPath: { id: "tt123:1:1" } },
-  metaItem: { addon: { transportUrl: "https://cinemeta.test/manifest.json" }, content: { type: "Ready", content: {} } },
+  // (a named title: P0-A never plays a file against details that say nothing, with 18+ off)
+  metaItem: { addon: { transportUrl: "https://cinemeta.test/manifest.json" }, content: { type: "Ready", content: { name: "Example Show" } } },
 };
 const link = await libraryPhone.libraryLink(primaryMatch, libraryState);
 assert.equal(link, `#/player/${["ENC(https://store.test/file.mkv)", libraryAddon.transportUrl, "https://cinemeta.test/manifest.json", "series", "tt123", "tt123:1:1"].map(encodeURIComponent).join("/")}`);
@@ -224,12 +228,15 @@ for (const type of ["toggle", "select"]) assert.ok(schema.includes(`"${type}"`),
 console.log("PASS settings keep their shape");
 
 // 3. What the native player is given (dxbi-tv.js → PlayerActivity), and how it reports back
-// (the stream handoff: the one written out over many lines, not the short ones for trailers and the like)
-const payload = block(tv, "native.play(JSON.stringify({", true);
-for (const key of ["hash", "videoId", "skips", "url", "title", "subtitle", "startMs", "headers", "subtitles", "next", "upNext", "audioLanguage", "subtitleLanguage", "subtitleStyle", "background"]) {
+// (the stream handoff: Vera builds `const playback = { ... }` and passes it to native.play(JSON.stringify(playback)))
+const payload = block(tv, "const playback = {", true);
+assert.ok(tv.includes("native.play(JSON.stringify(playback))"), "dxbi-tv.js sends playback to native.play");
+for (const key of ["hash", "videoId", "skips", "url", "title", "subtitle", "startMs", "headers", "subtitles", "next", "upNext", "subtitleLanguage", "subtitleStyle", "background"]) {
   assert.match(payload, new RegExp(`\\n\\s+${key}\\b`), `play payload has ${key}`);
 }
-// dx.bi settings, which the phone app draws natively from dxbi-tv.js's list
+assert.match(payload, /\.\.\.\(?await veraAudioSoon\)?,/, "play payload spreads veraAudioSoon (audioLanguage)");
+assert.match(tv, /async function veraAudio\([\s\S]*?audioLanguage\b/, "veraAudio supplies audioLanguage");
+// Vera settings, which the phone app draws natively from dxbi-tv.js's list
 for (const name of ["settings", "saveSetting"]) assert.match(tv, new RegExp(`tv\\.${name} = `), `dxbi-tv.js offers __dxbiTv.${name}`);
 for (const callback of ["onProgress", "playerClosed", "onPartyTick", "back"]) {
   assert.match(tv, new RegExp(`tv\\.${callback} = `), `dxbi-tv.js still offers __dxbiTv.${callback}`);
@@ -265,9 +272,9 @@ assert.match(tv, /note\(`player closed at /, "dxbi-tv.js notes how the native pl
   const describe = vm.runInNewContext(`(${block(tv, "function describeStream(stream, url, torrent, headers) {", false).replace(/^function describeStream/, "function")})`, { URL });
   const said = describe({ title: "Movie 2160p HEVC DV TrueHD Atmos", behaviorHints: { filename: "Movie.2160p.mkv", notWebReady: true } },
     "https://abc.download.example.com/d/SECRETKEY123/Movie.2160p.mkv?token=abc", false, { "User-Agent": "x" });
-  assert.equal(said, "http, file .mkv, host abc.download.example.com, headers User-Agent, notWebReady, hevc, dv, dts/truehd");
-  assert.doesNotMatch(said, /SECRETKEY|token/, "no path or query in the log");
-  assert.equal(describe({}, "http://127.0.0.1:11470/abc/0", true, {}), "torrent, file .?, host 127.0.0.1:11470");
+  assert.equal(said, "http, file .mkv, headers User-Agent, notWebReady, hevc, dv, dts/truehd");
+  assert.doesNotMatch(said, /SECRETKEY|token|example\.com/, "no host, path or query in the log (Vera privacy rule)");
+  assert.equal(describe({}, "http://127.0.0.1:11470/abc/0", true, {}), "torrent, file .?");
 }
 // Stremio's "window.cast api not available" (every Android start) isn't counted as an error
 assert.match(plugin, /window\\\.cast api not available/, "the plugin skips Stremio's Chromecast notice in recent errors");

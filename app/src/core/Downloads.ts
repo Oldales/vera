@@ -14,7 +14,7 @@ import { getLogger } from "../utils/logger";
 const logger = getLogger("Downloads");
 
 /**
- * Films and episodes saved to watch offline, like Netflix's downloads. The page (dx.bi's plugin)
+ * Films and episodes saved to watch offline. The page (dx.bi's plugin)
  * picks the stream; this downloads it into the chosen folder (resuming after a dropped connection
  * or a restart), saves its subtitles and artwork beside it, and serves the files back to Stremio's
  * player from 127.0.0.1 so they play with no internet at all.
@@ -471,7 +471,7 @@ class DownloadsImpl {
             info = res.ok ? await res.json().catch(() => null) : null;
         } catch (err: any) {
             if (signal.aborted) throw err;
-            throw Object.assign(new Error("dx.bi's streaming server isn't running, so torrents can't download. Restart dx.bi, or pick a debrid stream."), { fatal: false });
+            throw Object.assign(new Error("Vera's streaming server isn't running, so torrents can't download. Restart Vera, or pick a debrid stream."), { fatal: false });
         }
         if (t.fileIdx === null && info && Array.isArray(info.files) && info.files.length) {
             // (no file named: the largest video in it)

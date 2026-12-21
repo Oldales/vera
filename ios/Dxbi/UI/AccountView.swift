@@ -36,7 +36,8 @@ struct WelcomeView: View {
                 if !stremio.ready {
                     Label("Starting Stremio…", systemImage: "hourglass").font(.footnote).foregroundStyle(Dx.faint)
                 }
-                Button("Continue Without an Account") { stremio.guest = true }
+                Button("Continue Without an Account") { continueAsGuest() }
+                    .disabled(busy)
                     .font(.subheadline.weight(.semibold))
                     .padding(.top, 6)
                 Link("Create a Stremio account", destination: URL(string: "https://www.stremio.com/register")!)
@@ -61,12 +62,22 @@ struct WelcomeView: View {
             busy = false
         }
     }
+
+    private func continueAsGuest() {
+        busy = true
+        problem = nil
+        Task {
+            problem = await stremio.continueAsGuest()
+            busy = false
+        }
+    }
 }
 
 /** Profile: the account, addons, settings, Customise Home */
 struct AccountView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
+    @State private var veraWho = false
 
     var body: some View {
         @Bindable var stremio = stremio
@@ -77,17 +88,26 @@ struct AccountView: View {
                         Avatar(email: stremio.account?.email).scaleEffect(1.6).frame(width: 52, height: 52)
                         VStack(alignment: .leading) {
                             Text(stremio.account?.email ?? "Not signed in").font(.headline)
-                            Text(stremio.account?.signedIn == true ? "Stremio account" : "Using dx.bi without an account").font(.footnote).foregroundStyle(Dx.muted)
+                            Text(stremio.account?.signedIn == true ? "Stremio account" : "Using Vera without an account").font(.footnote).foregroundStyle(Dx.muted)
                         }
                     }
                     .padding(.vertical, 6)
                 }
                 Section {
-                    NavigationLink { AddonsView() } label: { Label("Addons", systemImage: "puzzlepiece.extension.fill") }
-                    NavigationLink { DownloadsView() } label: { Label("Downloads", systemImage: "arrow.down.circle.fill") }
+                    Button { veraWho = true } label: { Label("Who's Watching?", systemImage: "person.2.fill") }
+                }
+                Section {
+                    if stremio.viewer?.kids != true {
+                        NavigationLink { AddonsView() } label: { Label("Addons", systemImage: "puzzlepiece.extension.fill") }
+                        NavigationLink { DownloadsView() } label: { Label("Downloads", systemImage: "arrow.down.circle.fill") }
+                    }
                     NavigationLink { StatsView() } label: { Label("Your Stats", systemImage: "chart.bar.fill") }
-                    NavigationLink { CustomiseHomeView() } label: { Label("Customise Home", systemImage: "square.stack.3d.up.fill") }
-                    NavigationLink { DxbiSettingsView() } label: { Label("dx.bi Settings", systemImage: "slider.horizontal.3") }
+                    if stremio.viewer?.kids != true {
+                        NavigationLink { CustomiseHomeView() } label: { Label("Customise Home", systemImage: "square.stack.3d.up.fill") }
+                        NavigationLink { DxbiSettingsView() } label: { Label("Vera Settings", systemImage: "slider.horizontal.3") }
+                        NavigationLink { VeraSyncServerView() } label: { Label("Sync server", systemImage: "icloud") }
+                        NavigationLink { VeraSyncVaultView() } label: { Label("Encrypted API-key sync", systemImage: "key") }
+                    }
                     NavigationLink { PlaybackSettingsView() } label: { Label("Playback", systemImage: "play.rectangle.fill") }
                 }
                 Section {
@@ -95,9 +115,11 @@ struct AccountView: View {
                 }
                 Section {
                     if stremio.account?.signedIn == true {
-                        Button("Sign Out", role: .destructive) {
-                            stremio.signOut()
-                            dismiss()
+                        if stremio.viewer?.kids != true {
+                            Button("Sign Out", role: .destructive) {
+                                stremio.signOut()
+                                dismiss()
+                            }
                         }
                     } else {
                         Button("Sign In") {
@@ -106,10 +128,11 @@ struct AccountView: View {
                         }
                     }
                 } footer: {
-                    Text("dx.bi \(Page.version) · Not affiliated with Stremio.")
+                    Text("Vera \(Page.version) · Not affiliated with Stremio.")
                 }
             }
             .navigationTitle("Profile")
+            .fullScreenCover(isPresented: $veraWho) { WhoIsWatchingView { veraWho = false }.environment(stremio) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } }
@@ -203,7 +226,7 @@ struct AddonsView: View {
 
 // MARK: - Settings
 
-/** dx.bi settings: the same list the TV shows */
+/** Vera settings: the same list the TV shows */
 struct DxbiSettingsView: View {
     @Environment(Stremio.self) private var stremio
     @State private var settings: [Setting]?
@@ -211,8 +234,9 @@ struct DxbiSettingsView: View {
     /** How Stremio's page looks: the app's own screens don't use these */
     private static let webOnly: Set<String> = [
         "liteMode", "builtInTheme", "previews", "ratings", "animeTitles", "wideContinue", "librarySort", "trailers",
-        "whoIsWatching", "addonTools", "posterAccent", "crispPosters", "streamTools", "streamRows", "splash", "introSound",
-        "profileSync", "uiSounds", "focusColour", "videoRowsOnly", "newEpisodes", "accent", "tvTorrents",
+        "addonTools", "posterAccent", "crispPosters", "streamTools", "streamRows", "splash", "introSound",
+        "uiSounds", "focusColour", "videoRowsOnly", "newEpisodes", "accent", "tvTorrents", "veraUpNextCard",
+        "veraVectorMoods", "veraVectorMoreLike", "veraSkipCredits",
     ]
 
     var body: some View {
@@ -228,7 +252,7 @@ struct DxbiSettingsView: View {
                 ProgressView()
             }
         }
-        .navigationTitle("dx.bi Settings")
+        .navigationTitle("Vera Settings")
         .task { settings = await stremio.settings().filter { !Self.webOnly.contains($0.key) } }
     }
 
@@ -255,7 +279,7 @@ private struct SettingRow: View {
                 }
             default:
                 Text(setting.label)
-                TextField("Not set", text: $text)
+                TextField(setting.sharedBy.isEmpty || !setting.textValue.isEmpty ? "Not set" : "Shared by " + setting.sharedBy, text: $text)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .onSubmit { onChange(Json.encode(text)) }
@@ -263,6 +287,98 @@ private struct SettingRow: View {
             }
             if !setting.description.isEmpty {
                 Text(setting.description).font(.footnote).foregroundStyle(Dx.muted)
+            }
+        }
+    }
+}
+
+/** Sync server settings: built-in default, custom https:// URL with mandatory warning, or local-only */
+struct VeraSyncServerView: View {
+    @Environment(Stremio.self) private var stremio
+    @Environment(\.dismiss) private var dismiss
+    @State private var url = ""
+    @State private var stored = ""
+    @State private var active = ""
+    @State private var problem = ""
+    @State private var busy = false
+    @State private var confirmCustom = false
+    @State private var pendingUrl = ""
+
+    var body: some View {
+        Form {
+            Section {
+                Text(active.isEmpty ? "Sync is currently off or local-only. Leave blank to use the built-in default, or enter your self-hosted https:// URL." : "Active: \(active)")
+                    .font(.footnote)
+                    .foregroundStyle(Dx.muted)
+                TextField("https://your-sync.workers.dev/sync", text: $url)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !problem.isEmpty { Text(problem).foregroundStyle(.red).font(.footnote) }
+                Button(busy ? "Saving…" : "Save") {
+                    let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty || trimmed.lowercased() == "off" {
+                        saveUrl(trimmed)
+                    } else if !trimmed.lowercased().hasPrefix("https://") {
+                        problem = "Sync server URL must use https://."
+                    } else {
+                        pendingUrl = trimmed
+                        confirmCustom = true
+                    }
+                }
+                .disabled(busy || url.trimmingCharacters(in: .whitespacesAndNewlines) == stored.trimmingCharacters(in: .whitespacesAndNewlines))
+                if !stored.isEmpty {
+                    Button("Use default") { resetUrl() }
+                        .disabled(busy)
+                }
+            }
+            .disabled(busy)
+        }
+        .navigationTitle("Sync server")
+        .alert("Custom sync server", isPresented: $confirmCustom) {
+            Button("Use this server") { saveUrl(pendingUrl) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Warning: Vera sends your Stremio session token to your sync server to verify your account. Only enter a server you run yourself or completely trust.")
+        }
+        .task {
+            if let result = await stremio.veraSyncServer("show") {
+                stored = result.string("stored")
+                url = stored
+                active = result.string("active")
+            }
+        }
+    }
+
+    private func saveUrl(_ value: String) {
+        busy = true
+        problem = ""
+        Task {
+            let result = await stremio.veraSyncServer("save", value)
+            busy = false
+            if result?.bool("saved") == true {
+                stored = result?.string("stored") ?? ""
+                active = result?.string("active") ?? ""
+                dismiss()
+            } else {
+                problem = result?.string("error") ?? "Could not save sync server."
+            }
+        }
+    }
+
+    private func resetUrl() {
+        busy = true
+        problem = ""
+        Task {
+            let result = await stremio.veraSyncServer("reset")
+            busy = false
+            if result?.bool("saved") == true {
+                stored = result?.string("stored") ?? ""
+                url = stored
+                active = result?.string("active") ?? ""
+                dismiss()
+            } else {
+                problem = result?.string("error") ?? "Could not reset sync server."
             }
         }
     }
@@ -277,29 +393,33 @@ struct PlaybackSettingsView: View {
         @Bindable var stremio = stremio
         let settings = stremio.profileSettings
         List {
-            Section {
-                Picker("Play videos in", selection: $stremio.otherApp) {
-                    Text("dx.bi").tag(String?.none)
-                    ForEach(OtherApp.all) { app in Text(app.name + (app.installed ? "" : " (not installed)")).tag(String?.some(app.id)) }
+            if stremio.viewer?.kids != true {
+                Section {
+                    Picker("Play videos in", selection: $stremio.otherApp) {
+                        Text("Vera").tag(String?.none)
+                        ForEach(OtherApp.all) { app in Text(app.name + (app.installed ? "" : " (not installed)")).tag(String?.some(app.id)) }
+                    }
+                } footer: {
+                    Text("Vera's player plays almost anything. Another app keeps no watch progress in Stremio.")
                 }
-            } footer: {
-                Text("dx.bi's player plays almost anything. Another app keeps no watch progress in Stremio.")
             }
             Section("Languages") {
                 LanguagePicker(title: "Audio", value: settings.string("audioLanguage")) { stremio.updateSettings(["audioLanguage": $0]) }
                 LanguagePicker(title: "Subtitles", value: settings.string("subtitlesLanguage")) { stremio.updateSettings(["subtitlesLanguage": $0]) }
             }
-            Section {
-                TextField("http://192.168.1.10:11470", text: $server)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .onSubmit { stremio.updateSettings(["streamingServerUrl": server]) }
-                    .onAppear { server = settings.string("streamingServerUrl") }
-            } header: {
-                Text("Streaming server")
-            } footer: {
-                Text("Torrents need Stremio (or dx.bi) running on a computer: put its address here. Debrid streams play without one.")
+            if stremio.viewer?.kids != true {
+                Section {
+                    TextField("http://192.168.1.10:11470", text: $server)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onSubmit { stremio.updateSettings(["streamingServerUrl": server]) }
+                        .onAppear { server = settings.string("streamingServerUrl") }
+                } header: {
+                    Text("Streaming server")
+                } footer: {
+                    Text("Torrents need Stremio (or Vera) running on a computer: put its address here. Debrid streams play without one.")
+                }
             }
         }
         .navigationTitle("Playback")
@@ -346,7 +466,7 @@ struct CustomiseHomeView: View {
                 .onMove { from, to in keys.move(fromOffsets: from, toOffset: to); save() }
                 .tint(Dx.accent)
             } footer: {
-                Text("Drag to reorder. dx.bi saves this to your profile, so your other devices follow it.")
+                Text("Drag to reorder. Vera saves this to your profile, so your other devices follow it.")
             }
         }
         .environment(\.editMode, .constant(.active))

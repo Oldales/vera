@@ -15,10 +15,28 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.ComposeView
 import androidx.media3.common.util.UnstableApi
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.allowRgb565
+import coil3.request.transitionFactory
 import com.notdxbi.dxbi.tv.phone.Engine
 import com.notdxbi.dxbi.tv.phone.PhoneApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okio.Path.Companion.toOkioPath
 import org.json.JSONObject
 import java.io.File
+import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
+import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.playback.FallbackCoverPort
+import com.notdxbi.dxbi.tv.playback.NoOpFallbackCoverPort
+import com.notdxbi.dxbi.tv.playback.VeraNetSpeed
+import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 
 /**
  * dx.bi for phones, joined to dx.bi TV's code (see PhoneHooks.kt): native screens over the page,
@@ -28,17 +46,53 @@ import java.io.File
 object Phone {
 
     /**
-     * Where the next stream the page hands over goes (the screens choose before asking the page to
-     * play): dx.bi's own player, another app, a Chromecast, or a download. Back to [Target.Player] once used.
+     * Where a stream the page hands over goes. The phone screens set this on their own request.
      */
     enum class Target { Player, External, Cast, Download }
 
-    @Volatile
-    var nextTarget = Target.Player
-
     /** The screens' way into the page (null on a TV) */
     private var engine: Engine? = null
+    private var screenRoot: java.lang.ref.WeakReference<FrameLayout>? = null
     private var external: ActivityResultLauncher<Intent>? = null
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var appInit = false
+
+    fun initApp(context: Context) {
+        if (appInit) return
+        appInit = true
+        val app = context.applicationContext
+        if (!isPhone(app)) return
+        VeraHttp.init(app)
+        SingletonImageLoader.setSafe { ctx ->
+            val maxMemBytes = minOf(96L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6)
+            val am = ctx.getSystemService(android.app.ActivityManager::class.java)
+            val decodeConcurrency = if (am?.isLowRamDevice == true) 2 else (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 4)
+            ImageLoader.Builder(ctx)
+                .components { add(OkHttpNetworkFetcherFactory(callFactory = { VeraHttp.imageClient })) }
+                .decoderCoroutineContext(Dispatchers.Default.limitedParallelism(decodeConcurrency))
+                .memoryCache { MemoryCache.Builder().maxSizeBytes(maxMemBytes).build() }
+                .diskCache { DiskCache.Builder().directory(File(ctx.cacheDir, "coil_cache").toOkioPath()).maxSizeBytes(200L * 1024 * 1024).build() }
+                .allowRgb565(true)
+                // Vera: pictures from memory or disk cache display immediately (0 ms); network loads fade in (180 ms),
+                // disabled under reduced motion.
+                .transitionFactory(object : coil3.transition.Transition.Factory {
+                    private val fade = coil3.transition.CrossfadeTransition.Factory(180)
+                    override fun create(target: coil3.transition.TransitionTarget, result: coil3.request.ImageResult) =
+                        if (com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm.isOn(ctx) ||
+                            (result is coil3.request.SuccessResult && result.dataSource != coil3.decode.DataSource.NETWORK)
+                        ) {
+                            coil3.transition.Transition.Factory.NONE.create(target, result)
+                        } else {
+                            fade.create(target, result)
+                        }
+                })
+                .build()
+        }
+        // (warm Downloads, SharedPreferences & MediaCodecList off the main thread so cold launch and first playback start fast)
+        appScope.launch { runCatching { com.notdxbi.dxbi.tv.phone.Stremio.warmStartup(app) } }
+        appScope.launch { runCatching { Downloads.warm(app) } }
+        appScope.launch { runCatching { android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos } }
+    }
 
     /** A phone or tablet rather than a TV */
     fun isPhone(context: Context): Boolean {
@@ -48,17 +102,64 @@ object Phone {
     }
 
     fun attach(activity: MainActivity, root: FrameLayout, js: (String) -> Unit) {
+        clearWindow()
         engine = null
         if (!isPhone(activity)) return
+        initApp(activity)
+        screenRoot = java.lang.ref.WeakReference(root)
+        PlaybackBus.fallbackCover = fallbackCoverPort
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.onCancel = { tok -> PlaybackBus.onFallbackCoverCancelled(tok) }
         // Another app playing a stream (VLC, mpv, MX Player…): it says where it got to when it closes
         external = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { ExternalPlayer.finished(it.data) }
         val engine = Engine(js).also { engine = it }
-        // (downloads left unfinished last time carry on as soon as dx.bi opens)
-        Downloads.manager(activity)
         // (where it draws nothing, touches reach the page: how the page shows through when it's needed)
+        // Vera: the launch intro's first frame is the splash's own pose, so the splash goes in one step rather than
+        // through the system's cross-fade (both half-transparent: the mascot dimmed and came back); the intro's
+        // clock starts once it's off
+        // (claimed here, before the first screen composes, so Home and the picker are held from its first frame)
+        val intro = com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntro
+        if (intro.claim() && Build.VERSION.SDK_INT >= 31) {
+            intro.splashHandedOver()
+            activity.splashScreen.setOnExitAnimationListener { it.remove(); intro.splashGone() }
+        }
         val screens = ComposeView(activity).apply { setContent { PhoneApp(engine) } }
         root.addView(screens, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // Vera: the page is never shown on a phone, so screen readers don't find it under the screens (UX audit #17)
+        (root.getChildAt(0) as? MainActivity.VeraWebView)?.coveredForAccessibility = true
     }
+
+    fun detach(activity: MainActivity) {
+        Cast.detach(activity)
+        val root = screenRoot?.get()
+        if (root?.context !== activity) return
+        // (the screens leave: the page is what's left, and is read again)
+        (root.getChildAt(0) as? MainActivity.VeraWebView)?.coveredForAccessibility = false
+        pageGone()
+        clearWindow()
+        engine = null
+    }
+
+    private fun clearWindow() {
+        screenRoot = null
+        external = null
+        if (PlaybackBus.fallbackCover === fallbackCoverPort) PlaybackBus.fallbackCover = NoOpFallbackCoverPort
+        val starting = com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting
+        starting.onCancel = null
+        if (starting.text.value != null) starting.cancel()
+    }
+
+    /**
+     * Vera: a stremio:// addon link, on a phone: the native Addons screen offers to install it (the page is never
+     * shown there). False on a TV (no screens): the page's own Addons screen opens it.
+     */
+    fun addonLink(link: android.net.Uri): Boolean {
+        if (engine == null) return false
+        com.notdxbi.dxbi.tv.phone.VeraAddonLink.offer(link.toString())
+        return true
+    }
+
+    /** The phone's own screens are over the page (not on a TV or other device without them) */
+    fun nativeScreens() = engine != null
 
     /** dxbi-engine.js, run in the page after dxbi-tv.js (only when the screens are there) */
     fun pageScript(context: Context): String =
@@ -72,12 +173,31 @@ object Phone {
         engine?.onMessage("""{"type":"gone"}""")
     }
 
+    /** Vera (REV 92): current transport's learned safe bitrate budget JSON, or "{}" when unmeasured */
+    fun netBudget(context: Context): String = VeraNetSpeed.budgetJson(context)
+
+    /** Finish any PiP playback only after the page has supplied the replacement. */
+    fun preparePlayback(json: String) {
+        val stream = JSONObject(json)
+        val target = stream.optString("veraTarget")
+        if (target == Target.Cast.name || target == Target.External.name) {
+            PlaybackBus.player?.veraHandOver(stream.optBoolean("torrent"))
+        }
+    }
+
     /** A stream the page handed over, when it isn't for dx.bi's player: true when it's been dealt with */
     fun play(activity: MainActivity, json: String): Boolean {
-        val target = nextTarget.also { nextTarget = Target.Player }
+        val requested = JSONObject(json).optString("veraTarget")
+        val target = Target.entries.firstOrNull { it.name == requested } ?: Target.Player
+        // (Vera, REV 104: a cast, another app or a download isn't timed)
+        if (target != Target.Player) VeraPlayTiming.untimed()
         when (target) {
             Target.Player -> return false
-            Target.External -> external?.let { ExternalPlayer.open(activity, json, it) } ?: return false
+            Target.External -> {
+                val launcher = external
+                if (launcher != null) ExternalPlayer.open(activity, json, launcher)
+                else PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = JSONObject(json).optString("playbackId"))
+            }
             Target.Cast -> Cast.play(activity, json)
             Target.Download -> {
                 Downloads.add(activity, json)
@@ -88,20 +208,29 @@ object Phone {
         return true
     }
 
+    fun reportSavedPlayback(activity: MainActivity, json: String): Boolean =
+        com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.report(json) { pid ->
+            activity.js("window.__dxbiTv?.discardSavedReplay?.(${JSONObject.quote(pid)})")
+        }
+
     /**
      * dx.bi's player couldn't open or decode [stream]: other players (VLC, mpv, MX Player) bring their
      * own decoders and often can, so it's offered before giving up. [close] once the viewer chose,
      * told whether it went to another app. False when there's no address to hand on.
      */
     fun offerOtherApp(activity: android.app.Activity, stream: JSONObject, reason: String, close: (openedElsewhere: Boolean) -> Unit): Boolean {
+        // Vera: a download plays here only (the player's Open in another app says so too); its place is kept on the phone
+        val veraUrl = stream.optString("url")
+        if (stream.optString("offline").isNotEmpty() || (veraUrl.isNotEmpty() && Downloads.items.value.any { it.done && it.stream.optString("url") == veraUrl })) return false
         val chooser = ExternalPlayer.chooser(stream) ?: return false
         if (activity.isFinishing) return false
         android.app.AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("This stream didn't play here")
-            .setMessage("dx.bi's player stopped: $reason.\n\nAnother video app (VLC, mpv or MX Player) may play it.")
+            .setMessage("Vera's player stopped: $reason.\n\nAnother video app (VLC, mpv or MX Player) may play it.")
             .setPositiveButton("Open in another app") { _, _ ->
                 try {
                     activity.startActivity(chooser)
+                    VeraCrashLog.record(activity, "player", "chooser")
                     close(true)
                 } catch (_: android.content.ActivityNotFoundException) {
                     ExternalPlayer.noApp(activity)
@@ -111,12 +240,47 @@ object Phone {
             .setNegativeButton("Pick another stream") { _, _ -> close(false) }
             .setOnCancelListener { close(false) }
             .show()
+        VeraCrashLog.record(activity, "player", "offered")
         return true
     }
 
     @UnstableApi
     fun player(host: PlayerHost, stream: JSONObject): PlayerHooks? =
         if (isPhone(host.activity)) PhonePlayer(host, stream) else null
+
+    /** PhonePlayer looks up skip times itself (VeraNet's skip client): true exactly where [player] makes one */
+    fun nativeSkips(context: Context) = isPhone(context)
+
+    /** Narrow [FallbackCoverPort] wrapping [VeraStarting] and [VeraSaved.pageFailed] for the unified coordinator. */
+    private val fallbackCoverPort = object : FallbackCoverPort {
+        override fun showCover(token: Int, label: String, instant: Boolean): Boolean {
+            if (engine == null) return false
+            val starting = com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting
+            starting.begin(label, instant = instant, requestToken = token)
+            if (instant) screenRoot?.get()?.let { starting.shieldUntilDraw(it) }
+            return true
+        }
+
+        override fun ownsCover(token: Int): Boolean =
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.isCurrent(token)
+
+        override fun dismissCover(token: Int, snap: Boolean) {
+            val starting = com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting
+            if (!starting.isCurrent(token)) return
+            if (!snap && com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.pageFailed(token)) return
+            if (snap) starting.snapEnd() else starting.end()
+        }
+
+        override fun cancelCurrent(): Boolean {
+            val starting = com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting
+            if (!starting.isCurrent(starting.token)) return false
+            starting.cancel()
+            return true
+        }
+    }
+
+    /** Dismisses the phone cover only if it still belongs to this request (used by mobile Stremio / Downloads). */
+    fun clearStartingNext(nextToken: Int) = PlaybackBus.dismissCover(nextToken, snap = false)
 
     /**
      * Installs a downloaded update through Android's package installer: from Android 12, once dx.bi
@@ -142,7 +306,7 @@ object Phone {
                     activity, id, Intent(activity, UpdateReceiver::class.java),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
                 )
-                activity.runOnUiThread { Toast.makeText(activity, "Installing the update: dx.bi will close and open as the new version", Toast.LENGTH_LONG).show() }
+                activity.runOnUiThread { Toast.makeText(activity, "Installing the update: Vera will close and open as the new version", Toast.LENGTH_LONG).show() }
                 session.commit(done.intentSender)
             }
             true

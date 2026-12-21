@@ -1,3 +1,6 @@
+.audit-runtime/
+.wrangler/
+up-security/
 *.plugin.json
 .DS_Store
 Thumbs.db
@@ -6,7 +9,14 @@ tools/frames/
 tools/prev/
 *.webm
 *.wav
+!vera/branding/**
 
 # Cloudflare Worker local secrets
 .dev.vars
-.wrangler/
+
+node_modules/
+vera/dist/
+
+# Local-only notes, handoffs and agent config (never published)
+docs/
+.agents/

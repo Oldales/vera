@@ -1,0 +1,980 @@
+/* Vera TV2: Home screen (Step 3)
+ * Scaled from the 1920x1080 TV mockup ÷ 1.5 -> 1280x720 WebView CSS px.
+ * All rules are scoped to html.vera-tv2 so disabling "New TV screens" cleanly restores the stock TV UI.
+ */
+
+/* ---------- Header solid / transparent state on Home ---------- */
+html.vera-tv2 #app [class*="main-nav-bars-container"] > nav[class*="horizontal-nav-bar"] {
+  height: 61px !important;
+  padding: 0 64px 0 51px !important;
+  transition: background-color 0.28s var(--tv2-ease), box-shadow 0.28s var(--tv2-ease) !important;
+}
+
+html.vera-tv2 body[data-dx-route="board"] #app [class*="main-nav-bars-container"] > nav[class*="horizontal-nav-bar"]:not(.vera-tv2-nav-solid):not([data-dx-scrolled]) {
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.69) 0%, rgba(0, 0, 0, 0) 100%) !important;
+  box-shadow: none !important;
+}
+
+html.vera-tv2 body[data-dx-route="board"] #app [class*="main-nav-bars-container"] > nav[class*="horizontal-nav-bar"].vera-tv2-nav-solid,
+html.vera-tv2.vera-tv2-inrows #app [class*="main-nav-bars-container"] > nav[class*="horizontal-nav-bar"] {
+  background: var(--tv2-bg) !important;
+  box-shadow: 0 1px 0 var(--tv2-line) !important;
+  transition: none !important;
+}
+
+/* ---------- Board container (flex column so canonical row order uses CSS order, React-safe) ---------- */
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) {
+  display: flex !important;
+  flex-direction: column !important;
+  padding: 0 0 240px 0 !important;
+  overflow-x: hidden !important;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]):not(:has(> .dx-hero)) {
+  padding-top: 75px !important;
+}
+
+/* ---------- Billboard (785px ÷ 1.5 = 523px) ---------- */
+html.vera-tv2 .dx-hero {
+  order: 0;
+  flex: none;
+  height: 523px !important;
+  min-height: 523px !important;
+  margin-bottom: 0 !important;
+  background: var(--tv2-bg) !important;
+  contain: layout style;
+}
+
+html.vera-tv2 .dx-hero-backdrop {
+  height: 600px !important;
+  background-position: center 20% !important;
+  transition: opacity 0.4s var(--tv2-ease) !important;
+}
+
+html.vera-tv2 .dx-hero-shade {
+  background:
+    linear-gradient(90deg, rgba(11, 11, 13, 0.9) 0%, rgba(11, 11, 13, 0.6) 30%, rgba(11, 11, 13, 0) 60%),
+    linear-gradient(0deg, var(--tv2-bg) 0%, rgba(11, 11, 13, 0) 30%) !important;
+}
+
+html.vera-tv2 .dx-hero-content {
+  position: absolute !important;
+  left: 51px !important;
+  top: 100px !important;
+  bottom: auto !important;
+  width: 507px !important;
+  gap: 0 !important;
+  justify-content: flex-start !important;
+  overflow: visible !important;
+  transition: opacity 0.28s var(--tv2-ease) !important;
+}
+
+/* Hide "VERA FILM" / "VERA SERIES" kicker text while keeping its exact 30px (45 ÷ 1.5) vertical room */
+html.vera-tv2 .dx-hero-kicker {
+  visibility: hidden !important;
+  height: 30px !important;
+  min-height: 30px !important;
+  max-height: 30px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  font-size: 0 !important;
+  color: transparent !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+
+html.vera-tv2 .dx-hero-logo {
+  max-height: 157px !important;
+  max-width: 313px !important;
+  margin: 0 0 15px 0 !important;
+  object-fit: contain !important;
+  object-position: left center !important;
+  filter: drop-shadow(0 3px 12px rgba(0, 0, 0, 0.6)) !important;
+}
+
+html.vera-tv2 .dx-hero-title {
+  font-size: 43px !important;
+  font-weight: 800 !important;
+  line-height: 1.05 !important;
+  letter-spacing: -0.7px !important;
+  margin: 0 0 15px 0 !important;
+  color: var(--tv2-text) !important;
+}
+
+html.vera-tv2 .dx-hero-meta {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 12px !important;
+  font-size: 15px !important;
+  color: #d4d4d8 !important;
+  margin: 0 0 15px 0 !important;
+  white-space: nowrap !important;
+}
+
+html.vera-tv2 .dx-hero-meta .dx-imdb {
+  gap: 4px !important;
+  font-weight: 700 !important;
+  color: #fff !important;
+}
+
+html.vera-tv2 .dx-hero-meta .dx-imdb i {
+  font-size: 9.5px !important;
+  padding: 1.5px 3.5px !important;
+  border-radius: 3px !important;
+}
+
+html.vera-tv2 .dx-hero-meta .dx-pill {
+  height: auto !important;
+  padding: 1px 6px !important;
+  border: 1px solid rgba(255, 255, 255, 0.4) !important;
+  border-radius: 3px !important;
+  font-size: 11.5px !important;
+  color: #e4e4e7 !important;
+}
+
+html.vera-tv2 .dx-hero-desc {
+  font-size: 13.7px !important;
+  line-height: 1.5 !important;
+  color: #e4e4e7 !important;
+  margin: 0 0 17px 0 !important;
+  display: -webkit-box !important;
+  -webkit-line-clamp: 3 !important;
+  -webkit-box-orient: vertical !important;
+  overflow: hidden !important;
+  text-shadow: 0 1px 7px rgba(0, 0, 0, 0.55) !important;
+}
+
+html.vera-tv2 .dx-hero-actions {
+  display: flex !important;
+  gap: 11px !important;
+  margin: 0 !important;
+  overflow: visible !important;
+}
+
+html.vera-tv2 .dx-hero .dx-btn {
+  height: 40px !important;
+  padding: 0 23px 0 20px !important;
+  border-radius: 6px !important;
+  font-size: 15px !important;
+  font-weight: 700 !important;
+  gap: 9px !important;
+  transition: transform 0.2s var(--tv2-out), background-color 0.18s, color 0.18s, box-shadow 0.18s var(--tv2-ease) !important;
+}
+
+html.vera-tv2 .dx-hero .dx-btn svg {
+  width: 17px !important;
+  height: 17px !important;
+}
+
+html.vera-tv2 .dx-hero .dx-btn:focus,
+html.vera-tv2 .dx-hero .dx-btn:focus-visible,
+html.vera-tv2 .dx-hero .dx-btn.vera-tv2-focus {
+  outline: none !important;
+  background: #fff !important;
+  color: #000 !important;
+  transform: scale(1.04) !important;
+  box-shadow: 0 0 0 3px #141416, 0 0 0 6px #fff, 0 6px 20px rgba(0, 0, 0, 0.55) !important;
+}
+
+html.vera-tv2 .dx-hero .dx-btn:focus svg,
+html.vera-tv2 .dx-hero .dx-btn:focus-visible svg,
+html.vera-tv2 .dx-hero .dx-btn.vera-tv2-focus svg {
+  fill: #000 !important;
+}
+
+html.vera-tv2 .dx-hero .dx-btn-secondary:focus svg,
+html.vera-tv2 .dx-hero .dx-btn-secondary:focus-visible svg,
+html.vera-tv2 .dx-hero .dx-btn-secondary.vera-tv2-focus svg {
+  fill: none !important;
+  stroke: #000 !important;
+}
+
+html.vera-tv2 .dx-hero-dots {
+  position: absolute !important;
+  right: 57px !important;
+  top: 443px !important;
+  bottom: auto !important;
+  gap: 5px !important;
+  transition: opacity 0.28s var(--tv2-ease) !important;
+}
+
+html.vera-tv2 .dx-hero-dot {
+  width: 23px !important;
+  height: 3px !important;
+  border-radius: 2px !important;
+  background: rgba(255, 255, 255, 0.3) !important;
+}
+
+html.vera-tv2 .dx-hero-dot.is-active {
+  width: 44px !important;
+  background: #fff !important;
+}
+
+html.vera-tv2 .dx-hero-dot.is-active::after {
+  animation: none !important;
+  background: #fff !important;
+}
+
+/* Going down into rows fades out billboard text/dots so rows own the screen under solid header */
+html.vera-tv2.vera-tv2-inrows .dx-hero .dx-hero-content,
+html.vera-tv2.vera-tv2-inrows .dx-hero .dx-hero-dots,
+html.vera-tv2 .dx-hero.vera-tv2-fading .dx-hero-backdrop,
+html.vera-tv2 .dx-hero.vera-tv2-fading .dx-hero-dots,
+html.vera-tv2 .dx-hero.vera-tv2-fading .dx-hero-content > :not(.dx-hero-actions) {
+  opacity: 0 !important;
+}
+
+/* ---------- Home rows (headings & tracks) ---------- */
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) > [class*="board-row"],
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"],
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) > .dxe-airing,
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) > .vera-tv2-moods-row,
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) > .vera-tv2-added {
+  display: flex !important;
+  flex: 0 0 auto !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  position: relative;
+  z-index: 2;
+  margin: 0 0 20px 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border-radius: 0 !important;
+  transform: none !important;
+  scroll-margin-top: 74px !important;
+  content-visibility: visible !important;
+  contain: layout style;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"] > [class*="header-container"],
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-airing-head,
+html.vera-tv2 .vera-tv2-rowh {
+  display: flex !important;
+  align-items: baseline !important;
+  justify-content: flex-start !important;
+  width: 100% !important;
+  flex: none !important;
+  gap: 13px !important;
+  height: auto !important;
+  min-height: 0 !important;
+  padding: 0 51px !important;
+  margin: 0 0 4px 0 !important;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"] > [class*="header-container"] [class*="title-container"],
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-airing-head h2,
+html.vera-tv2 .vera-tv2-rowh h2 {
+  margin: 0 !important;
+  font-size: 19.3px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.15px !important;
+  color: var(--tv2-text) !important;
+  line-height: 1.25 !important;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-airing-head span,
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"] > [class*="header-container"] .vera-tv2-sub,
+html.vera-tv2 .vera-tv2-rowh .vera-tv2-sub {
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  color: var(--tv2-t2) !important;
+}
+
+/* Hide legacy dx.bi hover carousel arrows and page dots on TV2 Home */
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dx-arrow,
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dx-row-pages {
+  display: none !important;
+}
+
+/* Continue watching has NO See All link or tile */
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="continue-watching-row"] [class*="see-all-container"],
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="continue-watching-row"] .vera-tv2-seeall {
+  display: none !important;
+}
+
+/* Track geometry: left gutter 51px (margin-left 46px + padding-left 5px so focus rings aren't clipped) */
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"] > [class*="meta-items-container"],
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-airing-track,
+html.vera-tv2 .vera-tv2-moods-track {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: flex-start !important;
+  gap: 11px !important;
+  margin: 0 0 0 46px !important;
+  padding: 7px 51px 11px 5px !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  scroll-snap-type: none !important;
+  scrollbar-width: none !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+  contain: layout style;
+}
+
+/* Override dx.bi's `.dx-tv #app * { scroll-behavior: auto !important; }` for a smooth row slide */
+html.vera-tv2.dx-tv #app .vera-tv2-track,
+html.vera-tv2 #app .vera-tv2-track {
+  scroll-behavior: smooth !important;
+}
+
+html.vera-tv2.dx-tv #app .vera-tv2-track.vera-tv2-snap,
+html.vera-tv2 #app .vera-tv2-track.vera-tv2-snap,
+html.vera-tv2.vera-tv2-reduce-motion #app .vera-tv2-track,
+html.vera-tv2[data-dx-lite] #app .vera-tv2-track {
+  scroll-behavior: auto !important;
+}
+
+/* ---------- Home Poster Cards: 173x260 closed -> 462x260 open ---------- */
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"]:not([class*="continue-watching-row"]) > [class*="meta-items-container"] > [class*="meta-item-container"] {
+  flex: 0 0 auto !important;
+  width: 173px !important;
+  height: 260px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 6px !important;
+  overflow: visible !important;
+  position: relative;
+  contain: layout style;
+  transition: width 0.28s var(--tv2-out) !important;
+}
+
+html.vera-tv2 #app .vera-tv2-track.vera-tv2-snap > [class*="meta-item-container"],
+html.vera-tv2.vera-tv2-reduce-motion #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-item-container"],
+html.vera-tv2[data-dx-lite] #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-item-container"] {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.vera-tv2.dx-tv #app .vera-tv2-track,
+  html.vera-tv2 #app .vera-tv2-track {
+    scroll-behavior: auto !important;
+  }
+  html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-item-container"] {
+    transition: none !important;
+  }
+}
+
+/* Focused or held poster opens wide to 462x260 */
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"]:not([class*="continue-watching-row"]) > [class*="meta-items-container"] > [class*="meta-item-container"]:is(:focus-within, .vera-tv2-open, .vera-tv2-held) {
+  width: 462px !important;
+  z-index: 2;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"]:not([class*="continue-watching-row"]) [class*="meta-item-container"] > a[class*="meta-item-link"] {
+  display: block !important;
+  width: 100% !important;
+  height: 100% !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 6px !important;
+  outline: none !important;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"]:not([class*="continue-watching-row"]) [class*="meta-item-container"] [class*="poster-container"] {
+  width: 100% !important;
+  height: 100% !important;
+  padding-top: 0 !important;
+  border-radius: 6px !important;
+  background: #1c1c21 !important;
+  overflow: hidden !important;
+  position: relative !important;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-item-container"]:is(:focus-within, .vera-tv2-open, .vera-tv2-held) [class*="poster-container"] {
+  box-shadow: 0 0 0 3px #fff, 0 11px 27px rgba(0, 0, 0, 0.78) !important;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-item-container"]:is(:focus-within, .vera-tv2-open, .vera-tv2-held) [class*="poster-container"]::after {
+  box-shadow: none !important;
+}
+
+/* Wide backdrop & logo layer injected into Home posters */
+html.vera-tv2 .vera-tv2-wide {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: inherit;
+  overflow: hidden;
+  contain: strict;
+}
+
+html.vera-tv2 .vera-tv2-pb {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.26s var(--tv2-ease);
+}
+
+html.vera-tv2 .vera-tv2-shade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0) 55%);
+  opacity: 0;
+  transition: opacity 0.26s var(--tv2-ease);
+}
+
+html.vera-tv2 .vera-tv2-lg {
+  position: absolute;
+  left: 16px;
+  bottom: 19px;
+  max-width: 200px;
+  max-height: 67px;
+  object-fit: contain;
+  object-position: left bottom;
+  opacity: 0;
+  transition: opacity 0.26s var(--tv2-ease) 0.08s;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.75));
+}
+
+html.vera-tv2 .vera-tv2-nm {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 19px;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #fff;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
+  display: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Open poster shows backdrop + shade + logo (or title fallback if no logo) */
+html.vera-tv2 [class*="meta-item-container"]:is(:focus-within, .vera-tv2-open, .vera-tv2-held) .vera-tv2-pb.ready {
+  opacity: 1;
+}
+
+html.vera-tv2 [class*="meta-item-container"]:is(:focus-within, .vera-tv2-open, .vera-tv2-held) .vera-tv2-shade {
+  opacity: 1;
+}
+
+html.vera-tv2 [class*="meta-item-container"]:is(:focus-within, .vera-tv2-open, .vera-tv2-held) .vera-tv2-lg.ready {
+  opacity: 1;
+}
+
+html.vera-tv2 [class*="poster-container"].vera-tv2-broken-poster img[class*="poster-image"] {
+  opacity: 0 !important;
+}
+
+html.vera-tv2 [class*="meta-item-container"]:is(:focus-within, .vera-tv2-open, .vera-tv2-held) .vera-tv2-wide:not(:has(.vera-tv2-lg.ready)) .vera-tv2-nm,
+html.vera-tv2 [class*="meta-item-container"]:not(:focus-within):not(.vera-tv2-open):not(.vera-tv2-held) [class*="poster-container"].vera-tv2-broken-poster .vera-tv2-nm,
+html.vera-tv2 [class*="poster-container"].vera-tv2-broken-poster .vera-tv2-wide:not(:has(.vera-tv2-lg.ready)) .vera-tv2-nm {
+  display: block;
+}
+
+/* Hide portrait poster smoothly once wide backdrop is ready */
+html.vera-tv2 [class*="meta-item-container"]:is(:focus-within, .vera-tv2-open, .vera-tv2-held):has(.vera-tv2-pb.ready) [class*="poster-image-layer"] {
+  opacity: 0 !important;
+  transition: opacity 0.26s var(--tv2-ease) !important;
+}
+
+/* Badges & watched tick stay above the wide backdrop */
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dx-badge,
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="watched-icon-layer"],
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="progress-bar-layer"] {
+  z-index: 4 !important;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-item-container"][data-vera-tv2-watched="1"] [class*="poster-container"]::before {
+  content: "✓";
+  position: absolute;
+  right: 7px;
+  top: 7px;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: #f5c518;
+  color: #000;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 800;
+  z-index: 5;
+  pointer-events: none;
+}
+
+/* ---------- Continue Watching Wide Cards: 317x179 ---------- */
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="continue-watching-row"] > [class*="meta-items-container"] > [class*="meta-item-container"] {
+  flex: 0 0 317px !important;
+  width: 317px !important;
+  height: 179px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 6px !important;
+  position: relative;
+  contain: layout style;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="continue-watching-row"] [class*="meta-item-container"] > a[class*="meta-item-link"] {
+  display: block !important;
+  width: 100% !important;
+  height: 100% !important;
+  padding: 0 !important;
+  border-radius: 6px !important;
+  outline: none !important;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="continue-watching-row"] [class*="poster-container"] {
+  width: 317px !important;
+  height: 179px !important;
+  padding-top: 0 !important;
+  border-radius: 6px !important;
+  background: #1c1c21 !important;
+}
+
+html.vera-tv2 #app [class*="continue-watching-row"] .dx-wide-logo {
+  left: 12px !important;
+  bottom: 28px !important;
+  max-width: 56% !important;
+  max-height: 34% !important;
+}
+
+html.vera-tv2 #app [class*="continue-watching-row"] .dx-wide-name {
+  left: 12px !important;
+  right: 12px !important;
+  bottom: 24px !important;
+  font-size: 15px !important;
+}
+
+html.vera-tv2 #app [class*="continue-watching-row"] [class*="progress-bar-layer"] {
+  left: 12px !important;
+  right: 12px !important;
+  bottom: 9px !important;
+  height: 3.5px !important;
+}
+
+/* ---------- Airing This Week Cards: 265x149 ---------- */
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-air {
+  flex: 0 0 265px !important;
+  width: 265px !important;
+  height: 149px !important;
+  border-radius: 6px !important;
+  overflow: hidden !important;
+  position: relative !important;
+  background: #1c1c21 !important;
+  border: 0 !important;
+  padding: 0 !important;
+  text-align: left !important;
+  outline: none !important;
+  contain: layout style;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-air:focus,
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-air:focus-visible,
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-air.vera-tv2-focus,
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-air.vera-tv2-held {
+  outline: none !important;
+  box-shadow: 0 0 0 3px #fff, 0 11px 27px rgba(0, 0, 0, 0.78) !important;
+  z-index: 2;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-air-text {
+  left: 11px !important;
+  right: 9px !important;
+  bottom: 8px !important;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-air-text b {
+  font-size: 14.5px !important;
+  font-weight: 800 !important;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-air-text span {
+  font-size: 11px !important;
+}
+
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) .dxe-air-text em {
+  font-size: 13px !important;
+  color: #ff2a2a !important;
+  font-style: normal !important;
+  font-weight: 600 !important;
+}
+
+/* ---------- Moods Pills Row: 49px height ---------- */
+html.vera-tv2 .vera-tv2-mood {
+  flex: 0 0 auto;
+  height: 49px;
+  padding: 0 21px 0 15px;
+  border-radius: 25px;
+  background: var(--tv2-surface);
+  border: 1.5px solid var(--tv2-line2);
+  color: var(--tv2-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font: 600 15px/1 Inter, system-ui, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.18s, color 0.18s, border-color 0.18s, transform 0.2s var(--tv2-out);
+}
+
+html.vera-tv2 .vera-tv2-mood-ic {
+  width: 21px;
+  height: 21px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--mood-color, #fff);
+  transition: color 0.18s;
+}
+
+html.vera-tv2 .vera-tv2-mood-ic svg {
+  width: 21px;
+  height: 21px;
+  display: block;
+}
+
+html.vera-tv2 .vera-tv2-mood:focus,
+html.vera-tv2 .vera-tv2-mood:focus-visible,
+html.vera-tv2 .vera-tv2-mood.vera-tv2-focus,
+html.vera-tv2 .vera-tv2-mood.vera-tv2-held {
+  outline: none !important;
+  background: #fff !important;
+  color: #000 !important;
+  border-color: #fff !important;
+  transform: scale(1.05);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5) !important;
+}
+
+html.vera-tv2 .vera-tv2-mood:focus .vera-tv2-mood-ic,
+html.vera-tv2 .vera-tv2-mood:focus-visible .vera-tv2-mood-ic,
+html.vera-tv2 .vera-tv2-mood.vera-tv2-focus .vera-tv2-mood-ic,
+html.vera-tv2 .vera-tv2-mood.vera-tv2-held .vera-tv2-mood-ic {
+  color: #29292d !important;
+}
+
+html.vera-tv2 .vera-tv2-mood-spark,
+html.vera-tv2 .vera-tv2-mood-fav {
+  width: 13px;
+  height: 13px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--mood-color, #9ad5ca);
+  opacity: 0.9;
+}
+
+html.vera-tv2 .vera-tv2-mood-spark svg,
+html.vera-tv2 .vera-tv2-mood-fav svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+html.vera-tv2 .vera-tv2-mood:focus .vera-tv2-mood-spark,
+html.vera-tv2 .vera-tv2-mood:focus .vera-tv2-mood-fav,
+html.vera-tv2 .vera-tv2-mood.vera-tv2-held .vera-tv2-mood-spark,
+html.vera-tv2 .vera-tv2-mood.vera-tv2-held .vera-tv2-mood-fav {
+  color: #29292d !important;
+}
+
+html.vera-tv2 .vera-tv2-mood-create {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #e4e4e7;
+}
+
+html.vera-tv2 .vera-tv2-mood-create .vera-tv2-mood-ic {
+  color: #e4e4e7;
+}
+
+html.vera-tv2 .vera-tv2-mood-hold-ic {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+html.vera-tv2 .vera-tv2-mood-hold-ic svg {
+  width: 21px;
+  height: 21px;
+}
+
+/* ---------- Create Mood Modal ---------- */
+.vera-tv2-cm .vera-tv2-sheet {
+  width: 660px;
+}
+
+.vera-tv2-cm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.vera-tv2-cm-chip {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 15px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--tv2-text);
+  font: 500 12.5px/1 Inter, system-ui, sans-serif;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.16s, color 0.16s, border-color 0.16s, transform 0.16s var(--tv2-out);
+}
+
+.vera-tv2-cm-chip:focus {
+  background: #ffffff;
+  color: #000000;
+  border-color: #ffffff;
+  transform: scale(1.05);
+}
+
+.vera-tv2-cm-types {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.vera-tv2-cm-type {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 17px;
+  border: 1.5px solid var(--tv2-line2);
+  background: var(--tv2-surface);
+  color: var(--tv2-text);
+  font: 600 13.5px/1 Inter, system-ui, sans-serif;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.16s, color 0.16s, border-color 0.16s, transform 0.16s var(--tv2-out);
+}
+
+.vera-tv2-cm-type.sel {
+  border-color: rgba(255, 255, 255, 0.45);
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.vera-tv2-cm-type:focus {
+  background: #ffffff;
+  color: #000000;
+  border-color: #ffffff;
+  transform: scale(1.05);
+}
+
+.vera-tv2-cm-desc {
+  width: 100%;
+  height: auto;
+  padding: 9px 16px;
+  border-radius: 10px;
+  justify-content: space-between;
+  gap: 16px;
+  text-align: left;
+}
+
+.vera-tv2-cm-desc:focus {
+  transform: none;
+}
+
+.vera-tv2-cm-desc small {
+  display: block;
+  margin-top: 4px;
+  font: 400 12px/1.35 Inter, system-ui, sans-serif;
+  opacity: 0.72;
+}
+
+.vera-tv2-cm-voice {
+  margin-left: auto;
+}
+
+.vera-tv2-cm-voice svg {
+  width: 15px;
+  height: 15px;
+}
+
+.vera-tv2-cm-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.vera-tv2-cm-foot .vera-tv2-btns {
+  margin-top: 0;
+}
+
+.vera-tv2-cm-status {
+  font-size: 13.5px;
+  color: var(--tv2-t2);
+}
+
+.vera-tv2-cm .vera-tv2-entry {
+  padding: 12px 16px;
+  margin: 10px 0 12px;
+  background: #111114;
+  border: 1px solid var(--tv2-line2);
+  border-radius: 8px;
+  min-height: 44px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.vera-tv2-cm .vera-tv2-entry:empty::before {
+  content: attr(data-placeholder);
+  color: var(--tv2-t2);
+  font-weight: 400;
+}
+
+.vera-tv2-cm .vera-tv2-kb {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.vera-tv2-cm .vera-tv2-key {
+  height: 40px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--tv2-surface);
+  color: var(--tv2-text);
+  font: 600 15px/1 Inter, system-ui, sans-serif;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 8px;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.14s, color 0.14s, transform 0.14s var(--tv2-out);
+}
+
+.vera-tv2-cm .vera-tv2-key.w2 { grid-column: span 2; }
+.vera-tv2-cm .vera-tv2-key.w3 { grid-column: span 3; }
+
+.vera-tv2-cm .vera-tv2-key:focus {
+  background: #ffffff;
+  color: #000000;
+  transform: scale(1.06);
+}
+
+/* ---------- See All Tile at End of Poster Rows: 120x260 ---------- */
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"] > [class*="meta-items-container"] > .vera-tv2-seeall,
+html.vera-tv2 .vera-tv2-seeall {
+  flex: 0 0 120px !important;
+  width: 120px !important;
+  min-width: 120px !important;
+  max-width: 120px !important;
+  height: 260px !important;
+  border-radius: 6px;
+  background: var(--tv2-surface);
+  color: #d4d4d8;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font: 600 13.5px/1.3 Inter, system-ui, sans-serif;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.18s, color 0.18s, box-shadow 0.18s var(--tv2-ease);
+}
+
+html.vera-tv2 .vera-tv2-seeall svg {
+  display: block;
+  width: 23px;
+  height: 23px;
+  margin: 0 auto 4px;
+}
+
+html.vera-tv2 .vera-tv2-seeall:focus,
+html.vera-tv2 .vera-tv2-seeall:focus-visible,
+html.vera-tv2 .vera-tv2-seeall.vera-tv2-focus {
+  outline: none !important;
+  background: #24242c;
+  color: #fff;
+  box-shadow: 0 0 0 3px #fff, 0 11px 27px rgba(0, 0, 0, 0.65) !important;
+  z-index: 2;
+}
+
+/* ---------- Hold-OK Anchored Menu ---------- */
+.vera-tv2-hold .vera-tv2-sheet {
+  min-width: 310px;
+  max-width: 360px;
+  padding: 14px 14px 10px;
+}
+
+.vera-tv2-hold-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--tv2-line);
+}
+
+.vera-tv2-hold-cover {
+  position: relative;
+  width: 56px;
+  height: 84px;
+  flex: none;
+  border-radius: 5px;
+  overflow: hidden;
+  background: #23232b;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--tv2-t2);
+  padding: 4px;
+}
+
+.vera-tv2-hold-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.vera-tv2-hold-meta {
+  min-width: 0;
+}
+
+.vera-tv2-hold-meta h2 {
+  margin: 0 0 4px !important;
+  font-size: 16px !important;
+  font-weight: 700 !important;
+  line-height: 1.2;
+  color: var(--tv2-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.vera-tv2-hold-meta span {
+  font-size: 12.5px;
+  color: var(--tv2-t2);
+}
+
+/* Disable legacy dx.bi floating hover card on TV2 Home */
+html.vera-tv2 body[data-dx-route="board"] .dx-preview {
+  display: none !important;
+}

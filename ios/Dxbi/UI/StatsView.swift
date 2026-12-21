@@ -12,7 +12,7 @@ struct StatsView: View {
             if let s = stats {
                 content(s)
             } else if loaded {
-                ContentUnavailableView("Watch Stats Are Off", systemImage: "chart.bar", description: Text("Turn on Watch stats in dx.bi Settings to count how long you watch."))
+                ContentUnavailableView("Watch Stats Are Off", systemImage: "chart.bar", description: Text("Turn on Watch stats in Vera Settings to count how long you watch."))
                     .padding(.top, 60)
             } else {
                 ProgressView().padding(60)
@@ -57,7 +57,7 @@ struct StatsView: View {
                 ForEach(Array(top.enumerated()), id: \.offset) { i, t in
                     HStack(spacing: 14) {
                         Text("\(i + 1)").font(.title2.bold()).frame(width: 28)
-                        Art(url: URL(string: t.string("poster"))).frame(width: 46, height: 68).clipShape(.rect(cornerRadius: 8))
+                        Art(url: veraGridPoster(URL(string: t.string("poster"))), maxPixelSize: 384).frame(width: 46, height: 68).clipShape(.rect(cornerRadius: 8))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(t.string("name")).font(.headline).lineLimit(2)
                             Text("\(t.string("type") == "series" ? "Series" : "Film") · \(hours(t.double("sec")))").font(.subheadline).foregroundStyle(Dx.muted)
@@ -85,7 +85,7 @@ struct StatsView: View {
                 fact("Busiest day", s.text("day") ?? "–")
                 fact("In your Stremio library", "\(s.int("movies")) films · \(s.int("series")) series")
             }
-            Text("Stats stay on this phone (saved with dx.bi's data). Only time spent actually playing counts.")
+            Text("Stats stay on this phone (saved with Vera's data). Only time spent actually playing counts.")
                 .font(.footnote).foregroundStyle(Dx.faint)
         }
         .padding(Dx.gutter)

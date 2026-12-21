@@ -11,7 +11,7 @@ import android.view.View
 class SeekLine(context: Context, attrs: AttributeSet?) : View(context, attrs) {
     private val density = resources.displayMetrics.density
     private val line = Paint(Paint.ANTI_ALIAS_FLAG)
-    var accent = Color.parseColor("#E50914")
+    var accent = Color.parseColor("#E5A93C")
     var played = 0f
         set(value) { field = value.coerceIn(0f, 1f); invalidate() }
     var loaded = 0f

@@ -7,7 +7,8 @@ export const pluginOptionsModal = {
     getTemplate: (
         pluginName: string, 
         schema: PluginSettingSchema[], 
-        currentValues: Record<string, any>
+        currentValues: Record<string, any>,
+        sharedBy: Record<string, string> = {},
     ): string => {
         let template = TemplateCache.load(__dirname, 'plugin-settings-modal');
         const modalId = `${pluginName.replace(/[^a-zA-Z0-9]/g, '')}-settings-modal`;
@@ -22,7 +23,8 @@ export const pluginOptionsModal = {
             if (setting.type === 'toggle') {
                 html = pluginOptionsModal._buildToggle(setting, currentValue);
             } else if (setting.type === 'input') {
-                html = pluginOptionsModal._buildInput(setting, currentValue);
+                const from = String(currentValue).trim() ? "" : sharedBy[setting.key];
+                html = pluginOptionsModal._buildInput(setting, currentValue, typeof from === "string" && from ? "Shared by " + from : setting.label);
             } else if (setting.type === 'select') {
                 html = pluginOptionsModal._buildSelect(setting, currentValue);
             }
@@ -121,7 +123,7 @@ export const pluginOptionsModal = {
         </div>`;
     },
 
-    _buildInput: (setting: PluginSettingSchema, currentValue: any): string => {
+    _buildInput: (setting: PluginSettingSchema, currentValue: any, placeholder: string): string => {
             return `
             <div class="option-vFOAS" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
                 <div class="heading-dYMDt" style="flex: 1; padding-right: 20px; min-width: 0;">
@@ -131,7 +133,7 @@ export const pluginOptionsModal = {
                 
                 <div class="content-P2T0i" style="flex-shrink: 0; width: 50%; max-width: 300px;">
                     <label class="search-bar-k7MXd search-bar-container-p4tSt" style="width: 100%; padding: 0; margin: 0; display: block;">
-                        <input data-key="${setting.key}" size="1" autocorrect="off" autocapitalize="off" autocomplete="off" spellcheck="false" tabindex="0" class="search-input-bAgAh text-input-hnLiz plugin-setting-input" type="text" placeholder="${setting.label}" value="${escapeAttr(String(currentValue))}" style="width: 100%; box-sizing: border-box; height: 42px; padding: 0 15px;">
+                        <input data-key="${setting.key}" size="1" autocorrect="off" autocapitalize="off" autocomplete="off" spellcheck="false" tabindex="0" class="search-input-bAgAh text-input-hnLiz plugin-setting-input" type="text" placeholder="${escapeAttr(placeholder)}" value="${escapeAttr(String(currentValue))}" style="width: 100%; box-sizing: border-box; height: 42px; padding: 0 15px;">
                     </label>
                 </div>
             </div>`;
@@ -166,8 +168,8 @@ function escapeAttr(text: string): string {
     return text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
 }
 
-// The plugin's file name, or its proper name for dx.bi's own
+// The plugin's file name, or its proper name for Vera's own
 function displayName(pluginName: string): string {
     const base = pluginName.replace(FILE_EXTENSIONS.PLUGIN, "");
-    return base === "dxbi" ? "dx.bi" : base;
+    return base === "dxbi" ? "Vera" : base;
 }

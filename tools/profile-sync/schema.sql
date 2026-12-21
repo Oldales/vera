@@ -10,3 +10,293 @@ CREATE TABLE IF NOT EXISTS entries (
   PRIMARY KEY (account, k)
 );
 CREATE INDEX IF NOT EXISTS entries_since ON entries (account, s);
+
+-- VERA:BEGIN vera/sync/quota.sql
+-- Apply before deploying the hardened Worker. Triggers enforce byte limits inside
+-- the same SQLite transaction as writes, including simultaneous requests.
+CREATE TRIGGER IF NOT EXISTS vera_sync_insert_quota BEFORE INSERT ON entries BEGIN
+  SELECT CASE WHEN LENGTH(CAST(NEW.v AS BLOB)) > 102400 OR
+    COALESCE((SELECT SUM(LENGTH(CAST(v AS BLOB))) FROM entries WHERE account=NEW.account AND k<>NEW.k),0)
+      + LENGTH(CAST(NEW.v AS BLOB)) > 1048576
+    THEN RAISE(ABORT, 'VERA_SYNC_QUOTA') END;
+END;
+-- Protect against a stale plaintext request that passed its checks before a
+-- concurrent request enabled encryption. This is in the write transaction.
+CREATE TRIGGER IF NOT EXISTS vera_sync_no_downgrade BEFORE UPDATE OF v ON entries
+WHEN OLD.k = 'settings' AND (
+  (json_extract(OLD.v, '$.tmdbKey.v.enc') = 1 AND json_extract(NEW.v, '$.tmdbKey.v.enc') IS NOT 1) OR
+  (json_extract(OLD.v, '$.mdblistKey.v.enc') = 1 AND json_extract(NEW.v, '$.mdblistKey.v.enc') IS NOT 1)
+) BEGIN
+  SELECT RAISE(ABORT, 'VERA_SYNC_ENCRYPTION');
+END;
+CREATE TRIGGER IF NOT EXISTS vera_sync_update_quota BEFORE UPDATE OF v ON entries BEGIN
+  SELECT CASE WHEN LENGTH(CAST(NEW.v AS BLOB)) > 102400 OR
+    COALESCE((SELECT SUM(LENGTH(CAST(v AS BLOB))) FROM entries WHERE account=NEW.account AND k<>NEW.k),0)
+      + LENGTH(CAST(NEW.v AS BLOB)) > 1048576
+    THEN RAISE(ABORT, 'VERA_SYNC_QUOTA') END;
+END;
+-- Per-account activity timestamp updated throttled on sync reads/writes so idle-account
+-- pruning never deletes active accounts that read without writing settings.
+CREATE TABLE IF NOT EXISTS account_activity (
+  account TEXT PRIMARY KEY,
+  last_seen INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS account_activity_last_seen ON account_activity(last_seen);
+-- VERA:END vera/sync/quota.sql
+
+-- VERA:BEGIN vera/sync/logs.sql
+CREATE TABLE IF NOT EXISTS logs (
+  id INTEGER PRIMARY KEY,
+  account TEXT NOT NULL,
+  device TEXT NOT NULL,
+  app TEXT NOT NULL,
+  version TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  received INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  profile TEXT,
+  text TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  event TEXT,
+  first_at INTEGER,
+  -- (a SHA-256 of the entry's normalized text: what repeats fold by)
+  fingerprint TEXT
+);
+-- (a report's id is unique: a resent one is stored once. Other entries' ids are only their receipts', round 5 review:
+-- a unique id on every row made a retry with a pruned receipt fail its whole batch)
+CREATE UNIQUE INDEX IF NOT EXISTS logs_report_event ON logs(account, device, event) WHERE kind = 'report';
+CREATE UNIQUE INDEX IF NOT EXISTS logs_fingerprint ON logs(account, device, fingerprint);
+CREATE INDEX IF NOT EXISTS logs_account_at ON logs(account, at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS logs_at ON logs(at);
+CREATE INDEX IF NOT EXISTS logs_reports ON logs(account, received DESC) WHERE kind = 'report';
+CREATE INDEX IF NOT EXISTS logs_group_at ON logs(
+  account, (CASE WHEN kind IN ('crash', 'report') THEN kind ELSE 'ordinary' END), at, id
+);
+
+-- Receipts make an additive upsert safe to retry after a lost response.
+CREATE TABLE IF NOT EXISTS log_receipts (
+  account TEXT NOT NULL,
+  device TEXT NOT NULL,
+  event TEXT NOT NULL,
+  received INTEGER NOT NULL,
+  PRIMARY KEY (account, device, event)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS log_receipts_received ON log_receipts(received);
+CREATE INDEX IF NOT EXISTS log_receipts_account_oldest ON log_receipts(account, received, device, event);
+
+-- At 20 reports per UTC day, eight days of receipts fit within 200 per account.
+CREATE TABLE IF NOT EXISTS log_report_receipts (
+  account TEXT NOT NULL,
+  device TEXT NOT NULL,
+  event TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  received INTEGER NOT NULL,
+  PRIMARY KEY (account, device, event)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS log_report_receipts_received ON log_report_receipts(received);
+CREATE INDEX IF NOT EXISTS log_report_receipts_account_oldest ON log_report_receipts(account, received, device, event);
+-- Every trigger is dropped and made again: applying this file again then updates a cap or a rule (IF NOT EXISTS
+-- kept the old trigger as it was).
+DROP TRIGGER IF EXISTS log_report_receipts_trim;
+CREATE TRIGGER log_report_receipts_trim AFTER INSERT ON log_report_receipts
+BEGIN
+  DELETE FROM log_report_receipts WHERE (account, device, event) = (
+    SELECT account, device, event FROM log_report_receipts WHERE account = NEW.account
+    ORDER BY received DESC, device DESC, event DESC LIMIT 1 OFFSET 200
+  );
+END;
+
+-- Rows the log may write a day (UTC day number), per scope: '' for all accounts, an account, or 'report:' and an
+-- account. Replaces log_budget (all accounts only), which was only ever applied while testing.
+DROP TABLE IF EXISTS log_budget;
+CREATE TABLE IF NOT EXISTS log_spend (
+  day INTEGER NOT NULL,
+  scope TEXT NOT NULL,
+  rows INTEGER NOT NULL,
+  PRIMARY KEY (day, scope)
+) WITHOUT ROWID;
+
+DROP TRIGGER IF EXISTS log_spend_admit_insert;
+CREATE TRIGGER log_spend_admit_insert BEFORE INSERT ON log_spend
+WHEN NEW.rows < 0
+BEGIN
+  SELECT RAISE(ABORT, 'vera log admission denied');
+END;
+DROP TRIGGER IF EXISTS log_spend_admit_update;
+CREATE TRIGGER log_spend_admit_update BEFORE UPDATE OF rows ON log_spend
+WHEN NEW.rows < 0
+BEGIN
+  SELECT RAISE(ABORT, 'vera log admission denied');
+END;
+
+-- Replace the initial REV 65 counters if the schema was applied during testing.
+DROP TRIGGER IF EXISTS logs_account_added;
+DROP TRIGGER IF EXISTS logs_account_trim;
+DROP TRIGGER IF EXISTS logs_account_removed;
+DROP TABLE IF EXISTS log_account_sizes;
+
+CREATE TABLE IF NOT EXISTS log_retention (
+  account TEXT NOT NULL,
+  bucket TEXT NOT NULL,
+  rows INTEGER NOT NULL,
+  PRIMARY KEY (account, bucket)
+) WITHOUT ROWID;
+
+-- Backfill only buckets whose counters do not already exist. Trim any legacy
+-- overflow in this schema step; normal writes need one oldest-row lookup.
+DELETE FROM logs WHERE id IN (
+  SELECT id FROM (
+    SELECT id, kind, ROW_NUMBER() OVER (
+      PARTITION BY account, CASE WHEN kind IN ('crash', 'report') THEN kind ELSE 'ordinary' END
+      ORDER BY at DESC, id DESC
+    ) AS position FROM logs
+  ) WHERE position > CASE kind WHEN 'crash' THEN 200 WHEN 'report' THEN 30 ELSE 1000 END
+);
+DELETE FROM log_receipts WHERE (account, device, event) IN (
+  SELECT account, device, event FROM (
+    SELECT account, device, event, ROW_NUMBER() OVER (
+      PARTITION BY account ORDER BY received DESC, device DESC, event DESC
+    ) AS position FROM log_receipts
+  ) WHERE position > 5000
+);
+INSERT OR IGNORE INTO log_retention(account, bucket, rows)
+  SELECT account, CASE WHEN kind IN ('crash', 'report') THEN kind ELSE 'ordinary' END AS bucket,
+    COUNT(*) FROM logs GROUP BY account, bucket;
+INSERT OR IGNORE INTO log_retention(account, bucket, rows)
+  SELECT account, 'receipt', COUNT(*) FROM log_receipts GROUP BY account;
+
+DROP TRIGGER IF EXISTS logs_retention_added;
+CREATE TRIGGER logs_retention_added AFTER INSERT ON logs
+BEGIN
+  INSERT INTO log_retention(account, bucket, rows)
+    VALUES (NEW.account, CASE WHEN NEW.kind IN ('crash', 'report') THEN NEW.kind ELSE 'ordinary' END, 1)
+    ON CONFLICT(account, bucket) DO UPDATE SET rows = rows + 1;
+END;
+
+DROP TRIGGER IF EXISTS logs_retention_trim;
+CREATE TRIGGER logs_retention_trim AFTER UPDATE OF rows ON log_retention
+WHEN NEW.bucket <> 'receipt' AND NEW.rows >
+  CASE NEW.bucket WHEN 'crash' THEN 200 WHEN 'report' THEN 30 ELSE 1000 END
+BEGIN
+  DELETE FROM logs WHERE id = (
+    SELECT id FROM logs WHERE account = NEW.account
+      AND (CASE WHEN kind IN ('crash', 'report') THEN kind ELSE 'ordinary' END) = NEW.bucket
+    ORDER BY at, id LIMIT 1
+  );
+END;
+
+DROP TRIGGER IF EXISTS logs_retention_removed;
+CREATE TRIGGER logs_retention_removed AFTER DELETE ON logs
+BEGIN
+  UPDATE log_retention SET rows = rows - 1 WHERE account = OLD.account
+    AND bucket = CASE WHEN OLD.kind IN ('crash', 'report') THEN OLD.kind ELSE 'ordinary' END;
+  DELETE FROM log_retention WHERE account = OLD.account AND rows = 0;
+END;
+
+DROP TRIGGER IF EXISTS log_receipts_added;
+CREATE TRIGGER log_receipts_added AFTER INSERT ON log_receipts
+BEGIN
+  INSERT INTO log_retention(account, bucket, rows) VALUES (NEW.account, 'receipt', 1)
+    ON CONFLICT(account, bucket) DO UPDATE SET rows = rows + 1;
+END;
+
+DROP TRIGGER IF EXISTS log_receipts_trim;
+CREATE TRIGGER log_receipts_trim AFTER UPDATE OF rows ON log_retention
+WHEN NEW.bucket = 'receipt' AND NEW.rows > 5000
+BEGIN
+  DELETE FROM log_receipts WHERE (account, device, event) = (
+    SELECT account, device, event FROM log_receipts WHERE account = NEW.account
+    ORDER BY received, device, event LIMIT 1
+  );
+END;
+
+DROP TRIGGER IF EXISTS log_receipts_removed;
+CREATE TRIGGER log_receipts_removed AFTER DELETE ON log_receipts
+BEGIN
+  UPDATE log_retention SET rows = rows - 1 WHERE account = OLD.account AND bucket = 'receipt';
+  DELETE FROM log_retention WHERE account = OLD.account AND bucket = 'receipt' AND rows = 0;
+END;
+-- VERA:END vera/sync/logs.sql
+
+-- VERA:BEGIN vera/sync/share.sql
+-- Share your setup (REV 123): an account's setup offered to other accounts, one-time codes, and who gets it.
+-- share_offers.v holds the owner's addon list (its links can hold debrid keys), Home and settings: only accounts
+-- with a link to the owner get it. Hourly cleanup drops unused setup data and retains the owner's key choice.
+CREATE TABLE IF NOT EXISTS share_offers (
+  owner TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  v TEXT NOT NULL,
+  rev INTEGER NOT NULL,
+  at INTEGER NOT NULL
+);
+-- A code works once, for 15 minutes. Kept a day after, so a late try hears "ran out", not "doesn't match".
+CREATE TABLE IF NOT EXISTS share_codes (
+  code TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  made INTEGER NOT NULL,
+  expires INTEGER NOT NULL,
+  used_by TEXT,
+  used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS share_codes_owner ON share_codes(owner);
+CREATE INDEX IF NOT EXISTS share_codes_expires ON share_codes(expires);
+-- Only codes minted with credentials can grant their member access to live keys.
+CREATE TABLE IF NOT EXISTS share_key_codes (
+  code TEXT PRIMARY KEY REFERENCES share_codes(code) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+);
+-- Who gets an owner's setup. pulled_rev: the revision the member's Vera last copied in (null: not yet); added: the
+-- addon links that copy added to the member's account (theirs from before stay theirs), so whichever of the member's
+-- devices opens first can take them off. stopped: when the owner stopped sharing; the row stays until the member's
+-- Vera has taken the owner's addons off (it says so with "leave").
+CREATE TABLE IF NOT EXISTS share_links (
+  owner TEXT NOT NULL,
+  member TEXT NOT NULL,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  keep INTEGER NOT NULL,
+  since INTEGER NOT NULL,
+  pulled INTEGER,
+  pulled_rev INTEGER,
+  added TEXT,
+  stopped INTEGER,
+  PRIMARY KEY (owner, member)
+);
+CREATE INDEX IF NOT EXISTS share_links_member ON share_links(member);
+-- A link may receive live credentials only if its accepted invitation included keys.
+CREATE TABLE IF NOT EXISTS share_key_grants (
+  owner TEXT NOT NULL,
+  member TEXT NOT NULL,
+  since INTEGER NOT NULL,
+  PRIMARY KEY (owner, member)
+);
+-- Remember credentials seen on an incoming share even after rotation or removal.
+CREATE TABLE IF NOT EXISTS share_key_history (
+  member TEXT NOT NULL,
+  field TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  PRIMARY KEY (member, field, fingerprint)
+);
+-- The destination Home profile, and the exact accepted setup until its first successful copy.
+CREATE TABLE IF NOT EXISTS share_copy (
+  owner TEXT NOT NULL,
+  member TEXT NOT NULL,
+  viewer TEXT NOT NULL,
+  rev INTEGER,
+  v TEXT,
+  PRIMARY KEY (owner, member)
+);
+-- Serialize share-related writes to the same Stremio collection across devices.
+CREATE TABLE IF NOT EXISTS share_addon_locks (
+  member TEXT PRIMARY KEY,
+  token TEXT NOT NULL,
+  until INTEGER NOT NULL
+);
+-- Codes typed that didn't work, per account and hour (a code can't be guessed by trying them all)
+CREATE TABLE IF NOT EXISTS share_tries (
+  account TEXT NOT NULL,
+  hour INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (account, hour)
+);
+-- VERA:END vera/sync/share.sql

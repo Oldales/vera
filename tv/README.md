@@ -1,50 +1,40 @@
-# dx.bi TV
+# Vera for Android (Phone & TV)
 
-dx.bi for Android TV, Google TV and Fire TV (Fire OS). For what it does and how to install it, see the [main README](../README.md#dxbi-tv-android-tv-google-tv-and-fire-tv).
+Single multi-flavor Gradle project building both **Vera** (Android phone & tablet) and **Vera TV** (Android TV, Google TV, and Fire TV). For the codebase map, see the root [AGENTS.md](../AGENTS.md).
 
-How it works:
+## Product Flavors & Application IDs
 
-- `MainActivity` shows Stremio's web app (web.stremio.com) in a WebView laid out 1280 CSS pixels wide, with a desktop browser's identity plus `dxbi-tv/<version>` (the plugin recognises it and switches to its TV mode).
+| Flavor | Release ID | Beta ID (`-PveraBetaBuild`) | Preview ID (`assembleMobilePreview`) |
+|---|---|---|---|
+| `mobile` (Phone / Tablet) | `com.oldales.vera` | `com.oldales.vera.beta` | `com.oldales.vera.dev` |
+| `tv` (Android TV / Fire TV) | `com.oldales.vera.tv` | `com.oldales.vera.tv.beta` | — |
 
-- `assets/dxbi-tv.js` runs in the page before Stremio's own scripts. It stands in for Stremio Enhanced's plugin API (settings, alerts, prompts), loads the dx.bi plugin, adds a remote-friendly *dx.bi settings* entry to Stremio's Settings, and handles the remote's Back button.
+- Release builds load `https://vera-web-cxg.pages.dev/`; beta builds (`BuildConfig.IS_BETA`) isolate onto `https://beta.vera-web-cxg.pages.dev/` and `vera-catalog-beta`.
+- Signing uses Vera's own keystore (independent of dx.bi, so Vera installs alongside dx.bi).
 
-- Playback: when Stremio opens its player, the stream (with its headers, subtitles and saved position) is handed to `PlayerActivity`, a Media3/ExoPlayer player. Stremio's player screen stays underneath, silent, and gets `TimeChanged` / `PausedChanged` / `Ended` from the native player, so Continue Watching and watched marks work as usual.
+## Source Layout (`tv/app/src/`)
 
-- The dx.bi plugin is the one at the repository root, copied in at build time. `Updates` keeps a newer copy from GitHub between app releases, and offers new app releases (downloaded and handed to Android's installer).
+- **`main/` (shared):** `MainActivity.kt` (`singleTop`), `Bridge.kt`, `PlayerActivity.kt` (Media3/ExoPlayer + `PlaybackHealthEngine` + `PlaybackTransitionCoordinator` + `PlayerTrackController`), `TorrentEngine.kt`, `Updates.kt`, `VeraCrashLog.kt`, `VeraOpTimes.kt`, `VeraSearchRankingCore.kt`, `VeraTitleMetadata.kt`, and `assets/dxbi-tv.js`.
+- **`mobile/` (phone & tablet):** Native Jetpack Compose UI (`phone/ui/`: Home, Billboard, Welcome, Film/Series pages, Rating bar, Search, Library, Hold menu, Settings, Share, Who's watching, `VeraTabPager`) driven by a hidden WebView engine (`Engine.kt`, `Stremio.kt`, `assets/dxbi-engine.js`) and native OkHttp/disk-cached Tier-1 networking (`phone/net/`: `VeraCatalogClient`, `VeraTmdbClient`, `VeraAboutClient`, `VeraReviewsClient`, `VeraAddonClient`, `VeraSkipClient`, `VeraAgeLookup`, `VeraCollectionRules`, `VeraRestrict`).
+- **`tv/` (Android TV / Fire TV):** `PhoneHooks` no-op stub and `vera-brand.js`; renders the `vera/tv2/*` D-pad overlay screens inside the WebView.
+- **`test/` & `testMobile/`:** Pure JVM JUnit 4 tests covering search ranking (`VeraSearchRankingTest` against 111 real queries in `vera/test/search-set/`), collection rules, crash staging, wire throughput, HTTP probing, and pack-episode parsing.
 
-- Torrents need a Stremio streaming server elsewhere on the network (Settings → Streaming); debrid streams play directly.
+## Building & Testing
 
-## dx.bi for Android phones
-
-The same code builds a second app, `com.notdxbi.dxbi.mobile`, as the `mobile` product flavor (`tv` is dx.bi TV). They're released and updated separately: `dxbi-tv.apk` and `dxbi-mobile.apk`, from the same release.
-
-- dx.bi TV is unchanged by it. The phone app's code, resources, libraries and manifest additions are all in `app/src/mobile/`; dx.bi TV's code calls into it at a few places through a `Phone` object (see `PhoneHooks.kt`), which `app/src/tv/` defines as doing nothing. dx.bi TV's APK has none of the phone app in it.
-- The page still does Stremio's work underneath, laid out but covered by native Compose screens (`src/mobile/…/phone/`): `Phone.attach` adds them to `MainActivity`, and `src/mobile/assets/dxbi-engine.js` to the page.
-- `dxbi-engine.js` is the screens' way into the page: they ask it to load Stremio's models and dispatch actions (`__dxbiEngine.handle({id, op, args})`), and it sends back the models they watch, trimmed to what they show, through `DxbiTV.engine`. dx.bi's own features come from the plugin's `api.phone` (billboard, rows, stream choices, reviews, cast, stats, watch party). The iPhone app uses the same script.
-- Playing still goes through Stremio's player route and `dxbi-tv.js`'s handoff, so watch progress, up next and the watch party work as on a TV. On a phone `PlayerActivity` gets `PhonePlayer` (its `PlayerHooks`): `PhoneControls`, `PlayerGestures`, picture-in-picture and a media session. `Phone.Target` sends a stream to another app, a Chromecast (`Cast`) or `Downloads` instead.
-- `tools/engine-test.mjs` tests the engine, and `tools/engine-contract-test.mjs` checks the plugin, `dxbi-tv.js` and the bridge still offer what the phone screens rely on.
-
-## Building
-
-Needs JDK 17 or 21 and the Android SDK (platform 35).
+Requires JDK 21, Android SDK (API 35), and root `npm ci` (for `esbuild` bundle generation).
 
 ```sh
+# Unit tests (phone + TV)
 cd tv
-./gradlew assembleTvDebug          # dx.bi TV: app/build/outputs/apk/tv/debug/app-tv-debug.apk
-./gradlew assembleMobileDebug      # the phone app: app/build/outputs/apk/mobile/debug/app-mobile-debug.apk
-./gradlew assembleTvRelease assembleMobileRelease   # signed when tv/keystore.properties (or the DXBI_TV_* variables) exist
-adb install -r app/build/outputs/apk/tv/debug/app-tv-debug.apk
+./gradlew testMobileDebugUnitTest testTvDebugUnitTest
+
+# Search-set ranking score/miss report
+./gradlew testMobileDebugUnitTest -Dvera.searchSetReport=true
+
+# Debug / preview / release APKs (outputs in tv/app/build/outputs/apk/)
+./gradlew assembleMobileDebug
+./gradlew assembleMobilePreview       # shrunk non-debuggable com.oldales.vera.dev (fast proguard-android.txt)
+./gradlew assembleMobileRelease assembleTvRelease
 ```
 
-The phone app also has `assembleMobilePreview`: a release build (as fast, shrunk) signed with the debug key, for trying it on a phone. Its test builds install as `com.notdxbi.dxbi.mobile.dev`, next to the released app, and don't update themselves.
-
-Debug builds can be inspected from `chrome://inspect` on a computer. `tv/keystore.properties` (not in git) points at the release key:
-
-```
-storeFile=/path/to/dxbi-tv-release.jks
-storePassword=…
-keyAlias=dxbi-tv
-keyPassword=…
-```
-
-Keep that key safe: every update must be signed with the same one, or Android won't install it over the old version. Publishing a release builds `dxbi-tv.apk` and `dxbi-mobile.apk` on GitHub when the key is in the repository's secrets (see `.github/workflows/tv.yml`). The phone app is signed with the same key; as a different app, it updates separately.
+`assembleMobilePreview` and `-PveraBetaBuild` use `proguard-android.txt` by default for faster iteration; `main` releases use full `proguard-android-optimize.txt` (pass `-PveraR8Optimize=true` to test full optimization locally).

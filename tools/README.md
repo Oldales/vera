@@ -1,43 +1,26 @@
-# Tools
+# Tools & Backend Services
 
-## Built-in theme
+This folder houses Vera's backend Cloudflare Workers, offline catalog/vector pipelines, evaluation harness, icon generator, and upstream dx.bi test scripts.
 
-The plugin carries a copy of `dxbi.theme.css` (so the plugin alone gives the whole look). After
-changing the theme, copy it in before releasing:
+## Services & Pipelines
 
-```bash
-node tools/bundle-theme.mjs
-```
+| Directory | Purpose | Docs |
+|---|---|---|
+| `tools/profile-sync/` | `vera-sync` Cloudflare Worker + D1 (`/sync`, `/share`, `/log`; synced from `vera/sync/*`) | [tools/profile-sync/README.md](profile-sync/README.md) |
+| `tools/catalog-worker/` | `vera-catalog` read-only Cloudflare Worker (D1 + R2 + Vectorize + Workers AI) | [tools/catalog-worker/README.md](catalog-worker/README.md) |
+| `tools/catalog-builder/` | Offline multi-DB catalog, canonical franchise graph, neighbor shard & vector builder | — |
+| `tools/catalog-shared/` | Pure JS scoring, taxonomy & vector helpers shared by builder and worker | — |
+| `tools/catalog-eval/` | Blinded evaluation & replay harness for Mood, More Like This & For You vectors | [tools/catalog-eval/README.md](catalog-eval/README.md) |
+| `tools/report-relay/` | Legacy dx.bi Discord webhook relay (superseded for Vera accounts by `vera-sync` `/log`) | [tools/report-relay/README.md](report-relay/README.md) |
 
-## Intro
+## Theme Bundling & Upstream Tests
 
-The intro is rendered from code, so you can change it and re-render.
+- **Built-in theme:** After editing `dxbi.theme.css`, embed it into `dxbi.plugin.js` with `node tools/bundle-theme.mjs`.
+- **Upstream dx.bi test suite:** Run via `node vera/test/dxbi-tests.mjs` from the repo root (invokes the `tools/*-test.mjs` scripts).
 
-| File | What it does |
-|---|---|
-| `render_intro.py` | Renders the picture (1920×1080, 60 fps) as a PNG sequence: the logo landing letter by letter, the push-in, and the 3D tunnel of light ribbons with motion blur, bloom and a saturation-preserving tone map. |
-| `intro_audio.py` | Renders the matching stereo score (letter ticks, "ta-dum", chord, dive whoosh, room reverb), synced to the same timeline. |
+## Icons & TV Banner
 
-Requirements: Python 3 with `numpy` and `Pillow`, `ffmpeg` with `libsvtav1` and `libopus`, and the
-[Bebas Neue](https://github.com/google/fonts/tree/main/ofl/bebasneue) font in `tools/fonts/BebasNeue-Regular.ttf`.
-
-```bash
-cd tools
-mkdir -p fonts && curl -L -o fonts/BebasNeue-Regular.ttf https://github.com/google/fonts/raw/main/ofl/bebasneue/BebasNeue-Regular.ttf
-
-python3 render_intro.py frames            # ~2–3 min on 16 cores
-python3 intro_audio.py score.wav
-ffmpeg -framerate 60 -i frames/f%04d.png -i score.wav \
-  -c:v libsvtav1 -preset 4 -crf 34 -pix_fmt yuv420p10le -g 300 \
-  -c:a libopus -b:a 96k -ac 2 -shortest intro.webm
-
-base64 -w0 intro.webm   # paste into introVideoData() at the bottom of dxbi.plugin.js
-
-# dx.bi TV plays an H.264 copy natively (every TV decodes it in hardware)
-ffmpeg -i intro.webm -vf format=yuv420p -c:v libx264 -profile:v high -level 4.2 -preset veryslow \
-  -crf 20 -x264-params keyint=300 -c:a aac -b:a 128k -movflags +faststart \
-  ../tv/app/src/main/res/raw/intro.mp4
-```
-
-Change `TEXT` and `ACCENT` at the top of `render_intro.py` to use your own wordmark and colour.
-Preview a few frames quickly with `--w 960 --h 540 --frames 60,120,180`.
+- **Search icons:** `tools/icons/vera-icons.js` holds the Mood & Genre icon paths (24-unit grid). After editing it,
+  regenerate the Compose vectors with `python3 tools/icons/icons2kt.py` and verify with `--check`.
+- **TV banner:** `python3 -I vera/branding/make-brand.py vera/branding/made` redraws the Android TV / Fire TV banner
+  for the name in `vera/brand.json` (needs Pillow; uses the OFL Anton font in `tv/app/src/mobile/res/font/`).

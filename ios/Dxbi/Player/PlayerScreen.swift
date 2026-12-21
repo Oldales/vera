@@ -232,9 +232,11 @@ struct PlayerScreen: View {
                 // the open menu with them)
                 SpeedMenu(playback: playback, onOpen: hold)
                 TracksMenu(playback: playback, onOpen: hold)
-                Button { stremio.playExternally(playback) } label: { Image(systemName: "arrow.up.forward.app").frame(width: 24, height: 24) }
-                    .dxGlassButton()
-                    .accessibilityLabel("Play with external player")
+                if stremio.viewer?.kids != true {
+                    Button { stremio.playExternally(playback) } label: { Image(systemName: "arrow.up.forward.app").frame(width: 24, height: 24) }
+                        .dxGlassButton()
+                        .accessibilityLabel("Play with external player")
+                }
                 if playback.nextTitle != nil {
                     Button { playback.playNext() } label: { Label("Next", systemImage: "forward.end.fill").frame(height: 24) }
                         .dxGlassButton()
@@ -320,9 +322,9 @@ struct PlayerScreen: View {
     }
 
     private func upNext(_ next: String) -> some View {
-        Button { playback.playNext() } label: {
+        Button { playback.playNext(ended: true) } label: {
             HStack(spacing: 12) {
-                Art(url: playback.nextArt).frame(width: 120, height: 68).clipShape(.rect(cornerRadius: 10))
+                Art(url: playback.nextArt, maxPixelSize: 384).frame(width: 120, height: 68).clipShape(.rect(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("UP NEXT").font(.caption2.weight(.bold)).foregroundStyle(Dx.muted)
                     Text(next).font(.subheadline.weight(.semibold)).lineLimit(2)

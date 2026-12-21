@@ -5,6 +5,25 @@ import { getLogger } from "../../utils/logger";
 import { FILE_EXTENSIONS } from '../../constants';
 
 const logger = getLogger("settingsAPI");
+
+export const shareableKeyNames = ["tmdbKey", "mdblistKey", "tvdbKey"];
+
+export function sharedKeyOwners(saved: unknown, profile: string | null): Record<string, string> {
+    const owners: Record<string, string> = Object.create(null);
+    if (typeof saved !== "string" || !saved) return owners;
+    try {
+        const user = JSON.parse(profile || "null")?.auth?.user;
+        const record = JSON.parse(saved);
+        if (!user?._id || record?.account !== (user.parent_id || user._id)) return owners;
+        for (const key of shareableKeyNames) {
+            const entry = record[key];
+            if (typeof entry?.v === "string" && entry.v.trim() && typeof entry.from === "string") owners[key] = entry.from;
+        }
+    } catch {
+        // The caller can still display and edit the member's own keys.
+    }
+    return owners;
+}
     
 function isValidPluginSchema(schema: any): schema is PluginOption[] {
     if (!Array.isArray(schema)) return false;
@@ -34,6 +53,10 @@ function isValidPluginSchema(schema: any): schema is PluginOption[] {
 }
 
 export const settingsAPI = {
+    getSharedKeyOwners: async () => {
+        const saved = await ipcRenderer.invoke(ENHANCED_PLUGINS_API.GET_SETTING, "dxbi", "veraBorrowedKey").catch(() => null);
+        return sharedKeyOwners(saved, localStorage.getItem("profile"));
+    },
     getSetting: (pluginFileName: string, key: string) => {
         return ipcRenderer.invoke(ENHANCED_PLUGINS_API.GET_SETTING, pluginFileName, key);
     },

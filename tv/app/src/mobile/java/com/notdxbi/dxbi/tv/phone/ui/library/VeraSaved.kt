@@ -1,0 +1,336 @@
+package com.notdxbi.dxbi.tv.phone.ui.library
+
+import android.content.Context
+import com.notdxbi.dxbi.tv.Downloads
+import com.notdxbi.dxbi.tv.PlaybackBus
+import com.notdxbi.dxbi.tv.phone.Stremio
+import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting
+
+/**
+ * Vera: a finished download plays as its title's own. Play, Resume, an episode, Continue Watching and the
+ * Downloads screen start it through Stremio's player screen (the plugin's phone.veraSavedLink, vera/patch.mjs
+ * section 28), as any stream starts, so the time watched goes to the title: Continue Watching, the watched
+ * marks, Library's "In progress" and Watch stats follow it, and Stremio keeps it for the other devices (when
+ * there's no internet, once there is). The player reads the file from the phone (PhonePlayer: its address is
+ * a finished download's), and Up next is the next episode's download when the phone has it.
+ * When the page can't start it (it hasn't loaded, no addon gives the title's details, or the player doesn't
+ * open), the download plays on its own as before; where it was left is kept (leftAlone) and told to the page
+ * once it's ready: its player link opens without a player and "closes" at once at that place (report), so the
+ * page records it as it records any stream (Continue Watching, the watched mark).
+ */
+object VeraSaved {
+    /** The app's Stremio (set by PhoneApp) */
+    @Volatile
+    var stremio: Stremio? = null
+        private set
+
+    private val scope = MainScope()
+    private var waitingForPage = 0
+    private var pageEnded = false
+
+    /** The requested route ended before opening a player. Keep the cover while the local file takes over. */
+    fun pageFailed(startingToken: Int): Boolean {
+        if (startingToken <= 0 || startingToken != waitingForPage) return false
+        pageEnded = true
+        return true
+    }
+
+    /** The finished download of this film or episode, if there is one */
+    fun of(metaId: String, videoId: String?): Downloads.Item? = Downloads.find(metaId, videoId ?: metaId)?.takeIf { it.done }
+
+    /**
+     * The episodes saved after [item], in order, each the very next one: the next number in its season, or the
+     * next season's first (at most 20). The plugin keeps a next season's first only when the title's episodes
+     * say the one before ends its season.
+     */
+    fun following(item: Downloads.Item): List<Downloads.Item> {
+        val out = mutableListOf<Downloads.Item>()
+        var at = item
+        while (out.size < 20) {
+            val s = at.season ?: break
+            val n = at.number ?: break
+            val all = Downloads.items.value.filter { it.done && it.metaId == at.metaId }
+            val next = all.firstOrNull { it.season == s && it.number == n + 1 } ?: all.firstOrNull { it.season == s + 1 && it.number == 1 } ?: break
+            if (next.id == item.id || out.any { it.id == next.id }) break
+            out += next
+            at = next
+        }
+        return out
+    }
+
+    private fun withViewer(item: Downloads.Item, who: String?): Downloads.Item {
+        if (who.isNullOrEmpty()) return item
+        val tagged = JSONObject(item.stream.toString()).put("viewer", who)
+        return Downloads.Item(item.id, tagged, item.state, item.percent, item.bytes, item.total, item.stopped, item.watchedAt)
+    }
+
+    fun play(context: Context, item: Downloads.Item, fromStart: Boolean = false) {
+        val app = context.applicationContext
+        val s = stremio
+        val lastPrefs = who(app)
+        val startedAccount = currentAccount(s)
+        val startedViewer = s?.viewer?.value?.id
+        val who = startedViewer ?: lastPrefs.getString("last", null)
+        val isKids = s?.viewer?.value?.kids ?: lastPrefs.getBoolean("lastKids", false)
+        val scoped = withViewer(item, who)
+        val label = "Starting your download"
+        fun playOffline(startingToken: Int) {
+            Downloads.play(context, scoped, fromStart, startingToken)
+        }
+        // (P0-A #7: what the download was stored as when it was saved; one saved before P0-A is "legacy")
+        val stored = VeraPlayAnswer.storedOf(item.stream)
+        if (s == null || !item.done || item.metaId.isEmpty() || item.type.isEmpty()) {
+            if (isKids) { VeraNotice.say(app, "This title isn't allowed on a kids profile."); return }
+            // (no page to ask: 18+ unknown, so off; only a download stored clean plays on its own)
+            when (val out = VeraPlayAnswer.savedOutcome(adultOn = false, stored = stored, answer = VeraPlayAnswer.Missing)) {
+                VeraPlayAnswer.Saved.PlayOffline -> playOffline(VeraStarting.begin(label, instant = true))
+                is VeraPlayAnswer.Saved.Block -> VeraNotice.say(app, out.message)
+                VeraPlayAnswer.Saved.Verify -> VeraNotice.say(app, VeraPlayAnswer.VERIFY_MESSAGE)
+                is VeraPlayAnswer.Saved.PlayOnline -> Unit
+            }
+            return
+        }
+        fun stale(): Boolean {
+            val curViewer = s.viewer.value?.id
+            if (startedViewer != null && curViewer != who) return true
+            if (curViewer != null && curViewer != who) return true
+            if (startedAccount != null && currentAccount(s) != startedAccount) return true
+            return false
+        }
+        // (the page may still be starting: Stremio.veraSavedLink waits up to 20 s for it, except with no network,
+        // where a page that isn't up won't be soon: it plays on its own at once, and is told to the page later)
+        val token = VeraStarting.begin(label)
+        scope.launch {
+            if (isKids) {
+                val allowed = runCatching {
+                    s.veraCallForViewer(who, "phone.veraDecide", item.type, item.metaId) as? Boolean
+                }.getOrNull() == true
+                if (!VeraStarting.isCurrent(token)) return@launch
+                if (!allowed || stale()) {
+                    VeraStarting.end()
+                    if (!stale()) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            VeraNotice.say(app, "This title isn't allowed on a kids profile.")
+                        }
+                    }
+                    return@launch
+                }
+            }
+            // (a replay handing over right now finishes first, a few seconds at most: the page has one player
+            // link at a time, and the replay's must never become a player, nor this play be taken for it)
+            for (i in 0 until 80) {
+                if (replaying == null) break
+                delay(250)
+            }
+            if (!VeraStarting.isCurrent(token)) return@launch
+            if (stale()) { VeraStarting.end(); return@launch }
+            val saved = s.veraSavedLink(scoped.stream, JSONArray(following(item).map { withViewer(it, who).stream }), wait = online(app), veraViewer = who)
+            val answer = saved.answer
+            // (P0-A: a download saved before P0-A takes the class the page found for its title online, so it plays
+            // offline later as one stored then would; never from a title that wasn't found. AdultSafetySpec reclassify)
+            val nowStored = Downloads.reclassify(app, item, saved.found)
+            if (!VeraStarting.isCurrent(token)) return@launch
+            if (stale()) { VeraStarting.end(); return@launch }
+            // (P0-A #7: the page's refusal stops it; with no answer or a title that couldn't be checked, the file plays on
+            // its own only when it was stored clean, or with 18+ on now. AdultSafetySpec.lean savedOutcome)
+            val link = when (val out = VeraPlayAnswer.savedOutcome(s.veraAdultOn(who), nowStored, answer)) {
+                is VeraPlayAnswer.Saved.PlayOnline -> out.link
+                VeraPlayAnswer.Saved.PlayOffline -> {
+                    if (!isKids) playOffline(token) else VeraStarting.end()
+                    return@launch
+                }
+                is VeraPlayAnswer.Saved.Block -> {
+                    VeraStarting.end()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { VeraNotice.say(app, out.message) }
+                    return@launch
+                }
+                VeraPlayAnswer.Saved.Verify -> {
+                    VeraStarting.end()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { VeraNotice.say(app, VeraPlayAnswer.VERIFY_MESSAGE) }
+                    return@launch
+                }
+            }
+            waitingForPage = token
+            pageEnded = false
+            try {
+                if (!s.veraPlayLink(link, who, fromStart, nextToken = token)) pageFailed(token)
+                // Let the page hand the stream over with subtitles and skips. After 15 s, play the file directly.
+                for (attempt in 0 until 60) {
+                    if (waitingForPage == token && pageEnded) break
+                    delay(250)
+                    if (!VeraStarting.isCurrent(token)) return@launch
+                    if (stale()) { VeraStarting.end(); return@launch }
+                }
+            } finally {
+                if (waitingForPage == token) waitingForPage = 0
+            }
+            if (!VeraStarting.isCurrent(token)) return@launch
+            if (stale()) { VeraStarting.end(); return@launch }
+            if (!isKids) {
+                // Invalidate the page's launch before falling back, keeping the existing cover visible.
+                val offlineToken = VeraStarting.begin(label, instant = true)
+                VeraStarting.onCancel?.invoke(token)
+                playOffline(offlineToken)
+            } else VeraStarting.end()
+        }
+    }
+
+    private fun online(context: Context): Boolean = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }.getOrDefault(true)
+
+    // ---------------------------------------------------------------------------------------------
+    // Played on its own: told to the page later
+
+    private fun alone(context: Context) = context.applicationContext.getSharedPreferences("vera-saved-alone", Context.MODE_PRIVATE)
+    private fun who(context: Context) = context.applicationContext.getSharedPreferences("vera-saved-who", Context.MODE_PRIVATE)
+    private fun currentAccount(s: Stremio?): String? = s?.account?.value?.accountKey?.takeIf { it.isNotEmpty() }
+    private fun matchesAccount(recAcct: String, s: Stremio?): Boolean =
+        com.notdxbi.dxbi.tv.phone.veraStartupMatchesAccount(recAcct, s?.account?.value)
+
+    /** Clears pending offline replay records and cached last viewer/account on sign-out or account switch (REV 88). */
+    fun onSignOut(context: Context) {
+        val app = context.applicationContext
+        // Mark any in-flight replay cancelled instead of nulling so report() still intercepts the hand-off and prevents PhonePlayer opening on SignInScreen
+        replaying?.cancelled = true
+        // (whether the last profile was a kids one stays: signed out, or before the next profile is on, the
+        // downloads are still a kids profile's until a grown-up's profile is chosen)
+        val kids = who(app).getBoolean("lastKids", false)
+        val edit = who(app).edit().clear()
+        if (kids) edit.putBoolean("lastKids", true)
+        edit.apply()
+        alone(app).edit().clear().apply()
+    }
+
+    /** Whether the last profile this phone had on was a kids one (kept across sign-out: see [onSignOut]) */
+    fun lastKids(context: Context): Boolean = who(context).getBoolean("lastKids", false)
+
+    /** Records the active signed-in account immediately after a direct account switch clears prior state (REV 88). */
+    fun noteAccount(context: Context, account: String) {
+        if (account.isNotEmpty()) who(context.applicationContext).edit().putString("lastAccount", account).apply()
+    }
+
+    /**
+     * PhonePlayer: a download playing on its own was left here. Kept, with its stream (the download may be
+     * deleted before the page is ready: Delete watched), until the page has it. Whose it is: the profile on, or
+     * (the page not ready) the last one this phone had on; neither known, it's kept and never told to anyone.
+     * Scoped by account and profile so two accounts or profiles watching the same download never cross-contaminate.
+     */
+    fun leftAlone(context: Context, id: String, stream: JSONObject, positionMs: Long, durationMs: Long, ended: Boolean, creditsAt: Double = 0.0, atZero: Boolean = false) {
+        val prefs = who(context)
+        val account = currentAccount(stremio) ?: prefs.getString("lastAccount", null)
+        val viewer = stremio?.viewer?.value?.id ?: prefs.getString("last", null)
+        val o = JSONObject().put("stream", stream).put("pos", positionMs).put("dur", durationMs).put("ended", ended)
+            .put("creditsAt", if (creditsAt > 0.0 && creditsAt.isFinite()) creditsAt else 0.0)
+            // (Vera, REV 140: brought back to 0:00 after it played: told to the page, so Stremio forgets the old place)
+            .put("atZero", atZero)
+            .put("account", account ?: JSONObject.NULL)
+            .put("viewer", viewer ?: JSONObject.NULL).put("id", id)
+        alone(context).edit().putString("${account ?: "?"}|${viewer ?: "?"}|$id", o.toString()).apply()
+    }
+
+    /** What's being told to the page now: its stream's address, where it was left, and whose it is */
+    private class Replay(val url: String, val rec: JSONObject, val viewer: String) {
+        val id = java.util.UUID.randomUUID().toString()
+        // (true recorded, false refused when another profile came on, null still waiting)
+        @Volatile var recorded: Boolean? = null
+        @Volatile var cancelled: Boolean = false
+    }
+
+    @Volatile
+    private var replaying: Replay? = null
+
+    /** PhoneApp: once the page is ready (now or later, every 30 s), what played on its own is told to it */
+    suspend fun runReplays(context: Context, s: Stremio) = coroutineScope {
+        val app = context.applicationContext
+        stremio = s
+        try {
+            // (the last account and profile this phone had on: whose a download played before the page was ready is, and whether it was a kids profile)
+            launch { s.viewer.collect { v -> v?.id?.let { who(app).edit().putString("last", it).putBoolean("lastKids", v.kids).apply() } } }
+            launch { s.account.collect { a -> a?.accountKey?.takeIf { it.isNotEmpty() }?.let { who(app).edit().putString("lastAccount", it).apply() } } }
+            while (true) {
+                s.engine.ready.first { it }
+                replayAll(app, s)
+                delay(30_000)
+            }
+        } finally {
+            if (stremio === s) stremio = null
+        }
+    }
+
+    /** Nothing playing or starting, and the page ready: a replay may run */
+    private fun quiet(s: Stremio) = stremio === s && s.engine.ready.value && PlaybackBus.activePlayback == null &&
+        PlaybackBus.player == null && !PlaybackBus.hasTransition() && VeraStarting.text.value == null
+
+    private suspend fun replayAll(app: Context, s: Stremio) {
+        val acct = currentAccount(s) ?: return
+        val prefs = alone(app)
+        for (key in prefs.all.keys.toList()) {
+            if (!quiet(s) || currentAccount(s) != acct) return
+            val rec = prefs.getString(key, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val stream = rec?.optJSONObject("stream")
+            val url = stream?.optString("url").orEmpty()
+            if (rec == null || stream == null || url.isEmpty()) {
+                android.util.Log.w("VeraSaved", "dropping an unreadable record $key")
+                prefs.edit().remove(key).apply()
+                continue
+            }
+            // (whose it is must be known and match both the signed-in account and the active profile; fail closed on missing account)
+            val recAcct = rec.optString("account").takeIf { !rec.isNull("account") && it.isNotEmpty() } ?: continue
+            if (!matchesAccount(recAcct, s)) continue
+            val whose = rec.optString("viewer").takeIf { !rec.isNull("viewer") && it.isNotEmpty() } ?: continue
+            if (whose != s.viewer.value?.id) continue
+            // (only a link the page gave now replays it; a refusal or no answer leaves it for later)
+            val link = (s.veraSavedLink(stream, JSONArray(), veraViewer = whose).answer as? VeraPlayAnswer.Link)?.link ?: continue
+            // (asked again after the lookup: something may have started, or another profile/account come on, meanwhile)
+            if (!quiet(s) || whose != s.viewer.value?.id || currentAccount(s) != acct) return
+            val replay = Replay(url, rec, whose)
+            replaying = replay
+            try {
+                if (!s.veraPlayLink(link, whose, savedReplay = replay.id)) return
+                for (i in 0 until 80) {
+                    delay(250)
+                    if (replay.recorded != null) break
+                }
+            } finally {
+                if (replaying === replay) replaying = null
+            }
+            if (replay.recorded == true) {
+                prefs.edit().remove(key).apply()
+                android.util.Log.i("VeraSaved", "told the page where $key was left (${rec.optLong("pos")} ms, ended ${rec.optBoolean("ended")})")
+            }
+        }
+    }
+
+    /**
+     * Replay a download's progress only while its account, profile and playback slot are still available.
+     */
+    fun report(json: String, reject: (String) -> Unit): Boolean {
+        val handed = runCatching { JSONObject(json) }.getOrNull() ?: return false
+        val replayId = handed.optString("veraSavedReplay").takeIf { it.isNotEmpty() } ?: return false
+        val id = handed.optString("playbackId")
+        val r = replaying?.takeIf { it.id == replayId }
+        val s = stremio
+        if (r == null || r.cancelled || s == null || !quiet(s) || id.isEmpty() ||
+            !matchesAccount(r.rec.optString("account"), s) || s.viewer.value?.id != r.viewer ||
+            handed.optString("viewer") != r.viewer || handed.optString("url") != r.url) {
+            r?.recorded = false
+            reject(id)
+            return true
+        }
+        PlaybackBus.started(json)
+        r.recorded = PlaybackBus.closed(r.rec.optLong("pos"), r.rec.optLong("dur"), r.rec.optBoolean("ended"), null,
+            playbackId = id, creditsAt = r.rec.optDouble("creditsAt", 0.0), veraAtZero = r.rec.optBoolean("atZero"))
+        return true
+    }
+}

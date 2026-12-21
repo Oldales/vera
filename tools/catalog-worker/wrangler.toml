@@ -1,0 +1,105 @@
+name = "vera-catalog"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+# To enable Cloudflare edge caching (`caches.default`), attach a custom route on a proxied zone:
+# routes = [{ pattern = "catalog.example.com/*", zone_name = "example.com" }]
+# On *.workers.dev, isolate-local LRU caching still keeps /v1/meta and hot presets fast.
+
+# Create with: npx wrangler d1 create vera-catalog
+[[d1_databases]]
+binding = "DB"
+database_name = "vera-catalog"
+database_id = "263df4d2-ccb4-4663-bc52-433e90b1bc67"
+
+# Create with: npx wrangler r2 bucket create vera-catalog-blobs
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "vera-catalog-blobs"
+
+# Layer 3, vector search (README.md, "Vector search"). Setting any flag to "0" is the instant rollback
+# (answers {"ok":false,"reason":"disabled"} or omits semantic neighbours) and needs no new index.
+[vars]
+VECTOR_MOODS = "1"
+SEMANTIC_NEIGHBORS = "1"
+VECTOR_FOR_YOU = "1"
+# Mood descriptions embedded per UTC day, for everyone together.
+VECTOR_DAILY_CAP = "2000"
+
+# vectors/active.json in R2 says which slot, a or b, is live: a switch of generation needs no deploy.
+[ai]
+binding = "AI"
+
+[[vectorize]]
+binding = "VEC_TITLES_A"
+index_name = "vera-titles-g2-a"
+
+[[vectorize]]
+binding = "VEC_TITLES_B"
+index_name = "vera-titles-g2-b"
+
+[[ratelimits]]
+name = "IP_LIMIT"
+namespace_id = "2201"
+simple = { limit = 120, period = 60 }
+
+# Mood descriptions, on top of IP_LIMIT. Without this binding the route stays shut.
+[[ratelimits]]
+name = "MOOD_LIMIT"
+namespace_id = "2202"
+simple = { limit = 10, period = 60 }
+
+# For You taste-centroid search, fail-closed on top of IP_LIMIT.
+[[ratelimits]]
+name = "FOR_YOU_LIMIT"
+namespace_id = "2206"
+simple = { limit = 15, period = 60 }
+
+# Android beta runs on its own origin so pre-release Worker changes can be tested in isolation.
+[env.beta]
+name = "vera-catalog-beta"
+workers_dev = true
+
+[env.beta.vars]
+BETA_ONLY = "1"
+VECTOR_MOODS = "1"
+SEMANTIC_NEIGHBORS = "1"
+VECTOR_FOR_YOU = "1"
+VECTOR_DAILY_CAP = "2000"
+
+[[env.beta.d1_databases]]
+binding = "DB"
+database_name = "vera-catalog"
+database_id = "263df4d2-ccb4-4663-bc52-433e90b1bc67"
+
+[[env.beta.r2_buckets]]
+binding = "BLOBS"
+bucket_name = "vera-catalog-blobs"
+
+[env.beta.ai]
+binding = "AI"
+
+[[env.beta.vectorize]]
+binding = "VEC_TITLES_A"
+index_name = "vera-titles-g2-a"
+
+[[env.beta.vectorize]]
+binding = "VEC_TITLES_B"
+index_name = "vera-titles-g2-b"
+
+[[env.beta.ratelimits]]
+name = "IP_LIMIT"
+namespace_id = "2203"
+simple = { limit = 120, period = 60 }
+
+[[env.beta.ratelimits]]
+name = "MOOD_LIMIT"
+namespace_id = "2204"
+simple = { limit = 10, period = 60 }
+
+# For You taste-centroid search, fail-closed on top of IP_LIMIT.
+[[env.beta.ratelimits]]
+name = "FOR_YOU_LIMIT"
+namespace_id = "2205"
+simple = { limit = 15, period = 60 }

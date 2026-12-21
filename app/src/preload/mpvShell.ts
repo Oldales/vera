@@ -212,8 +212,29 @@ function mainWorld(): void {
     };
 
     // Kept in the player screen while it's open (Stremio's mpv player has no <video> of its own)
+    let inPlayerRoute = false;
+    let proxyObserver: MutationObserver | null = null;
+    let observingBody = false;
+    const syncProxyObserver = (onPlayerRoute: boolean) => {
+        if (!proxyObserver || !document.body) return;
+        if (onPlayerRoute && !observingBody) {
+            proxyObserver.observe(document.body, { childList: true, subtree: true });
+            observingBody = true;
+        } else if (!onPlayerRoute && observingBody) {
+            proxyObserver.disconnect();
+            observingBody = false;
+        }
+    };
     const keepProxy = () => {
-        const container = location.hash.startsWith("#/player") ? document.querySelector('[class*="player-container"]') : null;
+        const onPlayerRoute = location.hash.startsWith("#/player");
+        syncProxyObserver(onPlayerRoute);
+        if (onPlayerRoute && !inPlayerRoute) {
+            inPlayerRoute = true;
+            send("dxbi-warm", null);
+        } else if (!onPlayerRoute) {
+            inPlayerRoute = false;
+        }
+        const container = onPlayerRoute ? document.querySelector('[class*="player-container"]') : null;
         if (!container) {
             if (proxy) { proxy.remove(); proxy = null; }
             return;
@@ -253,11 +274,23 @@ function mainWorld(): void {
             document.documentElement.toggleAttribute("data-dx-mpv-showing", on);
         };
         new MutationObserver(showing).observe(document.body, { attributes: true, attributeFilter: ["style"] });
-        new MutationObserver(keepProxy).observe(document.body, { childList: true, subtree: true });
+        proxyObserver = new MutationObserver(keepProxy);
+        observingBody = false;
         showing();
         keepProxy();
     };
     addEventListener("hashchange", keepProxy);
+    addEventListener("popstate", keepProxy);
+    for (const method of ["pushState", "replaceState"] as const) {
+        const orig = history[method];
+        if (typeof orig === "function") {
+            history[method] = function (this: History, ...args: Parameters<History["pushState"]>) {
+                const ret = orig.apply(this, args);
+                try { keepProxy(); } catch (err) { console.warn("[mpvShell] keepProxy failed:", err); }
+                return ret;
+            } as History[typeof method];
+        }
+    }
     addEventListener("DOMContentLoaded", start);
     const until = setInterval(() => { start(); if (setUpIn === document) clearInterval(until); }, 250);
 }

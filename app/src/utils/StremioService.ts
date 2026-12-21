@@ -458,8 +458,22 @@ class StremioService {
         return null;
     }
     
+    private static async probeLocalServerSettings(timeoutMs = 150): Promise<boolean> {
+        try {
+            const res = await fetch("http://127.0.0.1:11470/settings", { signal: AbortSignal.timeout(timeoutMs) });
+            if (!res.ok) return false;
+            const json: any = await res.json().catch(() => null);
+            return !!(json && typeof json === "object" && "values" in json);
+        } catch {
+            return false;
+        }
+    }
+
     public static async isProcessRunning(): Promise<boolean> {
         try {
+            // Fast path (~1 ms when running; capped at 150 ms if refused/unreachable): verify Stremio's
+            // own /settings endpoint before falling back to spawning tasklist.exe / pgrep.
+            if (await this.probeLocalServerSettings()) return true;
             switch (process.platform) {
 
                 case "win32": 

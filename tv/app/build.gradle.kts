@@ -1,4 +1,24 @@
+import com.android.build.api.artifact.SingleArtifact
+import com.android.build.api.variant.FilterConfiguration
+import java.io.File
 import java.util.Properties
+import javax.inject.Inject
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -6,35 +26,56 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// The TV app shares dx.bi's version number: it's read from the plugin at the repository root
-val pluginFile = rootProject.file("../dxbi.plugin.js")
-val dxbiVersion = Regex("""@version\s+([\d.]+)""").find(pluginFile.readText())!!.groupValues[1]
-val versionParts = dxbiVersion.split(".").map { it.toInt() }
-
 // Release signing: tv/keystore.properties (not in git) or the DXBI_TV_KEYSTORE* environment variables in CI
+val keystoreFile = rootProject.layout.projectDirectory.file("keystore.properties")
 val keystoreProps = Properties().apply {
-    val f = rootProject.file("keystore.properties")
-    if (f.exists()) f.inputStream().use { load(it) }
+    val raw = providers.fileContents(keystoreFile).asText.orNull
+    if (raw != null) load(raw.reader())
 }
-fun signingValue(key: String, env: String): String? = keystoreProps.getProperty(key) ?: System.getenv(env)
+fun signingValue(key: String, env: String): String? =
+    keystoreProps.getProperty(key) ?: providers.environmentVariable(env).orNull
+
+// Beta builds (.-PveraBetaBuild=<run_number>, optional -PveraBetaName="...") configure mobileRelease and tvRelease natively in Gradle
+val betaBuild = providers.gradleProperty("veraBetaBuild").orNull?.trim()?.takeIf { it.isNotEmpty() }
+if (betaBuild != null) {
+    require(betaBuild.all { it.isDigit() }) { "veraBetaBuild must be digits, got '$betaBuild'" }
+}
+val betaCode = betaBuild?.let { b ->
+    val code = 1_000_000_000L + b.toLong()
+    require(code <= 2_100_000_000L) { "veraBetaBuild too large for Android versionCode: $b" }
+    code.toInt()
+}
+val betaAppName = providers.gradleProperty("veraBetaName").orNull?.trim()?.takeIf { it.isNotEmpty() } ?: "Vera Beta"
+val betaTvAppName = providers.gradleProperty("veraBetaTvName").orNull?.trim()?.takeIf { it.isNotEmpty() } ?: "Vera TV Beta"
+val previewAppName = providers.gradleProperty("veraPreviewName").orNull?.trim()?.takeIf { it.isNotEmpty() }
+val previewAppId = providers.gradleProperty("veraPreviewAppId").orNull?.trim()?.takeIf { it.isNotEmpty() }
+// Main releases always use full R8 optimization (proguard-android-optimize.txt). Local preview and beta CI
+// builds default to proguard-android.txt for faster iteration; pass -PveraR8Optimize=true for full R8 parity.
+val forceR8Optimize = providers.gradleProperty("veraR8Optimize").orNull?.trim()?.lowercase() in setOf("1", "true", "yes")
+val releaseUseR8Optimize = betaBuild == null || forceR8Optimize
 
 // Where the app looks for its updates: the repository it was built from (GitHub Actions says which), so
 // a fork's TVs follow the fork's own releases rather than being offered builds signed with another key
-val updateRepo = System.getenv("DXBI_UPDATE_REPO") ?: System.getenv("GITHUB_REPOSITORY") ?: "notdxbi/dxbi-stremio"
+val updateRepo = "Oldales/vera"
 
 android {
     namespace = "com.notdxbi.dxbi.tv"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.notdxbi.dxbi.tv"
+        applicationId = "com.oldales.vera.tv"
         minSdk = 24
         targetSdk = 35
-        versionName = dxbiVersion
-        versionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
+        resourceConfigurations += listOf("en")
+        // Vera's version (dx.bi X.Y.Z with Vera revision R is X.Y.(Z*100+R)); the code counts up with it
+        versionName = "2.38.616"
+        versionCode = 2380616
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         // Released builds keep themselves current; test builds run the plugin they were built with
         buildConfigField("boolean", "SELF_UPDATE", "true")
+        buildConfigField("boolean", "IS_BETA", "false")
+        buildConfigField("boolean", "DEV_GALLERY", "false")
+        resValue("string", "app_name", "Vera")
     }
 
     // Two apps from this code, each released and updated on its own:
@@ -45,13 +86,13 @@ android {
         create("tv") {
             dimension = "device"
             buildConfigField("boolean", "PHONE_UI", "false")
-            buildConfigField("String", "APK_NAME", "\"dxbi-tv.apk\"")
+            buildConfigField("String", "APK_NAME", "\"Vera-TV.apk\"")
         }
         create("mobile") {
             dimension = "device"
-            applicationId = "com.notdxbi.dxbi.mobile"
+            applicationId = "com.oldales.vera"
             buildConfigField("boolean", "PHONE_UI", "true")
-            buildConfigField("String", "APK_NAME", "\"dxbi-mobile.apk\"")
+            buildConfigField("String", "APK_NAME", "\"Vera-Android.apk\"")
             proguardFiles("proguard-mobile.pro")
         }
     }
@@ -62,11 +103,20 @@ android {
         compose = true
     }
 
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a")
+            isUniversalApk = true
+        }
+    }
+
     signingConfigs {
         create("release") {
             val store = signingValue("storeFile", "DXBI_TV_KEYSTORE")
             if (store != null) {
-                storeFile = rootProject.file(store)
+                storeFile = File(store).let { if (it.isAbsolute) it else rootProject.layout.projectDirectory.file(store).asFile }
                 storePassword = signingValue("storePassword", "DXBI_TV_KEYSTORE_PASSWORD")
                 keyAlias = signingValue("keyAlias", "DXBI_TV_KEY_ALIAS")
                 keyPassword = signingValue("keyPassword", "DXBI_TV_KEY_PASSWORD")
@@ -76,26 +126,35 @@ android {
 
     buildTypes {
         debug {
-            // the emulator is x86
-            ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
+            buildConfigField("boolean", "DEV_GALLERY", "true")
+            // Every debug build (phone and TV) runs the plugin it was built with: no release checks
+            // (a TV debug build on an emulator logged "Update check: no release response" over and over)
+            buildConfigField("boolean", "SELF_UPDATE", "false")
         }
         release {
-            // TVs and sticks are ARM: only those copies of the torrent engine (about 14 MB each)
-            ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            proguardFiles(
+                getDefaultProguardFile(if (releaseUseR8Optimize) "proguard-android-optimize.txt" else "proguard-android.txt"),
+                "proguard-rules.pro",
+            )
             if (signingValue("storeFile", "DXBI_TV_KEYSTORE") != null) signingConfig = signingConfigs.getByName("release")
         }
-        // A release build to test on a phone: as fast as a release (shrunk, optimised, not debuggable),
-        // signed with the debug key and installed beside the released app like a debug build
+        // A shrunk, non-debuggable test build signed with the debug key and installed beside the released app.
+        // Uses proguard-android.txt by default for faster iteration; pass -PveraR8Optimize=true for full release-parity R8.
         create("preview") {
             initWith(getByName("release"))
+            proguardFiles.clear()
+            proguardFiles(
+                getDefaultProguardFile(if (forceR8Optimize) "proguard-android-optimize.txt" else "proguard-android.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.getByName("debug")
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-preview"
             matchingFallbacks += "release"
             buildConfigField("boolean", "SELF_UPDATE", "false")
+            buildConfigField("boolean", "DEV_GALLERY", "true")
         }
     }
 
@@ -103,63 +162,221 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 
     // The torrent engine's native code compressed in the APK: a smaller download for updates
     packaging {
         jniLibs { useLegacyPackaging = true }
     }
 
-    // The built-in dx.bi plugin is the one at the repository root, copied in at build time
-    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/dxbiAssets"))
+    val forwardedUnitProps = listOf("vera.searchSetReport", "vera.searchSetSave", "vera.searchSetDir", "vera.fixturesDir", "vera.heroSimDir")
+        .mapNotNull { key -> providers.systemProperty(key).orNull?.let { key to it } }
+    testOptions {
+        unitTests.all { test ->
+            for ((key, value) in forwardedUnitProps) test.systemProperty(key, value)
+            // The data files the tests read (search set answers/baseline, shared fixtures): editing one reruns
+            // the tests instead of reporting UP-TO-DATE. (Relative paths resolve from tv/app, the tests' own
+            // working directory, as the tests resolve them.)
+            for ((key, default, name) in listOf(
+                Triple("vera.searchSetDir", "../../vera/test/search-set", "veraSearchSet"),
+                Triple("vera.fixturesDir", "../../vera/test/fixtures", "veraFixtures"),
+            )) {
+                val dir = project.file(forwardedUnitProps.firstOrNull { it.first == key }?.second ?: default)
+                test.inputs.dir(dir).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName(name).optional()
+            }
+            if (forwardedUnitProps.any { (k, v) -> k == "vera.searchSetReport" && v.trim().lowercase() in setOf("1", "true", "yes") }) {
+                test.testLogging.showStandardStreams = true
+            }
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+abstract class BundleVeraAssetsTask @Inject constructor(
+    private val execOps: ExecOperations,
+) : DefaultTask() {
+    @get:Internal
+    abstract val workingDir: DirectoryProperty
+
+    @get:Input
+    abstract val targetName: Property<String>
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val scriptFile: RegularFileProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceInputs: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun run() {
+        val outDir = outputDir.get().asFile
+        outDir.deleteRecursively()
+        outDir.mkdirs()
+        val repoDir = workingDir.get().asFile
+        val scriptPath = scriptFile.get().asFile.absolutePath
+        val target = targetName.get()
+        execOps.exec {
+            workingDir(repoDir)
+            commandLine("node", scriptPath, "--target", target, "--out", outDir.absolutePath)
+        }
+    }
+}
+
+abstract class StampBetaManifestVersionTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val mergedManifest: RegularFileProperty
+
+    @get:Input
+    abstract val versionName: Property<String>
+
+    @get:Input
+    abstract val versionCode: Property<Int>
+
+    @get:OutputFile
+    abstract val updatedManifest: RegularFileProperty
+
+    @TaskAction
+    fun run() {
+        val raw = mergedManifest.get().asFile.readText()
+        val manifestTag = Regex("""<manifest\b[^>]*>""")
+        val match = manifestTag.find(raw) ?: error("Missing <manifest> element in merged manifest")
+        val header = match.value
+        val codeRe = Regex("""android:versionCode="[^"]*"""")
+        val nameRe = Regex("""android:versionName="[^"]*"""")
+        require(codeRe.containsMatchIn(header)) { "Missing android:versionCode on <manifest>" }
+        require(nameRe.containsMatchIn(header)) { "Missing android:versionName on <manifest>" }
+        val updatedHeader = header
+            .replaceFirst(codeRe, """android:versionCode="${versionCode.get()}"""")
+            .replaceFirst(nameRe, """android:versionName="${versionName.get()}"""")
+        val out = raw.substring(0, match.range.first) + updatedHeader + raw.substring(match.range.last + 1)
+        updatedManifest.get().asFile.writeText(out)
+    }
 }
 
 androidComponents {
+    val baseVersionName = android.defaultConfig.versionName ?: error("defaultConfig.versionName missing")
+    val repoDir = rootProject.layout.projectDirectory.dir("..")
+    onVariants(selector().all()) { variant ->
+        val flavor = variant.flavorName ?: error("Expected product flavor on variant ${variant.name}")
+        val capName = variant.name.replaceFirstChar { it.uppercase() }
+        val bundleTask = tasks.register("bundle${capName}VeraAssets", BundleVeraAssetsTask::class.java) {
+            targetName.set(flavor)
+            workingDir.set(repoDir)
+            scriptFile.set(repoDir.file("vera/build-bundles.mjs"))
+            sourceInputs.from(
+                repoDir.file("dxbi.plugin.js"),
+                layout.projectDirectory.file("src/main/assets/dxbi-tv.js"),
+                repoDir.dir("vera/bridge"),
+                repoDir.dir("vera/core"),
+                repoDir.dir("vera/party"),
+                repoDir.file("vera/UPSTREAM"),
+                repoDir.file("vera/REV"),
+                repoDir.file("package.json"),
+                repoDir.file("package-lock.json"),
+            )
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(bundleTask, BundleVeraAssetsTask::outputDir)
+    }
     // The phone app's test builds install next to its released copy (a different key can't replace it),
     // with their own data, and run the plugin they were built with (a released one fetched over it would
     // hide the work being tested). dx.bi TV's test builds stay as they were.
     onVariants(selector().withFlavor("device" to "mobile").withBuildType("debug")) { variant ->
-        variant.applicationId.set("com.notdxbi.dxbi.mobile.dev")
-        variant.buildConfigFields.put("SELF_UPDATE", com.android.build.api.variant.BuildConfigField("boolean", "false", null))
-        variant.outputs.forEach { it.versionName.set("$dxbiVersion-dev") }
+        variant.applicationId.set("com.oldales.vera.dev")
+        variant.buildConfigFields!!.put("SELF_UPDATE", com.android.build.api.variant.BuildConfigField("boolean", "false", null))
+        variant.outputs.forEach { it.versionName.set("2.38.616") }
+    }
+    if (betaBuild != null) {
+        // Stamp beta versionCode/versionName into the merged manifest rather than variant.outputs so
+        // BuildConfig.java stays constant across beta build numbers and Kotlin/Java/ART tasks hit the build cache.
+        fun registerBetaManifestVersion(variant: com.android.build.api.variant.ApplicationVariant) {
+            val capName = variant.name.replaceFirstChar { it.uppercase() }
+            val stampTask = tasks.register("stamp${capName}BetaManifestVersion", StampBetaManifestVersionTask::class.java) {
+                versionName.set("$baseVersionName.$betaBuild")
+                versionCode.set(betaCode!!)
+            }
+            variant.artifacts.use(stampTask)
+                .wiredWithFiles(StampBetaManifestVersionTask::mergedManifest, StampBetaManifestVersionTask::updatedManifest)
+                .toTransform(SingleArtifact.MERGED_MANIFEST)
+        }
+        onVariants(selector().withFlavor("device" to "mobile").withBuildType("release")) { variant ->
+            variant.applicationId.set("com.oldales.vera.beta")
+            variant.buildConfigFields!!.put("IS_BETA", com.android.build.api.variant.BuildConfigField("boolean", "true", null))
+            variant.buildConfigFields!!.put("APK_NAME", com.android.build.api.variant.BuildConfigField("String", "\"Vera-Beta.apk\"", null))
+            variant.resValues.put(
+                variant.makeResValueKey("string", "app_name"),
+                com.android.build.api.variant.ResValue(betaAppName),
+            )
+            registerBetaManifestVersion(variant)
+        }
+        // Vera TV Beta: the TV app from the same run, beside Vera TV with its own data and sign-in, updating
+        // itself from the same beta pre-releases (its own APKs there: Vera-TV-Beta*.apk)
+        onVariants(selector().withFlavor("device" to "tv").withBuildType("release")) { variant ->
+            variant.applicationId.set("com.oldales.vera.tv.beta")
+            variant.buildConfigFields!!.put("IS_BETA", com.android.build.api.variant.BuildConfigField("boolean", "true", null))
+            variant.buildConfigFields!!.put("APK_NAME", com.android.build.api.variant.BuildConfigField("String", "\"Vera-TV-Beta.apk\"", null))
+            variant.resValues.put(
+                variant.makeResValueKey("string", "app_name"),
+                com.android.build.api.variant.ResValue(betaTvAppName),
+            )
+            registerBetaManifestVersion(variant)
+        }
+    }
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.packaging.jniLibs.excludes.addAll("lib/x86/**", "lib/x86_64/**")
+    }
+    onVariants(selector().withBuildType("preview")) { variant ->
+        previewAppId?.let { variant.applicationId.set(it) }
+        previewAppName?.let {
+            variant.resValues.put(
+                variant.makeResValueKey("string", "app_name"),
+                com.android.build.api.variant.ResValue(it),
+            )
+        }
+        variant.packaging.jniLibs.excludes.addAll("lib/x86/**", "lib/x86_64/**")
+        // Local preview only needs the universal APK (works on phones and ARM-translating emulators)
+        variant.outputs
+            .filter { o -> o.filters.any { it.filterType == FilterConfiguration.FilterType.ABI } }
+            .forEach { it.enabled.set(false) }
     }
     // (the preview build is the phone app's)
     beforeVariants(selector().withFlavor("device" to "tv").withBuildType("preview")) { it.enable = false }
 }
-
-val copyPlugin by tasks.registering(Copy::class) {
-    from(pluginFile)
-    into(layout.buildDirectory.dir("generated/dxbiAssets"))
-}
-tasks.named("preBuild") { dependsOn(copyPlugin) }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.webkit:webkit:1.12.1")
     testImplementation("junit:junit:4.13.2")
-    implementation("androidx.media3:media3-exoplayer:1.5.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
-    implementation("androidx.media3:media3-exoplayer-dash:1.5.1")
-    implementation("androidx.media3:media3-ui:1.5.1")
-    implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
+    testImplementation("org.json:json:20240303")
+    implementation("androidx.media3:media3-exoplayer:1.9.4")
+    implementation("androidx.media3:media3-exoplayer-hls:1.9.4")
+    implementation("androidx.media3:media3-exoplayer-dash:1.9.4")
+    implementation("androidx.media3:media3-ui:1.9.4")
+    implementation("androidx.media3:media3-session:1.9.4")
+    implementation("androidx.media3:media3-datasource-okhttp:1.9.4")
     // Sound the device can't decode itself: most phones have no Dolby or DTS decoder, so those films
     // played silently. Jellyfin's build of Media3's FFmpeg extension; the hardware still goes first
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // Torrents played on the TV itself (no streaming server needed): libtorrent, and a small local
     // web server that hands the downloading file to the player
     implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")
     implementation("org.libtorrent4j:libtorrent4j-android-arm:2.1.0-39")
     implementation("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39")
-    implementation("org.libtorrent4j:libtorrent4j-android-x86:2.1.0-39")
-    implementation("org.libtorrent4j:libtorrent4j-android-x86_64:2.1.0-39")
+    "debugImplementation"("org.libtorrent4j:libtorrent4j-android-x86:2.1.0-39")
+    "debugImplementation"("org.libtorrent4j:libtorrent4j-android-x86_64:2.1.0-39")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     // dx.bi for phones only (the mobile flavor): dx.bi TV has none of these
-    // lock screen, headphone and picture-in-picture controls
-    "mobileImplementation"("androidx.media3:media3-session:1.5.1")
     // casting to a Chromecast or Google TV (only started when something is cast)
     "mobileImplementation"("com.google.android.gms:play-services-cast-framework:22.0.0")
     "mobileImplementation"("androidx.mediarouter:mediarouter:1.7.0")
@@ -168,16 +385,33 @@ dependencies {
     "mobileImplementation"("androidx.compose.ui:ui")
     "mobileImplementation"("androidx.compose.foundation:foundation")
     "mobileImplementation"("androidx.compose.material3:material3")
-    "mobileImplementation"("androidx.compose.material:material-icons-extended")
     "mobileImplementation"("androidx.navigation:navigation-compose:2.8.5")
+    // Vera (REV 123): Share your setup's QR code (ZXing's encoder, drawn by Compose) and scanning someone's (Google
+    // Play services' code scanner: its own camera screen, so Vera asks for no camera permission)
+    "mobileImplementation"("com.google.zxing:core:3.5.3")
+    "mobileImplementation"("com.google.android.gms:play-services-code-scanner:16.1.0")
     // the frosted tab bar: what's behind it, blurred (Android 12 and later; a tint before that)
     "mobileImplementation"("dev.chrisbanes.haze:haze:1.1.1")
     "mobileImplementation"("androidx.activity:activity-compose:1.9.3")
     "mobileImplementation"("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     "mobileImplementation"("io.coil-kt.coil3:coil-compose:3.0.4")
     "mobileImplementation"("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
-    "mobileImplementation"("androidx.compose.ui:ui-tooling-preview")
-    // (the Compose compiler wants its runtime in every build: dx.bi TV uses none of it, and its release leaves it out)
-    "tvImplementation"(platform("androidx.compose:compose-bom:2024.12.01"))
-    "tvImplementation"("androidx.compose.runtime:runtime")
+}
+
+// TV uses no Compose: exclude the Compose compiler plugin & clear its options on TV Kotlin tasks
+configurations.matching { it.name.startsWith("kotlinCompilerPluginClasspathTv") }.configureEach {
+    exclude(group = "org.jetbrains.kotlin", module = "kotlin-compose-compiler-plugin-embeddable")
+}
+gradle.projectsEvaluated {
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        if (name.startsWith("compileTv")) {
+            pluginClasspath.setFrom(emptyList<Any>())
+            pluginOptions.set(emptyList())
+        }
+    }
+}
+
+// Local preview skips vital lint for faster iteration; release builds keep full vital lint enabled.
+tasks.named { it.startsWith("lintVital") && it.endsWith("Preview") }.configureEach {
+    enabled = false
 }

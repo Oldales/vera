@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { createAccountSession } from "../vera/sync/session.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const source = readFileSync(join(root, "dxbi.plugin.js"), "utf8");
@@ -16,7 +17,7 @@ function device(list, current, library = {}) {
   const store = { get: (k, f) => (data.has(k) ? data.get(k) : f), set: (k, v) => data.set(k, v) };
   const viewers = { list: () => ({ list: list.map((id) => ({ id })) }), current: () => ({ id: current }), key: (s) => `${s}:${current}` };
   const localStorage = { getItem: (k) => (k === "library" ? JSON.stringify({ items: library }) : null) };
-  const lib = vm.runInNewContext(`${source.slice(start, end)}\nviewerLibrary`, { store, viewers, localStorage, JSON, Object, Map, Set, Array, Date, String, Promise, setTimeout, log() {}, core: () => ({}), window: {}, preview: { library: {} }, libraryWatched: {}, episodes: { index: new Map() }, scheduleSync() {} });
+  const lib = vm.runInNewContext(`${source.slice(start, end)}\nviewerLibrary`, { store, viewers, localStorage, JSON, Object, Map, Set, Array, Date, String, Promise, setTimeout, log() {}, core: () => ({}), window: {}, preview: { library: {} }, libraryWatched: {}, episodes: { index: new Map() }, scheduleSync() {}, accountSession: createAccountSession({ readAuth: () => null }) });
   return { lib, store, set: (id) => { current = id; } };
 }
 

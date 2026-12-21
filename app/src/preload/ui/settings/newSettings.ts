@@ -24,7 +24,7 @@ import { getLogger } from "../../../utils/logger";
 const logger = getLogger("NewSettings");
 
 export const PAGES = [
-    { id: "customise", label: "Customise", scope: "dx.bi on this computer" },
+    { id: "customise", label: "Customise", scope: "Vera on this computer" },
     { id: "themes", label: "Themes", scope: "Looks you can apply" },
     { id: "plugins", label: "Plugins", scope: "Add-on features" },
     { id: "about", label: "App", scope: "Updates, window and playback" },
@@ -76,14 +76,14 @@ function readClasses(): Classes {
 
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
 
-// ---- the dx.bi menu group
+// ---- the Vera menu group
 function ensureNav(c: Classes): void {
     const nav = document.querySelector(`${SETTINGS} nav[class*="menu-"]`);
     if (!nav || nav.querySelector(".dxn-group")) return;
     const groups = nav.querySelectorAll(':scope > [class*="group-"]');
     const group = document.createElement("div");
     group.className = `${c.group} dxn-group`;
-    group.innerHTML = `<div class="${c.groupLabel} dxn-group-label">dx.bi</div>` + PAGES.map(p => {
+    group.innerHTML = `<div class="${c.groupLabel} dxn-group-label">Vera</div>` + PAGES.map(p => {
         const icon = ICONS[p.id]().replace('class="icon"', `class="${c.itemIcon} dxn-icon"`);
         return `<a class="${c.item} dxn-item" data-dxn="${p.id}" href="#/settings/dxbi-${p.id}" tabindex="0">${icon}<div class="${c.itemLabel}">${p.label}</div></a>`;
     }).join("");
@@ -92,7 +92,7 @@ function ensureNav(c: Classes): void {
     if (groups.length >= 2 && help) nav.insertBefore(group, help); else nav.appendChild(group);
 }
 
-// ---- the page container that holds the four dx.bi pages
+// ---- the page container that holds the four Vera pages
 let enhanced: HTMLElement | null = null;
 
 /**
@@ -107,7 +107,7 @@ function createEnhanced(c: Classes): HTMLElement {
         const p = PAGES.find(x => x.id === id)!;
         return `<div class="${c.page} dxn-page" data-page="${id}"><div class="${c.head} dxn-head heading"><h1 class="${c.title} dxn-title">${p.label}</h1><p class="${c.scope} dxn-scope">${p.scope}</p></div></div>`;
     };
-    el.innerHTML = `<div class="dxn-label" hidden>dx.bi</div>${pageHtml("themes")}${pageHtml("plugins")}${pageHtml("about")}${pageHtml("customise")}`;
+    el.innerHTML = `<div class="dxn-label" hidden>Vera</div>${pageHtml("themes")}${pageHtml("plugins")}${pageHtml("about")}${pageHtml("customise")}`;
     return el;
 }
 
@@ -133,7 +133,7 @@ export function ensure(fill: () => void): void {
     if (enhanced.parentElement !== pane) pane.appendChild(enhanced);
     if (!built) {
         built = true;
-        try { fill(); } catch (err) { logger.error("Failed to fill dx.bi settings: " + err); }
+        try { fill(); } catch (err) { logger.error("Failed to fill Vera settings: " + err); }
         buildCustomise(enhanced.querySelector('[data-page="customise"]') as HTMLElement, classes).catch(err => logger.error("Customise page: " + err));
     }
     show(content);
@@ -171,7 +171,7 @@ async function buildCustomise(page: HTMLElement, c: Classes): Promise<void> {
     const base = "dxbi";
     const schema: PluginOption[] | null = await settingsAPI.getRegisteredSettings(base);
     if (!schema || !schema.length) {
-        page.insertAdjacentHTML("beforeend", `<p class="dxn-empty">Turn the dx.bi plugin on under <a href="#/settings/dxbi-plugins">Plugins</a> to customise it here.</p>`);
+        page.insertAdjacentHTML("beforeend", `<p class="dxn-empty">Turn the Vera plugin on under <a href="#/settings/dxbi-plugins">Plugins</a> to customise it here.</p>`);
         return;
     }
     const values: Record<string, any> = {};
@@ -179,6 +179,8 @@ async function buildCustomise(page: HTMLElement, c: Classes): Promise<void> {
         const v = await settingsAPI.getSetting(base, s.key);
         values[s.key] = v === undefined || v === null ? s.defaultValue : v;
     }));
+
+    const sharedBy = await settingsAPI.getSharedKeyOwners();
 
     const groups = new Map<string, PluginOption[]>();
     for (const s of schema) {
@@ -197,9 +199,10 @@ async function buildCustomise(page: HTMLElement, c: Classes): Promise<void> {
             return `<div class="${c.control} dxn-control is-wide"><span class="dxn-select-wrap"><select class="dxn-select" data-key="${esc(s.key)}" aria-label="${esc(s.label)}">${opts}</select></span></div>`;
         }
         const secret = /key$/i.test(s.key);
-        return `<div class="${c.control} dxn-control is-wide"><input class="dxn-input" data-key="${esc(s.key)}" type="${secret ? "password" : "text"}" value="${esc(v ?? "")}" placeholder="${esc(s.label)}" autocomplete="off" spellcheck="false" aria-label="${esc(s.label)}"></div>`;
+        const from = String(v ?? "").trim() ? "" : sharedBy[s.key];
+        return `<div class="${c.control} dxn-control is-wide"><input class="dxn-input" data-key="${esc(s.key)}" type="${secret ? "password" : "text"}" value="${esc(v ?? "")}" placeholder="${esc(from ? "Shared by " + from : s.label)}" autocomplete="off" spellcheck="false" aria-label="${esc(s.label)}"></div>`;
     };
-    let html = `<label class="dxn-search"><svg viewBox="0 0 24 24"><path d="M10 2a8 8 0 0 1 6.32 12.9l5.39 5.39-1.42 1.42-5.39-5.39A8 8 0 1 1 10 2zm0 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" style="fill: currentcolor"/></svg><input type="search" placeholder="Search dx.bi settings" aria-label="Search dx.bi settings" autocomplete="off" spellcheck="false"></label>`;
+    let html = `<label class="dxn-search"><svg viewBox="0 0 24 24"><path d="M10 2a8 8 0 0 1 6.32 12.9l5.39 5.39-1.42 1.42-5.39-5.39A8 8 0 1 1 10 2zm0 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" style="fill: currentcolor"/></svg><input type="search" placeholder="Search Vera settings" aria-label="Search Vera settings" autocomplete="off" spellcheck="false"></label>`;
     for (const [group, opts] of groups) {
         html += `<section class="${c.section} dxn-section"><div class="${c.heading}"><h2 class="${c.h2}">${esc(group)}</h2></div><div class="${c.card} dxn-card">`;
         for (const s of opts) {
@@ -208,7 +211,7 @@ async function buildCustomise(page: HTMLElement, c: Classes): Promise<void> {
         }
         html += `</div></section>`;
     }
-    html += `<p class="dxn-none">No dx.bi settings match your search.</p>`;
+    html += `<p class="dxn-none">No Vera settings match your search.</p>`;
     page.insertAdjacentHTML("beforeend", html);
 
     const save = (key: string, value: any) => {

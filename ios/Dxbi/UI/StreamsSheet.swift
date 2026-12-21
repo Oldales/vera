@@ -6,6 +6,7 @@ import SwiftUI
  * quality, HDR, source, codec, languages, size and seeds, to filter and sort.
  */
 struct StreamsSheet: View {
+    @Environment(Stremio.self) private var stremio
     var choices: StreamChoices?
     var heading: String
     var subheading: String?
@@ -73,8 +74,14 @@ struct StreamsSheet: View {
     }
 
     private var filters: some View {
-        let qualities = Array(Set(all.map(\.quality))).sorted { a, b in (all.first { $0.quality == a }?.res ?? 0) > (all.first { $0.quality == b }?.res ?? 0) }
-        let providers = Array(Set(all.map(\.provider).filter { !$0.isEmpty })).sorted()
+        var qualityRes: [String: Int] = [:]
+        var providerSet = Set<String>()
+        for s in all {
+            if qualityRes[s.quality] == nil { qualityRes[s.quality] = s.res }
+            if !s.provider.isEmpty { providerSet.insert(s.provider) }
+        }
+        let qualities = qualityRes.keys.sorted { (qualityRes[$0] ?? 0) > (qualityRes[$1] ?? 0) }
+        let providers = providerSet.sorted()
         return ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 Menu {
@@ -152,8 +159,10 @@ struct StreamsSheet: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button { onPlay(s, .player) } label: { Label("Play", systemImage: "play.fill") }
-            Button { onPlay(s, .otherApp) } label: { Label("Play with External Player", systemImage: "arrow.up.forward.app") }
-            Button { onPlay(s, .download) } label: { Label("Download", systemImage: "arrow.down.circle") }
+            if stremio.viewer?.kids != true {
+                Button { onPlay(s, .otherApp) } label: { Label("Play with External Player", systemImage: "arrow.up.forward.app") }
+                Button { onPlay(s, .download) } label: { Label("Download", systemImage: "arrow.down.circle") }
+            }
             if !s.filename.isEmpty { Button { UIPasteboard.general.string = s.filename } label: { Label("Copy File Name", systemImage: "doc.on.doc") } }
         }
     }

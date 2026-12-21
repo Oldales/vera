@@ -91,6 +91,8 @@ export const IPC_CHANNELS = {
     GET_TRANSPARENCY_STATUS: 'get-transparency-status',
     UPDATE_CHECK_STARTUP: 'update-check-on-startup',
     UPDATE_CHECK_USER: 'update-check-userrequest',
+    UPDATE_FETCH_LATEST: 'dxbi-update-fetch-latest',
+    UPDATE_DOWNLOAD_ASSET: 'dxbi-update-download-asset',
     FULLSCREEN_CHANGED: 'fullscreen-changed',
     GET_GPU_RENDERER: 'get-gpu-renderer',
     DEVICE_UTC_OFFSET: 'dxbi-device-utc-offset',
@@ -132,12 +134,12 @@ export const FILE_EXTENSIONS = {
 
 // URLs
 export const URLS = {
-    STREMIO_WEB: 'https://web.stremio.com/',
-    STREMIO_WEB_ADD_ADDON: 'https://web.stremio.com/#/addons?addon=',
+    STREMIO_WEB: 'https://vera-web-cxg.pages.dev/',
+    STREMIO_WEB_ADD_ADDON: 'https://vera-web-cxg.pages.dev/#/addons?addon=',
     REGISTRY: 'https://raw.githubusercontent.com/REVENGE977/stremio-enhanced-registry/refs/heads/main/registry.json',
-    VERSION_CHECK: 'https://github.com/notdxbi/dxbi-stremio/raw/main/app/version',
-    RELEASES_API: 'https://api.github.com/repos/notdxbi/dxbi-stremio/releases/latest',
-    RELEASES_PAGE: 'https://github.com/notdxbi/dxbi-stremio/releases/latest',
+    VERSION_CHECK: 'https://raw.githubusercontent.com/Oldales/vera/main/app/version',
+    RELEASES_API: 'https://api.github.com/repos/Oldales/vera/releases/latest',
+    RELEASES_PAGE: 'https://github.com/Oldales/vera/releases/latest',
     STREMIO_SERVICE_GITHUB_API: "https://api.github.com/repos/Stremio/stremio-service/releases/latest",
     STREMIO_SERVICE_DOWNLOAD_PAGE: "https://www.stremio.com/download-service"
 } as const;
@@ -167,17 +169,20 @@ export const MACOS_FFPROBE_URLS = {
     arm64: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1766430132_8.0.1/ffprobe.zip",
 } as const;
 
-// Discord Rich Presence: dx.bi's own Discord application, so it reads "Watching dx.bi". Images are
-// web addresses (Discord fetches them), so nothing has to be uploaded to the Discord app.
-const PRESENCE_IMAGES = 'https://raw.githubusercontent.com/notdxbi/dxbi-stremio/main/app/images/presence';
+// Discord Rich Presence is off unless a Discord application id is supplied at launch through the
+// VERA_DISCORD_CLIENT_ID environment variable (register your own app at discord.com/developers).
+// Without one, the Settings switch and the one-time offer are hidden. Images are web addresses
+// (Discord fetches them), so nothing has to be uploaded to the Discord app.
+const PRESENCE_IMAGES = 'https://raw.githubusercontent.com/Oldales/vera/main/app/images/presence';
+const DISCORD_CLIENT_ID = (typeof process !== 'undefined' && process.env?.VERA_DISCORD_CLIENT_ID || '').trim();
 export const DISCORD = {
-    CLIENT_ID: '1563995396290777188',
+    CLIENT_ID: /^\d{5,32}$/.test(DISCORD_CLIENT_ID) ? DISCORD_CLIENT_ID : '',
     RECONNECT_INTERVAL: 10000,
     DEFAULT_IMAGE: `${PRESENCE_IMAGES}/logo.png`,
     PLAY_IMAGE: `${PRESENCE_IMAGES}/play.png`,
     PAUSE_IMAGE: `${PRESENCE_IMAGES}/pause.png`,
     BROWSE_IMAGE: `${PRESENCE_IMAGES}/browse.png`,
-    BUTTONS: [{ label: 'Get dx.bi', url: 'https://github.com/notdxbi/dxbi-stremio' }],
+    BUTTONS: [{ label: 'Get Vera', url: 'https://github.com/Oldales/vera' }],
 } as const;
 
 // Timeouts

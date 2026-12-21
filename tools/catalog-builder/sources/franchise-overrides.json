@@ -1,0 +1,74 @@
+{
+  "_comment": "Curated franchise overrides & supplements for upstream TVDB/TMDB gaps. `supplements` attach missing IMDb IDs (including 0-vote upcoming sequels) onto the franchise containing `matchImdb` (falling back to `fallbackName` if TVDB is unavailable). `franchises` define canonical franchises absent from TVDB official lists.",
+  "supplements": [
+    {
+      "slug": "avatar-tla",
+      "matchImdb": "tt0417299",
+      "fallbackName": "Avatar: The Last Airbender Franchise",
+      "addImdbs": [
+        { "imdbId": "tt1695360", "media": "tv", "name": "The Legend of Korra" },
+        { "imdbId": "tt35854736", "media": "tv", "name": "Avatar: Seven Havens" }
+      ]
+    },
+    {
+      "slug": "power",
+      "matchImdb": "tt3281796",
+      "fallbackName": "Power Franchise",
+      "addImdbs": [
+        { "imdbId": "tt10732104", "media": "tv", "name": "Power Book II: Ghost" },
+        { "imdbId": "tt11761176", "media": "tv", "name": "Power Book III: Raising Kanan" },
+        { "imdbId": "tt11761194", "media": "tv", "name": "Power Book IV: Force" },
+        { "imdbId": "tt31715584", "media": "tv", "name": "Power: Origins" }
+      ]
+    },
+    {
+      "slug": "gits-sac-2045",
+      "matchImdb": "tt0346314",
+      "addImdbs": [
+        { "imdbId": "tt9466298", "media": "tv", "name": "Ghost in the Shell: SAC_2045" }
+      ]
+    }
+  ],
+  "franchises": [
+    {
+      "id": "vera:adventure-time",
+      "name": "Adventure Time Collection",
+      "items": [
+        { "imdbId": "tt1305826", "media": "tv", "name": "Adventure Time" },
+        { "imdbId": "tt11165358", "media": "tv", "name": "Adventure Time: Distant Lands" },
+        { "imdbId": "tt15248880", "media": "tv", "name": "Adventure Time: Fionna and Cake" },
+        { "imdbId": "tt43616818", "media": "tv", "name": "Adventure Time: Bubblegum & Marceline" }
+      ]
+    },
+    {
+      "id": "vera:steven-universe",
+      "name": "Steven Universe",
+      "items": [
+        { "imdbId": "tt3061046", "media": "tv", "name": "Steven Universe" },
+        { "imdbId": "tt10515852", "media": "movie", "name": "Steven Universe: The Movie" },
+        { "imdbId": "tt13714610", "media": "tv", "name": "Steven Universe Future" },
+        { "imdbId": "tt37266961", "media": "tv", "name": "Steven Universe: Lars of the Stars" }
+      ]
+    },
+    {
+      "id": "vera:gumball",
+      "name": "The Amazing World of Gumball Franchise",
+      "items": [
+        { "imdbId": "tt1942683", "media": "tv", "name": "The Amazing World of Gumball" },
+        { "imdbId": "tt11715250", "media": "tv", "name": "Darwin's Yearbook" },
+        { "imdbId": "tt13980732", "media": "tv", "name": "The Gumball Chronicles" },
+        { "imdbId": "tt14317038", "media": "movie", "name": "The Amazing World of Gumball: The Movie!" },
+        { "imdbId": "tt36985473", "media": "tv", "name": "The Wonderfully Weird World of Gumball" }
+      ]
+    },
+    {
+      "id": "vera:game-of-thrones",
+      "name": "Game of Thrones Franchise",
+      "items": [
+        { "imdbId": "tt0944947", "media": "tv", "name": "Game of Thrones" },
+        { "imdbId": "tt11198330", "media": "tv", "name": "House of the Dragon" },
+        { "imdbId": "tt27497448", "media": "tv", "name": "A Knight of the Seven Kingdoms" }
+      ]
+    }
+  ]
+}

@@ -1,18 +1,23 @@
 package com.notdxbi.dxbi.tv.phone
 
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import android.net.Uri
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,22 +33,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -58,8 +47,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -67,41 +57,37 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 import com.notdxbi.dxbi.tv.phone.ui.AddonsScreen
-import com.notdxbi.dxbi.tv.phone.ui.CustomiseHomeScreen
 import com.notdxbi.dxbi.tv.phone.ui.DetailScreen
-import com.notdxbi.dxbi.tv.phone.ui.DiscoverScreen
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.DxTheme
 import com.notdxbi.dxbi.tv.phone.ui.HomeScreen
 import com.notdxbi.dxbi.tv.phone.ui.LibraryScreen
 import com.notdxbi.dxbi.tv.phone.ui.LocalBarSpace
 import com.notdxbi.dxbi.tv.phone.ui.Logo
-import com.notdxbi.dxbi.tv.phone.ui.PlaybackSettingsScreen
 import com.notdxbi.dxbi.tv.phone.ui.ProfileScreen
 import com.notdxbi.dxbi.tv.phone.ui.SearchScreen
-import com.notdxbi.dxbi.tv.phone.ui.SettingsScreen
 import com.notdxbi.dxbi.tv.phone.ui.SignInScreen
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.haze
-import dev.chrisbanes.haze.hazeChild
 
 private enum class Tab(val route: String, val label: String, val on: ImageVector, val off: ImageVector) {
-    Home("home", "Home", Icons.Filled.Home, Icons.Outlined.Home),
-    Discover("discover", "Discover", Icons.Filled.Explore, Icons.Outlined.Explore),
-    Search("search", "Search", Icons.Filled.Search, Icons.Outlined.Search),
-    // (only with dx.bi settings → Library in the tab bar: Profile → Library otherwise)
-    Library("library", "Library", Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary),
-    Addons("addons", "Addons", Icons.Filled.Extension, Icons.Outlined.Extension),
-    Profile("profile", "Profile", Icons.Filled.Person, Icons.Outlined.Person),
+    Home("home", "Home", VeraUiIcons.HomeOn, VeraUiIcons.HomeOff),
+    Search("search", "Search", VeraUiIcons.SearchActive, VeraUiIcons.SearchIdle),
+    // (only with Vera settings → Library in the tab bar: Profile → Library otherwise)
+    Library("library", "Library", VeraUiIcons.LibraryOn, VeraUiIcons.LibraryOff),
+    Addons("addons", "Addons", VeraUiIcons.AddonsOn, VeraUiIcons.AddonsOff),
+    Profile("profile", "Profile", VeraUiIcons.ProfileOn, VeraUiIcons.ProfileOff),
 }
 
 /** How much of the screen's bottom the tab bar covers, above [barBottom] (screens leave this much room) */
@@ -139,8 +125,6 @@ private fun roundedCorner(): androidx.compose.ui.unit.Dp {
     return with(density) { r.toDp() }
 }
 
-private const val CINEMETA = "https://v3-cinemeta.strem.io/manifest.json"
-
 /**
  * dx.bi on a phone: native screens over Stremio's page, which keeps doing Stremio's work underneath
  * ([Engine]). Every screen is native: the page itself is never shown.
@@ -150,7 +134,15 @@ fun PhoneApp(engine: Engine) {
     val context = LocalContext.current
     // (Stremio's state is read and turned into screens' data off the main thread, so scrolling never waits for it)
     val scope = rememberCoroutineScope { kotlinx.coroutines.Dispatchers.Default }
-    val stremio = remember { Stremio(context.applicationContext, engine, scope) }
+    val stremio = remember {
+        val appContext = context.applicationContext
+        Stremio(appContext, engine, scope) { registry ->
+            PhoneUiSessionAdapter.register(appContext, scope, registry)
+        }
+    }
+    com.notdxbi.dxbi.tv.phone.ui.settings.VeraShareParts.OnResume { stremio.veraShareOpened() }
+    // Vera: tell the current page what played on its own (stop when its screen is gone)
+    LaunchedEffect(stremio) { com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.runReplays(context, stremio) }
     DxTheme {
         val account by stremio.account.collectAsState()
         val ready by stremio.ready.collectAsState()
@@ -158,235 +150,526 @@ fun PhoneApp(engine: Engine) {
         val a = account
         // no internet: the downloads still play (Stremio's page may never start without it)
         var offline by remember { mutableStateOf(false) }
-        when {
-            offline -> com.notdxbi.dxbi.tv.phone.ui.DownloadsScreen(onBack = { offline = false }, offline = true)
-            a == null && !ready -> Starting { offline = true }
-            a != null && !a.signedIn && !guest -> SignInScreen(stremio)
-            else -> Screens(stremio)
-        }
-    }
-}
-
-@Composable
-private fun Starting(onDownloads: () -> Unit) {
-    // taking a while: offer the downloads (there's often no internet when it's this slow)
-    var slow by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(8000)
-        slow = true
-    }
-    Box(Modifier.fillMaxSize().background(Dx.Background), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Logo(64.sp)
-            Spacer(Modifier.height(24.dp))
-            CircularProgressIndicator(color = Dx.Accent, modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
-            if (slow) {
-                Spacer(Modifier.height(28.dp))
-                Text("Can't connect? Your downloads play without internet.", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 32.dp))
-                Spacer(Modifier.height(12.dp))
-                androidx.compose.material3.Button(
-                    onClick = onDownloads,
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
-                ) { Text("Watch your downloads") }
+        Box(Modifier.fillMaxSize()) {
+            when {
+                offline -> com.notdxbi.dxbi.tv.phone.ui.DownloadsScreen(onBack = { offline = false }, offline = true)
+                a != null && !a.signedIn && !guest -> SignInScreen(stremio)
+                else -> com.notdxbi.dxbi.tv.phone.ui.settings.VeraStartup(
+                    stremio = stremio,
+                    engineReady = a != null || ready,
+                    onOfflineDownloads = { offline = true },
+                ) { Screens(stremio) }
             }
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraStartingScreen()
+            // Vera: the launch intro, over whatever opens first, once a process (a cold start)
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntroOverlay()
         }
     }
 }
 
 /** Titles handed from one screen to the next, so details can show the art while it loads */
 private val previews = mutableMapOf<String, Title>()
+internal fun veraClearPreviews() { previews.clear() }
 
-private fun NavHostController.openTitle(t: Title, play: Boolean = false) {
-    previews["${t.type}:${t.id}"] = t
-    navigate("title/${Uri.encode(t.type)}/${Uri.encode(t.id)}?play=$play")
+/**
+ * Opens a title's page. Vera: a double tap, or a tap while the page slides in, opens it once (the page
+ * on top is already that title's); [replaceSame] replaces it instead, so a play=true page takes over.
+ */
+private fun NavHostController.openTitle(t: Title, play: Boolean = false, stremio: Stremio? = null, replaceSame: Boolean = false, resumeToken: Int = 0, resumeVideoId: String? = null) {
+    val here = currentBackStackEntry
+    val same = here?.destination?.route?.startsWith("title/") == true &&
+        here.arguments?.getString("type") == t.type && here.arguments?.getString("id") == t.id
+    if (same && !replaceSame) return
+    // (a merged show shown through a split carries the split's art and facts: the show's page previews its own art)
+    previews["${t.type}:${t.id}"] = if (t.veraLabel == null) t
+    else Title(id = t.id, type = t.type, name = t.name)
+    if (play && resumeVideoId == null && stremio != null && stremio.viewer.value?.kids == false && stremio.isCanonicalMovieId(t.type, t.id)) {
+        stremio.open(t.type, t.id)
+    }
+    // (series merge, REV 205: a merged show Search shows through a split series opens on that season, and its Play
+    // starts that season; a Library item's saved episode goes along for a split's redirect)
+    val openSeason = resumeVideoId == null && !play && t.veraOpenVideoId != null
+    val resumeArg = veraOpenEpisode(resumeVideoId, t.veraOpenVideoId)?.let { "&resumeVideoId=${Uri.encode(it)}" }.orEmpty()
+    val seasonArg = if (openSeason) "&openSeason=true" else ""
+    val savedArg = t.veraSavedVideoId?.takeIf { !play && resumeVideoId == null }?.let { "&savedVideoId=${Uri.encode(it)}" }.orEmpty()
+    navigate("title/${Uri.encode(t.type)}/${Uri.encode(t.id)}?play=$play&resumeToken=$resumeToken$resumeArg$seasonArg$savedArg") {
+        if (same) popUpTo(here.destination.id) { inclusive = true }
+    }
+}
+
+/** Vera: a screen pushed once, however fast it's tapped (a second tap, or one during the slide, isn't a second copy) */
+private fun NavHostController.push(route: String) {
+    if (currentBackStackEntry?.destination?.route?.substringBefore('?') != route.substringBefore('?')) navigate(route)
+}
+
+/** Vera: the entry sits straight above Home, where a tab goes: no back arrow (even while it slides away) */
+private fun NavHostController.veraTabLevel(e: androidx.navigation.NavBackStackEntry): Boolean {
+    val stack = currentBackStack.value
+    val i = stack.indexOfLast { it.id == e.id }
+    return i < 0 || stack.getOrNull(i - 1)?.destination?.route == Tab.Home.route
 }
 
 private fun NavHostController.switchTo(tab: Tab, route: String = tab.route) {
     navigate(route) {
         popUpTo(graph.findStartDestination().id) { saveState = true }
         launchSingleTop = true
-        restoreState = route == tab.route
+        // (Vera: never Home's: see veraRestoresTab)
+        restoreState = veraRestoresTab(tab.route, route, Tab.Home.route)
     }
 }
 
 @Composable
 private fun Screens(stremio: Stremio) {
+    // Vera: "Who's watching?" once at start when there's more than one viewer, and from Profile
+    // (outside the key below: the choice it's making is what resets the screens)
+    val who = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    // (Home's picture, and Profile's when a profile needs its PIN, open it too)
+    // (each request is taken once: built again after a rotation or a font-size change, nothing is waiting, UX audit #3)
+    val veraAsk by com.notdxbi.dxbi.tv.phone.ui.settings.VeraMe.ask.waiting.collectAsState()
+    LaunchedEffect(veraAsk) { if (com.notdxbi.dxbi.tv.phone.ui.settings.VeraMe.ask.take()) who.value = true }
+    if (who.value) com.notdxbi.dxbi.tv.phone.ui.settings.WhoIsWatching(stremio) { who.value = false }
+    // Vera: another profile starts again on Home, with none of the last one's tab stacks or title pages
+    val veraViewerId = stremio.viewer.collectAsState().value?.id
+    val veraNavFor = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    val veraNavGen = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(veraViewerId) {
+        val (kept, generation) = veraNavGeneration(veraNavFor.value, veraViewerId, veraNavGen.intValue)
+        veraNavFor.value = kept
+        veraNavGen.intValue = generation
+    }
+    androidx.compose.runtime.key(veraNavGen.intValue) { ScreensNav(stremio, who) }
+}
+
+@Composable
+private fun ScreensNav(stremio: Stremio, who: androidx.compose.runtime.MutableState<Boolean>) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty()
-    val libraryTab by stremio.libraryTab.collectAsState()
-    val tabs = Tab.entries.filter { it != Tab.Library || libraryTab }
+    // Vera: Library always in the tab bar, where Addons was; Addons is in Profile
+    val tabs = Tab.entries.filter { it != Tab.Addons }
     val tab = tabs.firstOrNull { route.substringBefore('?') == it.route }
     val haze = remember { HazeState() }
+    // Vera (main quest phase 1): Search tapped again while it shows: its box takes the keyboard (SearchScreen's focusTap)
+    var searchFocusTap by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    // Vera (main quest phase 4): a tap on a tab, in the bar or the rail (veraBarTap). A tap never waits for a second
+    // one: another tab switches (Search with its field unfocused, no keyboard). The one showing: Home glides to its
+    // top, Search's field takes the keyboard, Library opens its Filter/Sort/Group sheet, Profile opens Settings. A
+    // second tap on the same tab within VERA_BAR_DOUBLE_MS (a double tap from another tab) does the same in one go.
+    val lastTap = remember { androidx.compose.runtime.mutableStateOf<Pair<String, Long>?>(null) }
+    // (the tab showing as the tap lands: read then, not from the last composition)
+    fun showing(): String? = nav.currentBackStackEntry?.destination?.route.orEmpty().substringBefore('?').let { r -> tabs.firstOrNull { it.route == r }?.route }
+    fun searchAndType() { if (showing() == Tab.Search.route) searchFocusTap++ else nav.switchTo(Tab.Search, veraSearchTabRoute(true)) }
+    fun libraryFilter() { if (showing() != Tab.Library.route) nav.switchTo(Tab.Library); com.notdxbi.dxbi.tv.phone.ui.shared.VeraTabTop.sheet(Tab.Library.route) }
+    fun openSettings() { if (showing() != Tab.Profile.route) nav.switchTo(Tab.Profile); nav.push("settings") }
+    val onTab: (Tab) -> Unit = { t ->
+        val now = android.os.SystemClock.uptimeMillis()
+        val double = veraBarDouble(lastTap.value, t.route, now)
+        // (a double tap's second tap starts nothing: a third is a single tap again)
+        lastTap.value = if (double) null else t.route to now
+        when (veraBarTap(t.route, showing(), Tab.Search.route, double, Tab.Library.route, Tab.Profile.route)) {
+            VeraBarTap.Switch -> if (t == Tab.Search) nav.switchTo(Tab.Search, veraSearchTabRoute(false)) else nav.switchTo(t)
+            VeraBarTap.ScrollTop -> com.notdxbi.dxbi.tv.phone.ui.shared.VeraTabTop.tap(t.route)
+            VeraBarTap.FocusSearch -> searchFocusTap++
+            VeraBarTap.LibrarySheet -> libraryFilter()
+            VeraBarTap.OpenSettings -> openSettings()
+            null -> {}
+        }
+    }
+    // held (Search only), and TalkBack's custom actions on each tab
+    val onHold: (Tab) -> Unit = { t -> if (t == Tab.Search) searchAndType() }
+    val tabActions: (Tab) -> List<Pair<String, () -> Unit>> = { t ->
+        when (t) {
+            Tab.Search -> listOf("Search and type" to { searchAndType() })
+            Tab.Library -> listOf("Filter and sort" to { libraryFilter() })
+            Tab.Profile -> listOf("Open Settings" to { openSettings() })
+            else -> emptyList()
+        }
+    }
     val config = LocalConfiguration.current
     // on its side, the tabs go down the left: the screen's height is too precious for a bar
     val sideways = config.screenWidthDp > config.screenHeightDp
 
-    Row(Modifier.fillMaxSize().background(Dx.Background)) {
-    if (tab != null && sideways) TabRail(tabs, tab) { nav.switchTo(it) }
-    Box(Modifier.weight(1f).fillMaxHeight()) {
+    // Vera: Continue Watching's stream from last time wouldn't play: its title page finds another
+    // (over that title's own page, when it's open: replaced, not a second copy)
+    LaunchedEffect(nav) {
+        stremio.veraResumeFailed.collect {
+            stremio.veraResumeFallbackTaken(it)
+            nav.openTitle(it.title, play = true, stremio = stremio, replaceSame = true, resumeToken = it.startingToken, resumeVideoId = it.videoId)
+        }
+    }
+    // Vera: a stremio:// addon link: the Addons screen, which offers to install it (VeraAddonLink)
+    LaunchedEffect(nav) { com.notdxbi.dxbi.tv.phone.VeraAddonLink.pending.collect { if (it != null) nav.navigate(Tab.Addons.route) { launchSingleTop = true } } }
+    Box(Modifier.fillMaxSize()) {
+    Row(Modifier.fillMaxSize().then(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground())) {
+    if (tab != null && sideways) TabRail(tabs, tab, onHold, tabActions) { onTab(it) }
+    // (the rail has already kept clear of the camera on its side: a screen that did too started that much further in)
+    Box(Modifier.weight(1f).fillMaxHeight().then(if (tab != null && sideways) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier)) {
         val bottom = barBottom()
+        val veraCalm = com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm.current()
+        val veraTabRoutes = remember { setOf(Tab.Home.route, Tab.Library.route, Tab.Profile.route) }
         CompositionLocalProvider(LocalBarSpace provides if (tab != null && !sideways) BarSpace + bottom else 0.dp) {
             NavHost(
                 nav,
                 startDestination = Tab.Home.route,
                 modifier = Modifier.fillMaxSize().haze(haze),
-                // tabs cross-fade; a title slides in over where it was opened from, and back out
+                // Vera: tabs cross-dissolve; pushed routes step along a shared X axis, the two screens overlapping
+                // (veraStepIn/veraStepOut: VeraMotion.kt); nothing moves under reduced motion (VeraCalm)
                 enterTransition = {
-                    if (targetState.destination.route.orEmpty().startsWith("title/")) slideInHorizontally(tween(260)) { it / 5 } + fadeIn(tween(260))
-                    else fadeIn(tween(200))
+                    when {
+                        veraCalm -> androidx.compose.animation.EnterTransition.None
+                        targetState.destination.route.orEmpty().substringBefore('?') !in veraTabRoutes -> com.notdxbi.dxbi.tv.phone.ui.shared.veraStepIn(forward = true)
+                        else -> veraFadeIn()
+                    }
                 },
-                exitTransition = { fadeOut(tween(140)) },
-                popEnterTransition = { fadeIn(tween(200)) },
+                exitTransition = {
+                    when {
+                        veraCalm -> androidx.compose.animation.ExitTransition.None
+                        targetState.destination.route.orEmpty().substringBefore('?') !in veraTabRoutes -> com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut(forward = true)
+                        else -> veraFadeOut()
+                    }
+                },
+                popEnterTransition = {
+                    when {
+                        veraCalm -> androidx.compose.animation.EnterTransition.None
+                        initialState.destination.route.orEmpty().substringBefore('?') !in veraTabRoutes -> com.notdxbi.dxbi.tv.phone.ui.shared.veraStepIn(forward = false)
+                        else -> veraFadeIn()
+                    }
+                },
                 popExitTransition = {
-                    if (initialState.destination.route.orEmpty().startsWith("title/")) slideOutHorizontally(tween(220)) { it / 5 } + fadeOut(tween(220))
-                    else fadeOut(tween(140))
+                    when {
+                        veraCalm -> androidx.compose.animation.ExitTransition.None
+                        initialState.destination.route.orEmpty().substringBefore('?') !in veraTabRoutes -> com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut(forward = false)
+                        else -> veraFadeOut()
+                    }
                 },
             ) {
                 composable(Tab.Home.route) {
                     HomeScreen(
                         stremio,
                         onOpen = { nav.openTitle(it) },
-                        onPlay = { nav.openTitle(it, play = true) },
-                        onResume = { nav.openTitle(it.title, play = true) },
-                        onSearch = { nav.switchTo(Tab.Search, "search?focus=true") },
-                        onSeeAll = { link -> nav.navigate("browse?link=${Uri.encode(link)}") },
-                        onCategories = { type -> nav.navigate("browse?type=$type") },
+                        onPlay = { nav.openTitle(it, play = true, stremio = stremio) },
+                        onResume = { if (!stremio.veraResume(it)) nav.openTitle(it.title, play = true, stremio = stremio) }, // Vera: last time's stream at once
+                        // Vera: a row's See all and Categories open on Search's own grid (VeraSearchFocus.open); Back: Home
+                        onSeeAll = { link ->
+                            com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus.open.value =
+                                com.notdxbi.dxbi.tv.phone.ui.search.veraRowGrid(link, stremio.rows.value) ?: com.notdxbi.dxbi.tv.phone.ui.search.veraTypeGrid("movie")
+                            nav.switchTo(Tab.Search, "search?focus=false")
+                        },
+                        onCategories = { type ->
+                            com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus.open.value = com.notdxbi.dxbi.tv.phone.ui.search.veraTypeGrid(type)
+                            nav.switchTo(Tab.Search, "search?focus=false")
+                        },
+                        onOpenSettings = { section ->
+                            nav.push(if (section.isEmpty()) "settings" else "settings?section=${Uri.encode(section)}")
+                        },
+                        // Vera (main quest phase 1): Edit Home, at the end of Home and in each row's menu
+                        onEditHome = { nav.push("customise") },
+                        // (Home's "Couldn't reach your addons": what's saved still plays)
+                        onDownloads = { nav.push("downloads") },
                     )
-                }
-                composable(Tab.Discover.route) {
-                    // Popular films to start with (the model is there, empty, before anything is chosen)
-                    LaunchedEffect(Unit) { if (stremio.discover.value?.request == null) stremio.discover(CINEMETA, "movie", "top") }
-                    DiscoverScreen(stremio, "Discover", onBack = null, onOpen = { nav.openTitle(it) })
                 }
                 composable(
                     "search?q={q}&focus={focus}",
                     arguments = listOf(navArgument("q") { defaultValue = "" }, navArgument("focus") { type = NavType.BoolType; defaultValue = false }),
                 ) { e ->
+                    // (only taps made while this Search shows: one from an earlier Search doesn't open the keyboard)
+                    val focusFrom = remember(e) { searchFocusTap }
                     SearchScreen(
                         stremio,
+                        focusTap = searchFocusTap - focusFrom,
                         initial = e.arguments?.getString("q").orEmpty(),
                         focus = e.arguments?.getBoolean("focus") == true,
                         onOpen = { nav.openTitle(it) },
+                        onPlay = { nav.openTitle(it, play = true, stremio = stremio) },
+                        onDownloads = { nav.push("downloads") },
                     )
                 }
-                composable(Tab.Addons.route) { AddonsScreen(stremio) }
+                composable(Tab.Addons.route) { AddonsScreen(stremio, onBack = { nav.popBackStack() }) }
                 composable(Tab.Profile.route) {
                     ProfileScreen(
-                        stremio,
-                        onOpen = { nav.openTitle(it) },
-                        onLibrary = { if (libraryTab) nav.switchTo(Tab.Library) else nav.navigate("library") },
-                        onDownloads = { nav.navigate("downloads") },
-                        onCustomiseHome = { nav.navigate("customise") },
-                        onSettings = { nav.navigate("settings") },
-                        onStremioSettings = { nav.navigate("playback") },
-                        onStats = { nav.navigate("stats") },
+                        stremio = stremio,
+                        onAddons = { nav.push(Tab.Addons.route) },
+                        onDownloads = { nav.push("downloads") },
+                        onSettings = { nav.push("settings") },
+                        onStats = { nav.push("stats") },
+                        onShare = { nav.push("share") },
                     )
                 }
+                // Vera (REV 123): Share your setup
+                composable("share") {
+                    com.notdxbi.dxbi.tv.phone.ui.settings.VeraShareScreen(stremio, onBack = { nav.popBackStack() },
+                        onCode = { nav.push("share/code") }, onEnter = { nav.push("share/enter") })
+                }
+                composable("share/code") { com.notdxbi.dxbi.tv.phone.ui.settings.VeraShareCodeScreen(stremio, onBack = { nav.popBackStack() }) }
+                composable("share/enter") {
+                    com.notdxbi.dxbi.tv.phone.ui.settings.VeraShareEnterScreen(stremio, onBack = { nav.popBackStack() }, onHome = { nav.switchTo(Tab.Home) })
+                }
                 composable(
-                    "title/{type}/{id}?play={play}",
-                    arguments = listOf(navArgument("type") {}, navArgument("id") {}, navArgument("play") { type = NavType.BoolType; defaultValue = false }),
+                    "title/{type}/{id}?play={play}&resumeToken={resumeToken}&resumeVideoId={resumeVideoId}&openSeason={openSeason}&savedVideoId={savedVideoId}",
+                    arguments = listOf(
+                        navArgument("type") {}, navArgument("id") {},
+                        navArgument("play") { type = NavType.BoolType; defaultValue = false },
+                        navArgument("resumeToken") { type = NavType.IntType; defaultValue = 0 },
+                        navArgument("resumeVideoId") { type = NavType.StringType; defaultValue = "" },
+                        navArgument("openSeason") { type = NavType.BoolType; defaultValue = false },
+                        navArgument("savedVideoId") { type = NavType.StringType; defaultValue = "" },
+                    ),
                 ) { e ->
                     val type = e.arguments?.getString("type").orEmpty()
                     val id = e.arguments?.getString("id").orEmpty()
+                    val play = e.arguments?.getBoolean("play") == true
+                    val resumeToken = e.arguments?.getInt("resumeToken") ?: 0
+                    val resumeVideoId = e.arguments?.getString("resumeVideoId")?.takeIf { it.isNotEmpty() }
+                    val openSeason = e.arguments?.getBoolean("openSeason") == true
+                    val savedVideoId = e.arguments?.getString("savedVideoId")?.takeIf { it.isNotEmpty() }
+                    // Series merge (REV 205): a split series (Library, a Collection shelf, a link, More Info) opens its
+                    // merged show on the mapped season and episode instead, in place of this entry. Known: at once.
+                    // Unknown: the split's own page shows at once (never held back for the network), the verdict is
+                    // looked up meanwhile (disk first) and a split found within 2.5 s, while this page is still on top,
+                    // replaces it. Decided once per entry: coming back to the page doesn't move it.
+                    val splitOpen = androidx.compose.runtime.saveable.rememberSaveable(e.id) {
+                        veraSplitOpen(
+                            type, id, play, resumeToken,
+                            cached = when (stremio.seriesMerge.cached(id)) {
+                                is com.notdxbi.dxbi.tv.phone.net.VeraSeriesMergeClient.Known.Split -> true
+                                com.notdxbi.dxbi.tv.phone.net.VeraSeriesMergeClient.Known.NotSplit -> false
+                                null -> null
+                            },
+                            knownParent = stremio.seriesMerge.isParentCached(id),
+                        ).name
+                    }
+                    // (REV 206: Pending until the judgement decides; kept with the page, so a page recreated while the
+                    // app was away, or after the process was ended, runs it again)
+                    var splitJudge by androidx.compose.runtime.saveable.rememberSaveable(e.id) { mutableStateOf(VeraSplitJudge.Pending.name) }
+                    // ("left" goes on the entry's own saved state: that is written when the activity saves, after a
+                    // cancelled run's last step, survives the process ending and goes with the entry)
+                    val splitSaved = e.savedStateHandle
+                    val splitContext = androidx.compose.ui.platform.LocalContext.current
+                    fun openMerged(v: com.notdxbi.dxbi.tv.ranking.VeraSeriesMerge.Verdict) {
+                        // (the merged show's own name, or none yet: never the split's name)
+                        previews["series:${v.parentId}"] = Title(id = v.parentId, type = "series", name = stremio.seriesMerge.parentName(v.parentId).orEmpty())
+                        val video = veraSplitTarget(v, resumeVideoId, savedVideoId)
+                        nav.navigate("title/series/${Uri.encode(v.parentId)}?play=false&resumeToken=0&resumeVideoId=${Uri.encode(video)}&openSeason=true") {
+                            popUpTo(e.destination.id) { inclusive = true }
+                        }
+                    }
+                    if (splitOpen == VeraSplitOpen.Redirect.name) {
+                        val v = remember(e.id) { stremio.seriesMerge.verdict(id) }
+                        if (v != null) {
+                            LaunchedEffect(e.id) { if (nav.currentBackStackEntry?.id == e.id) openMerged(v) }
+                            Box(Modifier.fillMaxSize().background(Dx.Background))
+                            return@composable
+                        }
+                    }
+                    if (splitOpen == VeraSplitOpen.OpenAndJudge.name) {
+                        LaunchedEffect(e.id) {
+                            // (REV 206, SeriesMergeSpec.lean "A late verdict": judged once per entry. A run cancelled
+                            // while another page is on top marks the entry left, so coming back never replaces the page
+                            // the viewer returned to; one cancelled while still on top is the page being recreated, and
+                            // the recreated page runs it again)
+                            if (splitJudge == VeraSplitJudge.Done.name) return@LaunchedEffect
+                            if (splitSaved.get<Boolean>(VERA_SPLIT_LEFT_KEY) == true) {
+                                splitJudge = VeraSplitJudge.Done.name
+                                return@LaunchedEffect
+                            }
+                            val onTopAtStart = nav.currentBackStackEntry?.id == e.id
+                            if (veraSplitLeftOnStart(onTopAtStart)) splitSaved[VERA_SPLIT_LEFT_KEY] = true
+                            if (!veraSplitJudgeRuns(VeraSplitJudge.Pending, left = false, onTop = onTopAtStart)) return@LaunchedEffect
+                            // (REV 207, `cover`: another page taking the top while this waits marks the entry left at
+                            // once, so Back before this page left the screen (the run never cancelled) keeps it too.
+                            // A listener, called as each navigation happens: a flow could drop a quick go-and-Back)
+                            val coverWatch = androidx.navigation.NavController.OnDestinationChangedListener { c, _, _ ->
+                                if (c.currentBackStackEntry?.id != e.id) splitSaved[VERA_SPLIT_LEFT_KEY] = true
+                            }
+                            nav.addOnDestinationChangedListener(coverWatch)
+                            try {
+                                val v = stremio.splitVerdictFor(id)
+                                if (v == null) {
+                                    splitJudge = VeraSplitJudge.Done.name
+                                    return@LaunchedEffect
+                                }
+                                // (a page still sliding in is STARTED, not RESUMED, and a disk verdict comes within that
+                                // slide: wait for the page to come to rest, longer with slowed animations; a player
+                                // activity in front keeps it from resuming, so that wait runs out and the page stays)
+                                val scale = android.provider.Settings.Global.getFloat(
+                                    splitContext.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+                                )
+                                kotlinx.coroutines.withTimeoutOrNull(veraSplitRestWaitMs(kotlin.math.round(scale * 10f).toInt())) {
+                                    e.lifecycle.currentStateFlow.first { it.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) }
+                                }
+                                // (the show a small window's title is a split of, from memory or disk: one started from
+                                // Library or Continue Watching may not have been looked at this session)
+                                val playing = com.notdxbi.dxbi.tv.PlaybackBus.playingTitle()
+                                val playingParent = playing?.let {
+                                    (stremio.seriesMerge.load(it) as? com.notdxbi.dxbi.tv.phone.net.VeraSeriesMergeClient.Known.Split)?.verdict?.parentId
+                                }
+                                nav.removeOnDestinationChangedListener(coverWatch)  // (what follows may navigate itself)
+                                val player = com.notdxbi.dxbi.tv.PlaybackBus.player
+                                val mayReplace = veraSplitMayReplace(
+                                    onTop = nav.currentBackStackEntry?.id == e.id,
+                                    left = splitSaved.get<Boolean>(VERA_SPLIT_LEFT_KEY) == true,
+                                    resumed = e.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED),
+                                    starting = com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.text.value != null,
+                                    playerBlocks = veraSplitPlayerBlocks(
+                                        open = player != null,
+                                        pip = player?.isInPictureInPictureMode == true,
+                                        playing = playing,
+                                        playingParent = playingParent,
+                                        splitId = id,
+                                        parentId = v.parentId,
+                                    ),
+                                )
+                                splitJudge = VeraSplitJudge.Done.name
+                                if (mayReplace) openMerged(v)
+                            } catch (c: kotlinx.coroutines.CancellationException) {
+                                // (only this effect being cancelled: not a timeout thrown from inside)
+                                if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false &&
+                                    veraSplitLeftOnCancel(onTopAtCancel = nav.currentBackStackEntry?.id == e.id)
+                                ) splitSaved[VERA_SPLIT_LEFT_KEY] = true
+                                throw c
+                            } finally {
+                                nav.removeOnDestinationChangedListener(coverWatch)
+                            }
+                        }
+                    }
                     DetailScreen(
                         stremio,
                         type = type,
                         id = id,
                         preview = previews["$type:$id"],
-                        play = e.arguments?.getBoolean("play") == true,
-                        onBack = { nav.popBackStack() },
-                        onSearch = { name -> nav.navigate("search?q=${Uri.encode(name)}") },
+                        play = play,
+                        resumeToken = resumeToken,
+                        resumeVideoId = resumeVideoId,
+                        openSeason = openSeason,
+                        // (M5: Back calls off a Play still looking up its saved route, and the page answers to it only while
+                        // it's the screen on top, not while it slides out)
+                        onBack = { stremio.cancelDetailResume(); nav.popBackStack() },
+                        isCurrent = { nav.currentBackStackEntry?.id == e.id },
+                        onSearch = { name -> com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus.named = true; nav.navigate("search?q=${Uri.encode(name)}") },
+                        onOpenSearchGrid = { grid ->
+                            com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus.open.value = grid
+                            nav.navigate("search?focus=false")
+                        },
+                        onOpen = { nav.openTitle(it) }, // Vera: More Like This
+                        onDownloads = { nav.push("downloads") }, // (main quest #24: the failed page's second button)
                     )
                 }
-                // (not "discover?…": that would also match the Discover tab's own "discover")
-                composable(
-                    "browse?link={link}&type={type}",
-                    arguments = listOf(navArgument("link") { defaultValue = "" }, navArgument("type") { defaultValue = "" }),
-                ) { e ->
-                    val link = e.arguments?.getString("link").orEmpty()
-                    val type = e.arguments?.getString("type").orEmpty()
-                    val rows by stremio.rows.collectAsState()
-                    LaunchedEffect(link, type) {
-                        if (link.isNotEmpty()) stremio.discover(link)
-                        else stremio.discover(CINEMETA, type.ifEmpty { "movie" }, "top")
-                    }
-                    val title = rows.firstOrNull { it.discover == link }?.name
-                        ?: if (type == "series") "Series" else if (type.isNotEmpty()) "Films" else "Browse"
-                    DiscoverScreen(stremio, title, onBack = { nav.popBackStack() }, onOpen = { nav.openTitle(it) })
+                composable("downloads") {
+                    com.notdxbi.dxbi.tv.phone.ui.DownloadsScreen(
+                        onBack = { nav.popBackStack() },
+                        // (main quest #9: the empty page's Browse films opens Search's Browse on Films, as Home's Categories do)
+                        onBrowseFilms = {
+                            com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus.open.value = com.notdxbi.dxbi.tv.phone.ui.search.veraTypeGrid("movie")
+                            nav.switchTo(Tab.Search, "search?focus=false")
+                        },
+                    )
                 }
-                composable("downloads") { com.notdxbi.dxbi.tv.phone.ui.DownloadsScreen(onBack = { nav.popBackStack() }) }
                 // (a tab of its own, or opened from Profile)
-                composable("library") { LibraryScreen(stremio, onBack = if (tab == Tab.Library) null else ({ nav.popBackStack() }), onOpen = { nav.openTitle(it) }) }
-                composable("customise") { CustomiseHomeScreen(stremio, onBack = { nav.popBackStack() }) }
-                composable("settings") { SettingsScreen(stremio, onBack = { nav.popBackStack() }) }
-                composable("playback") { PlaybackSettingsScreen(stremio, onBack = { nav.popBackStack() }) }
-                composable("stats") { com.notdxbi.dxbi.tv.phone.ui.StatsScreen(stremio, onBack = { nav.popBackStack() }) }
+                // (Vera: its back arrow from where it sits, not the tab on top, which changes as it slides away; a
+                // person or genre picked in its search opens Search over it, so Back comes back to Library)
+                composable("library") { e ->
+                    val veraTab = remember(e) { nav.veraTabLevel(e) }
+                    LibraryScreen(stremio, onBack = if (veraTab) null else ({ nav.popBackStack() }), onOpen = { nav.openTitle(it) }, onPlay = { nav.openTitle(it, play = true, stremio = stremio) }, onSearch = { nav.push("search?focus=false") }, onEditCategories = { nav.push("libraryCategories") })
+                }
+                composable("customise") { com.notdxbi.dxbi.tv.phone.ui.home.VeraCustomiseHomeScreen(stremio, onBack = { nav.popBackStack() }) }
+                // Vera: Library's categories (Group › Edit categories, or Settings › Library)
+                composable("libraryCategories") { com.notdxbi.dxbi.tv.phone.ui.library.VeraLibraryCategoriesScreen(stremio, onBack = { nav.popBackStack() }) }
+                composable(
+                    "settings?section={section}",
+                    arguments = listOf(navArgument("section") { defaultValue = "" }),
+                ) { e ->
+                    com.notdxbi.dxbi.tv.phone.ui.settings.VeraSettingsScreen(
+                        stremio,
+                        onBack = { nav.popBackStack() },
+                        onCustomiseHome = { nav.push("customise") },
+                        initialSection = e.arguments?.getString("section")?.takeIf { it.isNotEmpty() },
+                        onLibraryCategories = { nav.push("libraryCategories") },
+                    )
+                }
+                composable("stats") { com.notdxbi.dxbi.tv.phone.ui.StatsScreen(stremio, onBack = { nav.popBackStack() }, onOpen = { nav.openTitle(it) }) }
             }
         }
 
-        if (tab != null && !sideways) TabBar(tabs, tab, haze, bottom, Modifier.align(Alignment.BottomCenter)) { nav.switchTo(it) }
+        // Vera: the bottom edge takes no touches on any screen (Android's home gesture starts there)
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraEdgeShield(Modifier.align(Alignment.BottomCenter))
+        // Vera: the one Add-to sheet for a title held (or My List long-pressed) outside Library
+        com.notdxbi.dxbi.tv.phone.ui.library.VeraCategoryPickHost(stremio)
+        // Vera: VeraNotice's snackbar, a new notice replacing the one showing
+        val notices = remember { androidx.compose.material3.SnackbarHostState() }
+        LaunchedEffect(Unit) {
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.flow.collectLatest { n ->
+                val r = notices.showSnackbar(n.text, actionLabel = n.action, duration = androidx.compose.material3.SnackbarDuration.Short)
+                if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) n.onAction?.invoke()
+            }
+        }
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraSnackbarHost(
+            notices,
+            Modifier.align(Alignment.BottomCenter).padding(horizontal = VeraSpace.gutter).then(
+                if (tab != null && !sideways) Modifier.padding(bottom = BarSpace + bottom) else Modifier.windowInsetsPadding(WindowInsets.navigationBars),
+            ),
+        )
+        // (it slides away under a pushed screen and back up on return, showing the last tab it had while it goes;
+        // turning the phone swaps it for the rail at once: a new AnimatedVisibility starts shown, with no slide)
+        val barTab = remember { arrayOf(tab ?: Tab.Home) }
+        androidx.compose.runtime.SideEffect { if (tab != null) barTab[0] = tab }
+        // (the screen dims under the bar's open profile capsule; drawn, not composed, as it grows)
+        if (!sideways) Box(Modifier.fillMaxSize().drawBehind {
+            val d = com.notdxbi.dxbi.tv.phone.ui.shared.VeraBarEdge.dim.floatValue
+            if (d > 0f) drawRect(com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens.BarDim, alpha = d)
+        })
+        if (!sideways) androidx.compose.animation.AnimatedVisibility(
+            tab != null,
+            Modifier.align(Alignment.BottomCenter),
+            enter = if (veraCalm) androidx.compose.animation.EnterTransition.None
+                else androidx.compose.animation.slideInVertically(tween(VeraMotion.Dur.Move, easing = com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion.Decelerate)) { it } + fadeIn(tween(VeraMotion.Dur.Ui)),
+            exit = if (veraCalm) androidx.compose.animation.ExitTransition.None
+                else androidx.compose.animation.slideOutVertically(tween(VeraMotion.Dur.Ui, easing = com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion.Accelerate)) { it } + fadeOut(tween(VeraMotion.Dur.Exit)),
+        ) {
+            // Vera (main quest phase 1): the glass pill (Home, Search, Library) and Profile's circle (VeraBar.kt)
+            val shown = tab ?: barTab[0]
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraBar(stremio, tabs.map { com.notdxbi.dxbi.tv.phone.ui.shared.VeraBarTab(it.label, it.on, it.off, it == Tab.Profile, hold = if (it == Tab.Search) ({ onHold(it) }) else null, actions = tabActions(it)) }, tabs.indexOf(shown), haze, bottom, Modifier) { i -> onTab(tabs[i]) }
+        }
+    }
     }
     }
 }
 
-/**
- * The tab bar, the way Stremio's phone app has it: a frosted panel over the screen, outline icons, and
- * the chosen tab's icon filled in the accent colour. It runs edge to edge into the bottom of the
- * screen, rounded only at the top: a display's own rounded corners would cut into a floating bar's.
- */
-@Composable
-private fun TabBar(tabs: List<Tab>, current: Tab, haze: HazeState, bottom: androidx.compose.ui.unit.Dp, modifier: Modifier, onSelect: (Tab) -> Unit) {
-    val shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
-    Row(
-        modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .hazeChild(haze, style = HazeStyle(backgroundColor = Dx.Background, tint = HazeTint(Color(0xB3141418)), blurRadius = 24.dp, noiseFactor = 0f))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), shape)
-            // (clear of the rounded corners at the sides too)
-            .padding(horizontal = maxOf(6.dp, roundedCorner() * 0.15f))
-            .padding(top = 8.dp, bottom = bottom),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        tabs.forEach { t ->
-            val on = t == current
-            Column(
-                Modifier.weight(1f).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(t) }.padding(vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(if (on) t.on else t.off, contentDescription = t.label, tint = if (on) Dx.Accent else Dx.Muted, modifier = Modifier.size(26.dp))
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    t.label,
-                    color = if (on) Dx.Text else Dx.Muted,
-                    // (six tabs: smaller, so "Discover" still fits on a narrow phone)
-                    style = if (tabs.size > 5) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
-                    fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
+/** Vera: tab switches cross-dissolve smoothly with no dark gap */
+private fun veraFadeIn(): androidx.compose.animation.EnterTransition =
+    fadeIn(tween(VeraMotion.Dur.Ui, easing = com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion.Decelerate))
+
+private fun veraFadeOut(): androidx.compose.animation.ExitTransition =
+    fadeOut(tween(VeraMotion.Dur.Exit, easing = com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion.Accelerate))
 
 /** The tabs down the left side, for a phone on its side */
 @Composable
-private fun TabRail(tabs: List<Tab>, current: Tab, onSelect: (Tab) -> Unit) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun TabRail(tabs: List<Tab>, current: Tab, onHold: (Tab) -> Unit, actions: (Tab) -> List<Pair<String, () -> Unit>>, onSelect: (Tab) -> Unit) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val calm = com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm.current()
     Column(
-        Modifier.fillMaxHeight().width(84.dp).background(Dx.Surface).windowInsetsPadding(WindowInsets.safeDrawing),
-        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        Modifier.fillMaxHeight().background(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.card()).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical)).width(84.dp),
+        verticalArrangement = Arrangement.spacedBy(VeraSpace.sm, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         tabs.forEach { t ->
             val on = t == current
+            val spec = if (calm) androidx.compose.animation.core.snap() else com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion.liquidColorSpec
+            val tint by androidx.compose.animation.animateColorAsState(if (on) Dx.Accent else Dx.Muted, spec, label = "rail icon")
+            val ink by androidx.compose.animation.animateColorAsState(if (on) Dx.Text else Dx.Muted, spec, label = "rail label")
             Column(
-                Modifier.fillMaxWidth().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(t) }.padding(vertical = 8.dp),
+                Modifier.fillMaxWidth().veraPress(0.92f)
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() }, indication = null,
+                        onLongClick = if (t == Tab.Search) ({ com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics.hold(view); onHold(t) }) else null,
+                    ) { com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics.tick(view); onSelect(t) }
+                    .semantics { val a = actions(t); if (a.isNotEmpty()) customActions = a.map { (name, act) -> androidx.compose.ui.semantics.CustomAccessibilityAction(name) { act(); true } } }
+                    .padding(vertical = VeraSpace.sm),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(if (on) t.on else t.off, contentDescription = t.label, tint = if (on) Dx.Accent else Dx.Muted, modifier = Modifier.size(26.dp))
-                Spacer(Modifier.height(3.dp))
-                Text(t.label, color = if (on) Dx.Text else Dx.Muted, style = MaterialTheme.typography.labelSmall, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                com.notdxbi.dxbi.tv.phone.ui.settings.VeraTabIcon(t == Tab.Profile, on) { Icon(if (on) t.on else t.off, contentDescription = t.label, tint = tint, modifier = Modifier.size(26.dp)) }
+                Spacer(Modifier.height(VeraSpace.xs))
+                Text(t.label, color = ink, style = MaterialTheme.typography.bodySmall, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
             }
         }
     }

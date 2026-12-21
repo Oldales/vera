@@ -1,30 +1,37 @@
-# dx.bi desktop app
+# Vera Desktop App (Windows)
 
-The dx.bi app: [Stremio Enhanced](https://github.com/REVENGE977/stremio-enhanced) 1.2.0 by REVENGE977 (MIT), renamed to dx.bi, with the dx.bi plugin from the repository root built in. For what it does and how to install it, see the [main README](../README.md#install).
+Electron desktop wrapper for Vera (forked from [dx.bi](https://github.com/notdxbi/dxbi-stremio) / Stremio Enhanced, MIT/GPL-3.0). Loads Vera's hosted Stremio Web + WASM stack (`https://vera-web-cxg.pages.dev/`) with `dxbi-desktop.js` and `dxbi.plugin.js` preloaded, embedded `mpv` playback, optional Discord Rich Presence, and public GitHub release auto-updates.
 
-What's different from Stremio Enhanced:
+For architecture and plugin conventions, see the root [AGENTS.md](../AGENTS.md).
 
-- It's called dx.bi, with its own icon, and keeps its data in its own folder (`%APPDATA%\dxbi`, `~/Library/Application Support/dxbi`, `~/.config/dxbi`).
+## Key Details
 
-- The dx.bi plugin is built in (`src/core/BuiltIn.ts`): it's put in the plugins folder and switched on at first launch, and only ever replaces an older copy, so the plugin's own updates keep working between app releases.
+- **App data & migration:** Keeps user data in `%APPDATA%\dxbi` so upgrades from dx.bi or older Vera builds preserve profiles, plugins, and settings.
+- **Auto-updates:** Checks public `Oldales/vera` GitHub releases and downloads full x64 installers (`Vera-Setup-x64.exe`).
+- **Desktop title & catalog pages:** Film/series pages (`vera/desktop/title.{js,css}`) and Moods/Catalog Browse (`vera/desktop/catalog.{js,css}`) mount as Shadow DOM overlays over Stremio while sharing Quick Play, viewer restrictions, and stream filtering with the plugin.
+- **Version sync:** Managed from the repo root via `vera/UPSTREAM` + `vera/REV` (`node vera/version.mjs`). Do not hand-edit `app/package.json` or `app/version`.
 
-- First launch offers to copy Stremio Enhanced's sign-in, library, settings, plugins, themes and streaming server over (`DXBI_IMPORT=copy|fresh` answers that for automated tests).
+## Building & Testing Locally
 
-- Stremio's streaming server (`server.js`) is downloaded and kept current automatically.
-
-- Discord Rich Presence uses dx.bi's own Discord application, with a "Get dx.bi" button.
-
-- Updates are checked against this repository's releases, and the app's version always matches the plugin's (`node tools/bundle-theme.mjs` keeps `version` and `package.json` in step).
-
-## Building
-
-You need Node.js 22 or newer.
+Requires Node.js 22+ and root bundler dependencies (`npm ci` at the repository root).
 
 ```sh
+# From repo root: build the desktop bundle into app/static
+node vera/build-bundles.mjs --target desktop --out app/static
+
+# Build Windows x64 installer (unsigned local test build)
 cd app
 npm ci
-npm run dev                  # run from source (add --devtools for DevTools)
-npm run build:linux:x64      # or build:win:x64, build:mac:arm64, …
+bash scripts/fetch-mpv.sh
+npm run build:win:x64 -- --publish never
 ```
 
-Every build copies `../dxbi.plugin.js` in as the built-in plugin. Publishing a release on GitHub builds every platform and attaches the files to it (`.github/workflows/app.yml`).
+### Electron Smoke Test (Isolated Profile)
+
+From the repo root (with `ELECTRON_RUN_AS_NODE` unset):
+
+```sh
+app/node_modules/.bin/electron vera/tools/desktop-title-smoke.cjs
+```
+
+Pass `--packaged` after an unpacked build to test the packaged executable with custom window controls. Always test against an isolated `userData` / `DXBI_DATA_DIR`, never your live profile.

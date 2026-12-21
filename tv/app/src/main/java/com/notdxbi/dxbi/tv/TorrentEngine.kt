@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
+import org.libtorrent4j.AlertListener
 import org.libtorrent4j.AnnounceEntry
 import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionHandle
@@ -14,12 +15,16 @@ import org.libtorrent4j.Sha1Hash
 import org.libtorrent4j.TorrentFlags
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
+import org.libtorrent4j.alerts.Alert
+import org.libtorrent4j.alerts.AlertType
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 /**
  * Torrents played on the TV itself, with no streaming server anywhere: libtorrent fetches the file
@@ -31,7 +36,9 @@ import java.util.concurrent.Executors
  *
  * Phones also save torrents to watch offline (Downloads.kt): those are "kept" torrents, any number
  * at once, in a folder that survives restarts. Media3's downloader copies the file from the same
- * web server (/k/<hash>) as it arrives, and the torrent's own copy is deleted once that's done.
+ * web server (/k/<hash>/<file>) as it arrives, and the torrent's own copy is deleted once that's done.
+ * libtorrent has one handle per torrent: the episodes of a season pack (each its own download, and the
+ * one playing) share it, each reading its own file, and its folder goes once none of them needs it.
  */
 object TorrentEngine {
     private const val TAG = "dxbi-torrent"
@@ -58,23 +65,58 @@ object TorrentEngine {
     private var server: Server? = null
     private lateinit var dir: File
     private val worker = Executors.newSingleThreadExecutor()
+    private val closeExecutor = Executors.newSingleThreadExecutor { task -> Thread(task, "dxbi-torrent-close").apply { isDaemon = true } }
+    private val pendingRemovals = ConcurrentHashMap<String, Future<*>>()
+    private val pieceLock = Object()
+    private val alertListener = object : AlertListener {
+        private val want = intArrayOf(AlertType.PIECE_FINISHED.swig(), AlertType.METADATA_RECEIVED.swig())
+        override fun types(): IntArray = want
+        override fun alert(alert: Alert<*>?) {
+            synchronized(pieceLock) { pieceLock.notifyAll() }
+        }
+    }
 
-    /** The torrent being played */
-    private class Active(val hash: String, val handle: TorrentHandle, val info: TorrentInfo, val file: Int, val path: File) {
+    /** A torrent's file being played or saved ([root]: the torrent's save folder) */
+    private class Active(val hash: String, val handle: TorrentHandle, val info: TorrentInfo, val file: Int, val root: File) {
+        val path: File = File(root, info.files().filePath(file))
         val offset: Long = info.files().fileOffset(file)
         val size: Long = info.files().fileSize(file)
         val pieceLength: Int = info.pieceLength()
         @Volatile var closed = false
         // a download's: playback stopping leaves it be
         @Volatile var kept = false
-        @Volatile var paused = false
     }
 
-    /** Torrents being saved for offline, by hash */
+    /**
+     * Files being saved for offline, by their download's own address ([keyOf]): one per film or episode.
+     * Those of one torrent (a season pack) share its handle and folder.
+     */
     private val kept = ConcurrentHashMap<String, Active>()
     private val keptLocks = ConcurrentHashMap<String, Any>()
+    // (torrents paused because none of their downloads is running: a handle pauses as a whole)
+    private val pausedHashes = ConcurrentHashMap.newKeySet<String>()
+
+    private fun keptOf(hash: String): List<Active> = kept.values.filter { it.hash == hash }.distinct()
+    private fun lockOf(hash: String): Any = keptLocks.getOrPut(hash) { Any() }
+
+    /** A download's own address, without its trackers: the same download every time */
+    private fun keyOf(uri: Uri): String =
+        "${uri.authority?.lowercase()}|${uri.getQueryParameter("f") ?: "-1"}|${uri.getQueryParameter("n").orEmpty()}"
+
+    private fun resumeHash(hash: String, handle: TorrentHandle) {
+        if (pausedHashes.remove(hash)) runCatching { handle.resume() }
+    }
+
+    /** Only the files something still reads are fetched: the downloads' and the one playing */
+    private fun prioritize(hash: String) {
+        val users = keptOf(hash) + listOfNotNull(active?.takeIf { it.hash == hash && !it.closed })
+        val a = users.firstOrNull() ?: return
+        val files = users.filter { it.handle == a.handle }.map { it.file }.toSet()
+        runCatching { a.handle.prioritizeFiles(Array(a.info.files().numFiles()) { if (it in files) Priority.DEFAULT else Priority.IGNORE }) }
+    }
 
     @Volatile private var active: Active? = null
+    // (what's being opened: "<hash>/<file asked for>", so another episode of the same torrent is another opening)
     @Volatile private var opening: String? = null
     @Volatile private var failure: String? = null
 
@@ -90,6 +132,7 @@ object TorrentEngine {
             .connectionsLimit(120)
             .activeDownloads(8)
         val s = SessionManager(false)
+        s.addListener(alertListener)
         s.start(SessionParams(settings))
         session = s
         server = Server().also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true) }
@@ -104,22 +147,38 @@ object TorrentEngine {
     fun open(context: Context, infoHash: String, fileIdx: Int, trackers: List<String>, nameHint: String): String {
         ensure(context)
         val hash = infoHash.lowercase()
+        val file = if (fileIdx >= 0) fileIdx else -1
+        val token = "$hash/$file"
         val current = active
-        if (current == null || current.hash != hash) {
+        // (another episode of the torrent playing is another file: it opens afresh)
+        if (current == null || current.hash != hash || (file >= 0 && current.file != file) || (opening != null && opening != token)) {
             close()
-            opening = hash
+            opening = token
             failure = null
-            worker.execute { start(hash, fileIdx, trackers, nameHint) }
+            worker.execute { start(hash, file, trackers, nameHint, token) }
         }
-        return "http://127.0.0.1:${server!!.listeningPort}/t/$hash"
+        return "http://127.0.0.1:${server!!.listeningPort}/t/$token"
     }
 
-    private fun start(hash: String, fileIdx: Int, trackers: List<String>, nameHint: String) {
+    // (under the torrent's lock: a download of the same torrent starting at the same time shares its handle)
+    private fun start(hash: String, fileIdx: Int, trackers: List<String>, nameHint: String, token: String) = synchronized(lockOf(hash)) {
+        startLocked(hash, fileIdx, trackers, nameHint, token)
+    }
+
+    private fun startLocked(hash: String, fileIdx: Int, trackers: List<String>, nameHint: String, token: String) {
         val s = session ?: return
-        // being downloaded already: played from that copy (which stays when playback stops)
-        kept[hash]?.let { k ->
-            if (k.paused) { k.handle.resume(); k.paused = false }
-            if (opening == hash) active = k
+        if (opening != token) return
+        // being downloaded already (this file or another of the torrent's): played from that copy, which
+        // stays when playback stops
+        keptOf(hash).firstOrNull()?.let { k ->
+            val files = k.info.files()
+            val pick = if (fileIdx in 0 until files.numFiles()) fileIdx else chooseFile(k.info, nameHint)
+            resumeHash(hash, k.handle)
+            if (opening == token) {
+                active = keptOf(hash).firstOrNull { it.file == pick } ?: Active(hash, k.handle, k.info, pick, k.root)
+                prioritize(hash)
+                synchronized(pieceLock) { pieceLock.notifyAll() }
+            }
             return
         }
         try {
@@ -130,36 +189,45 @@ object TorrentEngine {
             }
             // the torrent's file list and pieces, from peers (DHT and the stream's trackers)
             val bytes = s.fetchMagnet(magnet, METADATA_TIMEOUT_S, dir)
-            if (opening != hash) return
+            if (opening != token) return
             if (bytes == null) {
                 failure = "No peers answered for this torrent. Try another stream."
+                synchronized(pieceLock) { pieceLock.notifyAll() }
                 return
             }
+            pendingRemovals[hash]?.let { runCatching { it.get() } }
+            if (opening != token) return
             val info = TorrentInfo.bdecode(bytes)
             val files = info.files()
             val pick = if (fileIdx in 0 until files.numFiles()) fileIdx else chooseFile(info, nameHint)
             // only the file being watched is downloaded
             val priorities = Array(files.numFiles()) { if (it == pick) Priority.DEFAULT else Priority.IGNORE }
             s.download(info, dir, null, priorities, null, TorrentFlags.SEQUENTIAL_DOWNLOAD)
-            val handle = s.find(Sha1Hash.parseHex(hash)) ?: run { failure = "Couldn't start the torrent."; return }
+            val handle = s.find(Sha1Hash.parseHex(hash)) ?: run {
+                failure = "Couldn't start the torrent."
+                synchronized(pieceLock) { pieceLock.notifyAll() }
+                return
+            }
             handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
             // the torrent's details don't carry the trackers: give them back, and ask them for peers now
             for (t in allTrackers) handle.addTracker(AnnounceEntry(t))
             handle.forceReannounce()
             handle.forceDHTAnnounce()
-            val a = Active(hash, handle, info, pick, File(dir, files.filePath(pick)))
+            val a = Active(hash, handle, info, pick, dir)
             // the start and the very end first: players read a file's index (MP4's moov, MKV's cues)
             // from either end before playing
             val first = a.offset / a.pieceLength
             val last = (a.offset + a.size - 1) / a.pieceLength
             for (p in first..minOf(last, first + READ_AHEAD_PIECES)) handle.setPieceDeadline(p.toInt(), 300 + (p - first).toInt() * 150)
             for (p in maxOf(first, last - 1)..last) handle.setPieceDeadline(p.toInt(), 600)
-            if (opening != hash) { s.remove(handle, SessionHandle.DELETE_FILES); return }
+            if (opening != token) { s.remove(handle, SessionHandle.DELETE_FILES); return }
             active = a
+            synchronized(pieceLock) { pieceLock.notifyAll() }
             Log.i(TAG, "playing ${files.filePath(pick)} (${a.size / 1048576} MB)")
         } catch (e: Exception) {
             Log.w(TAG, "couldn't open $hash", e)
             failure = "Couldn't open this torrent."
+            synchronized(pieceLock) { pieceLock.notifyAll() }
         }
     }
 
@@ -172,15 +240,39 @@ object TorrentEngine {
         return (hinted.ifEmpty { pool }).maxByOrNull { files.fileSize(it) } ?: 0
     }
 
-    /** Stops the download and deletes it (unless it's also being saved for offline) */
+    /** Stops the download and deletes it off the UI thread (unless it's also being saved for offline) */
     fun close() {
         opening = null
-        val a = active ?: return
+        val a = active ?: run {
+            synchronized(pieceLock) { pieceLock.notifyAll() }
+            return
+        }
         active = null
+        synchronized(pieceLock) { pieceLock.notifyAll() }
         if (a.kept) return
         a.closed = true
-        try { session?.remove(a.handle, SessionHandle.DELETE_FILES) } catch (_: Exception) { }
-        Log.i(TAG, "closed ${a.hash}")
+        // (another episode of this torrent is being saved: the handle stays, only this file stops)
+        if (keptOf(a.hash).any { it.handle == a.handle }) {
+            worker.execute { synchronized(lockOf(a.hash)) { prioritize(a.hash) } }
+            return
+        }
+        val task = CompletableFuture<Unit>()
+        pendingRemovals[a.hash] = task
+        try {
+            closeExecutor.execute {
+                try {
+                    session?.remove(a.handle, SessionHandle.DELETE_FILES)
+                    Log.i(TAG, "closed ${a.hash}")
+                } catch (_: Exception) {
+                } finally {
+                    task.complete(Unit)
+                    pendingRemovals.remove(a.hash, task)
+                }
+            }
+        } catch (_: Exception) {
+            task.complete(Unit)
+            pendingRemovals.remove(a.hash, task)
+        }
     }
 
     // ---- Downloads (phones) ----
@@ -195,6 +287,8 @@ object TorrentEngine {
 
     fun hashOf(uri: String): String? = Uri.parse(uri).takeIf { it.scheme == SCHEME }?.authority?.lowercase()
 
+    private fun address(hash: String, file: Int): Uri = Uri.parse("http://127.0.0.1:${server!!.listeningPort}/k/$hash/$file")
+
     /**
      * Where the downloader reads a [downloadUri] from right now: starts (or carries on) fetching it into
      * [dir], first getting the torrent's details from peers when they aren't saved yet. Blocks; throws
@@ -203,18 +297,28 @@ object TorrentEngine {
     fun resolveDownload(context: Context, uri: Uri, dir: File): Uri {
         ensure(context)
         val hash = uri.authority?.lowercase()?.takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: throw IOException("Not a torrent")
-        val address = Uri.parse("http://127.0.0.1:${server!!.listeningPort}/k/$hash")
-        synchronized(keptLocks.getOrPut(hash) { Any() }) {
-            kept[hash]?.let { k ->
-                if (k.paused) { k.handle.resume(); k.paused = false }
-                return address
+        val key = keyOf(uri)
+        val fileIdx = uri.getQueryParameter("f")?.toIntOrNull() ?: -1
+        synchronized(lockOf(hash)) {
+            pendingRemovals[hash]?.let { runCatching { it.get() } }
+            kept[key]?.let { k ->
+                resumeHash(hash, k.handle)
+                return address(hash, k.file)
             }
             val s = session ?: throw IOException("The torrent engine isn't running")
-            // playing it right now: that copy carries on as the download
-            active?.takeIf { it.hash == hash }?.let { a ->
+            // the torrent is in already (playing, or another of its episodes being saved): this file joins its
+            // handle, and the one playing right now carries on as the download
+            (keptOf(hash).firstOrNull() ?: active?.takeIf { it.hash == hash && !it.closed })?.let { shared ->
+                val files = shared.info.files()
+                val pick = if (fileIdx in 0 until files.numFiles()) fileIdx else chooseFile(shared.info, uri.getQueryParameter("n").orEmpty())
+                val playing = active?.takeIf { it.hash == hash && it.handle == shared.handle && it.file == pick && !it.closed }
+                val a = keptOf(hash).firstOrNull { it.file == pick } ?: playing ?: Active(hash, shared.handle, shared.info, pick, shared.root)
                 a.kept = true
-                kept[hash] = a
-                return address
+                kept[key] = a
+                prioritize(hash)
+                resumeHash(hash, shared.handle)
+                Log.i(TAG, "downloading ${files.filePath(pick)} with the torrent's other files")
+                return address(hash, pick)
             }
             val trackers = uri.getQueryParameters("tr").filter { it.isNotEmpty() }
             val allTrackers = (trackers + OPEN_TRACKERS).distinct()
@@ -230,7 +334,6 @@ object TorrentEngine {
             } ?: throw IOException("No peers answered for this torrent")
             val info = TorrentInfo.bdecode(bytes)
             val files = info.files()
-            val fileIdx = uri.getQueryParameter("f")?.toIntOrNull() ?: -1
             val pick = if (fileIdx in 0 until files.numFiles()) fileIdx else chooseFile(info, uri.getQueryParameter("n").orEmpty())
             val priorities = Array(files.numFiles()) { if (it == pick) Priority.DEFAULT else Priority.IGNORE }
             val data = File(dir, hash)
@@ -243,10 +346,11 @@ object TorrentEngine {
             for (t in allTrackers) handle.addTracker(AnnounceEntry(t))
             handle.forceReannounce()
             handle.forceDHTAnnounce()
-            val a = Active(hash, handle, info, pick, File(data, files.filePath(pick))).apply { this.kept = true }
-            kept[hash] = a
+            val a = Active(hash, handle, info, pick, data).apply { this.kept = true }
+            kept[key] = a
+            pausedHashes.remove(hash)
             Log.i(TAG, "downloading ${files.filePath(pick)} (${a.size / 1048576} MB)")
-            return address
+            return address(hash, pick)
         }
     }
 
@@ -255,30 +359,55 @@ object TorrentEngine {
      * [running] carry on, and they start again when the downloader next reads them.
      */
     fun keepRunning(running: Set<String>) {
-        for ((hash, a) in kept) {
-            if (hash in running || a.paused || active === a) continue
+        for (a in kept.values.distinctBy { it.hash }) {
+            val hash = a.hash
+            // (a torrent pauses as a whole: it runs while any of its downloads does, or while it plays)
+            if (hash in running || hash in pausedHashes || active?.hash == hash) continue
             runCatching { a.handle.pause() }
-            a.paused = true
+            pausedHashes += hash
         }
     }
 
-    /** A download that's finished or been deleted: the torrent's own copy goes */
-    fun drop(context: Context, hash: String, dir: File) {
+    /**
+     * A download ([uri]: its [downloadUri]) that's finished or been deleted: its file stops being fetched,
+     * and the torrent's own copy goes once no other download of the torrent (another episode of a season
+     * pack) nor the player still uses it. [inUse]: Downloads knows of another download of this torrent not
+     * started here yet (queued): its files stay too.
+     */
+    fun drop(context: Context, uri: String, dir: File, inUse: Boolean = false) {
+        val u = Uri.parse(uri)
+        val hash = hashOf(uri)?.takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: return
+        val key = keyOf(u)
         worker.execute {
-            synchronized(keptLocks.getOrPut(hash) { Any() }) {
-                val a = kept.remove(hash)
-                if (a != null) {
+            synchronized(lockOf(hash)) {
+                val a = kept.remove(key)
+                val playing = active?.takeIf { it.hash == hash && !it.closed }
+                if (a != null && kept.values.none { it === a }) {
                     a.kept = false
-                    if (active !== a) {
-                        a.closed = true
-                        runCatching { session?.remove(a.handle, SessionHandle.DELETE_FILES) }
-                    }
+                    if (playing !== a) a.closed = true
                 }
-                File(dir, hash).deleteRecursively()
+                if (keptOf(hash).isNotEmpty()) {
+                    prioritize(hash)
+                    Log.i(TAG, "dropped download $key (the torrent's other downloads go on)")
+                    return@synchronized
+                }
+                pausedHashes.remove(hash)
+                if (playing != null && (a == null || playing.handle == a.handle)) {
+                    // (playing from it: playback stopping removes the torrent and its files)
+                    prioritize(hash)
+                } else if (a != null) {
+                    // (DELETE_FILES deletes every file of the torrent: the queued episodes' parts too)
+                    runCatching { if (inUse) session?.remove(a.handle) else session?.remove(a.handle, SessionHandle.DELETE_FILES) }
+                }
+                if (inUse) {
+                    Log.i(TAG, "dropped download $key (the torrent's queued downloads keep its folder)")
+                    return@synchronized
+                }
+                if (playing == null || playing.root != File(dir, hash)) File(dir, hash).deleteRecursively()
                 File(dir, "$hash.torrent").delete()
+                Log.i(TAG, "dropped download $key")
             }
         }
-        Log.i(TAG, "dropped download $hash")
     }
 
     /** Clears out torrents left in [dir] by downloads that are no longer there ([wanted]: the ones that are) */
@@ -286,7 +415,7 @@ object TorrentEngine {
         worker.execute {
             dir.listFiles()?.forEach { f ->
                 val hash = f.name.removeSuffix(".torrent")
-                if (hash.matches(Regex("[0-9a-f]{40}")) && hash !in wanted && !kept.containsKey(hash)) f.deleteRecursively()
+                if (hash.matches(Regex("[0-9a-f]{40}")) && hash !in wanted && keptOf(hash).isEmpty() && active?.hash != hash) f.deleteRecursively()
             }
         }
     }
@@ -306,17 +435,22 @@ object TorrentEngine {
 
     // ---- Reading the file as it arrives ----
 
-    /** Waits until [piece] is downloaded (asking for it, and the next few, urgently) */
+    /** Waits until [piece] is downloaded (woken immediately by libtorrent PIECE_FINISHED alerts) */
     private fun await(a: Active, piece: Int): Boolean {
+        if (a.closed) return false
         if (a.handle.havePiece(piece)) return true
         val lastPiece = ((a.offset + a.size - 1) / a.pieceLength).toInt()
         for (p in piece..minOf(lastPiece, piece + READ_AHEAD_PIECES)) a.handle.setPieceDeadline(p, (p - piece) * 200)
         val until = System.currentTimeMillis() + if (a.kept && active !== a) KEPT_PIECE_WAIT_MS else PIECE_WAIT_MS
-        while (!a.closed && System.currentTimeMillis() < until) {
-            if (a.handle.havePiece(piece)) return true
-            Thread.sleep(60)
+        synchronized(pieceLock) {
+            while (!a.closed) {
+                if (a.handle.havePiece(piece)) return true
+                val left = until - System.currentTimeMillis()
+                if (left <= 0) break
+                pieceLock.wait(minOf(left, 250L))
+            }
         }
-        return false
+        return if (a.closed) false else a.handle.havePiece(piece)
     }
 
     /** The file from [start], handed over piece by piece as each one arrives */
@@ -351,19 +485,31 @@ object TorrentEngine {
     private class Server : NanoHTTPD("127.0.0.1", 0) {
         override fun serve(session: IHTTPSession): Response {
             if (session.uri.startsWith("/k/")) {
-                val a = kept[session.uri.removePrefix("/k/").lowercase()] ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "not downloading")
+                val parts = session.uri.removePrefix("/k/").lowercase().split("/")
+                val file = parts.getOrNull(1)?.toIntOrNull()
+                val a = kept.values.firstOrNull { it.hash == parts[0] && (file == null || it.file == file) }
+                    ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "not downloading")
                 return send(a, session)
             }
-            val hash = session.uri.removePrefix("/t/").lowercase()
+            // /t/<hash>/<file asked for, -1: the biggest video>
+            val token = session.uri.removePrefix("/t/").lowercase().let { if (it.contains('/')) it else "$it/-1" }
+            val hash = token.substringBefore('/')
+            val file = token.substringAfter('/').toIntOrNull() ?: -1
+            fun matches(a: Active?) = a != null && a.hash == hash && (file < 0 || a.file == file)
             // the torrent's details can take a while to arrive from peers: the player's first request waits
             val until = System.currentTimeMillis() + (METADATA_TIMEOUT_S + 5) * 1000L
-            var a = active
-            while ((a == null || a.hash != hash) && failure == null && opening == hash && System.currentTimeMillis() < until) {
-                Thread.sleep(100)
-                a = active
+            var a: Active?
+            synchronized(pieceLock) {
+                while (true) {
+                    a = active
+                    if (matches(a) || failure != null || opening != token) break
+                    val left = until - System.currentTimeMillis()
+                    if (left <= 0) break
+                    pieceLock.wait(minOf(left, 250L))
+                }
             }
-            if (a == null || a.hash != hash) return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, failure ?: "not playing")
-            return send(a, session)
+            if (!matches(a)) return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, failure ?: "not playing")
+            return send(a!!, session)
         }
 
         private fun send(a: Active, session: IHTTPSession): Response {

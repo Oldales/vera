@@ -1,150 +1,1944 @@
-// dx.bi — Copyright (C) 2026 dx.bi. From dx.bi, Copyright (C) 2026 lavagnou. GNU General Public License, version 3 or later (see LICENSE).
-//
-// dx.bi's viewer sync (a Cloudflare Worker with a D1 database). Each person's dx.bi viewers
-// (names, who owns which library title, Home rows, hidden titles) follow them on every device, filed
-// under their Stremio account: no other account to make.
-//
-// The apps send their Stremio session key; this asks Stremio's API who it belongs to (getUser, as
-// Stremio's own apps do) and files the data under that account's id. The key itself is never stored
-// or logged: only a short-lived in-memory note of which account a key's hash belongs to, so Stremio
-// isn't asked on every request.
-//
-// One route, POST /sync: { since, entries: [{ k, t, v }] } → { now, entries }. Entries are the
-// plugin's store entries ({ t: time, v: value }); the most recent one of each key wins.
+/* VERA:BEGIN vera/sync/log-redact.js */
+// Shared by the page and Worker. Redact before shortening any diagnostic.
+const VERA_LOG_SECRET_FIELD = /(?:authorization|cookie|key|token|secret|password|passphrase|passwd|credentials?|config)$|^(?:pass|pwd|pw)$/i;
 
-const ALLOWED_ORIGINS = new Set(["https://web.stremio.com"]);
-const STREMIO_API = "https://api.strem.io/api/getUser";
+// Escapes a text can carry a secret in: JSON/JS \uXXXX and \xXX, HTML entities (named, decimal, hex).
+const VERA_LOG_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", commat: "@", period: ".", sol: "/",
+  colon: ":", equals: "=", quest: "?", num: "#", percnt: "%", lowbar: "_", hyphen: "-", nbsp: " " };
+const VERA_LOG_RE_NON_ASCII = /[^\x00-\x7F]/;
+const VERA_LOG_RE_UNESC_HEX = /\\u\{([0-9a-f]{1,6})\}|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})/gi;
+const VERA_LOG_RE_UNESC_ENT = /&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));?/gi;
+const VERA_LOG_RE_UNESC_SLASH = /\\\//g;
+const VERA_LOG_RE_UNESC_QUOTE = /\\(["'])/g;
+const VERA_LOG_RE_PCT = /(?:%[0-9a-f]{2})+/gi;
+const VERA_LOG_RE_PCT_ONE = /%[0-9a-f]{2}/i;
+const VERA_LOG_RE_LINKS = /\b[a-z][a-z\d+.-]{0,31}:\/\/[^\s"'<>]*|(?<![\w:/])\/\/[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#][^\s"'<>]*)?|(?<![\w@.:/%-])(?:[a-z\d-]{1,63}\.){1,8}[a-z]{2,24}(?::\d{1,5})?\/[^\s"'<>]*|(?<![\w.:/-])\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5}(?:[/?#][^\s"'<>]*)?|\/[^\s"'<>]*)|#\/(?:player|addons)\/[^\s"'<>]*|magnet:[^\s"'<>]*/gi;
+const VERA_LOG_RE_LINKS_NO_SLASH = /(?<![\w.:/-])\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}(?:[?#][^\s"'<>]*)?|magnet:[^\s"'<>]*/gi;
+const VERA_LOG_RE_MAGNET = /^magnet:/i;
+const VERA_LOG_RE_MAGNET_HINT = /magnet:/i;
+const VERA_LOG_RE_FIELDS1 = /(["']?\b[\w.-]{0,64}(?:authorization|cookie|key|token|secret|password|passphrase|passwd|credentials?|config)["']?[ \t]*[:=][ \t]*)[^\r\n]*/gi;
+const VERA_LOG_RE_FIELDS2 = /(["']?\b(?:pass|pwd|pw)["']?[ \t]*[:=][ \t]*)[^\r\n]*/gi;
+const VERA_LOG_RE_FIELDS_HINT = /authorization|cookie|key|token|secret|pass|pwd|pw|credential|config/i;
+const VERA_LOG_RE_AUTH = /\b(?:Stremio|Bearer|Basic)\s+(?:[\w.+/=-]|\\[ux]|%[0-9a-f]{2}|&[#a-z])[^\s"'<>]*/gi;
+const VERA_LOG_RE_AUTH_HINT = /stremio|bearer|basic/i;
+const VERA_LOG_RE_JWT = /(?<![\w-])eyJ[\w-]*\.[\w-]+\.[^\s"'<>]*/g;
+const VERA_LOG_RE_HEX_ESC = /(?:\\x[0-9a-f]{2}){3,}/gi;
+const VERA_LOG_RE_HEX_RUN = /(?<![\w])[0-9a-f]{2}(?:[ :-][0-9a-f]{2}(?![0-9a-f])){2,}|(?<![\w])[0-9a-f]{6,}(?![\w])/gi;
+const VERA_LOG_RE_HEX_SEP = /[ :-]/;
+const VERA_LOG_RE_HEX_PAIR = /../g;
+const VERA_LOG_RE_HEX_X = /\\x/i;
+const VERA_LOG_RE_WS_SPLIT = /(\s+)/;
+const VERA_LOG_RE_WS = /\s/;
+const VERA_LOG_RE_DIGIT = /\d/;
+const VERA_LOG_RE_ALPHA = /[A-Za-z]/;
+const VERA_LOG_RE_ATTEMPT = /^[g-z]{5}$/;
+const VERA_LOG_RE_COMMA = /,\s*/;
+const VERA_LOG_TARGETS = new Set([0, 480, 720, 1080, 1440, 2160]);
+const VERA_LOG_RE_EMAIL = /[\p{L}\p{N}\p{M}._%+-]{1,64}@[\p{L}\p{N}\p{M}-]{1,63}(?:\.[\p{L}\p{N}\p{M}-]{1,63}){1,8}/gu;
+const VERA_LOG_RE_LONG_KEY = /(?<![\w+/-])[A-Za-z\d_+/-]{20,}={0,2}(?![\w+/-])/g;
+const VERA_LOG_RE_B64_TOKEN = /(?<![\w+/-])[A-Za-z\d_+/-]{6,}={0,2}(?![\w+/-])/g;
+const VERA_LOG_RE_REDACTED_TAG = /\[(?:key|link|magnet)\]/;
+const VERA_LOG_RE_ESCAPES = /[\\&%]/;
+const VERA_LOG_RE_CTRL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 
-// What can be kept: the profiles and their choices, and dx.bi's settings, nothing else
-const KEY = /^(viewers|libraryOwners|kidsAllow|(homeLayout|hidden|cwDismissed|progress):[\w-]{1,40})$/;
-const MAX_BODY = 1536 * 1024;
-const MAX_ENTRIES = 200;
-const MAX_VALUE = 100 * 1024;
-const MAX_ACCOUNT = 1024 * 1024;
-// a little overlap on "since": a write that started just before the last answer is still seen
-const OVERLAP = 60 * 1000;
-
-function cors(request) {
-  const origin = request.headers.get("Origin") || "";
-  return {
-    "Access-Control-Allow-Origin": ALLOWED_ORIGINS.has(origin) ? origin : "https://web.stremio.com",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
-    "Access-Control-Max-Age": "86400",
-    Vary: "Origin",
-  };
+function veraLogUnescape(text) {
+  let s = text;
+  if (s.includes("\\")) {
+    s = s.replace(VERA_LOG_RE_UNESC_HEX, (match, braced, four, two) => {
+      const code = parseInt(braced || four || two, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    });
+  }
+  if (s.includes("&")) {
+    s = s.replace(VERA_LOG_RE_UNESC_ENT, (match, dec, hex, name) => {
+      if (name) {
+        const lower = name.toLowerCase();
+        return Object.hasOwn(VERA_LOG_ENTITIES, lower) ? VERA_LOG_ENTITIES[lower] : match;
+      }
+      const code = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    });
+  }
+  if (s.includes("\\")) {
+    s = s.replace(VERA_LOG_RE_UNESC_SLASH, "/")
+      // (escaped JSON inside a text: {\"password\":\"…\"} is matched as {"password":"…"}, REV 65 review)
+      .replace(VERA_LOG_RE_UNESC_QUOTE, "$1");
+  }
+  return s;
 }
 
-function reply(request, status, body) {
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...cors(request) } });
+// Base64's bytes read as UTF-8 text: atob alone gives one character per byte, so an address in another script
+// (α@β.γ) wasn't an address once decoded (round 7 review). Bytes that aren't UTF-8 text aren't looked into.
+const veraLogUtf8 = new TextDecoder("utf-8", { fatal: true });
+const VERA_LOG_B64_LUT = (() => {
+  const lut = new Int8Array(128).fill(-1);
+  for (let i = 0; i < 26; i++) { lut[65 + i] = i; lut[97 + i] = 26 + i; }
+  for (let i = 0; i < 10; i++) lut[48 + i] = 52 + i;
+  lut[43] = 62; lut[45] = 62; // '+' and '-'
+  lut[47] = 63; lut[95] = 63; // '/' and '_'
+  return lut;
+})();
+let _veraLogB64Buf = new Uint8Array(256);
+
+function veraLogValidUtf8(buf, len) {
+  let i = 0;
+  while (i < len) {
+    const b0 = buf[i];
+    if (b0 < 0x80) { i++; continue; }
+    if (b0 >= 0xc2 && b0 <= 0xdf) {
+      if (i + 1 >= len || (buf[i + 1] & 0xc0) !== 0x80) return false;
+      i += 2;
+    } else if (b0 >= 0xe0 && b0 <= 0xef) {
+      if (i + 2 >= len) return false;
+      const b1 = buf[i + 1], b2 = buf[i + 2];
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return false;
+      if ((b0 === 0xe0 && b1 < 0xa0) || (b0 === 0xed && b1 >= 0xa0)) return false;
+      i += 3;
+    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+      if (i + 3 >= len) return false;
+      const b1 = buf[i + 1], b2 = buf[i + 2], b3 = buf[i + 3];
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) return false;
+      if ((b0 === 0xf0 && b1 < 0x90) || (b0 === 0xf4 && b1 >= 0x90)) return false;
+      i += 4;
+    } else return false;
+  }
+  return true;
+}
+
+function veraLogDecodeUtf8(buf, len, asciiOnly) {
+  if (asciiOnly) {
+    if (len <= 64) {
+      let s = "";
+      for (let i = 0; i < len; i++) s += String.fromCharCode(buf[i]);
+      return s;
+    }
+    let out = "";
+    for (let i = 0; i < len; i += 4096) {
+      out += String.fromCharCode.apply(null, buf.subarray(i, Math.min(len, i + 4096)));
+    }
+    return out;
+  }
+  if (!veraLogValidUtf8(buf, len)) return null;
+  try { return veraLogUtf8.decode(buf.subarray(0, len)); } catch { return null; }
+}
+
+function veraLogBase64Text(token) {
+  const len = token.length;
+  let eq = 0;
+  if (len > 0 && token.charCodeAt(len - 1) === 61) {
+    eq = 1;
+    if (len > 1 && token.charCodeAt(len - 2) === 61) eq = 2;
+  }
+  // Match WHATWG atob() padding rules: padded input must be a multiple of 4, unpadded len % 4 !== 1.
+  if (eq > 0 && (len & 3) !== 0) return null;
+  const uLen = len - eq;
+  if ((uLen & 3) === 1 || uLen === 0) return null;
+  const outLen = (uLen * 3) >> 2;
+  if (_veraLogB64Buf.length < outLen) _veraLogB64Buf = new Uint8Array(Math.max(outLen, _veraLogB64Buf.length * 2));
+  const buf = _veraLogB64Buf;
+  const lut = VERA_LOG_B64_LUT;
+  let o = 0, i = 0, asciiOnly = true;
+  // Streaming UTF-8 validator (closure-free): rejects non-UTF-8 words on the first invalid byte.
+  let need = 0, lo = 0x80, hi = 0xbf;
+  const full = uLen & ~3;
+  while (i < full) {
+    const c0 = token.charCodeAt(i), c1 = token.charCodeAt(i + 1), c2 = token.charCodeAt(i + 2), c3 = token.charCodeAt(i + 3);
+    if ((c0 | c1 | c2 | c3) > 127) return null;
+    const v0 = lut[c0], v1 = lut[c1], v2 = lut[c2], v3 = lut[c3];
+    if ((v0 | v1 | v2 | v3) < 0) return null;
+    const b0 = (v0 << 2) | (v1 >> 4);
+    const b1 = ((v1 & 15) << 4) | (v2 >> 2);
+    const b2 = ((v2 & 3) << 6) | v3;
+    if ((b0 | b1 | b2) < 0x80 && need === 0) {
+      buf[o++] = b0; buf[o++] = b1; buf[o++] = b2;
+    } else {
+      for (let k = 0; k < 3; k++) {
+        const b = k === 0 ? b0 : k === 1 ? b1 : b2;
+        if (need === 0) {
+          if (b < 0x80) { buf[o++] = b; continue; }
+          asciiOnly = false;
+          if (b >= 0xc2 && b <= 0xdf) { need = 1; lo = 0x80; hi = 0xbf; }
+          else if (b >= 0xe0 && b <= 0xef) { need = 2; lo = b === 0xe0 ? 0xa0 : 0x80; hi = b === 0xed ? 0x9f : 0xbf; }
+          else if (b >= 0xf0 && b <= 0xf4) { need = 3; lo = b === 0xf0 ? 0x90 : 0x80; hi = b === 0xf4 ? 0x8f : 0xbf; }
+          else return null;
+          buf[o++] = b;
+        } else {
+          if (b < lo || b > hi) return null;
+          need--;
+          lo = 0x80; hi = 0xbf;
+          buf[o++] = b;
+        }
+      }
+    }
+    i += 4;
+  }
+  const rem = uLen - full;
+  if (rem >= 2) {
+    const c0 = token.charCodeAt(i), c1 = token.charCodeAt(i + 1);
+    const c2 = rem === 3 ? token.charCodeAt(i + 2) : 65;
+    if ((c0 | c1 | c2) > 127) return null;
+    const v0 = lut[c0], v1 = lut[c1], v2 = rem === 3 ? lut[c2] : 0;
+    if ((v0 | v1 | v2) < 0) return null;
+    const nRem = rem === 3 ? 2 : 1;
+    for (let k = 0; k < nRem; k++) {
+      const b = k === 0 ? ((v0 << 2) | (v1 >> 4)) : (((v1 & 15) << 4) | (v2 >> 2));
+      if (need === 0) {
+        if (b < 0x80) { buf[o++] = b; continue; }
+        asciiOnly = false;
+        if (b >= 0xc2 && b <= 0xdf) { need = 1; lo = 0x80; hi = 0xbf; }
+        else if (b >= 0xe0 && b <= 0xef) { need = 2; lo = b === 0xe0 ? 0xa0 : 0x80; hi = b === 0xed ? 0x9f : 0xbf; }
+        else if (b >= 0xf0 && b <= 0xf4) { need = 3; lo = b === 0xf0 ? 0x90 : 0x80; hi = b === 0xf4 ? 0x8f : 0xbf; }
+        else return null;
+        buf[o++] = b;
+      } else {
+        if (b < lo || b > hi) return null;
+        need--;
+        lo = 0x80; hi = 0xbf;
+        buf[o++] = b;
+      }
+    }
+  }
+  if (need !== 0) return null;
+  if (asciiOnly) return veraLogDecodeUtf8(buf, o, true);
+  try { return veraLogUtf8.decode(buf.subarray(0, o)); } catch { return null; }
+}
+
+function veraLogDecodePct(encoded) {
+  try { return decodeURIComponent(encoded); }
+  catch { return "[encoded]"; }
+}
+function veraLogDropLink(link) {
+  return VERA_LOG_RE_MAGNET.test(link) ? "[magnet]" : "[link]";
+}
+function veraLogDropWritten(s, known) {
+  let out = s;
+  // Every branch of VERA_LOG_RE_LINKS requires '/' (with '.', '//', '#/' or 'magnet:') or ':' (with '.' or 'magnet:').
+  if (out.includes("/")) {
+    if (out.includes(".") || out.includes("//") || out.includes("#/") || (out.includes(":") && VERA_LOG_RE_MAGNET_HINT.test(out))) {
+      out = out.replace(VERA_LOG_RE_LINKS, veraLogDropLink);
+    }
+  } else if (out.includes(":") && (out.includes(".") || VERA_LOG_RE_MAGNET_HINT.test(out))) {
+    out = out.replace(VERA_LOG_RE_LINKS_NO_SLASH, veraLogDropLink);
+  }
+  if (out.includes("eyJ")) out = out.replace(VERA_LOG_RE_JWT, "[key]");
+  if (VERA_LOG_RE_AUTH_HINT.test(out)) out = out.replace(VERA_LOG_RE_AUTH, "[key]");
+  if ((out.includes(":") || out.includes("=")) && VERA_LOG_RE_FIELDS_HINT.test(out)) {
+    out = out.replace(VERA_LOG_RE_FIELDS1, "$1[key]").replace(VERA_LOG_RE_FIELDS2, "$1[key]");
+  }
+  for (let i = 0; i < known.length; i++) {
+    if (out.includes(known[i])) out = out.replaceAll(known[i], "[key]");
+  }
+  return out;
+}
+function veraLogEncodedSecret(token, decoded, known, depth) {
+  if (decoded === null) return token;
+  const clean = veraLogRedactCore(decoded, known, depth - 1);
+  if (clean === decoded) return token;
+  if (clean.includes("[email]")) return "[email]";
+  return VERA_LOG_RE_REDACTED_TAG.test(clean) ? "[key]" : token;
+}
+function veraLogHexDecode(token, bytes, known, depth) {
+  const n = bytes.length;
+  const buf = new Uint8Array(n);
+  let asciiOnly = true;
+  for (let i = 0; i < n; i++) {
+    const b = parseInt(bytes[i], 16);
+    if (b >= 0x80) asciiOnly = false;
+    buf[i] = b;
+  }
+  const decoded = veraLogDecodeUtf8(buf, n, asciiOnly);
+  return decoded === null ? token : veraLogEncodedSecret(token, decoded, known, depth);
+}
+function veraLogRedactCore(raw, known, depth) {
+  // (full-width and other compatibility forms folded first: bob＠gmail．com is an address, round 6 review)
+  const normalized = VERA_LOG_RE_NON_ASCII.test(raw) ? raw.normalize("NFKC") : raw;
+  let text = veraLogDropWritten(normalized, known);
+  const beforeDecode = text;
+  if (depth > 0 && text.length >= 6) {
+    if (text.includes("\\x") || text.includes("\\X")) {
+      text = text.replace(VERA_LOG_RE_HEX_ESC, token => veraLogHexDecode(token, token.slice(2).split(VERA_LOG_RE_HEX_X), known, depth));
+    }
+    text = text.replace(VERA_LOG_RE_HEX_RUN, token => {
+      const bytes = VERA_LOG_RE_HEX_SEP.test(token) ? token.split(VERA_LOG_RE_HEX_SEP) : token.length % 2 === 0 ? token.match(VERA_LOG_RE_HEX_PAIR) : null;
+      return bytes ? veraLogHexDecode(token, bytes, known, depth) : token;
+    });
+  }
+  // Inspect each written token before decoded whitespace can split its hidden URL or credential.
+  // Splitting once also avoids rescanning long words from every position.
+  if (VERA_LOG_RE_ESCAPES.test(text)) {
+    text = text.split(VERA_LOG_RE_WS_SPLIT).map(token => {
+      if (!VERA_LOG_RE_ESCAPES.test(token)) return token;
+      for (let i = 0; i < 6; i++) {
+        const pct = token.includes("%") ? token.replace(VERA_LOG_RE_PCT, veraLogDecodePct) : token;
+        const decoded = veraLogUnescape(pct);
+        if (decoded === token) break;
+        if (decoded.includes("/") || decoded.includes(":")) {
+          const link = VERA_LOG_RE_LINKS.exec(decoded);
+          VERA_LOG_RE_LINKS.lastIndex = 0;
+          if (link) return veraLogDropLink(link[0]);
+        }
+        if (VERA_LOG_RE_WS.test(decoded) && veraLogDropWritten(decoded, known) !== decoded) return "[key]";
+        token = decoded;
+      }
+      return token.includes("%") && VERA_LOG_RE_PCT_ONE.test(token) ? "[encoded]" : token;
+    }).join("");
+  }
+  if (text !== beforeDecode || beforeDecode !== normalized) text = veraLogDropWritten(text, known);
+  // (any script: viewer@exämple.test is an address too, REV 65 review)
+  if (text.includes("@")) text = text.replace(VERA_LOG_RE_EMAIL, "[email]");
+  // (a key from 20 characters when it mixes letters and digits, as debrid keys do; a long plain word stays)
+  if (text.length >= 20) {
+    text = text.replace(VERA_LOG_RE_LONG_KEY, token => token.length >= 24 || (VERA_LOG_RE_DIGIT.test(token) && VERA_LOG_RE_ALPHA.test(token)) ? "[key]" : token);
+  }
+  if (depth <= 0 || text.length < 6) return text;
+  return text.replace(VERA_LOG_RE_B64_TOKEN, token => veraLogEncodedSecret(token, veraLogBase64Text(token), known, depth));
+}
+
+// depth bounds the number of nested Base64 or hex encodings we inspect.
+function veraLogRedact(value, secrets = [], depth = 3) {
+  const known = [];
+  if (Array.isArray(secrets)) {
+    for (let i = 0; i < secrets.length; i++) {
+      const s = secrets[i];
+      if (typeof s === "string") {
+        const t = s.trim();
+        if (t.length >= 8) known.push(t);
+      }
+    }
+  }
+  return veraLogRedactCore(String(value ?? ""), known, depth);
+}
+
+// Keep line breaks and tabs in reports. Replace controls a terminal could act on.
+function veraLogReportText(text, secrets) {
+  const redacted = veraLogRedact(text, secrets);
+  const plain = redacted.replace(VERA_LOG_RE_CTRL, " ");
+  return plain === redacted ? plain : veraLogRedact(plain, secrets);
+}
+
+function veraLogFingerprint(kind, text) {
+  // (REV 67 review: a title and the place in it are kept, so two viewings, or two places in one, stay two entries
+  // instead of the later one replacing the earlier. Other numbers still fold)
+  const normalized = text.toLowerCase().replace(/\b(?:tt\d{1,10}|kitsu:\d{1,9}|tmdb:\d{1,9})(?::\d{1,4}:\d{1,5})?\b|\bat \d{1,2}(?::\d\d){1,2}(?: of \d{1,2}(?::\d\d){1,2})?|\bin [\w$.-]{1,64}:\d{1,7}(?::\d{1,8})?(?: < [\w$.-]{1,64}:\d{1,7}(?::\d{1,8})?){0,2}|\bcode -?\d+\b|\bon 20\d\d-\d\d-\d\d\b|\b[\da-f]{8,}\b|\d+/g,
+    match => /^(?:code |at |in |on |tt|kitsu:|tmdb:)/.test(match) ? match : "#").replace(/\s+/g, " ").trim();
+  return kind + ":" + normalized;
+}
+
+// What an automatic entry may say: a fixed message for its kind and code, then details each checked against a fixed
+// list or a range. The page builds its queue's text with these, and Vera's server builds the stored text again with
+// the same ones from the codes alone: nothing an app, an addon or a server wrote reaches the log (round 7 review).
+const VERA_LOG_MESSAGES = {
+  player: { failed: "Player stream failed", mpv: "mpv stream failed", ios: "iOS player stream failed",
+    trying: "Trying another stream", played: "Replacement played", retryFailed: "Replacement failed before playback",
+    closed: "Replacement closed before playback", offered: "Offered another app after player failure",
+    chooser: "External player chooser opened",
+    // (REV 88: a streamed playback that started slowly, stalled or reconnected; a day's streamed playbacks on a phone)
+    trouble: "Playback trouble", daily: "Streamed playbacks",
+    // (Track A: what Vera decided, once per Play, direct resume or AI stream-check batch, never per list refresh:
+    // fixed words and numbers only, never a file's name, a link or an addon's text)
+    pick: "Picked stream", resume: "Direct resume", aiCheck: "AI stream check",
+    // (REV 143: "Adapt to connection speed": a stall that lowered a network's limit, the learned speeds forgotten, and
+    // the learner itself failing; never one per stall that changed nothing)
+    netLowered: "Connection limit lowered", netForgot: "Learned speeds forgotten", netError: "Connection speed learning failed" },
+  crash: { native: "Android uncaught exception", renderer: "WebView renderer crashed", webview: "WebView too old to start" },
+  search: { addon: "Addon error", timeout: "Addon timed out", none: "No addon answered the search",
+    slow: "Search still waiting", settled: "Search settled", request: "Search request failed" },
+  home: { failed: "Home did not load", slow: "Home still loading",
+    // (REV 67: a title just watched that Continue Watching doesn't show, with what the phone's library says of it)
+    missing: "Continue Watching is missing the title just watched" },
+  library: { load: "Library load failed", search: "Library search failed",
+    // (REV 67: what changed a title's place, and Stremio's library sync)
+    pulled: "Library updated from Stremio", syncFailed: "Library sync with Stremio failed",
+    watched: "Marked as watched", unwatched: "Marked as not watched", dismissed: "Removed from Continue Watching",
+    // (Stremio's core had the title on the check 3 s after a miss)
+    refreshed: "Continue Watching had it a few seconds later" },
+  sync: { failed: "Sync request failed", http: "Sync HTTP failure", offline: "Sync request did not reach the server" },
+  update: { failed: "Update failed", check: "Update check failed", download: "Update download failed",
+    noRelease: "Update check: no release response" },
+  page: { rejection: "Unhandled rejection", console: "Console error", error: "Page error",
+    // (REV 148 / Track B P2-4: corrupt localStorage key recovered at startup; fixed key names only, never stored values)
+    storageRecovered: "Corrupt local storage reset on startup" },
+  // (REV 148 / Track B P2-2: signed-in profile stayed settled with empty addons after bounded retries)
+  addons: { empty: "Profile addons stayed empty after retries" },
+  // (REV 120: how long things take, vera/sync/log-client.js startOperation and observePageTimings)
+  timing: { summary: "Operation timing", waiting: "Operation still waiting", failed: "Operation failed" },
+  // (REV 145: the watch party, dxbi.plugin.js watchParty's note(): joining, the relays, the host, following the host's
+  // title, waits, the page not running, and the page closing a player. Never a name, the code or a message)
+  party: { started: "Watch party started", joined: "Joined a watch party", left: "Left the watch party",
+    removed: "Removed from the watch party", connected: "Watch party connected", relaysDown: "Watch party lost every relay",
+    relaysBack: "Watch party relays back", hostChanged: "Watch party host changed", peerLost: "Watch party member went quiet",
+    follow: "Followed the host's title", noStream: "No stream found for the host's title",
+    overtaken: "Following the host called off", followFailed: "Following the host failed",
+    closedPlayer: "Page closed the player during a watch party", leftTitle: "Left the watch party's title",
+    paused: "Paused everyone for someone loading", gaveUp: "Stopped waiting for someone loading",
+    late: "Watch party page didn't run" },
+};
+// (REV 120) What a timed operation may be called, fixed names only: never a link, an id or anything typed. The phone
+// engine's bridge calls (dxbi-engine.js, ops), one of them on one of Stremio's models ("load board"), a dx.bi call by its
+// method ("phone.billboard", every one the phone's Kotlin names), a kind of page request, and the app's own waits.
+// Anything else is "other operation"
+const VERA_LOG_OPERATIONS = new Set([
+  "watch", "get", "load", "unload", "dispatch", "loadRange", "library", "watched", "videoWatched", "dismiss",
+  "addonInstall", "addonUninstall", "addonFromUrl", "updateSettings", "signIn", "signOut", "play", "veraResume",
+  "veraSearch", "veraTimings", "veraPing", "resumeSync", "dx", "route", "go", "settings", "saveSetting", "other operation",
+  "sync request", "catalog request", "metadata request", "stream request", "subtitle request", "manifest request",
+  "image load", "script load", "media load", "web request", "page load", "UI thread busy",
+  "first stream", "streams ready",
+  // (REV 121: the page didn't run for a while, paused or stuck, as the call under way waited)
+  "page not running",
+  // (measured by the phone's native code: VeraOpTimes.kt)
+  "engine start", "bridge timeout", "plugin load timeout", "Home wait for addons", "Home first row", "Home rows", "title details",
+  "search first result", "search results", "AI search lists", "profile switch", "native catalog request", "native metadata request",
+  "native stream request", "native subtitle request", "native manifest request", "native TMDB request",
+  "native web request", "native image load",
+  "phone.airing", "phone.billboard", "phone.download", "phone.downloadOption", "phone.forYou", "phone.layout",
+  "phone.party.join", "phone.party.leave", "phone.party.rejoin", "phone.party.say", "phone.party.start",
+  "phone.party.state", "phone.play", "phone.stats", "phone.streams", "phone.veraAddViewer",
+  "phone.veraAiringLater", "phone.veraAllow", "phone.veraAvatarShows", "phone.veraBillboardEnabled",
+  "phone.veraBillboardLater", "phone.veraBillboardSeconds", "phone.veraCalledOff", "phone.veraChooseViewer",
+  "phone.veraContinueDismiss", "phone.veraDecide", "phone.veraForYouSignal", "phone.veraFreshen", "phone.veraHide",
+  "phone.veraIllustrated", "phone.veraKnownAges", "phone.veraLastLink", "phone.veraLibrarySearch", "phone.veraLibraryCategories", "phone.veraSaveLibraryCategories", "phone.veraLocked",
+  "phone.veraMoodCreate", "phone.veraMoodDelete", "phone.veraMoodFavorite", "phone.veraMoodPin",
+  "phone.veraAdultContent", "phone.veraMoodRestore", "phone.veraMoodRows", "phone.veraMoodSearchConsent", "phone.veraMoodSeeds",
+  "phone.veraMoodSuggestions",
+  "phone.veraMoodUpdate", "phone.veraMoodsState", "phone.veraMore", "phone.veraNewForYou",
+  "phone.veraPinRight", "phone.veraProfiles", "phone.veraRemoveProfile", "phone.veraSaveLayout",
+  "phone.veraSaveProfile", "phone.veraSaveProfilePhoto", "phone.veraSavedLink", "phone.veraSearchBrowse",
+  "phone.veraSearchCancel", "phone.veraSearchConfig", "phone.veraSearchGenres", "phone.veraSearchList",
+  "phone.veraSearchMarks", "phone.veraSearchPrefs", "phone.veraSearchSpotlight", "phone.veraSearchWatched",
+  "phone.veraForgetPlayFails", "phone.veraContinueAsGuest", "phone.veraSetParentPin", "phone.veraSkipGaps", "phone.veraSoftRefresh", "phone.veraStreamWrong", "phone.veraStremioPin",
+  "phone.veraSyncServer", "phone.veraSyncVault", "phone.veraUnlock", "phone.veraUpgradeBillboard", "phone.viewers", "report.preview",
+  // (REV 123: Share your setup)
+  "phone.veraShareState", "phone.veraShareOptions", "phone.veraShareCode", "phone.veraShareCodeState", "phone.veraShareCancel",
+  "phone.veraShareKeep", "phone.veraShareStop", "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareStep",
+  "phone.veraShareSync",
+  "report.send",
+]);
+const VERA_LOG_MODEL_OPS = ["get", "load", "unload", "dispatch", "loadRange"];
+const VERA_LOG_MODELS = ["board", "discover", "library", "meta_details", "search", "ctx", "player", "installed_addons",
+  "remote_addons", "addon_details", "streaming_server", "continue_watching_preview", "local_search", "data_export"];
+function veraLogOperation(value) {
+  if (typeof value !== "string" || value.length > 60) return false;
+  if (VERA_LOG_OPERATIONS.has(value)) return true;
+  const [op, model, more] = value.split(" ");
+  return more === undefined && VERA_LOG_MODEL_OPS.includes(op) && VERA_LOG_MODELS.includes(model);
+}
+// (REV 120) Why a bridge call failed: the engine's own errors (dxbi-engine.js), each a fixed phrase here. One that ends
+// in a name is kept without it
+const VERA_LOG_REASONS = ["no title open", "that isn't this title's", "that addon isn't in the list any more",
+  "that addon isn't installed", "dx.bi needs this addon", "That isn't an addon link",
+  "Couldn't load an addon from that link", "The addon didn't answer", "not a player link", "not a page address",
+  "dx.bi didn't load in time", "dx.bi has no", "unknown op", "Stremio didn't answer",
+  // (REV 143: why the learned connection speeds were forgotten)
+  "after an update", "from Settings", "unreadable",
+  // (REV 145: why the page closed a player during a watch party)
+  "route left"];
+const veraLogReason = message => typeof message === "string" ? VERA_LOG_REASONS.find(reason => message === reason ||
+  message.startsWith(reason + " ")) : undefined;
+// (REV 120) What a Stremio video error's code means (stremio-video's error list, in web.stremio.com's main.js, checked
+// 2026-11-30): Player's console error is the error the video gave, { code, message, critical }
+const VERA_LOG_VIDEO_CODES = {
+  1: "unknown error", 2: "stream not supported", 3: "stream failed to load", 60: "device can't convert the stream",
+  70: "external subtitles failed to load", 80: "fetch aborted", 81: "download failed", 82: "decoding failed",
+  83: "video not supported", 90: "YouTube player failed to load", 91: "YouTube invalid parameter",
+  92: "YouTube can't play in HTML5", 93: "YouTube video not found", 94: "YouTube video not embeddable",
+  100: "Chromecast message unreadable", 101: "Chromecast message not sent",
+};
+const VERA_LOG_ERRORS = new Set(["TypeError", "ReferenceError", "SyntaxError", "RangeError", "NetworkError", "AbortError",
+  "IllegalStateException", "IllegalArgumentException", "NullPointerException", "OutOfMemoryError",
+  "SecurityException", "IOException", "SocketTimeoutException", "UnknownHostException", "RuntimeException",
+  // (round 6 review: an Android crash of these kinds said only "code …")
+  "ClassCastException", "IndexOutOfBoundsException", "ArrayIndexOutOfBoundsException", "ConcurrentModificationException",
+  "DeadObjectException", "ForegroundServiceStartNotAllowedException", "NumberFormatException", "UnsupportedOperationException",
+  "KotlinNullPointerException", "UninitializedPropertyAccessException", "NoSuchElementException", "TransactionTooLargeException",
+  "BadTokenException", "ActivityNotFoundException", "StackOverflowError", "ConnectException", "SSLException",
+  // (a page error's own type, as an error passed to console.error or a rejection carries it, and the browser's
+  // DOMException names; an addon's answer Stremio's core couldn't read: REV 85)
+  "URIError", "EvalError", "AggregateError", "NotAllowedError", "InvalidStateError", "NotSupportedError", "NotFoundError",
+  "SecurityError", "QuotaExceededError", "TimeoutError", "DataCloneError", "InvalidAccessError", "EncodingError",
+  "NotReadableError", "UnexpectedResponse",
+  // (REV 143: the fixed kind for a connection-learning error of any other name, and the learner's JSON failure)
+  "UnknownError", "JSONException"]);
+// (REV 85) What a console error said first, when it's one of these fixed labels: the ones Stremio's own web app
+// (web.stremio.com's main.js, checked 2026-11-26) and dx.bi TV start their console.error calls with. dx.bi and Vera
+// never call console.error, so a page's "Console error" entries are Stremio's. Anything else is left out.
+const VERA_LOG_LABELS = ["Video", "Player", "HTMLVideo", "withHTMLSubtitles", "VVideo with HTML Subtitles",
+  "Tizen player with HTML Subtitles", "Error destroying video", "SW update check failed", "SW registration failed",
+  "Shell", "ChromecastTransport", "Failed to initialize core", "Failed to parse message", "Failed to parse external url",
+  "Failed to parse addon url", "Failed to encode stream", "Failed to send command to iFrame", "Failed to load iFrame",
+  "Error enabling fullscreen", "React Router caught the following error during render", "[dx.bi TV] plugin crashed",
+  "[dxbi]"];
+// (the traits a release can have: veraTraitsOf's, and the native app's copy of them, VeraCrashLog.kt, in their order)
+const VERA_LOG_TRAITS = ["hevc", "av1", "vp9", "h264", "vc1", "mpeg2", "10bit", "dv", "hdr10+", "atmos", "truehd", "dts", "eac3", "opus", "2160p"];
+const VERA_LOG_STREAMS = ["torrent", "local", "http", "url", "external"];
+const veraLogInt = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max ? value : undefined;
+// (REV 67) A title as Stremio names it: an IMDb, Kitsu or TMDB id, an episode's season and number after it. The id
+// alone, never a name an addon wrote; the reader looks the name up.
+const VERA_LOG_TITLE = /^(?:tt\d{1,10}|kitsu:\d{1,9}|tmdb:\d{1,9})(?::\d{1,4}:\d{1,5})?$/;
+// (REV 67) Where in the code a crash or a page error came from: up to three file:line places, innermost first. A
+// script only by the names Vera's pages run (a page error's text is anyone's: a name made up in it never gets in,
+// REV 67 review); a Kotlin or Java file by a name of letters alone, as the app's own are
+// (REV 189: dxbi-desktop.js, the computer's core hub its preload runs, by the name it now runs under)
+const VERA_LOG_SCRIPTS = ["dxbi.plugin.js", "dxbi-tv.js", "dxbi-engine.js", "dxbi-desktop.js", "vera-brand.js", "main.js", "worker.js"];
+// (REV 85) Stremio's own scripts are one line each (main.js is 10 MB): a place in them is a column too, file:line:column
+const VERA_LOG_BUNDLES = ["main.js", "worker.js"];
+// Vera's own scripts that each app runs its own build of (vera/build-bundles.mjs, since REV 105): a place in one is a
+// line of that build (the entry's "build") with its column, as joined statements can share a line; one from an
+// unbuilt copy is the source's line
+const VERA_LOG_BUILT = ["dxbi.plugin.js", "dxbi-tv.js", "dxbi-engine.js", "dxbi-desktop.js"];
+const VERA_LOG_BUILDS = ["mobile", "tv", "desktop"];
+const VERA_LOG_SOURCE = /^[A-Z][A-Za-z]{0,48}\.(?:kt|java)$/;
+// (REV 189) An app version, "2.38.18900": each entry carries the one it happened on, so repeats on two versions stay
+// two rows (the page and the server fold only within one version)
+const VERA_LOG_RE_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,6}$/;
+function veraLogVersion(value) {
+  return typeof value === "string" && VERA_LOG_RE_VERSION.test(value) ? value : undefined;
+}
+function veraLogWhere(value) {
+  if (typeof value !== "string" || value.length > 200) return undefined;
+  const places = value.split(" < ");
+  return places.length <= 3 && places.every(place => {
+    const at = /^(.+?):(\d{1,7})(?::(\d{1,8}))?$/.exec(place);
+    return at && (at[3] !== undefined ? VERA_LOG_BUNDLES.includes(at[1]) || VERA_LOG_BUILT.includes(at[1])
+      : VERA_LOG_SCRIPTS.includes(at[1]) || VERA_LOG_SOURCE.test(at[1]));
+  }) ? value : undefined;
+}
+// (REV 189) What a page error was about, from the message the browser's script engine wrote. V8's reading/setting
+// messages include the runtime key value, even for obj[key], so discard it. V8's "is not a function / iterable /
+// constructor" names the value itself when a built-in calls it (new Int32Array(1).map("Name"), Reflect.construct),
+// so those keep only the problem too. JavaScriptCore's "evaluating" and "(In '…')" messages show the source
+// expression. Keep a source name only if it passes veraLogSymbol.
+const VERA_LOG_PROBLEMS = {
+  "not defined": s => s + " is not defined",
+  "used before set": s => s + " used before it was set",
+  "not a function": s => s + " is not a function",
+  "not iterable": s => s + " is not iterable",
+  "not a constructor": s => s + " is not a constructor",
+  "read of undefined": s => "reading " + s + " of undefined",
+  "read of null": s => "reading " + s + " of null",
+  "set of undefined": s => "setting " + s + " of undefined",
+  "set of null": s => "setting " + s + " of null",
+};
+// A name is kept only when the message came with a real engine error of the type the engine throws for it (the
+// caller checks the error object, never the page's text), so a message some code wrote itself keeps only the problem.
+// [pattern, fixed problem prefix, source name group, group to append to the problem, allow a path, engine's type]
+const VERA_LOG_MISSING = [
+  [/^Cannot read propert(?:y|ies) of (undefined|null) \(reading '.*'\)$/s, "read of ", 0, 1, false],
+  [/^Cannot read property '.*' of (undefined|null)$/s, "read of ", 0, 1, false],
+  [/^Cannot set propert(?:y|ies) of (undefined|null) \(setting '.*'\)$/s, "set of ", 0, 1, false],
+  [/^Cannot set property '.*' of (undefined|null)$/s, "set of ", 0, 1, false],
+  [/^(undefined|null) is not an object \(evaluating '(.*)'\)$/s, "read of ", 2, 1, true, "TypeError"],
+  [/^(.+) is not defined$/s, "not defined", 1, 0, false, "ReferenceError"],
+  [/^Can't find variable: (.+)$/s, "not defined", 1, 0, false, "ReferenceError"],
+  [/^Cannot access '(.*)' before initialization\.?$/s, "used before set", 1, 0, false, "ReferenceError"],
+  [/^Cannot access uninitialized variable\.?$/, "used before set", 0, 0, false],
+  // (JavaScriptCore: the source expression comes first, then the value in "(In '…', '…' is …)": the first match)
+  [/^(.+?) is (not a function|not iterable|not a constructor)\. \(In '.*\)$/s, "", 1, 2, true, "TypeError"],
+  // (V8: a built-in that calls a value names the value, and the engine's own words end the message: the last match)
+  [/^(.+) is (not a function|not iterable|not a constructor)\b/s, "", 0, 2, false],
+];
+const VERA_LOG_RE_CODE_PART = /^[A-Za-z_$][\w$]{0,47}$/;
+const VERA_LOG_RE_HEX8 = /[0-9a-f]{8,}/i;
+function veraLogSymbol(value, path = true) {
+  if (typeof value !== "string" || value.length > 120) return undefined;
+  const parts = value.split(".");
+  if (parts.length > (path ? 5 : 1)) return undefined;
+  for (const part of parts) {
+    if (!VERA_LOG_RE_CODE_PART.test(part) || VERA_LOG_RE_HEX8.test(part)) return undefined;
+    let digits = 0;
+    for (const c of part) if (c >= "0" && c <= "9") digits++;
+    if (digits > 3) return undefined;
+  }
+  return value;
+}
+// The problem and its name from an error's message: { problem, symbol }, either may be missing. `engine`: the type of
+// the real error object the message came on ("TypeError", "ReferenceError"), else nothing and no name is kept
+function veraLogMissing(message, engine) {
+  if (typeof message !== "string") return {};
+  const text = message.trim();
+  for (const [pattern, problem, symbolAt, problemAt, path, type] of VERA_LOG_MISSING) {
+    const m = pattern.exec(text);
+    if (!m) continue;
+    const named = problemAt ? problem + m[problemAt] : problem;
+    const symbol = symbolAt && type && engine === type ? veraLogSymbol(m[symbolAt], path) : undefined;
+    return symbol ? { problem: named, symbol } : { problem: named };
+  }
+  return {};
+}
+// (REV 67) What a title's entry in the phone's library said, for "missing": fixed words only
+const VERA_LOG_STATES = ["not in library", "no place saved", "removed", "hidden", "watched", "other profile", "shown",
+  // (REV 67 review: the row resumes another episode; Vera's own filters leave out a title Stremio has)
+  "other episode", "filtered"];
+// (REV 67) What a player's error code means: Android's player (ExoPlayer, 1000 and up) and a web page's video (1 to 4)
+const VERA_LOG_PLAYER_CODES = {
+  1: "aborted", 2: "network error", 3: "couldn't decode", 4: "format not supported",
+  1000: "unspecified", 1001: "remote error", 1002: "behind live window", 1003: "timed out", 1004: "runtime check failed",
+  2000: "input/output error", 2001: "connection failed", 2002: "connection timed out", 2003: "wrong content type",
+  2004: "bad HTTP status", 2005: "file not found", 2006: "no permission", 2007: "cleartext not permitted",
+  2008: "read past the end",
+  3001: "container malformed", 3002: "manifest malformed", 3003: "container not supported", 3004: "manifest not supported",
+  4001: "decoder failed to start", 4002: "decoder query failed", 4003: "decoding failed", 4004: "format beyond the device",
+  4005: "format not supported", 4006: "decoder taken away",
+  5001: "audio output failed to start", 5002: "audio output write failed",
+  5003: "audio offload write failed", 5004: "audio offload failed to start",
+  6000: "DRM error", 6001: "DRM scheme not supported", 6002: "DRM provisioning failed", 6003: "DRM content error",
+  6004: "DRM license failed", 6005: "DRM not allowed", 6006: "DRM system error", 6007: "DRM device revoked",
+  6008: "DRM license expired",
+};
+// (REV 88) How a streamed playback went (vera/android/VeraPlayback.kt): fixed words only
+const VERA_LOG_CAUSES = ["timeout", "connection reset", "connection refused", "no DNS", "cut off", "HTTP 408", "HTTP 429",
+  "HTTP 5xx", "HTTP 401", "HTTP 403", "HTTP 404", "HTTP 410", "HTTP 416", "HTTP other", "range ignored", "TLS", "unreadable",
+  "no network", "other"];
+const VERA_LOG_NETWORKS = ["wifi", "mobile data", "ethernet", "vpn", "no network", "other"];
+const VERA_LOG_OUTCOMES = ["recovered", "reopened", "gave up", "closed while reconnecting", "closed before start"];
+// (Track A) How a stream was picked, and what decided it (the step of veraPick.compare/stages that put it first, or why a
+// direct resume or an AI check went the way it did): fixed words only
+const VERA_LOG_PICK_HOWS = ["best", "same", "similar", "manual", "resume", "download", "fallback"];
+const VERA_LOG_PICK_REASONS = ["singleEp", "lang", "cap", "limit", "prefer", "epTitled", "quality", "hide", "playable",
+  "multiEp", "aiBad", "failedRoute", "corrupt", "withheld", "transient", "superseded", "timeout", "unanswered", "ok", "none",
+  "mismatch", "target", "net", "clip", "identity", "offTitle"];
+const VERA_LOG_PARTY_ROLES = ["owner", "host", "mod", "guest"];
+const VERA_LOG_PARTY_MATCHES = ["exact", "fallback"];
+// (REV 148 / Track B P2-4: fixed Stremio Core localStorage key names that may be reported on startup recovery; never values)
+const VERA_LOG_STORAGE_KEYS = ["schema_version", "installation_id", "profile", "library_recent", "library", "streams",
+  "content_settings", "stream_presets", "streaming_server_urls", "notifications", "search_history", "dismissed_events",
+  "remote_config"];
+const VERA_LOG_DAY = /^20\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
+const veraLogPlural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
+// (REV 143) Tenths of a Mbit/s as text: 138 → "13.8", 60 → "6"
+const veraLogTenths = n => (n % 10 ? (n / 10).toFixed(1) : String(n / 10));
+// (REV 85 / Track B) What a search addon's error code means: Stremio's core, EnvError::code (src/runtime/env.rs)
+const VERA_LOG_ADDON_CODES = { 1: "couldn't reach it", 2: "addon transport failed", 3: "answer unreadable", 9: "timed out", 1001: "other" };
+// mm:ss, or h:mm:ss from an hour
+function veraLogClock(seconds) {
+  const h = Math.floor(seconds / 3600), m = Math.floor(seconds / 60) % 60, s = seconds % 60;
+  const two = n => String(n).padStart(2, "0");
+  return h ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+}
+
+// A name a person or an addon gave (a profile, an addon): kept only when it's plainly a name, never a link, an
+// address or a key; anything else is left out ("").
+function veraLogName(value, secrets = []) {
+  if (typeof value !== "string") return "";
+  const name = value.normalize("NFKC").replace(/\s+/g, " ").trim();
+  return name.length <= 40 && /^[\p{L}\p{N}\p{M}\p{Extended_Pictographic}\u200d\ufe0f .'&()+!|:-]*$/u.test(name) &&
+    !/\d{6,}/.test(name) && veraLogRedact(name, secrets) === name ? name : "";
+}
+
+const VERA_LOG_REPORT_RETRY = 7 * 86400000;
+// Entries in one /log request. Each can take two D1 statements (the row and its receipt), and D1 runs at most 50 in
+// one Worker request on the free plan: 20 leaves room for the spend counters and the reads. The Worker answers 413
+// above it, and the page halves a batch on 413.
+const VERA_LOG_BATCH = 20;
+const veraLogSettingName = name => /^[a-z][a-z\d]{0,39}$/i.test(name) && !VERA_LOG_SECRET_FIELD.test(name) &&
+  veraLogRedact(name) === name;
+
+// (REV 121) Whose request failed and why, as fixed names: a public service Vera asks by its host (the phone's own copy of
+// the list is VeraOpTimes.kt, SITES), "an addon", or "another site". Never the address.
+const VERA_LOG_SITES = {
+  "api.themoviedb.org": "TMDB", "image.tmdb.org": "TMDB pictures", "metahub.space": "metahub", "strem.io": "Stremio",
+  "stremio.com": "Stremio", "vera-web-cxg.pages.dev": "Stremio", "openrouter.ai": "OpenRouter", "thetvdb.com": "TheTVDB",
+  "tvmaze.com": "TVmaze", "kitsu.app": "Kitsu", "kitsu.io": "Kitsu", "anilist.co": "AniList", "jikan.moe": "Jikan",
+  "imdb.com": "IMDb", "media-imdb.com": "IMDb", "media-amazon.com": "IMDb", "wikidata.org": "Wikidata",
+  "wikipedia.org": "Wikipedia", "mdblist.com": "MDBList", "theintrodb.org": "TheIntroDB", "aniskip.com": "AniSkip",
+  "haglund.dev": "ARM", "github.com": "GitHub", "githubusercontent.com": "GitHub", "youtube.com": "YouTube",
+  "ytimg.com": "YouTube", "vera-catalog.vera-sync.workers.dev": "Vera Catalog",
+  "vera-catalog-beta.vera-sync.workers.dev": "Vera Catalog Beta",
+  "vera-sync-public.workers.dev": "Vera Sync",
+};
+const VERA_LOG_SITE_NAMES = new Set([...Object.values(VERA_LOG_SITES), "an addon", "another site"]);
+const VERA_LOG_WHY_CAUSES = ["timed out", "no address", "no connection", "not secure", "too large", "bad redirect", "no answer"];
+// (12 in a summary; every one is kept while they're added up, so a common one isn't pushed out before it's common:
+// fixed words, so there are only so many)
+const VERA_LOG_WHYS = 12, VERA_LOG_WHYS_KEPT = 6000;
+function veraLogSite(host, addon) {
+  const name = String(host).toLowerCase();
+  for (const [known, site] of Object.entries(VERA_LOG_SITES)) if (name === known || name.endsWith("." + known)) return site;
+  if (name.startsWith("vera-sync-public.") && name.endsWith(".workers.dev")) return "Vera Sync";
+  return addon ? "an addon" : "another site";
+}
+// (the most common ones; the same one twice is added up)
+function veraLogWhys(list, most = VERA_LOG_WHYS) {
+  const sums = new Map();
+  for (const raw of Array.isArray(list) ? list.slice(0, 2 * VERA_LOG_WHYS_KEPT) : []) {
+    if (raw === null || typeof raw !== "object" || !VERA_LOG_SITE_NAMES.has(raw.site)) continue;
+    const cause = typeof raw.cause === "string" && (/^[45]\d\d$/.test(raw.cause) || VERA_LOG_WHY_CAUSES.includes(raw.cause)) ? raw.cause : null;
+    const count = veraLogInt(raw.count, 1, 10000000);
+    if (!cause || count === undefined) continue;
+    const key = raw.site + "|" + cause, sum = sums.get(key) || { site: raw.site, cause, count: 0 };
+    sum.count = Math.min(sum.count + count, 10000000);
+    sums.set(key, sum);
+  }
+  return [...sums.values()].sort((a, b) => b.count - a.count).slice(0, most);
+}
+// (REV 120) A timing summary's operations: each a name veraLogOperation allows, its calls, total and longest time, and
+// how many failed. Anything else in it is left out; none left, no list.
+const VERA_LOG_OPS = 60;
+const VERA_LOG_TIMING_FIELDS = ["operation", "reason", "error", "errorCode", "elapsedMs", "ops", "minutes", "attempt"];
+function veraLogOps(list, whys = VERA_LOG_WHYS) {
+  const ops = [];
+  for (const raw of list.slice(0, VERA_LOG_OPS)) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw) || !veraLogOperation(raw.operation)) continue;
+    const samples = veraLogInt(raw.samples, 1, 10000000), totalMs = veraLogInt(raw.totalMs, 0, 864000000);
+    const longestMs = veraLogInt(raw.longestMs, 0, 86400000), failures = veraLogInt(raw.failures, 0, 10000000);
+    if (samples === undefined || totalMs === undefined || longestMs === undefined) continue;
+    // (no more reasons than failures)
+    let left = failures || 0;
+    const why = (failures ? veraLogWhys(raw.why, whys) : []).map(w => {
+      const count = Math.min(w.count, left);
+      left -= count;
+      return { ...w, count };
+    }).filter(w => w.count);
+    ops.push(!failures ? { operation: raw.operation, samples, totalMs, longestMs }
+      : why.length ? { operation: raw.operation, samples, totalMs, longestMs, failures, why }
+        : { operation: raw.operation, samples, totalMs, longestMs, failures });
+  }
+  return ops.length ? ops : undefined;
+}
+
+function veraLogDetails(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const d = raw, out = {};
+  const setInt = (key, min, max) => {
+    const rawV = d[key];
+    if (rawV === undefined) return;
+    const v = veraLogInt(rawV, min, max);
+    if (v !== undefined) out[key] = v;
+  };
+  if (d.error !== undefined && VERA_LOG_ERRORS.has(d.error)) out.error = d.error;
+  // (REV 189: what the error was about, "veraSeed is not defined": a fixed problem, and the code's name if it passes)
+  if (typeof d.problem === "string" && Object.hasOwn(VERA_LOG_PROBLEMS, d.problem)) {
+    out.problem = d.problem;
+    if (d.symbol !== undefined) {
+      const v = veraLogSymbol(d.symbol);
+      if (v !== undefined) out.symbol = v;
+    }
+  }
+  setInt("errorCode", -2147483648, 2147483647);
+  // (REV 120: a video error's severity, and how long an operation took)
+  if (typeof d.critical === "boolean") out.critical = d.critical;
+  if (d.operation !== undefined && veraLogOperation(d.operation)) out.operation = d.operation;
+  setInt("elapsedMs", 0, 86400000);
+  if (d.reason !== undefined) { const v = veraLogReason(d.reason); if (v !== undefined) out.reason = v; }
+  // (a summary: the operations that failed or took the most time since the last one)
+  if (Array.isArray(d.ops)) { const v = veraLogOps(d.ops); if (v !== undefined) out.ops = v; }
+  setInt("seconds", 0, 86400);
+  if (d.streamKind !== undefined && VERA_LOG_STREAMS.includes(d.streamKind)) out.streamKind = d.streamKind;
+  if (typeof d.attempt === "string" && VERA_LOG_RE_ATTEMPT.test(d.attempt)) out.attempt = d.attempt;
+  if (d.traits !== undefined) {
+    const traits = Array.isArray(d.traits) ? d.traits : typeof d.traits === "string" ? d.traits.split(VERA_LOG_RE_COMMA) : null;
+    if (traits && traits.length) {
+      let s = "";
+      for (let i = 0; i < VERA_LOG_TRAITS.length; i++) {
+        if (traits.includes(VERA_LOG_TRAITS[i])) s = s ? s + ", " + VERA_LOG_TRAITS[i] : VERA_LOG_TRAITS[i];
+      }
+      if (s) out.traits = s;
+    }
+  }
+  if (d.addon !== undefined) { const v = veraLogName(d.addon); if (v) out.addon = v; }
+  setInt("addonCount", 0, 1000);
+  // (REV 67)
+  if (typeof d.title === "string" && VERA_LOG_TITLE.test(d.title)) out.title = d.title;
+  setInt("position", 0, 86400);
+  setInt("length", 1, 86400);
+  if (d.where !== undefined) { const v = veraLogWhere(d.where); if (v !== undefined) out.where = v; }
+  if (d.build !== undefined && VERA_LOG_BUILDS.includes(d.build)) out.build = d.build;
+  setInt("items", 0, 100000);
+  if (d.state !== undefined && VERA_LOG_STATES.includes(d.state)) out.state = d.state;
+  // (REV 85)
+  if (d.label !== undefined && VERA_LOG_LABELS.includes(d.label)) out.label = d.label;
+  // (REV 88)
+  if (typeof d.day === "string" && VERA_LOG_DAY.test(d.day)) out.day = d.day;
+  setInt("playbacks", 0, 10000);
+  setInt("minutes", 0, 1440);
+  setInt("startSeconds", 0, 3600);
+  setInt("stalls", 0, 10000);
+  setInt("stallSeconds", 0, 86400);
+  setInt("stallMax", 0, 86400);
+  setInt("retries", 0, 100000);
+  setInt("recoveries", 0, 10000);
+  setInt("recoverySeconds", 0, 86400);
+  if (d.outcome !== undefined && VERA_LOG_OUTCOMES.includes(d.outcome)) out.outcome = d.outcome;
+  if (d.cause !== undefined && VERA_LOG_CAUSES.includes(d.cause)) out.cause = d.cause;
+  if (d.network !== undefined && VERA_LOG_NETWORKS.includes(d.network)) out.network = d.network;
+  setInt("aheadSeconds", 0, 3600);
+  setInt("mbps", 0, 2000);
+  // (REV 91) passive wire-throughput telemetry from VeraCountingDataSource
+  setInt("downMbps", 0, 2000);
+  setInt("stallMbps", 0, 2000);
+  setInt("ttfbMs", 0, 60000);
+  // (REV 104: a day's play times on a phone, medians in ms: tap to first picture for a new play and a resume,
+  // and each step, VeraPlayTiming.kt)
+  setInt("timedPlays", 0, 10000);
+  setInt("playMs", 0, 600000);
+  setInt("timedResumes", 0, 10000);
+  setInt("resumeMs", 0, 600000);
+  setInt("pickMs", 0, 600000);
+  setInt("linkMs", 0, 600000);
+  setInt("pageMs", 0, 600000);
+  setInt("openMs", 0, 600000);
+  setInt("frameMs", 0, 600000);
+  setInt("slowestMs", 0, 600000);
+  // (Track A: a pick, a direct resume or an AI stream check)
+  if (d.pickHow !== undefined && VERA_LOG_PICK_HOWS.includes(d.pickHow)) out.pickHow = d.pickHow;
+  if (d.pickReason !== undefined && VERA_LOG_PICK_REASONS.includes(d.pickReason)) out.pickReason = d.pickReason;
+  setInt("res", 0, 8640);
+  if (typeof d.multiEp === "boolean") out.multiEp = d.multiEp;
+  if (typeof d.epTitled === "boolean") out.epTitled = d.epTitled;
+  setInt("bad", 0, 100);
+  // (REV 143: the limit applied and the one before, in tenths of a Mbit/s; "Target resolution"; the connection speed
+  // a stall was judged against; a playback's stalls counted against the network and put down to the server; a
+  // Just press Play that started without waiting for slower addons)
+  setInt("cap", 0, 20000);
+  setInt("capWas", 0, 20000);
+  // (REV 144, fix 3: the network's learned limit a pick ranked under, a soft one, in tenths of a Mbit/s)
+  setInt("net", 0, 20000);
+  if (d.target !== undefined && VERA_LOG_TARGETS.has(d.target)) out.target = d.target;
+  setInt("lineMbps", 0, 2000);
+  setInt("netCounted", 0, 10000);
+  setInt("netHost", 0, 10000);
+  if (typeof d.early === "boolean") out.early = d.early;
+  // (REV 145: a watch party's: this device's part, how many were in it, how the host's release was matched, and
+  // whether a player stayed open under the lookup)
+  if (d.role !== undefined && VERA_LOG_PARTY_ROLES.includes(d.role)) out.role = d.role;
+  setInt("people", 1, 64);
+  if (d.match !== undefined && VERA_LOG_PARTY_MATCHES.includes(d.match)) out.match = d.match;
+  if (typeof d.kept === "boolean") out.kept = d.kept;
+  // (REV 148 / Track B P2-4: recovered corrupt localStorage keys, allowlisted names only)
+  if (d.storageKeys !== undefined) {
+    const storageKeys = Array.isArray(d.storageKeys) ? d.storageKeys : typeof d.storageKeys === "string" ? d.storageKeys.split(VERA_LOG_RE_COMMA) : null;
+    if (storageKeys && storageKeys.length) {
+      let s = "";
+      for (let i = 0; i < VERA_LOG_STORAGE_KEYS.length; i++) {
+        if (storageKeys.includes(VERA_LOG_STORAGE_KEYS[i])) s = s ? s + ", " + VERA_LOG_STORAGE_KEYS[i] : VERA_LOG_STORAGE_KEYS[i];
+      }
+      if (s) out.storageKeys = s;
+    }
+  }
+  return out;
+}
+
+// The entry's text, or null when its kind or code isn't one Vera logs.
+function veraLogText(kind, code, details) {
+  const messages = typeof kind === "string" && Object.hasOwn(VERA_LOG_MESSAGES, kind) ? VERA_LOG_MESSAGES[kind] : null;
+  if (!messages || typeof code !== "string" || !Object.hasOwn(messages, code)) return null;
+  // (REV 120: a timing says what took how long and no more: no title, addon or place, whatever it was sent with)
+  const all = veraLogDetails(details);
+  const d = kind === "timing" ? Object.fromEntries(Object.entries(all).filter(([name]) => VERA_LOG_TIMING_FIELDS.includes(name))) : all;
+  // (a player's code with what it means: "code 2001 (connection failed)". A crash's code is where it happened, as a number)
+  // (REV 85: a search addon's too, "code 1 (couldn't reach it)")
+  const codes = kind === "player" ? VERA_LOG_PLAYER_CODES : kind === "search" && code === "addon" ? VERA_LOG_ADDON_CODES :
+    // (REV 120: Stremio's player's own error, as its console error carried it)
+    kind === "page" && (d.label === "Player" || d.label === "Video") ? VERA_LOG_VIDEO_CODES : {};
+  const meaning = d.errorCode !== undefined && Object.hasOwn(codes, d.errorCode) ? ` (${codes[d.errorCode]})` : "";
+  const place = d.position !== undefined
+    ? "at " + veraLogClock(d.position) + (d.length !== undefined ? " of " + veraLogClock(d.length) : "")
+    : d.length !== undefined && "length " + veraLogClock(d.length);
+  // (REV 88: how a streamed playback went, after where it was)
+  const playback = [d.day && "on " + d.day, d.playbacks !== undefined && veraLogPlural(d.playbacks, "playback"),
+    d.minutes !== undefined && d.minutes + " min", d.startSeconds !== undefined && "start " + d.startSeconds + " s",
+    d.stalls !== undefined && veraLogPlural(d.stalls, "stall") + (d.stallSeconds !== undefined ? ", " + d.stallSeconds + " s" : "") +
+      (d.stallMax !== undefined ? ", longest " + d.stallMax + " s" : ""),
+    d.retries !== undefined && veraLogPlural(d.retries, "retry", "retries"),
+    d.recoveries !== undefined && veraLogPlural(d.recoveries, "reconnect") + (d.recoverySeconds !== undefined ? " in " + d.recoverySeconds + " s" : ""),
+    d.outcome, d.cause && "cause " + d.cause, d.network && "on " + d.network,
+    d.aheadSeconds !== undefined && d.aheadSeconds + " s buffered", d.mbps !== undefined && d.mbps + " Mbit/s",
+    d.downMbps !== undefined && "down " + d.downMbps + " Mbit/s",
+    d.stallMbps !== undefined && "at stall " + d.stallMbps + " Mbit/s",
+    d.ttfbMs !== undefined && "ttfb " + d.ttfbMs + " ms",
+    // (REV 104: "play 2840 ms (6 timed)", "resume 1910 ms (3 timed)", "pick 1200 ms"…)
+    d.playMs !== undefined && "play " + d.playMs + " ms" + (d.timedPlays !== undefined ? " (" + d.timedPlays + " timed)" : ""),
+    d.resumeMs !== undefined && "resume " + d.resumeMs + " ms" + (d.timedResumes !== undefined ? " (" + d.timedResumes + " timed)" : ""),
+    d.pickMs !== undefined && "pick " + d.pickMs + " ms", d.linkMs !== undefined && "link " + d.linkMs + " ms",
+    d.pageMs !== undefined && "page " + d.pageMs + " ms", d.openMs !== undefined && "open " + d.openMs + " ms",
+    d.frameMs !== undefined && "first frame " + d.frameMs + " ms", d.slowestMs !== undefined && "slowest " + d.slowestMs + " ms"];
+  // (Track A: "how best | why singleEp | 1080p | single episode | title confirmed | 2 bad")
+  const decided = [d.pickHow && "how " + d.pickHow, d.pickReason && "why " + d.pickReason, d.res !== undefined && d.res > 0 && d.res + "p",
+    d.multiEp !== undefined && (d.multiEp ? "double episode" : "single episode"),
+    d.epTitled !== undefined && (d.epTitled ? "title confirmed" : "title not confirmed"), d.bad !== undefined && d.bad + " bad",
+    // (REV 143: "target 1080p | started early | limit 13.8 → 6 Mbit/s | measured 22 Mbit/s | 2 stalls counted, 1 server's")
+    d.target !== undefined && d.target > 0 && "target " + d.target + "p", d.early && "started early",
+    d.cap !== undefined && "limit " + (d.capWas !== undefined ? veraLogTenths(d.capWas) + " → " : "") + veraLogTenths(d.cap) + " Mbit/s",
+    d.net !== undefined && "network limit " + veraLogTenths(d.net) + " Mbit/s",
+    d.lineMbps !== undefined && "measured " + d.lineMbps + " Mbit/s",
+    d.netCounted !== undefined && veraLogPlural(d.netCounted, "stall") + " counted against the network",
+    d.netHost !== undefined && veraLogPlural(d.netHost, "stall") + " put down to the server"];
+  // (REV 145: "as guest | 3 people | same release | player kept open")
+  const party = [d.role && "as " + d.role, d.people !== undefined && veraLogPlural(d.people, "person", "people"),
+    d.match && (d.match === "exact" ? "same release" : "another release"),
+    d.kept !== undefined && (d.kept ? "player kept open" : "no player open")];
+  return [messages[code], d.label, d.title, place, ...party, ...decided, ...playback, d.state, d.error,
+    d.problem && (d.symbol ? VERA_LOG_PROBLEMS[d.problem](d.symbol) : d.problem), d.errorCode !== undefined && "code " + d.errorCode + meaning,
+    d.critical === undefined ? undefined : d.critical ? "critical" : "not critical",
+    // (REV 120: "load board | elapsed 12000 ms"; a summary, "load board: 14 calls, total 9100 ms, longest 2400 ms; …")
+    d.operation, d.reason, d.elapsedMs !== undefined && "elapsed " + d.elapsedMs + " ms",
+    d.ops && d.ops.map(op => op.operation + ": " + veraLogPlural(op.samples, "call") + ", total " + op.totalMs + " ms, longest " +
+      op.longestMs + " ms" + (op.failures ? ", " + op.failures + " failed" +
+        (op.why ? " (" + op.why.map(w => w.site + " " + w.cause + ": " + w.count).join(", ") + ")" : "") : "")).join("; "),
+    d.seconds !== undefined && d.seconds + " s", d.streamKind, d.attempt && (kind === "timing" ? "part " : "try ") + d.attempt, d.traits, d.storageKeys && "keys " + d.storageKeys, d.addon,
+    d.addonCount !== undefined && d.addonCount + " catalogs", d.items !== undefined && d.items + (kind === "player" && (code === "pick" || code === "aiCheck")
+      ? (d.items === 1 ? " stream" : " streams") : (d.items === 1 ? " title" : " titles")),
+    d.where && "in " + d.where + (d.build ? " (" + d.build + " build)" : "")].filter(part => typeof part === "string" && part).join(" | ");
+}
+/* VERA:END vera/sync/log-redact.js */
+
+/* VERA:BEGIN vera/sync/worker.js */
+/* VERA:SUBMODULE vera/sync/worker/common.js */
+// Vera sync hardening, based on dx.bi's GPL-3.0 tools/profile-sync/worker.js.
+// Assembled into tools/profile-sync/worker.js by vera/sync-modules.mjs. Family-profile sharing is intentional.
+const SHARED = new Set(["ratings","animeTitles","myList","forYou","videoRowsOnly","billboard","billboardSource","billboardInterval","newEpisodes","airingRow","whoIsWatching","watchedTitles","librarySort","streamRows","streamTools","addonTools","watchStats","reviews","tmdbKey","mdblistKey","tvdbKey","veraOpenRouterKey","veraAiModel","veraAiBillboard","veraAiPosterCheck","quickPlay","quickPlayMemory","quickPlayQuality","quickPlayFallback","skipButtons","autoSkip","veraSkipCredits","upNext","veraUpNextCard","fillerGuide","skipFiller","watchParty","partyFollow","partyActivity","veraStreamHide","veraStreamPrefer","veraAiStreamCheck","veraOriginalAudio"]);
+const KEY = /^(viewers|libraryOwners|kidsAllow|settings|parentPin|(homeLayout|hidden|cwDismissed|avatarPhoto|veraMoods|forYou|forYouSignals|statsShare|watchMarks|libraryCategories|progress):[\w-]{1,40})$/;
+// Existing rows that refuse unbased overwrites per-key via behind (kidsAllow/hidden:* enforce via b=0).
+const REQUIRE_BASE = /^(viewers|veraMoods:[\w-]{1,40})$/;
+const API_KEYS = ["tmdbKey", "mdblistKey", "tvdbKey", "veraOpenRouterKey"];
+// API keys allowed in Share your setup (excludes OpenRouter, which bills its owner).
+const SHARE_KEYS = ["tmdbKey", "mdblistKey", "tvdbKey"];
+const MAX_BODY = 1536 * 1024, MAX_VALUE = 100 * 1024, MAX_ACCOUNT = 1024 * 1024;
+const utf8 = new TextEncoder();
+const bytes = value => utf8.encode(value).byteLength;
+const object = v => v !== null && typeof v === "object" && !Array.isArray(v);
+const own = (v, k) => Object.prototype.hasOwnProperty.call(v, k);
+const canonical = (_, v) => object(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v;
+const same = (a, b) => JSON.stringify(a, canonical) === JSON.stringify(b, canonical);
+const encrypted = v => object(v) && v.enc === 1;
+const hasEncryptedKeys = settings => API_KEYS.some(k => encrypted(settings?.[k]?.v));
+const hasPlaintextKeys = settings => object(settings) && API_KEYS.some(k => own(settings, k) && !encrypted(settings[k]?.v));
+const hasNonEmptyShareKeys = keys => object(keys) && SHARE_KEYS.some(k => typeof keys[k] === "string" && keys[k].trim() !== "");
+const envBool = (value, fallback) => {
+  if (value === true || value === "true" || value === "1") return true;
+  if (value === false || value === "false" || value === "0") return false;
+  return fallback;
+};
+const IDLE_ACCOUNT_DAYS_DEFAULT = 120;
+const IDLE_SEEN_THROTTLE = 86400000;
+async function touchAccountActivity(db, account, now) {
+  try {
+    await db.prepare(
+      "INSERT INTO account_activity(account, last_seen) VALUES (?, ?) " +
+      "ON CONFLICT(account) DO UPDATE SET last_seen = excluded.last_seen " +
+      "WHERE excluded.last_seen - account_activity.last_seen >= ?",
+    ).bind(account, now, IDLE_SEEN_THROTTLE).run();
+  } catch { /* account_activity migration may not be applied yet */ }
 }
 
 async function sha256(text) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const digest = await crypto.subtle.digest("SHA-256", utf8.encode(text));
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-// Which account a session key belongs to, by its hash, for a few minutes (this Worker's memory only)
-const known = new Map();
+const ALLOWED_ORIGINS = new Set([
+  "https://web.stremio.com",
+  "https://vera-web-cxg.pages.dev",
+  "https://beta.vera-web-cxg.pages.dev",
+]);
 
-// The Stremio account id of a session key: null when Stremio says it's not a valid key, throws when
-// Stremio can't be reached
-async function accountOf(key) {
-  const hash = await sha256(key);
-  const hit = known.get(hash);
-  if (hit && hit.until > Date.now()) return hit.id;
-  const r = await fetch(STREMIO_API, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "GetUser", authKey: key }),
-    signal: AbortSignal.timeout(8000),
+function headers(request, status = 200) {
+  const origin = request.headers.get("Origin") || "";
+  const allowOrigin = ALLOWED_ORIGINS.has(origin) ? origin : "https://web.stremio.com";
+  return {
+    "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+    ...(new URL(request.url).protocol === "https:" ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
+    "Access-Control-Allow-Origin": allowOrigin, "Vary": "Origin",
+    "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "X-Vera-Sync": "2", "Access-Control-Expose-Headers": "Retry-After, X-Vera-Sync", "Access-Control-Max-Age": "86400",
+    ...(status === 429 ? { "Retry-After": "60" } : status === 503 ? { "Retry-After": "10" } : {}),
+  };
+}
+
+const reply = (req, status, body) => new Response(JSON.stringify(body), { status, headers: headers(req, status) });
+
+async function bodyOf(request, max = MAX_BODY) {
+  if (Number(request.headers.get("Content-Length")) > max) return { status: 413 };
+  const reader = request.body?.getReader();
+  if (!reader) return { body: {} };
+  const chunks = []; let size = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read(); if (done) break;
+      size += value.byteLength;
+      if (size > max) { await reader.cancel(); return { status: 413 }; }
+      chunks.push(value);
+    }
+    const raw = new Uint8Array(size); let at = 0;
+    for (const chunk of chunks) { raw.set(chunk, at); at += chunk.byteLength; }
+    return { body: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw) || "{}") };
+  } catch { return { status: 400 }; }
+}
+
+function validSettings(v, now) {
+  return object(v) && Object.entries(v).every(([k, r]) => SHARED.has(k) && object(r) && own(r, "v") &&
+    Object.keys(r).every(x => x === "v" || x === "at") && typeof r.at === "number" && Number.isFinite(r.at) && r.at >= 0 && r.at <= now + 86400000 &&
+    (API_KEYS.includes(k) ? typeof r.v === "string" ||
+      (encrypted(r.v) && Object.keys(r.v).length === 3 && /^[A-Za-z0-9_-]{16}$/.test(r.v.iv) &&
+        typeof r.v.ciphertext === "string" && /^[A-Za-z0-9_-]{22,21846}$/.test(r.v.ciphertext)) :
+      r.v === null || ["boolean", "string", "number"].includes(typeof r.v)));
+}
+
+function newestEach(kept, sent, now) {
+  const out = Object.create(null);
+  // Repair invalid legacy revisions without discarding their values; never re-emit unknown fields.
+  for (const [k, r] of Object.entries(kept)) if (SHARED.has(k) && object(r) && own(r, "v")) {
+    out[k] = { v: r.v, at: typeof r.at === "number" && Number.isFinite(r.at) && r.at >= 0 && r.at <= now + 86400000 ? r.at : 0 };
+  }
+  for (const [k, r] of Object.entries(sent)) if (!own(out, k) || r.at > out[k].at ||
+    (r.at === out[k].at && encrypted(r.v) && !encrypted(out[k].v))) out[k] = r;
+  return out;
+}
+
+async function userOf(key) {
+  // Validate every request: an isolate-local token cache delays logout/revocation.
+  const r = await fetch("https://api.strem.io/api/getUser", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "GetUser", authKey: key }), signal: AbortSignal.timeout(8000),
   });
-  if (!r.ok) throw new Error(`Stremio ${r.status}`);
-  const answer = await r.json();
-  const id = answer && answer.result && typeof answer.result._id === "string" ? answer.result._id : null;
-  if (!id) return null;
-  if (known.size > 5000) known.clear();
-  known.set(hash, { id, until: Date.now() + 10 * 60 * 1000 });
-  return id;
+  if (!r.ok) throw new Error("Stremio unavailable");
+  const answer = await r.json(), user = answer?.result;
+  if (!user || typeof user._id !== "string" || !user._id) return null;
+  return { account: typeof user.parent_id === "string" && user.parent_id ? user.parent_id : user._id, email: typeof user.email === "string" ? user.email : "" };
 }
 
+/* VERA:SUBMODULE vera/sync/worker/share.js */
+// Share your setup: one account shares addons, Home, settings, and optionally non-billed API keys via a 15-minute code.
+const SHARE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars (no I, O, 0, 1)
+const SHARE_CODE = /^[A-HJ-NP-Z2-9]{6}$/;
+const SHARE_CODE_AGE = 15 * 60000, SHARE_CODE_KEPT = 86400000, SHARE_STOPPED_KEPT = 60 * 86400000;
+const SHARE_MAX_OFFER = 512 * 1024, SHARE_MAX_LINKS = 20, SHARE_MAX_FROM = 5, SHARE_TRIES = 10;
+// Settings kept per-account (vera/sync/share.js PERSONAL): AI stream check bills the member's key.
+const SHARE_PERSONAL = ["veraAiStreamCheck"];
+
+const shareText = (v, max) => typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max) : "";
+function shareMask(email) {
+  const at = typeof email === "string" ? email.lastIndexOf("@") : -1;
+  return at > 0 ? email[0] + "••••" + email.slice(at).slice(0, 80) : "";
+}
+function shareNewCode() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(6)), b => SHARE_ALPHABET[b & 31]).join("");
+}
+const shareStrings = (list, max) => Array.isArray(list) && list.length <= max && list.every(s => typeof s === "string" && s.length <= 300);
+
+// Validate and normalize an offer payload; sets why.reason to "unknown-setting" or "invalid-offer".
+function shareOffer(p, why = {}) {
+  why.reason = "invalid-offer";
+  if (!object(p) || p.v !== 1 || !Array.isArray(p.addons) || !p.addons.length || p.addons.length > 100) return null;
+  const addons = [];
+  for (const a of p.addons) {
+    if (!object(a) || typeof a.transportUrl !== "string" || a.transportUrl.length > 4096 || !/^https?:\/\//i.test(a.transportUrl) ||
+        !object(a.manifest) || typeof a.manifest.id !== "string" || !a.manifest.id || (a.flags !== undefined && !object(a.flags))) return null;
+    addons.push({ transportUrl: a.transportUrl, manifest: a.manifest, flags: a.flags || {} });
+  }
+  let home = null, settings = null, keys = null;
+  if (p.home != null) {
+    if (!object(p.home) || !shareStrings(p.home.order, 500) || !shareStrings(p.home.hidden, 500) || !object(p.home.names) ||
+        !Object.values(p.home.names).every(n => typeof n === "string" && n.length <= 100)) return null;
+    home = { order: p.home.order, hidden: p.home.hidden, names: p.home.names };
+  }
+  if (p.settings != null) {
+    if (!object(p.settings)) return null;
+    const list = Object.entries(p.settings);
+    if (list.length > 100 || !list.every(([, v]) => v === null || typeof v === "boolean" || Number.isFinite(v) || (typeof v === "string" && v.length <= 2000))) return null;
+    if (list.some(([k]) => API_KEYS.includes(k))) return null;
+    if (!list.every(([k]) => SHARED.has(k))) { why.reason = "unknown-setting"; return null; }
+    // Drop personal opt-ins instead of refusing older clients that still include them.
+    settings = Object.fromEntries(list.filter(([k]) => !SHARE_PERSONAL.includes(k)));
+  }
+  if (p.keys != null) {
+    if (!object(p.keys) || !Object.entries(p.keys).every(([k, v]) => SHARE_KEYS.includes(k) && typeof v === "string" && v.length <= 2000)) return null;
+    const present = Object.entries(p.keys).filter(([, v]) => v.trim());
+    if (present.length) keys = Object.fromEntries(present);
+  }
+  if (typeof p.keep !== "boolean") return null;
+  return { v: 1, addons, home, settings, keys, keep: p.keep };
+}
+
+function shareCredentials(body, last, now, { blocked, fingerprint }) {
+  const enabled = body.keyChoice ?? last?.shareKeys;
+  if (typeof enabled !== "boolean") return { keys: null };
+  const keys = enabled && last?.shareKeys === true ? { ...last.keys } : {};
+  const keyVersions = { ...last?.keyVersions };
+  const keyDigests = { ...last?.keyDigests };
+  for (const key of SHARE_KEYS) {
+    const value = body.keys?.[key];
+    const at = body.versions?.[key];
+    const versioned = Number.isSafeInteger(at) && at >= 0 && at <= now + 86400000;
+    const version = versioned ? at : 1;
+    const previous = keyVersions[key] ?? (last?.keys?.[key] ? 1 : -1);
+    if (!enabled) {
+      // Keep the version and digest so a stale device can't republish a previous key after re-enabling.
+      if (last?.keys?.[key]) {
+        keyVersions[key] = previous;
+        keyDigests[key] = fingerprint(key, last.keys[key]);
+      }
+      continue;
+    }
+    if (blocked(key, keys[key])) {
+      delete keys[key];
+      delete keyDigests[key];
+    }
+    if (version < previous) continue;
+    const digest = fingerprint(key, value);
+    if (version === previous && (keys[key] || !digest || digest !== keyDigests[key])) continue;
+    if (!versioned && version > previous && (body.keyChoice !== true && (!value || last?.addons))) continue;
+    if (value !== undefined && (typeof value !== "string" || value.length > 2000)) return null;
+    if (digest && !blocked(key, value)) {
+      keys[key] = value.trim();
+      keyDigests[key] = digest;
+    } else {
+      delete keys[key];
+      delete keyDigests[key];
+    }
+    keyVersions[key] = version;
+  }
+  return { keys: Object.keys(keys).length ? keys : null, shareKeys: enabled, keyVersions, keyDigests };
+}
+
+const shareLiveKeys = offer => offer?.shareKeys === true ? offer.keys || null : null;
+const shareSetup = offer => {
+  const { keyPublisher, keyVersions, keyDigests, shareKeys, keys, ...setup } = offer || {};
+  return setup;
+};
+const shareHasKeysSQL = "json_extract(v, '$.shareKeys') IS 1 AND json_type(v, '$.keys') IS 'object'";
+
+async function shareKeyFingerprints(keys) {
+  return Promise.all(SHARE_KEYS.flatMap(key => {
+    const value = typeof keys?.[key] === "string" && keys[key].trim();
+    if (!value) return [];
+    return [sha256(value).then(hash => ({ key, value, hash }))];
+  }));
+}
+
+async function shareRememberCopy(db, member, v) {
+  for (const { key, hash } of await shareKeyFingerprints(v && JSON.parse(v).keys)) {
+    await db.prepare("INSERT OR IGNORE INTO share_key_history(member, field, fingerprint) VALUES (?, ?, ?)")
+      .bind(member, key, hash).run();
+  }
+}
+
+// Preview returned before taking a code: names and types only, never addon transport URLs.
+function sharePreview(name, offer, rev) {
+  return {
+    name, rev, keep: offer.keep, home: !!offer.home, settings: !!offer.settings, keys: !!shareLiveKeys(offer),
+    addons: offer.addons.map(a => ({
+      name: shareText(a.manifest.name, 80) || "Unnamed addon",
+      types: Array.isArray(a.manifest.types) ? a.manifest.types.filter(t => typeof t === "string").slice(0, 6).map(t => t.slice(0, 30)) : [],
+    })),
+  };
+}
+
+async function share(request, env, account, email) {
+  const { body, status } = await bodyOf(request, SHARE_MAX_OFFER + 64 * 1024);
+  if (status) return reply(request, status, { error: status === 413 ? "Your setup is too big to share." : "That isn't a Vera share request." });
+  if (!object(body) || typeof body.op !== "string") return reply(request, 400, { error: "That isn't a Vera share request." });
+  if (["offer", "offerKeys"].includes(body.op) && own(body, "keyChoice") && typeof body.keyChoice !== "boolean") {
+    return reply(request, 400, { error: "Choose whether to share API keys." });
+  }
+  const db = env.DB, now = Date.now(), hour = Math.floor(now / 3600000);
+  await touchAccountActivity(db, account, now);
+  const allowShareCredentials = envBool(env?.ALLOW_SHARE_CREDENTIALS, true);
+  const credentialsDisabled = () => reply(request, 403, { error: "Sharing API keys is disabled on this sync server. Addon-only setup sharing is still available.", reason: "shareCredentialsDisabled" });
+  const rows = async (sql, ...args) => (await db.prepare(sql).bind(...args).all()).results || [];
+  const member = typeof body.member === "string" && body.member.length <= 64 ? body.member : "";
+  const owner = typeof body.owner === "string" && body.owner.length <= 64 ? body.owner : "";
+  const since = Number.isSafeInteger(body.since) ? body.since : 0;
+  const rev = Number.isSafeInteger(body.rev) ? body.rev : 0;
+  const token = typeof body.token === "string" && body.token.length === 36 ? body.token : "";
+  const viewer = typeof body.viewer === "string" && /^[\w-]{1,40}$/.test(body.viewer) ? body.viewer : "";
+  const stale = () => reply(request, 409, { error: "Sharing changed. Open Share your setup and try again.", reason: "changed" });
+  const busy = () => reply(request, 409, { error: "Vera is already updating your addons. Try again in a moment.", reason: "busy" });
+  const stoppedCode = () => reply(request, 410, { error: "This code ran out or was already used. Ask them for a new one.", reason: "ended" });
+  const hasLock = "EXISTS (SELECT 1 FROM share_addon_locks WHERE member = ? AND token = ? AND until > ?)";
+  const addonList = (added) => added ? JSON.parse(added) : [];
+  const validAdded = (added) => Array.isArray(added) && added.length <= 400 && added.every(u => typeof u === "string" && u.length <= 4096);
+
+  // Older clients could save borrowed values as ordinary settings; check current copies and history.
+  async function borrowedKeyFilter(member, input, last) {
+    const candidates = [...await shareKeyFingerprints(input), ...await shareKeyFingerprints(last)];
+    const blocked = new Map(SHARE_KEYS.map(key => [key, new Set()]));
+    if (candidates.length) {
+      const sources = await rows("SELECT json_extract(o.v, '$.keys') AS offered, json_extract(p.v, '$.keys') AS pending " +
+        "FROM share_links l LEFT JOIN share_offers o ON o.owner = l.owner " +
+        "LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member WHERE l.member = ?", member);
+      for (const source of sources) {
+        for (const raw of [source.offered, source.pending]) {
+          const keys = raw && JSON.parse(raw);
+          for (const key of SHARE_KEYS) if (typeof keys?.[key] === "string") blocked.get(key).add(keys[key].trim());
+        }
+      }
+      const matches = await rows("SELECT field, fingerprint FROM share_key_history WHERE member = ? " +
+        "AND (field, fingerprint) IN (VALUES " + candidates.map(() => "(?, ?)").join(", ") + ")",
+        member, ...candidates.flatMap(({ key, hash }) => [key, hash]));
+      for (const { key, value, hash } of candidates) {
+        if (matches.some(match => match.field === key && match.fingerprint === hash)) blocked.get(key).add(value);
+      }
+    }
+    return {
+      blocked: (key, value) => typeof value === "string" && blocked.get(key).has(value.trim()),
+      fingerprint: (key, value) => typeof value === "string"
+        ? candidates.find(candidate => candidate.key === key && candidate.value === value.trim())?.hash : undefined,
+    };
+  }
+
+  async function archiveChangedKeys(last, next) {
+    if (same(last, next)) return;
+    for (const { key, value, hash } of await shareKeyFingerprints(last)) {
+      if (next?.[key] === value) continue;
+      await db.prepare("INSERT OR IGNORE INTO share_key_history(member, field, fingerprint) " +
+        "SELECT member, ?, ? FROM share_links WHERE owner = ?").bind(key, hash, account).run();
+    }
+  }
+
+  async function archivePending(owner, member) {
+    const [copy] = await rows("SELECT v FROM share_copy WHERE owner = ? AND member = ?", owner, member);
+    if (copy) await shareRememberCopy(db, member, copy.v);
+  }
+
+  async function archiveLink(owner, member) {
+    const [offer] = await rows("SELECT o.v FROM share_links l JOIN share_offers o ON o.owner = l.owner " +
+      "WHERE l.owner = ? AND l.member = ?", owner, member);
+    if (offer) await shareRememberCopy(db, member, offer.v);
+  }
+
+  async function typed() {
+    const reserved = await db.prepare("INSERT INTO share_tries(account, hour, n) VALUES (?, ?, 1) " +
+      "ON CONFLICT(account, hour) DO UPDATE SET n = n + 1 WHERE n < ?").bind(account, hour, SHARE_TRIES).run();
+    if (!reserved.meta.changes) return { refusal: reply(request, 429, { error: "Too many codes tried. Wait an hour, then try again.", reason: "tries" }) };
+    const code = typeof body.code === "string" ? body.code.toUpperCase().replace(/[\s-]/g, "") : "";
+    const [c] = SHARE_CODE.test(code) ? await rows("SELECT c.owner, c.expires, c.used_by, c.used_at, o.name, " +
+      "CASE WHEN c.used_by IS NULL THEN o.v ELSE p.v END AS v, " +
+      "CASE WHEN c.used_by IS NULL THEN o.rev ELSE p.rev END AS rev, l.added, kc.enabled AS can_grant, " +
+      "g.since IS NOT NULL AND json_extract(o.v, '$.shareKeys') = 1 AND json_type(o.v, '$.keys') = 'object' AS has_keys FROM share_codes c " +
+      "LEFT JOIN share_offers o ON o.owner = c.owner " +
+      "LEFT JOIN share_key_codes kc ON kc.code = c.code " +
+      "LEFT JOIN share_links l ON l.owner = c.owner AND l.member = c.used_by AND l.since = c.used_at AND l.stopped IS NULL " +
+      "LEFT JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
+      "LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member WHERE c.code = ?", code) : [];
+    if (!c) {
+      return { refusal: reply(request, 404, { error: "That code doesn't match. Check it with them.", reason: "wrong" }) };
+    }
+    if (c.owner === account) return { refusal: reply(request, 409, { error: "That's your own code: type it on the other person's phone.", reason: "own" }) };
+    if (c.used_by && c.used_by !== account) return { refusal: reply(request, 410, { error: "Someone used this code already. Ask them for a new one.", reason: "used" }) };
+    if (c.expires <= now || !c.v) return { refusal: stoppedCode() };
+    await db.prepare("UPDATE share_tries SET n = n - 1 WHERE account = ? AND hour = ?").bind(account, hour).run();
+    return { code, c, offer: JSON.parse(c.v) };
+  }
+
+  try {
+    switch (body.op) {
+      case "offer": {
+        if (!allowShareCredentials && (body.keyChoice === true || hasNonEmptyShareKeys(body.keys) || hasNonEmptyShareKeys(body.offer?.keys))) {
+          return credentialsDisabled();
+        }
+        const why = {};
+        const offer = shareOffer(body.offer, why);
+        if (!offer) return reply(request, 400, { error: "That setup can't be shared.", reason: why.reason });
+        const [previous] = await rows("SELECT v, rev, name FROM share_offers WHERE owner = ?", account);
+        const last = previous ? JSON.parse(previous.v) : null;
+        // Legacy uploads included keys in the setup without an explicit account-wide choice; ignore that field.
+        const credentialsFilter = await borrowedKeyFilter(account, body.keys, last?.keys);
+        const credentials = shareCredentials({
+          ...body, keyChoice: previous ? undefined : (!allowShareCredentials ? false : body.keyChoice),
+          keys: allowShareCredentials ? body.keys : undefined,
+        }, last, now, credentialsFilter);
+        if (!credentials) return reply(request, 400, { error: "Those API keys can't be shared." });
+        if (previous && body.keyChoice === true && last.shareKeys !== true) return stale();
+        const setup = { ...offer, ...credentials };
+        const v = same(setup, last) ? previous.v : JSON.stringify(setup);
+        if (bytes(v) > SHARE_MAX_OFFER) return reply(request, 413, { error: "Your setup is too big to share." });
+        const name = shareText(body.name, 40) || shareMask(email) || "Someone";
+        await archiveChangedKeys(last?.keys, credentials.keys);
+        await db.prepare("INSERT INTO share_offers(owner, name, v, rev, at) VALUES (?, ?, ?, 1, ?) ON CONFLICT(owner) DO UPDATE SET " +
+          "name = excluded.name, v = excluded.v, at = excluded.at, rev = share_offers.rev + ? " +
+          "WHERE share_offers.rev = ? AND share_offers.v = ? AND share_offers.name = ? " +
+          "AND (share_offers.v <> excluded.v OR share_offers.name <> excluded.name)")
+          .bind(account, name, v, now, name !== previous?.name || !same(shareSetup(setup), shareSetup(last)) ? 1 : 0,
+            previous?.rev || 0, previous?.v ?? "", previous?.name ?? "").run();
+        const [row] = await rows("SELECT rev FROM share_offers WHERE owner = ? AND name = ? AND v = ?", account, name, v);
+        return row ? reply(request, 200, { ok: true, rev: row.rev, hasKeys: !!shareLiveKeys(setup), shareKeys: !!setup.shareKeys }) : stale();
+      }
+      case "code": {
+        const [offer] = await rows("SELECT " + shareHasKeysSQL + " AS has_keys FROM share_offers WHERE owner = ? AND rev = ? " +
+          "AND json_array_length(v, '$.addons') > 0", account, rev);
+        if (!offer) return reply(request, 409, { error: "Your setup wasn't saved for sharing. Try again.", reason: "changed" });
+        if (typeof body.hasKeys === "boolean" && body.hasKeys !== !!offer.has_keys) {
+          return reply(request, 409, { error: "Your API key sharing setting changed on another device. Check the switch and try again.", reason: "staleKeys" });
+        }
+        const [links] = await rows("SELECT COUNT(*) AS n FROM share_links WHERE owner = ? AND stopped IS NULL", account);
+        if (links.n >= SHARE_MAX_LINKS) return reply(request, 409, { error: `You share with ${SHARE_MAX_LINKS} accounts already: stop sharing with one first.` });
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const code = shareNewCode();
+          const result = await db.batch([
+            db.prepare("INSERT OR IGNORE INTO share_codes(code, owner, made, expires) SELECT ?, owner, ?, ? FROM share_offers " +
+              "WHERE owner = ? AND rev = ? AND json_array_length(v, '$.addons') > 0 AND (" + shareHasKeysSQL + ") = ?")
+              .bind(code, now, now + SHARE_CODE_AGE, account, rev, offer.has_keys),
+            db.prepare("INSERT INTO share_key_codes(code, enabled) SELECT ?, " +
+              "CASE WHEN json_extract(v, '$.shareKeys') = 1 AND json_type(v, '$.keys') = 'object' THEN 1 ELSE 0 END " +
+              "FROM share_offers WHERE owner = ? AND changes() = 1").bind(code, account),
+            db.prepare("DELETE FROM share_codes WHERE owner = ? AND used_by IS NULL AND code <> ? AND changes() = 1")
+              .bind(account, code),
+          ]);
+          if (Number(result[0].meta.changes) === 1) return reply(request, 200, { code, expires: now + SHARE_CODE_AGE, now });
+          const [still] = await rows("SELECT " + shareHasKeysSQL + " AS has_keys FROM share_offers WHERE owner = ? AND rev = ? " +
+            "AND json_array_length(v, '$.addons') > 0", account, rev);
+          if (!still) return reply(request, 409, { error: "Your setup changed. Open Share your setup and try again.", reason: "changed" });
+          if (still.has_keys !== offer.has_keys || (typeof body.hasKeys === "boolean" && body.hasKeys !== !!still.has_keys)) {
+            return reply(request, 409, { error: "Your API key sharing setting changed on another device. Check the switch and try again.", reason: "staleKeys" });
+          }
+        }
+        return reply(request, 503, { error: "Couldn't make a code. Try again." });
+      }
+      case "keysOff":
+      case "offerKeys": {
+        const choice = body.op === "keysOff" ? false : body.keyChoice;
+        if (!allowShareCredentials && (choice === true || hasNonEmptyShareKeys(body.keys))) {
+          return credentialsDisabled();
+        }
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const [previous] = await rows("SELECT v, rev FROM share_offers WHERE owner = ?", account);
+          if (!previous) {
+            if (typeof choice !== "boolean") return stale();
+            const saved = await db.prepare("INSERT OR IGNORE INTO share_offers(owner, name, v, rev, at) VALUES (?, '', ?, 1, ?)")
+              .bind(account, JSON.stringify({ shareKeys: choice }), now).run();
+            return saved.meta.changes ? reply(request, 200, { ok: true }) : stale();
+          }
+          const last = JSON.parse(previous.v);
+          const setup = shareSetup(last);
+          const credentials = setup.addons
+            ? shareCredentials({ ...body, keyChoice: choice }, last, now, await borrowedKeyFilter(account, body.keys, last.keys))
+            : { shareKeys: choice ?? last.shareKeys };
+          if (!credentials) return reply(request, 400, { error: "Those API keys can't be shared." });
+          const updated = { ...setup, ...credentials };
+          if (same(updated, last)) return reply(request, 200, { ok: true });
+          const v = JSON.stringify(updated);
+          if (bytes(v) > SHARE_MAX_OFFER) return reply(request, 413, { error: "Your setup is too big to share." });
+          await archiveChangedKeys(last.keys, credentials.keys);
+          // A credential change must not start a new addon, Home, or settings copy.
+          const saved = await db.prepare("UPDATE share_offers SET v = ?, at = ? WHERE owner = ? AND rev = ? AND v = ?")
+            .bind(v, now, account, previous.rev, previous.v).run();
+          if (saved.meta.changes) return reply(request, 200, { ok: true });
+          if (choice !== undefined) return stale();
+        }
+        return stale();
+      }
+      case "codeState": {
+        const code = typeof body.code === "string" ? body.code : "";
+        const [c] = SHARE_CODE.test(code) ? await rows("SELECT c.used_by, c.used_at, c.expires, l.name, l.email FROM share_codes c " +
+          "LEFT JOIN share_links l ON l.owner = c.owner AND l.member = c.used_by WHERE c.code = ? AND c.owner = ?", code, account) : [];
+        if (!c) return reply(request, 200, { state: "ended", now });
+        if (c.used_by) return reply(request, 200, { state: "used", member: { id: c.used_by, name: c.name || "", email: c.email || "", at: c.used_at }, now });
+        return reply(request, 200, { state: c.expires > now ? "waiting" : "ended", expires: c.expires, now });
+      }
+      case "cancel": {
+        const code = typeof body.code === "string" ? body.code : "";
+        const result = await db.prepare("DELETE FROM share_codes WHERE code = ? AND owner = ? AND used_by IS NULL").bind(code, account).run();
+        if (!result.meta.changes) {
+          const [used] = await rows("SELECT 1 AS used FROM share_codes WHERE code = ? AND owner = ? AND used_by IS NOT NULL", code, account);
+          if (used) return reply(request, 409, { error: "Someone already used this code. Open Share your setup to stop sharing with them.", reason: "used" });
+        }
+        return reply(request, 200, { ok: true });
+      }
+      case "peek": {
+        const got = await typed();
+        if (got.refusal) return got.refusal;
+        const preview = sharePreview(got.c.name, got.offer, got.c.rev);
+        preview.keys = got.c.used_by ? !!got.c.has_keys : !!got.c.can_grant && preview.keys;
+        return reply(request, 200, { owner: got.c.owner, ...preview });
+      }
+      case "take": {
+        const got = await typed();
+        if (got.refusal) return got.refusal;
+        const { code, c, offer } = got;
+        if (owner !== c.owner || rev !== c.rev || !viewer) return stale();
+        const name = shareText(body.name, 40) || shareMask(email) || "Someone";
+        let blocked = false;
+        if (!c.used_by) {
+          const grant = !!c.can_grant && !!shareLiveKeys(offer);
+          if (typeof body.hasKeys === "boolean" && body.hasKeys !== grant) return stale();
+          await archivePending(owner, account);
+          const [claimed, , , , held] = await db.batch([
+            db.prepare("UPDATE share_codes SET used_by = ?, used_at = MAX(?, COALESCE((SELECT since + 1 FROM share_links WHERE owner = ? AND member = ?), 0)) " +
+              "WHERE code = ? AND owner = ? AND used_by IS NULL AND expires > ? " +
+              "AND EXISTS (SELECT 1 FROM share_offers WHERE owner = ? AND rev = ? AND v = ?) " +
+              "AND (SELECT COUNT(*) FROM share_links WHERE member = ? AND owner <> ? AND stopped IS NULL) < ? " +
+              "AND (SELECT COUNT(*) FROM share_links WHERE owner = ? AND member <> ? AND stopped IS NULL) < ? " +
+              "AND NOT EXISTS (SELECT 1 FROM share_addon_locks WHERE member = ? AND until > ?)")
+              .bind(account, now, owner, account, code, owner, now, owner, rev, c.v, account, owner, SHARE_MAX_FROM, owner, account, SHARE_MAX_LINKS, account, now),
+            db.prepare("INSERT INTO share_links(owner, member, name, email, keep, since, pulled) SELECT owner, used_by, ?, ?, ?, used_at, ? " +
+              "FROM share_codes WHERE code = ? AND changes() = 1 ON CONFLICT(owner, member) DO UPDATE SET " +
+              "name = excluded.name, email = excluded.email, keep = excluded.keep, since = excluded.since, pulled = excluded.pulled, " +
+              "pulled_rev = NULL, stopped = NULL")
+              .bind(name, shareMask(email), offer.keep ? 1 : 0, now, code),
+            db.prepare("INSERT INTO share_copy(owner, member, viewer, rev, v) SELECT ?, ?, ?, ?, ? WHERE changes() = 1 " +
+              "ON CONFLICT(owner, member) DO UPDATE SET viewer = excluded.viewer, rev = excluded.rev, v = excluded.v")
+              .bind(owner, account, viewer, rev, JSON.stringify({ ...shareSetup(offer), keys: null })),
+            db.prepare("INSERT INTO share_key_grants(owner, member, since) SELECT l.owner, l.member, l.since " +
+              "FROM share_links l JOIN share_codes c ON c.owner = l.owner AND c.used_by = l.member AND c.used_at = l.since " +
+              "WHERE c.code = ? AND l.owner = ? AND l.member = ? AND l.stopped IS NULL AND ? = 1 AND changes() = 1 " +
+              "ON CONFLICT(owner, member) DO UPDATE SET since = excluded.since")
+              .bind(code, owner, account, grant ? 1 : 0),
+            db.prepare("SELECT 1 FROM share_addon_locks WHERE member = ? AND until > ?").bind(account, now),
+          ]);
+          blocked = !claimed.meta.changes && held.results.length > 0;
+        }
+        // The same member can recover a lost reply while this invitation is still live and pending.
+        const [accepted] = await rows("SELECT c.used_by, c.expires, l.since, p.rev, p.viewer, g.since AS key_grant, o.v AS current_v FROM share_codes c " +
+          "LEFT JOIN share_links l ON l.owner = c.owner AND l.member = c.used_by AND l.since = c.used_at AND l.stopped IS NULL " +
+          "LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member " +
+          "LEFT JOIN share_offers o ON o.owner = l.owner " +
+          "LEFT JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
+          "WHERE c.code = ? AND c.owner = ?", code, owner);
+        if (!accepted || accepted.expires <= now) return stoppedCode();
+        if (accepted.used_by && accepted.used_by !== account) return reply(request, 410, { error: "Someone used this code already. Ask them for a new one.", reason: "used" });
+        if (!accepted.used_by) return blocked ? busy() : stale();
+        if (!accepted.since || accepted.rev !== rev || accepted.viewer !== viewer) return stoppedCode();
+        const hasKeys = !!(accepted.key_grant && accepted.current_v && shareLiveKeys(JSON.parse(accepted.current_v)));
+        return reply(request, 200, { owner, name: c.name, rev, since: accepted.since, hasKeys, offer: { ...shareSetup(offer), keys: null } });
+      }
+      case "pull": {
+        if (!body.summary) await db.prepare("UPDATE share_links SET pulled = ? WHERE member = ? AND stopped IS NULL").bind(now, account).run();
+        const list = await rows("SELECT l.owner, l.keep, l.stopped, l.since, l.pulled_rev, l.added, o.name, o.rev, o.v, " +
+          "p.rev AS pending_rev, p.v AS pending_v, p.viewer, g.since AS key_grant FROM share_links l " +
+          "LEFT JOIN share_offers o ON o.owner = l.owner LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member " +
+          "LEFT JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
+          "WHERE l.member = ? ORDER BY l.stopped IS NULL, l.since, l.owner", account);
+        const out = await Promise.all(list.map(async l => {
+          const stopped = !!l.stopped || !l.v;
+          const added = addonList(l.added);
+          const fresh = !stopped && (l.pulled_rev == null || (!!l.keep && l.rev > l.pulled_rev));
+          const current = stopped ? null : JSON.parse(l.v);
+          let keys = allowShareCredentials && l.key_grant ? shareLiveKeys(current) : null;
+          if (keys) {
+            const { blocked } = await borrowedKeyFilter(l.owner, keys);
+            keys = Object.fromEntries(Object.entries(keys).filter(([key, value]) => !blocked(key, value)));
+            if (!Object.keys(keys).length) keys = null;
+          }
+          const setup = fresh && !body.summary ? JSON.parse(l.pending_v || l.v) : null;
+          const offer = setup && { v: setup.v, addons: setup.addons, home: setup.home, settings: setup.settings, keys: null, keep: setup.keep };
+          return { owner: l.owner, name: l.name || "", since: l.since, rev: l.pending_rev || l.rev || 0, viewer: l.viewer,
+            keep: !!l.keep, stopped, added, ...(!stopped && body.borrowedKeys === true ? { keys } : { hasKeys: !!keys }), ...(offer ? { offer } : {}) };
+        }));
+        if (body.borrowedKeys === true) {
+          const seen = (await Promise.all(out.map(link => shareKeyFingerprints(link.keys)))).flat();
+          if (seen.length) await db.batch(seen.map(({ key, hash }) =>
+            db.prepare("INSERT OR IGNORE INTO share_key_history(member, field, fingerprint) VALUES (?, ?, ?)")
+              .bind(account, key, hash)));
+        }
+        return reply(request, 200, { from: out, now });
+      }
+      // Serialize Stremio read/modify/write; recheck the share after acquiring the lock and before staging writes.
+      case "lock": {
+        const summary = body.summary === true;
+        if (!summary && (!owner || !since)) return stale();
+        const nextToken = crypto.randomUUID();
+        const locked = await db.prepare("INSERT INTO share_addon_locks(member, token, until) VALUES (?, ?, ?) " +
+          "ON CONFLICT(member) DO UPDATE SET token = excluded.token, until = excluded.until WHERE share_addon_locks.until <= ?")
+          .bind(account, nextToken, Date.now() + 120000, Date.now()).run();
+        if (!locked.meta.changes) return busy();
+        const links = await rows("SELECT l.owner, l.since, l.stopped, l.added, l.pulled_rev, l.keep, COALESCE(p.rev, o.rev) AS rev " +
+          "FROM share_links l LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member " +
+          "LEFT JOIN share_offers o ON o.owner = l.owner WHERE l.member = ?", account);
+        if (summary) return reply(request, 200, { token: nextToken, added: links.flatMap(l => addonList(l.added)) });
+        const link = links.find(l => l.owner === owner && l.since === since);
+        const work = link && (body.stopped ? link.stopped != null :
+          link.stopped == null && link.rev === rev && (link.pulled_rev == null || (link.keep && link.pulled_rev < rev)));
+        if (!work) {
+          await db.prepare("DELETE FROM share_addon_locks WHERE member = ? AND token = ?").bind(account, nextToken).run();
+          if (!body.stopped && link && link.stopped == null && rev > 0 && link.pulled_rev >= rev) {
+            return reply(request, 200, { complete: true });
+          }
+          return stale();
+        }
+        const other = links.filter(l => l.owner !== owner);
+        const active = other.filter(l => l.stopped == null).flatMap(l => addonList(l.added));
+        const stopped = other.filter(l => l.stopped != null).flatMap(l => addonList(l.added));
+        return reply(request, 200, { token: nextToken, added: addonList(link.added), other: [...new Set(active)], stopping: [...new Set(stopped)] });
+      }
+      case "unlock": {
+        await db.prepare("DELETE FROM share_addon_locks WHERE member = ? AND token = ?").bind(account, token).run();
+        return reply(request, 200, { ok: true });
+      }
+      case "stage":
+      case "record": {
+        if (!owner || !since || !token || !validAdded(body.added)) return stale();
+        const staging = body.op === "stage";
+        const [updated] = await rows("UPDATE share_links SET added = ? WHERE owner = ? AND member = ? AND since = ? AND " + hasLock +
+          (staging ? " AND stopped IS NULL" : "") + " RETURNING stopped",
+          JSON.stringify(body.added), owner, account, since, account, token, Date.now());
+        return updated ? reply(request, 200, { ok: true, stopped: updated.stopped != null }) : stale();
+      }
+      // Home and settings only acknowledge the same active invitation, after its addon copy has been recorded.
+      case "applied": {
+        if (!owner || !since || !token || rev < 1) return stale();
+        await archivePending(owner, account);
+        const [updated] = await db.batch([
+          db.prepare("UPDATE share_links SET pulled = ?, pulled_rev = ? WHERE owner = ? AND member = ? AND since = ? AND stopped IS NULL " +
+            "AND (pulled_rev IS NULL OR (keep = 1 AND pulled_rev < ?)) AND ? = COALESCE((SELECT rev FROM share_copy WHERE owner = ? AND member = ?), " +
+            "(SELECT rev FROM share_offers WHERE owner = ?), 0) AND " + hasLock)
+            .bind(now, rev, owner, account, since, rev, rev, owner, account, owner, account, token, Date.now()),
+          db.prepare("UPDATE share_copy SET rev = NULL, v = NULL WHERE owner = ? AND member = ? AND rev = ? AND changes() = 1").bind(owner, account, rev),
+        ]);
+        return updated.meta.changes ? reply(request, 200, { ok: true }) : stale();
+      }
+      case "leave": {
+        if (!owner || !since || !token) return stale();
+        await archiveLink(owner, account);
+        const removed = await db.prepare("DELETE FROM share_links WHERE owner = ? AND member = ? AND since = ? AND stopped IS NOT NULL AND " + hasLock)
+          .bind(owner, account, since, account, token, Date.now()).run();
+        return removed.meta.changes ? reply(request, 200, { ok: true }) : stale();
+      }
+      case "links": {
+        const list = await rows("SELECT member, name, email, keep, since, pulled, pulled_rev FROM share_links WHERE owner = ? AND stopped IS NULL ORDER BY since", account);
+        const [o] = await rows("SELECT rev, v FROM share_offers WHERE owner = ?", account);
+        const setup = o && JSON.parse(o.v);
+        return reply(request, 200, {
+          rev: o?.rev || 0, now, shareKeys: allowShareCredentials && setup?.shareKeys === true,
+          allowShareCredentials,
+          links: list.map(l => ({ id: l.member, name: l.name, email: l.email, keep: !!l.keep, since: l.since, pulled: l.pulled || 0, latest: !!o && l.pulled_rev === o.rev })),
+        });
+      }
+      case "keep": {
+        if (!member || typeof body.keep !== "boolean") return reply(request, 400, { error: "Keep whom up to date?" });
+        await db.prepare("UPDATE share_links SET keep = ? WHERE owner = ? AND member = ? AND stopped IS NULL").bind(body.keep ? 1 : 0, account, member).run();
+        return reply(request, 200, { ok: true });
+      }
+      case "stop": {
+        if (!member) return reply(request, 400, { error: "Stop sharing with whom?" });
+        await archivePending(account, member);
+        await archiveLink(account, member);
+        await db.batch([
+          db.prepare("UPDATE share_links SET stopped = ? WHERE owner = ? AND member = ? AND stopped IS NULL").bind(now, account, member),
+          db.prepare("DELETE FROM share_copy WHERE owner = ? AND member = ?").bind(account, member),
+          db.prepare("DELETE FROM share_key_grants WHERE owner = ? AND member = ?").bind(account, member),
+        ]);
+        return reply(request, 200, { ok: true });
+      }
+      default:
+        return reply(request, 400, { error: "That isn't a Vera share request." });
+    }
+  } catch {
+    return reply(request, 503, { error: "Sharing is unavailable right now. Try again." });
+  }
+}
+
+/* VERA:SUBMODULE vera/sync/worker/logs.js */
+// Problem log storage: D1 row budgets (20 rows/entry, 250k daily total / 200k ordinary; 6k account / 4.8k ordinary; 20 reports/day).
+const LOG_AGE = 30 * 86400000;
+const LOG_ROWS_PER_ENTRY = 20;
+const LOG_DAILY_ROWS = 250000, LOG_ORDINARY_ROWS = 200000, LOG_ACCOUNT_ROWS = 6000, LOG_ACCOUNT_ORDINARY_ROWS = 4800;
+const LOG_ACCOUNT_REPORT_ROWS = 20 * LOG_ROWS_PER_ENTRY;
+const LOG_REPORT_TEXT = 29000;
+const LOG_TIMINGS = 200;
+const LOG_KINDS = new Set(["player", "crash", "search", "home", "library", "sync", "update", "page", "addons", "timing", "party", "report"]);
+const LOG_APPS = new Set(["Windows", "Web", "Android phone", "Android TV", "iPhone", "iPad"]);
+const LOG_INSERT = "INSERT INTO logs(account,device,app,version,at,received,kind,profile,text,count,event,first_at,fingerprint)";
+const LOG_UPSERT = " ON CONFLICT(account,device,fingerprint) DO UPDATE SET " +
+  "count = logs.count + excluded.count, at = MAX(logs.at, excluded.at), first_at = MIN(logs.first_at, excluded.first_at), " +
+  "received = excluded.received, text = CASE WHEN excluded.at >= logs.at THEN excluded.text ELSE logs.text END, " +
+  "profile = CASE WHEN excluded.at >= logs.at THEN excluded.profile ELSE logs.profile END, " +
+  "version = CASE WHEN excluded.at >= logs.at THEN excluded.version ELSE logs.version END";
+// An exceeded limit becomes a negative spend; the schema rejects it and rolls back the D1 batch.
+const LOG_SPEND = " ON CONFLICT(day, scope) DO UPDATE SET rows = CASE " +
+  "WHEN log_spend.rows + excluded.rows <= ? THEN log_spend.rows + excluded.rows ELSE -1 END";
+
+const REPORT_FIELDS = {
+  code: "text", corrects: "id", description: "text", version: "text", app: "text", platform: "text", screen: "text",
+  online: "scalar", settings: "settings", addons: [{ name: "text", configured: "scalar", catalogs: "scalar" }],
+  library: { total: "scalar" },
+  viewers: { count: "scalar", parentPin: "scalar", hiddenTitles: "scalar",
+    current: { kids: "scalar", getsUnclaimed: "scalar" },
+    sync: { on: "scalar", signedIn: "scalar", minutesAgo: "scalar", failures: "scalar", waiting: "scalar", titlesClaimed: "scalar" } },
+  episodes: { showsIndexed: "scalar", withDatedEpisodes: "scalar" },
+  calendar: { stremioEpisodes: "scalar", addedByDxbi: "scalar" },
+  streamingServer: { state: "text", version: "text" },
+  player: { kind: "text", streamState: "text", nativePlayer: "text", converted: "textOrScalar",
+    video: { time: "scalar", duration: "scalar", width: "scalar", height: "scalar", error: "scalar", readyState: "scalar" } },
+  device: { model: "text", android: "text", webView: "text", phone: "scalar",
+    memoryMB: { total: "scalar", available: "scalar", low: "scalar" } },
+  recent: { errors: "scalar", logs: "scalar", mpv: "scalar" },
+};
+
+function reportFields(value, shape) {
+  const scalar = value === null || typeof value === "boolean" || Number.isFinite(value);
+  if (shape === "scalar") return scalar ? value : undefined;
+  if (shape === "id") return typeof value === "string" && /^[a-f\d]{24}$/.test(value) ? value : undefined;
+  if (shape === "text" || shape === "textOrScalar") {
+    if (typeof value === "string") return veraLogReportText(value.slice(0, 1600)).slice(0, 1600);
+    return shape === "textOrScalar" && scalar ? value : undefined;
+  }
+  if (Array.isArray(shape)) return Array.isArray(value)
+    ? value.slice(0, 40).filter(object).map(item => reportFields(item, shape[0])) : undefined;
+  if (!object(value)) return undefined;
+  if (shape === "settings") return Object.fromEntries(Object.entries(value)
+    .filter(([name, setting]) => veraLogSettingName(name) && (typeof setting === "boolean" || Number.isFinite(setting))).slice(0, 120));
+  return Object.fromEntries(Object.entries(shape).filter(([key]) => Object.hasOwn(value, key))
+    .map(([key, field]) => [key, reportFields(value[key], field)]));
+}
+
+function cleanReport(text) {
+  let report;
+  try { report = JSON.parse(text); }
+  catch { return veraLogReportText(text.slice(0, LOG_REPORT_TEXT)); }
+  return object(report) ? JSON.stringify(reportFields(report, REPORT_FIELDS)) : "";
+}
+
+async function keepLogs(request, env, account) {
+  if (!envBool(env?.ENABLE_REMOTE_LOG, false)) {
+    return reply(request, 403, { error: "Remote problem logging is disabled on this sync server.", reason: "remoteLogDisabled" });
+  }
+  const { body, status } = await bodyOf(request, 32 * 1024);
+  if (status) return reply(request, status, { error: "Invalid problem log body." });
+  if (!object(body) || !LOG_APPS.has(body.app) || typeof body.device !== "string" || !body.device.startsWith(body.app + " ") ||
+      !/^[a-f\d]{12}$/.test(body.device.slice(body.app.length + 1)) ||
+      veraLogVersion(body.version) === undefined || !Array.isArray(body.entries))
+    return reply(request, 400, { error: "Invalid problem log." });
+  if (body.account !== undefined && body.account !== account)
+    return reply(request, 409, { error: "Problem log account changed." });
+  if (body.entries.length > VERA_LOG_BATCH) return reply(request, 413, { error: "Too many log entries." });
+  const now = Date.now(), { entries, device, app, version } = body;
+  if (entries.some(entry => entry?.kind === "timing") && entries.some(entry => entry?.kind !== "timing"))
+    return reply(request, 400, { error: "Timings go in a request of their own." });
+  const singleReport = entries.length === 1 && entries[0]?.kind === "report";
+  const clamp = at => Math.max(now - LOG_AGE, Math.min(at, now));
+  // An empty or invalid batch can verify the account without writing. Automatic text is built from fixed codes.
+  const builtTexts = entries.map(entry => object(entry) && LOG_KINDS.has(entry.kind) && entry.kind !== "report" && entry.text === undefined
+    ? veraLogText(entry.kind, entry.code, entry.details) : null);
+  const valid = entries.map((entry, index) => object(entry) && LOG_KINDS.has(entry.kind) && Number.isSafeInteger(entry.at) &&
+    (entry.kind === "report"
+      ? singleReport && typeof entry.event === "string" && typeof entry.text === "string" && entry.text.trim() !== "" && entry.text.length <= LOG_REPORT_TEXT
+      : builtTexts[index] !== null) &&
+    !(entry.firstAt != null && !Number.isSafeInteger(entry.firstAt)) &&
+    !(entry.profile != null && typeof entry.profile !== "string") &&
+    !(entry.event != null && (typeof entry.event !== "string" || !/^[a-z\d-]{1,60}$/i.test(entry.event))) &&
+    !(entry.count != null && (!Number.isSafeInteger(entry.count) || entry.count < 1 || entry.count > 10000)) &&
+    !(entry.version != null && (entry.kind === "report" || veraLogVersion(entry.version) === undefined)));
+  const usable = valid.filter(Boolean).length;
+  try {
+    // Only accounts that sync with Vera can store problem logs in the shared D1 database.
+    if (!usable) {
+      const syncs = (await env.DB.prepare("SELECT 1 AS here FROM entries WHERE account = ? LIMIT 1").bind(account).all()).results?.length > 0;
+      if (!syncs) return reply(request, 403, { error: "The problem log is for accounts that sync with Vera." });
+      return reply(request, 200, { ok: true, account, kept: 0, skipped: entries.length, results: entries.map(() => "refused") });
+    }
+    const reportEvent = singleReport ? entries[0].event ?? null : null;
+    const reportText = singleReport ? cleanReport(entries[0].text) : "";
+    const textOf = index => entries[index]?.kind === "report" ? reportText : builtTexts[index];
+    const keepable = valid.map((ok, index) => ok && !!textOf(index).trim() && textOf(index).length <= LOG_REPORT_TEXT);
+    const events = [...new Set(entries.filter((entry, index) => keepable[index] && entry.kind !== "report" && entry.event).map(entry => entry.event))];
+    const day = Math.floor(now / 86400000);
+    const ordinary = entries.some((entry, index) => keepable[index] && entry.kind !== "crash" && entry.kind !== "report");
+    // Timings only run while half of the ordinary budget remains, leaving room for failures.
+    const timings = ordinary && entries.some(entry => entry?.kind === "timing");
+    const scopes = [["", timings ? LOG_ORDINARY_ROWS / 2 : ordinary ? LOG_ORDINARY_ROWS : LOG_DAILY_ROWS],
+      singleReport ? ["report:" + account, LOG_ACCOUNT_REPORT_ROWS]
+        : [account, timings ? LOG_ACCOUNT_ORDINARY_ROWS / 2 : ordinary ? LOG_ACCOUNT_ORDINARY_ROWS : LOG_ACCOUNT_ROWS]];
+    let preSql = "SELECT 'sync' AS tag, NULL AS scope, 0 AS rows, NULL AS digest, NULL AS text FROM (SELECT 1 FROM entries WHERE account = ? LIMIT 1) " +
+      "UNION ALL SELECT 'spend', scope, rows, NULL, NULL FROM log_spend WHERE day = ? AND scope IN (?, ?)";
+    const preArgs = [account, day, scopes[0][0], scopes[1][0]];
+    if (events.length) {
+      preSql += " UNION ALL SELECT 'seen', NULL, 0, event, NULL FROM log_receipts WHERE account = ? AND device = ? AND event IN (" +
+        events.map(() => "?").join(",") + ")";
+      preArgs.push(account, device, ...events);
+    }
+    if (reportEvent) {
+      preSql += " UNION ALL SELECT 'receipt', NULL, 0, digest, NULL FROM log_report_receipts WHERE account = ? AND device = ? AND event = ? " +
+        "UNION ALL SELECT 'legacy', NULL, 0, NULL, text FROM logs WHERE account = ? AND device = ? AND event = ? AND kind = 'report'";
+      preArgs.push(account, device, reportEvent, account, device, reportEvent);
+    }
+    const preRows = (await env.DB.prepare(preSql).bind(...preArgs).all()).results || [];
+    if (!preRows.some(r => r.tag === "sync")) return reply(request, 403, { error: "The problem log is for accounts that sync with Vera." });
+    if (singleReport && (entries[0].at < now - VERA_LOG_REPORT_RETRY || reportText !== entries[0].text))
+      return reply(request, 200, { ok: true, account, kept: 0, skipped: 1, results: ["refused"] });
+    const reportDigest = reportEvent ? await sha256(reportText) : null;
+    async function priorReport() {
+      if (!reportEvent) return null;
+      const [receipt, legacy] = (await env.DB.prepare(
+        "SELECT digest, NULL AS text FROM log_report_receipts WHERE account=? AND device=? AND event=? " +
+        "UNION ALL SELECT NULL, text FROM logs WHERE account=? AND device=? AND event=? AND kind='report'")
+        .bind(account, device, reportEvent, account, device, reportEvent).all()).results || [];
+      const stored = receipt || legacy;
+      if (stored) return (stored.digest ? stored.digest === reportDigest : cleanReport(stored.text) === reportText)
+        ? reply(request, 200, { ok: true, account, kept: 0, skipped: 0, results: ["accepted"] })
+        : reply(request, 409, { error: "This report's id was used for another report." });
+      return null;
+    }
+    const priorRow = reportEvent ? (preRows.find(r => r.tag === "receipt") || preRows.find(r => r.tag === "legacy")) : null;
+    if (priorRow) return (priorRow.digest ? priorRow.digest === reportDigest : cleanReport(priorRow.text) === reportText)
+      ? reply(request, 200, { ok: true, account, kept: 0, skipped: 0, results: ["accepted"] })
+      : reply(request, 409, { error: "This report's id was used for another report." });
+    const seen = new Set(preRows.filter(r => r.tag === "seen").map(r => r.digest));
+    const writing = entries.map((entry, index) => {
+      if (!keepable[index] || entry.kind === "report" || !entry.event) return keepable[index];
+      if (seen.has(entry.event)) return false;
+      seen.add(entry.event);
+      return true;
+    });
+    const cost = writing.filter(Boolean).length * LOG_ROWS_PER_ENTRY;
+    const results = entries.map((_, index) => keepable[index] ? "accepted" : "refused");
+    const skipped = results.filter(r => r === "refused").length;
+    if (!cost) return reply(request, 200, { ok: true, account, kept: 0, skipped, results });
+    const spent = new Map(preRows.filter(r => r.tag === "spend").map(row => [row.scope, row.rows]));
+    const full = () => reply(request, 429, { error: singleReport && (spent.get(scopes[1][0]) || 0) + cost > scopes[1][1]
+      ? "Vera's server takes 20 reports a day from an account."
+      : singleReport ? "Try again in a minute or when the problem log has room." : "The problem log is full for today." });
+    if (scopes.some(([scope, limit]) => (spent.get(scope) || 0) + cost > limit)) return await priorReport() || full();
+    const spend = "INSERT INTO log_spend(day, scope, rows) VALUES ";
+    const writes = scopes.map(([scope, limit], index) => singleReport && index === 0
+      ? env.DB.prepare(spend + "(?, ?, CASE WHEN " +
+        "EXISTS (SELECT 1 FROM logs WHERE account=? AND kind='report' AND (received>? OR (device=? AND event=?))) OR " +
+        "EXISTS (SELECT 1 FROM log_report_receipts WHERE account=? AND device=? AND event=?) THEN -1 ELSE ? END)" + LOG_SPEND)
+        .bind(day, scope, account, now - 60000, device, reportEvent, account, device, reportEvent, cost, limit)
+      : env.DB.prepare(spend + "(?,?,?)" + LOG_SPEND).bind(day, scope, cost, limit));
+    const logWrites = [];
+    for (const [index, entry] of entries.entries()) {
+      const report = entry?.kind === "report";
+      if (!writing[index]) continue;
+      const text = textOf(index);
+      const at = report ? now : clamp(entry.at), firstAt = report ? now : clamp(Math.min(entry.firstAt ?? entry.at, entry.at));
+      const profile = report || entry.kind === "timing" ? "" : veraLogName(entry.profile);
+      const happened = entry.version ?? version;
+      const values = [account, device, app, happened, at, now, entry.kind, profile,
+        text, entry.count ?? 1, entry.event ?? null, firstAt,
+        report ? null : await sha256(veraLogFingerprint(entry.kind, text) + "\u0000" + profile + "\u0000" + happened)];
+      const params = "?,?,?,?,?,?,?,?,?,?,?,?,?";
+      logWrites.push(writes.length);
+      if (report) {
+        writes.push(env.DB.prepare(LOG_INSERT + " VALUES (" + params + ")").bind(...values));
+        if (reportEvent) writes.push(env.DB.prepare("INSERT INTO log_report_receipts(account,device,event,digest,received) VALUES (?,?,?,?,?)")
+          .bind(account, device, reportEvent, reportDigest, now));
+      } else if (entry.event) {
+        writes.push(env.DB.prepare(LOG_INSERT + " SELECT " + params +
+          " WHERE NOT EXISTS (SELECT 1 FROM log_receipts WHERE account=? AND device=? AND event=?)" + LOG_UPSERT)
+          .bind(...values, account, device, entry.event));
+        writes.push(env.DB.prepare("INSERT OR IGNORE INTO log_receipts(account,device,event,received) VALUES (?,?,?,?)")
+          .bind(account, device, entry.event, now));
+      } else {
+        writes.push(env.DB.prepare(LOG_INSERT + " VALUES (" + params + ")" + LOG_UPSERT).bind(...values));
+      }
+    }
+    if (entries.some((entry, index) => writing[index] && entry.kind === "timing" && entry.code === "summary"))
+      writes.push(env.DB.prepare("DELETE FROM logs WHERE account = ? AND kind = 'timing' AND text LIKE 'Operation timing%' AND id NOT IN " +
+        "(SELECT id FROM logs WHERE account = ? AND kind = 'timing' AND text LIKE 'Operation timing%' ORDER BY at DESC, id DESC LIMIT ?)")
+        .bind(account, account, LOG_TIMINGS));
+    let result;
+    try { result = await env.DB.batch(writes); }
+    catch (err) {
+      if (!String(err?.message).includes("vera log admission denied")) throw err;
+      return await priorReport() || full();
+    }
+    const kept = logWrites.reduce((n, index) => n + Number(result[index].meta.changes), 0);
+    return reply(request, 200, { ok: true, account, kept, skipped, results });
+  } catch {
+    return reply(request, 503, { error: "Problem log storage is unavailable." });
+  }
+}
+
+/* VERA:SUBMODULE vera/sync/worker/index.js */
 export default {
+  async scheduled(event, env) {
+    const cutoff = event.scheduledTime - LOG_AGE;
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM logs WHERE at < ?").bind(cutoff),
+      env.DB.prepare("DELETE FROM log_receipts WHERE received < ?").bind(cutoff),
+      env.DB.prepare("DELETE FROM log_report_receipts WHERE received < ?").bind(event.scheduledTime - VERA_LOG_REPORT_RETRY - 86400000),
+      env.DB.prepare("DELETE FROM log_spend WHERE day < ?").bind(Math.floor(event.scheduledTime / 86400000) - 2),
+    ]);
+    const now = event.scheduledTime;
+    // Preserve fingerprints before removing legacy copies or the last record of a stopped share.
+    const oldCopies = await env.DB.prepare("SELECT member, v FROM share_copy WHERE json_type(v, '$.keys') = 'object' " +
+      "UNION ALL SELECT l.member, o.v FROM share_links l JOIN share_offers o ON o.owner = l.owner " +
+      "WHERE l.stopped < ? AND (l.added IS NULL OR l.added = '[]') AND json_type(o.v, '$.keys') = 'object'")
+      .bind(now - SHARE_STOPPED_KEPT).all();
+    for (const copy of oldCopies.results) await shareRememberCopy(env.DB, copy.member, copy.v);
+    const unusedOffer = "NOT EXISTS (SELECT 1 FROM share_links l WHERE l.owner = share_offers.owner AND l.stopped IS NULL) " +
+      "AND NOT EXISTS (SELECT 1 FROM share_codes c WHERE c.owner = share_offers.owner AND c.used_by IS NULL AND c.expires > ?) AND at < ?";
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM share_codes WHERE expires < ?").bind(now - SHARE_CODE_KEPT),
+      env.DB.prepare("DELETE FROM share_links WHERE stopped IS NOT NULL AND stopped < ? AND (added IS NULL OR added = '[]')").bind(now - SHARE_STOPPED_KEPT),
+      env.DB.prepare("DELETE FROM share_addon_locks WHERE until <= ?").bind(now),
+      env.DB.prepare("DELETE FROM share_offers WHERE json_type(v, '$.shareKeys') IS NULL AND " + unusedOffer).bind(now, now - SHARE_CODE_AGE),
+      env.DB.prepare("UPDATE share_offers SET name = '', v = json_object('shareKeys', json(v -> '$.shareKeys')), rev = rev + 1 " +
+        "WHERE json_type(v, '$.addons') = 'array' AND json_type(v, '$.shareKeys') IN ('true', 'false') AND " + unusedOffer).bind(now, now - SHARE_CODE_AGE),
+      env.DB.prepare("UPDATE share_copy SET v = json_remove(v, '$.keys') WHERE json_type(v, '$.keys') = 'object'"),
+      env.DB.prepare("DELETE FROM share_tries WHERE hour < ?").bind(Math.floor(now / 3600000) - 2),
+    ]);
+    // Activity-based idle-account pruning (never prune on entries.s, which tracks writes, not reads).
+    // Backfill accounts that predate account_activity with `now` so active users get a full grace window,
+    // prune only accounts inactive for idleDays (default 120, within 90-180 days), and preserve pending share_links cleanup records.
+    const rawDays = Number(env?.IDLE_ACCOUNT_DAYS);
+    const idleDays = Number.isFinite(rawDays) && rawDays >= 90 && rawDays <= 180 ? rawDays : IDLE_ACCOUNT_DAYS_DEFAULT;
+    const idleCutoff = now - idleDays * 86400000;
+    try {
+      await env.DB.batch([
+        env.DB.prepare("INSERT OR IGNORE INTO account_activity(account, last_seen) SELECT DISTINCT account, ? FROM entries").bind(now),
+        env.DB.prepare("DELETE FROM entries WHERE account IN (SELECT account FROM account_activity WHERE last_seen < ?)").bind(idleCutoff),
+        env.DB.prepare(
+          "DELETE FROM account_activity WHERE last_seen < ? " +
+          "AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.account = account_activity.account) " +
+          "AND NOT EXISTS (SELECT 1 FROM share_links l WHERE (l.owner = account_activity.account OR l.member = account_activity.account) " +
+          "AND (l.stopped IS NULL OR (l.added IS NOT NULL AND l.added <> '[]')))",
+        ).bind(idleCutoff),
+      ]);
+    } catch { /* account_activity table not present on unmigrated DB */ }
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
-    if (url.pathname !== "/sync") return reply(request, 404, { error: "not found" });
+    if (url.protocol !== "https:") return reply(request, 426, { error: "Sync requires HTTPS." });
+    if (url.pathname !== "/sync" && url.pathname !== "/log" && url.pathname !== "/share") return reply(request, 404, { error: "not found" });
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: headers(request) });
     if (request.method !== "POST") return reply(request, 405, { error: "POST only" });
-    if (!env.DB) return reply(request, 503, { error: "Profile sync isn't set up yet." });
-
-    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-    if (env.IP_LIMIT && !(await env.IP_LIMIT.limit({ key: ip })).success) return reply(request, 429, { error: "Too many requests: try again in a few minutes." });
-
-    const auth = request.headers.get("Authorization") || "";
-    const key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
+    if (!env.DB || typeof env.IP_LIMIT?.limit !== "function" || typeof env.ACCOUNT_LIMIT?.limit !== "function")
+      return reply(request, 503, { error: "Sync security bindings are missing." });
+    const limitPrefix = url.pathname === "/log" ? "log:" : url.pathname === "/share" ? "share:" : "";
+    try {
+      if (!(await env.IP_LIMIT.limit({ key: limitPrefix + (request.headers.get("CF-Connecting-IP") || "unknown") })).success)
+        return reply(request, 429, { error: "Too many requests: try again in a minute." });
+    } catch { return reply(request, 503, { error: "Sync protection is unavailable." }); }
+    const auth = request.headers.get("Authorization") || "", key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
     if (!key || key.length > 200) return reply(request, 401, { error: "Sign in to Stremio to sync profiles." });
-    let account;
+    let user;
+    try { user = await userOf(key); } catch { return reply(request, 503, { error: "Stremio can't be reached right now." }); }
+    if (!user) return reply(request, 401, { error: "Stremio doesn't know this session: sign in again." });
+    const account = user.account;
     try {
-      account = await accountOf(key);
-    } catch (_) {
-      return reply(request, 503, { error: "Stremio can't be reached right now." });
-    }
-    if (!account) return reply(request, 401, { error: "Stremio doesn't know this session: sign in again." });
-    if (env.ACCOUNT_LIMIT && !(await env.ACCOUNT_LIMIT.limit({ key: account })).success) return reply(request, 429, { error: "Too many requests: try again in a few minutes." });
-
-    if (Number(request.headers.get("Content-Length") || 0) > MAX_BODY) return reply(request, 413, { error: "Too much at once." });
-    let body;
-    try {
-      const raw = await request.text();
-      if (raw.length > MAX_BODY) return reply(request, 413, { error: "Too much at once." });
-      body = JSON.parse(raw || "{}");
-    } catch (_) {
-      return reply(request, 400, { error: "That isn't a dx.bi sync." });
-    }
-    const since = Number(body && body.since) || 0;
-    const incoming = Array.isArray(body && body.entries) ? body.entries : [];
-    if (incoming.length > MAX_ENTRIES) return reply(request, 413, { error: "Too much at once." });
-
-    const now = Date.now();
-    const entries = [];
+      if (!(await env.ACCOUNT_LIMIT.limit({ key: limitPrefix + account })).success) return reply(request, 429, { error: "Too many requests: try again in a minute." });
+    } catch { return reply(request, 503, { error: "Sync protection is unavailable." }); }
+    if (url.pathname === "/log") return keepLogs(request, env, account);
+    if (url.pathname === "/share") return share(request, env, account, user.email);
+    const parsed = await bodyOf(request);
+    if (parsed.status) return reply(request, parsed.status, { error: parsed.status === 413 ? "Too much at once." : "That isn't a Vera sync." });
+    const body = parsed.body, now = Date.now();
+    if (!object(body) || (body.entries !== undefined && !Array.isArray(body.entries))) return reply(request, 400, { error: "That isn't a Vera sync." });
+    // Protocol version lives in the body (not a custom header) to stay compatible with older CORS allowlists.
+    const v2 = body.protocol === 2;
+    const since = body.since === undefined ? 0 : Number(body.since), incoming = body.entries || [];
+    if (!Number.isFinite(since) || since < 0) return reply(request, 400, { error: "Invalid sync cursor." });
+    if (incoming.length > 200) return reply(request, 413, { error: "Too much at once." });
+    const requireEncryptedKeys = envBool(env?.REQUIRE_ENCRYPTED_KEYS, false);
+    const entries = [], seen = new Set();
     for (const e of incoming) {
-      if (!e || typeof e.k !== "string" || !KEY.test(e.k)) return reply(request, 400, { error: `Not something dx.bi syncs: ${String(e && e.k).slice(0, 40)}` });
-      const t = Number(e.t);
-      if (!Number.isFinite(t) || t <= 0 || t > now + 86400000) return reply(request, 400, { error: "That isn't a dx.bi sync." });
-      const v = JSON.stringify(e.v === undefined ? null : e.v);
-      if (v.length > MAX_VALUE) return reply(request, 413, { error: `Too big to sync: ${e.k}` });
-      entries.push({ k: e.k, t: Math.floor(t), v });
+      if (!object(e) || typeof e.k !== "string" || !KEY.test(e.k)) return reply(request, 400, { error: `Not something dx.bi syncs: ${String(e?.k).slice(0, 200)}` });
+      if (seen.has(e.k)) return reply(request, 400, { error: "Duplicate sync key." });
+      seen.add(e.k);
+      const raw = e.v === undefined ? null : e.v;
+      const t = Number(e.t), v = JSON.stringify(raw);
+      if (!Number.isFinite(t) || t <= 0 || t > now + 86400000) return reply(request, 400, { error: "Invalid sync revision." });
+      if (bytes(v) > MAX_VALUE) return reply(request, 413, { error: `Too big to sync: ${e.k}` });
+      if (e.k === "settings" && !validSettings(e.v, now)) return reply(request, 400, { error: "Invalid settings schema or revision." });
+      if (e.k === "settings" && requireEncryptedKeys && hasPlaintextKeys(e.v)) {
+        return reply(request, 403, { error: "This sync server requires encrypted API keys. Set up encrypted API-key sync in Settings.", reason: "encryptedKeysRequired" });
+      }
+      const b = e.b === undefined || e.k === "settings" ? undefined : Number(e.b);
+      if (b !== undefined && (!Number.isFinite(b) || b < 0)) return reply(request, 400, { error: "Invalid sync revision." });
+      entries.push({ k: e.k, t: Math.floor(t), v, raw, b: b === undefined ? undefined : Math.floor(b) });
     }
-
-    // What the account has: the most recent of each key wins, and it all has to fit in its share
-    const stored = await env.DB.prepare("SELECT k, t, LENGTH(v) AS l FROM entries WHERE account = ?").bind(account).all();
-    const have = new Map((stored.results || []).map((r) => [r.k, r]));
-    let size = (stored.results || []).reduce((n, r) => n + r.l, 0);
-    const writes = [];
-    const written = new Set();
-    for (const e of entries) {
-      const old = have.get(e.k);
-      if (old && old.t >= e.t) continue;
-      size += e.v.length - (old ? old.l : 0);
-      writes.push(e);
-      written.add(e.k);
+    try {
+      // Protocol-2 read-only requests go straight to indexed deltas; clients decode envelopes and cannot write/downgrade.
+      let current = null, initialStored = null;
+      if (entries.length) {
+        const initRows = (await env.DB.prepare(
+          "SELECT 0 AS meta, name AS k, 0 AS t, 0 AS l, NULL AS v FROM sqlite_master " +
+          "WHERE type = 'trigger' AND name IN ('vera_sync_insert_quota', 'vera_sync_update_quota', 'vera_sync_no_downgrade') " +
+          "UNION ALL " +
+          "SELECT 1 AS meta, k, t, LENGTH(CAST(v AS BLOB)) AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?",
+        ).bind(account).all()).results || [];
+        let triggerCount = 0;
+        initialStored = [];
+        for (const r of initRows) {
+          if (r.meta === 0) triggerCount++;
+          else {
+            if (r.k === "settings") current = r;
+            initialStored.push(r);
+          }
+        }
+        const currentSettings = current ? JSON.parse(current.v) : {};
+        if (hasEncryptedKeys(currentSettings)) {
+          if (!v2) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
+          const submitted = entries.find(e => e.k === "settings");
+          if (submitted) {
+            const next = submitted.raw;
+            if (API_KEYS.some(k => next[k] && !encrypted(next[k].v))) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext. Enter the recovery key." });
+          }
+        }
+        if (entries.some(e => e.k === "settings" && hasEncryptedKeys(e.raw)) && !v2)
+          return reply(request, 426, { error: "Encrypted API keys require Vera sync protocol 2." });
+        if (triggerCount !== 3) return reply(request, 503, { error: "Sync quota migration is required." });
+      } else if (!v2) {
+        current = (await env.DB.prepare("SELECT v FROM entries WHERE account = ? AND k = 'settings'").bind(account).all()).results?.[0] || null;
+        const currentSettings = current ? JSON.parse(current.v) : {};
+        if (hasEncryptedKeys(currentSettings)) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
+      }
+      let echoSettings = false, written = new Map(), behind = new Set();
+      for (let attempt = 0; entries.length; attempt++) {
+        if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
+        const stored = attempt === 0
+          ? initialStored
+          : (await env.DB.prepare("SELECT k, t, LENGTH(CAST(v AS BLOB)) AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?").bind(account).all()).results || [];
+        const have = new Map(stored.map(r => [r.k, r]));
+        let size = stored.reduce((n, r) => n + r.l, 0);
+        const writes = []; written = new Map(); echoSettings = false; behind = new Set();
+        for (const e of entries) {
+          const old = have.get(e.k);
+          if (e.k === "settings") {
+            const kept = old ? JSON.parse(old.v) : {};
+            if (!object(kept)) return reply(request, 503, { error: "Stored settings need repair." });
+            const sent = e.raw, merged = newestEach(kept, sent, now), value = JSON.stringify(merged);
+            if (bytes(value) > MAX_VALUE) return reply(request, 413, { error: "Merged settings are too big to sync." });
+            const delta = bytes(value) - (old?.l || 0);
+            size += delta;
+            const changed = !old || !same(merged, kept);
+            const t = old && changed ? Math.max(e.t, old.t + 1) : old?.t || e.t;
+            if (changed) {
+              const statement = old
+                ? env.DB.prepare("UPDATE entries SET t = ?, v = ?, s = ? WHERE account = ? AND k = 'settings' AND t = ? AND v = ?").bind(t, value, now, account, old.t, old.v)
+                : env.DB.prepare(`INSERT INTO entries(account,k,t,v,s)
+                    SELECT ?, 'settings', ?, ?, ?
+                    WHERE NOT EXISTS (SELECT 1 FROM entries WHERE account = ? AND k = 'settings')`)
+                    .bind(account, t, value, now, account);
+              writes.push({ k: e.k, t, delta, statement });
+            }
+            if (same(merged, sent)) written.set(e.k, t); else echoSettings = true;
+          } else {
+            // Skip stale/unbased mergeable keys and echo the stored row via behind so the rest of the batch still writes.
+            if (old && (e.b !== undefined ? old.t > e.b : REQUIRE_BASE.test(e.k))) { behind.add(e.k); continue; }
+            if (old && old.t >= e.t) continue;
+            const delta = bytes(e.v) - (old?.l || 0);
+            size += delta;
+            // Guard against a concurrent newer revision committed after the inventory read before BEFORE INSERT triggers run.
+            const statement = env.DB.prepare(
+              "INSERT INTO entries(account,k,t,v,s) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM entries WHERE account=? AND k=? AND (t>=? OR t>?)) " +
+              "ON CONFLICT(account,k) DO UPDATE SET t=excluded.t,v=excluded.v,s=excluded.s WHERE excluded.t > entries.t",
+            ).bind(account, e.k, e.t, e.v, now, account, e.k, e.t, e.b ?? (REQUIRE_BASE.test(e.k) ? -1 : e.t));
+            writes.push({ k: e.k, t: e.t, b: e.b, delta, statement });
+          }
+        }
+        if (size > MAX_ACCOUNT) return reply(request, 413, { error: "These profiles are too big to sync." });
+        if (writes.length) {
+          // Quota triggers run per row: free up space before growing the account.
+          writes.sort((a, b) => a.delta - b.delta);
+          const settingsIndex = writes.findIndex(e => e.k === "settings");
+          const result = await env.DB.batch(writes.map(e => e.statement));
+          if (settingsIndex >= 0 && Number(result[settingsIndex]?.meta?.changes) !== 1) continue;
+          for (const [index, e] of writes.entries()) {
+            if (e.k !== "settings" && Number(result[index]?.meta?.changes) === 1) written.set(e.k, e.t);
+            else if (e.k !== "settings" && (e.b !== undefined || REQUIRE_BASE.test(e.k))) behind.add(e.k);
+          }
+        }
+        break;
+      }
+      const again = [...behind].slice(0, 60);
+      const window = echoSettings || again.length
+        ? "(s > ?" + (echoSettings ? " OR k = 'settings'" : "") + (again.length ? " OR k IN (" + again.map(() => "?").join(",") + ")" : "") + ")"
+        : "s > ?";
+      const changed = (await env.DB.prepare("SELECT k,t,v FROM entries WHERE account = ? AND " + window).bind(account, Math.max(0, since - 60000), ...again).all()).results || [];
+      const out = changed.filter(r => written.get(r.k) !== r.t).map(r => ({ k: r.k, t: r.t, v: JSON.parse(r.v) }));
+      if (!v2 && out.some(e => e.k === "settings" && hasEncryptedKeys(e.v)))
+        return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
+      await touchAccountActivity(env.DB, account, now);
+      return reply(request, 200, { now, entries: out });
+    } catch (error) {
+      if (String(error?.message).includes("VERA_SYNC_QUOTA")) return reply(request, 413, { error: "These profiles are too big to sync." });
+      if (String(error?.message).includes("VERA_SYNC_ENCRYPTION")) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext." });
+      return reply(request, 503, { error: "Sync storage is unavailable. Try again." });
     }
-    if (size > MAX_ACCOUNT) return reply(request, 413, { error: "These profiles are too big to sync." });
-    if (writes.length) {
-      const upsert = env.DB.prepare(
-        "INSERT INTO entries (account, k, t, v, s) VALUES (?, ?, ?, ?, ?) ON CONFLICT (account, k) DO UPDATE SET t = excluded.t, v = excluded.v, s = excluded.s WHERE excluded.t > entries.t"
-      );
-      await env.DB.batch(writes.map((e) => upsert.bind(account, e.k, e.t, e.v, now)));
-    }
-
-    // What changed since this device last looked (but not what it just sent)
-    const changed = await env.DB.prepare("SELECT k, t, v FROM entries WHERE account = ? AND s > ?").bind(account, Math.max(0, since - OVERLAP)).all();
-    const out = [];
-    for (const r of changed.results || []) {
-      if (written.has(r.k)) continue;
-      let v = null;
-      try { v = JSON.parse(r.v); } catch (_) { /* skipped below */ }
-      out.push({ k: r.k, t: r.t, v });
-    }
-    return reply(request, 200, { now, entries: out });
   },
 };
+/* VERA:END vera/sync/worker.js */

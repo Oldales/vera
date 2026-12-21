@@ -11,7 +11,7 @@ struct PosterGrid: View {
                 NavigationLink(value: Route.title(title.ref)) {
                     Color.clear
                         .aspectRatio(2 / 3, contentMode: .fit)
-                        .overlay { Art(url: title.art) }
+                        .overlay { Art(url: veraGridPoster(title.art), maxPixelSize: 640) }
                         .clipShape(.rect(cornerRadius: 14))
                         .overlay(alignment: .topTrailing) {
                             if title.watched {
@@ -35,7 +35,8 @@ struct SearchView: View {
     @Environment(Stremio.self) private var stremio
     @State private var query = ""
     @State private var searched = ""
-    @AppStorage("recentSearches") private var recentText = ""
+    @State private var recentText = ""
+    private var recentKey: String? { guard let id = stremio.viewer?.id, !id.isEmpty else { return nil }; return "recentSearches.\(id)" }
 
     private var recent: [String] { recentText.split(separator: "\n").map(String.init) }
 
@@ -47,7 +48,7 @@ struct SearchView: View {
                         HStack {
                             Text("Recent Searches").font(.title3.bold())
                             Spacer()
-                            Button("Clear") { recentText = "" }.font(.subheadline)
+                            Button("Clear") { recentText = ""; if let k = recentKey { UserDefaults.standard.removeObject(forKey: k) } }.font(.subheadline)
                         }
                         ForEach(recent, id: \.self) { r in
                             Button { query = r; run() } label: {
@@ -74,7 +75,7 @@ struct SearchView: View {
                         }
                     }
                     if rows.isEmpty {
-                        if stremio.search.contains(where: { $0.state == .loading }) || stremio.search.isEmpty {
+                        if stremio.searchLoading || stremio.search.contains(where: { $0.state == .loading }) {
                             ProgressView().frame(maxWidth: .infinity).padding(40)
                         } else {
                             ContentUnavailableView.search(text: searched)
@@ -96,6 +97,14 @@ struct SearchView: View {
             run()
         }
         .onChange(of: query) { _, q in if q.isEmpty { searched = "" } }
+        .onChange(of: stremio.viewer?.id, initial: true) { oldId, newId in
+            recentText = recentKey.flatMap { UserDefaults.standard.string(forKey: $0) } ?? ""
+            if oldId != nil && oldId != newId { query = ""; searched = "" }
+            if oldId == nil, newId != nil, !searched.isEmpty { stremio.search(searched) }
+        }
+        .onChange(of: stremio.ready) { _, ready in
+            if ready, !searched.isEmpty { stremio.search(searched) }
+        }
         .task(id: query) {
             // as they type, after a moment's pause
             let q = query.trimmingCharacters(in: .whitespaces)
@@ -129,6 +138,7 @@ struct SearchView: View {
         searched = q
         stremio.search(q)
         recentText = ([q] + recent.filter { $0 != q }).prefix(8).joined(separator: "\n")
+        if let k = recentKey { UserDefaults.standard.set(recentText, forKey: k) }
     }
 }
 
@@ -259,11 +269,14 @@ struct LibraryView: View {
         .navigationTitle("Library")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink { DownloadsView() } label: { Image(systemName: "arrow.down.circle") }
-                    .accessibilityLabel("Downloads")
+                if stremio.viewer?.kids != true {
+                    NavigationLink { DownloadsView() } label: { Image(systemName: "arrow.down.circle") }
+                        .accessibilityLabel("Downloads")
+                }
             }
         }
         .onAppear { stremio.loadLibrary(type) }
         .onChange(of: type) { _, t in stremio.loadLibrary(t) }
+        .onChange(of: stremio.viewer?.id) { oldId, newId in if oldId != nil && oldId != newId { stremio.loadLibrary(type) } }
     }
 }

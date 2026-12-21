@@ -3,6 +3,10 @@ package com.notdxbi.dxbi.tv
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -13,18 +17,27 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.media3.common.C
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import org.json.JSONObject
+import com.notdxbi.dxbi.tv.playback.PlayerTrackController
+import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
+import com.notdxbi.dxbi.tv.playback.VeraQualities
+import com.notdxbi.dxbi.tv.playback.VeraQuality
+import com.notdxbi.dxbi.tv.playback.VeraSubtitles
+import com.notdxbi.dxbi.tv.playback.createExoTrackController
 
 /** What the player needs from its controls: the remote's ([PlayerControls]) or a phone's ([PhoneControls]) */
 interface Controls {
     val visible: Boolean
     val panelOpen: Boolean
     fun show()
+    /** Shows controls focused on the seek bar (TV OK-pause so Left/Right seek immediately). */
+    fun showForSeek() = show()
     fun hide()
     /** Pressing anything keeps them up a while longer */
     fun poke()
@@ -35,11 +48,25 @@ interface Controls {
     fun panelKey(code: Int): Boolean
     fun party(on: Boolean, code: String, people: List<String>)
     fun fit(widthDp: Int, upright: Boolean)
+    fun skipsUpdated(list: List<Segment>) {}
+    fun lateSubtitlesUpdated(list: List<LateSubtitle>) {}
+    /** True when these controls draw Skip intro/outro and Up next themselves (phone Compose UI) */
+    val drawsOverlays: Boolean get() = false
+    fun skipState(segment: Segment?, runsToEnd: Boolean, onSkip: () -> Unit) {}
+    fun upNextState(visible: Boolean, title: String, thumbnail: String, secondsLeft: Int, totalSeconds: Int, onPlay: () -> Unit, onDismiss: () -> Unit) {}
+    /** Vera (REV 128): whether Next shows can change while playing (a late next episode, a watch party guest) */
+    fun setHasNext(hasNext: Boolean, title: String = "") {}
+    /** Notified the millisecond ExoPlayer commits its first decoded video frame so phone controls can dissolve the pre-video curtain. */
+    fun onFirstFrameRendered() {}
+    /** Shows a phone-styled darkroom transition scrim over the frozen last frame when switching episodes/streams. Returns true if handled. */
+    fun showTransitionOverlay(label: String): Boolean = false
 }
 
 /**
  * dx.bi's player controls: the same layout as on a computer (back at the top, then the times and
  * seek bar, playback on the left, the title in the middle, options on the right), worked by remote.
+ * Vera: Quality and Subtitles offer what a phone's do (VeraPlayerChoices.kt, shared with [PhoneControls]),
+ * and what's chosen is remembered per profile and title as there (VeraPlayerPrefs).
  */
 @OptIn(UnstableApi::class)
 class PlayerControls(
@@ -55,7 +82,14 @@ class PlayerControls(
     private val seek: (Int) -> Unit,
     private val leaveParty: () -> Unit,
     private val leave: (Boolean) -> Unit,
+    private val stream: JSONObject = JSONObject(),
+    /** A subtitle picked or switched off by the viewer (the player then shows the current line at once) */
+    private val onUserSubtitleAction: () -> Unit = {},
+    private val onAttachLateSubtitle: (LateSubtitle) -> Unit = {},
 ) : Controls {
+    override fun lateSubtitlesUpdated(list: List<LateSubtitle>) {
+        tracks.onLateSubtitlesUpdated(list)
+    }
     private val root: View = activity.findViewById(R.id.controls)
     private val panel: View = activity.findViewById(R.id.panel)
     private val panelTitle: TextView = activity.findViewById(R.id.panel_title)
@@ -68,6 +102,26 @@ class PlayerControls(
     private var opener: View? = null
     private var lastFocus: View = play
     private var stats: TextView? = null
+    // Vera: the open menu's rows by name, so a menu drawn again keeps the remote's place
+    private val rowKeys = HashMap<String, View>()
+    // Vera: Subtitles with every subtitle listed under All subtitles (Back folds them away first)
+    private var subtitlesPanel = false
+    private var allSubtitlesOpen = false
+
+    /** Vera: Quality: the other streams for this episode (the page's list, best match first). Picking one closes
+     * this player and the page plays it from this second (PlaybackBus.veraSwitch, dxbi-tv.js), as on a phone */
+    private val qualities: List<VeraQuality> = VeraQualities.parse(stream)
+
+    /** Vera: what's chosen here is kept for this profile (and title), as on a phone */
+    private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
+    private val tracks = createExoTrackController(
+        exo = exo,
+        prefs = prefs,
+        stream = stream,
+        handler = handler,
+        onAttachLateSubtitle = { sub, _ -> onAttachLateSubtitle(sub) },
+        onUserSubtitleAction = onUserSubtitleAction,
+    )
 
     private val hide = Runnable { if (!panelOpen) hide() }
     private val tick = object : Runnable {
@@ -77,11 +131,21 @@ class PlayerControls(
         }
     }
 
-    private val buttons = listOf(R.id.ctl_play, R.id.ctl_rewind, R.id.ctl_forward, R.id.ctl_next, R.id.ctl_stats, R.id.ctl_picture, R.id.ctl_speed, R.id.ctl_subtitles, R.id.ctl_audio, R.id.ctl_party)
+    private val buttons = listOf(R.id.ctl_play, R.id.ctl_rewind, R.id.ctl_forward, R.id.ctl_next, R.id.ctl_stats, R.id.ctl_picture, R.id.ctl_speed, R.id.ctl_subtitles, R.id.ctl_audio, R.id.ctl_quality, R.id.ctl_party)
         .map { activity.findViewById<View>(it) }
+
+    // (Vera, REV 128: setHasNext changes it while playing)
+    private var nextAvailable = hasNext
 
     override val visible get() = root.visibility == View.VISIBLE
     override val panelOpen get() = panel.visibility == View.VISIBLE
+
+    // Vera: remembered audio and subtitles, unified with PhoneControls in PlayerTrackController
+    private val trackListener = object : Player.Listener {
+        override fun onTracksChanged(tracks: Tracks) {
+            this@PlayerControls.tracks.onTracksChanged()
+        }
+    }
 
     init {
         line.accent = accent
@@ -89,13 +153,15 @@ class PlayerControls(
         click(R.id.ctl_play) { exo.playWhenReady = !exo.playWhenReady; paint() }
         click(R.id.ctl_rewind) { seek(-1); paint() }
         click(R.id.ctl_forward) { seek(+1); paint() }
-        click(R.id.ctl_next) { leave(true) }
+        click(R.id.ctl_next) { if (nextAvailable) leave(true) }
         activity.findViewById<View>(R.id.ctl_next).visibility = if (hasNext) View.VISIBLE else View.GONE
         click(R.id.ctl_stats) { showStats(it) }
         click(R.id.ctl_picture) { showPicture(it) }
         click(R.id.ctl_speed) { showSpeed(it) }
-        click(R.id.ctl_subtitles) { showTracks(it, C.TRACK_TYPE_TEXT, "Subtitles") }
-        click(R.id.ctl_audio) { showTracks(it, C.TRACK_TYPE_AUDIO, "Audio") }
+        click(R.id.ctl_subtitles) { allSubtitlesOpen = false; showSubtitles(it) }
+        click(R.id.ctl_audio) { showAudio(it) }
+        click(R.id.ctl_quality) { showQuality(it) }
+        activity.findViewById<View>(R.id.ctl_quality).visibility = if (VeraQualities.canSwitch(qualities)) View.VISIBLE else View.GONE
         click(R.id.ctl_party) { showParty(it) }
         // Phones: a tap shows or hides them, and the bar can be touched
         playerView.setOnClickListener { if (visible) hide() else show() }
@@ -110,11 +176,24 @@ class PlayerControls(
         line.setOnKeyListener { _, code, event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
             when (code) {
-                KeyEvent.KEYCODE_DPAD_LEFT -> { seek(-1); paint(); true }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> { seek(+1); paint(); true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> { seek(-1); paint(); poke(); true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { seek(+1); paint(); poke(); true }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    exo.playWhenReady = !exo.playWhenReady
+                    paint()
+                    poke()
+                    true
+                }
                 else -> false
             }
         }
+        // Vera: what this profile chose before (VeraPlayerPrefs, kept on this device)
+        prefs.sound?.let { name -> SoundMode.MODES.firstOrNull { it.label == name }?.let { sound.mode = it } }
+        prefs.fit?.let { playerView.resizeMode = it }
+        prefs.zoom?.let { zoom.set(it) }
+        prefs.speed?.let { exo.setPlaybackSpeed(it) }
+        exo.addListener(trackListener)
+        tracks.restoreIfReady()
     }
 
     /** Upright on a phone: the title moves above the buttons, and they share the width */
@@ -133,7 +212,7 @@ class PlayerControls(
         // (the seek bar gets the room when it's narrow)
         for (id in listOf(R.id.time_now, R.id.time_left)) activity.findViewById<TextView>(id).minWidth = dp(if (upright) 44 else 72)
         activity.findViewById<View>(R.id.controls_bottom).setPadding(side, 0, side, dp(26))
-        panel.layoutParams = (panel.layoutParams as android.widget.FrameLayout.LayoutParams).apply { width = minOf(dp(340), dp(widthDp - 24)); marginEnd = if (upright) dp(12) else dp(56); bottomMargin = dp(if (upright) 170 else 104) }
+        panel.layoutParams = (panel.layoutParams as android.widget.FrameLayout.LayoutParams).apply { width = minOf(dp(PANEL_WIDTH_DP), dp(widthDp - 24)); marginEnd = if (upright) dp(12) else dp(56); bottomMargin = dp(if (upright) 170 else 104) }
     }
 
     private fun click(id: Int, action: (View) -> Unit) {
@@ -143,14 +222,19 @@ class PlayerControls(
         }
     }
 
-    override fun show() {
+    override fun show() = showWithFocus(if (lastFocus.isShown) lastFocus else play)
+
+    override fun showForSeek() = showWithFocus(line)
+
+    private fun showWithFocus(target: View) {
         if (!visible) {
             root.visibility = View.VISIBLE
             if (clock != null) clock.visibility = View.VISIBLE
             // Subtitles sit above the controls while they're up
             playerView.subtitleView?.translationY = -dp(if (activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT) 0 else 110).toFloat()
+            paint()
             handler.post(tick)
-            (if (lastFocus.isShown) lastFocus else play).requestFocus()
+            target.requestFocus()
         }
         poke()
     }
@@ -162,7 +246,7 @@ class PlayerControls(
     }
 
     override fun hide() {
-        closePanel()
+        dismissPanel()
         root.visibility = View.GONE
         clock?.visibility = View.GONE
         playerView.subtitleView?.translationY = 0f
@@ -171,7 +255,11 @@ class PlayerControls(
         playerView.requestFocus()
     }
 
-    override fun release() = handler.removeCallbacksAndMessages(null)
+    override fun release() {
+        exo.removeListener(trackListener)
+        tracks.release()
+        handler.removeCallbacksAndMessages(null)
+    }
 
     fun paint() {
         play.setImageResource(if (exo.playWhenReady) R.drawable.ic_pause else R.drawable.ic_play)
@@ -205,10 +293,27 @@ class PlayerControls(
         return true
     }
 
+    /** Back: All subtitles fold away first (the remote back on their row), then the menu closes */
     override fun closePanel(): Boolean {
+        if (!panelOpen) return false
+        val from = opener
+        if (subtitlesPanel && allSubtitlesOpen && from != null) {
+            allSubtitlesOpen = false
+            showSubtitles(from, focus = KEY_ALL)
+            poke()
+            return true
+        }
+        return dismissPanel()
+    }
+
+    /** Closes the menu whatever it shows, the remote back on the button that opened it */
+    private fun dismissPanel(): Boolean {
         if (!panelOpen) return false
         panel.visibility = View.GONE
         stats = null
+        subtitlesPanel = false
+        allSubtitlesOpen = false
+        rowKeys.clear()
         panelRows.removeAllViews()
         opener?.requestFocus()
         poke()
@@ -218,6 +323,8 @@ class PlayerControls(
     private fun openPanel(from: View, title: String) {
         opener = from
         panelTitle.text = title
+        subtitlesPanel = false
+        rowKeys.clear()
         panelRows.removeAllViews()
         panel.visibility = View.VISIBLE
     }
@@ -230,21 +337,44 @@ class PlayerControls(
         panelRows.addView(this)
     }
 
-    private fun row(text: String, on: Boolean, keepOpen: Boolean = false, action: () -> Unit): TextView = TextView(activity).apply {
-        this.text = if (on) "✓  $text" else text
+    /** A line to read in a menu (not a choice) */
+    private fun note(text: String) = TextView(activity).apply {
+        this.text = text
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        setTextColor(Color.argb(140, 255, 255, 255))
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        panelRows.addView(this)
+    }
+
+    /**
+     * A choice: a tick when it's the one, its name, and (Vera) what it is on a second, smaller line ("1080p",
+     * then "Ready to play · 4.2 GB · 12 Mbps"). [key] names it, so a menu drawn again can put the remote back.
+     */
+    private fun row(text: String, on: Boolean, detail: String = "", keepOpen: Boolean = false, key: String? = null, action: () -> Unit): TextView = TextView(activity).apply {
+        fun paintRow(focused: Boolean) {
+            val color = if (focused) Color.BLACK else if (on) Color.WHITE else Color.argb(204, 255, 255, 255)
+            val name = if (on) "✓  $text" else text
+            setTextColor(color)
+            this.text = if (detail.isEmpty()) name else SpannableStringBuilder(name).apply {
+                append('\n')
+                val start = length
+                append(if (on) "     $detail" else detail)
+                setSpan(RelativeSizeSpan(0.8f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(if (focused) Color.argb(170, 0, 0, 0) else Color.argb(150, 255, 255, 255)), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         gravity = Gravity.CENTER_VERTICAL
         minHeight = dp(42)
         setPadding(dp(12), dp(6), dp(12), dp(6))
         setBackgroundResource(R.drawable.panel_row)
-        setTextColor(if (on) Color.WHITE else Color.argb(204, 255, 255, 255))
+        paintRow(false)
         isFocusable = true
-        setOnFocusChangeListener { view, has ->
-            (view as TextView).setTextColor(if (has) Color.BLACK else if (on) Color.WHITE else Color.argb(204, 255, 255, 255))
-        }
-        setOnClickListener { action(); if (!keepOpen) closePanel() }
+        setOnFocusChangeListener { _, has -> paintRow(has) }
+        setOnClickListener { action(); if (!keepOpen) dismissPanel() }
         panelRows.addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         tag = if (on) "on" else null
+        if (key != null) rowKeys[key] = this
     }
 
     private fun dp(v: Int) = (v * activity.resources.displayMetrics.density).toInt()
@@ -256,6 +386,18 @@ class PlayerControls(
 
     private var partyCode = ""
     private var partyPeople = emptyList<String>()
+
+    /** Vera (REV 128): Next comes and goes while playing (PlayerActivity decides: a late next episode, a party guest) */
+    override fun setHasNext(hasNext: Boolean, title: String) {
+        if (nextAvailable == hasNext) return
+        nextAvailable = hasNext
+        val button = activity.findViewById<View>(R.id.ctl_next)
+        val hadFocus = button.hasFocus()
+        button.visibility = if (hasNext) View.VISIBLE else View.GONE
+        // (the remote's focus doesn't stay on a button that's gone)
+        if (hadFocus && !hasNext) play.requestFocus()
+        activity.refit()
+    }
 
     /** The Party button shows while this viewer is in a watch party */
     override fun party(on: Boolean, code: String, people: List<String>) {
@@ -279,8 +421,8 @@ class PlayerControls(
 
     private fun showSpeed(from: View) {
         openPanel(from, "Playback speed")
-        for (speed in listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) {
-            row(if (speed == 1f) "Normal" else "${speed}x", exo.playbackParameters.speed == speed) { exo.setPlaybackSpeed(speed) }
+        for (speed in listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)) {
+            row(if (speed == 1f) "Normal" else "${speed}x", exo.playbackParameters.speed == speed) { exo.setPlaybackSpeed(speed); prefs.speed = speed }
         }
         focusFirst()
     }
@@ -293,72 +435,97 @@ class PlayerControls(
             "Crop" to AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
             "Stretch" to AspectRatioFrameLayout.RESIZE_MODE_FILL,
         )
-        for ((name, mode) in modes) row(name, playerView.resizeMode == mode) { playerView.resizeMode = mode }
+        for ((name, mode) in modes) row(name, playerView.resizeMode == mode) { playerView.resizeMode = mode; prefs.fit = mode }
         heading("Zoom")
         val zooms = listOfNotNull("off" to "Off", ("auto" to "Remove black bars").takeIf { zoom.canMeasure }, "1.1" to "110%", "1.25" to "125%", "1.33" to "133%")
-        for ((value, name) in zooms) row(name, zoom.mode == value) { zoom.set(value) }
+        for ((value, name) in zooms) row(name, zoom.mode == value) { zoom.set(value); prefs.zoom = value }
         heading("Sound")
-        for (mode in SoundMode.MODES) row(mode.label, sound.mode === mode) { sound.mode = mode }
+        for (mode in SoundMode.MODES) row(mode.label, sound.mode === mode) { sound.mode = mode; prefs.sound = mode.label }
         focusFirst()
     }
 
-    private fun showTracks(from: View, type: Int, title: String) {
-        openPanel(from, title)
-        val groups = exo.currentTracks.groups.filter { it.type == type }
-        val anySelected = groups.any { it.isSelected }
-        if (type == C.TRACK_TYPE_TEXT && anySelected) {
+    // -----------------------------------------------------------------------------------------------
+    // Vera: Quality
+
+    /** Another stream for this episode, from this second: the player closes with PlaybackBus.veraSwitch set and
+     * the page plays that one (dxbi-tv.js's closeHandoff), as a phone's Quality does */
+    private fun showQuality(from: View) {
+        openPanel(from, "Quality")
+        for ((i, q) in qualities.withIndex()) {
+            row(q.label, q.current, detail = VeraQualities.detail(q), keepOpen = true, key = "quality$i") {
+                if (q.current) {
+                    dismissPanel()
+                    return@row
+                }
+                PlaybackBus.veraSwitch = q.link
+                leave(false)
+            }
+        }
+        note("Another stream starts from this same moment.")
+        focusFirst()
+    }
+
+    // -----------------------------------------------------------------------------------------------
+    // Vera: Subtitles and Audio, shared with PhoneControls via PlayerTrackController
+
+    private fun showSubtitles(from: View, focus: String? = null) {
+        openPanel(from, "Subtitles")
+        subtitlesPanel = true
+        val all = tracks.subtitleChoices()
+        val on = tracks.subtitlesOn()
+        val langs = tracks.preferredLanguages()
+        val best = tracks.topSubtitles(all, langs)
+        if (best.isEmpty()) note("No subtitles found")
+        best.forEachIndexed { i, c ->
+            val detail = listOfNotNull("Best match".takeIf { i == 0 }, VeraSubtitles.detail(c.lang, c.label, c.source)).joinToString(" · ")
+            row(VeraSubtitles.label(c.lang, c.label), c.isSelected, detail = detail, key = "best$i") { tracks.pickSubtitle(c) }
+        }
+        row("Off", !on, key = "off") { tracks.disableSubtitles() }
+        if (on) {
             heading("Timing")
             val shown = { ms: Long -> panelTitle.text = if (ms == 0L) "Subtitles" else "Subtitles · %+.2f s".format(ms / 1000f) }
             shown(subtitleDelay(0))
-            row("Show 0.25 s earlier", false, keepOpen = true) { shown(subtitleDelay(-250)) }
-            row("Show 0.25 s later", false, keepOpen = true) { shown(subtitleDelay(+250)) }
+            row("Show 0.25 s earlier", false, keepOpen = true, key = "earlier") { shown(subtitleDelay(-250)) }
+            row("Show 0.25 s later", false, keepOpen = true, key = "later") { shown(subtitleDelay(+250)) }
+            row("Reset timing", false, keepOpen = true, key = "reset") { shown(subtitleDelay(-subtitleDelay(0))) }
         }
-        if (type == C.TRACK_TYPE_TEXT) {
-            if (anySelected) heading("Track")
-            row("Off", !anySelected) {
-                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
-                    .clearOverridesOfType(type).setTrackTypeDisabled(type, true).build()
+        if (all.size > best.size) {
+            row("All subtitles (${all.size})", false, detail = if (allSubtitlesOpen) "Press Back to fold them away" else "Every language, and where each came from", keepOpen = true, key = KEY_ALL) {
+                allSubtitlesOpen = !allSubtitlesOpen
+                showSubtitles(from, focus = if (allSubtitlesOpen) KEY_ALL_FIRST else KEY_ALL)
+                poke()
+            }
+            if (allSubtitlesOpen) {
+                var first = true
+                for ((language, rows) in tracks.subtitlesByLanguage(all, langs)) {
+                    heading(language)
+                    for ((c, number) in rows) {
+                        val detail = VeraSubtitles.detail(c.lang, c.label, c.source) + if (c.source == VeraSubtitles.FROM_ADDON) " · may not match this video" else ""
+                        row(VeraSubtitles.label(c.lang, c.label) + number, c.isSelected, detail = detail, key = if (first) KEY_ALL_FIRST else null) { tracks.pickSubtitle(c) }
+                        first = false
+                    }
+                }
             }
         }
-        var number = 0
-        for (group in groups) for (i in 0 until group.length) {
-            val supported = group.isTrackSupported(i)
-            // (a sound track that can't play stays listed, so it's clear why there's no sound)
-            if (!supported && type != C.TRACK_TYPE_AUDIO) continue
-            number++
-            val format = group.getTrackFormat(i)
-            val name = format.label ?: format.language?.let { java.util.Locale.forLanguageTag(it).displayLanguage }?.takeIf { it.isNotEmpty() } ?: "Track $number"
-            val channels = if (type == C.TRACK_TYPE_AUDIO && format.channelCount > 0) " · ${channelName(format.channelCount)}" else ""
-            val kind = if (type == C.TRACK_TYPE_AUDIO) audioKind(format.sampleMimeType) else ""
-            if (!supported) {
-                row("$name$channels$kind · can't play here", false) {}
-                continue
-            }
-            row(name + channels + kind, group.isTrackSelected(i)) {
-                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
-                    .setTrackTypeDisabled(type, false)
-                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
-                    .build()
+        val target = focus?.let { rowKeys[it] }
+        if (target != null) target.requestFocus() else focusFirst()
+    }
+
+    private fun showAudio(from: View) {
+        openPanel(from, "Audio")
+        val audio = tracks.audioOptions()
+        audio.forEachIndexed { index, option ->
+            val name = PlayerTrackController.tvAudioName(option, index + 1)
+            val label = if (option.detail.isEmpty()) name else "$name · ${option.detail}"
+            if (!option.isSupported) {
+                // (a sound track that can't play stays listed, so it's clear why there's no sound)
+                row(label, false) {}
+            } else {
+                row(label, option.isSelected) { tracks.pickAudio(option) }
             }
         }
-        if (number == 0 && type == C.TRACK_TYPE_AUDIO) row("No other audio", false) {}
+        if (audio.isEmpty()) row("No other audio", false) {}
         focusFirst()
-    }
-
-    private fun audioKind(mime: String?) = when (mime) {
-        MimeTypes.AUDIO_AC3 -> " · Dolby Digital"
-        MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC -> " · Dolby Digital+"
-        MimeTypes.AUDIO_TRUEHD -> " · TrueHD"
-        MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_DTS_EXPRESS -> " · DTS"
-        else -> ""
-    }
-
-    private fun channelName(count: Int) = when (count) {
-        1 -> "Mono"
-        2 -> "Stereo"
-        6 -> "5.1"
-        8 -> "7.1"
-        else -> "$count channels"
     }
 
     private fun showStats(from: View) {
@@ -383,7 +550,7 @@ class PlayerControls(
         val lines = mutableListOf<String>()
         lines += "Picture  " + (if (video != null) "${video.width} × ${video.height}" else "—")
         lines += "Video  " + codec(video?.sampleMimeType) + (video?.frameRate?.takeIf { it > 0 }?.let { " · %.0f fps".format(it) } ?: "")
-        lines += "Audio  " + codec(audio?.sampleMimeType) + (audio?.channelCount?.takeIf { it > 0 }?.let { " · " + channelName(it) } ?: "")
+        lines += "Audio  " + codec(audio?.sampleMimeType) + (audio?.channelCount?.let { PlayerTrackController.channelName(it) }?.let { " · $it" } ?: "")
         (video?.bitrate?.takeIf { it > 0 })?.let { lines += "Bitrate  %.1f Mbps".format(it / 1_000_000f) }
         lines += "Buffered  %.0f s".format(exo.totalBufferedDuration / 1000f)
         return lines.joinToString("\n")
@@ -391,5 +558,9 @@ class PlayerControls(
 
     private companion object {
         const val HIDE_AFTER_MS = 6000L
+        // (wide enough for a subtitle's or a stream's second line at 10 feet)
+        const val PANEL_WIDTH_DP = 380
+        const val KEY_ALL = "all"
+        const val KEY_ALL_FIRST = "allFirst"
     }
 }

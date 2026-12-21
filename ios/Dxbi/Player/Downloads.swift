@@ -16,6 +16,21 @@ final class Downloads: NSObject {
 
     static let shared = Downloads()
 
+    /**
+     * P0-A: what a download keeps about itself ("veraAdult" in its payload, AdultSafetySpec Stored). Offline with
+     * 18+ off only a clean one plays; one saved before P0-A ("legacy") waits for one connected check.
+     */
+    enum AdultClass: String {
+        case clean, adult, legacy
+
+        /** The class a download keeps after a connected check (AdultSafetySpec reclassify): only a legacy one takes
+         * the class found ([found]: nil when the title wasn't found); a clean or adult one keeps what it was saved as */
+        static func reclassify(_ stored: AdultClass, found: AdultClass?) -> AdultClass {
+            guard stored == .legacy, let found = found, found != .legacy else { return stored }
+            return found
+        }
+    }
+
     struct Item: Identifiable {
         enum State: String { case downloading, done, failed }
         var id: String
@@ -30,6 +45,7 @@ final class Downloads: NSObject {
         var subtitle: String { payload.string("subtitle") }
         var art: URL? { URL(string: payload.text("background") ?? payload.string("poster")) }
         var progress: Double { expected > 0 ? Double(written) / Double(expected) : 0 }
+        var adultClass: AdultClass { AdultClass(rawValue: payload.string("veraAdult")) ?? .legacy }
     }
 
     private(set) var items: [Item] = []
@@ -148,6 +164,18 @@ final class Downloads: NSObject {
         try? FileManager.default.removeItem(at: Self.folder(item.id))
         UserDefaults.standard.removeObject(forKey: "download.at.\(item.id)")
         items.removeAll { $0.id == item.id }
+    }
+
+    /**
+     * P0-A: the class phone.veraSavedLink found online for [item]'s title ([found]; nil when it found none). A
+     * download saved before P0-A keeps it in its payload from now on, so it plays offline later as one saved with it
+     * would. Returns the class it has now.
+     */
+    @discardableResult
+    func reclassify(_ item: Item, found: AdultClass?) -> AdultClass {
+        let now = AdultClass.reclassify(item.adultClass, found: found)
+        if now != item.adultClass { update(item.id) { $0.payload["veraAdult"] = now.rawValue } }
+        return now
     }
 
     // MARK: - Playing

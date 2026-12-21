@@ -27,6 +27,7 @@ final class MPV {
     /** The file ended (true) or couldn't play (the reason) */
     var onEnd: ((Bool, String?) -> Void)?
     var onLoaded: (() -> Void)?
+    var onSeekSettled: ((Double) -> Void)?
 
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
@@ -35,6 +36,11 @@ final class MPV {
     private(set) var speed: Double = 1
     private(set) var tracks: [Track] = []
     private(set) var started = false
+    private var pendingSeek: (target: Double, requested: Date)?
+    var pendingSeekTarget: Double? {
+        guard let pendingSeek, Date().timeIntervalSince(pendingSeek.requested) < 5 else { return nil }
+        return pendingSeek.target
+    }
 
     let layer = AVSampleBufferDisplayLayer()
     /** The layer's clock: the frames mpv sends are stamped from it, and picture in picture reads it */
@@ -157,8 +163,15 @@ final class MPV {
     func play() { paused = false; property("pause", "no"); onChange?() }
     func pause() { paused = true; property("pause", "yes"); onChange?() }
     func toggle() { paused ? play() : pause() }
-    func seek(to seconds: Double) { command(["seek", String(format: "%.3f", max(0, seconds)), "absolute+exact"]) }
-    func seek(by seconds: Double) { command(["seek", String(format: "%.3f", seconds), "relative+exact"]) }
+    func seek(to seconds: Double) {
+        let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
+        guard target != position || pendingSeekTarget != nil else { return }
+        pendingSeek = (target, Date())
+        command(["seek", String(format: "%.3f", target), "absolute+exact"])
+    }
+    func seek(by seconds: Double) {
+        seek(to: (pendingSeekTarget ?? position) + seconds)
+    }
     func setSpeed(_ rate: Double) { property("speed", String(format: "%.2f", rate)) }
     func select(_ type: String, _ id: Int?) { property(type == "audio" ? "aid" : "sid", id.map(String.init) ?? "no") }
     /** Fit the screen, fill it (cropping the edges) or stretch to it */
@@ -223,6 +236,18 @@ final class MPV {
                     DispatchQueue.main.async {
                         self.buffering = false
                         self.onLoaded?()
+                        self.onChange?()
+                    }
+                case MPV_EVENT_PLAYBACK_RESTART:
+                    var time: Double = 0
+                    guard mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &time) >= 0 else { break }
+                    let settled = time
+                    DispatchQueue.main.async {
+                        guard let target = self.pendingSeekTarget, abs(target - settled) < 1 else { return }
+                        self.pendingSeek = nil
+                        self.position = settled
+                        self.clock()
+                        self.onSeekSettled?(settled)
                         self.onChange?()
                     }
                 case MPV_EVENT_END_FILE:

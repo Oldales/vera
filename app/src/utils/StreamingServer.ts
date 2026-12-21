@@ -1,6 +1,5 @@
 import { fork, execSync, execFileSync } from "child_process";
-import * as unzipper from "unzipper";
-import { createWriteStream, existsSync, mkdirSync, chmodSync, unlinkSync, readFileSync, writeFileSync, statSync, renameSync } from "fs";
+import { createWriteStream, existsSync, mkdirSync, chmodSync, unlinkSync, readFileSync, writeFileSync, statSync, renameSync, rmSync } from "fs";
 import { basename, join } from "path";
 import { getLogger } from "./logger";
 import Properties from "../core/Properties";
@@ -17,6 +16,7 @@ class StreamingServer {
     private static serverScriptPath = join(this.streamingServerDir, "server.js");
     private static logFilePath = join(Properties.enhancedPath, "stremio-server.log");
     private static hideWindowsPath = join(this.streamingServerDir, "dxbi-hide-windows.js");
+    private static binsCachePath = join(this.streamingServerDir, "bins-cache.json");
 
     // dx.bi is a GUI app without a console, so on Windows every console program server.js starts
     // (ffmpeg, ffprobe, wmic, powershell for Local Files) opened a terminal window that flashed and closed.
@@ -234,30 +234,30 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
                 unlinkSync(ffprobeArchivePath);
                 return true;
             } else if (process.platform === "win32") {
-                // Handle Windows zip file natively to avoid PowerShell module issues
-                const fs = require('fs');
-                await new Promise<void>((resolve, reject) => {
-                    fs.createReadStream(archivePath)
-                        .pipe(unzipper.Extract({ path: targetDir }))
-                        .on('close', resolve)
-                        .on('error', reject);
+                // Extract Windows zip archive with built-in System32\tar.exe (avoids external extractors)
+                const systemTar = join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+                const tarBin = existsSync(systemTar) ? systemTar : "tar.exe";
+                execFileSync(tarBin, ["-xf", archivePath, "-C", targetDir], {
+                    windowsHide: true,
+                    stdio: ["ignore", "ignore", "pipe"],
+                    encoding: "utf8",
                 });
-                
+
                 // The archive unpacks into a folder named like the archive (win64 or winarm64 build)
                 const extDir = join(targetDir, basename(new URL(archiveUrl).pathname, ".zip"));
                 const ffmpegSource = join(extDir, "bin", "ffmpeg.exe");
                 const ffprobeSource = join(extDir, "bin", "ffprobe.exe");
-                const extracted = fs.existsSync(ffmpegSource) && fs.existsSync(ffprobeSource);
+                const extracted = existsSync(ffmpegSource) && existsSync(ffprobeSource);
 
                 if (extracted) {
-                    fs.renameSync(ffmpegSource, ffmpegPath);
-                    fs.renameSync(ffprobeSource, ffprobePath);
+                    renameSync(ffmpegSource, ffmpegPath);
+                    renameSync(ffprobeSource, ffprobePath);
                 } else {
                     this.logger.error(`FFmpeg archive didn't contain ${ffmpegSource} and ${ffprobeSource}.`);
                 }
-                
-                if (fs.existsSync(extDir)) {
-                    fs.rmSync(extDir, { recursive: true, force: true });
+
+                if (existsSync(extDir)) {
+                    rmSync(extDir, { recursive: true, force: true });
                 }
 
                 unlinkSync(archivePath);
@@ -294,6 +294,9 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
             const systemFFmpeg = this.getSystemBinaryPath("ffmpeg");
             const systemFFprobe = this.getSystemBinaryPath("ffprobe");
 
+            let finalFFmpeg = systemFFmpeg;
+            let finalFFprobe = systemFFprobe;
+
             if (systemFFmpeg && systemFFprobe) {
                 this.logger.info("Using system ffmpeg and ffprobe.");
             } else {
@@ -313,6 +316,12 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
                         return "missing_ffmpeg";
                     }
                 }
+                finalFFmpeg = finalFFmpeg || downloadedFFmpeg;
+                finalFFprobe = finalFFprobe || downloadedFFprobe;
+            }
+
+            if (finalFFmpeg && finalFFprobe && existsSync(finalFFmpeg) && existsSync(finalFFprobe)) {
+                this.saveBinsCache(finalFFmpeg, finalFFprobe);
             }
 
             this.logger.info("All streaming server files are ready.");
@@ -322,6 +331,50 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
             this.logger.error(`Failed to ensure streaming server files: ${error}`);
             return "missing_ffmpeg";
         }
+    }
+
+    private static saveBinsCache(ffmpeg: string, ffprobe: string): void {
+        try {
+            const serverStat = statSync(this.serverScriptPath);
+            const ffmpegStat = statSync(ffmpeg);
+            const ffprobeStat = statSync(ffprobe);
+            if (serverStat.size <= 0 || ffmpegStat.size <= 0 || ffprobeStat.size <= 0) return;
+            writeFileSync(this.binsCachePath, JSON.stringify({
+                ffmpeg,
+                ffprobe,
+                serverSize: serverStat.size,
+                serverMtimeMs: serverStat.mtimeMs,
+                ffmpegSize: ffmpegStat.size,
+                ffmpegMtimeMs: ffmpegStat.mtimeMs,
+                ffprobeSize: ffprobeStat.size,
+                ffprobeMtimeMs: ffprobeStat.mtimeMs,
+            }));
+        } catch { /* non-fatal */ }
+    }
+
+    public static getFastReadyBins(): { ffmpeg: string; ffprobe: string } | null {
+        if (!existsSync(this.serverScriptPath) || !existsSync(this.binsCachePath)) return null;
+        try {
+            const parsed = JSON.parse(readFileSync(this.binsCachePath, "utf8"));
+            if (
+                !parsed ||
+                typeof parsed.ffmpeg !== "string" || !parsed.ffmpeg ||
+                typeof parsed.ffprobe !== "string" || !parsed.ffprobe
+            ) {
+                return null;
+            }
+            const serverStat = statSync(this.serverScriptPath);
+            const ffmpegStat = statSync(parsed.ffmpeg);
+            const ffprobeStat = statSync(parsed.ffprobe);
+            if (
+                serverStat.size > 0 && serverStat.size === parsed.serverSize && serverStat.mtimeMs === parsed.serverMtimeMs &&
+                ffmpegStat.size > 0 && ffmpegStat.size === parsed.ffmpegSize && ffmpegStat.mtimeMs === parsed.ffmpegMtimeMs &&
+                ffprobeStat.size > 0 && ffprobeStat.size === parsed.ffprobeSize && ffprobeStat.mtimeMs === parsed.ffprobeMtimeMs
+            ) {
+                return { ffmpeg: parsed.ffmpeg, ffprobe: parsed.ffprobe };
+            }
+        } catch { /* ignore invalid cache */ }
+        return null;
     }
 
     public static async streamingServerDirExists() {
@@ -405,7 +458,7 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
         }
     }
 
-    public static start() {
+    public static start(bins?: { ffmpeg: string; ffprobe: string }) {
         if (!existsSync(this.streamingServerDir)) {
             this.logger.warn(`Streaming server directory not found, creating: ${this.streamingServerDir}.`);
             mkdirSync(this.streamingServerDir);
@@ -416,8 +469,8 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
             process.exit(1);
         }
 
-        const ffmpegPath = this.getFFmpegPath();
-        const ffprobePath = this.getFFprobePath();
+        const ffmpegPath = bins?.ffmpeg || this.getFFmpegPath();
+        const ffprobePath = bins?.ffprobe || this.getFFprobePath();
 
         if (!existsSync(ffmpegPath)) {
             this.logger.error(`FFmpeg not found: ${ffmpegPath}`);
@@ -443,6 +496,7 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
         }
 
         setTimeout(() => {
+            const startedAt = Date.now();
             const child = fork(this.serverScriptPath, [], {
                 stdio: ["ignore", "pipe", "pipe", "ipc"],
                 execArgv,
@@ -451,6 +505,14 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
                     FFMPEG_BIN: ffmpegPath,
                     FFPROBE_BIN: ffprobePath,
                 },
+            });
+
+            child.on("exit", (code) => {
+                if (code !== 0 && code !== null && Date.now() - startedAt < 5000) {
+                    try {
+                        if (existsSync(this.binsCachePath)) unlinkSync(this.binsCachePath);
+                    } catch { /* non-fatal */ }
+                }
             });
 
             if (child.stdout) child.stdout.pipe(logStream);

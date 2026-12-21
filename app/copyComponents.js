@@ -1,11 +1,14 @@
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-// The built-in dx.bi plugin is the one at the repository root
-const pluginSrc = path.join(__dirname, '..', 'dxbi.plugin.js');
+// Build the desktop-targeted dx.bi plugin bundle into app/static/dxbi.plugin.js
 fs.mkdirSync(path.join(__dirname, 'static'), { recursive: true });
-fs.copyFileSync(pluginSrc, path.join(__dirname, 'static', 'dxbi.plugin.js'));
-console.log(`Copied: ${pluginSrc} to static/dxbi.plugin.js`);
+execFileSync(
+    process.execPath,
+    [path.join(__dirname, '..', 'vera', 'build-bundles.mjs'), '--target', 'desktop', '--out', path.join(__dirname, 'static')],
+    { cwd: path.join(__dirname, '..'), stdio: 'inherit' }
+);
 if (process.argv.includes('--plugin-only')) process.exit(0);
 
 // Copy .html and .js files from src/components/** to dist/components/**

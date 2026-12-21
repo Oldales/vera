@@ -1,0 +1,160 @@
+name: Sync Vera Catalog Vectors
+
+# Title vectors for custom Moods, More like this and For You (tools/catalog-worker/README.md, "Vector
+# search"). Separate from the catalog sync on purpose: if this fails, the catalog and the last good index stay as
+# they are. Does nothing until the repository variable VERA_VECTORS is "1" (Workers AI and Vectorize are billed).
+
+on:
+  workflow_run:
+    workflows: ["Sync Vera Catalog Index"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "plan (counts and cost only), publish, or rollback"
+        required: true
+        default: "plan"
+        type: choice
+        options:
+          - plan
+          - publish
+          - rollback
+      max_cost:
+        description: "Most this run may spend on embeddings, in US dollars"
+        required: false
+        default: "0.50"
+        type: string
+      neighbors:
+        description: "Also rebuild the similar-titles list (a scheduled run does it after a full catalog run)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: vera-catalog-vectors
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  vectors:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.command == 'rollback') ||
+      (vars.VERA_VECTORS == '1' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      R2_BUCKET: vera-catalog-blobs
+      CATALOG_URL: https://vera-catalog.vera-sync.workers.dev
+      COMMAND: ${{ inputs.command || 'publish' }}
+      MAX_COST: ${{ inputs.max_cost || '0.50' }}
+      NEIGHBORS: ${{ inputs.neighbors || 'false' }}
+      NODE_OPTIONS: "--max-old-space-size=4096"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Test the vector job and the Worker
+        run: |
+          node --test "tools/catalog-builder/test/vectors.test.mjs"
+          node --test "tools/catalog-worker/test/*.test.mjs"
+
+      - name: Go back to the index before this one
+        if: env.COMMAND == 'rollback'
+        run: node tools/catalog-builder/vectors.mjs rollback --bucket="$R2_BUCKET"
+
+      - name: Download the published catalog and the saved vectors
+        if: env.COMMAND != 'rollback'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .vectors
+          fetch_r2() {
+            local key="$1" dest="$2" required="$3" out rc=0
+            out=$(npx wrangler@4.154.0 r2 object get "$R2_BUCKET/$key" --file "$dest" --remote 2>&1) || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              if [ "$required" = "false" ] && echo "$out" | grep -qiE "specified key does not exist|NoSuchKey|404"; then
+                rm -f "$dest"
+                echo "$key does not exist yet (first run)."
+              else
+                echo "FATAL: $key could not be fetched (rc=$rc): $out" >&2
+                exit 1
+              fi
+            fi
+          }
+          # The snapshot has to be the catalog people are being served.
+          HEALTH=$(curl -fsS --max-time 30 "$CATALOG_URL/v1/health")
+          LIVE=$(printf '%s' "$HEALTH" | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).catalogVersion || ""')
+          ACTIVE_GEN=$(printf '%s' "$HEALTH" | node -pe '(JSON.parse(require("fs").readFileSync(0, "utf8")).vectors || {}).generation || ""')
+          [ -n "$LIVE" ] || { echo "FATAL: the live catalog names no version" >&2; exit 1; }
+          echo "LIVE_VERSION=$LIVE" >> "$GITHUB_ENV"
+          if [ "${{ github.event_name }}" = "workflow_run" ] && [ -n "$ACTIVE_GEN" ] && [ "$LIVE" = "$ACTIVE_GEN" ]; then
+            echo "Catalog version $LIVE is already active in Vectorize (likely a dry-run catalog sync); skipping vector publish."
+            echo "SKIP_SYNC=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            case "$LIVE" in
+              full-*) echo "NEIGHBORS=true" >> "$GITHUB_ENV" ;;
+              *)
+                fetch_r2 "vectors/active.json" ".vectors/active.json" "false"
+                if [ -f .vectors/active.json ]; then
+                  STALE=$(node -e '
+                    const m = JSON.parse(require("fs").readFileSync(".vectors/active.json", "utf8"));
+                    const g = m?.neighbors?.generation || "";
+                    const hit = /(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})/.exec(g);
+                    const ts = hit ? Date.parse(`${hit[1]}T${hit[2]}:${hit[3]}:${hit[4]}Z`) : NaN;
+                    console.log(!Number.isFinite(ts) || (Date.now() - ts) > 7 * 86400e3 ? "1" : "0");
+                  ')
+                  if [ "$STALE" = "1" ]; then
+                    echo "Semantic neighbors are missing or older than 7 days; enabling NEIGHBORS=true (with title-only fallback)."
+                    echo "NEIGHBORS=true" >> "$GITHUB_ENV"
+                    echo "STALE_NEIGHBORS=true" >> "$GITHUB_ENV"
+                  fi
+                fi
+                ;;
+            esac
+          fi
+          fetch_r2 "cache/catalog.sqlite.gz" ".vectors/catalog.sqlite.gz" "true"
+          gunzip -f .vectors/catalog.sqlite.gz
+          fetch_r2 "cache/vectors.sqlite.gz" ".vectors/vectors.sqlite.gz" "false"
+          if [ -f .vectors/vectors.sqlite.gz ]; then gunzip -f .vectors/vectors.sqlite.gz; fi
+
+      - name: Count what would be embedded, and what it would cost
+        if: env.COMMAND != 'rollback' && env.SKIP_SYNC != 'true'
+        run: node tools/catalog-builder/vectors.mjs plan --db=.vectors/catalog.sqlite --store=.vectors/vectors.sqlite --expect-version="$LIVE_VERSION"
+
+      - name: Embed new and changed titles
+        if: env.COMMAND == 'publish' && env.SKIP_SYNC != 'true'
+        run: node tools/catalog-builder/vectors.mjs embed --db=.vectors/catalog.sqlite --store=.vectors/vectors.sqlite --expect-version="$LIVE_VERSION" --max-cost="$MAX_COST"
+
+      - name: Fill the spare index, check it, and go live
+        if: env.COMMAND == 'publish' && env.SKIP_SYNC != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! node tools/catalog-builder/vectors.mjs publish --db=.vectors/catalog.sqlite --store=.vectors/vectors.sqlite --expect-version="$LIVE_VERSION" --out=.vectors/out --neighbors="$NEIGHBORS" --bucket="$R2_BUCKET"; then
+            if [ "${STALE_NEIGHBORS:-false}" = "true" ]; then
+              echo "::warning::Stale-neighbor rebuild failed; publishing title vectors without neighbor rebuild so daily titles still go live."
+              node tools/catalog-builder/vectors.mjs publish --db=.vectors/catalog.sqlite --store=.vectors/vectors.sqlite --expect-version="$LIVE_VERSION" --out=.vectors/out --neighbors=false --bucket="$R2_BUCKET"
+            fi
+            exit 1
+          fi
+
+      # Also after a failure: the batches that worked are paid for, and the next run goes on from them.
+      - name: Save the vectors
+        if: always() && env.COMMAND == 'publish' && env.SKIP_SYNC != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -f .vectors/vectors.sqlite ] || { echo "No vectors to save."; exit 0; }
+          gzip -c .vectors/vectors.sqlite > .vectors/vectors.sqlite.gz
+          npx wrangler@4.154.0 r2 object put "$R2_BUCKET/cache/vectors.sqlite.gz" --file .vectors/vectors.sqlite.gz --content-type application/gzip --remote

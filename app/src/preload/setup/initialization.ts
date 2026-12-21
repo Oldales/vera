@@ -20,17 +20,33 @@ export function initializeUserSettings(): void {
         }
     }
 
-    // dx.bi is built in: switched on the first time the app runs (it can still be switched off
-    // under Settings → dx.bi → Plugins, and stays off then)
+    // Vera is built in: switched on the first time the app runs (it can still be switched off
+    // under Settings → Vera → Plugins, and stays off then)
     if (!localStorage.getItem(BUILT_IN_ENABLED_KEY)) {
         const enabled: string[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS) || "[]");
         if (!enabled.includes(BUILT_IN_PLUGIN)) enabled.push(BUILT_IN_PLUGIN);
         localStorage.setItem(STORAGE_KEYS.ENABLED_PLUGINS, JSON.stringify(enabled));
         localStorage.setItem(BUILT_IN_ENABLED_KEY, "1");
     }
+    cleanupLegacyVeraPluginSetting();
 }
 
 const BUILT_IN_PLUGIN = "dxbi.plugin.js";
+function cleanupLegacyVeraPluginSetting(): void {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS);
+        if (raw) {
+            const enabled: unknown = JSON.parse(raw);
+            if (Array.isArray(enabled) && enabled.includes("0-vera.plugin.js")) {
+                localStorage.setItem(
+                    STORAGE_KEYS.ENABLED_PLUGINS,
+                    JSON.stringify(enabled.filter((p) => p !== "0-vera.plugin.js"))
+                );
+            }
+        }
+        localStorage.removeItem("veraBuiltInEnabled");
+    } catch { /* ignore */ }
+}
 const BUILT_IN_ENABLED_KEY = "dxbiBuiltInEnabled";
 
 export function reloadServer(): void {

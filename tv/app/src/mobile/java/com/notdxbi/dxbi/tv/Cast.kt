@@ -3,6 +3,8 @@ package com.notdxbi.dxbi.tv
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.mediarouter.app.MediaRouteChooserDialog
 import com.google.android.gms.cast.CastMediaControlIntent
@@ -10,6 +12,7 @@ import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
 import com.google.android.gms.cast.MediaStatus
+import com.google.android.gms.cast.MediaTrack
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.framework.CastSession
@@ -22,6 +25,8 @@ import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.cast.framework.media.widget.ExpandedControllerActivity
 import com.google.android.gms.common.images.WebImage
 import org.json.JSONObject
+import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 
 /**
  * Phones: a stream played on a Chromecast or Google TV instead, through Google's own receiver, with
@@ -30,10 +35,68 @@ import org.json.JSONObject
  */
 object Cast {
 
-    @Volatile private var pending: String? = null
+    private data class Chooser(val activity: MainActivity, val playbackId: String, val cast: CastContext, val dialog: MediaRouteChooserDialog)
+    private var chooser: Chooser? = null
     private var lastMs = 0L
     private var durationMs = 0L
     private var casting = false
+    // Vera: the cast device was seen playing this load (the page keeps a stream as played only with a
+    // picture shown, as the app's own player reports it)
+    private var veraPlayed = false
+    // Vera: which load the casting state is (an older one's progress and close are ignored)
+    private var veraLoad = 0
+    // Vera: monotonically incremented per pending async probe so a cancelled probe never disturbs an active cast's veraLoad
+    private var veraProbeSeq = 0
+    private var sessionListener: SessionManagerListener<CastSession>? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var dismissRunnable: Runnable? = null
+    private var progressRemote: RemoteMediaClient? = null
+    private var progressListener: RemoteMediaClient.ProgressListener? = null
+    private var mediaCallback: RemoteMediaClient.Callback? = null
+    // Vera: the casting session's end (or suspension), heard while a load casts
+    private var endListener: SessionManagerListener<CastSession>? = null
+    private var endCast: CastContext? = null
+
+    private fun clearChooser() {
+        dismissRunnable?.let(handler::removeCallbacks)
+        dismissRunnable = null
+        val current = chooser ?: return
+        chooser = null
+        clearSessionListener(current.cast)
+        current.dialog.setOnDismissListener(null)
+        current.dialog.dismiss()
+    }
+
+    private fun clearSessionListener(cast: CastContext) {
+        val l = sessionListener ?: return
+        sessionListener = null
+        runCatching { cast.sessionManager.removeSessionManagerListener(l, CastSession::class.java) }
+    }
+
+    fun detach(activity: MainActivity) {
+        val current = chooser?.takeIf { it.activity === activity } ?: return
+        clearChooser()
+        PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = current.playbackId)
+    }
+
+    private fun clearProgressListener() {
+        val r = progressRemote
+        val l = progressListener
+        val cb = mediaCallback
+        progressRemote = null
+        progressListener = null
+        mediaCallback = null
+        if (r != null && l != null) runCatching { r.removeProgressListener(l) }
+        if (r != null && cb != null) runCatching { r.unregisterCallback(cb) }
+    }
+
+    private fun clearEndListener() {
+        val l = endListener ?: return
+        val cast = endCast
+        endListener = null
+        endCast = null
+        runCatching { cast?.sessionManager?.removeSessionManagerListener(l, CastSession::class.java) }
+    }
 
     fun context(context: Context): CastContext? = try {
         @Suppress("DEPRECATION") CastContext.getSharedInstance(context)
@@ -45,96 +108,253 @@ object Cast {
     fun connected(context: Context): Boolean = context(context)?.sessionManager?.currentCastSession?.isConnected == true
 
     fun play(activity: MainActivity, json: String) {
-        val cast = context(activity) ?: return fail(activity, "Casting needs Google Play services, which this device doesn't have")
+        clearChooser()
         val stream = JSONObject(json)
-        if (stream.optBoolean("torrent") || stream.optString("url").isEmpty()) return fail(activity, "Torrents can't be cast. Pick a debrid or direct stream.")
+        val playbackId = stream.optString("playbackId")
+        val cast = context(activity) ?: return fail(activity, playbackId, "Casting needs Google Play services, which this device doesn't have")
+        CastMediaSpec.refusalReason(stream)?.let { return fail(activity, playbackId, it) }
         val session = cast.sessionManager.currentCastSession
         if (session?.isConnected == true) {
             load(activity, session, stream)
             return
         }
         // Not connected yet: choose a device first, then it plays
-        pending = json
-        cast.sessionManager.addSessionManagerListener(object : SessionManagerListener<CastSession> {
-            override fun onSessionStarted(session: CastSession, sessionId: String) {
-                cast.sessionManager.removeSessionManagerListener(this, CastSession::class.java)
-                pending?.let { load(activity, session, JSONObject(it)) }
-                pending = null
+        val selector = cast.mergedSelector ?: return fail(activity, playbackId, "No cast devices found")
+        val dialog = MediaRouteChooserDialog(activity).apply { routeSelector = selector }
+        val current = Chooser(activity, playbackId, cast, dialog)
+        chooser = current
+        val l = object : SessionManagerListener<CastSession> {
+            private fun connected(session: CastSession) {
+                if (chooser !== current) return
+                clearChooser()
+                if (PlaybackBus.ownsPlayback(playbackId)) load(activity, session, stream)
             }
+            override fun onSessionStarted(session: CastSession, sessionId: String) = connected(session)
+            override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = connected(session)
             override fun onSessionStartFailed(session: CastSession, error: Int) {
-                cast.sessionManager.removeSessionManagerListener(this, CastSession::class.java)
-                if (pending != null) fail(activity, "Couldn't connect to that device")
-                pending = null
+                if (chooser !== current) return
+                clearChooser()
+                fail(activity, playbackId, "Couldn't connect to that device")
             }
             override fun onSessionStarting(session: CastSession) {}
             override fun onSessionEnding(session: CastSession) {}
             override fun onSessionEnded(session: CastSession, error: Int) {}
             override fun onSessionResuming(session: CastSession, sessionId: String) {}
-            override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {}
             override fun onSessionResumeFailed(session: CastSession, error: Int) {}
             override fun onSessionSuspended(session: CastSession, reason: Int) {}
-        }, CastSession::class.java)
-        MediaRouteChooserDialog(activity).apply {
-            routeSelector = cast.mergedSelector ?: return fail(activity, "No cast devices found")
-            setOnDismissListener {
-                // closed without choosing: back to where they were
-                activity.window.decorView.postDelayed({
-                    if (pending != null && cast.sessionManager.currentCastSession?.isConnected != true) {
-                        pending = null
-                        PlaybackBus.closed(0, 0, ended = false, error = null)
-                    }
-                }, 1500)
+        }
+        sessionListener = l
+        cast.sessionManager.addSessionManagerListener(l, CastSession::class.java)
+        dialog.setOnDismissListener {
+            // Give Cast a chance to report a selected device before treating dismissal as Back.
+            val task = Runnable {
+                if (chooser === current && cast.sessionManager.currentCastSession?.isConnected != true) {
+                    clearChooser()
+                    PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = playbackId)
+                }
             }
-        }.show()
+            dismissRunnable = task
+            handler.postDelayed(task, 1500)
+        }
+        if (runCatching { dialog.show() }.isFailure) {
+            clearChooser()
+            fail(activity, playbackId, "Couldn't open the Cast device chooser")
+        }
     }
 
-    private fun load(context: Context, session: CastSession, stream: JSONObject) {
-        val remote = session.remoteMediaClient ?: return fail(context, "That device can't play videos")
-        val url = stream.optString("url")
-        val path = Uri.parse(url).lastPathSegment.orEmpty().lowercase()
-        val type = when {
-            path.endsWith(".mkv") -> "video/x-matroska"
-            path.endsWith(".webm") -> "video/webm"
-            path.endsWith(".m3u8") -> "application/x-mpegurl"
-            else -> "video/mp4"
+    /**
+     * Vera: the phone's player hands its stream to the device just chosen, from [positionMs].
+     * When [onHandedOff] is supplied, local playback stays open until the Cast load is actually sent
+     * (including across an async extensionless probe), so a refused or aborted cast never kills local playback.
+     */
+    fun takeOver(
+        context: Context,
+        stream: JSONObject,
+        positionMs: Long,
+        selectedSubtitle: SelectedSubtitle? = null,
+        positionProvider: (() -> Long)? = null,
+        onHandedOff: (() -> Unit)? = null,
+    ): Boolean {
+        val session = context(context)?.sessionManager?.currentCastSession?.takeIf { it.isConnected } ?: return false
+        CastMediaSpec.refusalReason(stream)?.let { reason ->
+            Downloads.toast(context, reason, long = true)
+            return false
         }
+        load(
+            context,
+            session,
+            JSONObject(stream.toString()).put("startMs", positionMs),
+            selectedSubtitle = selectedSubtitle,
+            hasExplicitSubtitleSelection = true,
+            fromTakeOver = true,
+            positionProvider = positionProvider,
+            onSent = onHandedOff,
+        )
+        return true
+    }
+
+    private fun load(
+        context: Context,
+        session: CastSession,
+        stream: JSONObject,
+        selectedSubtitle: SelectedSubtitle? = null,
+        hasExplicitSubtitleSelection: Boolean = false,
+        fromTakeOver: Boolean = false,
+        positionProvider: (() -> Long)? = null,
+        onSent: (() -> Unit)? = null,
+    ) {
+        val playbackId = stream.optString("playbackId")
+        fun refuse(message: String) {
+            if (fromTakeOver) Downloads.toast(context, message, long = true)
+            else fail(context, playbackId, message)
+        }
+        CastMediaSpec.refusalReason(stream)?.let { return refuse(it) }
+        val remote = session.remoteMediaClient ?: return refuse("That device can't play videos")
+        val initialSpec = CastMediaSpec.build(
+            stream = stream,
+            selectedSubtitle = selectedSubtitle,
+            hasExplicitSubtitleSelection = hasExplicitSubtitleSelection,
+        )
+        val probeSeq = ++veraProbeSeq
+        if (CastMediaSpec.needsProbe(stream, initialSpec)) {
+            val url = stream.optString("url")
+            VeraHttp.probeStreamAsync(url, timeoutMs = 2500, allowLoopback = false) { res ->
+                handler.post {
+                    if (probeSeq != veraProbeSeq) return@post
+                    if (playbackId.isNotEmpty() && !PlaybackBus.ownsPlayback(playbackId)) return@post
+                    if (!session.isConnected) return@post refuse("Disconnected from the Cast device")
+                    val currentRemote = session.remoteMediaClient ?: return@post refuse("That device can't play videos")
+                    positionProvider?.invoke()?.takeIf { it >= 0L }?.let { stream.put("startMs", it) }
+                    val probedSpec = CastMediaSpec.build(
+                        stream = stream,
+                        selectedSubtitle = selectedSubtitle,
+                        hasExplicitSubtitleSelection = hasExplicitSubtitleSelection,
+                        probedContentType = res.type.ifEmpty { null },
+                        probedHead = res.start,
+                        probedResolvedUrl = res.resolvedUrl,
+                        probed = true,
+                    )
+                    sendToRemote(context, currentRemote, stream, probedSpec)
+                    onSent?.invoke()
+                }
+            }
+            return
+        }
+        val readySpec = if (initialSpec.contentType == null) {
+            CastMediaSpec.build(
+                stream = stream,
+                selectedSubtitle = selectedSubtitle,
+                hasExplicitSubtitleSelection = hasExplicitSubtitleSelection,
+                probed = true,
+            )
+        } else {
+            initialSpec
+        }
+        sendToRemote(context, remote, stream, readySpec)
+        onSent?.invoke()
+    }
+
+    private fun sendToRemote(
+        context: Context,
+        remote: RemoteMediaClient,
+        stream: JSONObject,
+        spec: CastMediaSpec,
+    ) {
+        val playbackId = stream.optString("playbackId")
+        val url = spec.url
         val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply {
             putString(MediaMetadata.KEY_TITLE, stream.optString("title"))
             stream.optString("subtitle").takeIf { it.isNotEmpty() }?.let { putString(MediaMetadata.KEY_SUBTITLE, it) }
             stream.optString("background").takeIf { it.startsWith("http") }?.let { addImage(WebImage(Uri.parse(it))) }
         }
-        val info = MediaInfo.Builder(url).setStreamType(MediaInfo.STREAM_TYPE_BUFFERED).setContentType(type).setMetadata(metadata).build()
+        val mediaTracks = spec.tracks.map { track ->
+            MediaTrack.Builder(track.id, MediaTrack.TYPE_TEXT)
+                .setSubtype(MediaTrack.SUBTYPE_SUBTITLES)
+                .setContentId(track.url)
+                .setContentType(track.contentType)
+                .setName(track.name)
+                .apply { track.language?.let { setLanguage(it) } }
+                .build()
+        }
+        val info = MediaInfo.Builder(url)
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .apply { spec.contentType?.let { setContentType(it) } }
+            .setMetadata(metadata)
+            .apply { if (mediaTracks.isNotEmpty()) setMediaTracks(mediaTracks) }
+            .build()
         lastMs = stream.optLong("startMs", 0L)
         durationMs = 0L
         casting = true
-        remote.load(MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true).setCurrentTime(lastMs).build())
-        remote.addProgressListener({ position, duration ->
-            if (!casting) return@addProgressListener
+        veraPlayed = false
+        val request = MediaLoadRequestData.Builder()
+            .setMediaInfo(info)
+            .setAutoplay(true)
+            .setCurrentTime(lastMs)
+            .apply { if (spec.activeTrackIds.isNotEmpty()) setActiveTrackIds(spec.activeTrackIds) }
+            .build()
+        remote.load(request)
+        val loadNo = ++veraLoad
+        clearProgressListener()
+        val pListener = RemoteMediaClient.ProgressListener { position, duration ->
+            if (!casting || loadNo != veraLoad) return@ProgressListener
             if (position > 0) lastMs = position
             if (duration > 0) durationMs = duration
-            PlaybackBus.listener?.onProgress(lastMs, durationMs, !remote.isPlaying)
-        }, 5000)
-        remote.registerCallback(object : RemoteMediaClient.Callback() {
+            if (remote.isPlaying) veraPlayed = true
+            PlaybackBus.listener?.onProgress(lastMs, durationMs, !remote.isPlaying, playbackId)
+        }
+        progressRemote = remote
+        progressListener = pListener
+        remote.addProgressListener(pListener, 5000)
+        val cb = object : RemoteMediaClient.Callback() {
             override fun onStatusUpdated() {
+                // (Vera: a newer load took over: this one is over, and says nothing)
+                if (loadNo != veraLoad) { remote.unregisterCallback(this); return }
                 val status = remote.mediaStatus ?: return
+                // (Vera: the file this load replaced, interrupted by it, isn't this one's end)
+                if (status.idleReason == MediaStatus.IDLE_REASON_INTERRUPTED && status.mediaInfo?.contentId?.let { it != url } == true) return
                 if (casting && status.playerState == MediaStatus.PLAYER_STATE_IDLE && status.idleReason != MediaStatus.IDLE_REASON_NONE) {
                     remote.unregisterCallback(this)
-                    finish(ended = status.idleReason == MediaStatus.IDLE_REASON_FINISHED, error = if (status.idleReason == MediaStatus.IDLE_REASON_ERROR) "the cast device couldn't play it (it may not support this file's format)" else null)
+                    finish(ended = status.idleReason == MediaStatus.IDLE_REASON_FINISHED, error = if (status.idleReason == MediaStatus.IDLE_REASON_ERROR) "the cast device couldn't play it (it may not support this file's format)" else null, playbackId = playbackId)
                 }
             }
-        })
+        }
+        mediaCallback = cb
+        remote.registerCallback(cb)
+        // Vera: Stop casting, the TV turned off or the Wi-Fi lost end (or suspend) the session without the media
+        // status saying so: this load ends there, where it got to, so the page saves its place and moves on
+        clearEndListener()
+        context(context)?.let { cast ->
+            val end = object : SessionManagerListener<CastSession> {
+                private fun over() { if (loadNo == veraLoad) finish(ended = false, error = null, playbackId = playbackId) }
+                override fun onSessionEnded(session: CastSession, error: Int) = over()
+                override fun onSessionSuspended(session: CastSession, reason: Int) = over()
+                override fun onSessionStarting(session: CastSession) {}
+                override fun onSessionStarted(session: CastSession, sessionId: String) {}
+                override fun onSessionStartFailed(session: CastSession, error: Int) {}
+                override fun onSessionEnding(session: CastSession) {}
+                override fun onSessionResuming(session: CastSession, sessionId: String) {}
+                override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {}
+                override fun onSessionResumeFailed(session: CastSession, error: Int) {}
+            }
+            endListener = end
+            endCast = cast
+            cast.sessionManager.addSessionManagerListener(end, CastSession::class.java)
+        }
         context.startActivity(Intent(context, ExpandedControllerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    private fun finish(ended: Boolean, error: String?) {
+    private fun finish(ended: Boolean, error: String?, playbackId: String) {
         if (!casting) return
         casting = false
-        PlaybackBus.closed(if (ended) durationMs else lastMs, durationMs, ended, error)
+        clearProgressListener()
+        clearEndListener()
+        PlaybackBus.closed(if (ended) durationMs else lastMs, durationMs, ended, error, playbackId = playbackId.ifEmpty { null }, veraRendered = veraPlayed)
     }
 
-    private fun fail(context: Context, message: String) {
+    private fun fail(context: Context, playbackId: String, message: String) {
+        if (!PlaybackBus.ownsPlayback(playbackId)) return
         Downloads.toast(context, message, long = true)
-        PlaybackBus.closed(0, 0, ended = false, error = null)
+        PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = playbackId)
     }
 }
 

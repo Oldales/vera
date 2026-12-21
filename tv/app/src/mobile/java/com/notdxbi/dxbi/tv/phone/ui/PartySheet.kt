@@ -1,9 +1,12 @@
 package com.notdxbi.dxbi.tv.phone.ui
 
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -27,9 +30,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,6 +62,12 @@ import com.notdxbi.dxbi.tv.phone.text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiCompanion
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiMood
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSheetHandle
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
 /**
  * Watch party, as a sheet: start one or join with a code, then the code to send friends, what's on,
@@ -82,16 +89,24 @@ fun PartySheet(stremio: Stremio, onDismiss: () -> Unit) {
         }
     }
     val s = state
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Dx.Surface) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Dx.Surface, dragHandle = { VeraSheetHandle() }) {
         Column(
             Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = Gutter)
-                .windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 20.dp),
+                .windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = VeraSpace.xl),
         ) {
-            Text("Watch party", style = MaterialTheme.typography.headlineMedium, color = Dx.Text)
-            Text("Watch in sync with friends", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(18.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(VeraSpace.md),
+            ) {
+                LumiCompanion(LumiMood.Party, size = 48.dp)
+                Column {
+                    Text("Watch party", style = MaterialTheme.typography.headlineMedium, color = Dx.Text)
+                    Text("Watch in sync with friends", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Spacer(Modifier.height(VeraSpace.xl))
             when {
-                s == null -> Box(Modifier.fillMaxWidth().padding(30.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Dx.Accent) }
+                s == null -> Box(Modifier.fillMaxWidth().padding(VeraSpace.xxxl), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Dx.Accent) }
                 !s.optBoolean("active") -> Lobby(s, busy, problem,
                     onStart = { name ->
                         busy = true
@@ -114,24 +129,25 @@ private fun androidx.compose.foundation.layout.ColumnScope.Lobby(s: JSONObject, 
     var name by remember { mutableStateOf(s.optString("name")) }
     var code by remember { mutableStateOf("") }
     OutlinedTextField(name, { name = it.take(24) }, label = { Text("Your name") }, placeholder = { Text("What should friends see?") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-    Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(VeraSpace.lg))
     OutlineButton(if (busy) "Starting…" else "Start a party", Modifier.fillMaxWidth(), filled = true) { if (!busy && name.isNotBlank()) onStart(name.trim()) }
-    Text("or join one", color = Dx.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 14.dp))
+    Text("or join one", color = Dx.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = VeraSpace.lg))
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(code, { code = it.take(14) }, placeholder = { Text("Party code") }, singleLine = true, modifier = Modifier.weight(1f))
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(VeraSpace.md))
         OutlineButton("Join", Modifier.width(96.dp)) { if (!busy && name.isNotBlank() && code.isNotBlank()) onJoin(code.trim(), name.trim()) }
     }
     s.text("lastCode")?.let { last ->
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(VeraSpace.md))
         OutlineButton("Rejoin last party · $last", Modifier.fillMaxWidth()) { if (!busy && name.isNotBlank()) onJoin(last, name.trim()) }
     }
-    if (name.isBlank()) Text("Pick a name first, so friends know who joined.", color = Dx.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp))
-    problem?.let { Text(it, color = Dx.Accent, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp)) }
-    Spacer(Modifier.height(16.dp))
+    if (name.isBlank()) Text("Pick a name first, so friends know who joined.", color = Dx.Faint, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = VeraSpace.md))
+    // (the error colour, not the accent: red accent read under 4.5:1; UX audit #5)
+    problem?.let { Text(it, color = com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens.DestructiveSoft, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = VeraSpace.md)) }
+    Spacer(Modifier.height(VeraSpace.lg))
     Row(verticalAlignment = Alignment.Top) {
-        Icon(Icons.Filled.Lock, contentDescription = null, tint = Dx.Faint, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(8.dp))
+        Icon(VeraUiIcons.Lock, contentDescription = null, tint = Dx.Faint, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(VeraSpace.sm))
         Text("End-to-end encrypted with the party code. Everyone streams from their own addons and debrid account: links and keys are never shared.",
             color = Dx.Faint, style = MaterialTheme.typography.bodySmall)
     }
@@ -145,26 +161,35 @@ private fun InParty(s: JSONObject, context: Context, stremio: Stremio) {
         s.optBoolean("connected") -> "Connected · ${s.optJSONArray("members")?.length() ?: 0} watching"
         else -> "Reconnecting…"
     }
-    Text(status, color = if (s.optBoolean("connected")) Color(0xFF46D369) else Dx.Muted, style = MaterialTheme.typography.labelMedium)
-    Spacer(Modifier.height(10.dp))
-    Text("PARTY CODE · SEND IT TO FRIENDS", color = Dx.Faint, style = MaterialTheme.typography.labelSmall)
-    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(code, color = Dx.Text, fontWeight = FontWeight.Black, fontSize = 26.sp, letterSpacing = 2.sp, modifier = Modifier.weight(1f))
+    Text(status, color = if (s.optBoolean("connected")) VeraTokens.StatusOk else Dx.Muted, style = MaterialTheme.typography.labelMedium)
+    Spacer(Modifier.height(VeraSpace.md))
+    Text("PARTY CODE · SEND IT TO FRIENDS", color = Dx.Faint, style = MaterialTheme.typography.bodySmall)
+    Row(Modifier.padding(top = VeraSpace.sm), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            code,
+            color = Dx.Text,
+            style = MaterialTheme.typography.headlineMedium.copy(
+                letterSpacing = 2.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            modifier = Modifier.weight(1f),
+        )
         OutlineButton("Copy", Modifier.width(80.dp)) {
             (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Party code", code))
-            Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
+            // (Android 13+ confirms a copy itself, and the sheet would cover a snackbar)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(VeraSpace.sm))
         OutlineButton("Share", Modifier.width(84.dp)) {
-            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Join my dx.bi watch party: $code"), null))
+            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Join my Vera watch party: $code"), null))
         }
     }
-    Spacer(Modifier.height(16.dp))
+    Spacer(Modifier.height(VeraSpace.lg))
     val media = s.optJSONObject("media")
     if (media != null) {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Dx.Raised).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(VeraRadius.Control)).background(Dx.Raised).padding(VeraSpace.md), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("NOW WATCHING", color = Dx.Faint, style = MaterialTheme.typography.labelSmall)
+                Text("NOW WATCHING", color = Dx.Faint, style = MaterialTheme.typography.bodySmall)
                 Text(media.optString("title"), color = Dx.Text, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(if (media.optBoolean("playing")) "Playing" else "Paused", color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
             }
@@ -173,40 +198,40 @@ private fun InParty(s: JSONObject, context: Context, stremio: Stremio) {
     } else {
         Text(if (s.optBoolean("isHost")) "Play anything: everyone in the party opens it with you." else "Waiting for the host to play something…", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium)
     }
-    Spacer(Modifier.height(16.dp))
-    Text("PEOPLE", color = Dx.Faint, style = MaterialTheme.typography.labelSmall)
+    Spacer(Modifier.height(VeraSpace.lg))
+    Text("PEOPLE", color = Dx.Faint, style = MaterialTheme.typography.bodySmall)
     s.optJSONArray("members").objects().forEach { m ->
-        Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(vertical = VeraSpace.sm), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(34.dp).clip(CircleShape).background(Dx.Raised), contentAlignment = Alignment.Center) {
                 Text(m.optString("name").take(1).uppercase(), color = Dx.Text, fontWeight = FontWeight.Bold)
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(VeraSpace.md))
             Column {
                 Text(m.optString("name") + (if (m.optBoolean("self")) " (you)" else "") + (if (m.optBoolean("host")) " · host" else ""), color = Dx.Text, style = MaterialTheme.typography.titleSmall)
                 Text(m.optString("line"), color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
-    Spacer(Modifier.height(12.dp))
-    Text("CHAT", color = Dx.Faint, style = MaterialTheme.typography.labelSmall)
+    Spacer(Modifier.height(VeraSpace.md))
+    Text("CHAT", color = Dx.Faint, style = MaterialTheme.typography.bodySmall)
     val chat = s.optJSONArray("chat").objects()
-    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 180.dp).padding(vertical = 6.dp)) {
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 180.dp).padding(vertical = VeraSpace.sm)) {
         items(chat) { m ->
             Text(
                 "${m.optString("name")}: ${m.optString("text")}",
                 color = if (m.optBoolean("mine")) Dx.Text else Dx.Muted,
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(vertical = 2.dp),
+                modifier = Modifier.padding(vertical = VeraSpace.hair),
             )
         }
     }
     var say by remember { mutableStateOf("") }
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(say, { say = it.take(300) }, placeholder = { Text("Say something…") }, singleLine = true, modifier = Modifier.weight(1f))
-        IconButton(onClick = { if (say.isNotBlank()) { stremio.sayInParty(say.trim()); say = "" } }) {
-            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Dx.Text)
+        IconButton(modifier = Modifier.veraPress(0.92f), onClick = { if (say.isNotBlank()) { stremio.sayInParty(say.trim()); say = "" } }) {
+            Icon(VeraUiIcons.Send, contentDescription = "Send", tint = Dx.Text)
         }
     }
-    Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(VeraSpace.lg))
     OutlineButton("Leave party", Modifier.fillMaxWidth()) { stremio.leaveParty() }
 }

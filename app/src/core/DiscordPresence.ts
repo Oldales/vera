@@ -1,9 +1,10 @@
 import { Client as DiscordClient } from '@xhayper/discord-rpc';
 import { getLogger } from '../utils/logger';
-import { ActivityType } from 'discord-api-types/v10';
 import type { SetActivity } from '@xhayper/discord-rpc/dist/structures/ClientUser';
 import { StatusDisplayType } from '@xhayper/discord-rpc/dist/structures/ClientUser';
 import { DISCORD } from '../constants';
+
+const ActivityType = { Playing: 0, Watching: 3 } as const;
 
 class DiscordPresence {
     private static logger = getLogger("DiscordPresence");
@@ -14,12 +15,17 @@ class DiscordPresence {
 
     // Only ever one connection to Discord and one pending retry: each live connection shows as its
     // own activity, so a stale one (left by a retry, or by switching off and on quickly) appeared as
-    // a second, identical dx.bi in Discord
+    // a second, identical Vera in Discord
     private static retryTimer: ReturnType<typeof setTimeout> | null = null;
     private static generation = 0;
 
+    /** A Discord application id was supplied (VERA_DISCORD_CLIENT_ID); without one presence stays off */
+    public static available(): boolean {
+        return DISCORD.CLIENT_ID !== '';
+    }
+
     public static start(): void {
-        if (this.enabled) return;
+        if (this.enabled || !this.available()) return;
         this.enabled = true;
         this.ready = false;
         this.connect();
@@ -121,12 +127,12 @@ class DiscordPresence {
             startTimestamp,
             endTimestamp,
             largeImageKey: imageKey || DISCORD.DEFAULT_IMAGE,
-            largeImageText: "dx.bi",
+            largeImageText: "Vera",
             smallImageKey: DISCORD.PLAY_IMAGE,
             smallImageText: "Playing",
             instance: false,
             type: ActivityType.Watching,
-            // the member list / profile line reads "Watching <show>" instead of "Watching dx.bi"
+            // the member list / profile line reads "Watching <show>" instead of "Watching Vera"
             statusDisplayType: StatusDisplayType.DETAILS
         });
     }
@@ -136,12 +142,12 @@ class DiscordPresence {
             details,
             state,
             largeImageKey: imageKey || DISCORD.DEFAULT_IMAGE,
-            largeImageText: "dx.bi",
+            largeImageText: "Vera",
             smallImageKey: DISCORD.PAUSE_IMAGE,
             smallImageText: "Paused",
             instance: false,
             type: ActivityType.Watching,
-            // the member list / profile line reads "Watching <show>" instead of "Watching dx.bi"
+            // the member list / profile line reads "Watching <show>" instead of "Watching Vera"
             statusDisplayType: StatusDisplayType.DETAILS
         });
     }
@@ -151,7 +157,7 @@ class DiscordPresence {
             details,
             state: 'Exploring',
             largeImageKey: imageKey || DISCORD.DEFAULT_IMAGE,
-            largeImageText: "dx.bi",
+            largeImageText: "Vera",
             smallImageKey: DISCORD.BROWSE_IMAGE,
             smallImageText: "Browsing",
             instance: false,
@@ -163,7 +169,7 @@ class DiscordPresence {
         this._updateActivity({
             details: menuName,
             largeImageKey: DISCORD.DEFAULT_IMAGE,
-            largeImageText: "dx.bi",
+            largeImageText: "Vera",
             smallImageKey: DISCORD.BROWSE_IMAGE,
             smallImageText: "Browsing",
             instance: false,
@@ -218,7 +224,7 @@ class DiscordPresence {
 
     private static _sendActivity(newActivity: SetActivity): void {
         if (!this.rpc) return;
-        // every status carries a link to dx.bi for whoever sees it
+        // every status carries a link to Vera for whoever sees it
         this.rpc.user?.setActivity({ ...newActivity, buttons: DISCORD.BUTTONS.map((b) => ({ ...b })) }).catch((error) => {
             this.logger.error(`Failed to set Discord activity: ${(error as Error).message}`);
         });

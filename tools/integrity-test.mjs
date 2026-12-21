@@ -66,7 +66,10 @@ check("versions agree (plugin @version, PLUGIN_VERSION, desktop app)", () => {
   const constant = plugin.match(/const PLUGIN_VERSION = "([^"]+)"/)[1];
   const app = read("app/version").trim();
   const pkg = JSON.parse(read("app/package.json")).version;
-  assert.deepEqual({ constant, app, pkg }, { constant: meta, app: meta, pkg: meta });
+  const upstream = read("vera/UPSTREAM").trim().replace(/^v/, "");
+  const [uMaj, uMin, uPat] = upstream.split(".").map(Number);
+  const expected = `${uMaj}.${uMin}.${uPat * 100 + Number(read("vera/REV").trim())}`;
+  assert.deepEqual({ constant, app, pkg, upstream }, { constant: meta, app: expected, pkg: expected, upstream: meta });
 });
 
 check("every setting is a type the apps accept (input, toggle, select)", () => {

@@ -1,24 +1,65 @@
-name = "dxbi-sync"
+name = "vera-sync"
 main = "worker.js"
 compatibility_date = "2026-10-01"
 workers_dev = true
 
-# The profiles, one row per account and key (schema.sql). Make the database with
-#   npx wrangler d1 create dxbi-sync
-# and put the database_id it prints here
+[triggers]
+crons = ["0 * * * *"]
+
+# Self-host defaults (permissive for your own household; override in your own account as needed).
+[vars]
+REQUIRE_ENCRYPTED_KEYS = "false"
+ALLOW_SHARE_CREDENTIALS = "true"
+ENABLE_REMOTE_LOG = "false"
+
+# The profiles, one row per account and key (migrations/0001_initial.sql & schema.sql).
+# Create the database with:
+#   npx wrangler d1 create vera-sync
+# and put the database_id it prints below (or use Deploy to Cloudflare to provision automatically).
 [[d1_databases]]
 binding = "DB"
-database_name = "dxbi-sync"
-database_id = "d0368c98-128d-4e4e-a944-a9c9aa0f098f"
+database_name = "vera-sync"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
 
 # Each address can sync 60 times a minute, each account 30 times (a device syncs once a minute at most,
-# and a few times in a row at most when a lot changes)
+# and a few times in a row at most when a lot changes). Both bindings are required (503 if omitted).
 [[ratelimits]]
 name = "IP_LIMIT"
 namespace_id = "2101"
 simple = { limit = 60, period = 60 }
 
 [[ratelimits]]
+name = "ACCOUNT_LIMIT"
+namespace_id = "2102"
+simple = { limit = 30, period = 60 }
+
+# Hardened public community sync Worker (deploy on a separate Cloudflare account for D1 quota isolation):
+#   npm run deploy:public
+[env.public]
+name = "vera-sync-public"
+workers_dev = true
+
+[env.public.triggers]
+crons = ["0 * * * *"]
+
+[env.public.vars]
+REQUIRE_ENCRYPTED_KEYS = "true"
+ALLOW_SHARE_CREDENTIALS = "false"
+ENABLE_REMOTE_LOG = "false"
+
+[[env.public.d1_databases]]
+binding = "DB"
+database_name = "vera-sync-public"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[env.public.ratelimits]]
+name = "IP_LIMIT"
+namespace_id = "2101"
+simple = { limit = 60, period = 60 }
+
+[[env.public.ratelimits]]
 name = "ACCOUNT_LIMIT"
 namespace_id = "2102"
 simple = { limit = 30, period = 60 }

@@ -44,12 +44,13 @@ final class Playback: Identifiable {
     let title: String
     let subtitle: String
     let accent: UIColor
-    let segments: [Segment]
+    var segments: [Segment]
     let autoSkip: String
     let nextTitle: String?
     let nextArt: URL?
     let upNextSeconds: Int
-    let subtitles: [Subtitle]
+    var subtitles: [Subtitle]
+    @ObservationIgnored private var fileLoaded = false
 
     // what the screen shows (copied from mpv as it changes)
     var position: Double = 0
@@ -115,6 +116,11 @@ final class Playback: Identifiable {
         UIApplication.shared.isIdleTimerDisabled = true
         UIApplication.shared.beginReceivingRemoteControlEvents()
         mpv.onChange = { [weak self] in self?.update() }
+        mpv.onSeekSettled = { [weak self] position in
+            guard let self, !closing, mpv.started else { return }
+            lastReport = Date()
+            stremio?.progress(position: position, duration: mpv.duration, paused: mpv.paused, seek: true)
+        }
         mpv.onLoaded = { [weak self] in self?.loaded() }
         mpv.onEnd = { [weak self] ended, error in
             guard let self else { return }
@@ -124,7 +130,8 @@ final class Playback: Identifiable {
         let headers = (payload.object("headers") ?? [:]).compactMapValues { $0 as? String }
         if let size = payload.object("subtitleStyle")?.double("size"), size > 0 { mpv.subtitleScale(size / 100) }
         mpv.gravity(fit.gravity)
-        mpv.load(payload.string("url"), start: payload.double("startMs") / 1000, headers: headers, audioLanguage: payload.text("audioLanguage"), subtitleLanguage: payload.text("subtitleLanguage"))
+        let streamUrl = payload.text("resolvedUrl").flatMap { $0.isEmpty ? nil : $0 } ?? payload.string("url")
+        mpv.load(streamUrl, start: payload.double("startMs") / 1000, headers: headers, audioLanguage: payload.text("audioLanguage"), subtitleLanguage: payload.text("subtitleLanguage"))
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -134,6 +141,7 @@ final class Playback: Identifiable {
     }
 
     private func loaded() {
+        fileLoaded = true
         for s in subtitles { mpv.addSubtitle(s.url, title: s.label, lang: s.lang, start: s.start) }
     }
 
@@ -153,10 +161,10 @@ final class Playback: Identifiable {
         guard !closing else { return }
         if !paused { claimSound() }
         stremio?.partyTick(position: position, duration: duration, paused: paused, buffering: buffering, rate: speed)
-        // Stremio's watch progress, every few seconds
-        if Date().timeIntervalSince(lastReport) > 5, mpv.started {
+        // Stremio's watch progress, every few seconds (defer while an async seek target is still settling)
+        if mpv.pendingSeekTarget == nil, Date().timeIntervalSince(lastReport) > 5, mpv.started {
             lastReport = Date()
-            stremio?.progress(position: position, duration: duration, paused: paused)
+            stremio?.progress(position: position, duration: duration, paused: paused, seek: false)
         }
         nowPlaying()
     }
@@ -186,7 +194,7 @@ final class Playback: Identifiable {
         return duration - position <= Double(upNextSeconds) + 20
     }
 
-    func playNext() { finish(ended: true, next: true) }
+    func playNext(ended: Bool = false) { finish(ended: ended, next: true) }
 
     // MARK: - Subtitles and sound
 
@@ -215,6 +223,7 @@ final class Playback: Identifiable {
     // MARK: - From the page's watch party
 
     func control(_ c: JSON) {
+        if let pid = c.text("playbackId"), !pid.isEmpty, pid != payload.string("playbackId") { return }
         switch c.string("cmd") {
         case "play": mpv.play()
         case "pause": mpv.pause()
@@ -222,6 +231,32 @@ final class Playback: Identifiable {
         case "rate": mpv.setSpeed(c.double("rate", 1))
         case "close": finish(ended: false)
         case "party": party = c.bool("on") ? (c.string("code"), c.strings("people")) : nil
+        case "skips":
+            var have = Set(segments.map(\.type))
+            let more: [Segment] = c.objects("list").compactMap { o in
+                let type = o.string("type")
+                guard ["intro", "recap", "credits"].contains(type), have.insert(type).inserted else { return nil }
+                return Segment(type: type, start: o.double("start"), end: o.isNull("end") ? -1 : o.double("end", -1))
+            }
+            if !more.isEmpty { segments = (segments + more).sorted { $0.start < $1.start } }
+        case "subtitles":
+            var seen = Set(subtitles.map(\.url))
+            let more: [Subtitle] = c.objects("list").compactMap { s in
+                guard let raw = s.text("url"), !raw.isEmpty, seen.insert(raw).inserted else { return nil }
+                return Subtitle(
+                    url: raw,
+                    label: s.text("label") ?? s.string("lang"),
+                    lang: s.string("lang"),
+                    source: s.text("source") ?? "addon",
+                    start: false
+                )
+            }
+            if !more.isEmpty {
+                subtitles.append(contentsOf: more)
+                if fileLoaded {
+                    for s in more { mpv.addSubtitle(s.url, title: s.label, lang: s.lang, start: false) }
+                }
+            }
         case "toast": show(c.string("text"))
         default: break
         }
@@ -346,13 +381,19 @@ final class Playback: Identifiable {
         guard !closing else { return }
         closing = true
         timer?.invalidate()
-        let at = position, length = duration
+        let seekTarget = mpv.pendingSeekTarget
+        let at = (!ended && error == nil && mpv.started) ? (seekTarget ?? position) : position
+        let length = duration
+        let atZero = !ended && error == nil && mpv.started && at <= 0
+        if seekTarget != nil && mpv.started && error == nil && !ended {
+            stremio?.progress(position: at, duration: length, paused: true, seek: true)
+        }
         pip.end()
         mpv.quit()
         UIApplication.shared.isIdleTimerDisabled = false
         clearRemoteCommands()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        stremio?.closed(position: at, duration: length, ended: ended, error: error, next: next)
+        stremio?.closed(position: at, duration: length, ended: ended, error: error, next: next, atZero: atZero)
     }
 }
 

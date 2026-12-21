@@ -9,7 +9,9 @@ const logger = getLogger("GPUController");
 
 export const gpuController = {
     setup: (userDataPath: string) => {
-        app.commandLine.appendSwitch('disable-features', 'UseChromeOSDirectVideoDecoder');
+        // A second disable-features replaces the first one: keep what main.ts already turned off
+        const disabledFeatures = app.commandLine.getSwitchValue('disable-features').split(',').filter(Boolean);
+        app.commandLine.appendSwitch('disable-features', [...disabledFeatures, 'UseChromeOSDirectVideoDecoder'].join(','));
 
         let enabledFeatures = [
             'PlatformHEVCDecoderSupport',
@@ -36,7 +38,6 @@ export const gpuController = {
             // if not using software rendering and not on macOS, enable GPU related features
             logger.info("Enabling GPU features");
             enabledFeatures.push("AcceleratedVideoEncoder");
-            enabledFeatures.push("disable-gpu-driver-bug-workaround");
             app.commandLine.appendSwitch('ignore-gpu-blocklist');
             app.commandLine.appendSwitch('enable-zero-copy');
             app.commandLine.appendSwitch('enable-gpu-rasterization');

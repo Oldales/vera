@@ -1,0 +1,40 @@
+name: Preview a name
+
+# Renders the TV banner for any name, without changing or publishing anything: the
+# files are kept as this run's "brand-preview" artifact for a week. See AGENTS.md ("Changing the
+# app's name") for applying a new name across the direct fork.
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "Name to preview (letters, digits, single spaces, dots, dashes; up to 20)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: TV banner
+        shell: bash
+        env:
+          NAME: ${{ inputs.name }}
+        run: |
+          jq -n --arg name "$NAME" '{name: $name}' > vera/brand.json
+          # the same rules the build uses (vera/brand.mjs)
+          node --input-type=module -e "import { loadBrand } from './vera/brand.mjs'; try { loadBrand('vera') } catch (e) { if (!/were made for/.test(e.message)) { console.error(e.message); process.exit(1) } }"
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install --quiet pillow
+          "$RUNNER_TEMP/py/bin/python" -I vera/branding/make-brand.py brand
+          ls -la brand
+      - uses: actions/upload-artifact@v7
+        with:
+          name: brand-preview
+          path: brand
+          if-no-files-found: error
+          retention-days: 7

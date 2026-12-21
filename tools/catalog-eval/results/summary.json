@@ -1,0 +1,2131 @@
+{
+ "catalogVersion": "full-2026-12-12T10-46-21-030Z",
+ "sampleTitles": 2000,
+ "embedding": {
+  "model": "@cf/baai/bge-m3",
+  "local": "BAAI/bge-m3 5617a9f61b028005a4858fdac845db406aefb181",
+  "device": "cuda",
+  "template": 1
+ },
+ "neighbourFloor": 650,
+ "storage": "stand-ins: SQLite for D1, a map for R2, exact cosine for Vectorize (the real index is approximate)",
+ "systems": {
+  "moods today (catalog, no AI)": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.057,
+    "recall20": 0.158,
+    "recall60": 0.281,
+    "mrr": 0.08
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.242,
+    "recall20": 0.242,
+    "recall60": 0.375,
+    "mrr": 0.096
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.267,
+     "recall20": 0.267,
+     "recall60": 0.411,
+     "mrr": 0.082
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.333,
+     "recall20": 0.333,
+     "recall60": 0.444,
+     "mrr": 0.193
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.143,
+     "recall20": 0.143,
+     "recall60": 0.286,
+     "mrr": 0.025
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.119,
+    "recall20": 0.186,
+    "recall60": 0.312,
+    "mrr": 0.085
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.119,
+     "recall20": 0.231,
+     "recall60": 0.316,
+     "mrr": 0.076
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.167,
+     "recall20": 0.219,
+     "recall60": 0.36,
+     "mrr": 0.11
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.075,
+     "recall20": 0.114,
+     "recall60": 0.266,
+     "mrr": 0.072
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.111,
+     "recall20": 0.232,
+     "recall60": 0.351,
+     "mrr": 0.075
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.083,
+     "recall20": 0.121,
+     "recall60": 0.249,
+     "mrr": 0.03
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.083,
+     "recall20": 0.121,
+     "recall60": 0.29,
+     "mrr": 0.032
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.128,
+     "recall20": 0.199,
+     "recall60": 0.357,
+     "mrr": 0.055
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0,
+     "recall20": 0.05,
+     "recall60": 0.145,
+     "mrr": 0.017
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.187,
+     "recall20": 0.32,
+     "recall60": 0.427,
+     "mrr": 0.111
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.625,
+     "recall20": 0.708,
+     "recall60": 0.75,
+     "mrr": 0.625
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0,
+     "recall20": 0,
+     "recall60": 0.25,
+     "mrr": 0.024
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.767,
+    "fr": 0.683
+   },
+   "avoidInTop10": 1,
+   "emptyAnswers": 1,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "keywords": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.104,
+    "recall20": 0.15,
+    "recall60": 0.182,
+    "mrr": 0.11
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.046,
+    "recall20": 0.126,
+    "recall60": 0.147,
+    "mrr": 0.052
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.089,
+     "recall20": 0.178,
+     "recall60": 0.244,
+     "mrr": 0.096
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0,
+     "recall20": 0,
+     "recall60": 0,
+     "mrr": 0
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.048,
+     "recall20": 0.19,
+     "recall60": 0.19,
+     "mrr": 0.06
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.084,
+    "recall20": 0.142,
+    "recall60": 0.171,
+    "mrr": 0.091
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.174,
+     "recall20": 0.268,
+     "recall60": 0.328,
+     "mrr": 0.217
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.037,
+     "recall20": 0.051,
+     "recall60": 0.051,
+     "mrr": 0.023
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.042,
+     "recall20": 0.104,
+     "recall60": 0.129,
+     "mrr": 0.032
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.203,
+     "recall20": 0.319,
+     "recall60": 0.38,
+     "mrr": 0.27
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0,
+     "recall20": 0.021,
+     "recall60": 0.021,
+     "mrr": 0.006
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0,
+     "recall20": 0.021,
+     "recall60": 0.021,
+     "mrr": 0.006
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.055,
+     "recall20": 0.167,
+     "recall60": 0.179,
+     "mrr": 0.055
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.083,
+     "recall20": 0.083,
+     "recall60": 0.103,
+     "mrr": 0.127
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.207,
+     "recall20": 0.247,
+     "recall60": 0.427,
+     "mrr": 0.162
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.167,
+     "recall20": 0.217,
+     "recall60": 0.217,
+     "mrr": 0.097
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0,
+     "recall20": 0,
+     "recall60": 0,
+     "mrr": 0
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.083,
+    "fr": 0.075
+   },
+   "avoidInTop10": 1,
+   "emptyAnswers": 23,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "one vector, without makers": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.458,
+    "recall20": 0.643,
+    "recall60": 0.752,
+    "mrr": 0.578
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.457,
+    "recall20": 0.618,
+    "recall60": 0.912,
+    "mrr": 0.521
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.419,
+     "recall20": 0.542,
+     "recall60": 0.958,
+     "mrr": 0.544
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.597,
+     "recall20": 0.708,
+     "recall60": 0.958,
+     "mrr": 0.569
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.369,
+     "recall20": 0.607,
+     "recall60": 0.833,
+     "mrr": 0.461
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.458,
+    "recall20": 0.635,
+    "recall60": 0.806,
+    "mrr": 0.559
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.482,
+     "recall20": 0.629,
+     "recall60": 0.829,
+     "mrr": 0.557
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.525,
+     "recall20": 0.721,
+     "recall60": 0.85,
+     "mrr": 0.612
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.374,
+     "recall20": 0.562,
+     "recall60": 0.744,
+     "mrr": 0.514
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.49,
+     "recall20": 0.618,
+     "recall60": 0.813,
+     "mrr": 0.58
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.385,
+     "recall20": 0.582,
+     "recall60": 0.774,
+     "mrr": 0.523
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.401,
+     "recall20": 0.638,
+     "recall60": 0.761,
+     "mrr": 0.621
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.551,
+     "recall20": 0.733,
+     "recall60": 0.842,
+     "mrr": 0.613
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.4,
+     "recall20": 0.517,
+     "recall60": 0.781,
+     "mrr": 0.593
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.453,
+     "recall20": 0.8,
+     "recall60": 0.867,
+     "mrr": 0.504
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.375,
+     "recall20": 0.633,
+     "recall60": 0.958,
+     "mrr": 0.364
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0,
+     "recall20": 0.125,
+     "recall60": 0.125,
+     "mrr": 0.045
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.717,
+    "fr": 0.717
+   },
+   "avoidInTop10": 0,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "one vector": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.492,
+    "recall20": 0.654,
+    "recall60": 0.823,
+    "mrr": 0.627
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.475,
+    "recall20": 0.592,
+    "recall60": 0.838,
+    "mrr": 0.462
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.419,
+     "recall20": 0.542,
+     "recall60": 0.736,
+     "mrr": 0.446
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.597,
+     "recall20": 0.708,
+     "recall60": 0.792,
+     "mrr": 0.468
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.417,
+     "recall20": 0.536,
+     "recall60": 0.964,
+     "mrr": 0.471
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.486,
+    "recall20": 0.633,
+    "recall60": 0.828,
+    "mrr": 0.572
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.492,
+     "recall20": 0.653,
+     "recall60": 0.819,
+     "mrr": 0.581
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.53,
+     "recall20": 0.673,
+     "recall60": 0.827,
+     "mrr": 0.567
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.441,
+     "recall20": 0.578,
+     "recall60": 0.837,
+     "mrr": 0.569
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.507,
+     "recall20": 0.583,
+     "recall60": 0.741,
+     "mrr": 0.534
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.371,
+     "recall20": 0.51,
+     "recall60": 0.74,
+     "mrr": 0.475
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.429,
+     "recall20": 0.547,
+     "recall60": 0.798,
+     "mrr": 0.63
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.584,
+     "recall20": 0.661,
+     "recall60": 0.79,
+     "mrr": 0.571
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.358,
+     "recall20": 0.517,
+     "recall60": 0.791,
+     "mrr": 0.599
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.503,
+     "recall20": 0.867,
+     "recall60": 1,
+     "mrr": 0.61
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.375,
+     "recall20": 0.642,
+     "recall60": 0.958,
+     "mrr": 0.183
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0.667,
+     "recall20": 0.833,
+     "recall60": 1,
+     "mrr": 1
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.608,
+    "fr": 0.675
+   },
+   "avoidInTop10": 0,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "one vector + titles with any word": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.47,
+    "recall20": 0.611,
+    "recall60": 0.797,
+    "mrr": 0.602
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.422,
+    "recall20": 0.546,
+    "recall60": 0.807,
+    "mrr": 0.395
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.308,
+     "recall20": 0.397,
+     "recall60": 0.639,
+     "mrr": 0.414
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.597,
+     "recall20": 0.708,
+     "recall60": 0.792,
+     "mrr": 0.44
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.369,
+     "recall20": 0.536,
+     "recall60": 0.964,
+     "mrr": 0.341
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.454,
+    "recall20": 0.589,
+    "recall60": 0.801,
+    "mrr": 0.533
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.422,
+     "recall20": 0.583,
+     "recall60": 0.754,
+     "mrr": 0.587
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.516,
+     "recall20": 0.645,
+     "recall60": 0.827,
+     "mrr": 0.525
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.428,
+     "recall20": 0.545,
+     "recall60": 0.82,
+     "mrr": 0.49
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.41,
+     "recall20": 0.535,
+     "recall60": 0.667,
+     "mrr": 0.588
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.35,
+     "recall20": 0.468,
+     "recall60": 0.74,
+     "mrr": 0.399
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.353,
+     "recall20": 0.506,
+     "recall60": 0.798,
+     "mrr": 0.455
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.494,
+     "recall20": 0.59,
+     "recall60": 0.79,
+     "mrr": 0.559
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.35,
+     "recall20": 0.513,
+     "recall60": 0.73,
+     "mrr": 0.47
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.67,
+     "recall20": 0.827,
+     "recall60": 1,
+     "mrr": 0.74
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.333,
+     "recall20": 0.55,
+     "recall60": 0.875,
+     "mrr": 0.193
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0.667,
+     "recall20": 0.833,
+     "recall60": 1,
+     "mrr": 1
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.383,
+    "fr": 0.4
+   },
+   "avoidInTop10": 1,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "story": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.414,
+    "recall20": 0.497,
+    "recall60": 0.736,
+    "mrr": 0.506
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.425,
+    "recall20": 0.522,
+    "recall60": 0.719,
+    "mrr": 0.402
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.431,
+     "recall20": 0.486,
+     "recall60": 0.639,
+     "mrr": 0.285
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.486,
+     "recall20": 0.542,
+     "recall60": 0.792,
+     "mrr": 0.528
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.369,
+     "recall20": 0.536,
+     "recall60": 0.726,
+     "mrr": 0.395
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.418,
+    "recall20": 0.505,
+    "recall60": 0.73,
+    "mrr": 0.471
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.437,
+     "recall20": 0.513,
+     "recall60": 0.715,
+     "mrr": 0.464
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.469,
+     "recall20": 0.569,
+     "recall60": 0.797,
+     "mrr": 0.466
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.353,
+     "recall20": 0.441,
+     "recall60": 0.684,
+     "mrr": 0.483
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.483,
+     "recall20": 0.546,
+     "recall60": 0.66,
+     "mrr": 0.497
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.406,
+     "recall20": 0.45,
+     "recall60": 0.696,
+     "mrr": 0.47
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.408,
+     "recall20": 0.499,
+     "recall60": 0.765,
+     "mrr": 0.543
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.509,
+     "recall20": 0.61,
+     "recall60": 0.796,
+     "mrr": 0.52
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.408,
+     "recall20": 0.446,
+     "recall60": 0.646,
+     "mrr": 0.49
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.417,
+     "recall20": 0.467,
+     "recall60": 0.867,
+     "mrr": 0.604
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.083,
+     "recall20": 0.425,
+     "recall60": 0.917,
+     "mrr": 0.132
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0,
+     "recall20": 0,
+     "recall60": 0,
+     "mrr": 0
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.708,
+    "fr": 0.7
+   },
+   "avoidInTop10": 0,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "feel": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.058,
+    "recall20": 0.153,
+    "recall60": 0.317,
+    "mrr": 0.071
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.227,
+    "recall20": 0.24,
+    "recall60": 0.275,
+    "mrr": 0.093
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.233,
+     "recall20": 0.275,
+     "recall60": 0.275,
+     "mrr": 0.116
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.319,
+     "recall20": 0.319,
+     "recall60": 0.431,
+     "mrr": 0.147
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.143,
+     "recall20": 0.143,
+     "recall60": 0.143,
+     "mrr": 0.029
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.114,
+    "recall20": 0.182,
+    "recall60": 0.303,
+    "mrr": 0.079
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.082,
+     "recall20": 0.146,
+     "recall60": 0.244,
+     "mrr": 0.06
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.176,
+     "recall20": 0.269,
+     "recall60": 0.388,
+     "mrr": 0.126
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.089,
+     "recall20": 0.139,
+     "recall60": 0.284,
+     "mrr": 0.054
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.097,
+     "recall20": 0.169,
+     "recall60": 0.281,
+     "mrr": 0.045
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.125,
+     "recall20": 0.16,
+     "recall60": 0.311,
+     "mrr": 0.054
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.135,
+     "recall20": 0.176,
+     "recall60": 0.279,
+     "mrr": 0.06
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.136,
+     "recall20": 0.156,
+     "recall60": 0.253,
+     "mrr": 0.049
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.038,
+     "recall20": 0.15,
+     "recall60": 0.293,
+     "mrr": 0.039
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.08,
+     "recall20": 0.297,
+     "recall60": 0.397,
+     "mrr": 0.135
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.458,
+     "recall20": 0.458,
+     "recall60": 0.717,
+     "mrr": 0.443
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0,
+     "recall20": 0,
+     "recall60": 0,
+     "mrr": 0
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.592,
+    "fr": 0.592
+   },
+   "avoidInTop10": 1,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "story + feel": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.329,
+    "recall20": 0.477,
+    "recall60": 0.625,
+    "mrr": 0.335
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.299,
+    "recall20": 0.636,
+    "recall60": 0.763,
+    "mrr": 0.251
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.142,
+     "recall20": 0.597,
+     "recall60": 0.708,
+     "mrr": 0.369
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.375,
+     "recall20": 0.819,
+     "recall60": 0.917,
+     "mrr": 0.316
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.369,
+     "recall20": 0.512,
+     "recall60": 0.679,
+     "mrr": 0.095
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.319,
+    "recall20": 0.53,
+    "recall60": 0.671,
+    "mrr": 0.307
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.266,
+     "recall20": 0.488,
+     "recall60": 0.689,
+     "mrr": 0.288
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.366,
+     "recall20": 0.641,
+     "recall60": 0.744,
+     "mrr": 0.379
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.327,
+     "recall20": 0.47,
+     "recall60": 0.588,
+     "mrr": 0.262
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.246,
+     "recall20": 0.508,
+     "recall60": 0.681,
+     "mrr": 0.329
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.222,
+     "recall20": 0.524,
+     "recall60": 0.658,
+     "mrr": 0.304
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.308,
+     "recall20": 0.506,
+     "recall60": 0.647,
+     "mrr": 0.302
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.278,
+     "recall20": 0.652,
+     "recall60": 0.83,
+     "mrr": 0.268
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.329,
+     "recall20": 0.4,
+     "recall60": 0.504,
+     "mrr": 0.292
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.503,
+     "recall20": 0.583,
+     "recall60": 0.7,
+     "mrr": 0.633
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.458,
+     "recall20": 0.583,
+     "recall60": 0.775,
+     "mrr": 0.383
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0,
+     "recall20": 0,
+     "recall60": 0,
+     "mrr": 0
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.55,
+    "fr": 0.6
+   },
+   "avoidInTop10": 0,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "story + feel + titles with any word": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.361,
+    "recall20": 0.489,
+    "recall60": 0.624,
+    "mrr": 0.399
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.289,
+    "recall20": 0.538,
+    "recall60": 0.781,
+    "mrr": 0.29
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.164,
+     "recall20": 0.231,
+     "recall60": 0.708,
+     "mrr": 0.429
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.375,
+     "recall20": 0.819,
+     "recall60": 0.917,
+     "mrr": 0.314
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.321,
+     "recall20": 0.56,
+     "recall60": 0.726,
+     "mrr": 0.15
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.337,
+    "recall20": 0.506,
+    "recall60": 0.676,
+    "mrr": 0.362
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.346,
+     "recall20": 0.432,
+     "recall60": 0.713,
+     "mrr": 0.437
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.366,
+     "recall20": 0.627,
+     "recall60": 0.731,
+     "mrr": 0.378
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.302,
+     "recall20": 0.466,
+     "recall60": 0.593,
+     "mrr": 0.277
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.403,
+     "recall20": 0.465,
+     "recall60": 0.729,
+     "mrr": 0.503
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.222,
+     "recall20": 0.503,
+     "recall60": 0.638,
+     "mrr": 0.304
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.281,
+     "recall20": 0.485,
+     "recall60": 0.626,
+     "mrr": 0.335
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.29,
+     "recall20": 0.584,
+     "recall60": 0.824,
+     "mrr": 0.355
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.383,
+     "recall20": 0.421,
+     "recall60": 0.5,
+     "mrr": 0.362
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.463,
+     "recall20": 0.61,
+     "recall60": 0.767,
+     "mrr": 0.549
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.417,
+     "recall20": 0.542,
+     "recall60": 0.825,
+     "mrr": 0.36
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0,
+     "recall20": 0,
+     "recall60": 0,
+     "mrr": 0
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.458,
+    "fr": 0.458
+   },
+   "avoidInTop10": 1,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "the route, what is ruled out left in": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.525,
+    "recall20": 0.671,
+    "recall60": 0.844,
+    "mrr": 0.638
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.464,
+    "recall20": 0.575,
+    "recall60": 0.803,
+    "mrr": 0.46
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.386,
+     "recall20": 0.542,
+     "recall60": 0.736,
+     "mrr": 0.446
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.597,
+     "recall20": 0.708,
+     "recall60": 0.792,
+     "mrr": 0.468
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.417,
+     "recall20": 0.488,
+     "recall60": 0.869,
+     "mrr": 0.466
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.505,
+    "recall20": 0.639,
+    "recall60": 0.83,
+    "mrr": 0.578
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.499,
+     "recall20": 0.653,
+     "recall60": 0.819,
+     "mrr": 0.581
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.56,
+     "recall20": 0.704,
+     "recall60": 0.849,
+     "mrr": 0.589
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.461,
+     "recall20": 0.567,
+     "recall60": 0.824,
+     "mrr": 0.567
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.507,
+     "recall20": 0.583,
+     "recall60": 0.741,
+     "mrr": 0.534
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.438,
+     "recall20": 0.576,
+     "recall60": 0.774,
+     "mrr": 0.55
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.462,
+     "recall20": 0.597,
+     "recall60": 0.831,
+     "mrr": 0.63
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.63,
+     "recall20": 0.715,
+     "recall60": 0.821,
+     "mrr": 0.606
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.375,
+     "recall20": 0.517,
+     "recall60": 0.791,
+     "mrr": 0.598
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.413,
+     "recall20": 0.65,
+     "recall60": 0.867,
+     "mrr": 0.505
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.375,
+     "recall20": 0.642,
+     "recall60": 0.958,
+     "mrr": 0.183
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0.667,
+     "recall20": 0.833,
+     "recall60": 1,
+     "mrr": 1
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.658,
+    "fr": 0.717
+   },
+   "avoidInTop10": 1,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "the route, recipe genres": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.493,
+    "recall20": 0.613,
+    "recall60": 0.756,
+    "mrr": 0.612
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.492,
+    "recall20": 0.617,
+    "recall60": 0.792,
+    "mrr": 0.492
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.419,
+     "recall20": 0.564,
+     "recall60": 0.703,
+     "mrr": 0.484
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.653,
+     "recall20": 0.708,
+     "recall60": 0.792,
+     "mrr": 0.486
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.417,
+     "recall20": 0.583,
+     "recall60": 0.869,
+     "mrr": 0.503
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.493,
+    "recall20": 0.614,
+    "recall60": 0.768,
+    "mrr": 0.572
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.464,
+     "recall20": 0.614,
+     "recall60": 0.745,
+     "mrr": 0.549
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.581,
+     "recall20": 0.687,
+     "recall60": 0.804,
+     "mrr": 0.625
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.441,
+     "recall20": 0.549,
+     "recall60": 0.758,
+     "mrr": 0.547
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.49,
+     "recall20": 0.594,
+     "recall60": 0.724,
+     "mrr": 0.566
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.419,
+     "recall20": 0.531,
+     "recall60": 0.706,
+     "mrr": 0.548
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.429,
+     "recall20": 0.54,
+     "recall60": 0.763,
+     "mrr": 0.591
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.541,
+     "recall20": 0.624,
+     "recall60": 0.712,
+     "mrr": 0.556
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.383,
+     "recall20": 0.529,
+     "recall60": 0.791,
+     "mrr": 0.608
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.603,
+     "recall20": 0.827,
+     "recall60": 0.827,
+     "mrr": 0.617
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.458,
+     "recall20": 0.642,
+     "recall60": 0.958,
+     "mrr": 0.225
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0.75,
+     "recall20": 0.75,
+     "recall60": 0.75,
+     "mrr": 1
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.617,
+    "fr": 0.642
+   },
+   "avoidInTop10": 0,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "the route: one vector + titles with every word": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.492,
+    "recall20": 0.654,
+    "recall60": 0.823,
+    "mrr": 0.627
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.475,
+    "recall20": 0.592,
+    "recall60": 0.838,
+    "mrr": 0.462
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.419,
+     "recall20": 0.542,
+     "recall60": 0.736,
+     "mrr": 0.446
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.597,
+     "recall20": 0.708,
+     "recall60": 0.792,
+     "mrr": 0.468
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.417,
+     "recall20": 0.536,
+     "recall60": 0.964,
+     "mrr": 0.471
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.486,
+    "recall20": 0.633,
+    "recall60": 0.828,
+    "mrr": 0.572
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.492,
+     "recall20": 0.653,
+     "recall60": 0.819,
+     "mrr": 0.581
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.53,
+     "recall20": 0.673,
+     "recall60": 0.827,
+     "mrr": 0.567
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.441,
+     "recall20": 0.578,
+     "recall60": 0.837,
+     "mrr": 0.569
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.507,
+     "recall20": 0.583,
+     "recall60": 0.741,
+     "mrr": 0.534
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.371,
+     "recall20": 0.51,
+     "recall60": 0.74,
+     "mrr": 0.475
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.429,
+     "recall20": 0.547,
+     "recall60": 0.798,
+     "mrr": 0.63
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.584,
+     "recall20": 0.661,
+     "recall60": 0.79,
+     "mrr": 0.571
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.358,
+     "recall20": 0.517,
+     "recall60": 0.791,
+     "mrr": 0.599
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.503,
+     "recall20": 0.867,
+     "recall60": 1,
+     "mrr": 0.61
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.375,
+     "recall20": 0.642,
+     "recall60": 0.958,
+     "mrr": 0.183
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0.667,
+     "recall20": 0.833,
+     "recall60": 1,
+     "mrr": 1
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.608,
+    "fr": 0.675
+   },
+   "avoidInTop10": 0,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "Mood page without description search": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.077,
+    "recall20": 0.151,
+    "mrr": 0.105
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.225,
+    "recall20": 0.282,
+    "mrr": 0.094
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.267,
+     "recall20": 0.308,
+     "mrr": 0.196
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.278,
+     "recall20": 0.319,
+     "mrr": 0.063
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.143,
+     "recall20": 0.226,
+     "mrr": 0.033
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.126,
+    "recall20": 0.194,
+    "mrr": 0.101
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.146,
+     "recall20": 0.233,
+     "mrr": 0.137
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.148,
+     "recall20": 0.196,
+     "mrr": 0.088
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.088,
+     "recall20": 0.156,
+     "mrr": 0.079
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.137,
+     "recall20": 0.258,
+     "mrr": 0.095
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.083,
+     "recall20": 0.156,
+     "mrr": 0.033
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.083,
+     "recall20": 0.156,
+     "mrr": 0.033
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.135,
+     "recall20": 0.219,
+     "mrr": 0.054
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.007,
+     "recall20": 0.057,
+     "mrr": 0.027
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.187,
+     "recall20": 0.253,
+     "mrr": 0.251
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.592,
+     "recall20": 0.683,
+     "mrr": 0.613
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0.125,
+     "recall20": 0.125,
+     "mrr": 0.071
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.792,
+    "fr": 0.708
+   },
+   "avoidInTop10": 1,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  },
+  "Mood page with description search": {
+   "dev": {
+    "prompts": 38,
+    "recall10": 0.501,
+    "recall20": 0.555,
+    "mrr": 0.618
+   },
+   "held": {
+    "prompts": 19,
+    "recall10": 0.573,
+    "recall20": 0.617,
+    "mrr": 0.619
+   },
+   "heldByLanguage": {
+    "en": {
+     "prompts": 6,
+     "recall10": 0.453,
+     "recall20": 0.508,
+     "mrr": 0.69
+    },
+    "es": {
+     "prompts": 6,
+     "recall10": 0.653,
+     "recall20": 0.653,
+     "mrr": 0.617
+    },
+    "fr": {
+     "prompts": 7,
+     "recall10": 0.607,
+     "recall20": 0.679,
+     "mrr": 0.561
+    }
+   },
+   "all": {
+    "prompts": 57,
+    "recall10": 0.525,
+    "recall20": 0.575,
+    "mrr": 0.619
+   },
+   "byLanguage": {
+    "en": {
+     "prompts": 19,
+     "recall10": 0.482,
+     "recall20": 0.532,
+     "mrr": 0.604
+    },
+    "es": {
+     "prompts": 18,
+     "recall10": 0.525,
+     "recall20": 0.567,
+     "mrr": 0.599
+    },
+    "fr": {
+     "prompts": 20,
+     "recall10": 0.566,
+     "recall20": 0.624,
+     "mrr": 0.65
+    }
+   },
+   "translatedByLanguage": {
+    "en": {
+     "prompts": 12,
+     "recall10": 0.414,
+     "recall20": 0.476,
+     "mrr": 0.611
+    },
+    "es": {
+     "prompts": 12,
+     "recall10": 0.371,
+     "recall20": 0.371,
+     "mrr": 0.528
+    },
+    "fr": {
+     "prompts": 12,
+     "recall10": 0.575,
+     "recall20": 0.596,
+     "mrr": 0.64
+    }
+   },
+   "byKind": {
+    "plot": {
+     "prompts": 26,
+     "recall10": 0.547,
+     "recall20": 0.586,
+     "mrr": 0.635
+    },
+    "tone": {
+     "prompts": 20,
+     "recall10": 0.379,
+     "recall20": 0.429,
+     "mrr": 0.515
+    },
+    "exclusion": {
+     "prompts": 5,
+     "recall10": 0.66,
+     "recall20": 0.71,
+     "mrr": 0.75
+    },
+    "runtime": {
+     "prompts": 4,
+     "recall10": 0.767,
+     "recall20": 0.858,
+     "mrr": 0.675
+    },
+    "creator": {
+     "prompts": 2,
+     "recall10": 0.875,
+     "recall20": 1,
+     "mrr": 1
+    }
+   },
+   "sameTop10AsEnglish": {
+    "es": 0.583,
+    "fr": 0.583
+   },
+   "avoidInTop10": 1,
+   "emptyAnswers": 0,
+   "filterLeaks": 0,
+   "repeats": 0
+  }
+ },
+ "comparisons": [
+  {
+   "from": "moods today (catalog, no AI)",
+   "to": "the route: one vector + titles with every word",
+   "split": "dev",
+   "measure": "recall10",
+   "diff": 0.435,
+   "low": 0.294,
+   "high": 0.588,
+   "ideas": 22
+  },
+  {
+   "from": "moods today (catalog, no AI)",
+   "to": "the route: one vector + titles with every word",
+   "split": "held",
+   "measure": "recall10",
+   "diff": 0.232,
+   "low": -0.281,
+   "high": 0.655,
+   "ideas": 11
+  },
+  {
+   "from": "keywords",
+   "to": "the route: one vector + titles with every word",
+   "split": "dev",
+   "measure": "recall10",
+   "diff": 0.388,
+   "low": 0.252,
+   "high": 0.54,
+   "ideas": 22
+  },
+  {
+   "from": "keywords",
+   "to": "the route: one vector + titles with every word",
+   "split": "held",
+   "measure": "recall10",
+   "diff": 0.429,
+   "low": 0.176,
+   "high": 0.681,
+   "ideas": 11
+  },
+  {
+   "from": "one vector",
+   "to": "the route: one vector + titles with every word",
+   "split": "dev",
+   "measure": "recall10",
+   "diff": 0,
+   "low": 0,
+   "high": 0,
+   "ideas": 22
+  },
+  {
+   "from": "one vector",
+   "to": "the route: one vector + titles with every word",
+   "split": "held",
+   "measure": "recall10",
+   "diff": 0,
+   "low": 0,
+   "high": 0,
+   "ideas": 11
+  },
+  {
+   "from": "one vector, without makers",
+   "to": "the route: one vector + titles with every word",
+   "split": "dev",
+   "measure": "recall10",
+   "diff": 0.034,
+   "low": -0.029,
+   "high": 0.115,
+   "ideas": 22
+  },
+  {
+   "from": "one vector, without makers",
+   "to": "the route: one vector + titles with every word",
+   "split": "held",
+   "measure": "recall10",
+   "diff": 0.018,
+   "low": 0,
+   "high": 0.053,
+   "ideas": 11
+  },
+  {
+   "from": "one vector + titles with any word",
+   "to": "the route: one vector + titles with every word",
+   "split": "dev",
+   "measure": "recall10",
+   "diff": 0.022,
+   "low": -0.051,
+   "high": 0.096,
+   "ideas": 22
+  },
+  {
+   "from": "one vector + titles with any word",
+   "to": "the route: one vector + titles with every word",
+   "split": "held",
+   "measure": "recall10",
+   "diff": 0.053,
+   "low": -0.051,
+   "high": 0.149,
+   "ideas": 11
+  },
+  {
+   "from": "story + feel",
+   "to": "the route: one vector + titles with every word",
+   "split": "dev",
+   "measure": "recall10",
+   "diff": 0.163,
+   "low": 0.064,
+   "high": 0.282,
+   "ideas": 22
+  },
+  {
+   "from": "story + feel",
+   "to": "the route: one vector + titles with every word",
+   "split": "held",
+   "measure": "recall10",
+   "diff": 0.175,
+   "low": -0.118,
+   "high": 0.456,
+   "ideas": 11
+  },
+  {
+   "from": "story + feel + titles with any word",
+   "to": "the route: one vector + titles with every word",
+   "split": "dev",
+   "measure": "recall10",
+   "diff": 0.131,
+   "low": 0.03,
+   "high": 0.255,
+   "ideas": 22
+  },
+  {
+   "from": "story + feel + titles with any word",
+   "to": "the route: one vector + titles with every word",
+   "split": "held",
+   "measure": "recall10",
+   "diff": 0.186,
+   "low": -0.106,
+   "high": 0.461,
+   "ideas": 11
+  },
+  {
+   "from": "Mood page without description search",
+   "to": "Mood page with description search",
+   "split": "dev",
+   "measure": "recall10",
+   "diff": 0.424,
+   "low": 0.275,
+   "high": 0.566,
+   "ideas": 22
+  },
+  {
+   "from": "Mood page without description search",
+   "to": "Mood page with description search",
+   "split": "held",
+   "measure": "recall10",
+   "diff": 0.348,
+   "low": -0.052,
+   "high": 0.684,
+   "ideas": 11
+  }
+ ],
+ "route": {
+  "modes": {
+   "hybrid": 120
+  },
+  "unstable": [],
+  "localMs": {
+   "p50": 15.9,
+   "p95": 20.7
+  }
+ },
+ "cosines": {
+  "route": {
+   "anyTwoTitles": {
+    "p5": 0.421,
+    "p25": 0.487,
+    "p50": 0.53,
+    "p75": 0.575,
+    "p95": 0.645,
+    "p99": 0.692
+   },
+   "nearestTitle": {
+    "p5": 0.646,
+    "p25": 0.697,
+    "p50": 0.735,
+    "p75": 0.768,
+    "p95": 0.827,
+    "p99": 0.876
+   }
+  },
+  "story": {
+   "anyTwoTitles": {
+    "p5": 0.367,
+    "p25": 0.454,
+    "p50": 0.507,
+    "p75": 0.555,
+    "p95": 0.62,
+    "p99": 0.664
+   },
+   "nearestTitle": {
+    "p5": 0.593,
+    "p25": 0.662,
+    "p50": 0.705,
+    "p75": 0.736,
+    "p95": 0.802,
+    "p99": 0.844
+   }
+  },
+  "feel": {
+   "anyTwoTitles": {
+    "p5": 0.592,
+    "p25": 0.646,
+    "p50": 0.695,
+    "p75": 0.755,
+    "p95": 0.846,
+    "p99": 0.902
+   },
+   "nearestTitle": {
+    "p5": 0.889,
+    "p25": 0.926,
+    "p50": 0.954,
+    "p75": 0.979,
+    "p95": 1,
+    "p99": 1
+   }
+  }
+ },
+ "neighbours": {
+  "slot": "a",
+  "generation": "full-2026-12-12T10-46-21-030Z",
+  "titles": 1909
+ }
+}

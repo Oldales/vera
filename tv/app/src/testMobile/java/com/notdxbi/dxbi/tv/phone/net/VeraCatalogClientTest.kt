@@ -1,0 +1,843 @@
+package com.notdxbi.dxbi.tv.phone.net
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+class VeraCatalogClientTest {
+
+    @Rule
+    @JvmField
+    val tmp = TemporaryFolder()
+
+    private data class RecordedHttp(
+        val method: String,
+        val path: String,
+        val headers: Map<String, String>,
+    )
+
+    private class LocalHttpServer(
+        private val handler: (method: String, path: String, headers: Map<String, String>, count: Int) -> Triple<Int, Map<String, String>, ByteArray>,
+    ) : AutoCloseable {
+        private val socket = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
+        val port: Int get() = socket.localPort
+        val recorded = CopyOnWriteArrayList<RecordedHttp>()
+        private val counter = AtomicInteger(0)
+        private val thread = Thread({
+            while (!socket.isClosed) {
+                val client = try { socket.accept() } catch (_: Throwable) { break }
+                Thread({
+                    try {
+                        client.soTimeout = 5000
+                        val inp = BufferedInputStream(client.getInputStream())
+                        fun readLine(): String? {
+                            val out = ByteArrayOutputStream()
+                            var prev = -1
+                            while (true) {
+                                val b = inp.read()
+                                if (b == -1) return if (out.size() == 0) null else out.toString("UTF-8")
+                                if (b == '\n'.code) {
+                                    val s = out.toString("UTF-8")
+                                    return if (prev == '\r'.code) s.dropLast(1) else s
+                                }
+                                out.write(b)
+                                prev = b
+                            }
+                        }
+                        val reqLine = readLine() ?: return@Thread
+                        val parts = reqLine.split(" ")
+                        val method = parts.getOrNull(0) ?: "GET"
+                        val path = parts.getOrNull(1) ?: "/"
+                        val headers = LinkedHashMap<String, String>()
+                        while (true) {
+                            val line = readLine() ?: break
+                            if (line.isEmpty()) break
+                            val idx = line.indexOf(':')
+                            if (idx > 0) headers[line.substring(0, idx).trim().lowercase(Locale.US)] = line.substring(idx + 1).trim()
+                        }
+                        val contentLength = headers["content-length"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                        var skipped = 0
+                        while (skipped < contentLength) {
+                            val n = inp.read()
+                            if (n == -1) break
+                            skipped++
+                        }
+                        recorded += RecordedHttp(method, path, headers)
+                        val (code, respHeaders, respBody) = handler(method, path, headers, counter.incrementAndGet())
+                        val out = client.getOutputStream()
+                        val sb = StringBuilder()
+                        sb.append("HTTP/1.1 ").append(code).append(" OK\r\n")
+                        sb.append("Content-Length: ").append(respBody.size).append("\r\n")
+                        sb.append("Connection: close\r\n")
+                        for ((k, v) in respHeaders) sb.append(k).append(": ").append(v).append("\r\n")
+                        sb.append("\r\n")
+                        out.write(sb.toString().toByteArray(Charsets.UTF_8))
+                        out.write(respBody)
+                        out.flush()
+                    } catch (_: Throwable) {
+                    } finally {
+                        try { client.close() } catch (_: Throwable) {}
+                    }
+                }, "cat-test-conn").apply { isDaemon = true; start() }
+            }
+        }, "cat-test-accept").apply { isDaemon = true; start() }
+
+        override fun close() {
+            try { socket.close() } catch (_: Throwable) {}
+            thread.interrupt()
+        }
+    }
+
+    private fun jsonResp(body: String, code: Int = 200) =
+        Triple(code, mapOf("Content-Type" to "application/json"), body.toByteArray(Charsets.UTF_8))
+
+    @Test
+    fun `fetchNeighbors parses same-media rows, timeout does not trip cooldown, 503 trips cooldown, clearMemory prevents stale cache fill`() = runBlocking {
+        val now = AtomicLong(1_000_000L)
+        val failNext = AtomicInteger(0)
+        val slowNext = AtomicInteger(0)
+        val server = LocalHttpServer { _, path, headers, _ ->
+            assertEquals("https://vera-web-cxg.pages.dev", headers["origin"])
+            when {
+                slowNext.getAndSet(0) == 1 -> {
+                    Thread.sleep(500)
+                    jsonResp("""{"neighbors":[]}""")
+                }
+                failNext.getAndSet(0) == 1 -> jsonResp("""{"error":"down"}""", 503)
+                path.startsWith("/v1/neighbors/tv:246") -> jsonResp(
+                    """
+                    {
+                      "neighbors": [
+                        {"tmdbId":33880,"media":"tv","imdbId":"tt1695360","title":"The Legend of Korra","releaseDate":"2012-04-14","posterPath":"/korra.jpg","genreIds":[16,10759],"score":837,"scores":{"tmdb":{"r":8.3,"v":1500}},"sim":890},
+                        {"tmdbId":999,"media":"movie","imdbId":"tt0000999","title":"Wrong Media","releaseDate":"2020-01-01","posterPath":"/x.jpg","genreIds":[16],"score":700,"sim":800}
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+                path.startsWith("/v1/neighbors/movie:404") -> jsonResp("""{"error":"not found"}""", 404)
+                path == "/v1/title/tt0468569" -> {
+                    Thread.sleep(60)
+                    jsonResp("""{"title":{"id":"tt0468569","media":"movie","tmdbId":155,"title":"The Dark Knight","cert":"PG-13","status":"Released","releaseDate":"2008-07-16","digitalDate":"2008-10-22","theatricalConfirmed":true,"scores":{"tmdb":{"r":8.5,"v":30000},"rt":{"critic":94,"audience":94},"mc":84}}}""")
+                }
+                path == "/v1/title/tt0000099" -> {
+                    Thread.sleep(160)
+                    jsonResp("""{"title":{"id":"tt0000099","media":"movie","tmdbId":99,"title":"In-flight"}}""")
+                }
+                else -> jsonResp("""{"error":"unexpected"}""", 404)
+            }
+        }
+        server.use { srv ->
+            val disk = VeraDiskCache(tmp.newFolder("cat-disk"), clock = now::get)
+            val client = VeraCatalogClient(
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}",
+                origin = VeraCatalogClient.PROD_ORIGIN,
+                clientOverride = OkHttpClient(),
+                clock = now::get,
+            )
+
+            val nb = client.fetchNeighbors("series", 246, limit = 18)
+            assertFalse(nb.failed)
+            assertEquals(1, nb.items.size)
+            assertEquals(33880, nb.items[0].tmdbId)
+            assertEquals("tt1695360", nb.items[0].imdbId)
+            assertEquals(890, nb.items[0].sim)
+            assertTrue(srv.recorded.any { it.path == "/v1/neighbors/tv:246?limit=18&media=tv" })
+
+            // Client timeout marks failed=true WITHOUT tripping the 60s cooldown
+            slowNext.set(1)
+            val timedOut = client.fetchNeighbors("series", 246, timeoutMs = 120L)
+            assertTrue("timeout returns failed=true", timedOut.failed)
+            assertTrue("timeout must NOT trip the 60s global cooldown", client.enabled(now.get()))
+
+            // 404 is not a failure and does not trigger cooldown
+            val notFound = client.fetchNeighbors("movie", 404)
+            assertFalse(notFound.failed)
+            assertTrue(notFound.items.isEmpty())
+            assertTrue(client.enabled(now.get()))
+
+            // Concurrent fetchTitleIntel coalesces to a single HTTP call and populates RAM + disk cache
+            val beforeTitleCalls = srv.recorded.count { it.path == "/v1/title/tt0468569" }
+            val (t1, t2) = listOf(
+                async { client.fetchTitleIntel("tt0468569") },
+                async { client.fetchTitleIntel("tt0468569") },
+            ).awaitAll()
+            assertNotNull(t1)
+            assertNotNull(t2)
+            assertEquals(155, client.cachedTmdbId("tt0468569", "movie"))
+            assertNull("media mismatch returns null from cachedTmdbId", client.cachedTmdbId("tt0468569", "tv"))
+            assertEquals(beforeTitleCalls + 1, srv.recorded.count { it.path == "/v1/title/tt0468569" })
+
+            // clearMemory during an in-flight title fetch prevents stale repopulation
+            val inflightJob = async { client.fetchTitleIntel("tt0000099") }
+            delay(40)
+            client.clearMemory()
+            inflightJob.await()
+            delay(180)
+            assertNull("in-flight fetch cancelled by clearMemory must not repopulate RAM cache", client.cachedTitleIntel("tt0000099"))
+
+            // 503 trips 60s cooldown and marks failed=true without hitting network again during cooldown
+            failNext.set(1)
+            val err1 = client.fetchNeighbors("series", 246)
+            assertTrue(err1.failed)
+            assertFalse(client.enabled(now.get()))
+            val countAfter503 = srv.recorded.size
+            val err2 = client.fetchNeighbors("series", 246)
+            assertTrue(err2.failed)
+            assertEquals(countAfter503, srv.recorded.size)
+
+            now.addAndGet(61_000L)
+            assertTrue(client.enabled(now.get()))
+        }
+    }
+
+    @Test
+    fun `VeraTmdbClient moreRaw blends Layer 2 neighbors, falls back on stale catalog tmdbId, and marks 503 incomplete`() = runBlocking {
+        val catFail = AtomicInteger(0)
+        val staleId = AtomicInteger(0)
+        val server = LocalHttpServer { _, path, _, _ ->
+            when {
+                path.startsWith("/v1/title/tt0468569") -> {
+                    val cid = if (staleId.get() == 1) 999999 else 155
+                    jsonResp("""{"title":{"id":"tt0468569","media":"movie","tmdbId":$cid,"title":"The Dark Knight"}}""")
+                }
+                path.startsWith("/v1/neighbors/movie:155") -> {
+                    if (catFail.get() == 1) jsonResp("""{"error":"down"}""", 503)
+                    else jsonResp(
+                        """
+                        {
+                          "neighbors": [
+                            {"tmdbId":7001,"media":"movie","imdbId":"tt0007001","title":"Cross-DB Gem","releaseDate":"2019-05-01","posterPath":"/gem.jpg","genreIds":[99],"score":860,"scores":{"tmdb":{"r":8.6,"v":800}},"sim":880}
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                path.startsWith("/tmdb/find/tt0468569") -> jsonResp("""{"movie_results":[{"id":155}]}""")
+                path.startsWith("/tmdb/movie/999999") -> jsonResp("""{"status_code":34}""", 404)
+                path.startsWith("/tmdb/movie/155/videos") -> jsonResp("""{"results":[]}""")
+                path.startsWith("/tmdb/movie/155") -> jsonResp(
+                    """
+                    {
+                      "id":155,
+                      "title":"The Dark Knight",
+                      "genres":[{"id":28}],
+                      "keywords":{"keywords":[]},
+                      "credits":{"crew":[]},
+                      "recommendations":{"results":[{"id":7002,"title":"TMDB Pick","release_date":"2018-01-01","poster_path":"/p2.jpg","genre_ids":[28],"vote_average":7.8,"vote_count":500}]},
+                      "similar":{"results":[]}
+                    }
+                    """.trimIndent(),
+                )
+                path.startsWith("/tmdb/movie/7002/external_ids") -> jsonResp("""{"imdb_id":"tt0007002"}""")
+                path.startsWith("/tmdb/movie/7001/external_ids") -> jsonResp("""{"imdb_id":"tt0007001"}""")
+                else -> jsonResp("""{"error":"unexpected $path"}""", 404)
+            }
+        }
+        server.use { srv ->
+            val disk = VeraDiskCache(tmp.newFolder("tmdb-cat-disk"))
+            val settings = { PluginSettings(tmdbKey = "test-key") }
+            val catalog = VeraCatalogClient(
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}",
+                clientOverride = OkHttpClient(),
+            )
+            val tmdb = VeraTmdbClient(
+                settings = settings,
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}/tmdb",
+                clientOverride = OkHttpClient(),
+            )
+            val moreLike = VeraMoreLikeEngine(
+                settings = settings,
+                tmdb = tmdb,
+                franchises = VeraFranchiseResolver(catalog = catalog),
+                catalog = catalog,
+            )
+
+            // Warm title intel -> moreRaw skips /tmdb/find/tt0468569
+            assertNotNull(catalog.fetchTitleIntel("tt0468569"))
+            val raw = moreLike.moreRaw("movie", "tt0468569")
+            assertTrue(raw.complete)
+            val ids = raw.candidates.map { it.id }
+            assertTrue("Layer 2 cross-DB neighbor included even with non-overlapping genre", "tt0007001" in ids)
+            assertTrue("tt0007002" in ids)
+            assertEquals("skipped TMDB /find when catalog cache warm", 0, srv.recorded.count { it.path.startsWith("/tmdb/find/") })
+            assertEquals("skipped TMDB /external_ids for catalog neighbor carrying imdbId", 0, srv.recorded.count { it.path.startsWith("/tmdb/movie/7001/external_ids") })
+
+            // Stale/deleted catalog tmdbId falls back to TMDB /find and still succeeds!
+            tmdb.clearMemory()
+            moreLike.clearMemory()
+            catalog.clearMemory()
+            disk.clear()
+            staleId.set(1)
+            assertNotNull(catalog.fetchTitleIntel("tt0468569"))
+            val recovered = moreLike.moreRaw("movie", "tt0468569")
+            assertTrue("fallback via /find succeeds when catalog tmdbId 404s", recovered.complete)
+            assertTrue("tt0007001" in recovered.candidates.map { it.id })
+            assertTrue(srv.recorded.any { it.path.startsWith("/tmdb/find/tt0468569") })
+
+            // Transient 503 from /v1/neighbors marks complete = false
+            staleId.set(0)
+            tmdb.clearMemory()
+            moreLike.clearMemory()
+            catalog.clearMemory()
+            disk.clear()
+            catFail.set(1)
+            val degraded = moreLike.moreRaw("movie", "tt0468569")
+            assertFalse("503 on catalog neighbors marks MoreRaw incomplete", degraded.complete)
+        }
+    }
+
+    @Test
+    fun `VeraAboutClient and VeraReviewsClient prefill RT critic+audience+MC, fall back on stale TVDB ID, and never override TMDB companies`() = runBlocking {
+        val server = LocalHttpServer { _, path, _, _ ->
+            when {
+                path == "/v1/title/tt0468569" -> jsonResp(
+                    """
+                    {
+                      "title": {
+                        "id":"tt0468569","media":"movie","tmdbId":155,"tvdbId":9999,"title":"The Dark Knight",
+                        "cert":"PG-13","status":"Released","releaseDate":"2008-07-16","digitalDate":"2008-10-22",
+                        "theatricalConfirmed":true,"country":"US","isAnime":false,
+                        "scores":{"tmdb":{"r":8.54,"v":37634},"rt":{"critic":94,"audience":94},"mc":84},
+                        "people":[{"id":"c:174","name":"Warner Bros. Pictures","role":"company","ord":0},{"id":"p:525","name":"Christopher Nolan","role":"director","ord":0}]
+                      }
+                    }
+                    """.trimIndent(),
+                )
+                path == "/cinemeta/meta/movie/tt0468569.json" -> jsonResp(
+                    """{"meta":{"id":"tt0468569","type":"movie","name":"The Dark Knight","genres":["Action"],"released":"2008-07-18T00:00:00.000Z"}}""",
+                )
+                path == "/v1/title/tt0468570" -> jsonResp(
+                    """
+                    {
+                      "title": {
+                        "id":"tt0468570","media":"movie","tmdbId":156,"title":"Digital Only Date Film",
+                        "status":"Released","digitalDate":"2008-12-09","theatricalConfirmed":true
+                      }
+                    }
+                    """.trimIndent(),
+                )
+                path == "/cinemeta/meta/movie/tt0468570.json" -> jsonResp(
+                    """{"meta":{"id":"tt0468570","type":"movie","name":"Digital Only Date Film","genres":["Action"],"released":"2008-07-18T00:00:00.000Z"}}""",
+                )
+                path.startsWith("/tmdb/movie/155") -> jsonResp(
+                    """{"id":155,"title":"The Dark Knight","vote_average":8.6,"vote_count":30000,"production_companies":[{"id":999,"name":"Syncopy"}],"credits":{"cast":[],"crew":[]},"images":{"posters":[],"logos":[]},"release_dates":{"results":[]}}""",
+                )
+                path == "/tvdb/login" -> jsonResp("""{"data":{"token":"jwt-test"}}""")
+                path == "/tvdb/movies/9999/extended" -> jsonResp("""{"status":"failure"}""", 404)
+                path == "/tvdb/search/remoteid/tt0468569" -> jsonResp("""{"data":[{"movie":{"id":101}}]}""")
+                path == "/tvdb/movies/101/extended" -> jsonResp("""{"data":{"artworks":[{"type":25,"language":"eng","image":"https://artworks.thetvdb.com/logo.png"}]}}""")
+                path.startsWith("/wd") -> jsonResp("""{"results":{"bindings":[]}}""")
+                else -> jsonResp("""{"error":"unexpected $path"}""", 404)
+            }
+        }
+        server.use { srv ->
+            val disk = VeraDiskCache(tmp.newFolder("about-rev-disk"))
+            val catalog = VeraCatalogClient(
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}",
+                clientOverride = OkHttpClient(),
+            )
+            // 1. Keyless About prefills cert, tmdbScore, status, companies, directorItems, release from /v1/title
+            val tmdbKeyless = VeraTmdbClient(
+                settings = { PluginSettings(tmdbKey = "") },
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}/tmdb",
+                clientOverride = OkHttpClient(),
+            )
+            val tvdbKeyless = VeraTvdbClient(
+                settings = { PluginSettings(tvdbKey = "") },
+                diskCache = disk,
+                clientOverride = OkHttpClient(),
+            )
+            val aboutKeyless = VeraAboutClient(
+                settings = { PluginSettings(tmdbKey = "", tvdbKey = "") },
+                tmdb = tmdbKeyless,
+                tvdb = tvdbKeyless,
+                diskCache = disk,
+                cinemetaBase = "http://127.0.0.1:${srv.port}/cinemeta",
+                clientOverride = OkHttpClient(),
+                catalog = catalog,
+            )
+            val keylessOut = aboutKeyless.about("movie", "tt0468569")
+            assertNotNull(keylessOut)
+            assertEquals("PG-13", keylessOut!!.optString("certification"))
+            assertEquals("8.5", keylessOut.optString("tmdbScore"))
+            assertEquals("Released", keylessOut.optString("status"))
+            assertEquals("Warner Bros. Pictures", keylessOut.optJSONArray("companies")!!.getJSONObject(0).optString("name"))
+            assertEquals("Christopher Nolan", keylessOut.optJSONArray("directorItems")!!.getJSONObject(0).optString("name"))
+            assertEquals("2008-10-22", keylessOut.optJSONObject("release")!!.optString("onlineDate"))
+
+            // 1b. Digital-only catalog release preserves Cinemeta's theatricalDate instead of wiping it to null
+            val digOnlyOut = aboutKeyless.about("movie", "tt0468570")
+            assertNotNull(digOnlyOut)
+            assertEquals("2008-07-18", digOnlyOut!!.optJSONObject("release")!!.optString("theatricalDate"))
+            assertEquals("2008-12-09", digOnlyOut.optJSONObject("release")!!.optString("onlineDate"))
+
+            // 2. With TMDB + TVDB keys + warm catalog:
+            //    - skips /tmdb/find/tt0468569
+            //    - keeps TMDB's own company list (does not append catalog companies)
+            //    - falls back from stale catalog tvdbId=9999 (404) to /tvdb/search/remoteid -> 101 and loads logo!
+            val tmdbWithKey = VeraTmdbClient(
+                settings = { PluginSettings(tmdbKey = "k") },
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}/tmdb",
+                clientOverride = OkHttpClient(),
+            )
+            val tvdbWithKey = VeraTvdbClient(
+                settings = { PluginSettings(tvdbKey = "tvdb-k") },
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}/tvdb",
+                clientOverride = OkHttpClient(),
+            )
+            val aboutWithKey = VeraAboutClient(
+                settings = { PluginSettings(tmdbKey = "k", tvdbKey = "tvdb-k") },
+                tmdb = tmdbWithKey,
+                tvdb = tvdbWithKey,
+                diskCache = disk,
+                cinemetaBase = "http://127.0.0.1:${srv.port}/cinemeta",
+                clientOverride = OkHttpClient(),
+                catalog = catalog,
+            )
+            val keyedOut = aboutWithKey.about("movie", "tt0468569")
+            assertNotNull(keyedOut)
+            assertEquals("8.6", keyedOut!!.optString("tmdbScore"))
+            assertEquals(1, keyedOut.optJSONArray("companies")!!.length())
+            assertEquals("Syncopy", keyedOut.optJSONArray("companies")!!.getJSONObject(0).optString("name"))
+            assertEquals("https://artworks.thetvdb.com/logo.png", keyedOut.optString("logo"))
+            assertEquals(0, srv.recorded.count { it.path.startsWith("/tmdb/find/") })
+            assertTrue("tried catalog tvdbId first", srv.recorded.any { it.path == "/tvdb/movies/9999/extended" })
+            assertTrue("fell back to TVDB remoteid after 404", srv.recorded.any { it.path == "/tvdb/search/remoteid/tt0468569" })
+
+            // 3. Reviews passes knownTmdbId=155 from catalog and parses real Worker rt.{critic,audience} + mc scores
+            var seenKnownTmdbId: Int? = null
+            val reviewsClient = VeraReviewsClient(
+                settings = { PluginSettings(reviews = true, mdblistKey = "", tmdbKey = "k") },
+                diskCache = disk,
+                kitsuToMal = { null },
+                tmdbReviews = { _, _, known ->
+                    seenKnownTmdbId = known
+                    Triple(JSONObject().put("results", JSONArray()).put("total_results", 0), known, null)
+                },
+                wikidataUrl = "http://127.0.0.1:${srv.port}/wd",
+                clientOverride = OkHttpClient(),
+                catalog = catalog,
+            )
+            val rev = reviewsClient.reviews("movie", "tt0468569")
+            assertNotNull(rev)
+            assertEquals(155, seenKnownTmdbId)
+            assertEquals("Vera Catalog", rev!!.scoresFrom)
+            assertEquals(listOf("94%", "94%", "84"), rev.scores.map { it.value })
+            assertEquals(listOf("tomatoes", "popcorn", "metacritic"), rev.scores.map { it.source })
+            assertTrue("catalog fallback scores use null url", rev.scores.all { it.url == null })
+        }
+    }
+
+    @Test
+    fun `real VeraReviewsClient and VeraTmdbClient share diskCache without key collision and fall back on stale catalog tmdbId`() = runBlocking {
+        val catTmdbId = AtomicInteger(155)
+        val server = LocalHttpServer { _, path, _, _ ->
+            when {
+                path == "/v1/title/tt0468569" -> jsonResp(
+                    """{"title":{"id":"tt0468569","media":"movie","tmdbId":${catTmdbId.get()},"title":"The Dark Knight"}}""",
+                )
+                path.startsWith("/tmdb/find/tt0468569") -> jsonResp("""{"movie_results":[{"id":155}]}""")
+                path.startsWith("/tmdb/movie/999999/reviews") -> jsonResp("""{"status_code":34}""", 404)
+                path.startsWith("/tmdb/movie/155/reviews") -> jsonResp(
+                    """
+                    {
+                      "id":155,
+                      "total_results":7,
+                      "results":[{"author":"Alice","author_details":{"name":"Alice","rating":9.0},"content":"A masterpiece of a thriller.","created_at":"2020-01-01T00:00:00.000Z","url":"https://www.themoviedb.org/review/1"}]
+                    }
+                    """.trimIndent(),
+                )
+                path.startsWith("/wd") -> jsonResp("""{"results":{"bindings":[]}}""")
+                else -> jsonResp("""{"error":"unexpected $path"}""", 404)
+            }
+        }
+        server.use { srv ->
+            val disk = VeraDiskCache(tmp.newFolder("shared-rev-disk"))
+            val catalog = VeraCatalogClient(
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}",
+                clientOverride = OkHttpClient(),
+            )
+            val tmdb = VeraTmdbClient(
+                settings = { PluginSettings(tmdbKey = "k") },
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}/tmdb",
+                clientOverride = OkHttpClient(),
+            )
+            val reviews = VeraReviewsClient(
+                settings = { PluginSettings(reviews = true, mdblistKey = "", tmdbKey = "k") },
+                diskCache = disk,
+                kitsuToMal = { null },
+                tmdbReviews = tmdb::lookupTmdbIdAndReviews,
+                wikidataUrl = "http://127.0.0.1:${srv.port}/wd",
+                clientOverride = OkHttpClient(),
+                catalog = catalog,
+            )
+
+            // 1. Cold visit (catalog not yet in RAM), then clear RAM reviews while catalog IS in RAM
+            val first = reviews.reviews("movie", "tt0468569")
+            assertNotNull(first)
+            assertEquals(1, first!!.audience.size)
+            assertEquals(7, first.audienceTotal)
+
+            assertNotNull(catalog.fetchTitleIntel("tt0468569"))
+            reviews.clearMemory()
+            val second = reviews.reviews("movie", "tt0468569")
+            assertNotNull(second)
+            assertEquals("no disk-key collision when catalog is warm on second visit", 1, second!!.audience.size)
+            assertEquals(7, second.audienceTotal)
+
+            // 2. Restart simulation: catalog cleared from RAM while disk cache stays intact
+            catalog.clearMemory()
+            reviews.clearMemory()
+            val third = reviews.reviews("movie", "tt0468569")
+            assertNotNull(third)
+            assertEquals("no disk-key collision after restart when catalog RAM is empty", 1, third!!.audience.size)
+            assertEquals(7, third.audienceTotal)
+
+            // 3. Stale catalog tmdbId=999999 returns 404 -> falls back once to TMDB /find -> 155 and returns reviews cleanly
+            disk.clear()
+            catalog.clearMemory()
+            tmdb.clearMemory()
+            reviews.clearMemory()
+            catTmdbId.set(999999)
+            assertNotNull(catalog.fetchTitleIntel("tt0468569"))
+            val staleRes = reviews.reviews("movie", "tt0468569")
+            assertNotNull(staleRes)
+            assertNull("stale catalog ID fallback clears audienceProblem", staleRes!!.audienceProblem)
+            assertEquals(1, staleRes.audience.size)
+            assertEquals(7, staleRes.audienceTotal)
+            assertTrue(srv.recorded.any { it.path.startsWith("/tmdb/movie/999999/reviews") })
+            assertTrue(srv.recorded.any { it.path.startsWith("/tmdb/find/tt0468569") })
+        }
+    }
+
+    @Test
+    fun `REV 186 More Like This promotes catalog creators, series sequels, and corroborated remakes 1-to-1 with Lean spec`() = runBlocking {
+        // 1. Replay Lean fixture `morePromote` cases against Kotlin VeraTmdbClient.promoteMoreSignals
+        val fixturesDir = System.getProperty("vera.fixturesDir")
+            ?: java.io.File("../../vera/test/fixtures").canonicalPath
+        val specFile = java.io.File(fixturesDir, "catalog-vector-spec.json")
+        assertTrue("catalog-vector-spec.json exists at ${specFile.path}", specFile.isFile)
+        val morePromote = JSONObject(specFile.readText()).getJSONArray("morePromote")
+        assertTrue(morePromote.length() >= 8)
+        for (i in 0 until morePromote.length()) {
+            val c = morePromote.getJSONObject(i)
+            val got = VeraMoreLikeEngine.promoteMoreSignals(
+                isSeries = c.getBoolean("isSeries"),
+                hasCollection = c.getBoolean("hasCollection"),
+                hasMaker = c.getBoolean("hasMaker"),
+                hasShowrunner = c.getBoolean("hasShowrunner"),
+                hasCatalogRel = c.getBoolean("hasCatalogRel"),
+                hasCatalogMaker = c.getBoolean("hasCatalogMaker"),
+                sameStem = c.getBoolean("sameStem"),
+                sameExactTitle = c.getBoolean("sameExactTitle"),
+                catalogSim = c.getInt("catalogSim"),
+                semanticSim = c.getInt("semanticSim"),
+                hasTmdbRecOrSim = c.getBoolean("hasTmdbRecOrSim"),
+            )
+            assertEquals("case $i collection", c.getBoolean("collection"), got.collection)
+            assertEquals("case $i maker", c.getBoolean("maker"), got.maker)
+            assertEquals("case $i remake", c.getBoolean("remake"), got.remake)
+        }
+
+        // 2. End-to-end native phone MoreRaw for Avatar: The Last Airbender (tv:246):
+        //    Seven Havens (catalog Creator + same stem, absent from TMDB recs/similar/credits) beats Teen Titans & ThunderCats!
+        val korra = """{"id":33880,"name":"The Legend of Korra","first_air_date":"2012-04-14","poster_path":"/korra.jpg","genre_ids":[16,10759,10765],"vote_average":8.2,"vote_count":2531}"""
+        val teenTitans = """{"id":604,"name":"Teen Titans","first_air_date":"2003-07-19","poster_path":"/tt.jpg","genre_ids":[16,10759,10765],"vote_average":8.2,"vote_count":1800}"""
+        val thunderCats = """{"id":39269,"name":"ThunderCats","first_air_date":"2011-07-29","poster_path":"/tc.jpg","genre_ids":[16,10759,10765],"vote_average":7.9,"vote_count":600}"""
+        val server = LocalHttpServer { _, path, _, _ ->
+            when {
+                path == "/v1/title/tt0417299" -> jsonResp("""{"title":{"id":"tt0417299","media":"tv","tmdbId":246,"title":"Avatar: The Last Airbender"}}""")
+                path.startsWith("/v1/neighbors/tv:246") -> jsonResp(
+                    """
+                    {
+                      "neighbors": [
+                        {"id":"tt1695360","media":"tv","tmdbId":33880,"imdbId":"tt1695360","title":"The Legend of Korra","releaseDate":"2012-04-14","posterPath":"/korra.jpg","genreIds":[16,10759,10765],"score":837,"scores":{"tmdb":{"r":8.22,"v":2531}},"sim":601,"why":["Creator: Michael Dante DiMartino"]},
+                        {"id":"tt35854736","media":"tv","tmdbId":284833,"imdbId":"tt35854736","title":"Avatar: Seven Havens","releaseDate":"2026-10-09","posterPath":"/sh.jpg","genreIds":[16,10759,10765,10751],"score":774,"scores":{"tmdb":{"r":8.8,"v":220}},"sim":530,"why":["Creator: Michael Dante DiMartino","Creator: Bryan Konietzko"]},
+                        {"id":"tt9018736","media":"tv","tmdbId":82452,"imdbId":"tt9018736","title":"Avatar: The Last Airbender","releaseDate":"2024-02-22","posterPath":"/av24.jpg","genreIds":[10759,10765,18,10751],"score":709,"scores":{"tmdb":{"r":7.8,"v":1425}},"sim":335,"why":[]},
+                        {"id":"tt0009991","media":"tv","tmdbId":9991,"imdbId":"tt0009991","title":"Avatar: Unrelated Show","releaseDate":"2020-01-01","posterPath":"/un.jpg","genreIds":[16,10759,10765],"score":650,"scores":{"tmdb":{"r":6.5,"v":150}},"sim":210,"why":[]}
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+                path.startsWith("/tmdb/tv/246/videos") -> jsonResp("""{"results":[]}""")
+                path.startsWith("/tmdb/tv/246") -> jsonResp(
+                    """
+                    {
+                      "id":246,"name":"Avatar: The Last Airbender","first_air_date":"2005-02-21",
+                      "genres":[{"id":16},{"id":10759},{"id":10765}],
+                      "keywords":{"results":[{"id":779,"name":"martial arts"}]},
+                      "credits":{"crew":[]},
+                      "created_by":[{"id":1190517,"name":"Michael Dante DiMartino"}],
+                      "recommendations":{"results":[$korra,$teenTitans,$thunderCats]},
+                      "similar":{"results":[$korra,$teenTitans,$thunderCats]}
+                    }
+                    """.trimIndent(),
+                )
+                path.startsWith("/tmdb/person/1190517/tv_credits") -> jsonResp(
+                    """{"crew":[{"id":33880,"name":"The Legend of Korra","first_air_date":"2012-04-14","poster_path":"/korra.jpg","genre_ids":[16,10759,10765],"vote_average":8.2,"vote_count":2531,"job":"Creator"}]}""",
+                )
+                path.startsWith("/tmdb/discover/tv") -> jsonResp("""{"total_results":40,"results":[$korra,$teenTitans,$thunderCats]}""")
+                path.startsWith("/tmdb/tv/604/external_ids") -> jsonResp("""{"imdb_id":"tt0343314"}""")
+                path.startsWith("/tmdb/tv/39269/external_ids") -> jsonResp("""{"imdb_id":"tt1666278"}""")
+                else -> jsonResp("""{"error":"unexpected $path"}""", 404)
+            }
+        }
+        server.use { srv ->
+            val disk = VeraDiskCache(tmp.newFolder("rev186-disk"))
+            val settings = { PluginSettings(tmdbKey = "k") }
+            val catalog = VeraCatalogClient(
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}",
+                clientOverride = OkHttpClient(),
+            )
+            val tmdb = VeraTmdbClient(
+                settings = settings,
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}/tmdb",
+                clientOverride = OkHttpClient(),
+            )
+            val moreLike = VeraMoreLikeEngine(
+                settings = settings,
+                tmdb = tmdb,
+                franchises = VeraFranchiseResolver(catalog = catalog),
+                catalog = catalog,
+            )
+            assertNotNull(catalog.fetchTitleIntel("tt0417299"))
+            val raw = moreLike.moreRaw("series", "tt0417299")
+            assertTrue(raw.complete)
+            // Same-creator + same-stem sequel (Avatar: Seven Havens) forms a Collection shelf above More Like This and is excluded from More Like This.
+            val col = raw.collection
+            assertNotNull(col)
+            assertEquals(listOf("tt0417299", "tt35854736"), col!!.items.map { it.id })
+            val ids = raw.candidates.map { it.id }
+            assertEquals("Korra #1", "tt1695360", ids[0])
+            assertFalse("Seven Havens lives in Collection, not duplicated in More Like This", "tt35854736" in ids)
+            assertTrue("Avatar 2024 remake included ahead of unrelated same-stem show", ids.indexOf("tt9018736") in 0 until ids.indexOf("tt0009991"))
+        }
+    }
+
+    @Test
+    fun `catalog-first franchise serves keyless collections and marks 503 incomplete`() = runBlocking {
+        var mode = "ok"
+        val server = LocalHttpServer { _, path, _, _ ->
+            when {
+                path.startsWith("/v1/franchise/tt35854736") -> when (mode) {
+                    "503" -> jsonResp("""{"error":"unavailable"}""", 503)
+                    "404" -> jsonResp("""{"error":"Franchise not found"}""", 404)
+                    else -> jsonResp(
+                        """{"schemaVersion":1,"collectionId":"tvdb:8116","name":"Avatar: The Last Airbender Franchise","items":[
+                          {"id":"tt0417299","imdbId":"tt0417299","media":"tv","type":"series","tmdbId":246,"title":"Avatar: The Last Airbender","year":2005,"releaseDate":"2005-02-21","posterPath":"/atla.jpg"},
+                          {"id":"tt1695360","imdbId":"tt1695360","media":"tv","type":"series","tmdbId":33880,"title":"The Legend of Korra","year":2012,"releaseDate":"2012-04-14","posterPath":"/korra.jpg"},
+                          {"id":"tt35854736","imdbId":"tt35854736","media":"tv","type":"series","tmdbId":284833,"title":"Avatar: Seven Havens","year":2026,"releaseDate":"2026-10-09","posterPath":"/sh.jpg","stub":true}
+                        ]}""",
+                    )
+                }
+                path.startsWith("/v1/neighbors/") -> jsonResp("""{"neighbors":[]}""")
+                path.startsWith("/tmdb/find/tt35854736") -> jsonResp("""{"tv_results":[{"id":284833}],"movie_results":[]}""")
+                path.startsWith("/tmdb/tv/284833/videos") -> jsonResp("""{"results":[]}""")
+                path.startsWith("/tmdb/tv/284833") -> jsonResp(
+                    """{"id":284833,"name":"Avatar: Seven Havens","first_air_date":"2026-10-09","poster_path":"/sh.jpg","genres":[{"id":16}],"created_by":[],
+                      "keywords":{"results":[]},"credits":{"crew":[]},
+                      "recommendations":{"results":[{"id":33880,"name":"The Legend of Korra","first_air_date":"2012-04-14","poster_path":"/korra.jpg","genre_ids":[16],"vote_count":2000,"vote_average":8.0}]},
+                      "similar":{"results":[]}}""",
+                )
+                path.startsWith("/tmdb/tv/33880/external_ids") -> jsonResp("""{"imdb_id":"tt1695360"}""")
+                else -> jsonResp("""{"error":"not found $path"}""", 404)
+            }
+        }
+        server.use { srv ->
+            val disk = VeraDiskCache(tmp.newFolder("cat-fr-disk"))
+            val settings = { PluginSettings(tmdbKey = "k", tvdbKey = "") }
+            val catalog = VeraCatalogClient(
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}",
+                clientOverride = OkHttpClient(),
+            )
+            val tmdb = VeraTmdbClient(
+                settings = settings,
+                diskCache = disk,
+                baseUrl = "http://127.0.0.1:${srv.port}/tmdb",
+                imageBase = "https://img.test/t/p",
+                clientOverride = OkHttpClient(),
+            )
+            val moreLike = VeraMoreLikeEngine(
+                settings = settings,
+                tmdb = tmdb,
+                franchises = VeraFranchiseResolver(catalog = catalog, imageBase = "https://img.test/t/p"),
+                catalog = catalog,
+            )
+
+            // 1. Keyless (no TVDB key) hit from /v1/franchise/tt35854736
+            val hit = moreLike.moreRaw("series", "tt35854736")
+            assertTrue(hit.complete)
+            assertEquals("Avatar: The Last Airbender Franchise", hit.collection?.name)
+            assertEquals(listOf("tt0417299", "tt1695360", "tt35854736"), hit.collection?.items?.map { it.id })
+            assertFalse(hit.candidates.any { it.id == "tt1695360" })
+
+            // 2. Transient 503 marks incomplete so retry succeeds when catalog recovers
+            tmdb.clearMemory()
+            moreLike.clearMemory()
+            com.notdxbi.dxbi.tv.diagnostics.VeraHttp.evictApiCache()
+            mode = "503"
+            val degraded = moreLike.moreRaw("series", "tt35854736")
+            assertFalse("503 franchise failure must mark incomplete", degraded.complete)
+
+            // 3. 404 miss falls back cleanly with complete = true
+            tmdb.clearMemory()
+            moreLike.clearMemory()
+            catalog.clearMemory()
+            com.notdxbi.dxbi.tv.diagnostics.VeraHttp.evictApiCache()
+            mode = "404"
+            val missed = moreLike.moreRaw("series", "tt35854736")
+            assertTrue(missed.complete)
+            assertNull(missed.collection)
+        }
+    }
+
+    @Test
+    fun `fetchNeighbors and fetchFranchise enforce includeAdult query, kidsSafe and maxAge precedence, cache bypass, and isAdult propagation`() = runBlocking {
+        val seenPolicies = CopyOnWriteArrayList<Pair<String, com.notdxbi.dxbi.tv.diagnostics.VeraHttp.VeraCachePolicy?>>()
+        val server = LocalHttpServer { _, path, _, _ ->
+            val cacheHeaders = mapOf("Content-Type" to "application/json", "Cache-Control" to "public, max-age=1800")
+            when {
+                path.startsWith("/v1/neighbors/movie:550") -> Triple(
+                    200,
+                    cacheHeaders,
+                    """
+                    {
+                      "neighbors": [
+                        {"tmdbId":807,"media":"movie","imdbId":"tt0114369","title":"Se7en","releaseDate":"1995-09-22","posterPath":"/s.jpg","genreIds":[80,53],"score":840,"sim":900,"isAdult":false},
+                        {"tmdbId":99918,"media":"movie","imdbId":"tt0099918","title":"Adult Neighbor","releaseDate":"2001-01-01","posterPath":"/a.jpg","genreIds":[18],"score":710,"sim":750,"isAdult":true}
+                      ]
+                    }
+                    """.trimIndent().toByteArray(Charsets.UTF_8),
+                )
+                path.startsWith("/v1/franchise/tt0137523") -> Triple(
+                    200,
+                    cacheHeaders,
+                    """
+                    {
+                      "collectionId": "col:550",
+                      "name": "Test Franchise",
+                      "items": [
+                        {"id":"tt0137523","imdbId":"tt0137523","media":"movie","type":"movie","tmdbId":550,"title":"Regular Entry","year":1999,"isAdult":false},
+                        {"id":"tt0099918","imdbId":"tt0099918","media":"movie","type":"movie","tmdbId":99918,"title":"Adult Entry","year":2001,"isAdult":true}
+                      ]
+                    }
+                    """.trimIndent().toByteArray(Charsets.UTF_8),
+                )
+                else -> jsonResp("""{"error":"unexpected $path"}""", 404)
+            }
+        }
+        server.use { srv ->
+            val okCache = okhttp3.Cache(tmp.newFolder("adult-ok-cache"), 4L * 1024 * 1024)
+            val httpClient = OkHttpClient.Builder()
+                .cache(okCache)
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val fullPath = req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
+                    seenPolicies += fullPath to req.tag(com.notdxbi.dxbi.tv.diagnostics.VeraHttp.VeraCachePolicy::class.java)
+                    chain.proceed(req)
+                }
+                .build()
+            try {
+                val client = VeraCatalogClient(
+                    diskCache = VeraDiskCache(tmp.newFolder("adult-cat-disk")),
+                    baseUrl = "http://127.0.0.1:${srv.port}",
+                    clientOverride = httpClient,
+                )
+
+                // 1. Default omits includeAdult and keeps standard 1800s cache policy
+                val nbDefault = client.fetchNeighbors("movie", 550, limit = 18)
+                assertFalse(nbDefault.failed)
+                assertEquals(2, nbDefault.items.size)
+                assertEquals("/v1/neighbors/movie:550?limit=18&media=movie", srv.recorded.last().path)
+                assertEquals(1800, seenPolicies.last().second?.maxAgeSeconds)
+                assertFalse("non-adult neighbor maps adult=false", nbDefault.items[0].toTmdbRow().getBoolean("adult"))
+                assertTrue("adult neighbor maps adult=true", nbDefault.items[1].isAdult)
+                assertTrue("CatalogNeighbor.toTmdbRow propagates isAdult into adult", nbDefault.items[1].toTmdbRow().getBoolean("adult"))
+
+                val frDefault = client.fetchFranchise("tt0137523")
+                assertFalse(frDefault.failed)
+                assertEquals("/v1/franchise/tt0137523", srv.recorded.last().path)
+                assertEquals(1800, seenPolicies.last().second?.maxAgeSeconds)
+                assertFalse(frDefault.items[0].isAdult)
+                assertTrue(frDefault.items[1].isAdult)
+
+                // 2. includeAdult = true appends includeAdult=1, uses maxAgeSeconds=0, and bypasses disk cache
+                val beforeNbAdult = srv.recorded.size
+                assertFalse(client.fetchNeighbors("movie", 550, limit = 18, includeAdult = true).failed)
+                assertEquals("/v1/neighbors/movie:550?limit=18&media=movie&includeAdult=1", srv.recorded.last().path)
+                assertEquals(0, seenPolicies.last().second?.maxAgeSeconds)
+                assertEquals(0, seenPolicies.last().second?.staleOnErrorSeconds)
+                assertFalse(client.fetchNeighbors("movie", 550, limit = 18, includeAdult = true).failed)
+                assertEquals("includeAdult neighbor fetch must bypass disk cache on repeat call", beforeNbAdult + 2, srv.recorded.size)
+
+                val beforeFrAdult = srv.recorded.size
+                assertFalse(client.fetchFranchise("tt0137523", includeAdult = true).failed)
+                assertEquals("/v1/franchise/tt0137523?includeAdult=1", srv.recorded.last().path)
+                assertEquals(0, seenPolicies.last().second?.maxAgeSeconds)
+                assertEquals(0, seenPolicies.last().second?.staleOnErrorSeconds)
+                assertFalse(client.fetchFranchise("tt0137523", includeAdult = true).failed)
+                assertEquals("includeAdult franchise fetch must bypass disk cache on repeat call", beforeFrAdult + 2, srv.recorded.size)
+
+                // 3. kidsSafe = true strips includeAdult even when includeAdult = true
+                assertFalse(client.fetchNeighbors("movie", 550, limit = 18, kidsSafe = true, includeAdult = true).failed)
+                val nbKidsPath = srv.recorded.last().path
+                assertTrue("kidsSafe query present", nbKidsPath.contains("kidsSafe=1"))
+                assertFalse("kidsSafe strips includeAdult on neighbors", nbKidsPath.contains("includeAdult"))
+                assertEquals(0, seenPolicies.last().second?.maxAgeSeconds)
+
+                assertFalse(client.fetchFranchise("tt0137523", kidsSafe = true, includeAdult = true).failed)
+                val frKidsPath = srv.recorded.last().path
+                assertTrue("kidsSafe query present", frKidsPath.contains("kidsSafe=1"))
+                assertFalse("kidsSafe strips includeAdult on franchise", frKidsPath.contains("includeAdult"))
+                assertEquals(0, seenPolicies.last().second?.maxAgeSeconds)
+
+                // 4. maxAge = 18 strips includeAdult even when includeAdult = true
+                assertFalse(client.fetchNeighbors("movie", 550, limit = 18, maxAge = 18, includeAdult = true).failed)
+                val nbAgePath = srv.recorded.last().path
+                assertTrue("maxAge query present", nbAgePath.contains("maxAge=18"))
+                assertFalse("maxAge strips includeAdult on neighbors", nbAgePath.contains("includeAdult"))
+                assertEquals(0, seenPolicies.last().second?.maxAgeSeconds)
+
+                assertFalse(client.fetchFranchise("tt0137523", maxAge = 18, includeAdult = true).failed)
+                val frAgePath = srv.recorded.last().path
+                assertTrue("maxAge query present", frAgePath.contains("maxAge=18"))
+                assertFalse("maxAge strips includeAdult on franchise", frAgePath.contains("includeAdult"))
+                assertEquals(0, seenPolicies.last().second?.maxAgeSeconds)
+            } finally {
+                okCache.close()
+            }
+        }
+    }
+}

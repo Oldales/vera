@@ -1,0 +1,10 @@
+{
+  "name": "vera-sync",
+  "type": "module",
+  "private": true,
+  "description": "Cloudflare Worker + D1 sync service for Vera",
+  "scripts": {
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "deploy:public": "wrangler d1 migrations apply DB --remote --env public && wrangler deploy --env public"
+  }
+}

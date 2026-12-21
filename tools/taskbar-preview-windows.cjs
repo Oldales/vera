@@ -38,6 +38,7 @@ app.whenReady().then(async () => {
         resizable: false, backgroundColor: "#00000000", title: "dx.bi preview regression test" });
     await win.loadURL("about:blank");
     Shell.setup(win);
+    Shell.onPageMessage({ type: 6, args: ["dxbi-warm", null] });
     win.show(); // Match the app: establish ownership/taskbar styles before revealing the window.
     await waitFor("mpv IPC", () => Shell.socket);
     const preview = Shell.taskbarPreview;

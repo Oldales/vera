@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+import { syncEnv } from "../sync-env.mjs";
+import { repoRoot as _veraRepoRoot } from "../repo.mjs";
+const root = (process.env.VERA_BUILD || _veraRepoRoot);
+describe("sync security and family compatibility", { skip: !root && "VERA_BUILD not set" }, () => {
+  async function fixture(fn) {
+    const { default: worker } = await import(pathToFileURL(resolve(root, "tools/profile-sync/worker.js")));
+    const { d1 } = await import(pathToFileURL(resolve(root, "tools/profile-sync/d1-sqlite.mjs")));
+    const env = syncEnv(d1()), saved = globalThis.fetch;
+    let revoked = false, calls = 0;
+    globalThis.fetch = async (url, init) => {
+      assert.equal(url, "https://api.strem.io/api/getUser"); calls++;
+      const key = JSON.parse(init.body).authKey;
+      const user = key === "parent" ? { _id: "family" } : key === "child" ? { _id: "kid", parent_id: "family" } : key === "other" ? { _id: "other" } : null;
+      return new Response(JSON.stringify(user && !revoked ? { result: user } : { error: "revoked or invalid" }));
+    };
+    const send = async (entries = [], key = "parent", extra = {}, raw, url = "https://sync.example/sync") => {
+      const r = await worker.fetch(new Request(url, { method: "POST", headers: { Authorization: "Stremio " + key, "Content-Type": "application/json" }, body: raw ?? JSON.stringify({ since: 0, entries }) }), { ...env, ...extra });
+      return { status: r.status, headers: r.headers, body: await r.json() };
+    };
+    try { await fn({ worker, env, send, revoke: () => { revoked = true; }, calls: () => calls }); } finally { globalThis.fetch = saved; }
+  }
+  const entry = (k, v, t = Date.now()) => ({ k, v, t });
+  test("a progress write that loses a race gets the winning device's value back", () => fixture(async ({ env, send }) => {
+    const db = env.DB, now = Date.now();
+    const key = "progress:viewer";
+    const winner = entry(key, { position: 200 }, now);
+    const reply = await send([entry(key, { position: 100 }, now - 1)], "parent", {
+      DB: { ...db, batch: async (writes) => {
+        assert.equal((await send([winner])).status, 200);
+        return db.batch(writes);
+      } },
+    });
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.body.entries, [winner]);
+  }));
+  test("a losing write cannot use quota or abort an unrelated write when a newer value wins the batch race", () => fixture(async ({ env, send }) => {
+    const db = env.DB, now = Date.now();
+    const put = (k, value) => db.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)")
+      .bind("family", k, now, JSON.stringify(value), now);
+    await db.batch([
+      ...Array.from({ length: 10 }, (_, i) => put("progress:fill" + i, "x".repeat(100000))),
+      put("progress:fill10", "x".repeat(30000)),
+    ]);
+    const winner = entry("progress:race", "new", now);
+    const independent = entry("progress:other", "keep", now);
+    const reply = await send([entry(winner.k, "x".repeat(10000), now - 1), independent], "parent", {
+      DB: { ...db, batch: async writes => {
+        assert.equal((await send([winner, entry("progress:concurrent", "x".repeat(15000), now)])).status, 200);
+        return db.batch(writes);
+      } },
+    });
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.body.entries.find(e => e.k === winner.k), winner);
+    assert.deepEqual((await send()).body.entries.find(e => e.k === independent.k), independent);
+  }));
+  test("a racing first settings insert retries the merge before charging quota for stale settings", () => fixture(async ({ env, send }) => {
+    const db = env.DB, now = Date.now();
+    const put = (k, length) => db.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)")
+      .bind("family", k, now, JSON.stringify("x".repeat(length)), now);
+    await db.batch([
+      ...Array.from({ length: 10 }, (_, i) => put("progress:fill" + i, 100000)),
+      put("progress:fill10", 30000),
+    ]);
+    const winner = entry("settings", { tmdbKey: { v: "new", at: 2 } }, now);
+    const sent = entry("settings", { tmdbKey: { v: "x".repeat(10000), at: 1 }, mdblistKey: { v: "keep", at: 1 } }, now - 1);
+    let raced = false;
+    const reply = await send([sent], "parent", {
+      DB: { ...db, batch: async writes => {
+        if (!raced) {
+          raced = true;
+          assert.equal((await send([winner, entry("progress:concurrent", "x".repeat(15000), now)])).status, 200);
+        }
+        return db.batch(writes);
+      } },
+    });
+    assert.equal(reply.status, 200);
+    const merged = { ...sent.v, ...winner.v };
+    assert.deepEqual(reply.body.entries.find(e => e.k === "settings").v, merged);
+    assert.deepEqual((await send()).body.entries.find(e => e.k === "settings").v, merged);
+  }));
+  test("writes superseded after the batch return the newer progress and settings", () => fixture(async ({ env, send }) => {
+    const db = env.DB, now = Date.now();
+    const progress = entry("progress:viewer", { position: 200 }, now);
+    const settings = entry("settings", { tmdbKey: { v: "newest", at: 3 } }, now);
+    const old = entry("settings", { mdblistKey: { v: "keep", at: 1 } }, now - 2);
+    assert.equal((await send([old])).status, 200);
+    const reply = await send([
+      entry(progress.k, { position: 100 }, now - 1),
+      entry("settings", { tmdbKey: { v: "older", at: 2 } }, now - 1),
+    ], "parent", {
+      DB: { ...db, batch: async (writes) => {
+        const result = await db.batch(writes);
+        assert.equal((await send([progress, settings])).status, 200);
+        return result;
+      } },
+    });
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.body.entries.find(e => e.k === progress.k), progress);
+    assert.deepEqual(reply.body.entries.find(e => e.k === settings.k).v, { ...old.v, ...settings.v });
+  }));
+  test("a losing write at quota returns the winner and saves the rest of the batch", () => fixture(async ({ env, send }) => {
+    const db = env.DB, now = Date.now();
+    assert.equal((await send(Array.from({ length: 10 }, (_, i) => entry("progress:v" + i, "x".repeat(100000), now - 2)))).status, 200);
+    const loser = entry("progress:episode", "x".repeat(40000), now - 1);
+    const other = entry("progress:other", "x".repeat(5000), now);
+    const winner = entry(loser.k, "newer", now);
+    let raced = false;
+    const reply = await send([loser, other], "parent", {
+      DB: { ...db, batch: async (writes) => {
+        if (!raced) {
+          raced = true;
+          assert.equal((await send([winner, entry("progress:extra", "x".repeat(6000), now)])).status, 200);
+        }
+        return db.batch(writes);
+      } },
+    });
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.body.entries.find(e => e.k === winner.k), winner);
+    assert.deepEqual((await send()).body.entries.find(e => e.k === other.k), other);
+  }));
+  test("new-client read-only sync uses one indexed delta query and no inventory scan", () => fixture(async ({ worker, env }) => {
+    const sql = [], db = env.DB;
+    env.DB = { ...db, prepare: text => { sql.push(text); return db.prepare(text); } };
+    const r = await worker.fetch(new Request("https://sync.example/sync", { method: "POST", headers: { Authorization: "Stremio parent" }, body: '{"entries":[],"since":0,"protocol":2}' }), env);
+    assert.equal(r.status, 200);
+    const entryQueries = sql.filter(q => /\bFROM entries\b/i.test(q));
+    assert.equal(entryQueries.length, 1);
+    assert.match(entryQueries[0], /WHERE account = \? AND s > \?/);
+    assert.equal(sql.length, 2, "one indexed entries delta query plus one throttled account_activity update");
+    assert.match(sql[1], /INSERT INTO account_activity/);
+  }));
+  test("family sharing and Vera parental PIN behavior preserved; another family stays isolated", () => fixture(async ({ send }) => {
+    assert.equal((await send([entry("settings", { tmdbKey: { v: "synthetic-shared", at: 1 } }), entry("parentPin", "synthetic-pin-hash")])).status, 200);
+    const child = await send([], "child");
+    assert.equal(child.body.entries.find(e => e.k === "settings").v.tmdbKey.v, "synthetic-shared");
+    assert.equal((await send([entry("parentPin", null, Date.now() + 1000)], "child")).status, 200);
+    assert.equal((await send()).body.entries.find(e => e.k === "parentPin").v, null);
+    assert.equal((await send([], "other")).body.entries.length, 0);
+  }));
+  test("logout is revalidated, never served from an old account cache", () => fixture(async ({ send, revoke, calls }) => {
+    assert.equal((await send()).status, 200); revoke(); assert.equal((await send()).status, 401); assert.equal(calls(), 2);
+  }));
+  test("HTTPS and private-response headers on success and error", () => fixture(async ({ send }) => {
+    for (const r of [await send(), await send([], "invalid")]) {
+      assert.equal(r.headers.get("cache-control"), "no-store"); assert.equal(r.headers.get("x-content-type-options"), "nosniff"); assert.match(r.headers.get("strict-transport-security"), /max-age/);
+    }
+    assert.equal((await send([], "parent", {}, undefined, "http://sync.example/sync")).status, 426);
+  }));
+  test("both rate-limit bindings required and backend failures fail closed", () => fixture(async ({ send }) => {
+    assert.equal((await send([], "parent", { IP_LIMIT: undefined })).status, 503);
+    assert.equal((await send([], "parent", { ACCOUNT_LIMIT: undefined })).status, 503);
+    const denied = await send([], "parent", { IP_LIMIT: { limit: async () => ({ success: false }) } });
+    assert.equal(denied.status, 429); assert.equal(denied.headers.get("retry-after"), "60");
+    assert.equal((await send([], "parent", { ACCOUNT_LIMIT: { limit: async () => { throw new Error("unavailable"); } } })).status, 503);
+  }));
+  test("future/nonnumeric nested revisions rejected before any write", () => fixture(async ({ env, send }) => {
+    for (const at of [1e99, -1, "4", null]) assert.equal((await send([entry("settings", { tmdbKey: { v: "x", at } })])).status, 400);
+    assert.equal(env.DB.dump().length, 0);
+  }));
+  test("unknown and prototype fields, duplicate keys and malformed bodies rejected", () => fixture(async ({ env, send }) => {
+    for (const settings of [{ evil: { v: "x", at: 1 } }, JSON.parse('{"__proto__":{"v":"x","at":1}}'), { tmdbKey: { v: "x", at: 1, extra: true } }]) assert.equal((await send([entry("settings", settings)])).status, 400);
+    assert.equal((await send([entry("parentPin", null), entry("parentPin", "x")])).status, 400);
+    for (const raw of ["{", "null", "[]", '{"entries":{}}']) assert.equal((await send([], "parent", {}, raw)).status, 400);
+    assert.equal(env.DB.dump().length, 0);
+  }));
+  test("merged value cap checked without partial writes", () => fixture(async ({ env, send }) => {
+    assert.equal((await send([entry("settings", { tmdbKey: { v: "a".repeat(60000), at: 1 } })])).status, 200);
+    const before = env.DB.dump();
+    assert.equal((await send([entry("parentPin", "do-not-save"), entry("settings", { mdblistKey: { v: "b".repeat(60000), at: 2 } })])).status, 413);
+    assert.deepEqual(env.DB.dump(), before);
+  }));
+  test("limits measure UTF-8 bytes, not string characters", () => fixture(async ({ env, send }) => {
+    assert.equal((await send([entry("avatarPhoto:main", "界".repeat(40000))])).status, 413); assert.equal(env.DB.dump().length, 0);
+  }));
+  test("transactional triggers prevent concurrent account quota bypass", () => fixture(async ({ env }) => {
+    const put = (k, size) => env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("quota", k, 1, "x".repeat(size), 1);
+    await env.DB.batch(Array.from({ length: 10 }, (_, i) => put("progress:v" + i, 95000)));
+    const results = await Promise.allSettled([env.DB.batch([put("progress:a", 90000)]), env.DB.batch([put("progress:b", 90000)])]);
+    assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+    assert.ok(env.DB.dump().reduce((n, r) => n + Buffer.byteLength(r.v), 0) <= 1048576);
+  }));
+  // (REV 106 review: the key was cut to 40 characters, and the page, matching it exactly, never set a long one aside)
+  test("the TVDB key syncs like the TMDB and MDBList keys: encrypted, and never replaced by plaintext after", () => fixture(async ({ send }) => {
+    const now = Date.now();
+    const envelope = { enc: 1, iv: "A".repeat(16), ciphertext: "B".repeat(40) };
+    const v2 = list => JSON.stringify({ since: 0, protocol: 2, entries: list });
+    assert.equal((await send([], "parent", {}, v2([entry("settings", { tvdbKey: { v: envelope, at: 1 } }, now - 2)]))).status, 200);
+    const back = await send([], "parent", {}, v2([entry("settings", { tvdbKey: { v: "plain-tvdb", at: 2 } }, now - 1)]));
+    assert.equal(back.status, 409);
+    // (a malformed envelope is refused like any bad field)
+    assert.equal((await send([], "other", {}, v2([entry("settings", { tvdbKey: { v: { enc: 1, iv: "x", ciphertext: "y" }, at: 3 } }, now)]))).status, 400);
+  }));
+  test("an unknown key is named in full, so the page can set it aside", () => fixture(async ({ send }) => {
+    const k = "newSection:" + "x".repeat(60);
+    const reply = await send([entry(k, 1)]);
+    assert.equal(reply.status, 400);
+    assert.equal(reply.body.error, "Not something dx.bi syncs: " + k);
+  }));
+  // (REV 106 review: a copy made from an older one than the account has is merged on the page, not written over it)
+  test("an entry made from an older revision (b) than stored is not written and comes back, however old", () => fixture(async ({ send }) => {
+    const now = Date.now();
+    const stored = entry("kidsAllow", ["movie:tt1"], now - 5000);
+    assert.equal((await send([stored])).status, 200);
+    // (its cursor past the stored row's time: it comes back all the same)
+    const stale = await send([], "parent", {}, JSON.stringify({ since: now + 120000, entries: [{ ...entry("kidsAllow", ["movie:tt2"], now), b: now - 9000 }] }));
+    assert.equal(stale.status, 200);
+    assert.deepEqual(stale.body.entries, [stored]);
+    const merged = await send([{ ...entry("kidsAllow", ["movie:tt1", "movie:tt2"], now + 1), b: stored.t }]);
+    assert.equal(merged.status, 200);
+    assert.deepEqual((await send()).body.entries.find(e => e.k === "kidsAllow").v, ["movie:tt1", "movie:tt2"]);
+    assert.equal((await send([{ ...entry("kidsAllow", [], now + 2), b: "x" }])).status, 400);
+  }));
+  test("quota failure rolls back the entire D1 batch", () => fixture(async ({ env }) => {
+    const put = k => env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("quota", k, 1, "x".repeat(100000), 1);
+    await assert.rejects(env.DB.batch(Array.from({ length: 11 }, (_, i) => put("progress:v" + i))), /VERA_SYNC_QUOTA/);
+    assert.equal(env.DB.dump().length, 0);
+  }));
+  test("a quota-sized sync can grow one row using space freed by another row in the same batch", () => fixture(async ({ env, send }) => {
+    const t = Date.now() - 1;
+    const put = (k, n) => env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)")
+      .bind("family", k, t, JSON.stringify("x".repeat(n)), t);
+    await env.DB.batch([
+      ...Array.from({ length: 10 }, (_, i) => put("progress:v" + i, 100000)),
+      put("progress:shrink", 40000),
+    ]);
+    const grow = entry("progress:grow", "y".repeat(20000), t + 1);
+    const shrink = entry("progress:shrink", "", t + 1);
+    assert.equal((await send([grow, shrink])).status, 200);
+    const reply = await send();
+    for (const value of [grow, shrink]) assert.deepEqual(reply.body.entries.find(e => e.k === value.k), value);
+  }));
+  test("missing quota migration blocks writes but read-only sync still works", () => fixture(async ({ env, send }) => {
+    env.DB.prepare("DROP TRIGGER vera_sync_insert_quota")._run();
+    assert.equal((await send([entry("parentPin", null)])).status, 503); assert.equal((await send()).status, 200);
+  }));
+  test("legacy poisoned setting revision can be repaired by an ordinary update", () => fixture(async ({ env, send }) => {
+    env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("family", "settings", 1, JSON.stringify({ tmdbKey: { v: "old", at: 1e99 } }), 1)._run();
+    assert.equal((await send([entry("settings", { tmdbKey: { v: "new", at: Date.now() } })])).status, 200);
+    assert.equal((await send()).body.entries.find(e => e.k === "settings").v.tmdbKey.v, "new");
+  }));
+  test("streamed request limit enforced even without Content-Length", () => fixture(async ({ send }) => {
+    assert.equal((await send([], "parent", {}, " ".repeat(1536 * 1024 + 1))).status, 413);
+  }));
+});

@@ -11,6 +11,86 @@ import androidx.media3.ui.PlayerView
 // (src/mobile) adds its native screens and its player's extras through these.
 
 /** What the phone app's part of the player can ask of [PlayerActivity] */
+data class Segment(
+    val type: String,
+    val start: Double,
+    val end: Double,
+)
+
+/**
+ * Vera: skip times that came after the player opened, merged in: per part (intro, recap, credits) the first times
+ * it got stay, except Stremio's skip gaps ([gapTypes], the parts that came [fromGaps]), which TheIntroDB's or
+ * AniSkip's replace whenever they answer (VeraSkipGaps.kt's order). The new list and the parts it took from
+ * [incoming]; null when nothing changes.
+ */
+internal fun veraMergeSkips(have: List<Segment>, gapTypes: Set<String>, incoming: List<Segment>, fromGaps: Boolean): Pair<List<Segment>, Set<String>>? {
+    val kept = have.map { it.type }.filter { fromGaps || it !in gapTypes }.toMutableSet()
+    val more = incoming.filter { it.type in setOf("intro", "recap", "credits") && kept.add(it.type) }
+    if (more.isEmpty()) return null
+    val types = more.map { it.type }.toSet()
+    return (have.filter { it.type !in types } + more).sortedBy { it.start } to types
+}
+
+/**
+ * Vera (REV 131): sanity-checks a skip segment against the media's known duration so bogus markers
+ * (e.g. end-of-file outro gaps, open-ended intros, >40% intros, first-half credits) never drive UI or handoff.
+ */
+internal fun veraValidSegment(seg: Segment, durationMs: Long): Boolean {
+    if (durationMs <= 0L) return false
+    val durSec = durationMs / 1000.0
+    if (!seg.start.isFinite() || seg.start < 0.0 || seg.start >= durSec) return false
+    if (!seg.end.isFinite()) return false
+    if (seg.end >= 0.0 && seg.end <= seg.start + 1.0) return false
+    if (seg.type == "intro" || seg.type == "recap") {
+        if (seg.end < 0.0 || seg.end >= durSec - 5.0 || (seg.end - seg.start) > durSec * 0.40) return false
+    } else if (seg.type == "credits" || seg.type == "preview") {
+        if (seg.start <= durSec * 0.50 || seg.start > durSec - 5.0) return false
+    }
+    return true
+}
+
+internal fun veraValidSegments(list: List<Segment>, durationMs: Long): List<Segment> =
+    if (durationMs <= 0L) emptyList() else list.filter { veraValidSegment(it, durationMs) }
+
+/**
+ * Vera (REV 140): a download closed in its credits, or in the 10 s before them, counts as finished, as the page's
+ * veraFinished does (dxbi-tv.js): a credits time only in the second half and 5 s or more before the end (REV 131),
+ * the slack at most 2% of the video and the close past half way (a short clip isn't watched at its start).
+ */
+internal fun veraClosedInCredits(positionMs: Long, durationMs: Long, creditsAtSec: Double): Boolean {
+    if (positionMs <= 0L || durationMs <= 0L || !(creditsAtSec > 0.0) || !creditsAtSec.isFinite()) return false
+    val c = creditsAtSec * 1000.0
+    return c > durationMs * 0.5 && c <= durationMs - 5000.0 && positionMs > durationMs * 0.5 &&
+        positionMs >= c - minOf(10_000.0, durationMs * 0.02)
+}
+
+/**
+ * Vera (REV 131): continuous fallback Up Next card window (ms before end) when credit times aren't known.
+ * Smoothly scales from the countdown length on short clips (30 s–2 min) up to [cardMs] by 10 min.
+ */
+internal fun veraUpNextCardWindowMs(durationMs: Long, cardMs: Long, countdownMs: Long): Long {
+    if (durationMs < 30_000L || cardMs <= 0L) return 0L
+    val durSec = durationMs / 1000.0
+    val cardSec = cardMs / 1000.0
+    val cdSec = (countdownMs / 1000.0).coerceAtLeast(0.0)
+    val winSec = minOf(cardSec, durSec / 3.0, cdSec + maxOf(0.0, (durSec - 120.0) / 12.0))
+    return (winSec * 1000.0).toLong()
+}
+
+data class LateSubtitle(
+    val url: String,
+    val lang: String,
+    val label: String,
+    val source: String = "addon",
+    val start: Boolean = false,
+)
+
+data class SelectedSubtitle(
+    val url: String,
+    val lang: String?,
+    val label: String?,
+)
+
 interface PlayerHost {
     val activity: PlayerActivity
     val playerView: PlayerView
@@ -21,22 +101,48 @@ interface PlayerHost {
     fun leaveParty()
     /** Closes the player ([positionMs]/[durationMs]: where another app left it, instead of this one) */
     fun finishWith(ended: Boolean = false, next: Boolean = false, positionMs: Long? = null, durationMs: Long? = null)
+    fun activeResolvedHint(uri: String): String? = null
+    fun consumeResolvedHint(uri: String): String? = null
+    fun activeExternalSubtitle(): SelectedSubtitle? = null
+    fun attachLateSubtitlesAndSelect(lang: String?, label: String?, url: String?, all: List<LateSubtitle> = emptyList()) {}
+    fun userSubtitleAction() {}
 }
 
-/** The phone app's part of the player: its controls, gestures, small window, lock screen and downloads */
+/** The flavor's part of the player: controls, gestures, small window, lock screen, downloads and playback hooks */
 @UnstableApi
 interface PlayerHooks {
+    /** True when playback reads from local phone storage rather than an online HTTP stream. */
+    val isLocal: Boolean get() = false
     /** Where the video comes from (a download plays from the phone) */
-    fun dataSource(online: DataSource.Factory): DataSource.Factory
-    fun controls(exo: ExoPlayer, sound: SoundMode, zoom: PictureZoom, accent: Int, hasNext: Boolean, showClock: Boolean): Controls
-    fun started(exo: ExoPlayer, controls: Controls)
-    /** A subtitle's id: where it came from, for the phone's subtitle menu */
-    fun subtitleId(source: String, index: Int): String
+    fun dataSource(online: DataSource.Factory): DataSource.Factory = online
+    fun controls(exo: ExoPlayer, sound: SoundMode, zoom: PictureZoom, accent: Int, hasNext: Boolean, showClock: Boolean): Controls? = null
+    fun started(exo: ExoPlayer, controls: Controls) {}
+    /** A subtitle's id: where it came from, for the subtitle menu */
+    fun subtitleId(source: String, index: Int): String? = null
     /** The video's shape, or playing or not, changed */
-    fun changed()
+    fun changed() {}
     /** Leaving the app (Home) */
-    fun leaving()
-    /** Where the video got to; true when it keeps that itself (a download), rather than the page */
-    fun keep(positionMs: Long, durationMs: Long, ended: Boolean): Boolean
-    fun release()
+    fun leaving() {}
+    /** PlayerActivity moved to STARTED with an active ExoPlayer. */
+    fun onActivityStart(exo: ExoPlayer) {}
+    /** PlayerActivity moved to STOPPED (Home / screensaver). */
+    fun onActivityStop() {}
+    /** Where the video got to; true when it keeps that itself (a download), rather than the page. [creditsAt]: where
+     *  the credits start (seconds, 0 unknown): closed past them is finished */
+    fun keep(positionMs: Long, durationMs: Long, ended: Boolean, creditsAt: Double = 0.0, closing: Boolean = false, atZero: Boolean = false): Boolean = false
+    fun release() {}
+
+    // Vera (REV 88, VeraPlayback.kt): the stream's client, the player's buffers and retries,
+    // a lost connection waited for, and how the playback went
+    fun http(builder: okhttp3.OkHttpClient.Builder): okhttp3.OkHttpClient = builder.build()
+    fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) {}
+    /** True when the hook deals with [error] itself; [close] closes as the player would have */
+    fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean = false
+    fun failureStats(): Map<String, Any>? = null
+    fun bandwidthFailed(): Boolean = false
+    fun closing(positionMs: Long, durationMs: Long) {}
+    /** Vera: the player rebuilds its video at the same place (a subtitle that came later): not a stall */
+    fun reloading() {}
+    /** Waiting for the network: a watch party hears it as buffering */
+    val waiting: Boolean get() = false
 }

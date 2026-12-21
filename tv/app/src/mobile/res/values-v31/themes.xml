@@ -1,0 +1,7 @@
+<resources>
+    <!-- Lumi at rest on the app's ground, where the launch intro's first frame has him (VeraLaunchIntro.kt) -->
+    <style name="Theme.Vera.Phone" parent="Theme.Dxbi">
+        <item name="android:windowSplashScreenBackground">@color/background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/vera_splash_lumi</item>
+    </style>
+</resources>

@@ -16,19 +16,33 @@ enum Updates {
     }
 
     /** The repository it was built from (the Info.plist's, set by the build) */
-    static let repo: String = Bundle.main.object(forInfoDictionaryKey: "DxbiUpdateRepo") as? String ?? "notdxbi/dxbi-stremio"
-    private static let asset = "dxbi.ipa"
+    static let repo: String = {
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "DxbiUpdateRepo") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (raw?.isEmpty == false) ? raw! : "Oldales/vera"
+    }()
+    private static let asset = "Vera-iOS.ipa"
+    // Vera: releases are in a private repository, read with a read-only token the app carries
+    // (vera-update-token in the app, added when the release is made). It looks at most once a day.
+    private static let token: String? = Bundle.main.url(forResource: "vera-update-token", withExtension: nil)
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) }?.trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func veraDue() -> Bool {
+        let last = defaults.double(forKey: "vera.lastCheck")
+        let age = Date().timeIntervalSince1970 - last
+        return last == 0 || age < 0 || age >= 24 * 60 * 60
+    }
     private static let recheck: TimeInterval = 6 * 60 * 60
     private static var lastCheck: Date = .distantPast
     private static let defaults = UserDefaults.standard
 
     /** A newer release to offer, or nil (none, offline, or skipped) */
-    static func check() async -> Release? {
-        guard Date().timeIntervalSince(lastCheck) > recheck, !repo.isEmpty, repo.contains("/") else { return nil }
+    static func check(onFailure: @MainActor () -> Void) async -> Release? {
+        guard Date().timeIntervalSince(lastCheck) > recheck, veraDue(), !repo.isEmpty, repo.contains("/") else { return nil }
         lastCheck = Date()
         var found = await fromApi()
         if found == nil { found = await fromPage() }
-        guard let found else { return nil }
+        guard let found else { onFailure(); return nil }
+        defaults.set(Date().timeIntervalSince1970, forKey: "vera.lastCheck")
         guard isNewer(found.version, than: Page.version), defaults.string(forKey: "update.skipped") != found.version else { return nil }
         return found
     }
@@ -40,11 +54,21 @@ enum Updates {
         guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else { return nil }
         var request = URLRequest(url: url)
         request.setValue("dxbi-ios", forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
+        let authToken = (token?.isEmpty == false) ? token : nil
+        if let authToken { request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
+        guard var (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
+        var status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if authToken != nil, status == 401 || status == 403 {
+            var publicRequest = URLRequest(url: url)
+            publicRequest.setValue("dxbi-ios", forHTTPHeaderField: "User-Agent")
+            guard let retry = try? await URLSession.shared.data(for: publicRequest) else { return nil }
+            (data, response) = retry
+            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        }
+        guard status == 200,
               let o = (try? JSONSerialization.jsonObject(with: data)) as? JSON,
               o.objects("assets").contains(where: { $0.string("name") == asset && ($0.text("state") ?? "uploaded") == "uploaded" }),
-              let page = URL(string: o.string("html_url")) else { return nil }
+              let page = URL(string: o.string("html_url")), page.scheme == "https" else { return nil }
         return Release(version: o.string("tag_name").replacingOccurrences(of: "v", with: ""), page: page)
     }
 
@@ -53,7 +77,11 @@ enum Updates {
         guard let latest = URL(string: "https://github.com/\(repo)/releases/latest") else { return nil }
         var head = URLRequest(url: latest)
         head.httpMethod = "HEAD"
-        guard let (_, response) = try? await URLSession.shared.data(for: head), let page = response.url,
+        guard let (_, response) = try? await URLSession.shared.data(for: head),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let page = response.url,
+              page.scheme == "https", page.host == "github.com",
+              page.path.hasPrefix("/\(repo)/releases/tag/"),
               let tag = page.pathComponents.last, tag.hasPrefix("v"),
               let file = URL(string: "https://github.com/\(repo)/releases/download/\(tag)/\(asset)") else { return nil }
         var probe = URLRequest(url: file)

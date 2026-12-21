@@ -1,0 +1,108 @@
+/* Vera TV2: Library (Step 6) — 1280x720 CSS px (1920x1080 ÷ 1.5) */
+html.vera-tv2.vera-tv2-on-lib #app [class*="library-container"] [class*="library-content"] {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+html.vera-tv2.vera-tv2-on-lib #app [class*="main-nav-bars-container"] > nav[class*="horizontal-nav-bar"] {
+  background: var(--tv2-bg) !important;
+  box-shadow: 0 1px 0 var(--tv2-line) !important;
+  z-index: 90010 !important;
+}
+html.vera-tv2.vera-tv2-on-lib #app [class*="main-nav-bars-container"] > nav[class*="vertical-nav-bar"] {
+  z-index: 90011 !important;
+}
+
+.vera-tv2-lib {
+  position: fixed;
+  inset: 61px 0 0 0;
+  z-index: 90000;
+  background: var(--tv2-bg);
+  color: var(--tv2-text);
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.vera-tv2-lib .vera-tv2-dh {
+  flex: none;
+  padding: 18px 64px 10px 51px;
+  background: var(--tv2-bg);
+  z-index: 6;
+}
+.vera-tv2-vs2 {
+  flex: 0 1 306px;
+  min-width: 0;
+  margin-left: 10px;
+  font-weight: 500;
+  color: #e4e4e7;
+}
+.vera-tv2-vs2 .libq {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  flex: 1;
+  text-align: left;
+}
+.vera-tv2-lib-gridwrap {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px 51px 40px 51px;
+  scrollbar-width: none;
+}
+.vera-tv2-lib-gridwrap::-webkit-scrollbar {
+  display: none;
+}
+.vera-tv2-entry {
+  padding: 12px 16px;
+  margin: 10px 0 14px;
+  background: #111114;
+  border: 1px solid var(--tv2-line2);
+  border-radius: 8px;
+  min-height: 44px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.vera-tv2-entry:empty::before {
+  content: attr(data-placeholder);
+  color: var(--tv2-t2);
+  font-weight: 400;
+}
+.vera-tv2-kb {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.vera-tv2-key {
+  height: 42px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--tv2-surface);
+  color: var(--tv2-text);
+  font: 600 15px/1 Inter, system-ui, sans-serif;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 8px;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.14s, color 0.14s, transform 0.14s var(--tv2-out);
+}
+.vera-tv2-key svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+.vera-tv2-key.w2 { grid-column: span 2; }
+.vera-tv2-key.w3 { grid-column: span 3; }
+.vera-tv2-key:focus {
+  background: #ffffff;
+  color: #000000;
+  transform: scale(1.06);
+}

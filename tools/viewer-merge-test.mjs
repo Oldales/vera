@@ -19,6 +19,7 @@ function setup(data, viewerCount = 2) {
   const noop = { apply() {}, load() {}, reset() {}, switched() { calls.push("switched"); } };
   const local = new Map([["profile", JSON.stringify({ auth: { key: "k", user: { _id: "u1" } } })]]);
   return vm.runInNewContext(code + "\n({ SYNCED, syncMerge, cloudSync })", {
+    SYNC_ENDPOINT: "https://sync.example.test/sync",
     store, settings: { profileSync: true }, stats: noop, restrict: noop, viewerLibrary: noop, hero: noop,
     whoIsWatching: {}, scheduleSync() {}, log() {}, Date, JSON, Object, Number, Math, Set, Array, String, setTimeout, clearTimeout,
     viewers: { list: () => ({ list: Array.from({ length: viewerCount }, (_, i) => ({ id: "v" + i })) }) },
@@ -48,13 +49,19 @@ r = plain(syncMerge.viewers({ list: [{ id: "main", name: "Dad" }, { id: "a", nam
 assert.deepEqual(r.value.list.map((v) => v.id), ["main", "b", "a"], "new viewers from both devices stay, first viewer stays first");
 console.log("PASS removals stick, additions from both sides stay, first viewer stays first");
 
-assert.deepEqual(plain(syncMerge.owners({ tt1: ["main"], tt2: ["vb"] }, { tt1: ["va"], tt3: ["va"] }, true, { vb: "va" })), { tt1: ["va"], tt2: ["va"], tt3: ["va"] });
-assert.deepEqual(plain(syncMerge.owners({ tt1: [] }, { tt1: ["va"] }, false)), { tt1: [] }, "a newer release wins");
+// Vera (REV 195): with no base yet (the first exchange) both copies' owners of a title stay; before, the newer copy
+// won the title and an owner saved on the other device was lost
+assert.deepEqual(plain(syncMerge.owners({ tt1: ["main"], tt2: ["vb"] }, { tt1: ["va"], tt3: ["va"] }, true, { vb: "va" })), { tt1: ["va", "main"], tt2: ["va"], tt3: ["va"] });
+// against the copy both came from, an owner taken off on one device stays off and one added on the other stays
+assert.deepEqual(plain(syncMerge.owners({ tt1: ["main"] }, { tt1: ["va"] }, true, {}, { tt1: ["main"] })), { tt1: ["va"] }, "main taken off there");
+assert.deepEqual(plain(syncMerge.owners({ tt1: [] }, { tt1: ["va"] }, false, {}, { tt1: ["va"] })), { tt1: [] }, "va taken off here stays off");
+assert.deepEqual(plain(syncMerge.owners({ tt1: ["va"] }, { tt1: ["va", "main"] }, false, {}, { tt1: ["va"] })), { tt1: ["va", "main"] }, "main added there stays");
 assert.deepEqual(plain(syncMerge.latest({ a: 5, b: 1 }, { a: 2, c: 3 })), { a: 5, b: 1, c: 3 });
 console.log("PASS owners merge title by title; dismissals keep the latest");
 
 assert.ok(SYNCED.test("viewers") && SYNCED.test("hidden:va") && SYNCED.test("homeLayout:main") && SYNCED.test("cwDismissed:va"));
-for (const k of ["parentPin", "stats:va", "playback:va", "tune:va", "meta:tt1"]) assert.ok(!SYNCED.test(k), k);
+for (const k of ["stats:va", "playback:va", "tune:va", "meta:tt1"]) assert.ok(!SYNCED.test(k), k);
+assert.ok(SYNCED.test("parentPin") && SYNCED.test("avatarPhoto:va"), "Vera: the parental PIN and profile photos sync");
 console.log("PASS only what's meant to leave the device can");
 
 // The bug itself: the PC has never heard of the title; the sync says it's Mum's and moves her data
@@ -101,9 +108,12 @@ assert.equal(quiet.cloudSync.dirty.size, 0, "nothing goes back");
 assert.equal(settled.viewers.t, 30);
 console.log("PASS a merged result is sent back once; a settled one starts nothing");
 
+// Vera: signed in, a device with one viewer syncs (vera/patch.mjs section 16); signed out, it sends nothing
 const single = setup({}, 1);
+assert.equal(single.cloudSync.on(), true, "Vera: one viewer, signed in: syncs");
+single.cloudSync.local("profile", null);
 single.cloudSync.changed("viewers");
 assert.equal(single.cloudSync.on(), false);
-assert.equal(single.cloudSync.dirty.size, 0, "one viewer: nothing leaves the device");
-console.log("PASS a device with one viewer sends nothing");
+assert.equal(single.cloudSync.dirty.size, 0, "one viewer, signed out: nothing leaves the device");
+console.log("PASS a device with one viewer sends nothing until it's signed in (Vera)");
 process.exit(0);

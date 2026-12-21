@@ -1,0 +1,230 @@
+name: Sync Vera Catalog Index
+
+on:
+  schedule:
+    # Weekly full rebuild: Sunday 06:00 UTC
+    - cron: "0 6 * * 0"
+    # Daily fast trending/new-releases patch: Mon-Sat 07:00 UTC
+    - cron: "0 7 * * 1-6"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Sync mode: full, daily, or dry-run"
+        required: true
+        default: "dry-run"
+        type: choice
+        options:
+          - dry-run
+          - daily
+          - full
+      max_hydrate:
+        description: "Max uncached TMDB details to hydrate this run (0 = unlimited; e.g. 10000 for resumable backfill)"
+        required: false
+        default: "0"
+        type: string
+      limit:
+        description: "Optional candidate cap for testing (0 = unlimited)"
+        required: false
+        default: "0"
+        type: string
+      max_d1_writes:
+        description: "Optional D1 rows-written budget per run (0 = default 80000; e.g. 3000000 to drain pending queue on Workers Paid)"
+        required: false
+        default: "0"
+        type: string
+
+concurrency:
+  group: vera-catalog-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+      D1_DB_NAME: vera-catalog
+      R2_BUCKET: vera-catalog-blobs
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Determine mode
+        id: cfg
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_MAX_HYDRATE: ${{ inputs.max_hydrate }}
+          INPUT_LIMIT: ${{ inputs.limit }}
+          INPUT_MAX_D1_WRITES: ${{ inputs.max_d1_writes }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            MODE="$INPUT_MODE"
+            MAX_HYDRATE="$INPUT_MAX_HYDRATE"
+            LIMIT="$INPUT_LIMIT"
+            MAX_D1_WRITES="$INPUT_MAX_D1_WRITES"
+          elif [ "$SCHEDULE_CRON" = "0 6 * * 0" ]; then
+            MODE="full"
+            MAX_HYDRATE="0"
+            LIMIT="0"
+            MAX_D1_WRITES="0"
+          else
+            MODE="daily"
+            MAX_HYDRATE="0"
+            LIMIT="0"
+            MAX_D1_WRITES="0"
+          fi
+          case "$MODE" in
+            dry-run|daily|full) ;;
+            *) echo "Invalid mode: $MODE" >&2; exit 1 ;;
+          esac
+          [[ "$MAX_HYDRATE" =~ ^[0-9]+$ ]] || { echo "Invalid max_hydrate: $MAX_HYDRATE" >&2; exit 1; }
+          [[ "$LIMIT" =~ ^[0-9]+$ ]] || { echo "Invalid limit: $LIMIT" >&2; exit 1; }
+          [[ "$MAX_D1_WRITES" =~ ^[0-9]+$ ]] || { echo "Invalid max_d1_writes: $MAX_D1_WRITES" >&2; exit 1; }
+          DRY_RUN="false"
+          if [ "$MODE" = "dry-run" ]; then
+            DRY_RUN="true"
+            MODE="full"
+          elif [ "$MODE" = "full" ] && [ "$LIMIT" != "0" ]; then
+            echo "FATAL: --limit is only allowed on dry-run (never mutate prod D1/R2 with a limited subset)" >&2
+            exit 1
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+          echo "max_hydrate=$MAX_HYDRATE" >> "$GITHUB_OUTPUT"
+          echo "limit=$LIMIT" >> "$GITHUB_OUTPUT"
+          echo "max_d1_writes=$MAX_D1_WRITES" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Lean 4 spec parity tests & unit suites before build
+        run: |
+          node --test "tools/catalog-builder/test/*.test.mjs"
+          node --test "tools/catalog-worker/test/*.test.mjs"
+
+      - name: Download persistent caches & previous hashes from R2
+        if: steps.cfg.outputs.dry_run != 'true'
+        shell: bash
+        env:
+          SYNC_MODE: ${{ steps.cfg.outputs.mode }}
+        run: |
+          set -euo pipefail
+          mkdir -p .catalog-cache
+          fetch_r2() {
+            local key="$1" dest="$2" required="$3"
+            local out rc=0
+            out=$(npx wrangler@4.154.0 r2 object get "$R2_BUCKET/$key" --file "$dest" --remote 2>&1) || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              if [ "$required" = "true" ]; then
+                echo "FATAL: required R2 object $key failed (rc=$rc): $out" >&2
+                exit 1
+              elif echo "$out" | grep -qiE "specified key does not exist|NoSuchKey|404"; then
+                echo "R2 object $key does not exist yet (first seed)."
+              else
+                echo "FATAL: R2 fetch error for $key (rc=$rc): $out" >&2
+                exit 1
+              fi
+            fi
+          }
+          REQ_DAILY="false"
+          if [ "$SYNC_MODE" = "daily" ]; then REQ_DAILY="true"; fi
+          fetch_r2 "cache/tmdb-cache.sqlite.gz" ".catalog-cache/tmdb-cache.sqlite.gz" "$REQ_DAILY"
+          [ -f .catalog-cache/tmdb-cache.sqlite.gz ] && gunzip -f .catalog-cache/tmdb-cache.sqlite.gz
+          fetch_r2 "cache/catalog.sqlite.gz" ".catalog-cache/catalog.sqlite.gz" "$REQ_DAILY"
+          [ -f .catalog-cache/catalog.sqlite.gz ] && gunzip -f .catalog-cache/catalog.sqlite.gz
+          fetch_r2 "snapshots/latest-hashes.json" ".catalog-cache/latest-hashes.json" "$REQ_DAILY"
+          fetch_r2 "snapshots/r2-manifest.json" ".catalog-cache/r2-manifest.json" "false"
+
+      - name: Build catalog snapshot & delta SQL
+        shell: bash
+        env:
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: |
+          mkdir -p .catalog-cache .catalog-out
+          ARGS=(
+            "--mode=${{ steps.cfg.outputs.mode }}"
+            "--out=.catalog-out"
+            "--cache=.catalog-cache/tmdb-cache.sqlite"
+            "--movie-min-votes=2000"
+            "--tv-min-votes=750"
+            "--max-hydrate=${{ steps.cfg.outputs.max_hydrate }}"
+            "--limit=${{ steps.cfg.outputs.limit }}"
+          )
+          if [ -f .catalog-cache/latest-hashes.json ]; then
+            ARGS+=("--prev-hashes=.catalog-cache/latest-hashes.json")
+          fi
+          if [ -f .catalog-cache/catalog.sqlite ]; then
+            ARGS+=("--prev-db=.catalog-cache/catalog.sqlite")
+          fi
+          if [ "${{ steps.cfg.outputs.max_d1_writes }}" != "0" ]; then
+            ARGS+=("--max-d1-writes=${{ steps.cfg.outputs.max_d1_writes }}")
+          fi
+          if [ "${{ steps.cfg.outputs.dry_run }}" = "true" ] && [ "${{ steps.cfg.outputs.limit }}" = "0" ]; then
+            ARGS+=("--limit=100")
+          fi
+          node tools/catalog-builder/build.mjs "${ARGS[@]}"
+          # Titles over the D1 write budget (--max-d1-writes, 80k rows by default on delta runs) keep D1's row
+          # in the snapshot and wait in its pending_titles queue, which every later run (daily included) applies
+          # first; audience changes are never deferred. Say so instead of letting a backlog grow unseen.
+          node -e '
+            const s = JSON.parse(require("fs").readFileSync(".catalog-out/summary.json", "utf8")).deltaStats || {};
+            console.log(`D1 delta: ${JSON.stringify(s)}`);
+            if (s.deferred > 0) console.log(`::warning::${s.deferred} titles were over the D1 write budget (~${s.estimatedRowsWritten} rows estimated this run); they stay queued (${s.pending} pending) and later runs, daily included, apply them.`);
+          '
+
+      # Strict atomic-safe deploy order:
+      # 1. R2 data shards first (complete full runs only — daily & partial runs skip shard overwrites)
+      # 2. D1 schema & delta chunks (meta.catalog_version updates last)
+      # 3. R2 snapshots/latest-hashes.json + caches ONLY after D1 exits 0!
+      - name: Upload changed R2 data shards
+        if: steps.cfg.outputs.dry_run != 'true' && steps.cfg.outputs.mode == 'full'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if node -e 'const s = JSON.parse(require("fs").readFileSync(".catalog-out/summary.json","utf8")); process.exit(s.r2Updated ? 0 : 1);'; then
+            node tools/catalog-builder/deploy-r2.mjs \
+              --bucket="$R2_BUCKET" \
+              --dir=.catalog-out/r2 \
+              --manifest=.catalog-out/r2-manifest.json \
+              --prev-manifest=.catalog-cache/r2-manifest.json
+          else
+            FAILS=$(node -e 'const s = JSON.parse(require("fs").readFileSync(".catalog-out/summary.json","utf8")); console.log(s.hydrateFailures || 0);')
+            echo "::warning::Full catalog sync ran in partial mode (hydrateFailures=$FAILS); skipped R2 shard upload and D1 deletes."
+          fi
+
+      - name: Apply D1 schema & delta SQL chunks
+        if: steps.cfg.outputs.dry_run != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx wrangler@4.154.0 d1 execute "$D1_DB_NAME" --file=tools/catalog-worker/schema.sql --remote
+          for f in .catalog-out/delta/delta-*.sql; do
+            echo "Applying $f ..."
+            npx wrangler@4.154.0 d1 execute "$D1_DB_NAME" --file="$f" --remote
+          done
+
+      - name: Persist updated hashes & caches to R2 (post-D1 success only)
+        if: steps.cfg.outputs.dry_run != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx wrangler@4.154.0 r2 object put "$R2_BUCKET/snapshots/latest-hashes.json" --file .catalog-out/latest-hashes.json --content-type application/json --remote
+          if node -e 'const s = JSON.parse(require("fs").readFileSync(".catalog-out/summary.json","utf8")); process.exit(s.r2Updated ? 0 : 1);'; then
+            npx wrangler@4.154.0 r2 object put "$R2_BUCKET/snapshots/r2-manifest.json" --file .catalog-out/r2-manifest.json --content-type application/json --remote
+          fi
+          gzip -c .catalog-out/catalog.sqlite > .catalog-cache/catalog.sqlite.gz
+          npx wrangler@4.154.0 r2 object put "$R2_BUCKET/cache/catalog.sqlite.gz" --file .catalog-cache/catalog.sqlite.gz --content-type application/gzip --remote
+          if [ -f .catalog-cache/tmdb-cache.sqlite ]; then
+            gzip -c .catalog-cache/tmdb-cache.sqlite > .catalog-cache/tmdb-cache.sqlite.gz
+            npx wrangler@4.154.0 r2 object put "$R2_BUCKET/cache/tmdb-cache.sqlite.gz" --file .catalog-cache/tmdb-cache.sqlite.gz --content-type application/gzip --remote
+          fi

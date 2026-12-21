@@ -1,26 +1,24 @@
-import { createLogger, format, transports } from 'winston';
+type LogLevel = "INFO" | "WARN" | "ERROR";
+type LogInput = string | { message: string; className?: string };
 
-const Logger = createLogger({
-    format: format.combine(
-        format(info => {
-            info.level = info.level.toUpperCase();
-            return info;
-        })(),
-        format.colorize(),
-        format.printf((info) => {
-            const className = (info.className == undefined ? '' : "[ " + info.className + " ] ") || '';
-            return `${info.level}: ${className}${info.message}`;
-        })
-    ),
-    transports: [new transports.Console()]
-});
+/** Format a log line with optional class prefix matching the former winston console format. */
+function formatLog(level: LogLevel, input: LogInput): string {
+    const message = typeof input === "string" ? input : input.message;
+    const className = typeof input === "string" ? undefined : input.className;
+    return `${level}: ${className ? `[ ${className} ] ` : ""}${message}`;
+}
 
-export const getLogger = (className: string) => {
-    return {
-        info: (message: string) => Logger.info({ message, className }),
-        error: (message: string) => Logger.error({ message, className }),
-        warn: (message: string) => Logger.warn({ message, className })
-    };
+const Logger = {
+    info: (input: LogInput): void => console.log(formatLog("INFO", input)),
+    warn: (input: LogInput): void => console.warn(formatLog("WARN", input)),
+    error: (input: LogInput): void => console.error(formatLog("ERROR", input)),
 };
+
+/** Return a logger bound to `className` for scoped component diagnostics. */
+export const getLogger = (className: string) => ({
+    info: (message: string): void => Logger.info({ message, className }),
+    warn: (message: string): void => Logger.warn({ message, className }),
+    error: (message: string): void => Logger.error({ message, className }),
+});
 
 export default Logger;

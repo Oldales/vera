@@ -69,7 +69,7 @@ const FIND_STREAM = (encodedUrl: string) => `(async () => {
     // Stremio's web build names it video_id
     const state = libraryItem && libraryItem.state;
     const lastVideo = state && (state.video_id || state.videoId);
-    let start = state && lastVideo === videoId && state.timeOffset > 0 ? state.timeOffset / 1000 : 0;
+    let start = state && lastVideo === videoId && Number(state.timeOffset) >= 1000 ? Number(state.timeOffset) / 1000 : 0;
     if (start && state.duration > 0 && state.timeOffset > state.duration * 0.95) start = 0;
 
     // the episode itself, to mark it watched when it's finished (a film has none: the title is marked)
