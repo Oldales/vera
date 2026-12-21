@@ -436,7 +436,7 @@ private fun Modifier.lumiSample(sample: LumiAppearance, slot: LumiSlot) = drawWi
             art.drawStarShape(canvas)
             canvas.restoreToCount(save)
         } else {
-            art.drawBody(canvas, starPop = 0f, clock = 0f, calm = true)
+            art.drawBody(canvas, starPop = 0f, calm = true)
             art.drawFace(canvas, blink = 0f, happy = false, showEyes = slot != LumiSlot.Smile)
             if (!art.simpleSmile) art.drawSmile(canvas, false)
             val u = width / 320f
