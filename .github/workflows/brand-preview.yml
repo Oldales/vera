@@ -27,7 +27,7 @@ jobs:
         run: |
           jq -n --arg name "$NAME" '{name: $name}' > vera/brand.json
           # the same rules the build uses (vera/brand.mjs)
-          node --input-type=module -e "import { loadBrand } from './vera/brand.mjs'; try { loadBrand('vera') } catch (e) { if (!/were made for/.test(e.message)) { console.error(e.message); process.exit(1) } }"
+          node --input-type=module -e "import { loadBrand } from './vera/brand.mjs'; try { loadBrand('vera') } catch (e) { if (!/was made for/.test(e.message)) { console.error(e.message); process.exit(1) } }"
           python3 -m venv "$RUNNER_TEMP/py"
           "$RUNNER_TEMP/py/bin/pip" install --quiet pillow
           "$RUNNER_TEMP/py/bin/python" -I vera/branding/make-brand.py brand

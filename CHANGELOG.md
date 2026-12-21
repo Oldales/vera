@@ -4,6 +4,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
+## 2.38.622
+
+- **Shared branding refresh (all platforms):** Replaced the legacy 3D red ticket assets across Windows (`.png`, `.ico`, `.icns`, Discord Rich Presence), iOS (`AppIcon`), and Android (`@mipmap/ic_launcher` adaptive, monochrome, and legacy icons) with a native-rendered Cinema Amber (`#E5A93C`) cardstock ticket on Neutral Film Charcoal (`#09090B`), and removed the stale legacy Android mipmap foreground/monochrome PNGs.
+- **Lumi icon option (Android phone and tablet):** Moved Lumi into **Settings → Look & sound → App logo** as a selectable option using the current Wick–Porcelain Lumi v10 artwork (`@mipmap/ic_lumi`), keeping all ten single-ticket and connected-roll colour pairs and existing launcher aliases intact across upgrades.
+- **TV launcher banner:** Redrew the Android TV / Fire TV `banner.png` (`320×180`) with Wick–Porcelain Lumi and the `Vera.` wordmark in Bricolage Grotesque Bold on `#09090B` (and fixed the `brand-preview.yml` name-check regex).
+
 ## 2.38.621
 
 - **In-app update sheet (Android phone):** Replaced the stock update `AlertDialog` with a Vera darkroom bottom sheet

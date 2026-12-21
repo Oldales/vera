@@ -15,7 +15,7 @@ class VeraAppIconTest {
     fun optionsAreUniqueAndContainDefault() {
         val ids = VeraAppIcon.OPTIONS.map { it.id }
         val aliases = VeraAppIcon.OPTIONS.map { it.aliasClassName }
-        assertEquals(11, ids.size)
+        assertEquals(12, ids.size)
         assertEquals(ids.size, ids.toSet().size)
         assertEquals(aliases.size, aliases.toSet().size)
         assertTrue(VeraAppIcon.DEFAULT_ID in ids)
@@ -87,6 +87,7 @@ class VeraAppIconTest {
         assertEquals(VeraAppIcon.OPTIONS.size, launchers.size)
         val expectedIcons = mapOf(
             "default" to "@mipmap/ic_launcher",
+            "lumi" to "@mipmap/ic_lumi",
             "alt1" to "@mipmap/ic_ticket_red_charcoal",
             "ticket_red_cream" to "@mipmap/ic_ticket_red_cream",
             "ticket_amber_navy" to "@mipmap/ic_ticket_amber_navy",
@@ -118,12 +119,15 @@ class VeraAppIconTest {
             assertTrue(ticket, res.resolve("mipmap-xxxhdpi/$ticket.webp").isFile)
             assertTrue(ticket, res.resolve("mipmap-anydpi-v26/$ticket.xml").isFile)
         }
+        assertTrue("ic_lumi.png", res.resolve("mipmap-xxxhdpi/ic_lumi.png").isFile)
+        assertTrue("ic_lumi.xml", res.resolve("mipmap-anydpi-v26/ic_lumi.xml").isFile)
+        val mainRes = requireNotNull(manifestFile.parentFile?.parentFile).resolve("main/res")
+        assertTrue("ic_ticket_amber_charcoal_art.webp", mainRes.resolve("drawable-xxxhdpi/ic_ticket_amber_charcoal_art.webp").isFile)
     }
 
     @Test
     fun applyPlanRollsBackAllChangesOnPartialFailure() {
         val defaultAlias = VeraAppIcon.OPTIONS.first { it.id == VeraAppIcon.DEFAULT_ID }.aliasClassName
-        val targetAlias = VeraAppIcon.OPTIONS.first { it.id == "roll_red_cream" }.aliasClassName
         val initial = VeraAppIcon.OPTIONS.associate { opt ->
             opt.aliasClassName to if (opt.aliasClassName == defaultAlias) {
                 PackageManager.COMPONENT_ENABLED_STATE_DEFAULT

@@ -25,7 +25,8 @@ object VeraAppIcon {
     private const val TAG = "VeraAppIcon"
 
     val OPTIONS: List<Option> = listOf(
-        Option(DEFAULT_ID, "Default (Lumi)", "$NAMESPACE.MainActivityDefault"),
+        Option(DEFAULT_ID, "Default (Ticket · Amber / Charcoal)", "$NAMESPACE.MainActivityDefault"),
+        Option("lumi", "Lumi", "$NAMESPACE.MainActivityLumi"),
         Option("alt1", "Ticket · Red / Charcoal", "$NAMESPACE.MainActivityAlt1"),
         Option("ticket_red_cream", "Ticket · Red / Cream", "$NAMESPACE.MainActivityTicketRedCream"),
         Option("ticket_amber_navy", "Ticket · Amber / Navy", "$NAMESPACE.MainActivityTicketAmberNavy"),

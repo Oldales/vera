@@ -34,14 +34,14 @@ Vera uses a **split identity** so browsing stays quiet and adult while touchpoin
 | Surface | Mark Used | Treatment |
 |---|---|---|
 | **In-app navigation chrome** (Home, Detail, Desktop nav, TV header) | **`Vera` Wordmark** | Flat typographic `Vera` set in `Bricolage Grotesque` (weight `700`, `#F4F1EA` Silver-Screen Ivory) with a small circular `#E5A93C` tungsten full-stop dot (optional in ultra-compact bars). Zero neon glow, zero drop shadow blur halo. |
-| **App Icon** (Android, iOS, Windows `.ico`/`.icns`, macOS) | **Lumi in the Beam** | Full-bleed darkroom icon (`#09090B`) featuring Lumi rising from the bottom edge, looking up in wide-eyed awe into a vertical Cinema Amber (`#E5A93C`) / Projector Copper (`#DF863A`) beam with radiating line accents and a 4-point glint. |
-| **Small / Monochrome Icon** (`16px` favicon, Android themed monochrome icon, tray, TV corner bug) | **Lumi Silhouette Mark** | Simplified single-color silhouette: curved top dome + two starry eyes looking up + minimal 4-point beam glint above. No gradients, no thin hairlines below `1.5px` at `24px` grid. |
+| **App Icon** (Android, iOS, Windows `.ico`/`.icns`, macOS) | **Cinema Amber Ticket** | Full-bleed darkroom icon (`#09090B`) featuring a tactile cardstock Cinema Amber (`#E5A93C`) cinema ticket tilted `-10°` with semicircular side notches, perforation slots, and a 4-point star cutout. Android Settings (*App logo*) also offers Wick–Porcelain **Lumi** plus additional single-ticket and connected-roll colour pairs. |
+| **Small / Monochrome Icon** (`16px` favicon, Android themed monochrome icon, tray, TV corner bug) | **Ticket Silhouette / Lumi Mark** | Simplified single-color silhouette: Cinema Amber ticket silhouette with 4-point star cutout for the default Android themed icon, or Wick–Porcelain Lumi silhouette + 4-point star for companion/Lumi marks. No gradients, no thin hairlines below `1.5px` at `24px` grid. |
 | **Living Human Moments** (Splash, empty states like *"Make it yours."*, onboarding, loading/error recovery, Watch Party lobby, Kids mode, `/share` invites, GitHub README) | **Lumi (Rive + SVG fallback)** | Expressive stylized Rive vector illustration paired with short, plain copy. Never overlaid on top of movie posters or active playback. |
 
 ### Wordmark Lockup & Clearspace
 - Minimum clearspace around the `Vera` wordmark equals the cap-height of the `V` (`1× V`) on all four sides.
 - Minimum digital render height: `18px` for wordmark, `16px` for Lumi Silhouette Mark, `48px` for full shaded Lumi icon.
-- Never stretch, outline, rotate, recolor with Viewer accents on external marketing assets, or pair the wordmark with legacy `Anton` or the old 3D red ticket.
+- Never stretch, outline, recolor with Viewer accents on external marketing assets, or pair the wordmark with legacy `Anton` or the old 3D red ticket. (The Cinema Amber cardstock ticket app icon keeps its fixed `-10°` tilt.)
 
 ### Lumi Art Direction & Color Research
 
@@ -334,6 +334,6 @@ When migrating an existing surface in future PRs, check off:
 1. Replace `#E50914` / `#EF202B` / `#F61C2B` defaults with `#F4F1EA` primary interactive fills + `#E5A93C` Cinema Amber signature.
 2. Unify `#08090C` (Phone/Desktop), `#0B0B0D` (TV2), and `#000000` UI grounds (iOS) onto `#09090B` / `#121215` / `#1B1B20`.
 3. Replace `Anton` wordmark (and iOS red neon glow shadow) with flat `Bricolage Grotesque` `Vera` wordmark (`#F4F1EA` + `#E5A93C` dot).
-4. Replace 3D red ticket icon assets with **Lumi in the Beam** (full color + monochrome silhouette).
+4. Replace legacy 3D red ticket icon assets with the **Cinema Amber Ticket** (plus monochrome ticket silhouette; Wick–Porcelain **Lumi** stays available in the Android icon picker).
 5. Upgrade `onAccent` ink selection from `L > 0.4` to `wcagOnAccent` (`L > 0.179`, ≥ `4.58:1`) and update the 8 Viewer swatches to Section 3's cinema-graded palette.
 6. Ensure `TextTertiary` floor never drops below `#858592` (`4.71:1` on `Raised`).
