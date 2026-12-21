@@ -1,4 +1,4 @@
-import { isSafeMediaUrl } from "./Security";
+import { isSafeMediaUrl } from "./WebSecurity";
 
 // Strict allowlist of mpv commands the renderer / Stremio web player may invoke.
 // Dangerous commands (run, subprocess, load-script, load-config-file, screenshot-to-file,

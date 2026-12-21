@@ -1,11 +1,9 @@
-import { closeSync, openSync, readFileSync, readSync } from "fs";
 import {
     MetaData,
     MetadataKey,
     REQUIRED_METADATA_KEYS,
     ALL_METADATA_KEYS,
 } from "../interfaces/MetaData";
-import logger from "./logger";
 
 class ExtractMetaData {
     /**
@@ -48,34 +46,6 @@ class ExtractMetaData {
         }
 
         return result as MetaData;
-    }
-
-    public static extractMetadataFromFile(filePath: string): MetaData | null {
-        try {
-            let fileContent = "";
-            let bytesRead = 0;
-            const fd = openSync(filePath, "r");
-            try {
-                const buf = Buffer.allocUnsafe(4096);
-                bytesRead = readSync(fd, buf, 0, buf.length, 0);
-                fileContent = buf.toString("utf8", 0, bytesRead);
-            } finally {
-                closeSync(fd);
-            }
-            let metadata = this.parseMetadataFromContent(fileContent);
-            if (!metadata && bytesRead >= 4096) {
-                metadata = this.parseMetadataFromContent(readFileSync(filePath, "utf8"));
-            }
-            
-            if (!metadata) {
-                logger.error('Metadata comments not found in the file: ' + filePath);
-            }
-            
-            return metadata;
-        } catch (error) {
-            logger.error('Error reading the file: ' + (error as Error).message);
-            return null;
-        }
     }
 
     public static extractMetadataFromText(textContent: string): MetaData | null {

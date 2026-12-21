@@ -1,5 +1,5 @@
 import TemplateCache from '../../utils/templateCache';
-import { escapeHtml, sanitizeDomId } from '../../utils/Security';
+import { escapeHtml, sanitizeDomId } from '../../utils/WebSecurity';
 
 export function getPromptModalTemplate(
     promptId: string, 

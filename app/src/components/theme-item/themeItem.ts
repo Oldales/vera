@@ -1,6 +1,6 @@
 import TemplateCache from '../../utils/templateCache';
 import { MetaData } from '../../interfaces/MetaData';
-import { escapeHtml } from '../../utils/Security';
+import { escapeHtml } from '../../utils/WebSecurity';
 
 export function getThemeItemTemplate(
     filename: string, 

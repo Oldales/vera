@@ -1,7 +1,7 @@
 import { ipcRenderer } from 'electron';
 import { getPromptModalTemplate } from '../../components/prompt-modal/promptModal';
 import { IPC_CHANNELS } from '../../constants';
-import { sanitizeDomId } from '../../utils/Security';
+import { sanitizeDomId } from '../../utils/WebSecurity';
 
 export const alertAPI = {
     showAlert: (alertType: string, title: string, message: string, buttons: string[]) => {

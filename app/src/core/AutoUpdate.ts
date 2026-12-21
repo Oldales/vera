@@ -3,6 +3,7 @@ import { autoUpdater } from "electron-updater";
 import { existsSync as veraExists, readFileSync as veraRead, writeFileSync as veraWrite } from "fs";
 import { join as veraJoin } from "path";
 import { IPC_CHANNELS } from "../constants";
+import { assertTrustedIpcSender, isTrustedIpcSender } from "../utils/IpcSender";
 import { getLogger } from "../utils/logger";
 
 // The whole app updates itself: a new release downloads in the background and installs when dx.bi
@@ -64,8 +65,19 @@ export function canAutoUpdate(): boolean {
 }
 
 export function setupAutoUpdate(window: () => BrowserWindow | null): void {
-    ipcMain.on(IPC_CHANNELS.AUTO_UPDATE_AVAILABLE, (event) => { event.returnValue = canAutoUpdate(); });
-    ipcMain.handle(IPC_CHANNELS.AUTO_UPDATE_AVAILABLE, () => canAutoUpdate());
+    const senderOpts = { getMainWindow: window, allowMini: false };
+    ipcMain.on(IPC_CHANNELS.AUTO_UPDATE_AVAILABLE, (event) => {
+        if (!isTrustedIpcSender(event, senderOpts)) {
+            logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.AUTO_UPDATE_AVAILABLE}.`);
+            event.returnValue = false;
+            return;
+        }
+        event.returnValue = canAutoUpdate();
+    });
+    ipcMain.handle(IPC_CHANNELS.AUTO_UPDATE_AVAILABLE, (event) => {
+        assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.AUTO_UPDATE_AVAILABLE);
+        return canAutoUpdate();
+    });
     if (!canAutoUpdate()) return;
 
     autoUpdater.logger = { info: (m: unknown) => logger.info(String(m)), warn: (m: unknown) => logger.warn(String(m)), error: (m: unknown) => logger.error(String(m)), debug: () => {} };
@@ -153,7 +165,11 @@ export function setupAutoUpdate(window: () => BrowserWindow | null): void {
         if (response === 0) autoUpdater.quitAndInstall(true, true);
     });
 
-    ipcMain.on(IPC_CHANNELS.AUTO_UPDATE_CHECK, (_, viewerAsked: boolean) => {
+    ipcMain.on(IPC_CHANNELS.AUTO_UPDATE_CHECK, (event, viewerAsked: boolean) => {
+        if (!isTrustedIpcSender(event, senderOpts)) {
+            logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.AUTO_UPDATE_CHECK}.`);
+            return;
+        }
         if (!viewerAsked && !veraCheckDue()) {
             logger.info("Vera looked for updates less than a week ago; not checking now.");
             return;

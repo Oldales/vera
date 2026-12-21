@@ -1,15 +1,14 @@
-import { homedir } from "os";
-import { app, shell, ipcRenderer, type WebContents } from "electron";
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
+import { app, shell, type WebContents } from "electron";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { getLogger } from "../utils/logger";
 import { basename, join } from "path";
-import { getUpdateModalTemplate } from "../components/update-modal/updateModal";
-import { URLS, IPC_CHANNELS } from "../constants";
+import { URLS } from "../constants";
 import Helpers from "../utils/Helpers";
 
 const SKIPPED_VERSION_KEY = "dxbi.skippedUpdate";
 const VERA_ASSET_API_PREFIX = "https://api.github.com/repos/Oldales/vera/releases/assets/";
 const VERA_ASSET_PATH_RE = /^\/repos\/Oldales\/vera\/releases\/assets\/\d+$/;
+const STAGE_DIR_GRACE_MS = 60 * 60 * 1000;
 
 interface ReleaseAsset {
     name: string;
@@ -20,6 +19,7 @@ interface ReleaseAsset {
 class Updater {
     private static logger = getLogger("Updater");
     private static versionCache: string | null = null;
+    private static activeStageDirs = new Set<string>();
 
     /**
      * Check for updates and show update modal if available
@@ -41,41 +41,28 @@ class Updater {
                     return false;
                 }
                 this.logger.info(`Update available: v${latestVersion} (current: v${currentVersion})`);
-                
-                if (typeof document !== "undefined") {
-                    const modalsContainer = document.getElementsByClassName("modals-container")[0];
-                    if (modalsContainer) {
-                        modalsContainer.innerHTML = await getUpdateModalTemplate(currentVersion, latestVersion, release.notes);
-                        
-                        const modal = document.getElementById("updateModalContainer");
-                        modal?.querySelectorAll("[data-dismiss]").forEach((el) => {
-                            el.addEventListener("click", () => this.skipVersion(latestVersion));
-                        });
 
-                        let downloadBtn = document.getElementById("download-update")
-                        downloadBtn?.addEventListener("click", () => {
-                            this.skipVersion(latestVersion);
-                            this.downloadAndExecuteUpdate(downloadBtn as HTMLElement);
-                        })
-                    }
-                } else {
-                    const choice = await this.alert(
-                        "info",
-                        "Update Available for Vera!",
-                        `Vera v${latestVersion} is available (current: v${currentVersion}).`,
-                        ["Download", "Ignore"],
-                    );
-                    if (choice === 0 || choice === 1) this.writeSkippedVersion(latestVersion, contents);
-                    if (choice === 0) {
-                        const sumsAsset = this.findChecksumAsset(release.assets);
-                        const filePath = await this.downloadVerifiedReleaseAssetMain(
-                            asset.url || asset.browser_download_url,
-                            asset.name,
-                            sumsAsset?.url || sumsAsset?.browser_download_url,
+                const choice = await this.alert(
+                    "info",
+                    "Update Available for Vera!",
+                    `Vera v${latestVersion} is available (current: v${currentVersion}).`,
+                    ["Download", "Ignore"],
+                );
+                if (choice === 1) {
+                    this.writeSkippedVersion(latestVersion, contents);
+                } else if (choice === 0) {
+                    try {
+                        await this.downloadAndOpenLatestUpdateMain();
+                        this.writeSkippedVersion(latestVersion, contents);
+                    } catch (downloadErr) {
+                        const msg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr);
+                        this.logger.error(`Update download/verification failed: ${msg}`);
+                        await this.alert(
+                            "error",
+                            "Update failed",
+                            `Could not download or verify Vera v${latestVersion}:\n\n${msg}`,
+                            ["OK"],
                         );
-                        const isSetupOrMac = asset.name.includes("Setup") || asset.name.endsWith(".dmg");
-                        if (isSetupOrMac) shell.openPath(filePath);
-                        else shell.showItemInFolder(filePath);
                     }
                 }
                 return true;
@@ -92,18 +79,6 @@ class Updater {
             this.logger.error(`Failed to check for updates: ${(error as Error).message}`);
             const stage = "try {\n        const settings = JSON.parse(localStorage.getItem(\"dxbi.settings\") || \"null\") || {};\n        const user = (JSON.parse(localStorage.getItem(\"profile\") || \"null\") || {}).auth?.user;\n        if (settings.veraProblemLog === true && user?._id) {\n            const staged = JSON.parse(localStorage.getItem(\"vera.problemPending\") || \"[]\");\n            staged.push({ kind: \"update\", code: \"check\", at: Date.now(), account: user.parent_id || user._id });\n            localStorage.setItem(\"vera.problemPending\", JSON.stringify(staged.slice(-20)));\n            void window.veraLog?.flush?.();\n        }\n    } catch { /* never in the way of the updater */ }";
             if (contents && !contents.isDestroyed()) void contents.executeJavaScript(stage).catch(() => {});
-            else if (process.type === "renderer") {
-                try {
-                const settings = JSON.parse(localStorage.getItem("dxbi.settings") || "null") || {};
-                const user = (JSON.parse(localStorage.getItem("profile") || "null") || {}).auth?.user;
-                if (settings.veraProblemLog === true && user?._id) {
-                    const staged = JSON.parse(localStorage.getItem("vera.problemPending") || "[]");
-                    staged.push({ kind: "update", code: "check", at: Date.now(), account: user.parent_id || user._id });
-                    localStorage.setItem("vera.problemPending", JSON.stringify(staged.slice(-20)));
-                    void (window as Window & { veraLog?: { flush?: () => void } }).veraLog?.flush?.();
-                }
-            } catch { /* never in the way of the updater */ }
-            }
             if (showNoUpdatePrompt) {
                 await this.alert(
                     "error",
@@ -116,22 +91,11 @@ class Updater {
         }
     }
 
-    // Runs in the page (the popup needs it); its alerts go through the main process
     private static alert(type: "info" | "error", title: string, message: string, buttons: string[]): Promise<number> {
-        if (typeof document !== "undefined" && ipcRenderer) return ipcRenderer.invoke(IPC_CHANNELS.SHOW_ALERT, type, title, message, buttons);
         return Helpers.showAlert(type, title, message, buttons);
     }
 
-    private static getSkippedVersion(): string | null {
-        try { return localStorage.getItem(SKIPPED_VERSION_KEY); } catch { return null; }
-    }
-
-    private static skipVersion(version: string): void {
-        try { localStorage.setItem(SKIPPED_VERSION_KEY, version); } catch { /* not available */ }
-    }
-
     private static async readSkippedVersion(contents?: WebContents): Promise<string | null> {
-        if (typeof localStorage !== "undefined") return this.getSkippedVersion();
         if (!contents || contents.isDestroyed()) return null;
         try {
             const val = await contents.executeJavaScript(`localStorage.getItem(${JSON.stringify(SKIPPED_VERSION_KEY)})`);
@@ -142,10 +106,6 @@ class Updater {
     }
 
     private static writeSkippedVersion(version: string, contents?: WebContents): void {
-        if (typeof localStorage !== "undefined") {
-            this.skipVersion(version);
-            return;
-        }
         if (!contents || contents.isDestroyed()) return;
         void contents.executeJavaScript(`try { localStorage.setItem(${JSON.stringify(SKIPPED_VERSION_KEY)}, ${JSON.stringify(version)}); } catch {}`).catch(() => {});
     }
@@ -344,23 +304,54 @@ class Updater {
         return null;
     }
 
-    public static async downloadReleaseAssetMain(assetUrl: string, assetName: string): Promise<string> {
+    private static pruneOldUpdateDirs(updatesRoot: string, graceMs = STAGE_DIR_GRACE_MS): void {
+        const now = Date.now();
+        try {
+            for (const entry of readdirSync(updatesRoot, { withFileTypes: true })) {
+                if (!entry.isDirectory() || !entry.name.startsWith("stage-")) continue;
+                const fullPath = join(updatesRoot, entry.name);
+                if (this.activeStageDirs.has(fullPath)) continue;
+                try {
+                    const st = statSync(fullPath);
+                    if (now - st.mtimeMs < graceMs) continue;
+                    rmSync(fullPath, { recursive: true, force: true });
+                } catch { /* ignore locked/in-use dir */ }
+            }
+        } catch { /* ignore */ }
+    }
+
+    private static createPrivateUpdateDir(): string {
+        const updatesRoot = join(app.getPath("userData"), "updates");
+        mkdirSync(updatesRoot, { recursive: true, mode: 0o700 });
+        this.pruneOldUpdateDirs(updatesRoot);
+        const dir = mkdtempSync(join(updatesRoot, "stage-"));
+        this.activeStageDirs.add(dir);
+        return dir;
+    }
+
+    public static async downloadReleaseAssetMain(assetUrl: string, assetName: string, destDir?: string): Promise<string> {
         this.validateAssetUrl(assetUrl);
         const safeName = this.validateAssetFilename(assetName);
         const buffer = await this.fetchAssetBufferMain(assetUrl);
 
-        const downloadsPath = join(homedir(), "Downloads");
-        const filePath = join(downloadsPath, safeName);
+        const ownDir = !destDir;
+        const targetDir = destDir ?? this.createPrivateUpdateDir();
+        const filePath = join(targetDir, safeName);
         const partial = `${filePath}.download`;
         try {
-            writeFileSync(partial, buffer);
+            writeFileSync(partial, buffer, { mode: 0o600 });
             renameSync(partial, filePath);
             return filePath;
         } catch (err) {
             if (existsSync(partial)) {
                 try { unlinkSync(partial); } catch { /* ignore */ }
             }
+            if (ownDir) {
+                try { rmSync(targetDir, { recursive: true, force: true }); } catch { /* ignore */ }
+            }
             throw err;
+        } finally {
+            if (ownDir) this.activeStageDirs.delete(targetDir);
         }
     }
 
@@ -388,8 +379,9 @@ class Updater {
             throw new Error(`Update verification failed: SHA256SUMS.txt has no checksum entry for ${safeName}.`);
         }
 
-        const filePath = await this.downloadReleaseAssetMain(assetUrl, safeName);
+        const stageDir = this.createPrivateUpdateDir();
         try {
+            const filePath = await this.downloadReleaseAssetMain(assetUrl, safeName, stageDir);
             const cryptoMod = this.getCrypto();
             const actualDigest = cryptoMod.createHash("sha256").update(readFileSync(filePath)).digest("hex").toLowerCase();
             const expectedBuf = Buffer.from(expectedDigest, "hex");
@@ -400,20 +392,68 @@ class Updater {
             }
             return filePath;
         } catch (err) {
-            if (existsSync(filePath)) {
-                try { unlinkSync(filePath); } catch { /* ignore */ }
-            }
+            try { rmSync(stageDir, { recursive: true, force: true }); } catch { /* ignore */ }
             throw err;
+        } finally {
+            this.activeStageDirs.delete(stageDir);
         }
+    }
+
+    /**
+     * Resolve the latest release directly in main, reject downgrades / same-version installs,
+     * enforce Oldales/vera release asset URLs, and verify SHA-256 inside an app-private temp folder.
+     */
+    public static async downloadVerifiedLatestReleaseMain(): Promise<{ filePath: string; assetName: string; version: string }> {
+        const release = await this.fetchLatestReleaseMain();
+        const currentVersion = this.getCurrentVersion();
+        if (!Helpers.isNewerVersion(release.version, currentVersion)) {
+            throw new Error(
+                `Refusing update: latest release v${release.version} is not newer than current v${currentVersion}.`,
+            );
+        }
+
+        const asset = this.findAsset(release.assets);
+        if (!asset) {
+            throw new Error("Could not find a valid update asset for this operating system.");
+        }
+        const sumsAsset = this.findChecksumAsset(release.assets);
+        if (!sumsAsset) {
+            throw new Error("Update verification failed: SHA256SUMS.txt is missing from this release.");
+        }
+
+        const assetUrl = asset.url || asset.browser_download_url;
+        const sumsUrl = sumsAsset.url || sumsAsset.browser_download_url;
+        this.validateAssetUrl(assetUrl);
+        this.validateAssetUrl(sumsUrl);
+        const safeName = this.validateAssetFilename(asset.name);
+
+        const filePath = await this.downloadVerifiedReleaseAssetMain(assetUrl, safeName, sumsUrl);
+        return { filePath, assetName: safeName, version: release.version };
+    }
+
+    public static async openVerifiedUpdateMain(filePath: string, assetName: string): Promise<void> {
+        const isSetupOrMac = assetName.includes("Setup") || assetName.endsWith(".dmg");
+        if (isSetupOrMac) {
+            const openError = await shell.openPath(filePath);
+            if (openError) {
+                this.logger.error(`Failed to open verified update ${filePath}: ${openError}`);
+                throw new Error(`Failed to open update installer: ${openError}`);
+            }
+        } else {
+            shell.showItemInFolder(filePath);
+        }
+    }
+
+    public static async downloadAndOpenLatestUpdateMain(): Promise<string> {
+        const { filePath, assetName } = await this.downloadVerifiedLatestReleaseMain();
+        await this.openVerifiedUpdateMain(filePath, assetName);
+        return filePath;
     }
 
     /**
      * The latest published release: its version, notes and downloads
      */
     public static async getLatestRelease(): Promise<{ version: string, notes: string, assets: ReleaseAsset[] }> {
-        if (process.type === "renderer" && ipcRenderer) {
-            return await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_FETCH_LATEST);
-        }
         return await this.fetchLatestReleaseMain();
     }
 
@@ -434,59 +474,6 @@ class Updater {
         } catch (error) {
             this.logger.error(`Failed to read version file: ${(error as Error).message}`);
             return "0.0.0";
-        }
-    }
-
-    public static async downloadAndExecuteUpdate(btnElement: HTMLElement): Promise<void> {
-        try {
-            btnElement.innerText = "Finding Download...";
-            btnElement.style.pointerEvents = "none";
-
-            const asset = await this.getDownloadUrl();
-            if (!asset) {
-                throw new Error("Could not find a valid download for your Operating System.");
-            }
-
-            this.logger.info(`Downloading and verifying update: ${asset.name}...`);
-            btnElement.innerText = "Downloading...";
-
-            const filePath = process.type === "renderer" && ipcRenderer
-                ? await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD_ASSET, asset.url, asset.name, asset.checksumUrl) as string
-                : await this.downloadVerifiedReleaseAssetMain(asset.url, asset.name, asset.checksumUrl);
-
-            this.logger.info(`Verified download complete: ${filePath}`);
-            btnElement.innerText = "Downloaded!";
-
-            const isSetupOrMac = asset.name.includes("Setup") || asset.name.endsWith(".dmg");
-
-            if (isSetupOrMac) {
-                this.logger.info("Installer or DMG detected. Executing/Mounting...");
-                shell.openPath(filePath); 
-            } else {
-                this.logger.info("Non-setup file detected. Highlighting in file explorer...");
-                shell.showItemInFolder(filePath); 
-            }
-
-        } catch (error) {
-            this.logger.error(`Update failed: ${(error as Error).message}`);
-            btnElement.innerText = "Download Failed";
-            btnElement.style.pointerEvents = "auto";
-        }
-    }
-
-    private static async getDownloadUrl(): Promise<{ url: string, name: string, checksumUrl?: string } | null> {
-        try {
-            const release = await this.getLatestRelease();
-            const targetAsset = this.findAsset(release.assets);
-            const sumsAsset = this.findChecksumAsset(release.assets);
-            return targetAsset ? {
-                url: targetAsset.url || targetAsset.browser_download_url,
-                name: targetAsset.name,
-                checksumUrl: sumsAsset?.url || sumsAsset?.browser_download_url,
-            } : null;
-        } catch (error) {
-            this.logger.error(`Failed to fetch release assets: ${(error as Error).message}`);
-            return null;
         }
     }
 

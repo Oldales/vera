@@ -75,8 +75,8 @@ function loadTs(relPath, mocks, globals = {}) {
 }
 
 describe("vera/release-notes.mjs generator and validator", () => {
-    test("validates and renders vera/notes/2.38.619.md without fork text", () => {
-        const { rel, content } = readNotesForVersion("2.38.619");
+    test("validates and renders vera/notes/2.38.621.md without fork text", () => {
+        const { rel, content } = readNotesForVersion("2.38.621");
         const rendered = renderReleaseBody(content, rel);
 
         assert.ok(rendered.startsWith("## What's new\n"), "release body opens with ## What's new");
@@ -166,9 +166,9 @@ describe("Windows Updater.ts and updateModal.ts release notes", () => {
         });
     }
 
-    test("extracts only All devices + Windows bullets from multi-device and 2.38.619 bodies", async () => {
-        const { rel, content } = readNotesForVersion("2.38.619");
-        const body238619 = renderReleaseBody(content, rel);
+    test("extracts only All devices + Windows bullets from multi-device and 2.38.621 bodies", async () => {
+        const { rel, content } = readNotesForVersion("2.38.621");
+        const body238621 = renderReleaseBody(content, rel);
 
         const multiDevice = [
             "## What's new",
@@ -190,8 +190,8 @@ describe("Windows Updater.ts and updateModal.ts release notes", () => {
         ].join("\n");
 
         const { Updater, cleanup } = await loadWindowsUpdater(async () => new Response(JSON.stringify({
-            tag_name: "v2.38.619",
-            body: body238619,
+            tag_name: "v2.38.621",
+            body: body238621,
             assets: [],
         }), { status: 200 }));
 
@@ -234,7 +234,7 @@ describe("Windows Updater.ts and updateModal.ts release notes", () => {
             "- Windows: Vera-Setup-x64.exe",
         ].join("\n");
 
-        const htmlFiltered = await getUpdateModalTemplate("2.38.618", "2.38.619", notesOf(xssBody));
+        const htmlFiltered = await getUpdateModalTemplate("2.38.618", "2.38.621", notesOf(xssBody));
         assert.match(htmlFiltered, /<li>Safer &lt;img src=x onerror=alert\(1\)&gt; handling\.<\/li>/);
         assert.match(htmlFiltered, /<li>Fixed <code>mpv<\/code> &amp; <strong>tray<\/strong> &lt;script&gt;evil\(\)&lt;\/script&gt;\.<\/li>/);
         assert.doesNotMatch(htmlFiltered, /Hidden on Windows|Vera-Setup-x64|<script>/i);

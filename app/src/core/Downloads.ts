@@ -11,6 +11,7 @@ import { IPC_CHANNELS } from "../constants";
 import StreamingServer from "../utils/StreamingServer";
 import { getLogger } from "../utils/logger";
 import { isSafeHttpUrl, isSafeLocalPath } from "../utils/Security";
+import { assertTrustedIpcSender } from "../utils/IpcSender";
 
 const logger = getLogger("Downloads");
 
@@ -210,7 +211,7 @@ class DownloadsImpl {
     private sendTimer: NodeJS.Timeout | null = null;
     private blocker = -1;
 
-    setup(): void {
+    setup(getMainWindow: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null): void {
         const data = app.getPath("userData");
         this.indexPath = join(data, "downloads.json");
         this.settingsPath = join(data, "downloads-settings.json");
@@ -239,7 +240,7 @@ class DownloadsImpl {
             }
         }
         this.startServer();
-        this.initIPC();
+        this.initIPC(getMainWindow);
         // (downloads from before subtitles were copied out of the video: done now, one at a time)
         setTimeout(async () => {
             for (const e of this.entries) if (e.state === "done" && !e.embedded) await this.extractEmbedded(e);
@@ -252,12 +253,26 @@ class DownloadsImpl {
     // ---------------------------------------------------------------------------------------------
     // The page's side
 
-    private initIPC(): void {
-        ipcMain.handle(IPC_CHANNELS.DL_LIST, () => this.list());
-        ipcMain.handle(IPC_CHANNELS.DL_ADD, (_e, spec: unknown) => this.add(spec));
-        ipcMain.handle(IPC_CHANNELS.DL_ACTION, (_e, action: unknown, id: unknown) => this.action(str(action), str(id)));
-        ipcMain.handle(IPC_CHANNELS.DL_SETTINGS, (_e, changes: unknown) => this.updateSettings(changes, false));
+    private initIPC(getMainWindow: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null): void {
+        const senderOpts = { getMainWindow, allowMini: false };
+        ipcMain.handle(IPC_CHANNELS.DL_LIST, (event) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.DL_LIST);
+            return this.list();
+        });
+        ipcMain.handle(IPC_CHANNELS.DL_ADD, (event, spec: unknown) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.DL_ADD);
+            return this.add(spec);
+        });
+        ipcMain.handle(IPC_CHANNELS.DL_ACTION, (event, action: unknown, id: unknown) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.DL_ACTION);
+            return this.action(str(action), str(id));
+        });
+        ipcMain.handle(IPC_CHANNELS.DL_SETTINGS, (event, changes: unknown) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.DL_SETTINGS);
+            return this.updateSettings(changes, false);
+        });
         ipcMain.handle(IPC_CHANNELS.DL_PICK_FOLDER, async (event) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.DL_PICK_FOLDER);
             const win = BrowserWindow.fromWebContents(event.sender);
             const options: Electron.OpenDialogOptions = { title: "Choose where downloads go", defaultPath: this.settings.folder, properties: ["openDirectory", "createDirectory"] };
             const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);

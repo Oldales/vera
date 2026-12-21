@@ -1,8 +1,9 @@
-import { ipcMain } from 'electron';
+import { type BrowserWindow, ipcMain } from 'electron';
 import PluginOption from '../../interfaces/PluginSettingSchema';
 import { ENHANCED_PLUGINS_API, FILE_EXTENSIONS } from '../../constants';
 import Properties from '../../core/Properties';
 import logger from '../../utils/logger';
+import { assertTrustedIpcSender } from '../../utils/IpcSender';
 import { isSafeFilename, resolveContainedPath } from '../../utils/Security';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 
@@ -29,8 +30,17 @@ function readCachedConfig(pluginFileName: string, configPath: string): Record<st
     return parsed;
 }
 
-export function setupPluginSettingsAPI() {
-    ipcMain.handle(ENHANCED_PLUGINS_API.GET_SETTING, (_, pluginFileName, key) => {
+export interface PluginSettingsSenderOptions {
+    getMainWindow: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null;
+    getMiniWindow?: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null;
+}
+
+export function setupPluginSettingsAPI(senderOptions: PluginSettingsSenderOptions) {
+    const readSenderOpts = { ...senderOptions, allowMini: true };
+    const writeSenderOpts = { ...senderOptions, allowMini: false };
+
+    ipcMain.handle(ENHANCED_PLUGINS_API.GET_SETTING, (event, pluginFileName, key) => {
+        assertTrustedIpcSender(event, readSenderOpts, ENHANCED_PLUGINS_API.GET_SETTING);
         const configPath = resolvePluginConfigPath(pluginFileName);
         if (!configPath || typeof key !== 'string' || FORBIDDEN_SETTING_KEYS.has(key)) {
             logger.warn(`Rejected invalid plugin setting request for: ${String(pluginFileName)}`);
@@ -38,16 +48,14 @@ export function setupPluginSettingsAPI() {
         }
         const jsonConfig = readCachedConfig(pluginFileName, configPath);
         if (!jsonConfig) {
-            logger.warn(`No config found for plugin ${pluginFileName}`);
-            writeFileSync(configPath, JSON.stringify({}));
-            pluginConfigCache.set(pluginFileName, {});
-            return Promise.reject(new Error(`No config found (${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG})!`));
+            return undefined;
         }
 
         return Object.prototype.hasOwnProperty.call(jsonConfig, key) ? (jsonConfig[key] ?? null) : null;
     });
 
-    ipcMain.handle(ENHANCED_PLUGINS_API.GET_SETTINGS, (_, pluginFileName) => {
+    ipcMain.handle(ENHANCED_PLUGINS_API.GET_SETTINGS, (event, pluginFileName) => {
+        assertTrustedIpcSender(event, readSenderOpts, ENHANCED_PLUGINS_API.GET_SETTINGS);
         const configPath = resolvePluginConfigPath(pluginFileName);
         if (!configPath) {
             logger.warn(`Rejected invalid plugin settings request for: ${String(pluginFileName)}`);
@@ -55,16 +63,14 @@ export function setupPluginSettingsAPI() {
         }
         const jsonConfig = readCachedConfig(pluginFileName, configPath);
         if (!jsonConfig) {
-            logger.warn(`No config found for plugin ${pluginFileName}`);
-            writeFileSync(configPath, JSON.stringify({}));
-            pluginConfigCache.set(pluginFileName, {});
-            return Promise.reject(new Error(`No config found (${pluginFileName}${FILE_EXTENSIONS.PLUGIN_CONFIG})!`));
+            return {};
         }
 
         return jsonConfig ?? {};
     });
 
     ipcMain.handle(ENHANCED_PLUGINS_API.SAVE_SETTING, (event, pluginFileName, key, value) => {
+        assertTrustedIpcSender(event, writeSenderOpts, ENHANCED_PLUGINS_API.SAVE_SETTING);
         const configPath = resolvePluginConfigPath(pluginFileName);
         if (!configPath || typeof key !== 'string' || !key || FORBIDDEN_SETTING_KEYS.has(key)) {
             logger.warn(`Rejected invalid saveSetting request for: ${String(pluginFileName)}`);
@@ -86,7 +92,8 @@ export function setupPluginSettingsAPI() {
         return true;
     });
 
-    ipcMain.handle(ENHANCED_PLUGINS_API.REGISTER_SETTINGS, (_, pluginFileName, pluginSchema) => {
+    ipcMain.handle(ENHANCED_PLUGINS_API.REGISTER_SETTINGS, (event, pluginFileName, pluginSchema) => {
+        assertTrustedIpcSender(event, writeSenderOpts, ENHANCED_PLUGINS_API.REGISTER_SETTINGS);
         const pluginPath = resolvePluginScriptPath(pluginFileName);
         const configPath = resolvePluginConfigPath(pluginFileName);
         if (!pluginPath || !configPath || !Array.isArray(pluginSchema)) {
@@ -115,12 +122,14 @@ export function setupPluginSettingsAPI() {
         return true;
     });
 
-    ipcMain.handle(ENHANCED_PLUGINS_API.CLEAR_REGISTERED_SETTINGS, (_, pluginFileName) => {
+    ipcMain.handle(ENHANCED_PLUGINS_API.CLEAR_REGISTERED_SETTINGS, (event, pluginFileName) => {
+        assertTrustedIpcSender(event, writeSenderOpts, ENHANCED_PLUGINS_API.CLEAR_REGISTERED_SETTINGS);
         if (!isSafeFilename(pluginFileName)) return false;
         return registeredPluginSchemas.delete(pluginFileName);
     });
 
-    ipcMain.handle(ENHANCED_PLUGINS_API.GET_REGISTERED_SETTINGS, (_, pluginFileName) => {
+    ipcMain.handle(ENHANCED_PLUGINS_API.GET_REGISTERED_SETTINGS, (event, pluginFileName) => {
+        assertTrustedIpcSender(event, readSenderOpts, ENHANCED_PLUGINS_API.GET_REGISTERED_SETTINGS);
         if (!isSafeFilename(pluginFileName)) {
             logger.error("Invalid plugin file name received for getting options.");
             return Promise.reject("Invalid plugin file name.");

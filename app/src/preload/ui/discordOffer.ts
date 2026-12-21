@@ -1,7 +1,4 @@
-import { connect } from "net";
-import { join } from "path";
-import { tmpdir } from "os";
-import DiscordPresence from "../../core/DiscordPresence";
+import { discordClient } from "../api/discordClient";
 import { discordTracker } from "./discordTracker";
 import { STORAGE_KEYS } from "../../constants";
 import logger from "../../utils/logger";
@@ -12,31 +9,9 @@ import logger from "../../utils/logger";
  * Discord is running and the choice was never made, a small bar on the page offers it, once.
  */
 
-/** Discord's local socket answers: the desktop app (or Vesktop/arRPC) is running */
-function discordRunning(): Promise<boolean> {
-    const places: string[] = [];
-    if (process.platform === "win32") {
-        for (let i = 0; i < 10; i++) places.push(`\\\\?\\pipe\\discord-ipc-${i}`);
-    } else {
-        const base = process.env.XDG_RUNTIME_DIR || process.env.TMPDIR || process.env.TMP || process.env.TEMP || tmpdir();
-        // (Flatpak and Snap Discord put theirs in their own folder)
-        for (const dir of [base, join(base, "app", "com.discordapp.Discord"), join(base, "snap.discord"), join(base, ".flatpak", "dev.vencord.Vesktop", "xdg-run")]) {
-            for (let i = 0; i < 10; i++) places.push(join(dir, `discord-ipc-${i}`));
-        }
-    }
-    const one = (path: string) => new Promise<boolean>((resolve) => {
-        const socket = connect(path);
-        const done = (ok: boolean) => { socket.destroy(); resolve(ok); };
-        socket.once("connect", () => done(true));
-        socket.once("error", () => done(false));
-        setTimeout(() => done(false), 1500);
-    });
-    return Promise.all(places.map(one)).then((r) => r.some(Boolean));
-}
-
 function turnOn(): void {
     localStorage.setItem(STORAGE_KEYS.DISCORD_RPC, "true");
-    DiscordPresence.start();
+    discordClient.start();
     discordTracker.init();
     // the Settings switch, when it's on screen, shows the new state
     document.getElementById("discordrichpresence")?.classList.add("checked");
@@ -70,11 +45,11 @@ function showBar(): void {
 }
 
 export function offerDiscordPresence(): void {
-    if (!DiscordPresence.available()) return;
+    if (!discordClient.available()) return;
     if (localStorage.getItem(STORAGE_KEYS.DISCORD_RPC) === "true" || localStorage.getItem(STORAGE_KEYS.DISCORD_RPC_OFFERED)) return;
     // after the intro and the first screen, not over them
     setTimeout(() => {
-        discordRunning().then((running) => {
+        discordClient.isRunning().then((running) => {
             if (!running || localStorage.getItem(STORAGE_KEYS.DISCORD_RPC) === "true" || document.getElementById("dx-discord-offer")) return;
             logger.info("Discord is running and its status was never chosen: offering it");
             showBar();

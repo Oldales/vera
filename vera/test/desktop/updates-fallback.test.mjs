@@ -63,6 +63,16 @@ function loadModule(relPath, mocks, globals = {}) {
 }
 
 describe("Desktop AutoUpdate.ts 401/403 public GitHub fallback", () => {
+    const ipcSenderMod = loadModule("app/src/utils/IpcSender.ts", {
+        "../constants": { URLS: { STREMIO_WEB: "https://vera-web-cxg.pages.dev/" } },
+    });
+    const makeTrustedMain = () => {
+        const wc = { id: 1, executeJavaScript: async () => {} };
+        const win = { isDestroyed: () => false, webContents: wc };
+        const event = { sender: wc, senderFrame: { parent: null, url: "https://vera-web-cxg.pages.dev/" } };
+        return { win, event };
+    };
+
     test("isAuthFailureError detects top-level, nested, and wrapped electron-updater 401/403 errors", async () => {
         const fsMod = await import("node:fs");
         const mod = loadModule("app/src/core/AutoUpdate.ts", {
@@ -71,6 +81,7 @@ describe("Desktop AutoUpdate.ts 401/403 public GitHub fallback", () => {
             fs: fsMod,
             path: { join },
             "../constants": { IPC_CHANNELS: {} },
+            "../utils/IpcSender": ipcSenderMod,
             "../utils/logger": { getLogger: () => ({ info() {}, warn() {}, error() {} }) },
         });
 
@@ -153,16 +164,18 @@ describe("Desktop AutoUpdate.ts 401/403 public GitHub fallback", () => {
                 fs: fsMod,
                 path: { join },
                 "../constants": { IPC_CHANNELS: { AUTO_UPDATE_AVAILABLE: "avail", AUTO_UPDATE_CHECK: "check" } },
+                "../utils/IpcSender": ipcSenderMod,
                 "../utils/logger": { getLogger: () => ({ info: (m) => logs.push(["info", m]), warn: (m) => logs.push(["warn", m]), error: (m) => logs.push(["error", m]) }) },
             }, {
                 process: { ...process, platform: "linux", env: { ...process.env, APPIMAGE: "/tmp/Vera.AppImage" } },
             });
 
-            mod.setupAutoUpdate(() => null);
+            const { win, event } = makeTrustedMain();
+            mod.setupAutoUpdate(() => win);
             assert.deepEqual(plain(feedCalls), [{ provider: "github", owner: "Oldales", repo: "vera", private: true, token: "revoked-token" }]);
 
             // User triggers manual update check
-            ipcHandlers.get("check")(null, true);
+            ipcHandlers.get("check")(event, true);
             await new Promise((r) => setTimeout(r, 20));
 
             assert.equal(checkCount, 2, "must retry checkForUpdates once after switching to public feed");
@@ -214,13 +227,15 @@ describe("Desktop AutoUpdate.ts 401/403 public GitHub fallback", () => {
                 fs: fsMod,
                 path: { join },
                 "../constants": { IPC_CHANNELS: { AUTO_UPDATE_AVAILABLE: "avail", AUTO_UPDATE_CHECK: "check" } },
+                "../utils/IpcSender": ipcSenderMod,
                 "../utils/logger": { getLogger: () => ({ info() {}, warn() {}, error() {} }) },
             }, {
                 process: { ...process, platform: "linux", env: { ...process.env, APPIMAGE: "/tmp/Vera.AppImage" } },
             });
 
-            mod.setupAutoUpdate(() => null);
-            ipcHandlers.get("check")(null, true);
+            const { win, event } = makeTrustedMain();
+            mod.setupAutoUpdate(() => win);
+            ipcHandlers.get("check")(event, true);
             await new Promise((r) => setTimeout(r, 20));
 
             assert.equal(checkCount, 2, "must try private once and public once, never loop");
@@ -338,7 +353,9 @@ describe("Desktop Updater.ts 401/403 unauthenticated fallback", () => {
                     "https://api.github.com/repos/Oldales/vera/releases/assets/99",
                     "Vera-Setup-x64.exe",
                 );
-                assert.equal(saved, join(homeDir, "Downloads", "Vera-Setup-x64.exe"));
+                assert.equal(saved.endsWith("/Vera-Setup-x64.exe") || saved.endsWith("\\Vera-Setup-x64.exe"), true);
+                assert.equal(saved.includes("updates"), true, "asset must be staged in app-private updates folder");
+                assert.equal(saved.includes(homeDir), false, "asset must not be written to ~/Downloads");
                 assert.equal(readFileSync(saved, "utf8"), `installer-bytes-${status}`);
                 assert.deepEqual(calls, [
                     { url: "https://api.github.com/repos/Oldales/vera/releases/assets/99", auth: "Bearer revoked-token" },

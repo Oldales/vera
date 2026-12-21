@@ -42,12 +42,24 @@ export function keepOnStremio(win: BrowserWindow): void {
         if (!adEmbedShowing(win)) openOutside(url);
         return { action: "deny" };
     });
-    win.webContents.on("will-navigate", (event, url) => {
+    const guardMainNavigation = (event: Electron.Event, url: string) => {
         let origin = "";
         try { origin = new URL(url).origin; } catch { /* not a URL: blocked */ }
         if (origin === home) return;
         event.preventDefault();
         if (!adEmbedShowing(win)) openOutside(url);
+    };
+    win.webContents.on("will-navigate", (event, url) => {
+        guardMainNavigation(event, url);
+    });
+    win.webContents.on("will-redirect", (event) => {
+        if (event.isMainFrame) {
+            guardMainNavigation(event, event.url);
+            return;
+        }
+        if (event.frame && isAdEmbed(event.frame.url) && !isAdEmbed(event.url)) {
+            event.preventDefault();
+        }
     });
     // ...and the player's own frame can't be sent off to an ad page either
     win.webContents.on("will-frame-navigate", (event) => {

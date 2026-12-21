@@ -24,7 +24,7 @@ Get the newest release from [Releases](https://github.com/Oldales/vera/releases/
 | **Windows 10 / 11** | `Vera-Setup-x64.exe` | The installer isn't code-signed, so SmartScreen may warn: choose **More info → Run anyway**. |
 | **iPhone / iPad** | `Vera-iOS.ipa` | Unsigned. Install it with SideStore, AltStore or Sideloadly, which sign it with your own Apple ID. |
 
-Each release also has `SHA256SUMS.txt` so you can check that a download wasn't damaged or changed.
+Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance attestations so you can verify that a download came from this repository's CI and wasn't modified.
 
 ### 2. Sign in
 
@@ -76,6 +76,9 @@ what is stored and where.
 - **Profiles that stay apart.** Each viewer has their own history, Home and recommendations; Kids profiles keep their
   limits on every device.
 - **Watch party.** Watch in sync with friends on any Vera device.
+- **Choose your Android home screen icon.** On phones and tablets, open *Settings → Look & sound → App logo*
+  to preview Lumi, a paper ticket or a connected ticket roll. Each ticket style comes in five colour pairs.
+  The choice stays on this device. Select *Default (Lumi)* to switch back.
 - **Customise Lumi on Android phones and tablets.** Under *Settings → Look & sound → Customise Lumi*, choose a
   size, colours, eyes and smile. Mix headwear, ears or wings, and glasses. The picker tells you when a piece will
   replace another. Your look appears in the launch animation, on Little Lumi and on all three Lumi loading screens.
@@ -95,7 +98,9 @@ Details are in [PRIVACY.md](PRIVACY.md); report security problems as described i
 
 **Why does Windows SmartScreen warn me?**
 The installer isn't code-signed (signing certificates cost money every year). Choose **More info → Run anyway**, and
-check the file against `SHA256SUMS.txt` if you want to be sure it's the real one.
+verify the file against `SHA256SUMS.txt` (or its GitHub SLSA build provenance attestation) if you want to be sure it's
+the real one. The desktop app runs its web renderer inside Chromium's sandbox with `webSecurity` and a
+Content-Security-Policy enabled.
 
 **Will my existing Stremio addons work?**
 Yes. Vera reads the addons on your Stremio account. Catalog, metadata, subtitle and stream addons all work as they do
