@@ -686,7 +686,7 @@ internal class LaunchIntro(
         p.gazeX = vx.toFloat()
         p.gazeY = vy.toFloat()
         p.tipAlpha = (1 - ease(t, 310.0, 450.0)).toFloat()
-        portrait.body(c, p, (t / 1000).toFloat(), calm, if (calm && portrait === saved) 1f else motion.softness)
+        portrait.body(c, p, calm, if (calm && portrait === saved) 1f else motion.softness)
         val faceDy = (vy * 5 + p.faceY).toFloat()
         c.translate((vx * 7).toFloat(), -33f + if (portrait === saved) appearance.faceOffsetY(faceDy) else faceDy)
         c.rotate((-lean * 0.27).toFloat())
@@ -715,17 +715,12 @@ internal class LaunchIntro(
         c.scale(star.stretch.toFloat(), (1 / star.stretch).toFloat())
         c.rotate((angle - star.dir).toFloat())
         c.scale(size.toFloat(), size.toFloat())
-        // Halo borrows a star only in flight. Return a custom flame to Cinema Amber
-        // before the star fills the display and the launch dimmer takes over.
-        val alpha = if (portrait.halo) ease(t, 345.0, 470.0) else 1.0
+        // Return a custom flame to Cinema Amber before the star fills the display
+        // and the launch dimmer takes over.
         val amber = if (portrait === saved && appearance.flameId != LumiCatalog.DEFAULT_FLAME) {
             ease(t, 1600.0, PATH_END)
         } else 0.0
-        if (alpha > 0.0 && amber < 1.0) {
-            if (alpha < 1.0) c.saveLayerAlpha(-40f, -40f, 40f, 40f, (255 * alpha).roundToInt())
-            portrait.star(c)
-            if (alpha < 1.0) c.restore()
-        }
+        if (amber < 1.0) portrait.star(c)
         if (amber > 0.0) {
             if (amber < 1.0) c.saveLayerAlpha(-40f, -40f, 40f, 40f, (255 * amber).roundToInt())
             splash.star(c)

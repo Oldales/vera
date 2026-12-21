@@ -143,7 +143,7 @@ internal class LumiSpiralChoreo(
         var starY = REST_Y
         var starAngle = REST_ANGLE
         var starSize = REST_SIZE
-        /** 0..1 fade for flight-only effects (stretch, star glow, a halo wearer's borrowed star). */
+        /** 0..1 fade for flight-only effects (stretch, star glow). */
         var flight = 0f
         var stretch = 1f
         var stretchDir = 0f
@@ -546,7 +546,7 @@ fun VeraLumiSpiralStage(
                             translate(left = pose.bodyDx * unitPx, top = pose.bodyDy * unitPx) {
                                 rotate(degrees = pose.leanDeg, pivot = pivot) {
                                     scale(scaleX = sx, scaleY = sy, pivot = pivot) {
-                                        art.drawBodyPose(drawContext.canvas.nativeCanvas, pose, physics.clock, calm)
+                                        art.drawBodyPose(drawContext.canvas.nativeCanvas, pose, calm)
 
                                         // Face: the star's gaze in flight, the physics' own gaze (saccades, finger) otherwise.
                                         val gw = pose.gazeWeight
@@ -665,23 +665,16 @@ fun VeraLumiSpiralStage(
                             }
 
                             // 4. The star, in world space so its loop is independent of the body's squash.
-                            // A halo wearer's crown takes the star's place at rest; the star only shows in flight.
-                            val starAlpha = if (art.halo) pose.flight else 1f
-                            if (starAlpha > 0.01f) {
-                                val native = drawContext.canvas.nativeCanvas
-                                val save = native.save()
-                                native.translate(starPxX, starPxY)
-                                native.rotate(pose.stretchDir)
-                                native.scale(pose.stretch, 1f / pose.stretch)
-                                native.rotate(pose.starAngle - pose.stretchDir)
-                                val s = pose.starSize * unitPx
-                                native.scale(s, s)
-                                if (starAlpha < 0.99f) {
-                                    native.saveLayerAlpha(-40f, -40f, 40f, 40f, (starAlpha * 255f).toInt().coerceIn(0, 255))
-                                }
-                                art.drawStarShape(native)
-                                native.restoreToCount(save)
-                            }
+                            val native = drawContext.canvas.nativeCanvas
+                            val save = native.save()
+                            native.translate(starPxX, starPxY)
+                            native.rotate(pose.stretchDir)
+                            native.scale(pose.stretch, 1f / pose.stretch)
+                            native.rotate(pose.starAngle - pose.stretchDir)
+                            val s = pose.starSize * unitPx
+                            native.scale(s, s)
+                            art.drawStarShape(native)
+                            native.restoreToCount(save)
                         }
                     },
             )

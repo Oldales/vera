@@ -251,7 +251,7 @@ fun LumiMark(
                             scale(unit, unit, pivot = Offset.Zero) {
                                 scale(p.sx, p.sy, pivot = Offset.Zero) {
                                     drawIntoCanvas {
-                                        art.body(it.nativeCanvas, p, physics.clockS, calm)
+                                        art.body(it.nativeCanvas, p, calm)
                                     }
                                     translate(physics.faceX, -33f + look.faceOffsetY(p.faceY)) {
                                         if (isCombo) {
@@ -276,7 +276,7 @@ fun LumiMark(
                                     }
                                 }
                                 translate(p.starX, p.starY) {
-                                    if (!art.halo || isCombo) rotate(p.starAngle, pivot = Offset.Zero) {
+                                    rotate(p.starAngle, pivot = Offset.Zero) {
                                         scale(p.starSize, p.starSize, pivot = Offset.Zero) {
                                             drawIntoCanvas { art.star(it.nativeCanvas) }
                                         }

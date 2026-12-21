@@ -11,11 +11,11 @@ class LumiWardrobeTest {
         val bare = setOf("none")
         val low = bare + "airmail"
         val high = low + "axolotl"
-        val sides = high + setOf("cat_ears", "catnap", "lop", "biscuit", "pip", "hifi", "luna")
+        val sides = high + setOf("catnap", "lop", "biscuit", "pip", "hifi", "luna")
         val allowed = mapOf(
-            "none" to sides, "halo" to sides - "lop",
-            "beret" to high, "sprout" to high, "seedling" to high,
-            "bow" to low, "matinee" to low, "marigold" to low,
+            "none" to sides,
+            "beret" to high, "seedling" to high,
+            "matinee" to low, "marigold" to low,
             "sailor" to bare, "acorn" to bare, "nightcap" to bare,
         )
         assertEquals(allowed.keys, LumiCatalog.ACCESSORIES.map { it.id }.toSet())
@@ -47,13 +47,13 @@ class LumiWardrobeTest {
     @Test
     fun olderLooksKeepTheirMeaningAndTheirEncoding() {
         val base = "charcoal|amethyst|starry|adventure|"
-        for (id in listOf("none", "beret", "sprout", "bow", "halo", "sailor", "acorn", "nightcap", "cat_ears", "glasses")) {
+        for (id in listOf("none", "beret", "sailor", "acorn", "nightcap")) {
             val look = LumiAppearance.parse(base + id)
             assertEquals(base + id, look.serialize())
+            assertEquals(id, look.accessoryId)
+            assertEquals("none", look.earsId)
+            assertFalse(look.hasGlasses)
             assertEquals(LumiBodySize.DEFAULT, look.bodySize)
-            assertEquals(id == "glasses", look.hasGlasses)
-            assertEquals(if (id == "cat_ears") id else "none", look.earsId)
-            assertEquals(if (id in listOf("cat_ears", "glasses")) "none" else id, look.accessoryId)
         }
         val partial = LumiAppearance.parse(base + "sailor|unknown|lop|glasses")
         assertEquals("sailor", partial.accessoryId)
@@ -63,6 +63,42 @@ class LumiWardrobeTest {
         assertEquals("charcoal", partial.bodyId)
         assertEquals("starry", partial.eyeId)
         assertFalse(partial.isDefault)
+    }
+
+    @Test
+    fun retiredPiecesOpenAsTheirSuccessors() {
+        val ids = listOf(LumiCatalog.ACCESSORIES, LumiCatalog.EARS, LumiCatalog.EYEWEAR).flatten().map { it.id }
+        for (id in listOf("sprout", "bow", "halo", "cat_ears", "glasses")) assertFalse(id, id in ids)
+
+        // Five fields: one slot held every kind of accessory.
+        val base = "charcoal|amethyst|starry|adventure|"
+        val bare = LumiAppearance("charcoal", "amethyst", "starry", "adventure")
+        for ((saved, look) in mapOf(
+            "sprout" to bare.copy(accessoryId = "seedling"),
+            "bow" to bare.copy(accessoryId = "matinee"),
+            "halo" to bare,
+            "cat_ears" to bare.copy(earsId = "catnap"),
+            "glasses" to bare.copy(eyewearId = "bookworm"),
+        )) {
+            assertEquals(saved, look, LumiAppearance.parse(base + saved))
+            assertEquals(saved, look, LumiAppearance.parse(look.serialize()))
+        }
+
+        // Eight fields: every pairing the old wardrobe allowed keeps its other pieces.
+        val full = bare.copy(sizeId = "fullest")
+        assertEquals(
+            full.copy(accessoryId = "seedling", earsId = "axolotl", eyewearId = "bookworm"),
+            LumiAppearance.parse("${base}sprout|fullest|axolotl|glasses"),
+        )
+        assertEquals(
+            full.copy(accessoryId = "matinee", earsId = "airmail"),
+            LumiAppearance.parse("${base}bow|fullest|airmail|none"),
+        )
+        assertEquals(
+            full.copy(earsId = "catnap", eyewearId = "bookworm"),
+            LumiAppearance.parse("${base}halo|fullest|cat_ears|glasses"),
+        )
+        assertTrue(LumiAppearance.parse("porcelain|amber|dots|simple|halo").isDefault)
     }
 
     @Test
@@ -88,21 +124,17 @@ class LumiWardrobeTest {
             }
         }
         assertTrue(LumiAppearance.fits("seedling", "airmail"))
-        assertTrue(LumiAppearance.fits("halo", "biscuit"))
-        assertFalse(LumiAppearance.fits("halo", "lop"))
         assertFalse(LumiAppearance.fits("acorn", "catnap"))
     }
 
     @Test
     fun glassesStayBelowLowBrimsWithoutChangingTheBareGaze() {
-        for (hat in listOf("sailor", "acorn", "beret", "nightcap", "bow", "matinee", "marigold")) {
+        for (hat in listOf("sailor", "acorn", "beret", "nightcap", "matinee", "marigold")) {
             val bare = LumiAppearance(accessoryId = hat)
             for (unit in listOf(.4f, 1f, 3.6f)) for (dy in -12..12) {
                 assertEquals(dy * unit, bare.faceOffsetY(dy * unit, unit), 0f)
-                for (id in listOf("glasses", "bookworm")) {
-                    val fit = bare.copy(eyewearId = id).faceOffsetY(dy * unit, unit)
-                    assertTrue(fit in 3f * unit..7f * unit)
-                }
+                val fit = bare.copy(eyewearId = "bookworm").faceOffsetY(dy * unit, unit)
+                assertTrue(fit in 3f * unit..7f * unit)
             }
         }
     }

@@ -1170,7 +1170,7 @@ fun VeraLumiFlareStage(
                                     val eyeDx = if (calm) 0f else (physics.eyeX - physics.faceX * 0.40f) * 10f * u
                                     val eyeDy = if (calm) -7.5f * u else ((physics.eyeY - physics.faceY * 0.40f) * 10.5f - 3.0f) * u
 
-                                    art.drawFlareBody(drawContext.canvas.nativeCanvas, pose, physics.clock, calm, faceDy / art.unit, totalSX, totalSY)
+                                    art.drawFlareBody(drawContext.canvas.nativeCanvas, pose, calm, faceDy / art.unit, totalSX, totalSY)
                                     translate(left = faceDx, top = appearance.faceOffsetY(faceDy, art.unit)) {
                                         val isHappy = react == LumiStageReaction.Happy || (!useInteractiveMood && pose.joy > 0.5f)
                                         val isSurprised = !useInteractiveMood && pose.wonder > 0.85f
@@ -1312,16 +1312,14 @@ fun VeraLumiFlareStage(
                                 t, cx, apexY, s, art.unit, headwear.liftAt(totalSY),
                                 cx + leanXPx, baseY + introOffsetY, totalSX, totalSY, rotDeg,
                             )
-                            // The saved halo occupies the resting star's position.
-                            val alpha = if (art.halo) replayKeep * (1f - smoothstep((t - 2.72f) / 0.15f)) else replayKeep
-                            if (alpha > 0f) translate(pose.starX, pose.starY) {
+                            translate(pose.starX, pose.starY) {
                                 if (pose.flash > 0f) {
-                                    drawCircle(revealGlow, 106f * s, Offset.Zero, 0.34f * pose.flash * alpha)
+                                    drawCircle(revealGlow, 106f * s, Offset.Zero, 0.34f * pose.flash * replayKeep)
                                 }
                                 rotate(pose.angle, Offset.Zero) {
                                     scale(pose.radius / pose.stretch, pose.radius * pose.stretch, Offset.Zero) {
                                         val tint = lerp(starStart, starEnd, pose.warmth)
-                                        art.drawStarShape(drawContext.canvas.nativeCanvas, tint.toArgb(), alpha)
+                                        art.drawStarShape(drawContext.canvas.nativeCanvas, tint.toArgb(), replayKeep)
                                     }
                                 }
                             }

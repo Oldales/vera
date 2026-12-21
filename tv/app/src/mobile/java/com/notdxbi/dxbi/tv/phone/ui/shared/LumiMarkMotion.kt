@@ -14,9 +14,6 @@ internal class LumiMarkPhysics(
 ) {
     private val hat = appearance.accessory
     private val top = 67.5f + appearance.artworkWidth * .5f - 2f
-    // Sprout and Halo should resume where they stopped, without a jump over an idle sleep.
-    var clockS = 0f
-        private set
     private fun ease(t: Float, a: Float, b: Float) = smoothstep((t - a) / (b - a))
     private fun pulse(t: Float, a: Float, b: Float, c: Float, d: Float) =
         ease(t, a, b) * (1f - ease(t, c, d))
@@ -133,7 +130,6 @@ internal class LumiMarkPhysics(
 
     fun step(dtRaw: Float, mood: LumiMood) {
         val dt = dtRaw.coerceIn(.001f, .25f)
-        clockS += dt
         ambient += dt * 1000f
         tapAge += dt * 1000f
         if (holding) {
@@ -216,9 +212,7 @@ internal class LumiMarkPhysics(
         bodyDy = lerpF(previousY, -hop.clearance * .38f * lift - drop * sy, blend)
 
         val flex = if (lift > 0f) pulse(ms, 87f, 240f, 360f, 530f) else 0f
-        // Halo replaces the seated star. The cheer's borrowed star clears even
-        // the highest point of the ring as it floats 1.5 units above rest.
-        val tip = if (appearance.accessoryId == "halo") -110f * sy else (-81f + wickDy - hat.liftAt(sy)) * sy
+        val tip = (-81f + wickDy - hat.liftAt(sy)) * sy
         if (combo) {
             starAngle = 174f + spin.x
             starSize = .86f * (1f + pop.x * .16f).coerceIn(.84f, 1.32f)
