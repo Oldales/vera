@@ -146,7 +146,10 @@ describe("P1-3: Shared window.onCoreEvent hub, dxbi-engine subscription & late-s
   });
 
   test("Desktop preload/index.ts runs the same window.onCoreEvent hub in the page (dxbi-desktop.js)", () => {
-    assert.match(preloadSrc, /webFrame\.executeJavaScript\(\n\s+\(isMini [\s\S]{0,160}"static", "dxbi-desktop\.js"\), "utf8"\) \+\n\s+"\\n\/\/# sourceURL=dxbi-desktop\.js\\n",\n\);/);
+    const bridgeCtrlSrc = read("app/src/controllers/preloadBridgeController.ts");
+    assert.match(bridgeCtrlSrc, /readFileSync\(join\(__dirname, "\.\.", "\.\.", "static", "dxbi-desktop\.js"\), "utf8"\)/);
+    assert.match(preloadSrc, /ipcRenderer\.sendSync\(IPC_CHANNELS\.PRELOAD_DESKTOP_BRIDGE\)/);
+    assert.match(preloadSrc, /webFrame\.executeJavaScript\(\n\s+\(isMini [\s\S]{0,120}desktopBridgeSource \+\n\s+"\\n\/\/# sourceURL=dxbi-desktop\.js\\n",\n\s+\);/);
     assert.doesNotMatch(preloadSrc, /__veraOnCoreEvent/, "no second copy of the hub in the preload");
     const windowObj = {};
     bootDesktopBridge({ win: windowObj, setTimeout: () => 0, clearTimeout() {} });
