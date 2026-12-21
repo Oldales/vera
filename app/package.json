@@ -25,13 +25,13 @@
 	"author": "Oldales (Vera)",
 	"license": "GPL-3.0-or-later",
 	"devDependencies": {
-		"electron": "^41.1.0",
-		"electron-builder": "^26.4.0",
+		"electron": "^45.8.2",
+		"electron-builder": "^26.18.0",
 		"typescript": "^5.7.2"
 	},
 	"dependencies": {
 		"@xhayper/discord-rpc": "^1.2.1",
-		"electron-updater": "^6.6.2",
+		"electron-updater": "^6.8.11",
 		"koffi": "3.3.3"
 	},
 	"optionalDependencies": {
@@ -109,6 +109,14 @@
 		]
 	},
 	"allowScripts": {
-		"electron@41.1.0": true
+		"electron@45.8.2": true
+	},
+	"overrides": {
+		"electron-updater": {
+			"semver": "^7.8.6"
+		},
+		"app-builder-lib": {
+			"semver": "^7.8.6"
+		}
 	}
 }
