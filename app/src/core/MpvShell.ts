@@ -6,6 +6,7 @@ import { join } from "path";
 import { IPC_CHANNELS } from "../constants";
 import { getLogger } from "../utils/logger";
 import { resolveContainedPath } from "../utils/Security";
+import { isTrustedIpcSender } from "../utils/IpcSender";
 import { validateMpvCommand, validateMpvObserveProp, validateMpvSetProp } from "../utils/MpvPolicy";
 export { ALLOWED_MPV_COMMANDS, ALLOWED_MPV_PROPS, validateMpvCommand, validateMpvObserveProp, validateMpvSetProp } from "../utils/MpvPolicy";
 import { isFullScreen, setFullScreen, useCustomFullScreen } from "./Maximize";
@@ -319,11 +320,23 @@ export default class MpvShell {
     }
 
     /** The settings switch: on/off take effect at the next start */
-    public static setupSetting(): void {
+    public static setupSetting(
+        getMainWindow: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null,
+    ): void {
+        const senderOpts = { getMainWindow, allowMini: false };
         ipcMain.on(IPC_CHANNELS.MPV_STATUS, (event) => {
+            if (!isTrustedIpcSender(event, senderOpts)) {
+                logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.MPV_STATUS}.`);
+                event.returnValue = { available: false, enabled: false };
+                return;
+            }
             event.returnValue = { available: this.bundledPath() !== null, enabled: this.isEnabled() };
         });
-        ipcMain.on(IPC_CHANNELS.MPV_SET_ENABLED, (_, enabled: boolean) => {
+        ipcMain.on(IPC_CHANNELS.MPV_SET_ENABLED, (event, enabled: boolean) => {
+            if (!isTrustedIpcSender(event, senderOpts)) {
+                logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.MPV_SET_ENABLED}.`);
+                return;
+            }
             try {
                 if (enabled) unlinkSync(this.offFlag());
                 else writeFileSync(this.offFlag(), "1");
@@ -360,7 +373,12 @@ export default class MpvShell {
     public static setup(mainWindow: BrowserWindow): void {
         this.mainWindow = mainWindow;
 
-        ipcMain.on(IPC_CHANNELS.MPV_SHELL_SEND, (_, raw: string) => {
+        const senderOpts = { getMainWindow: () => this.mainWindow, allowMini: false };
+        ipcMain.on(IPC_CHANNELS.MPV_SHELL_SEND, (event, raw: string) => {
+            if (!isTrustedIpcSender(event, senderOpts)) {
+                logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.MPV_SHELL_SEND}.`);
+                return;
+            }
             try { this.onPageMessage(JSON.parse(raw)); } catch (err) { logger.error(`Bad shell message: ${err}`); }
         });
 

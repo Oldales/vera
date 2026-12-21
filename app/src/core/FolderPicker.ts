@@ -1,10 +1,15 @@
 import { BrowserWindow, dialog, ipcMain } from "electron";
 import { IPC_CHANNELS } from "../constants";
+import { assertTrustedIpcSender } from "../utils/IpcSender";
 
 // A "choose a folder" dialog for the page (Settings → dx.bi → Streaming cache folder)
 export default class FolderPicker {
-    public static initIPC(): void {
+    public static initIPC(
+        getMainWindow: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null,
+    ): void {
+        const senderOpts = { getMainWindow, allowMini: false };
         ipcMain.handle(IPC_CHANNELS.PICK_FOLDER, async (event, title: unknown, defaultPath: unknown) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.PICK_FOLDER);
             const options: Electron.OpenDialogOptions = {
                 title: typeof title === "string" ? title : "Choose a folder",
                 defaultPath: typeof defaultPath === "string" && defaultPath ? defaultPath : undefined,

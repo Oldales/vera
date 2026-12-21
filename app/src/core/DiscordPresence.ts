@@ -7,6 +7,7 @@ import { getLogger } from '../utils/logger';
 import type { SetActivity } from '@xhayper/discord-rpc/dist/structures/ClientUser';
 import { StatusDisplayType } from '@xhayper/discord-rpc/dist/structures/ClientUser';
 import { DISCORD, IPC_CHANNELS } from '../constants';
+import { assertTrustedIpcSender, isTrustedIpcSender } from '../utils/IpcSender';
 
 const ActivityType = { Playing: 0, Watching: 3 } as const;
 
@@ -250,29 +251,66 @@ class DiscordPresence {
 
     /** Register main-process IPC handlers so the sandboxed renderer never needs net/discord-rpc. */
     public static initIPC(getMain: () => BrowserWindow | null): void {
+        const senderOpts = { getMainWindow: getMain, allowMini: false };
         this.onReadyCallback = () => {
             const win = getMain();
             if (win && !win.isDestroyed()) win.webContents.send(IPC_CHANNELS.DISCORD_READY);
         };
         ipcMain.on(IPC_CHANNELS.DISCORD_AVAILABLE, (event) => {
+            if (!isTrustedIpcSender(event, senderOpts)) {
+                this.logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.DISCORD_AVAILABLE}.`);
+                event.returnValue = false;
+                return;
+            }
             event.returnValue = this.available();
         });
-        ipcMain.handle(IPC_CHANNELS.DISCORD_RUNNING, () => this.isDiscordRunning());
-        ipcMain.on(IPC_CHANNELS.DISCORD_START, () => this.start());
-        ipcMain.on(IPC_CHANNELS.DISCORD_STOP, () => this.stop());
-        ipcMain.on(IPC_CHANNELS.DISCORD_SET_PLAYING, (_, details: unknown, state: unknown, startTs: unknown, endTs: unknown, imageKey: unknown) => {
+        ipcMain.handle(IPC_CHANNELS.DISCORD_RUNNING, (event) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.DISCORD_RUNNING);
+            return this.isDiscordRunning();
+        });
+        ipcMain.on(IPC_CHANNELS.DISCORD_START, (event) => {
+            if (!isTrustedIpcSender(event, senderOpts)) {
+                this.logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.DISCORD_START}.`);
+                return;
+            }
+            this.start();
+        });
+        ipcMain.on(IPC_CHANNELS.DISCORD_STOP, (event) => {
+            if (!isTrustedIpcSender(event, senderOpts)) {
+                this.logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.DISCORD_STOP}.`);
+                return;
+            }
+            this.stop();
+        });
+        ipcMain.on(IPC_CHANNELS.DISCORD_SET_PLAYING, (event, details: unknown, state: unknown, startTs: unknown, endTs: unknown, imageKey: unknown) => {
+            if (!isTrustedIpcSender(event, senderOpts)) {
+                this.logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.DISCORD_SET_PLAYING}.`);
+                return;
+            }
             if (typeof details !== "string" || typeof state !== "string" || typeof startTs !== "number") return;
             this.setPlaying(details, state, startTs, typeof endTs === "number" ? endTs : undefined, typeof imageKey === "string" ? imageKey : undefined);
         });
-        ipcMain.on(IPC_CHANNELS.DISCORD_SET_PAUSED, (_, details: unknown, state: unknown, imageKey: unknown) => {
+        ipcMain.on(IPC_CHANNELS.DISCORD_SET_PAUSED, (event, details: unknown, state: unknown, imageKey: unknown) => {
+            if (!isTrustedIpcSender(event, senderOpts)) {
+                this.logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.DISCORD_SET_PAUSED}.`);
+                return;
+            }
             if (typeof details !== "string" || typeof state !== "string") return;
             this.setPaused(details, state, typeof imageKey === "string" ? imageKey : undefined);
         });
-        ipcMain.on(IPC_CHANNELS.DISCORD_SET_EXPLORING, (_, details: unknown, imageKey: unknown) => {
+        ipcMain.on(IPC_CHANNELS.DISCORD_SET_EXPLORING, (event, details: unknown, imageKey: unknown) => {
+            if (!isTrustedIpcSender(event, senderOpts)) {
+                this.logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.DISCORD_SET_EXPLORING}.`);
+                return;
+            }
             if (typeof details !== "string") return;
             this.setExploring(details, typeof imageKey === "string" ? imageKey : undefined);
         });
-        ipcMain.on(IPC_CHANNELS.DISCORD_SET_MAIN_MENU, (_, menuName: unknown) => {
+        ipcMain.on(IPC_CHANNELS.DISCORD_SET_MAIN_MENU, (event, menuName: unknown) => {
+            if (!isTrustedIpcSender(event, senderOpts)) {
+                this.logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.DISCORD_SET_MAIN_MENU}.`);
+                return;
+            }
             if (typeof menuName !== "string") return;
             this.setMainMenu(menuName);
         });

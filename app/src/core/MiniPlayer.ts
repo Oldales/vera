@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, screen } from "electron";
 import { join } from "path";
 import { IPC_CHANNELS, URLS } from "../constants";
+import { isTrustedIpcSender } from "../utils/IpcSender";
 import { getLogger } from "../utils/logger";
 import { keepOnStremio } from "../utils/SafeLinks";
 
@@ -87,8 +88,11 @@ export default {
     // Once: macOS makes a new main window when the dock icon is clicked with none open
     setup(getMain: () => BrowserWindow | null) {
         const live = () => { const w = getMain(); return w && !w.isDestroyed() ? w : null; };
-        const fromMini = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => !!mini && !mini.isDestroyed() && e.sender === mini.webContents;
-        const fromMain = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => e.sender === live()?.webContents;
+        const liveMini = () => (mini && !mini.isDestroyed() ? mini : null);
+        const fromMini = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
+            isTrustedIpcSender(e, { getMainWindow: liveMini, allowMini: false });
+        const fromMain = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
+            isTrustedIpcSender(e, { getMainWindow: live, allowMini: false });
 
         ipcMain.handle(IPC_CHANNELS.MINI_OPEN, (e, hash: unknown, at: unknown) => {
             const main = live();

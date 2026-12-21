@@ -32,8 +32,8 @@ export function setupPreloadBridge(options: PreloadBridgeOptions): void {
     };
 
     // Document-start desktop bridge script (sync IPC so it executes before Stremio's scripts).
-    // Fails loudly on read errors (never returns an empty string fallback), while always
-    // populating event.returnValue before throwing so Electron sync IPC never deadlocks.
+    // Fails loudly on read errors by logging and returning an explicit error payload (never ""),
+    // without rethrowing inside ipcMain.on (which would crash main with an uncaught exception).
     ipcMain.on(IPC_CHANNELS.PRELOAD_DESKTOP_BRIDGE, (event) => {
         if (!isTrustedIpcSender(event, { ...options, allowMini: true })) {
             const msg = `Untrusted IPC sender on ${IPC_CHANNELS.PRELOAD_DESKTOP_BRIDGE}.`;
@@ -47,7 +47,6 @@ export function setupPreloadBridge(options: PreloadBridgeOptions): void {
             const message = err instanceof Error ? err.message : String(err);
             logger.error(`Failed to read dxbi-desktop.js: ${message}`);
             event.returnValue = { error: message };
-            throw err;
         }
     });
 

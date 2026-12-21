@@ -1,7 +1,9 @@
-import { ipcMain, screen, type Rectangle } from 'electron';
+import { type BrowserWindow, ipcMain, screen, type Rectangle } from 'electron';
 import { IPC_CHANNELS } from "../constants";
 import { mainWindow } from '../main';
 import { isFullScreen, isMaximized, maximize, unmaximize } from '../core/Maximize';
+import { assertTrustedIpcSender, isTrustedIpcSender } from '../utils/IpcSender';
+import logger from '../utils/logger';
 
 const isWindows = process.platform === 'win32';
 
@@ -9,12 +11,25 @@ const isWindows = process.platform === 'win32';
 const MIN_WIDTH = 760;
 const MIN_HEIGHT = 480;
 
-export function setupWindowControls(nativeResizeEnabled = true) {
-    ipcMain.on(IPC_CHANNELS.MINIMIZE_WINDOW, () => {
+export function setupWindowControls(
+    nativeResizeEnabled = true,
+    getMainWindow: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null = () => mainWindow,
+) {
+    const senderOpts = { getMainWindow, allowMini: false };
+
+    ipcMain.on(IPC_CHANNELS.MINIMIZE_WINDOW, (event) => {
+        if (!isTrustedIpcSender(event, senderOpts)) {
+            logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.MINIMIZE_WINDOW}.`);
+            return;
+        }
         mainWindow?.minimize();
     });
     
-    ipcMain.on(IPC_CHANNELS.MAXIMIZE_WINDOW, () => {
+    ipcMain.on(IPC_CHANNELS.MAXIMIZE_WINDOW, (event) => {
+        if (!isTrustedIpcSender(event, senderOpts)) {
+            logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.MAXIMIZE_WINDOW}.`);
+            return;
+        }
         if (mainWindow) {
             if (isMaximized(mainWindow)) {
                 unmaximize(mainWindow);
@@ -24,11 +39,16 @@ export function setupWindowControls(nativeResizeEnabled = true) {
         }
     });
 
-    ipcMain.handle(IPC_CHANNELS.IS_MAXIMIZED, () => {
+    ipcMain.handle(IPC_CHANNELS.IS_MAXIMIZED, (event) => {
+        assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.IS_MAXIMIZED);
         return mainWindow ? isMaximized(mainWindow) : false;
     });
     
-    ipcMain.on(IPC_CHANNELS.CLOSE_WINDOW, () => {
+    ipcMain.on(IPC_CHANNELS.CLOSE_WINDOW, (event) => {
+        if (!isTrustedIpcSender(event, senderOpts)) {
+            logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.CLOSE_WINDOW}.`);
+            return;
+        }
         mainWindow?.close();
     });
 
@@ -59,7 +79,11 @@ export function setupWindowControls(nativeResizeEnabled = true) {
     // worked out from where the drag started, with the size held: moving step by step grew the
     // window a little each time on Windows with display scaling
     let drag: { x: number; y: number; bounds: Rectangle; restoring: boolean } | null = null;
-    ipcMain.on(IPC_CHANNELS.WINDOW_DRAG, (_, phase: string, x: number, y: number) => {
+    ipcMain.on(IPC_CHANNELS.WINDOW_DRAG, (event, phase: string, x: number, y: number) => {
+        if (!isTrustedIpcSender(event, senderOpts)) {
+            logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.WINDOW_DRAG}.`);
+            return;
+        }
         if (!mainWindow || isFullScreen(mainWindow)) return;
         if (phase === "start") {
             drag = { x, y, bounds: mainWindow.getBounds(), restoring: isMaximized(mainWindow) };
@@ -102,7 +126,11 @@ export function setupWindowControls(nativeResizeEnabled = true) {
         const now = mainWindow.getBounds();
         if (now.x !== next.x || now.y !== next.y || now.width !== next.width || now.height !== next.height) mainWindow.setBounds(next);
     };
-    ipcMain.on(IPC_CHANNELS.WINDOW_RESIZE, (_, phase: string, edge: string, x?: number, y?: number) => {
+    ipcMain.on(IPC_CHANNELS.WINDOW_RESIZE, (event, phase: string, edge: string, x?: number, y?: number) => {
+        if (!isTrustedIpcSender(event, senderOpts)) {
+            logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.WINDOW_RESIZE}.`);
+            return;
+        }
         if (!mainWindow || isMaximized(mainWindow) || isFullScreen(mainWindow)) return stopResize();
         if (phase === "start") {
             stopResize();

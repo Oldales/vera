@@ -1,9 +1,8 @@
-import { app, shell, ipcRenderer, type WebContents } from "electron";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "fs";
+import { app, shell, type WebContents } from "electron";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "fs";
 import { getLogger } from "../utils/logger";
 import { basename, join } from "path";
-import { getUpdateModalTemplate } from "../components/update-modal/updateModal";
-import { URLS, IPC_CHANNELS } from "../constants";
+import { URLS } from "../constants";
 import Helpers from "../utils/Helpers";
 
 const SKIPPED_VERSION_KEY = "dxbi.skippedUpdate";
@@ -40,33 +39,26 @@ class Updater {
                     return false;
                 }
                 this.logger.info(`Update available: v${latestVersion} (current: v${currentVersion})`);
-                
-                if (typeof document !== "undefined") {
-                    const modalsContainer = document.getElementsByClassName("modals-container")[0];
-                    if (modalsContainer) {
-                        modalsContainer.innerHTML = await getUpdateModalTemplate(currentVersion, latestVersion, release.notes);
-                        
-                        const modal = document.getElementById("updateModalContainer");
-                        modal?.querySelectorAll("[data-dismiss]").forEach((el) => {
-                            el.addEventListener("click", () => this.skipVersion(latestVersion));
-                        });
 
-                        let downloadBtn = document.getElementById("download-update")
-                        downloadBtn?.addEventListener("click", () => {
-                            this.skipVersion(latestVersion);
-                            this.downloadAndExecuteUpdate(downloadBtn as HTMLElement);
-                        })
-                    }
-                } else {
-                    const choice = await this.alert(
-                        "info",
-                        "Update Available for Vera!",
-                        `Vera v${latestVersion} is available (current: v${currentVersion}).`,
-                        ["Download", "Ignore"],
-                    );
-                    if (choice === 0 || choice === 1) this.writeSkippedVersion(latestVersion, contents);
-                    if (choice === 0) {
+                const choice = await this.alert(
+                    "info",
+                    "Update Available for Vera!",
+                    `Vera v${latestVersion} is available (current: v${currentVersion}).`,
+                    ["Download", "Ignore"],
+                );
+                if (choice === 0 || choice === 1) this.writeSkippedVersion(latestVersion, contents);
+                if (choice === 0) {
+                    try {
                         await this.downloadAndOpenLatestUpdateMain();
+                    } catch (downloadErr) {
+                        const msg = downloadErr instanceof Error ? downloadErr.message : String(downloadErr);
+                        this.logger.error(`Update download/verification failed: ${msg}`);
+                        await this.alert(
+                            "error",
+                            "Update failed",
+                            `Could not download or verify Vera v${latestVersion}:\n\n${msg}`,
+                            ["OK"],
+                        );
                     }
                 }
                 return true;
@@ -107,9 +99,7 @@ class Updater {
         }
     }
 
-    // Runs in the page (the popup needs it); its alerts go through the main process
     private static alert(type: "info" | "error", title: string, message: string, buttons: string[]): Promise<number> {
-        if (typeof document !== "undefined" && ipcRenderer) return ipcRenderer.invoke(IPC_CHANNELS.SHOW_ALERT, type, title, message, buttons);
         return Helpers.showAlert(type, title, message, buttons);
     }
 
@@ -264,9 +254,22 @@ class Updater {
         return null;
     }
 
+    private static pruneOldUpdateDirs(updatesRoot: string): void {
+        try {
+            for (const entry of readdirSync(updatesRoot, { withFileTypes: true })) {
+                if (entry.isDirectory() && entry.name.startsWith("stage-")) {
+                    try {
+                        rmSync(join(updatesRoot, entry.name), { recursive: true, force: true });
+                    } catch { /* ignore locked/in-use dir */ }
+                }
+            }
+        } catch { /* ignore */ }
+    }
+
     private static createPrivateUpdateDir(): string {
         const updatesRoot = join(app.getPath("userData"), "updates");
         mkdirSync(updatesRoot, { recursive: true, mode: 0o700 });
+        this.pruneOldUpdateDirs(updatesRoot);
         return mkdtempSync(join(updatesRoot, "stage-"));
     }
 
@@ -391,9 +394,6 @@ class Updater {
      * The latest published release: its version, notes and downloads
      */
     public static async getLatestRelease(): Promise<{ version: string, notes: string, assets: ReleaseAsset[] }> {
-        if (process.type === "renderer" && ipcRenderer) {
-            return await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_FETCH_LATEST);
-        }
         return await this.fetchLatestReleaseMain();
     }
 
@@ -414,60 +414,6 @@ class Updater {
         } catch (error) {
             this.logger.error(`Failed to read version file: ${(error as Error).message}`);
             return "0.0.0";
-        }
-    }
-
-    public static async downloadAndExecuteUpdate(btnElement: HTMLElement): Promise<void> {
-        try {
-            btnElement.innerText = "Finding Download...";
-            btnElement.style.pointerEvents = "none";
-
-            const asset = await this.getDownloadUrl();
-            if (!asset) {
-                throw new Error("Could not find a valid download for your Operating System.");
-            }
-
-            this.logger.info(`Downloading and verifying update: ${asset.name}...`);
-            btnElement.innerText = "Downloading...";
-
-            const filePath = process.type === "renderer" && ipcRenderer
-                ? await ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD_ASSET) as string
-                : (await this.downloadVerifiedLatestReleaseMain()).filePath;
-
-            this.logger.info(`Verified download complete: ${filePath}`);
-            btnElement.innerText = "Downloaded!";
-
-            const isSetupOrMac = asset.name.includes("Setup") || asset.name.endsWith(".dmg");
-
-            if (isSetupOrMac) {
-                this.logger.info("Installer or DMG detected. Executing/Mounting...");
-                const openError = await shell.openPath(filePath);
-                if (openError) throw new Error(`Failed to open update installer: ${openError}`);
-            } else {
-                this.logger.info("Non-setup file detected. Highlighting in file explorer...");
-                shell.showItemInFolder(filePath); 
-            }
-
-        } catch (error) {
-            this.logger.error(`Update failed: ${(error as Error).message}`);
-            btnElement.innerText = "Download Failed";
-            btnElement.style.pointerEvents = "auto";
-        }
-    }
-
-    private static async getDownloadUrl(): Promise<{ url: string, name: string, checksumUrl?: string } | null> {
-        try {
-            const release = await this.getLatestRelease();
-            const targetAsset = this.findAsset(release.assets);
-            const sumsAsset = this.findChecksumAsset(release.assets);
-            return targetAsset ? {
-                url: targetAsset.url || targetAsset.browser_download_url,
-                name: targetAsset.name,
-                checksumUrl: sumsAsset?.url || sumsAsset?.browser_download_url,
-            } : null;
-        } catch (error) {
-            this.logger.error(`Failed to fetch release assets: ${(error as Error).message}`);
-            return null;
         }
     }
 

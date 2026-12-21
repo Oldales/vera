@@ -109,6 +109,16 @@ function loadTsModule(relPath, mocks = {}, globals = {}) {
 }
 
 const silentLogger = { info() {}, warn() {}, error() {} };
+const VERA_ORIGIN = "https://vera-web-cxg.pages.dev";
+
+function makeTrustedWindow(id = 1) {
+    const webContents = { id, send() {} };
+    const win = { isDestroyed: () => false, webContents };
+    const event = { sender: webContents, senderFrame: { parent: null, url: `${VERA_ORIGIN}/#/` } };
+    const iframeEvent = { sender: webContents, senderFrame: { parent: {}, url: `${VERA_ORIGIN}/#/` } };
+    const evilOriginEvent = { sender: webContents, senderFrame: { parent: null, url: "https://evil.example/" } };
+    return { win, webContents, event, iframeEvent, evilOriginEvent };
+}
 
 describe("C-1: External player command execution hardening", () => {
     test("ignores renderer-supplied paths, enforces http(s) URLs, passes --, and only launches dialog-verified paths", async () => {
@@ -119,6 +129,7 @@ describe("C-1: External player command execution hardening", () => {
         const ipcHandlers = new Map();
         const spawned = [];
         let dialogPick = fakePlayer;
+        const { win, event, iframeEvent } = makeTrustedWindow(11);
 
         const mod = loadTsModule("src/controllers/externalPlayerController.ts", {
             net: { createServer: () => ({ once() {}, listen(_p, _h, cb) { cb(); }, address: () => ({ port: 9123 }), close(cb) { cb(); } }), createConnection: () => ({ on() {}, destroy() {} }) },
@@ -139,30 +150,34 @@ describe("C-1: External player command execution hardening", () => {
         });
 
         try {
-            mod.externalPlayerController.initIPC();
+            mod.externalPlayerController.initIPC(() => win);
             const launch = ipcHandlers.get("launch-external-player");
             const pick = ipcHandlers.get("pick-external-player-path");
 
+            // Untrusted iframe sender is rejected
+            await assert.rejects(() => launch(iframeEvent, "mpv", "https://stream.example/video.mkv"), /Untrusted IPC sender/);
+            await assert.rejects(() => pick(iframeEvent, "mpv"), /Untrusted IPC sender/);
+
             // Rejects file: and flag-injection URLs
-            const fileRes = await launch({ sender: null }, "mpv", "file:///etc/passwd");
+            const fileRes = await launch(event, "mpv", "file:///etc/passwd");
             assert.equal(fileRes.success, false);
-            const flagRes = await launch({ sender: null }, "mpv", "--script=/tmp/evil.lua");
+            const flagRes = await launch(event, "mpv", "--script=/tmp/evil.lua");
             assert.equal(flagRes.success, false);
             assert.equal(spawned.length, 0);
 
             // Rejects UNC path via picker
             dialogPick = "\\\\evil-server\\share\\mpv.exe";
-            const uncRes = await pick({ sender: null }, "mpv");
+            const uncRes = await pick(event, "mpv");
             assert.equal(uncRes.ok, false);
 
             // Accepts valid local executable chosen via native file dialog
             dialogPick = fakePlayer;
-            const pickRes = await pick({ sender: null }, "mpv");
+            const pickRes = await pick(event, "mpv");
             assert.equal(pickRes.ok, true);
             assert.equal(pickRes.path, fakePlayer);
 
             // Even if renderer passes an arbitrary binary as 3rd argument, controller executes only the verified path and puts -- before URL
-            const okRes = await launch({ sender: null }, "mpv", "https://stream.example/video.mkv", "/bin/sh");
+            const okRes = await launch(event, "mpv", "https://stream.example/video.mkv", "/bin/sh");
             assert.equal(okRes.success, true);
             assert.equal(spawned.length, 1);
             assert.equal(spawned[0].file, fakePlayer);
@@ -341,11 +356,13 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
         }
     });
 
-    test("SettingsApiController rejects path traversal in pluginFileName", async () => {
+    test("SettingsApiController rejects path traversal in pluginFileName and enforces sender checks", async () => {
         const root = mkdtempSync(join(tmpdir(), "vera-settings-api-"));
         const pluginsDir = join(root, "plugins");
         mkdirSync(pluginsDir, { recursive: true });
         const ipcHandlers = new Map();
+        const main = makeTrustedWindow(21);
+        const mini = makeTrustedWindow(22);
 
         const mod = loadTsModule("src/controllers/api/SettingsApiController.ts", {
             electron: { ipcMain: { handle(ch, fn) { ipcHandlers.set(ch, fn); } } },
@@ -354,14 +371,23 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
         });
 
         try {
-            mod.setupPluginSettingsAPI();
+            mod.setupPluginSettingsAPI({ getMainWindow: () => main.win, getMiniWindow: () => mini.win });
             const save = ipcHandlers.get("save-plugin-setting");
             const get = ipcHandlers.get("get-plugin-setting");
 
-            assert.equal(await save({ sender: { send() {} } }, "../escaped", "k", "v"), false);
+            // Untrusted iframe & MiniPlayer write rejected; MiniPlayer read allowed on top frame
+            await assert.rejects(async () => save(main.iframeEvent, "dxbi", "k", "v"), /Untrusted IPC sender/);
+            await assert.rejects(async () => save(mini.event, "dxbi", "k", "v"), /Untrusted IPC sender/);
+            await assert.rejects(async () => get(mini.iframeEvent, "dxbi", "k"), /Untrusted IPC sender/);
+
+            assert.equal(await save(main.event, "../escaped", "k", "v"), false);
             assert.equal(existsSync(join(root, "escaped.plugin.json")), false);
-            await assert.rejects(() => get(null, "../../etc/passwd", "k"), /Invalid plugin file name/);
-            assert.equal(await save({ sender: { send() {} } }, "dxbi", "__proto__", "polluted"), false);
+            await assert.rejects(() => get(main.event, "../../etc/passwd", "k"), /Invalid plugin file name/);
+            assert.equal(await save(main.event, "dxbi", "__proto__", "polluted"), false);
+
+            // Valid save from main, then MiniPlayer top frame can read it
+            assert.equal(await save(main.event, "dxbi", "theme", "dark"), true);
+            assert.equal(await get(mini.event, "dxbi", "theme"), "dark");
         } finally {
             rmSync(root, { recursive: true, force: true });
         }
@@ -375,10 +401,14 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
         mkdirSync(themesDir, { recursive: true });
         writeFileSync(join(root, "outside.txt"), "secret", "utf8");
         writeFileSync(join(pluginsDir, "bad.plugin.js"), "/**\n * @name Bad\n * @version 1.0.0\n * @updateUrl file:///etc/passwd\n */\n", "utf8");
+        writeFileSync(join(pluginsDir, ".plugin.js"), "/**\n * @name Bare\n * @version 1.0.0\n */\n", "utf8");
+        writeFileSync(join(pluginsDir, "notes.txt"), "not a plugin", "utf8");
         writeFileSync(join(themesDir, "dark.theme.css"), "/**\n * @name Dark\n * @version 1.0.0\n */\n", "utf8");
+        writeFileSync(join(themesDir, "notes.txt"), "not a theme", "utf8");
         symlinkSync(join(root, "outside.txt"), join(pluginsDir, "escape.plugin.js"));
 
         let fetchCalled = 0;
+        let onFetch = null;
         const mod = loadTsModule("src/core/ModManager.ts", {
             electron: { shell: { openPath: async () => "" } },
             "./Properties": { default: { pluginsPath: pluginsDir, themesPath: themesDir } },
@@ -393,15 +423,23 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
                 extractMetadataFromFile: () => ({ name: "Bad", version: "1.0.0", updateUrl: "http://insecure.example/bad.plugin.js" }),
             },
         }, {
-            fetch: async () => { fetchCalled++; return new Response("/* ok */"); },
+            fetch: async (url) => {
+                fetchCalled++;
+                if (onFetch) onFetch(url);
+                return new Response("/* ok */");
+            },
         });
 
         try {
             const ModManager = mod.default;
             assert.equal(ModManager.getPluginContent("../outside.txt"), null);
             assert.equal(ModManager.getPluginContent("escape.plugin.js"), null);
+            assert.equal(ModManager.getPluginContent("notes.txt"), null);
+            assert.equal(ModManager.getThemeContent("notes.txt"), null);
             ModManager.deleteModFile("../outside.txt", "plugin");
+            ModManager.deleteModFile("notes.txt", "plugin");
             assert.equal(existsSync(join(root, "outside.txt")), true);
+            assert.equal(existsSync(join(pluginsDir, "notes.txt")), true);
             assert.throws(() => ModManager.saveModFile("../evil.js", "plugin", "x"), /unsafe filename/);
             assert.throws(() => ModManager.saveModFile("evil.exe", "plugin", "x"), /invalid extension/);
             assert.throws(() => ModManager.saveModFile("evil.js", "theme", "x"), /invalid extension/);
@@ -414,12 +452,24 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
             await assert.rejects(() => ModManager.downloadMod("https://mods.example/evil.plugin.js", "theme"), /invalid extension/);
             assert.equal(fetchCalled, 0, "fetch must not be called for invalid extension or non-HTTPS URL");
 
-            // Unified listInstalledModsWithMeta skips escaping symlinks
+            // TOCTOU symlink swap during downloadMod fetch must be caught before writeFileSync
+            onFetch = () => {
+                symlinkSync(join(root, "outside.txt"), join(pluginsDir, "swap.plugin.js"));
+            };
+            await assert.rejects(() => ModManager.downloadMod("https://mods.example/swap.plugin.js", "plugin"), /unsafe filename/);
+            assert.equal(readFileSync(join(root, "outside.txt"), "utf8"), "secret");
+            onFetch = null;
+            fetchCalled = 0;
+
+            // Unified listInstalledModsWithMeta skips escaping symlinks and bare extension files
             const plugins = ModManager.listInstalledModsWithMeta("plugin");
             assert.equal(plugins.some((p) => p.fileName === "escape.plugin.js"), false);
+            assert.equal(plugins.some((p) => p.fileName === ".plugin.js"), false);
             assert.equal(plugins.some((p) => p.fileName === "bad.plugin.js"), true);
             const themes = ModManager.listInstalledModsWithMeta("theme");
             assert.equal(themes.some((t) => t.fileName === "dark.theme.css"), true);
+            assert.equal(ModManager.getInstalledPlugins, undefined);
+            assert.equal(ModManager.getInstalledThemes, undefined);
 
             const res = await ModManager.checkUpdateData("bad.plugin.js");
             assert.equal(res, null);
@@ -450,21 +500,27 @@ describe("H-5: Shell injection removal, tar-slip validation, and version regex",
 });
 
 describe("H-6: Updater SHA-256 verification before launch", () => {
-    function loadUpdater(fetchImpl, openPathImpl, isNewerImpl = () => true) {
+    function loadUpdater(fetchImpl, openPathImpl, isNewerImpl = () => true, alertCalls = []) {
         const userDataDir = mkdtempSync(join(tmpdir(), "vera-upd-sec-"));
         const mod = loadTsModule("src/core/Updater.ts", {
             electron: {
                 app: { getPath: () => userDataDir },
                 shell: { openPath: openPathImpl, showItemInFolder() {} },
-                ipcRenderer: null,
             },
             "../utils/logger": { getLogger: () => silentLogger },
-            "../components/update-modal/updateModal": { getUpdateModalTemplate: async () => "" },
             "../constants": {
                 URLS: { RELEASES_API: "https://api.github.com/repos/Oldales/vera/releases/latest" },
                 IPC_CHANNELS: {},
             },
-            "../utils/Helpers": { default: { isNewerVersion: isNewerImpl, showAlert: async () => 0 } },
+            "../utils/Helpers": {
+                default: {
+                    isNewerVersion: isNewerImpl,
+                    showAlert: async (type, title, message, buttons) => {
+                        alertCalls.push({ type, title, message, buttons });
+                        return 0;
+                    },
+                },
+            },
         }, {
             fetch: fetchImpl,
             process: { ...process, type: "browser", platform: "win32" },
@@ -472,11 +528,12 @@ describe("H-6: Updater SHA-256 verification before launch", () => {
         return { Updater: mod.default, userDataDir, cleanup: () => rmSync(userDataDir, { recursive: true, force: true }) };
     }
 
-    test("resolves latest release in main, verifies SHA-256 in app-private temp folder, blocks downgrades, and surfaces openPath errors", async () => {
+    test("resolves latest release in main, verifies SHA-256 in app-private temp folder, prunes stale dirs, blocks downgrades, and surfaces real errors", async () => {
         const payload = Buffer.from("authentic-installer-binary");
         const goodHash = createHash("sha256").update(payload).digest("hex");
         const badHash = "0".repeat(64);
         const openCalls = [];
+        const alertCalls = [];
         let openPathReturn = "";
         let releaseTag = "v9.9.9";
         let assetUrl = "https://api.github.com/repos/Oldales/vera/releases/assets/101";
@@ -502,11 +559,18 @@ describe("H-6: Updater SHA-256 verification before launch", () => {
             },
             async (p) => { openCalls.push(p); return openPathReturn; },
             () => isNewer,
+            alertCalls,
         );
 
         try {
-            // 1. Valid latest release downloads to app-private userData/updates, verifies SHA-256, and opens
+            // Seed a stale stage-* directory to verify pruning
+            const staleDir = join(userDataDir, "updates", "stage-stale-old");
+            mkdirSync(staleDir, { recursive: true });
+            writeFileSync(join(staleDir, "old.exe"), "old", "utf8");
+
+            // 1. Valid latest release prunes stale dirs, downloads to app-private userData/updates, verifies SHA-256, and opens
             const verifiedPath = await Updater.downloadAndOpenLatestUpdateMain();
+            assert.equal(existsSync(staleDir), false, "stale stage-* dirs must be pruned");
             assert.equal(existsSync(verifiedPath), true);
             assert.equal(verifiedPath.startsWith(join(userDataDir, "updates")), true, "must verify inside app-private updates dir");
             assert.deepEqual(openCalls, [verifiedPath]);
@@ -535,12 +599,17 @@ describe("H-6: Updater SHA-256 verification before launch", () => {
             await assert.rejects(() => Updater.downloadAndOpenLatestUpdateMain(), /Failed to open update installer: Permission denied/);
             openPathReturn = "";
 
-            // 6. Missing SHA256SUMS.txt refuses and checkForUpdates never launches shell.openPath
+            // 6. Missing SHA256SUMS.txt refuses, never launches shell.openPath, and checkForUpdates reports the real error (not "internet connection")
             const callsBeforeMissing = openCalls.length;
             includeSums = false;
             await assert.rejects(() => Updater.downloadAndOpenLatestUpdateMain(), /SHA256SUMS\.txt is missing/);
+            alertCalls.length = 0;
             await Updater.checkForUpdates(false);
             assert.equal(openCalls.length, callsBeforeMissing, "shell.openPath must never run when SHA256SUMS.txt is missing");
+            const errAlert = alertCalls.find((a) => a.type === "error");
+            assert.ok(errAlert, "checkForUpdates must show an error alert when download/verification fails");
+            assert.match(errAlert.message, /SHA256SUMS\.txt is missing/);
+            assert.doesNotMatch(errAlert.message, /check your internet connection/i);
         } finally {
             cleanup();
         }
@@ -600,35 +669,40 @@ describe("H-8: Downloads SSRF, arbitrary folder IPC, and redirect header strippi
             assert.equal(normalizeTorrentServer("file:///etc/passwd"), null);
 
             const Downloads = mod.default;
-            Downloads.setup();
+            const dlMain = makeTrustedWindow(31);
+            Downloads.setup(() => dlMain.win);
 
             const dlAdd = ipcHandlers.get("dxbi-dl-add");
             const dlSettings = ipcHandlers.get("dxbi-dl-settings");
             const dlPickFolder = ipcHandlers.get("dxbi-dl-pick-folder");
 
+            // Untrusted iframe sender is rejected on Downloads IPC
+            await assert.rejects(async () => dlAdd(dlMain.iframeEvent, {}), /Untrusted IPC sender/);
+            await assert.rejects(async () => dlPickFolder(dlMain.iframeEvent), /Untrusted IPC sender/);
+
             // SSRF torrent.server rejected
-            const badTorrent = dlAdd(null, {
+            const badTorrent = dlAdd(dlMain.event, {
                 metaId: "tt1234567",
                 torrent: { infoHash: "a".repeat(40), server: "http://169.254.169.254:80" },
             });
             assert.equal(badTorrent.ok, false);
 
             // DL_SETTINGS ignores arbitrary folder change
-            const before = await dlSettings(null, {});
-            const after = await dlSettings(null, { folder: "/tmp/attacker-dir", parallel: 3 });
+            const before = await dlSettings(dlMain.event, {});
+            const after = await dlSettings(dlMain.event, { folder: "/tmp/attacker-dir", parallel: 3 });
             assert.equal(after.folder, before.folder);
             assert.equal(after.parallel, 3);
 
             // DL_PICK_FOLDER rejects UNC path
             pickedFolder = "\\\\attacker\\share";
-            const afterUnc = await dlPickFolder({ sender: null });
+            const afterUnc = await dlPickFolder(dlMain.event);
             assert.equal(afterUnc.folder, before.folder);
 
             // DL_PICK_FOLDER accepts valid local directory
             const goodDir = join(userData, "custom-dl");
             mkdirSync(goodDir, { recursive: true });
             pickedFolder = goodDir;
-            const afterGood = await dlPickFolder({ sender: null });
+            const afterGood = await dlPickFolder(dlMain.event);
             assert.equal(afterGood.folder, goodDir);
 
             // Cross-origin redirect strips Authorization & Cookie headers
@@ -818,6 +892,7 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
 
         const unknownWebContents = policy.applyResponseSecurityHeaders({
             webContentsId: 999,
+            hasFrame: true,
             isTopFrame: true,
             frameUrl: `${appOrigin}/#/`,
             initiatorOrigin: appOrigin,
@@ -828,6 +903,55 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
             responseHeaders: {},
         }, policyOpts);
         assert.equal(unknownWebContents, null, "Unknown webContentsId must never get CORS bypass");
+
+        // 10. Web/service worker fetches (no details.frame) are allowed when webContentsId is allowed and initiatorOrigin matches appOrigin
+        const workerLocal = policy.applyResponseSecurityHeaders({
+            webContentsId: 10,
+            hasFrame: false,
+            initiatorOrigin: appOrigin,
+            url: "http://127.0.0.1:11470/settings",
+            method: "GET",
+            resourceType: "xhr",
+            statusCode: 200,
+            responseHeaders: {},
+        }, policyOpts);
+        assert.equal(workerLocal?.responseHeaders["Access-Control-Allow-Origin"]?.[0], appOrigin);
+        assert.equal(workerLocal?.responseHeaders["Access-Control-Allow-Private-Network"]?.[0], "true");
+
+        const workerBadWc = policy.applyResponseSecurityHeaders({
+            webContentsId: 999,
+            hasFrame: false,
+            initiatorOrigin: appOrigin,
+            url: "http://127.0.0.1:11470/settings",
+            method: "GET",
+            resourceType: "xhr",
+            statusCode: 200,
+            responseHeaders: {},
+        }, policyOpts);
+        assert.equal(workerBadWc, null, "Worker fetch from unknown webContentsId must be rejected");
+
+        const workerBadOrigin = policy.applyResponseSecurityHeaders({
+            webContentsId: 10,
+            hasFrame: false,
+            initiatorOrigin: "https://megaplay.buzz",
+            url: "http://127.0.0.1:11470/settings",
+            method: "GET",
+            resourceType: "xhr",
+            statusCode: 200,
+            responseHeaders: {},
+        }, policyOpts);
+        assert.equal(workerBadOrigin, null, "Worker fetch from third-party initiator must be rejected");
+
+        const workerNoOrigin = policy.applyResponseSecurityHeaders({
+            webContentsId: 10,
+            hasFrame: false,
+            url: "http://127.0.0.1:11470/settings",
+            method: "GET",
+            resourceType: "xhr",
+            statusCode: 200,
+            responseHeaders: {},
+        }, policyOpts);
+        assert.equal(workerNoOrigin, null, "Worker fetch without initiatorOrigin must be rejected");
     });
 
     test("preloadBridgeController validates senderFrame on every handler and fails loudly when dxbi-desktop.js read fails", async () => {
@@ -911,21 +1035,281 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
         const updatePath = await ipcHandles.get("dxbi-update-download-and-open")(mainTopEvent);
         assert.equal(updatePath, "/verified/Vera-Setup-x64.exe");
 
-        // MiniPlayer top frame on app origin is allowed for read-only bootstrap channels only
+        // MiniPlayer top frame on app origin is allowed for read-only bootstrap channels only;
+        // MiniPlayer iframe or untrusted origin is rejected even on bootstrap channels.
+        const miniIframeEvent = { sender: miniWebContents, senderFrame: { parent: {}, url: `${appOrigin}/#/player/1` } };
+        const miniEvilEvent = { sender: miniWebContents, senderFrame: { parent: null, url: "https://evil.example/" } };
         assert.deepEqual(await ipcHandles.get("dxbi-mod-list-plugins")(miniTopEvent), []);
+        assert.deepEqual(await ipcHandles.get("dxbi-mod-list-themes")(miniTopEvent), []);
+        assert.equal(await ipcHandles.get("dxbi-mod-get-plugin-content")(miniTopEvent, "dxbi.plugin.js"), "// ok");
+        assert.equal(await ipcHandles.get("dxbi-mod-get-theme-content")(miniTopEvent, "dark.theme.css"), null);
+        for (const ch of ["dxbi-mod-list-plugins", "dxbi-mod-list-themes", "dxbi-mod-get-plugin-content", "dxbi-mod-get-theme-content"]) {
+            await assert.rejects(async () => ipcHandles.get(ch)(miniIframeEvent, "dxbi.plugin.js"), /Untrusted IPC sender/);
+            await assert.rejects(async () => ipcHandles.get(ch)(miniEvilEvent, "dxbi.plugin.js"), /Untrusted IPC sender/);
+        }
 
-        // PRELOAD_DESKTOP_BRIDGE rejects untrusted sender and fails loudly (logs + throws + non-empty error payload) on read failure
+        // PRELOAD_DESKTOP_BRIDGE accepts MiniPlayer top frame, rejects untrusted senders, and on read failure
+        // logs and sets an explicit error payload (never "" and never rethrows inside ipcMain.on).
         const bridgeHandler = ipcOns.get("dxbi-preload-desktop-bridge");
-        const badBridgeEv = { ...iframeEvent, returnValue: undefined };
-        bridgeHandler(badBridgeEv);
-        assert.equal(typeof badBridgeEv.returnValue?.error, "string");
+        const miniOkBridgeEv = { ...miniTopEvent, returnValue: undefined };
+        bridgeHandler(miniOkBridgeEv);
+        assert.equal(miniOkBridgeEv.returnValue, "window.__ok = true;");
 
+        for (const badSender of [iframeEvent, miniIframeEvent, miniEvilEvent, evilOriginEvent]) {
+            const badBridgeEv = { ...badSender, returnValue: undefined };
+            bridgeHandler(badBridgeEv);
+            assert.equal(typeof badBridgeEv.returnValue?.error, "string");
+        }
+
+        // Fresh module instance so desktopBridgeCache is empty for failure test
         bridgeReadShouldFail = true;
+        const ipcOnsFail = new Map();
+        const failCtrl = loadTsModule("src/controllers/preloadBridgeController.ts", {
+            electron: {
+                ipcMain: {
+                    handle() {},
+                    on(ch, fn) { ipcOnsFail.set(ch, fn); },
+                },
+            },
+            fs: {
+                readFileSync() { throw new Error("ENOENT: missing dxbi-desktop.js"); },
+            },
+            "../core/ModManager": { default: {} },
+            "../core/Properties": { default: { pluginsPath: "/p", themesPath: "/t" } },
+            "../core/Updater": { default: {} },
+            "../utils/SafeLinks": { openOutside() {} },
+            "../utils/logger": {
+                getLogger: () => ({
+                    info() {},
+                    warn() {},
+                    error(msg) { errors.push(String(msg)); },
+                }),
+            },
+        });
+        failCtrl.setupPreloadBridge({ getMainWindow: () => mainWin, getMiniWindow: () => miniWin, appOrigin });
         const failBridgeEv = { ...mainTopEvent, returnValue: undefined };
-        assert.throws(() => bridgeHandler(failBridgeEv), /ENOENT: missing dxbi-desktop\.js/);
-        assert.equal(typeof failBridgeEv.returnValue?.error, "string");
+        assert.doesNotThrow(() => ipcOnsFail.get("dxbi-preload-desktop-bridge")(failBridgeEv));
+        assert.match(String(failBridgeEv.returnValue?.error), /ENOENT: missing dxbi-desktop\.js/);
         assert.notEqual(failBridgeEv.returnValue, "");
         assert.ok(errors.some((m) => m.includes("Failed to read dxbi-desktop.js")));
+    });
+
+    test("updaterController enforces sender checks on all 4 update IPC channels", async () => {
+        const ipcHandles = new Map();
+        const ipcOns = new Map();
+        let checkCalls = 0;
+        let fetchCalls = 0;
+        let downloadCalls = 0;
+        const main = makeTrustedWindow(41);
+        const mini = makeTrustedWindow(42);
+
+        const mod = loadTsModule("src/controllers/updaterController.ts", {
+            electron: {
+                ipcMain: {
+                    on(ch, fn) { ipcOns.set(ch, fn); },
+                    handle(ch, fn) { ipcHandles.set(ch, fn); },
+                },
+            },
+            "../utils/logger": { default: silentLogger },
+            "../core/Updater": {
+                default: {
+                    checkForUpdates: async () => { checkCalls++; return false; },
+                    fetchLatestReleaseMain: async () => { fetchCalls++; return { version: "9.9.9", notes: "", assets: [] }; },
+                    downloadVerifiedLatestReleaseMain: async () => { downloadCalls++; return { filePath: "/verified/app.exe" }; },
+                },
+            },
+        });
+
+        mod.setupUpdater(() => main.win);
+        for (const bad of [main.iframeEvent, main.evilOriginEvent, mini.event]) {
+            await ipcOns.get("update-check-on-startup")(bad, "true");
+            await ipcOns.get("update-check-userrequest")(bad);
+            await assert.rejects(async () => ipcHandles.get("dxbi-update-fetch-latest")(bad), /Untrusted IPC sender/);
+            await assert.rejects(async () => ipcHandles.get("dxbi-update-download-asset")(bad), /Untrusted IPC sender/);
+        }
+        assert.equal(checkCalls, 0);
+        assert.equal(fetchCalls, 0);
+        assert.equal(downloadCalls, 0);
+
+        await ipcOns.get("update-check-on-startup")(main.event, "true");
+        await ipcOns.get("update-check-userrequest")(main.event);
+        await ipcHandles.get("dxbi-update-fetch-latest")(main.event);
+        const dlPath = await ipcHandles.get("dxbi-update-download-asset")(main.event);
+        assert.equal(checkCalls, 2);
+        assert.equal(fetchCalls, 1);
+        assert.equal(downloadCalls, 1);
+        assert.equal(dlPath, "/verified/app.exe");
+    });
+
+    test("DiscordPresence enforces sender checks on all 8 DISCORD_* IPC channels", async () => {
+        const ipcHandles = new Map();
+        const ipcOns = new Map();
+        const main = makeTrustedWindow(51);
+        const mini = makeTrustedWindow(52);
+
+        const mod = loadTsModule("src/core/DiscordPresence.ts", {
+            net: { connect() { return { once(_e, fn) { if (_e === "error") setTimeout(fn, 0); }, destroy() {} }; } },
+            electron: {
+                ipcMain: {
+                    on(ch, fn) { ipcOns.set(ch, fn); },
+                    handle(ch, fn) { ipcHandles.set(ch, fn); },
+                },
+            },
+            "@xhayper/discord-rpc": {
+                Client: class {},
+            },
+            "@xhayper/discord-rpc/dist/structures/ClientUser": {
+                StatusDisplayType: { STATE: 1 },
+            },
+            "../utils/logger": { getLogger: () => silentLogger },
+        });
+
+        const DiscordPresence = mod.default;
+        const calls = [];
+        DiscordPresence.available = () => true;
+        DiscordPresence.isDiscordRunning = async () => { calls.push("running"); return true; };
+        DiscordPresence.start = () => calls.push("start");
+        DiscordPresence.stop = () => calls.push("stop");
+        DiscordPresence.setPlaying = () => calls.push("playing");
+        DiscordPresence.setPaused = () => calls.push("paused");
+        DiscordPresence.setExploring = () => calls.push("exploring");
+        DiscordPresence.setMainMenu = () => calls.push("menu");
+
+        DiscordPresence.initIPC(() => main.win);
+
+        // Untrusted senders (iframe, evil origin, MiniPlayer) are blocked on every channel
+        for (const bad of [main.iframeEvent, main.evilOriginEvent, mini.event]) {
+            const availEv = { ...bad, returnValue: undefined };
+            ipcOns.get("dxbi-discord-available")(availEv);
+            assert.equal(availEv.returnValue, false);
+            await assert.rejects(async () => ipcHandles.get("dxbi-discord-running")(bad), /Untrusted IPC sender/);
+            ipcOns.get("dxbi-discord-start")(bad);
+            ipcOns.get("dxbi-discord-stop")(bad);
+            ipcOns.get("dxbi-discord-set-playing")(bad, "Movie", "Watching", 100);
+            ipcOns.get("dxbi-discord-set-paused")(bad, "Movie", "Paused");
+            ipcOns.get("dxbi-discord-set-exploring")(bad, "Discover");
+            ipcOns.get("dxbi-discord-set-main-menu")(bad, "Home");
+        }
+        assert.deepEqual(calls, [], "No Discord method may run for untrusted senders");
+
+        // Main top frame on app origin succeeds on all 8 channels
+        const okAvailEv = { ...main.event, returnValue: undefined };
+        ipcOns.get("dxbi-discord-available")(okAvailEv);
+        assert.equal(okAvailEv.returnValue, true);
+        assert.equal(await ipcHandles.get("dxbi-discord-running")(main.event), true);
+        ipcOns.get("dxbi-discord-start")(main.event);
+        ipcOns.get("dxbi-discord-stop")(main.event);
+        ipcOns.get("dxbi-discord-set-playing")(main.event, "Movie", "Watching", 100);
+        ipcOns.get("dxbi-discord-set-paused")(main.event, "Movie", "Paused");
+        ipcOns.get("dxbi-discord-set-exploring")(main.event, "Discover");
+        ipcOns.get("dxbi-discord-set-main-menu")(main.event, "Home");
+        assert.deepEqual(calls, ["running", "start", "stop", "playing", "paused", "exploring", "menu"]);
+    });
+
+    test("MiniPlayer enforces top-frame + app-origin checks and privileged controllers reject iframes/MiniPlayer", async () => {
+        const main = makeTrustedWindow(61);
+        const mini = makeTrustedWindow(62);
+
+        // 1. MiniPlayer IPC rejects iframe and evil-origin senders on MINI_OPEN / MINI_INFO
+        const miniHandles = new Map();
+        const miniOns = new Map();
+        const miniMod = loadTsModule("src/core/MiniPlayer.ts", {
+            electron: {
+                BrowserWindow: class {
+                    constructor() {
+                        this.webContents = mini.webContents;
+                    }
+                    isDestroyed() { return false; }
+                    destroy() {}
+                    setMenu() {}
+                    setAspectRatio() {}
+                    setAlwaysOnTop() {}
+                    setVisibleOnAllWorkspaces() {}
+                    on() {}
+                    loadURL() {}
+                    getBounds() { return { x: 0, y: 0, width: 1200, height: 800 }; }
+                    setPosition() {}
+                    setBounds() {}
+                    getPosition() { return [0, 0]; }
+                },
+                ipcMain: {
+                    handle(ch, fn) { miniHandles.set(ch, fn); },
+                    on(ch, fn) { miniOns.set(ch, fn); },
+                },
+                screen: {
+                    getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+                    getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+                },
+            },
+            "../utils/logger": { getLogger: () => silentLogger },
+            "../utils/SafeLinks": { keepOnStremio() {} },
+        });
+        main.win.getBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 });
+        miniMod.default.setup(() => main.win);
+
+        assert.equal(miniHandles.get("dxbi-mini-open")(main.iframeEvent, "#/player/1", 10), false);
+        assert.equal(miniHandles.get("dxbi-mini-open")(main.evilOriginEvent, "#/player/1", 10), false);
+        assert.equal(miniHandles.get("dxbi-mini-open")(main.event, "#/player/1", 42), true);
+
+        const miniIframeInfo = { ...mini.iframeEvent, returnValue: undefined };
+        miniOns.get("dxbi-mini-info")(miniIframeInfo);
+        assert.equal(miniIframeInfo.returnValue, null, "MiniPlayer iframe must not get MINI_INFO");
+        const miniEvilInfo = { ...mini.evilOriginEvent, returnValue: undefined };
+        miniOns.get("dxbi-mini-info")(miniEvilInfo);
+        assert.equal(miniEvilInfo.returnValue, null, "MiniPlayer evil origin must not get MINI_INFO");
+        const miniTopInfo = { ...mini.event, returnValue: undefined };
+        miniOns.get("dxbi-mini-info")(miniTopInfo);
+        assert.equal(miniTopInfo.returnValue?.at, 42);
+
+        // 2. Transparency allows MiniPlayer read (GET_TRANSPARENCY_STATUS) but blocks MiniPlayer/iframe writes (SET_TRANSPARENCY)
+        const transDir = mkdtempSync(join(tmpdir(), "vera-trans-"));
+        const flagFile = join(transDir, "transparency");
+        const transHandles = new Map();
+        const transOns = new Map();
+        const transMod = loadTsModule("src/controllers/transparencyController.ts", {
+            electron: {
+                ipcMain: {
+                    handle(ch, fn) { transHandles.set(ch, fn); },
+                    on(ch, fn) { transOns.set(ch, fn); },
+                },
+            },
+            "../utils/logger": { default: silentLogger },
+            "../utils/Helpers": { default: { showAlert() {} } },
+        });
+        try {
+            transMod.setupWindowTransparency(flagFile, true, { getMainWindow: () => main.win, getMiniWindow: () => mini.win });
+            assert.equal(transHandles.get("get-transparency-status")(mini.event), true);
+            await assert.rejects(async () => transHandles.get("get-transparency-status")(mini.iframeEvent), /Untrusted IPC sender/);
+            transOns.get("set-transparency")(mini.event, true);
+            transOns.get("set-transparency")(main.iframeEvent, true);
+            assert.equal(existsSync(flagFile), false, "MiniPlayer and iframes must not write transparency flag");
+            transOns.get("set-transparency")(main.event, true);
+            assert.equal(existsSync(flagFile), true);
+        } finally {
+            rmSync(transDir, { recursive: true, force: true });
+        }
+
+        // 3. AlertApiController, FolderPicker, gpuController reject iframes and MiniPlayer
+        const otherHandles = new Map();
+        const mockIpc = { ipcMain: { handle(ch, fn) { otherHandles.set(ch, fn); }, on() {} }, BrowserWindow: { fromWebContents: () => null }, dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) }, app: { commandLine: { getSwitchValue: () => "", appendSwitch() {} } } };
+        loadTsModule("src/controllers/api/AlertApiController.ts", {
+            electron: mockIpc,
+            "../../utils/Helpers": { default: { showAlert: async () => 0 } },
+        }).setupPluginAlertAPI(() => main.win);
+        loadTsModule("src/core/FolderPicker.ts", { electron: mockIpc }).default.initIPC(() => main.win);
+        const gpuDir = mkdtempSync(join(tmpdir(), "vera-gpu-"));
+        loadTsModule("src/controllers/gpuController.ts", {
+            electron: mockIpc,
+            "../utils/logger": { getLogger: () => silentLogger },
+        }).gpuController.initIPC(gpuDir, () => main.win);
+        try {
+            for (const ch of ["show-alert", "dxbi-pick-folder", "set-gpu-renderer", "get-gpu-renderer"]) {
+                await assert.rejects(async () => otherHandles.get(ch)(main.iframeEvent, "info", "t", "m", []), /Untrusted IPC sender/);
+                await assert.rejects(async () => otherHandles.get(ch)(mini.event, "info", "t", "m", []), /Untrusted IPC sender/);
+            }
+        } finally {
+            rmSync(gpuDir, { recursive: true, force: true });
+        }
     });
 
     test("SafeLinks keepOnStremio blocks off-origin main-frame redirects and ad-embed subframe redirects via will-redirect", () => {
@@ -1139,6 +1523,31 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
         assert.ok(
             executedScripts.some((s) => s.includes("window.__testBridgeLoaded = true;") && s.includes("sourceURL=dxbi-desktop.js")),
             "Preload must inject dxbi-desktop.js fetched via PRELOAD_DESKTOP_BRIDGE IPC",
+        );
+
+        // When main returns an error payload on PRELOAD_DESKTOP_BRIDGE, preload throws loudly
+        const failSandbox = {
+            ...sandbox,
+            require(id) {
+                if (id === "electron") {
+                    return {
+                        ...mockElectron,
+                        ipcRenderer: {
+                            ...mockElectron.ipcRenderer,
+                            sendSync(ch) {
+                                if (ch === "dxbi-preload-desktop-bridge") return { error: "ENOENT: missing bridge" };
+                                return mockElectron.ipcRenderer.sendSync(ch);
+                            },
+                        },
+                    };
+                }
+                throw new Error(`Disallowed require: ${id}`);
+            },
+        };
+        failSandbox.globalThis = failSandbox;
+        assert.throws(
+            () => vm.runInNewContext(bundle, failSandbox, { filename: bundlePath }),
+            /Failed to load dxbi-desktop\.js: ENOENT: missing bridge/,
         );
     });
 

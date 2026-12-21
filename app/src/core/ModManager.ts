@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync, unlinkSync } from "fs";
 import { shell } from "electron";
-import { basename, join, resolve } from "path";
+import { basename, resolve } from "path";
 import Properties from "./Properties";
 import { MetaData } from "../interfaces/MetaData";
 import { getLogger } from "../utils/logger";
@@ -20,12 +20,14 @@ class ModManager {
     private static logger = getLogger("ModManager");
 
     public static getPluginContent(pluginName: string): string | null {
+        if (!hasExpectedModExtension(pluginName, "plugin")) return null;
         const pluginPath = resolveContainedPath(Properties.pluginsPath, pluginName);
         if (!pluginPath || !existsSync(pluginPath)) return null;
         return readFileSync(pluginPath, "utf-8");
     }
 
     public static getThemeContent(themeName: string): { css: string; meta: MetaData | null } | null {
+        if (!hasExpectedModExtension(themeName, "theme")) return null;
         const themePath = resolveContainedPath(Properties.themesPath, themeName);
         if (!themePath || !existsSync(themePath)) return null;
         const css = readFileSync(themePath, "utf-8");
@@ -35,11 +37,10 @@ class ModManager {
 
     public static listInstalledModsWithMeta(type: "plugin" | "theme"): Array<{ fileName: string; meta: MetaData | null }> {
         const dirPath = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
-        const ext = type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME;
         if (!existsSync(dirPath)) return [];
         const entries: Array<{ fileName: string; meta: MetaData | null }> = [];
         for (const fileName of readdirSync(dirPath)) {
-            if (!fileName.endsWith(ext)) continue;
+            if (!hasExpectedModExtension(fileName, type)) continue;
             const fullPath = resolveContainedPath(dirPath, fileName);
             if (!fullPath) continue;
             try {
@@ -53,26 +54,6 @@ class ModManager {
             });
         }
         return entries;
-    }
-
-    public static getInstalledThemes(): string[] {
-        const dirPath = Properties.themesPath;
-        if (!existsSync(dirPath)) return [];
-        return readdirSync(dirPath).filter(f => statSync(join(dirPath, f)).isFile());
-    }
-
-    public static getInstalledPlugins(): string[] {
-        const dirPath = Properties.pluginsPath;
-        if (!existsSync(dirPath)) return [];
-        return readdirSync(dirPath).filter(f => statSync(join(dirPath, f)).isFile());
-    }
-
-    public static isThemeInstalled(fileName: string): boolean {
-        return this.getInstalledThemes().includes(fileName);
-    }
-
-    public static isPluginInstalled(fileName: string): boolean {
-        return this.getInstalledPlugins().includes(fileName);
     }
 
     public static openFolder(folderPath: string): void {
@@ -114,13 +95,22 @@ class ModManager {
         if (!response.ok) throw new Error(`Failed to download: ${response.status}`);
 
         const buffer = Buffer.from(await response.arrayBuffer());
-        writeFileSync(filePath, buffer);
+        // Re-check containment immediately before writing to prevent TOCTOU symlink swaps during fetch.
+        const finalPath = resolveContainedPath(saveDir, rawFilename);
+        if (!finalPath) {
+            throw new Error(`Refusing to save ${type} with unsafe filename: ${rawFilename}`);
+        }
+        writeFileSync(finalPath, buffer);
 
-        this.logger.info(`Downloaded ${type} saved to: ${filePath}`);
-        return filePath;
+        this.logger.info(`Downloaded ${type} saved to: ${finalPath}`);
+        return finalPath;
     }
 
     public static deleteModFile(fileName: string, type: "plugin" | "theme"): void {
+        if (!hasExpectedModExtension(fileName, type)) {
+            this.logger.warn(`Refusing to delete ${type} with invalid extension: ${fileName}`);
+            return;
+        }
         const baseDir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
         const targetPath = resolveContainedPath(baseDir, fileName);
         if (!targetPath) {

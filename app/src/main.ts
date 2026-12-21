@@ -15,6 +15,7 @@ import StreamingServer from "./utils/StreamingServer";
 import Helpers from "./utils/Helpers";
 import { keepOnStremio, openOutside } from "./utils/SafeLinks";
 import { sanitizeHttpsUrl } from "./utils/Security";
+import { isTrustedIpcSender } from "./utils/IpcSender";
 import StremioService from "./utils/StremioService";
 import { setupPluginSettingsAPI } from "./controllers/api/SettingsApiController";
 import { setupPluginAlertAPI } from "./controllers/api/AlertApiController";
@@ -50,8 +51,15 @@ let transparencyEnabled = existsSync(transparencyFlagPath);
 // Native resizing breaks transparent Windows windows, covering mpv with an opaque surface.
 // The custom edge controls resize with setBounds(), which still works with native resizing off.
 let nativeResizeEnabled = process.platform !== "win32" || !transparencyEnabled;
-ipcMain.on(IPC_CHANNELS.MPV_ENABLED, (event) => { event.returnValue = mpvEnabled; });
-MpvShell.setupSetting();
+ipcMain.on(IPC_CHANNELS.MPV_ENABLED, (event) => {
+    if (!isTrustedIpcSender(event, { getMainWindow: () => mainWindow, getMiniWindow: () => MiniPlayer.getWindow(), allowMini: true })) {
+        logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.MPV_ENABLED}.`);
+        event.returnValue = false;
+        return;
+    }
+    event.returnValue = mpvEnabled;
+});
+MpvShell.setupSetting(() => mainWindow);
 const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 3;
 
@@ -273,25 +281,26 @@ app.on("ready", async () => {
     });
 
     // setup IPC and create window immediately without blocking on StremioService.isProcessRunning().
-    setupPreloadBridge({
+    const mainAndMini = {
         getMainWindow: () => mainWindow,
         getMiniWindow: () => MiniPlayer.getWindow(),
-    });
+    };
+    setupPreloadBridge(mainAndMini);
     DiscordPresence.initIPC(() => mainWindow);
-    setupPluginSettingsAPI();
-    setupPluginAlertAPI();
+    setupPluginSettingsAPI(mainAndMini);
+    setupPluginAlertAPI(() => mainWindow);
     createWindow();
     MiniPlayer.setup(() => mainWindow);
-    if(transparencyEnabled) setupWindowControls(nativeResizeEnabled);
+    if(transparencyEnabled) setupWindowControls(nativeResizeEnabled, () => mainWindow);
     if(mpvEnabled && mainWindow) MpvShell.setup(mainWindow);
     setupUpdater(() => mainWindow);
     setupAutoUpdate(() => mainWindow);
-    setupWindowTransparency(transparencyFlagPath, transparencyEnabled);
-    gpuController.initIPC(userDataPath);
+    setupWindowTransparency(transparencyFlagPath, transparencyEnabled, mainAndMini);
+    gpuController.initIPC(userDataPath, () => mainWindow);
     DeviceClock.initIPC();
-    FolderPicker.initIPC();
-    Downloads.setup();
-    externalPlayerController.initIPC();
+    FolderPicker.initIPC(() => mainWindow);
+    Downloads.setup(() => mainWindow);
+    externalPlayerController.initIPC(() => mainWindow);
 
     // macOS: protocol URLs are sent via 'open-url'
     app.on('open-url', (event, url) => {

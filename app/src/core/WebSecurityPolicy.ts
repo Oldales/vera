@@ -38,6 +38,7 @@ export interface ResponseHeaderDetails {
     requestedHeaders?: string;
     responseHeaders?: Record<string, string[]>;
     webContentsId?: number;
+    hasFrame?: boolean;
     isTopFrame?: boolean;
     frameUrl?: string;
 }
@@ -51,12 +52,17 @@ export interface WebSecurityPolicyOptions {
  * Content-Security-Policy applied to Vera's own web app documents (https://vera-web-cxg.pages.dev).
  * Blocks plugins (<object>/<embed>), base-tag hijacking, clickjacking, file:// loads, and arbitrary
  * third-party scripts while keeping Stremio Web, dxbi.plugin.js, custom themes, addons, local
- * streaming server (127.0.0.1, localhost, [::1]), LAN streaming servers on port 11470, and embedded
- * players working.
+ * streaming server (127.0.0.1, localhost, [::1]), and embedded players working.
  *
- * Note: Chromium's CSP parser rejects IPv6 host literals like http://[::1]:* as invalid sources;
- * http://*:11470 covers both http://[::1]:11470 and private-IP LAN streaming servers on port 11470
- * without opening arbitrary HTTP ports.
+ * Notes on port 11470:
+ * - Chromium's CSP parser rejects IPv6 host literals like http://[::1]:* as invalid sources;
+ *   http://*:11470 is the narrowest valid directive covering http://[::1]:11470 (and any LAN
+ *   streaming server on port 11470) without opening arbitrary HTTP ports.
+ * - CORS/PNA header injection stays strictly loopback-only (127.0.0.1, localhost, [::1] on 11470)
+ *   so RFC1918 LAN devices never get a renderer PNA bypass; LAN streaming servers must either use
+ *   HTTPS (e.g. Stremio's *.strem.rocks:12470, which matches https:) or serve their own CORS/PNA
+ *   headers (note Chromium also blocks plain http:// XHR/fetch to non-loopback IPs as Mixed Content).
+ * - Stremio's streaming server is HTTP-only (no WebSocket endpoint), so ws://*:11470 is omitted.
  */
 export function buildCspHeader(appOrigin: string = VERA_APP_ORIGIN): string {
     return [
@@ -143,13 +149,26 @@ function isFromMainAppFrame(
     appOrigin: string,
     isAllowedWebContents?: (webContentsId: number) => boolean,
 ): boolean {
-    if (details.isTopFrame !== true) return false;
-    if (!isOriginMatch(details.frameUrl, appOrigin)) return false;
     if (isAllowedWebContents) {
         if (typeof details.webContentsId !== "number" || !isAllowedWebContents(details.webContentsId)) {
             return false;
         }
     }
+
+    const hasFrameContext =
+        details.hasFrame === true ||
+        details.isTopFrame !== undefined ||
+        details.frameUrl !== undefined;
+
+    if (!hasFrameContext) {
+        // Web/service worker fetch (details.frame is absent in Electron):
+        // require an allowed webContentsId and an exact app-origin initiatorOrigin.
+        if (typeof details.webContentsId !== "number") return false;
+        return isOriginMatch(details.initiatorOrigin, appOrigin);
+    }
+
+    if (details.isTopFrame !== true) return false;
+    if (!isOriginMatch(details.frameUrl, appOrigin)) return false;
     if (details.initiatorOrigin !== undefined && !isOriginMatch(details.initiatorOrigin, appOrigin)) {
         return false;
     }
@@ -288,7 +307,8 @@ export function installWebSecurityPolicy(
                 requestedHeaders,
                 responseHeaders: details.responseHeaders,
                 webContentsId: details.webContentsId,
-                isTopFrame: frame ? frame.parent === null : false,
+                hasFrame: !!frame,
+                isTopFrame: frame ? frame.parent === null : undefined,
                 frameUrl: frame ? frame.url : undefined,
             },
             appOriginOrOptions,
