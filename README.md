@@ -1,24 +1,41 @@
-# Vera
+<div align="center">
 
-Vera is a faster, cleaner Stremio client for Android phones and tablets, Android TV / Fire TV, Windows, and iPhone / iPad.
-It signs in with your Stremio account and plays through the addons you already use, with a picker that chooses the
-right stream for you, profiles for everyone at home, and search and recommendations that learn what you like.
+<a href="https://github.com/Oldales/vera/releases/latest">
+  <img width="180" height="180" src="./vera/branding/icon-512.png" alt="Vera" />
+</a>
 
-> Unofficial GPL-3.0 fork of [dx.bi](https://github.com/notdxbi/dxbi-stremio) for Stremio. Not affiliated with Stremio
-> or dx.bi. Vera is a UI and player client only: it bundles no media and no stream scrapers.
->
-> **Current focus:** Active development is focused on the **Android phone / tablet** app right now. Android TV, Windows, and iOS builds still ship with every release, with bigger updates for them coming later.
+<h1 align="center">Vera</h1>
 
----
+| Releases | Beta |
+| --- | --- |
+| <div align="center"> [![Latest Downloads](https://img.shields.io/github/downloads/Oldales/vera/latest/total?label=Latest%20Downloads&labelColor=27303D&color=0D1117&logo=github&logoColor=FFFFFF&style=flat)](https://github.com/Oldales/vera/releases/latest) [![Total Downloads](https://img.shields.io/github/downloads/Oldales/vera/total?label=Total%20Downloads&labelColor=27303D&color=0D1117&logo=github&logoColor=FFFFFF&style=flat)](https://github.com/Oldales/vera/releases) [![Release Build](https://img.shields.io/github/actions/workflow/status/Oldales/vera/build.yml?label=Release&labelColor=06599d&color=043b69)](https://github.com/Oldales/vera/actions/workflows/build.yml) </div> | <div align="center"> [![Pre-release](https://img.shields.io/github/v/release/Oldales/vera?include_prereleases&label=Beta&labelColor=2c2c47&color=1c1c39)](https://github.com/Oldales/vera/releases) [![Beta Build](https://img.shields.io/github/actions/workflow/status/Oldales/vera/beta.yml?label=Beta%20Build&labelColor=2c2c47&color=1c1c39)](https://github.com/Oldales/vera/actions/workflows/beta.yml) </div> |
 
-## Quick start
+*Requires Android 7.0+ (phone, tablet & TV), Windows 10/11, or iOS / iPadOS 18+.*
 
-### 1. Which file do I download?
+[![CI](https://img.shields.io/github/actions/workflow/status/Oldales/vera/ci.yml?labelColor=27303D&label=CI)](https://github.com/Oldales/vera/actions/workflows/ci.yml)
+[![License: GPL-3.0](https://img.shields.io/github/license/Oldales/vera?labelColor=27303D&color=0877d2)](./LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/Oldales/vera?label=Version&labelColor=27303D&color=0D1117)](https://github.com/Oldales/vera/releases/latest)
+
+## Download
+
+[![Stable](https://img.shields.io/github/v/release/Oldales/vera?maxAge=3600&label=Stable&labelColor=06599d&color=043b69&style=for-the-badge)](https://github.com/Oldales/vera/releases/latest)
+[![All Releases](https://img.shields.io/github/v/release/Oldales/vera?include_prereleases&maxAge=3600&label=Beta&labelColor=2c2c47&color=1c1c39&style=for-the-badge)](https://github.com/Oldales/vera/releases)
+
+*Active development is focused on the **Android phone / tablet** app right now. Android TV, Windows, and iOS builds still ship with every release, with bigger updates for them coming later.*
+
+</div>
+
+<div align="left">
+
+Vera is a faster, cleaner Stremio client for Android phones and tablets, Android TV / Fire TV, Windows, and iPhone / iPad, built as an unofficial GPL-3.0 fork of [dx.bi](https://github.com/notdxbi/dxbi-stremio). It signs in with your Stremio account and plays through the addons you already use, with a stream picker that chooses the right source for you, isolated profiles for everyone at home, and search and recommendations that learn what you like.
+
+<details open>
+<summary><b>Which file do I download?</b></summary>
 
 Get the newest release from [Releases](https://github.com/Oldales/vera/releases/latest).
 
 | Device | File | Notes |
-|---|---|---|
+| --- | --- | --- |
 | **Android phone / tablet** | `Vera-Android-arm64-v8a.apk` | Most phones. Use `Vera-Android-armeabi-v7a.apk` on older 32-bit phones, or `Vera-Android.apk` (universal) if you're not sure. |
 | **Android TV / Google TV / Fire TV** | `Vera-TV-arm64-v8a.apk` | Use `Vera-TV-armeabi-v7a.apk` on older or cheaper boxes and sticks, or `Vera-TV.apk` (universal). |
 | **Windows 10 / 11** | `Vera-Setup-x64.exe` | The installer isn't code-signed, so SmartScreen may warn: choose **More info → Run anyway**. |
@@ -26,101 +43,129 @@ Get the newest release from [Releases](https://github.com/Oldales/vera/releases/
 
 Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance attestations so you can verify that a download came from this repository's CI and wasn't modified.
 
-### 2. Sign in
+</details>
 
-Sign in with your Stremio account. Your addons, library and Continue Watching come along as they are.
-**Playback needs your own installed Stremio addons**: Vera adds no stream sources of its own.
+## Features
 
-### 3. Pick a profile
+### Vera's standout features
+- `Just press Play` — stream picker weighs your languages, exact episode, device decode capabilities (Dolby Vision, HDR, 4K, AV1, Atmos), bitrate cap, and quality preferences while skipping dead links and trailers.
+- `Wrong-video & 18+ protection` — adult and VR releases are filtered before ranking. The 18+ option is off by default and never available to Kids profiles. Mislabeled files can be hidden across all synced devices.
+- `Auto subtitles` — starts in your language automatically, ranking full tracks ahead of signs-only ones.
+- `Play Next & skip segments` — preloads the next episode before you get there and skips intros and credits.
+- `Search, Moods & For you` — typo-tolerant search, built-in and custom Moods, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
+- `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device.
+- `Watch party` — watch in sync with friends on any Vera device.
+- `Choose your Android home screen icon` — on phones and tablets, open *Settings → Look & sound → App logo* to preview Lumi, a paper ticket, or a connected ticket roll (five colour pairs each). Stays on this device; select *Default (Lumi)* to switch back.
+- `Customise Lumi` — on Android phones and tablets (*Settings → Look & sound → Customise Lumi*), pick a size, colours, eyes, and smile, and mix headwear, ears or wings, and glasses. Your look appears in the launch animation, on Little Lumi, and on all three Lumi loading screens.
+- `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app.
 
-Choose who's watching. Each profile keeps its own Home, Continue Watching, moods and recommendations. Mark a profile
-as **Kids** (with an age limit) when you share the account, and lock profiles with a PIN if you like.
+## Setup & Sync
 
-### 4. Optional extras
+<details>
+<summary>Sign in & pick a profile</summary>
 
-None of these are needed. Each one only adds something:
+1. **Sign in** with your Stremio account. Your addons, library, and Continue Watching come along as they are. **Playback needs your own installed Stremio addons** — Vera adds no stream sources of its own.
+2. **Pick a profile** to choose who's watching. Each profile keeps its own Home, Continue Watching, moods, and recommendations. Mark a profile as **Kids** (with an age limit) when sharing an account, and lock profiles with a PIN if you like.
 
-- **TMDB key** (free): richer Search, Browse, cast and crew pages, and **For you** recommendations.
-  *Settings → Reviews & ratings*.
-- **MDBList key** (free): more ratings on title pages. *Settings → Reviews & ratings*.
-- **OpenRouter key** (paid): optional AI reranking of For you and a personal Home billboard.
-  *Settings → Home → For you*.
+</details>
+
+<details>
+<summary>Optional API keys & Share your setup</summary>
+
+None of these are needed; each one only adds extras:
+
+- **TMDB key** (free): richer Search, Browse, cast and crew pages, and **For you** recommendations (*Settings → Reviews & ratings*).
+- **MDBList key** (free): more ratings on title pages (*Settings → Reviews & ratings*).
+- **OpenRouter key** (paid): optional AI reranking of For you and a personal Home billboard (*Settings → Home → For you*).
 - **Share your setup**: give a friend your addons (and, if you like, your Home and settings) with a one-time code.
 
-### 5. Sync and privacy
+</details>
 
-Vera can sync profiles, settings, moods and watch stats between your devices. Read [PRIVACY.md](PRIVACY.md) for exactly
-what is stored and where.
+<details>
+<summary>Cloud sync, self-hosting & privacy</summary>
+
+Vera can sync profiles, settings, moods, and watch stats between your devices. Read [PRIVACY.md](PRIVACY.md) for exactly what is stored and where.
 
 - **Local only:** *Settings → Privacy & sync* → turn off **Cloud sync**. Nothing goes to a Vera server.
-- **Your own server:** deploy the sync Worker to your Cloudflare account, then enter its URL under
-  *Settings → Privacy & sync → Sync server*.
+- **Your own server:** deploy the sync Worker to your Cloudflare account, then enter its URL under *Settings → Privacy & sync → Sync server*.
 
   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Oldales/vera/tree/main/tools/profile-sync)
 
   Manual steps are in [tools/profile-sync/README.md](tools/profile-sync/README.md).
-- API keys never sync unless you turn on **Encrypted API-key sync**, which encrypts them on your device first.
+- **Encrypted API keys:** API keys never sync unless you turn on **Encrypted API-key sync**, which encrypts them on your device first.
 
----
-
-## Features
-
-- **Just press Play.** The stream picker weighs your languages, the exact episode, what your device can decode
-  (Dolby Vision, HDR, 4K, AV1, Atmos), your bitrate cap and quality preferences, and skips dead links and trailers.
-- **Wrong-video and 18+ protection.** Adult and VR releases are filtered before ranking. The 18+ option is off by
-  default and never available to Kids profiles. A mislabeled file can be hidden on all your synced devices.
-- **Subtitles in your language,** started automatically, with full tracks ranked before signs-only ones.
-- **Play Next and skip segments.** The next episode is ready before you get there; intros and credits can be skipped.
-- **Search, Moods and For you.** Typo-tolerant search, built-in and custom Moods, franchise shelves in order,
-  More Like This, and recommendations shaped by what each profile watches.
-- **Profiles that stay apart.** Each viewer has their own history, Home and recommendations; Kids profiles keep their
-  limits on every device.
-- **Watch party.** Watch in sync with friends on any Vera device.
-- **Choose your Android home screen icon.** On phones and tablets, open *Settings → Look & sound → App logo*
-  to preview the default Amber / Charcoal paper ticket, Lumi, or five single-ticket and connected-roll colour pairs.
-  The choice stays on this device. Select *Default (Ticket · Amber / Charcoal)* to switch back.
-- **Customise Lumi on Android phones and tablets.** Under *Settings → Look & sound → Customise Lumi*, choose a
-  size, colours, eyes and smile. Mix headwear, ears or wings, and glasses. The picker tells you when a piece will
-  replace another. Your look appears in the launch animation, on Little Lumi and on all three Lumi loading screens.
-- **Made for each screen.** A native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app.
-
----
+</details>
 
 ## FAQ
 
-**Do I need API keys?**
-No. Vera works with just your Stremio account and addons. TMDB, MDBList and OpenRouter keys only add extras.
+<details>
+<summary>Do I need API keys?</summary>
 
-**Are my keys and my Stremio session safe?**
-API keys stay on your device unless you turn on Encrypted API-key sync. The sync server checks your Stremio session
-with Stremio on each request and never stores it. If you set a custom sync server, use only one you run or trust.
-Details are in [PRIVACY.md](PRIVACY.md); report security problems as described in [SECURITY.md](SECURITY.md).
+No. Vera works with just your Stremio account and addons. TMDB, MDBList, and OpenRouter keys only add extras.
 
-**Why does Windows SmartScreen warn me?**
-The installer isn't code-signed (signing certificates cost money every year). Choose **More info → Run anyway**, and
-verify the file against `SHA256SUMS.txt` (or its GitHub SLSA build provenance attestation) if you want to be sure it's
-the real one. The desktop app runs its web renderer inside Chromium's sandbox with `webSecurity` and a
-Content-Security-Policy enabled.
+</details>
 
-**Will my existing Stremio addons work?**
-Yes. Vera reads the addons on your Stremio account. Catalog, metadata, subtitle and stream addons all work as they do
-in Stremio.
+<details>
+<summary>Are my keys and my Stremio session safe?</summary>
 
-**How do updates work?**
+API keys stay on your device unless you turn on Encrypted API-key sync. The sync server checks your Stremio session with Stremio on each request and never stores it. If you set a custom sync server, use only one you run or trust. Details are in [PRIVACY.md](PRIVACY.md); report security problems as described in [SECURITY.md](SECURITY.md).
+
+</details>
+
+<details>
+<summary>Why does Windows SmartScreen warn me?</summary>
+
+The installer isn't code-signed (signing certificates cost money every year). Choose **More info → Run anyway**, and verify the file against `SHA256SUMS.txt` (or its GitHub SLSA build provenance attestation) if you want to be sure it's the real one. The desktop app runs its web renderer inside Chromium's sandbox with `webSecurity` and a Content-Security-Policy enabled.
+
+</details>
+
+<details>
+<summary>Will my existing Stremio addons work?</summary>
+
+Yes. Vera reads the addons on your Stremio account. Catalog, metadata, subtitle, and stream addons all work as they do in Stremio.
+
+</details>
+
+<details>
+<summary>How do updates work?</summary>
+
 The Android phone, Android TV and iPad look for a new release at most once a day, and Windows at most once a week.
 When one is out you see an **"Update available"** prompt showing what changed for your device (with download progress on Android phone),
-your version and the new one. Android installs the right
-APK for your device, Windows downloads in the background and asks to restart, and the iPhone / iPad opens the release page
-so you can install the new `.ipa` over the old one. To check right away: *Profile → Check for updates* on the phone,
+your version and the new one. Android installs the right APK for your device, Windows downloads in the background and asks to restart, and the iPhone / iPad opens the release page so you can install the new `.ipa` over the old one. To check right away: *Profile → Check for updates* on the phone,
 the profile menu on TV, or *Settings → Check for updates* on Windows.
 
-**Is Vera a fork? Can I use both?**
-Yes, Vera is a fork of dx.bi. On Android and iPhone / iPad it installs next to dx.bi and stock Stremio. On Windows
-it replaces dx.bi and keeps its settings.
+</details>
 
----
+<details>
+<summary>Is Vera a fork? Can I use both?</summary>
 
-## Building from source
+Yes, Vera is a fork of dx.bi. On Android and iPhone / iPad it installs next to dx.bi and stock Stremio. On Windows it replaces dx.bi and keeps its settings.
+
+</details>
+
+## Issues, Feature Requests and Contributing
+
+Pull requests are welcome. For major changes, please open an issue first to discuss what you would like to change.
+
+<details>
+<summary>Issues & Bugs</summary>
+
+1. Before reporting a new issue, check the FAQ above, [CHANGELOG.md](CHANGELOG.md), and [existing issues](https://github.com/Oldales/vera/issues).
+2. Include your app version, device/OS, steps to reproduce, and screenshots if relevant.
+3. Use the [issue forms](https://github.com/Oldales/vera/issues/new/choose) to submit a bug.
+
+</details>
+
+<details>
+<summary>Feature Requests</summary>
+
+- Write a detailed issue explaining what the feature should do and how it should behave.
+- Include mockups or screenshots if helpful.
+
+</details>
+
+<details>
+<summary>Building from source</summary>
 
 ```bash
 npm ci                                   # once per checkout (esbuild, eslint)
@@ -135,17 +180,63 @@ cd tv && ./gradlew assembleMobileRelease assembleTvRelease       # Android APKs
 cd app && npm ci && bash scripts/fetch-mpv.sh && npm run build:win:x64 -- --publish never   # Windows installer
 ```
 
-See [AGENTS.md](AGENTS.md) for the codebase map and conventions, [CONTEXT.md](CONTEXT.md) for the terms Vera uses,
-and [DESIGN.md](DESIGN.md) for the visual system.
+</details>
 
----
-
-## More
+<details>
+<summary>Contributing & Documentation</summary>
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to run the checks and send a change
+- [AGENTS.md](AGENTS.md): codebase map and conventions
+- [CONTEXT.md](CONTEXT.md): domain terms Vera uses
+- [DESIGN.md](DESIGN.md): visual system and Lumi guidelines
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release
 - [PRIVACY.md](PRIVACY.md): what Vera stores and sends
 - [SECURITY.md](SECURITY.md): how to report a security problem
 - [tools/profile-sync/README.md](tools/profile-sync/README.md): self-hosting the sync server
-- [NOTICE.md](NOTICE.md): copyright, third-party code and fonts
-- [LICENSE](LICENSE): GPL-3.0
+- [NOTICE.md](NOTICE.md): copyright, third-party code, and fonts
+
+</details>
+
+</div>
+
+<div align="center">
+
+### Credits
+
+Built on [dx.bi](https://github.com/notdxbi/dxbi-stremio). Thank you to everyone who has contributed!
+
+<a href="https://github.com/Oldales/vera/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=Oldales/vera" alt="Vera contributors" title="Vera contributors" />
+</a>
+
+### Disclaimer
+
+Vera is an unofficial fork of dx.bi and is not affiliated with Stremio or dx.bi. It is a UI and player client only: it hosts zero content and bundles no media or stream scrapers.
+
+</div>
+
+<div align="left">
+
+## License
+
+```text
+Copyright (C) 2026 Vera contributors (Vera, a fork of dx.bi)
+Copyright (C) 2026 dx.bi
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+```
+
+See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) for full details.
+
+</div>
