@@ -750,6 +750,7 @@ fun VeraLumiStage(
 
                     // Responsive plush dome scale lifted cleanly above bottom gesture bar in portrait & compact in landscape
                     val domeW = minOf(w * 0.74f, h * if (isLandscape) 0.42f else 0.44f, 348.dp.toPx()).coerceAtLeast(148.dp.toPx()).coerceAtMost(h * 0.56f)
+                        .coerceAtMost(w * 130f / appearance.artworkWidth)
                     val art = LumiStageArt(appearance, domeW, cx, h, density)
                     val domeH = art.bodyHeight
                     val baseY = art.baseY
@@ -832,7 +833,7 @@ fun VeraLumiStage(
                     val angerStrokeW = (4.2f * u).coerceAtLeast(1.6f)
                     val gloomStrokeW = (4.4f * u).coerceAtLeast(1.7f)
 
-                    val peek = LumiPeek(appearance.accessory)
+                    val peek = LumiPeek(appearance.accessory, appearance.bodySize)
                     val spark = LumiPeekSpark(appearance)
                     val glowR = 26f * art.unit
                     val light = if (isDefaultAmber) Color(0xffedb946) else flamePreset.outer
@@ -889,7 +890,7 @@ fun VeraLumiStage(
                                     val eyeDx = p.gazeX * art.unit + free * (physics.eyeX - physics.faceX * 0.45f) * 11f * u
                                     val eyeDy = free * (physics.eyeY - physics.faceY * 0.45f) * 8.5f * u
 
-                                    translate(left = faceDx, top = faceDy) {
+                                    translate(left = faceDx, top = appearance.faceOffsetY(faceDy, art.unit)) {
                                         val useArt = react == LumiStageReaction.Awe || react == LumiStageReaction.Happy
                                         val joy = if (react == LumiStageReaction.Happy) 1f else if (useArt) p.joy else 0f
                                         val lidProgress = maxOf(joy, if (useArt) p.lids else 0f, physics.blinkClose * free)
@@ -962,7 +963,7 @@ fun VeraLumiStage(
                                             }
                                         }
 
-                                        if (appearance.accessoryId == "glasses") {
+                                        if (appearance.hasGlasses) {
                                             art.drawGlasses(drawContext.canvas.nativeCanvas)
                                         }
 

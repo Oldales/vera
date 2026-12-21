@@ -9,6 +9,28 @@ class LumiLaunchTest {
     private fun at(ms: Int) = motion.sample(ms.toDouble(), 1535.0)
 
     @Test
+    fun allSavedSizesKeepTheSplashThenUseTheirOwnHopFortyMsAheadOfSpiral() {
+        val reference = LumiSpiralChoreo.Pose()
+        for (size in LumiBodySize.entries) {
+            val launch = LaunchIntro.Motion(size)
+            for (ms in 0..1210) {
+                val pose = launch.sample(ms.toDouble(), 1535.0)
+                if (ms <= 95) {
+                    assertEquals(0f, launch.softness, 0f)
+                    assertEquals(1f, pose.sx, 0f)
+                    assertEquals(1f, pose.sy, 0f)
+                } else if (ms >= 210) assertEquals(1f, launch.softness, 0f)
+                sampleSpiralHop(ms + 40f, reference, size)
+                assertEquals(reference.cheeks, pose.cheeks, 0f)
+                assertEquals(reference.sy, pose.sy, 0f)
+                val bottom = pose.bodyDy + pose.drop * pose.sy
+                if (ms in 271..649) assertTrue("$size contact at $ms", bottom < 0f)
+                else assertEquals("$size floating at $ms", 0f, bottom, .001f)
+            }
+        }
+    }
+
+    @Test
     fun splashAndCalmKeepTheOriginalOutlineEvenAfterSamplingTheFlight() {
         at(1750)
         val p = at(0)

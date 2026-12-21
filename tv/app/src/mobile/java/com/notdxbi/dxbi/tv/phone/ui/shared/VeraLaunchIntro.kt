@@ -44,7 +44,7 @@ import kotlin.math.sqrt
  * (Wick–Porcelain Lumi at rest, centred in a 180 dp grid: res/drawable/
  * vera_splash_lumi.xml), Lumi jumps, the star climbs, hangs, flies a golden spiral off screen and back bigger,
  * curls in and grows until the screen is amber, the light goes out to black, then the profile picker rises in.
- * Reduce motion: the splash pose cross-fades to what is underneath in 120 ms (DESIGN.md section 7).
+ * Reduce motion: stay still, fading to the saved look and then the next screen.
  *
  * It draws on a thread of its own (a SurfaceView above the window): a cold start keeps the main thread busy
  * (Stremio's page loading in its WebView, the first screens composing), and a flight drawn there stuttered.
@@ -163,6 +163,9 @@ internal class LaunchIntroView(
     private val calm: Boolean,
     private val onGone: () -> Unit,
 ) : SurfaceView(context), SurfaceHolder.Callback2 {
+    // Stremio initialises VeraLook before PhoneApp composes the overlay. Read once on
+    // the main thread, so even surface recreation during the hop uses the same outfit.
+    private val look = VeraLook.lumiAppearance.value
     private val main = Handler(Looper.getMainLooper())
     private val density = resources.displayMetrics.density
 
@@ -207,7 +210,7 @@ internal class LaunchIntroView(
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         synchronized(lock) {
-            scene = LaunchIntro(width / density, height / density)
+            scene = LaunchIntro(width / density, height / density, look, calm)
             surfaceOk = true
         }
     }
@@ -265,9 +268,14 @@ internal class LaunchIntroView(
     private fun step(dt: Double) {
         when (phase) {
             Phase.PLAY -> if (calm) {
-                // the pose, a moment on screen, then what's next
+                // Only opacity changes. A saved look gets the same 95–210 ms reveal,
+                // without a crouch, jump or moving eyes.
+                val ready = if (look.isDefault) ++frames >= 2 else synchronized(lock) {
+                    t = min(t + dt, LaunchIntro.REVEALED)
+                    t >= LaunchIntro.REVEALED
+                }
                 draw()
-                if (++frames >= 2) { phase = Phase.WAIT; main.post(::lightOut) }
+                if (ready) { phase = Phase.WAIT; main.post(::lightOut) }
             } else {
                 val next = min(synchronized(lock) { t } + dt, LaunchIntro.DIM_END.toDouble())
                 synchronized(lock) { t = next }
@@ -381,8 +389,14 @@ internal class LaunchIntroView(
 }
 
 /** Soft Landing on the v10 launch flight, in dp. */
-internal class LaunchIntro(private val w: Float, private val h: Float) {
+internal class LaunchIntro(
+    private val w: Float,
+    private val h: Float,
+    private val appearance: LumiAppearance = VeraLook.lumiAppearance.value,
+    private val calm: Boolean = false,
+) {
     companion object {
+        const val REVEALED = 210.0
         const val U = 7.5                    // dp per LumiMark grid unit: 24 units = 180 dp
         const val JUMP = 64.0
         const val HOLD = 160.0; const val CROUCH = 270.0; const val LIFT = 390.0; const val APEX = 480.0
@@ -443,7 +457,7 @@ internal class LaunchIntro(private val w: Float, private val h: Float) {
     private var react = Double.POSITIVE_INFINITY
 
     /** The splash, first hop and reaction share a single pose on the launch surface. */
-    internal class Motion {
+    internal class Motion(private val size: LumiBodySize = LumiBodySize.DEFAULT) {
         private val pose = LumiSpiralChoreo.Pose()
         var softness = 0f
             private set
@@ -451,8 +465,8 @@ internal class LaunchIntro(private val w: Float, private val h: Float) {
         fun sample(t: Double, react: Double): LumiSpiralChoreo.Pose {
             val p = pose
             // The model sheet takes off at 310 ms and lands at 690 ms.
-            sampleSpiralHop(t.toFloat() + 40f, p)
-            softness = ease(t, 95.0, 210.0).toFloat()
+            sampleSpiralHop(t.toFloat() + 40f, p, size)
+            softness = ease(t, 95.0, REVEALED).toFloat()
             val q = win(t, CROUCH, LAND)
             val extraLift = (4 * q * (1 - q) * 20.16).toFloat()
             p.bodyDy = -p.clearance - p.drop * p.sy - extraLift
@@ -477,11 +491,12 @@ internal class LaunchIntro(private val w: Float, private val h: Float) {
             p.bodyDy = (-16 * lift * 0.94).toFloat()
             p.round = (0.65 * lift).toFloat()
             p.drop = (3 * lift).toFloat()
-            p.cheeks = (0.29 * pulse(elapsed, 195.0, 282.0, 310.0, 375.0)).toFloat()
+            p.cheeks = (0.29 * pulse(elapsed, 195.0, 282.0, 310.0, 375.0)).toFloat() * size.cheeks / .53f
+            p.hatMotion = (flinch - lift + land).toFloat()
         }
     }
 
-    private val motion = Motion()
+    private val motion = Motion(appearance.bodySize)
 
     // The v10 flight uses its original vertical launch speed for the rise and directional stretch.
     // This reference point is only sampled through LIFT. The drawn star follows the moving wick.
@@ -610,7 +625,8 @@ internal class LaunchIntro(private val w: Float, private val h: Float) {
 
 
     // ---- drawing (dp) ----
-    private val artwork = LumiArtwork()
+    private val splash = LumiPortrait(LumiAppearance.Default)
+    private val saved = if (appearance.isDefault) null else LumiPortrait(appearance)
 
     fun draw(c: Canvas, t: Double, density: Float) {
         if (t >= COVER_T) {
@@ -620,7 +636,8 @@ internal class LaunchIntro(private val w: Float, private val h: Float) {
             if (d < 1) c.drawColor(dimColour(eIn(d)))
             return
         }
-        val star = starAt(t)
+        val clock = if (calm) 0.0 else t
+        val star = starAt(clock)
         if (t >= PATH_END) {
             // The curved star contains a 16 dp disc at unit scale. Once it covers every corner,
             // stop scaling a path thousands of pixels across. The reveal still waits for COVER_T.
@@ -633,11 +650,22 @@ internal class LaunchIntro(private val w: Float, private val h: Float) {
         c.drawColor(GROUND)
         c.save()
         c.scale(density, density)
-        drawLumi(c, t, star)
+        val reveal = if (saved == null) 0.0 else ease(t, 95.0, REVEALED)
+        if (reveal < 1.0) drawLumi(c, clock, star, splash)
+        if (saved != null && reveal > 0.0) {
+            // Blend two opaque portraits, including the background. A translucent
+            // hat over the old wick would leave the tip visible through its crown.
+            if (reveal < 1.0) {
+                c.saveLayerAlpha(w / 2 - 150f, h / 2 - 140f, w / 2 + 150f, h / 2 + 100f, (255 * reveal).roundToInt())
+                c.drawColor(GROUND)
+            }
+            drawLumi(c, clock, star, saved)
+            if (reveal < 1.0) c.restore()
+        }
         c.restore()
     }
 
-    private fun drawLumi(c: Canvas, t: Double, star: Star) {
+    private fun drawLumi(c: Canvas, t: Double, star: Star, portrait: LumiPortrait) {
         val p = motion.sample(t, react)
         // The eyes look up before take-off, then follow the flight with a 45 ms delay.
         val aim = posAt(max(0.0, t - 45))
@@ -655,21 +683,20 @@ internal class LaunchIntro(private val w: Float, private val h: Float) {
         c.translate(x.toFloat(), y.toFloat())
         c.rotate(lean.toFloat())
         c.scale(p.sx, p.sy)
-        artwork.drawSoftBody(
-            c, wickX, wickY, p.puff, (1 - ease(t, 310.0, 450.0)).toFloat(), false,
-            p.round, p.drop, p.flick, softness = motion.softness,
-        )
-        c.translate((vx * 7).toFloat(), (-33 + vy * 5 + p.faceY).toFloat())
+        p.gazeX = vx.toFloat()
+        p.gazeY = vy.toFloat()
+        p.tipAlpha = (1 - ease(t, 310.0, 450.0)).toFloat()
+        portrait.body(c, p, (t / 1000).toFloat(), calm, if (calm && portrait === saved) 1f else motion.softness)
+        val faceDy = (vy * 5 + p.faceY).toFloat()
+        c.translate((vx * 7).toFloat(), -33f + if (portrait === saved) appearance.faceOffsetY(faceDy) else faceDy)
         c.rotate((-lean * 0.27).toFloat())
-        artwork.drawSoftFace(
-            c, p.lids, p.joy, p.wonder, p.cheeks, vx.toFloat(),
-            frown = false, drawEyes = true, drawMouth = true,
-        )
+        portrait.face(c, p)
         c.restore()
 
         // Anchor the lower point of the star to the moving tuft, then ease into the original spiral.
         val tx = wickX * p.sx
-        val ty = wickY * p.sy
+        val crownLift = if (portrait === saved) appearance.accessory.liftAt(p.sy) else 0f
+        val ty = (wickY - crownLift) * p.sy
         val radians = lean * PI / 180
         val crownX = x + tx * cos(radians) - ty * sin(radians)
         val crownY = y + tx * sin(radians) + ty * cos(radians)
@@ -688,7 +715,22 @@ internal class LaunchIntro(private val w: Float, private val h: Float) {
         c.scale(star.stretch.toFloat(), (1 / star.stretch).toFloat())
         c.rotate((angle - star.dir).toFloat())
         c.scale(size.toFloat(), size.toFloat())
-        artwork.drawStar(c)
+        // Halo borrows a star only in flight. Return a custom flame to Cinema Amber
+        // before the star fills the display and the launch dimmer takes over.
+        val alpha = if (portrait.halo) ease(t, 345.0, 470.0) else 1.0
+        val amber = if (portrait === saved && appearance.flameId != LumiCatalog.DEFAULT_FLAME) {
+            ease(t, 1600.0, PATH_END)
+        } else 0.0
+        if (alpha > 0.0 && amber < 1.0) {
+            if (alpha < 1.0) c.saveLayerAlpha(-40f, -40f, 40f, 40f, (255 * alpha).roundToInt())
+            portrait.star(c)
+            if (alpha < 1.0) c.restore()
+        }
+        if (amber > 0.0) {
+            if (amber < 1.0) c.saveLayerAlpha(-40f, -40f, 40f, 40f, (255 * amber).roundToInt())
+            splash.star(c)
+            if (amber < 1.0) c.restore()
+        }
         c.restore()
     }
 }
