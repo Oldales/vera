@@ -381,7 +381,7 @@ dependencies {
     "mobileImplementation"("com.google.android.gms:play-services-cast-framework:22.0.0")
     "mobileImplementation"("androidx.mediarouter:mediarouter:1.7.0")
     // native screens drawn with Compose, over the page that does Stremio's work
-    "mobileImplementation"(platform("androidx.compose:compose-bom:2024.12.01"))
+    "mobileImplementation"(platform("androidx.compose:compose-bom:2026.12.00"))
     "mobileImplementation"("androidx.compose.ui:ui")
     "mobileImplementation"("androidx.compose.foundation:foundation")
     "mobileImplementation"("androidx.compose.material3:material3")
