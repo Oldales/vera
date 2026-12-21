@@ -35,8 +35,8 @@ internal class Section(val name: String, val icon: ImageVector, val summary: Str
 internal const val SUBTITLE_STYLE = "Subtitle style"
 
 internal val SECTIONS = listOf(
-    Section("Look & sound", VeraUiIcons.Palette, "Theme, accent, poster colour, labels, loading screen, Lumi, tab bar, sounds",
-        Group(null, listOf("look.theme", "look.accent", "look.posterColour", "look.posterLabels", "look.rating", "look.startScreen", "go.lumiCustomise", "look.bar", "soundVolume"))),
+    Section("Look & sound", VeraUiIcons.Palette, "Theme, accent, poster colour, labels, loading screen, Lumi, app logo, tab bar, sounds",
+        Group(null, listOf("look.theme", "look.accent", "look.posterColour", "look.posterLabels", "look.rating", "look.startScreen", "go.lumiCustomise", "look.appIcon", "look.bar", "soundVolume"))),
     Section("Home", VeraUiIcons.HomeOff, "Rows, billboard, search, For you",
         Group(null, listOf("go.customise", "airingRow", "whoIsWatching", "look.searchAi")),
         Group("This profile", listOf("viewer.adultContent")),

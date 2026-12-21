@@ -48,6 +48,7 @@ import org.json.JSONObject
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.Gutter
 import com.notdxbi.dxbi.tv.phone.ui.ScreenTitle
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraAppIcon
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
@@ -187,6 +188,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     val combinedRating by VeraLook.combinedRating
     val startScreenStyle by VeraLook.startScreenStyle
     val lumiAppearance by VeraLook.lumiAppearance
+    val appIcon by VeraLook.appIcon
     val libraryAddTo by VeraLook.libraryAddTo
     val librarySelect by VeraLook.librarySelect
     // (Edit categories' summary lists the viewer's categories, Round 2: "Comfort, Date night, Rewatch")
@@ -222,6 +224,9 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
         key == "go.lumiCustomise" -> Setting(key, "link", "Customise Lumi",
             "Choose Lumi’s size, colours, face and accessories for launch, Little Lumi and the Lumi loading screens.",
             "", emptyList(), null)
+        key == "look.appIcon" -> Setting(key, "select", "App logo",
+            "Change Vera's home screen icon on this phone. Your launcher may take a moment to update.",
+            "", VeraAppIcon.OPTIONS.map { it.id to it.label }, appIcon)
         key == "look.searchAi" -> Setting(key, "toggle", "Addons' AI lists in Search", "Also ask AI search lists your addons have (such as AIOMetadata's AI Search). They can take 20 seconds or more.", "", emptyList(), veraSearchAi)
         key == "go.customise" -> Setting(key, "link", "Customise Home", "Order and hide Home's rows.", "", emptyList(), null)
         key == "look.librarySelect" -> Setting(key, "select", "Selecting titles", "Where ✕, the count and Confirm show while you pick titles.", "", VeraLook.LIBRARY_SELECT.map { it.first to it.second }, librarySelect)
@@ -275,6 +280,11 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             s.key == "look.posterLabels" -> VeraLook.setPosterLabels(v == true)
             s.key == "look.rating" -> VeraLook.setCombinedRating(v == true)
             s.key == "look.startScreen" -> (v as? String)?.let { VeraLook.setStartScreenStyle(it) }
+            s.key == "look.appIcon" -> (v as? String)?.let { id ->
+                if (id != appIcon && !VeraLook.setAppIcon(context, id)) {
+                    VeraNotice.say(context, "Couldn't change the app logo.")
+                }
+            }
             s.key == "look.searchAi" -> VeraLook.setSearchAi(v == true)
             s.key == "look.libraryAddTo" -> (v as? String)?.let { VeraLook.setLibraryAddTo(it) }
             s.key == "look.librarySelect" -> (v as? String)?.let { VeraLook.setLibrarySelect(it) }
