@@ -15,6 +15,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/Oldales/vera/ci.yml?labelColor=27303D&label=CI)](https://github.com/Oldales/vera/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/github/license/Oldales/vera?labelColor=27303D&color=0877d2)](./LICENSE)
 [![Latest Release](https://img.shields.io/github/v/release/Oldales/vera?label=Version&labelColor=27303D&color=0D1117)](https://github.com/Oldales/vera/releases/latest)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Vera-FF5E5B?labelColor=27303D&logo=kofi&logoColor=FFFFFF)](https://ko-fi.com/oldales)
 
 ## Download
 
@@ -160,6 +161,12 @@ the profile menu on TV, or *Settings → Check for updates* on Windows.
 Yes, Vera is a fork of dx.bi. On Android and iPhone / iPad it installs next to dx.bi and stock Stremio. On Windows it replaces dx.bi and keeps its settings.
 
 </details>
+
+## Support Vera
+
+Vera is free and has no ads. If you like it and want to help keep it going, you can leave a tip on [Ko-fi](https://ko-fi.com/oldales). The Android app has the same link at the bottom of **Settings → Support Vera**.
+
+<a href="https://ko-fi.com/oldales"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Vera on Ko-fi" height="36" /></a>
 
 ## Issues, Feature Requests and Contributing
 

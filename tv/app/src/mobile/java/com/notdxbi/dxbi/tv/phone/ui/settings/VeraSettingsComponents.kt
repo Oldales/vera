@@ -285,6 +285,34 @@ internal fun SectionRow(sec: Section, top: Boolean, chips: List<String> = emptyL
     }
 }
 
+/** The last row of the index: opens Vera's Ko-fi page in the browser (↗, not ›: it leaves the app) */
+@Composable
+internal fun SupportRow() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val gutter = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter
+    val rowV = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.listRowVertical
+    Row(
+        Modifier.fillMaxWidth().veraPress(0.982f)
+            .clickable(role = Role.Button) {
+                try {
+                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(VERA_SUPPORT_URL)))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(context, "No browser found to open Ko-fi.")
+                }
+            }
+            .padding(horizontal = gutter, vertical = rowV + VeraSpace.nudge),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(VeraUiIcons.HeartOn, contentDescription = null, tint = Dx.Accent, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(VeraSpace.lg))
+        Column(Modifier.weight(1f)) {
+            Text("Support Vera", color = Dx.Text, style = TitleStyle)
+            Text("Vera is free. If you like it, you can leave a tip on Ko-fi.", color = Dx.Muted, style = LineStyle)
+        }
+        Icon(VeraUiIcons.OpenInNew, contentDescription = "Opens in your browser", tint = Dx.Faint, modifier = Modifier.size(20.dp))
+    }
+}
+
 /**
  * A setting's row, the same for every kind: its name, a line under it (what a switch does, what a choice is
  * set to), and at the end a switch, or › for what opens a sheet or a page. The whole row takes the tap.

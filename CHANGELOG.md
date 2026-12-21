@@ -6,6 +6,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Support Vera (Android phone and tablet, GitHub):** Added a **Support Vera** row at the bottom of **Settings** that opens the Ko-fi page (`https://ko-fi.com/oldales`) in the browser, plus `.github/FUNDING.yml` (GitHub's **Sponsor** button) and a Ko-fi badge and **Support Vera** section in the README.
 - **Luminous Lumi icon option (Android phone and tablet):** Restored the original Lumi-in-the-beam icon (`@mipmap/ic_luminous_lumi`) as **Luminous Lumi** before **Lumi** under **Settings → Look & sound → App logo**, alongside the ticket and roll colour pairs.
 
 ## 2.38.622
