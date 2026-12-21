@@ -970,7 +970,21 @@ fun VeraSearchFirstFor(
             )
         }
     }
-    if (createOpen || editingMood != null) {
+    val moodEditorOpen = createOpen || editingMood != null
+    LaunchedEffect(viewerId, moodEditorOpen) {
+        if (!moodEditorOpen) return@LaunchedEffect
+        val v = viewerId ?: return@LaunchedEffect
+        if (!stremio.ready.value) return@LaunchedEffect
+        val fresh = try {
+            stremio.veraCallForViewer(v, "phone.veraMoodsState") as? JSONObject
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (stremio.viewer.value?.id == v && fresh != null) moodsState = fresh
+    }
+    if (moodEditorOpen) {
         val suggestionPairs = remember(moodsState) {
             moodsState?.optJSONArray("suggestions").objects().mapNotNull { o ->
                 val l = o.optString("label")
@@ -1015,23 +1029,6 @@ fun VeraSearchFirstFor(
                 }
             },
             adultContent = moodsState?.optJSONObject("adultContent")?.takeIf { it.optBoolean("available") }?.optBoolean("on"),
-            onAdultContent = { on ->
-                val who = viewerId
-                if (who != null) scope.launch {
-                    val failed = "Couldn't change Include adult (18+). Try again."
-                    try {
-                        val state = stremio.veraCallForViewer(who, "phone.veraAdultContent", on) as? JSONObject
-                        if (stremio.viewer.value?.id != who) return@launch
-                        if (state != null) moodsState = state
-                        SearchGridKept.clear()
-                        createError = if (state?.optJSONObject("adultContent")?.optBoolean("on") == on) null else failed
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        createError = failed
-                    }
-                }
-            },
             onDismiss = { createOpen = false; editingMood = null; createError = null },
             onCreate = { prompt, name, pickedType, opts ->
                 val who = viewerId ?: return@VeraCreateMoodSheet

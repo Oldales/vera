@@ -99,10 +99,9 @@ internal fun VeraCreateMoodSheet(
     onDescriptionSearch: ((Boolean) -> Unit)? = null,
     /** Whether this profile opts in to adult (18+) titles; null when that isn't offered here. */
     adultContent: Boolean? = null,
-    onAdultContent: ((Boolean) -> Unit)? = null,
 ) {
     val isEdit = editing != null && editing.optString("id").isNotEmpty()
-    val editKey = editing?.optString("id").orEmpty()
+    val editKey = "${editing?.optString("id").orEmpty()}:${editing?.optLong("updatedAt", 0L) ?: 0L}"
     var prompt by remember(editKey) { mutableStateOf(editing?.optString("line").orEmpty()) }
     var name by remember(editKey) { mutableStateOf(editing?.optString("name").orEmpty()) }
     var type by remember(editKey) {
@@ -201,10 +200,10 @@ internal fun VeraCreateMoodSheet(
         if (isEdit) put("baseUpdatedAt", editing?.optLong("updatedAt", 0L) ?: 0L)
         val moodKidsSafe = editing?.optBoolean("kidsSafe") == true
         if (!kids && !moodKidsSafe) {
-            val effectiveAdultOnly = adultContent == true && moodAdultOnly
+            val effectiveAdultOnly = if (adultContent == true) moodAdultOnly else (isEdit && initialMoodAdultOnly && moodAdultOnly)
             if (isEdit) {
                 if (moodAdultOnlyTouched && effectiveAdultOnly != initialMoodAdultOnly) put("includeAdult", effectiveAdultOnly)
-            } else if (effectiveAdultOnly) {
+            } else if (adultContent == true && moodAdultOnly) {
                 put("includeAdult", true)
             }
         }
@@ -465,7 +464,7 @@ internal fun VeraCreateMoodSheet(
                     (if (obscurity != "any" || rating >= 7.3) 1 else 0) +
                     subgenres.size + excludeGenres.size +
                     (if (avoidText.isNotBlank()) 1 else 0) +
-                    (if (!kids && adultContent == true && moodAdultOnly && editing?.optBoolean("kidsSafe") != true) 1 else 0)
+                    (if (!kids && editing?.optBoolean("kidsSafe") != true && (if (adultContent == true) moodAdultOnly else (isEdit && moodAdultOnly))) 1 else 0)
                 Text(
                     if (activeCount > 0) "Fine-tune ($activeCount)" else "Fine-tune (length, vibes, avoid)",
                     color = Dx.Text,
@@ -583,56 +582,39 @@ internal fun VeraCreateMoodSheet(
                     }
                 }
 
-                // Include adult (18+): this profile's opt-in across browse, search, and non-kids moods, kept at once (not with Save)
-                if (!kids && adultContent != null && onAdultContent != null) {
+                // Per-mood 18+ setting only (the profile-wide "Include adult (18+)" toggle lives in Settings -> Home)
+                if (!kids && adultContent != null && editing?.optBoolean("kidsSafe") != true) {
+                    val adultAllowed = adultContent == true
+                    val canRestoreSaved = isEdit && initialMoodAdultOnly
+                    val shownAdultOnly = if (adultAllowed) moodAdultOnly else (canRestoreSaved && moodAdultOnly)
+                    val canToggleAdultOnly = !creating && (adultAllowed || canRestoreSaved)
                     Row(
                         Modifier.fillMaxWidth().padding(top = VeraSpace.lg)
-                            .veraPress(0.98f, enabled = !creating).clip(RoundedCornerShape(VeraRadius.Control))
-                            .toggleable(value = adultContent, enabled = !creating, role = Role.Switch) {
-                                VeraHaptics.tick(view)
-                                if (!it && moodAdultOnly) {
-                                    moodAdultOnly = false
+                            .veraPress(0.98f, enabled = canToggleAdultOnly).clip(RoundedCornerShape(VeraRadius.Control))
+                            .toggleable(value = shownAdultOnly, enabled = canToggleAdultOnly, role = Role.Switch) { next ->
+                                if (adultAllowed || canRestoreSaved || !next) {
+                                    VeraHaptics.tick(view)
+                                    moodAdultOnly = next
                                     moodAdultOnlyTouched = true
                                 }
-                                onAdultContent(it)
                             }
                             .padding(vertical = VeraSpace.sm),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f).padding(end = VeraSpace.lg)) {
-                            Text("Include adult (18+)", color = Dx.Text, style = MaterialTheme.typography.labelMedium)
+                            Text("Adult (18+) only", color = if (canToggleAdultOnly) Dx.Text else Dx.Muted, style = MaterialTheme.typography.labelMedium)
                             Text(
-                                "Show adult (18+) titles in browse, search, and non-kids moods for this profile.",
+                                when {
+                                    adultAllowed -> "Focus this mood on 18+ titles only. Off still allows 18+ titles while Include adult (18+) is on in Settings."
+                                    shownAdultOnly -> "Saved for this mood, but paused while Include adult (18+) is off in Settings → Home."
+                                    else -> "Turn on Include adult (18+) in Settings → Home for this profile first."
+                                },
                                 color = Dx.Muted,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(top = VeraSpace.hair),
                             )
                         }
-                        VeraSwitch(checked = adultContent, enabled = !creating)
-                    }
-                    if (adultContent && editing?.optBoolean("kidsSafe") != true) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = VeraSpace.sm)
-                                .veraPress(0.98f, enabled = !creating).clip(RoundedCornerShape(VeraRadius.Control))
-                                .toggleable(value = moodAdultOnly, enabled = !creating, role = Role.Switch) {
-                                    VeraHaptics.tick(view)
-                                    moodAdultOnly = it
-                                    moodAdultOnlyTouched = true
-                                }
-                                .padding(vertical = VeraSpace.sm),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f).padding(end = VeraSpace.lg)) {
-                                Text("Adult (18+) only", color = Dx.Text, style = MaterialTheme.typography.labelMedium)
-                                Text(
-                                    "Focus this mood on 18+ adult anime and titles only.",
-                                    color = Dx.Muted,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(top = VeraSpace.hair),
-                                )
-                            }
-                            VeraSwitch(checked = moodAdultOnly, enabled = !creating)
-                        }
+                        VeraSwitch(checked = shownAdultOnly, enabled = canToggleAdultOnly)
                     }
                 }
             }

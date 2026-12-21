@@ -304,6 +304,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                     }
                     adultSaving = false
                     if (stremio.viewer.value?.id != who) return@launch
+                    if (state != null) com.notdxbi.dxbi.tv.phone.ui.search.VeraFirstSeen.moods(who, state)
                     val adult = state?.optJSONObject("adultContent")
                     val now = adult?.takeIf { it.optBoolean("available") }?.optBoolean("on")
                     // (Search's kept grids were made with the old choice)

@@ -51,8 +51,8 @@ object VeraBillboard {
     // each picture's colour, worked out once while the app runs
     private val colours = mutableStateMapOf<String, Color>()
 
-    /** The upright card's shape (4:5): 12.5% shorter than 0.70 so Continue Watching and the next row's heading show above the tab bar. */
-    const val UPRIGHT = 0.80f
+    /** The upright card's shape (~0.77): ~9% shorter than 0.70 so Continue Watching and the next row's heading show above the tab bar while keeping the billboard close to Continue Watching. */
+    const val UPRIGHT = 0.77f
 
     // REV 45 (the UX audit's item 7): Continue Watching's play buttons above the tab bar on Home's first screen.
     /** How far down Continue Watching's play circles end, from the top of its row (px; 0 until it has been laid out) */
