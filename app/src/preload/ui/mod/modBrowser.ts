@@ -1,6 +1,6 @@
-import ModManager from "../../../core/ModManager";
+import { modClient } from "../../api/modClient";
 import Helpers from "../../../utils/Helpers";
-import { sanitizeHttpsUrl } from "../../../utils/Security";
+import { sanitizeHttpsUrl } from "../../../utils/WebSecurity";
 import { getModsTabTemplate } from "../../../components/marketplace-tab/marketplaceTab";
 import { getModItemTemplate } from "../../../components/marketplace-item/marketplaceItem";
 import { getBackButton } from "../../../components/back-btn/backBtn";
@@ -40,14 +40,20 @@ export async function browseMods(): Promise<void> {
     if (!settingsContent) return;
     
     settingsContent.innerHTML = getModsTabTemplate();
-    const mods = await ModManager.fetchMods();
+    const [mods, installedPluginsList, installedThemesList] = await Promise.all([
+        modClient.fetchMods(),
+        modClient.listPlugins(),
+        modClient.listThemes(),
+    ]);
+    const installedPlugins = new Set(installedPluginsList.map((p) => p.fileName));
+    const installedThemes = new Set(installedThemesList.map((t) => t.fileName));
     const modsList = document.getElementById("mods-list");
     if (!modsList) return;
     
     for (const plugin of (mods.plugins as any[]) || []) {
         const safeDownload = sanitizeHttpsUrl(plugin?.download);
         if (!safeDownload) continue;
-        const installed = ModManager.isPluginInstalled(Helpers.getFileNameFromUrl(safeDownload));
+        const installed = installedPlugins.has(Helpers.getFileNameFromUrl(safeDownload));
         const template = await getModItemTemplate({ ...plugin, download: safeDownload }, "Plugin", installed);
         modsList.insertAdjacentHTML("beforeend", template);
     }
@@ -55,7 +61,7 @@ export async function browseMods(): Promise<void> {
     for (const theme of (mods.themes as any[]) || []) {
         const safeDownload = sanitizeHttpsUrl(theme?.download);
         if (!safeDownload) continue;
-        const installed = ModManager.isThemeInstalled(Helpers.getFileNameFromUrl(safeDownload));
+        const installed = installedThemes.has(Helpers.getFileNameFromUrl(safeDownload));
         const template = await getModItemTemplate({ ...theme, download: safeDownload }, "Theme", installed);
         modsList.insertAdjacentHTML("beforeend", template);
     }
@@ -68,7 +74,7 @@ export async function browseMods(): Promise<void> {
             if (!safeLink || (type !== "plugin" && type !== "theme")) return;
             
             if (btn.getAttribute("title") === "Install") {
-                ModManager.downloadMod(safeLink, type);
+                void modClient.downloadMod(safeLink, type);
                 btn.classList.remove(CLASSES.INSTALL_BUTTON);
                 btn.classList.add(CLASSES.UNINSTALL_BUTTON);
                 btn.setAttribute("title", "Uninstall");

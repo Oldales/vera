@@ -1,6 +1,6 @@
 import Helpers from "../../utils/Helpers";
 import PlaybackState from "../../utils/PlaybackState";
-import DiscordPresence from "../../core/DiscordPresence";
+import { discordClient } from "../api/discordClient";
 import { nativePlayback, nativePlayerActive } from "../mpvShell";
 
 // What's playing: mpv's state when dx.bi plays through mpv, otherwise the page's <video>
@@ -74,15 +74,15 @@ export const discordTracker = {
                     const isKitsu = metaDetails.id.startsWith("kitsu:");
                     const ep = !isKitsu ? `S${season} E${episode}` : `E${episode}`;
 
-                    DiscordPresence.setPlaying(
-                        DiscordPresence.title(metaDetails.name, season, episode, isKitsu),
+                    discordClient.setPlaying(
+                        discordClient.title(metaDetails.name, season, episode, isKitsu),
                         `Watching ${ep}`,
                         startTimestamp,
                         endTimestamp,
                         metaDetails.poster
                     );
                 } else {
-                    DiscordPresence.setPlaying(
+                    discordClient.setPlaying(
                         metaDetails.name,
                         "Watching",
                         startTimestamp,
@@ -104,13 +104,13 @@ export const discordTracker = {
                     const isKitsu = pausedMeta.id.startsWith("kitsu:");
                     const ep = !isKitsu ? `S${season} E${episode}` : `E${episode}`;
 
-                    DiscordPresence.setPaused(
-                        DiscordPresence.title(pausedMeta.name, season, episode, isKitsu),
+                    discordClient.setPaused(
+                        discordClient.title(pausedMeta.name, season, episode, isKitsu),
                         `Paused at ${formattedTime} in ${ep}`,
                         pausedMeta.poster
                     );
                 } else {
-                    DiscordPresence.setPaused(
+                    discordClient.setPaused(
                         pausedMeta.name,
                         `Paused at ${formattedTime}`,
                         pausedMeta.poster
@@ -176,7 +176,7 @@ export const discordTracker = {
             if (!metaDetails) return;
 
             await Helpers.waitForElm('.description-container-yi8iU');
-            DiscordPresence.setExploring(metaDetails.name, metaDetails.poster);
+            discordClient.setExploring(metaDetails.name, metaDetails.poster);
         } catch (error) {
             console.error(error);
         }
@@ -195,7 +195,7 @@ export const discordTracker = {
 
         const activity = hashToActivity[location.hash];
         if (activity) {
-            DiscordPresence.setMainMenu(activity);
+            discordClient.setMainMenu(activity);
         }
     }
 };

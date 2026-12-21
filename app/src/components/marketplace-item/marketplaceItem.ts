@@ -1,7 +1,7 @@
 import { MetaData } from '../../interfaces/MetaData';
 import TemplateCache from '../../utils/templateCache';
 import ExtractMetaData from '../../utils/ExtractMetaData';
-import { escapeHtml, sanitizeHttpsUrl } from '../../utils/Security';
+import { escapeHtml, sanitizeHttpsUrl } from '../../utils/WebSecurity';
 
 interface ModMetaData {
     name: string;

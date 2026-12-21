@@ -1,9 +1,10 @@
-import { app, ipcMain } from 'electron';
+import { app, type BrowserWindow, ipcMain } from 'electron';
 import { readFileSync, existsSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { getLogger } from '../utils/logger';
 import { IPC_CHANNELS } from '../constants';
 import { Renderer, VALID_RENDERERS } from "../interfaces/RendererTypes";
+import { assertTrustedIpcSender } from '../utils/IpcSender';
 
 const logger = getLogger("GPUController");
 
@@ -85,10 +86,15 @@ export const gpuController = {
         logger.info(`GPU setup complete. Renderer set to: ${userRenderer}, Hardware Acceleration: ${app.isHardwareAccelerationEnabled() ? 'Enabled' : 'Disabled'}, Features: ${enabledFeatures.join(', ')}`);
     },
 
-    initIPC: (userDataPath: string) => {
+    initIPC: (
+        userDataPath: string,
+        getMainWindow: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null,
+    ) => {
         const bootConfigPath = join(userDataPath, 'boot-config.json');
+        const senderOpts = { getMainWindow, allowMini: false };
 
-        ipcMain.handle(IPC_CHANNELS.SET_GPU_RENDERER, (_, selectedRenderer: string) => {
+        ipcMain.handle(IPC_CHANNELS.SET_GPU_RENDERER, (event, selectedRenderer: string) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.SET_GPU_RENDERER);
             let config: { renderer: string } = { renderer: 'auto' };
 
             if (existsSync(bootConfigPath)) {
@@ -107,7 +113,8 @@ export const gpuController = {
             return true;
         });
 
-        ipcMain.handle(IPC_CHANNELS.GET_GPU_RENDERER, (): Renderer => {
+        ipcMain.handle(IPC_CHANNELS.GET_GPU_RENDERER, (event): Renderer => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.GET_GPU_RENDERER);
             if (!existsSync(bootConfigPath)) {
                 writeFileSync(bootConfigPath, JSON.stringify({ renderer: "auto" }, null, 2));
                 return "auto";

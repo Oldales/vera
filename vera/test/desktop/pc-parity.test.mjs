@@ -668,8 +668,9 @@ describe("the computer app's own files", () => {
 
   test("turning a Chromium feature off keeps what main.ts turned off before it", () => {
     const gpu = read("app/src/controllers/gpuController.ts");
+    // main.ts no longer disables PNA globally; gpuController.ts is the sole disable-features call and still preserves any prior value
     const off = [...`${read("app/src/main.ts")}\n${gpu}`.matchAll(/appendSwitch\('disable-features'/g)];
-    assert.equal(off.length, 2);
+    assert.equal(off.length, 1);
     const a = gpu.indexOf("const disabledFeatures"), b = gpu.indexOf("let enabledFeatures");
     const switches = { "disable-features": "One,Two" };
     vm.runInNewContext(gpu.slice(a, b), { app: { commandLine: {

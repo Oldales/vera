@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from 'child_process';
 import { randomBytes } from 'crypto';
 import { getLogger } from '../utils/logger';
 import { isSafeHttpUrl, isSafeLocalPath } from '../utils/Security';
+import { assertTrustedIpcSender } from '../utils/IpcSender';
 import { IPC_CHANNELS } from '../constants';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { homedir, tmpdir } from 'os';
@@ -224,8 +225,10 @@ function saveBeforeClose(win: BrowserWindow) {
 }
 
 export const externalPlayerController = {
-    initIPC: () => {
+    initIPC: (getMainWindow: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null) => {
+        const senderOpts = { getMainWindow, allowMini: false };
         ipcMain.handle(IPC_CHANNELS.LAUNCH_EXTERNAL_PLAYER, async (event, player: unknown, streamUrl: unknown, rawOptions?: unknown) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.LAUNCH_EXTERNAL_PLAYER);
             if (typeof player !== 'string') {
                 logger.error('Invalid external player type.');
                 return { success: false, error: 'Invalid player.' };
@@ -315,14 +318,18 @@ export const externalPlayerController = {
             return { success: true, tracked: !!trackedWindow };
         });
 
-        ipcMain.handle(IPC_CHANNELS.GET_EXTERNAL_PLAYER_PATHS, () => ({
-            vlc: resolveVerifiedPlayerPath('vlc'),
-            mpv: resolveVerifiedPlayerPath('mpv'),
-            iina: findPlayerPath('iina'),
-            custom: readCustomPaths(),
-        }));
+        ipcMain.handle(IPC_CHANNELS.GET_EXTERNAL_PLAYER_PATHS, (event) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.GET_EXTERNAL_PLAYER_PATHS);
+            return {
+                vlc: resolveVerifiedPlayerPath('vlc'),
+                mpv: resolveVerifiedPlayerPath('mpv'),
+                iina: findPlayerPath('iina'),
+                custom: readCustomPaths(),
+            };
+        });
 
         ipcMain.handle(IPC_CHANNELS.PICK_EXTERNAL_PLAYER_PATH, async (event, player: unknown) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.PICK_EXTERNAL_PLAYER_PATH);
             if (player !== 'vlc' && player !== 'mpv') {
                 return { ok: false, error: 'Invalid player.' };
             }
@@ -352,7 +359,8 @@ export const externalPlayerController = {
             return { ok: true, path: picked };
         });
 
-        ipcMain.handle(IPC_CHANNELS.CLEAR_EXTERNAL_PLAYER_PATH, (_event, player: unknown) => {
+        ipcMain.handle(IPC_CHANNELS.CLEAR_EXTERNAL_PLAYER_PATH, (event, player: unknown) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.CLEAR_EXTERNAL_PLAYER_PATH);
             if (player !== 'vlc' && player !== 'mpv') {
                 return { ok: false };
             }

@@ -1,11 +1,7 @@
-import Properties from "../../core/Properties";
 import { getLogger } from "../../utils/logger";
 import { STORAGE_KEYS } from "../../constants";
 import { alertAPI } from "./alert";
-import ExtractMetaData from "../../utils/ExtractMetaData";
-import { resolveContainedPath } from "../../utils/Security";
-import { existsSync } from "fs";
-import { pathToFileURL } from "url";
+import { modClient } from "./modClient";
 
 const logger = getLogger("applyThemeAPI");
 
@@ -17,15 +13,15 @@ export const applyThemeAPI = {
         }
         logger.info("Attempting to apply " + theme);
 
-        let resolvedThemePath: string | null = null;
+        let themeCss: string | null = null;
         if (theme !== "Default") {
-            resolvedThemePath = resolveContainedPath(Properties.themesPath, theme);
-            if (!resolvedThemePath || !existsSync(resolvedThemePath)) {
+            const themeData = await modClient.getThemeContent(theme);
+            if (!themeData) {
                 logger.warn(`Refusing to apply invalid or missing theme: ${theme}`);
                 return;
             }
-
-            const themeMetaData = ExtractMetaData.extractMetadataFromFile(resolvedThemePath);
+            themeCss = themeData.css;
+            const themeMetaData = themeData.meta;
 
             if (themeMetaData && themeMetaData.requirements && themeMetaData.requirements.length > 0) {
                 const enabledPlugins: string[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS) || "[]");
@@ -33,31 +29,29 @@ export const applyThemeAPI = {
 
                 if (missingPlugins.length > 0) {
                     const formattedList = missingPlugins.map(p => `• ${p}`).join("\n");
-                    
+
                     await alertAPI.showAlert(
                         "warning",
                         "Missing Required Plugins",
                         `The theme "${themeMetaData.name || theme}" requires the following plugins to be installed and enabled first:\n\n${formattedList}`,
-                        ["OK"]
+                        ["OK"],
                     );
-                    
+
                     logger.warn(`Aborted applying ${theme}. Missing: ${missingPlugins.join(", ")}`);
-                    return; 
+                    return;
                 }
             }
         }
-        
+
         const activeThemeElement = document.getElementById("activeTheme");
         if (activeThemeElement) {
             activeThemeElement.remove();
         }
 
-        if (theme !== "Default" && resolvedThemePath) {      
-            const themeElement = document.createElement("link");
+        if (theme !== "Default" && themeCss !== null) {
+            const themeElement = document.createElement("style");
             themeElement.id = "activeTheme";
-            themeElement.rel = "stylesheet";
-            themeElement.href = pathToFileURL(resolvedThemePath).toString();
-
+            themeElement.textContent = themeCss;
             document.head.appendChild(themeElement);
         }
 
@@ -71,7 +65,7 @@ export const applyThemeAPI = {
 
                 if (currentTheme !== "Default") {
                     currentThemeElement.classList.remove("uninstall-button-container-oV4Yo");
-                    currentThemeElement.classList.add("install-button-container-yfcq5");   
+                    currentThemeElement.classList.add("install-button-container-yfcq5");
                 } else {
                     currentThemeElement.style.backgroundColor = "var(--secondary-accent-color)";
                 }

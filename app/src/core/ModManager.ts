@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync, unlinkSync } from "fs";
+import { readFileSync, writeFileSync, readdirSync, renameSync, statSync, existsSync, mkdirSync, unlinkSync } from "fs";
+import { randomBytes } from "crypto";
 import { shell } from "electron";
 import { basename, join, resolve } from "path";
 import Properties from "./Properties";
@@ -6,37 +7,54 @@ import { MetaData } from "../interfaces/MetaData";
 import { getLogger } from "../utils/logger";
 import { FILE_EXTENSIONS, URLS } from "../constants";
 import ExtractMetaData from "../utils/ExtractMetaData";
+import { extractMetadataFromFile } from "../utils/ExtractMetaDataFile";
 import RegistryMetaData from "../interfaces/RegistryMetaData";
 import Helpers from "../utils/Helpers";
 import { resolveContainedPath, sanitizeHttpsUrl } from "../utils/Security";
+
+function hasExpectedModExtension(fileName: string, type: "plugin" | "theme"): boolean {
+    const ext = type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME;
+    return fileName.endsWith(ext) && fileName.length > ext.length;
+}
 
 class ModManager {
     private static logger = getLogger("ModManager");
 
     public static getPluginContent(pluginName: string): string | null {
+        if (!hasExpectedModExtension(pluginName, "plugin")) return null;
         const pluginPath = resolveContainedPath(Properties.pluginsPath, pluginName);
         if (!pluginPath || !existsSync(pluginPath)) return null;
         return readFileSync(pluginPath, "utf-8");
     }
 
-    public static getInstalledThemes(): string[] {
-        const dirPath = Properties.themesPath;
+    public static getThemeContent(themeName: string): { css: string; meta: MetaData | null } | null {
+        if (!hasExpectedModExtension(themeName, "theme")) return null;
+        const themePath = resolveContainedPath(Properties.themesPath, themeName);
+        if (!themePath || !existsSync(themePath)) return null;
+        const css = readFileSync(themePath, "utf-8");
+        const meta = ExtractMetaData.extractMetadataFromText(css);
+        return { css, meta };
+    }
+
+    public static listInstalledModsWithMeta(type: "plugin" | "theme"): Array<{ fileName: string; meta: MetaData | null }> {
+        const dirPath = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
         if (!existsSync(dirPath)) return [];
-        return readdirSync(dirPath).filter(f => statSync(join(dirPath, f)).isFile());
-    }
-
-    public static getInstalledPlugins(): string[] {
-        const dirPath = Properties.pluginsPath;
-        if (!existsSync(dirPath)) return [];
-        return readdirSync(dirPath).filter(f => statSync(join(dirPath, f)).isFile());
-    }
-
-    public static isThemeInstalled(fileName: string): boolean {
-        return this.getInstalledThemes().includes(fileName);
-    }
-
-    public static isPluginInstalled(fileName: string): boolean {
-        return this.getInstalledPlugins().includes(fileName);
+        const entries: Array<{ fileName: string; meta: MetaData | null }> = [];
+        for (const fileName of readdirSync(dirPath)) {
+            if (!hasExpectedModExtension(fileName, type)) continue;
+            const fullPath = resolveContainedPath(dirPath, fileName);
+            if (!fullPath) continue;
+            try {
+                if (!statSync(fullPath).isFile()) continue;
+            } catch {
+                continue;
+            }
+            entries.push({
+                fileName,
+                meta: extractMetadataFromFile(fullPath),
+            });
+        }
+        return entries;
     }
 
     public static openFolder(folderPath: string): void {
@@ -61,27 +79,50 @@ class ModManager {
         if (!safeUrl) {
             throw new Error(`Refusing to download ${type} from non-HTTPS URL.`);
         }
-        this.logger.info(`Downloading ${type} from: ${safeUrl}`);
-        const response = await fetch(safeUrl);
-        if (!response.ok) throw new Error(`Failed to download: ${response.status}`);
-        
         const saveDir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
+        const rawFilename = basename(new URL(safeUrl).pathname);
+        if (!hasExpectedModExtension(rawFilename, type)) {
+            const ext = type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME;
+            throw new Error(`Refusing to save ${type} with invalid extension (expected ${ext}): ${rawFilename}`);
+        }
         if (!existsSync(saveDir)) mkdirSync(saveDir, { recursive: true });
-        
-        const rawFilename = basename(new URL(safeUrl).pathname) || `${type}-${Date.now()}`;
         const filePath = resolveContainedPath(saveDir, rawFilename);
         if (!filePath) {
             throw new Error(`Refusing to save ${type} with unsafe filename: ${rawFilename}`);
         }
 
-        const buffer = Buffer.from(await response.arrayBuffer());
-        writeFileSync(filePath, buffer);
+        this.logger.info(`Downloading ${type} from: ${safeUrl}`);
+        const response = await fetch(safeUrl);
+        if (!response.ok) throw new Error(`Failed to download: ${response.status}`);
 
-        this.logger.info(`Downloaded ${type} saved to: ${filePath}`);
-        return filePath;
+        const buffer = Buffer.from(await response.arrayBuffer());
+        // Write via exclusive-create temp file (wx refuses following an existing symlink), then
+        // recheck containment and atomically rename onto the final path. On POSIX this eliminates
+        // the symlink-following write TOCTOU; on Windows NTFS a narrow same-user race remains
+        // between containment verification and replace-rename over a reparse point.
+        // Fixed-length name ending in .tmp: a leftover after a crash never looks like an installed mod.
+        const tmpName = `.vera-download-${randomBytes(8).toString("hex")}.tmp`;
+        const tmpPath = join(saveDir, tmpName);
+        try {
+            writeFileSync(tmpPath, buffer, { flag: "wx", mode: 0o600 });
+            const finalPath = resolveContainedPath(saveDir, rawFilename);
+            if (!finalPath) {
+                throw new Error(`Refusing to save ${type} with unsafe filename: ${rawFilename}`);
+            }
+            renameSync(tmpPath, finalPath);
+            this.logger.info(`Downloaded ${type} saved to: ${finalPath}`);
+            return finalPath;
+        } catch (err) {
+            try { unlinkSync(tmpPath); } catch { /* ignore */ }
+            throw err;
+        }
     }
 
     public static deleteModFile(fileName: string, type: "plugin" | "theme"): void {
+        if (!hasExpectedModExtension(fileName, type)) {
+            this.logger.warn(`Refusing to delete ${type} with invalid extension: ${fileName}`);
+            return;
+        }
         const baseDir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
         const targetPath = resolveContainedPath(baseDir, fileName);
         if (!targetPath) {
@@ -100,6 +141,10 @@ class ModManager {
         if (!targetPath) {
             throw new Error(`Refusing to save ${type} with unsafe filename: ${fileName}`);
         }
+        if (!hasExpectedModExtension(fileName, type)) {
+            const ext = type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME;
+            throw new Error(`Refusing to save ${type} with invalid extension (expected ${ext}): ${fileName}`);
+        }
         writeFileSync(targetPath, content, 'utf-8');
     }
 
@@ -112,6 +157,10 @@ class ModManager {
         updateUrl?: string;
     } | null> {
         const type = itemFile.endsWith(FILE_EXTENSIONS.THEME) ? "theme" : "plugin";
+        if (!hasExpectedModExtension(itemFile, type)) {
+            this.logger.warn(`Refusing to check updates for invalid mod extension: ${itemFile}`);
+            return null;
+        }
         const baseDir = type === "theme" ? Properties.themesPath : Properties.pluginsPath;
         const itemPath = resolveContainedPath(baseDir, itemFile);
         if (!itemPath) {
@@ -119,7 +168,7 @@ class ModManager {
             return null;
         }
         
-        const installedMetaData = ExtractMetaData.extractMetadataFromFile(itemPath) as MetaData | null;
+        const installedMetaData = extractMetadataFromFile(itemPath) as MetaData | null;
         if (!installedMetaData?.updateUrl || installedMetaData.updateUrl === "none") return null;
 
         const safeUpdateUrl = sanitizeHttpsUrl(installedMetaData.updateUrl);

@@ -1,10 +1,7 @@
-import { readdirSync, existsSync } from "fs";
-import { pathToFileURL } from "url";
-import properties from "../../core/Properties";
 import Helpers from "../../utils/Helpers";
 import logger from "../../utils/logger";
-import { resolveContainedPath } from "../../utils/Security";
-import { STORAGE_KEYS, FILE_EXTENSIONS, TIMEOUTS } from "../../constants";
+import { STORAGE_KEYS, TIMEOUTS } from "../../constants";
+import { modClient } from "../api/modClient";
 import { modController } from "../ui/mod/modController";
 
 export function initializeUserSettings(): void {
@@ -13,7 +10,7 @@ export function initializeUserSettings(): void {
         [STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP]: "true",
         [STORAGE_KEYS.DISCORD_RPC]: "false",
     };
-    
+
     for (const [key, defaultValue] of Object.entries(defaults)) {
         if (!localStorage.getItem(key)) {
             localStorage.setItem(key, defaultValue);
@@ -40,7 +37,7 @@ function cleanupLegacyVeraPluginSetting(): void {
             if (Array.isArray(enabled) && enabled.includes("0-vera.plugin.js")) {
                 localStorage.setItem(
                     STORAGE_KEYS.ENABLED_PLUGINS,
-                    JSON.stringify(enabled.filter((p) => p !== "0-vera.plugin.js"))
+                    JSON.stringify(enabled.filter((p) => p !== "0-vera.plugin.js")),
                 );
             }
         }
@@ -56,40 +53,36 @@ export function reloadServer(): void {
     }, TIMEOUTS.SERVER_RELOAD_DELAY);
 }
 
-export function applyUserTheme(): void {
+export async function applyUserTheme(): Promise<void> {
     const currentTheme = localStorage.getItem(STORAGE_KEYS.CURRENT_THEME);
-    
+
     if (!currentTheme || currentTheme === "Default") {
         localStorage.setItem(STORAGE_KEYS.CURRENT_THEME, "Default");
         return;
     }
-    
-    const themePath = resolveContainedPath(properties.themesPath, currentTheme);
-    
-    if (!themePath || !existsSync(themePath)) {
+
+    const themeData = await modClient.getThemeContent(currentTheme);
+    if (!themeData) {
         localStorage.setItem(STORAGE_KEYS.CURRENT_THEME, "Default");
         return;
     }
-    
+
     document.getElementById("activeTheme")?.remove();
-    const themeElement = document.createElement('link');
-    themeElement.setAttribute("id", "activeTheme");
-    themeElement.setAttribute("rel", "stylesheet");
-    themeElement.setAttribute("href", pathToFileURL(themePath).toString());
+    const themeElement = document.createElement("style");
+    themeElement.id = "activeTheme";
+    themeElement.textContent = themeData.css;
     document.head.appendChild(themeElement);
 }
 
-export function loadEnabledPlugins(): void {
-    const pluginsToLoad = readdirSync(properties.pluginsPath)
-        .filter(fileName => fileName.endsWith(FILE_EXTENSIONS.PLUGIN));
-    
+export async function loadEnabledPlugins(): Promise<void> {
+    const pluginsToLoad = await modClient.listPlugins();
     const enabledPlugins: string[] = JSON.parse(
-        localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS) || "[]"
+        localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS) || "[]",
     );
-    
-    pluginsToLoad.forEach(plugin => {
-        if (enabledPlugins.includes(plugin)) {
-            modController.loadPlugin(plugin);
+
+    for (const plugin of pluginsToLoad) {
+        if (enabledPlugins.includes(plugin.fileName)) {
+            await modController.loadPlugin(plugin.fileName);
         }
-    });
+    }
 }

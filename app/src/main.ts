@@ -9,26 +9,30 @@ import { IPC_CHANNELS, URLS, SERVER_JS_URL } from "./constants";
 import { app } from 'electron';
 if (process.platform === 'linux') app.commandLine.appendSwitch('gtk-version', '3');
 
-import { BrowserWindow } from "electron";
+import { BrowserWindow, session } from "electron";
 import { watchLoad } from "./core/LoadWatch";
 import StreamingServer from "./utils/StreamingServer";
 import Helpers from "./utils/Helpers";
 import { keepOnStremio, openOutside } from "./utils/SafeLinks";
 import { sanitizeHttpsUrl } from "./utils/Security";
+import { isTrustedIpcSender } from "./utils/IpcSender";
 import StremioService from "./utils/StremioService";
 import { setupPluginSettingsAPI } from "./controllers/api/SettingsApiController";
 import { setupPluginAlertAPI } from "./controllers/api/AlertApiController";
+import { setupPreloadBridge } from "./controllers/preloadBridgeController";
 import { setupWindowControls } from "./controllers/windowController";
 import { setupUpdater } from "./controllers/updaterController";
 import { setupWindowTransparency } from "./controllers/transparencyController";
 import { gpuController } from "./controllers/gpuController";
 import DeviceClock from "./core/DeviceClock";
+import DiscordPresence from "./core/DiscordPresence";
 import FolderPicker from "./core/FolderPicker";
 import Downloads from "./core/Downloads";
 import { externalPlayerController } from "./controllers/externalPlayerController";
 import { offerEnhancedImport, seedBuiltInPlugin, cleanupLegacyVeraPlugin } from "./core/BuiltIn";
 import MpvShell from "./core/MpvShell";
 import MiniPlayer from "./core/MiniPlayer";
+import { installWebSecurityPolicy } from "./core/WebSecurityPolicy";
 import { ipcMain } from "electron";
 import { restoreWindowState } from "./core/WindowState";
 import { isFullScreen, maximize, setFullScreen, useManualMaximize } from "./core/Maximize";
@@ -47,12 +51,21 @@ let transparencyEnabled = existsSync(transparencyFlagPath);
 // Native resizing breaks transparent Windows windows, covering mpv with an opaque surface.
 // The custom edge controls resize with setBounds(), which still works with native resizing off.
 let nativeResizeEnabled = process.platform !== "win32" || !transparencyEnabled;
-ipcMain.on(IPC_CHANNELS.MPV_ENABLED, (event) => { event.returnValue = mpvEnabled; });
-MpvShell.setupSetting();
+ipcMain.on(IPC_CHANNELS.MPV_ENABLED, (event) => {
+    if (!isTrustedIpcSender(event, { getMainWindow: () => mainWindow, allowMini: false })) {
+        logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.MPV_ENABLED}.`);
+        event.returnValue = false;
+        return;
+    }
+    event.returnValue = mpvEnabled;
+});
+MpvShell.setupSetting(() => mainWindow);
 const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 3;
 
-app.commandLine.appendSwitch('disable-features', 'BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights');
+// Private Network Access (PNA) stays enabled globally so third-party iframes cannot probe
+// localhost or the LAN. Vera's own main frame reaches the local streaming server via
+// Access-Control-Allow-Private-Network + repaired OPTIONS preflights in core/WebSecurityPolicy.ts.
 app.commandLine.appendSwitch('ignore-connections-limit', 'localhost,127.0.0.1');
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1,localhost,::1');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
@@ -85,13 +98,13 @@ if (!gotLock) {
 async function createWindow() {
     mainWindow = new BrowserWindow({
         webPreferences: {
-            preload: join(__dirname, "//preload/index.js"),
-            // Security Note: These settings are required for the plugin/theme system
-            // to work properly. The app loads web.stremio.com and needs to:
-            // 1. Make cross-origin requests to local streaming server (webSecurity: false)
-            // 2. Access Node.js APIs for file operations (nodeIntegration: true)
-            webSecurity: false,
-            nodeIntegration: true,
+            preload: join(__dirname, "preload", "index.js"),
+            // Chromium renderer sandbox + Same-Origin Policy enabled.
+            // Cross-origin addon/loopback CORS and CSP are managed by core/WebSecurityPolicy.ts,
+            // and all filesystem/Node APIs live in main-process IPC handlers.
+            webSecurity: true,
+            nodeIntegration: false,
+            sandbox: true,
             contextIsolation: true,
             // Additional security hardening/performance settings
             allowRunningInsecureContent: false,
@@ -125,11 +138,20 @@ async function createWindow() {
     // then plain Stremio was on screen for a moment. Never kept hidden for long if that's slow.
     const win = mainWindow;
     const reveal = () => {
+        ipcMain.removeListener(IPC_CHANNELS.UI_READY, onUiReady);
         if (win.isDestroyed() || win.isVisible()) return;
         if (openMaximized) maximize(win);
         win.show();
     };
-    ipcMain.once(IPC_CHANNELS.UI_READY, reveal);
+    const onUiReady = (event: Electron.IpcMainEvent) => {
+        if (!isTrustedIpcSender(event, { getMainWindow: () => win, allowMini: false })) {
+            logger.warn(`Untrusted IPC sender on ${IPC_CHANNELS.UI_READY}.`);
+            return;
+        }
+        reveal();
+    };
+    ipcMain.on(IPC_CHANNELS.UI_READY, onUiReady);
+    win.once("closed", () => ipcMain.removeListener(IPC_CHANNELS.UI_READY, onUiReady));
     win.webContents.once("did-fail-load", reveal);
     setTimeout(reveal, 6000);
     mainWindow.loadURL(URLS.STREMIO_WEB);
@@ -260,21 +282,34 @@ app.on("ready", async () => {
     transparencyEnabled = existsSync(transparencyFlagPath) || mpvEnabled;
     nativeResizeEnabled = process.platform !== "win32" || !transparencyEnabled;
 
+    // Install CSP + targeted CORS policy before any window loads content.
+    installWebSecurityPolicy(session.defaultSession, {
+        isAllowedWebContents: (id) =>
+            (!!mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.id === id) ||
+            MiniPlayer.isWebContentsId(id),
+    });
+
     // setup IPC and create window immediately without blocking on StremioService.isProcessRunning().
-    setupPluginSettingsAPI();
-    setupPluginAlertAPI();
+    const mainAndMini = {
+        getMainWindow: () => mainWindow,
+        getMiniWindow: () => MiniPlayer.getWindow(),
+    };
+    setupPreloadBridge(mainAndMini);
+    DiscordPresence.initIPC(() => mainWindow);
+    setupPluginSettingsAPI(mainAndMini);
+    setupPluginAlertAPI(() => mainWindow);
     createWindow();
     MiniPlayer.setup(() => mainWindow);
-    if(transparencyEnabled) setupWindowControls(nativeResizeEnabled);
+    if(transparencyEnabled) setupWindowControls(nativeResizeEnabled, () => mainWindow);
     if(mpvEnabled && mainWindow) MpvShell.setup(mainWindow);
-    setupUpdater();
+    setupUpdater(() => mainWindow);
     setupAutoUpdate(() => mainWindow);
-    setupWindowTransparency(transparencyFlagPath, transparencyEnabled);
-    gpuController.initIPC(userDataPath);
-    DeviceClock.initIPC();
-    FolderPicker.initIPC();
-    Downloads.setup();
-    externalPlayerController.initIPC();
+    setupWindowTransparency(transparencyFlagPath, transparencyEnabled, mainAndMini);
+    gpuController.initIPC(userDataPath, () => mainWindow);
+    DeviceClock.initIPC(() => mainWindow);
+    FolderPicker.initIPC(() => mainWindow);
+    Downloads.setup(() => mainWindow);
+    externalPlayerController.initIPC(() => mainWindow);
 
     // macOS: protocol URLs are sent via 'open-url'
     app.on('open-url', (event, url) => {

@@ -4,6 +4,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
+## 2.38.620
+
+- **Desktop security hardening & SLSA provenance:** Enabled Chromium's renderer sandbox (`sandbox: true`, `nodeIntegration: false`) and Same-Origin Policy (`webSecurity: true`) on both the main desktop window and MiniPlayer, moved preload filesystem and Node operations behind origin- and frame-checked main-process IPC handlers, enforced a Content-Security-Policy with targeted CORS for the local streaming server and Stremio addons, hardened the portable updater to resolve and SHA-256-verify releases in an app-private directory before launch, and added SLSA build provenance attestations (`actions/attest-build-provenance`) to release artifacts.
+
 ## 2.38.619
 
 - Android phones and tablets can now preview and choose a home screen icon under **Settings → Look & sound → App logo**.

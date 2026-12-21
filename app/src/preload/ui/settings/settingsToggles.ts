@@ -1,8 +1,8 @@
 import { ipcRenderer, webFrame } from "electron";
 import Helpers from "../../../utils/Helpers";
-import Updater from "../../../core/Updater";
 import logger from "../../../utils/logger";
-import DiscordPresence from "../../../core/DiscordPresence";
+import { discordClient } from "../../api/discordClient";
+import { updaterClient } from "../../api/updaterClient";
 import { discordTracker } from "../discordTracker";
 import { STORAGE_KEYS, IPC_CHANNELS, CLASSES } from "../../../constants";
 import { gpuRendererAPI } from "../../api/gpuRenderer";
@@ -17,7 +17,7 @@ export function setupCheckUpdatesButton(): void {
             // Checked here, in the page: the main process has no page to show the update popup on,
             // so a check there failed with "check your internet connection" whenever an update existed
             if (await ipcRenderer.invoke(IPC_CHANNELS.AUTO_UPDATE_AVAILABLE).catch((err) => { console.warn("[AutoUpdate] availability check failed:", err); return false; })) ipcRenderer.send(IPC_CHANNELS.AUTO_UPDATE_CHECK, true);
-            else await Updater.checkForUpdates(true).catch(() => false);
+            else await updaterClient.checkForUpdates(true).catch(() => false);
             if (btn) btn.style.pointerEvents = "all";
         });
     }).catch(() => {});
@@ -39,7 +39,7 @@ export function setupDiscordRpcToggle(): void {
     Helpers.waitForElm('#discordrichpresence').then(() => {
         const toggle = document.getElementById("discordrichpresence");
         // No Discord application id configured (VERA_DISCORD_CLIENT_ID): hide the whole option
-        if (!DiscordPresence.available()) {
+        if (!discordClient.available()) {
             const row = toggle?.closest(".option-vFOAS") as HTMLElement | null;
             if (row) row.style.display = "none";
             return;
@@ -51,11 +51,11 @@ export function setupDiscordRpcToggle(): void {
             
             if (isChecked) {
                 localStorage.setItem(STORAGE_KEYS.DISCORD_RPC, "true");
-                DiscordPresence.start();
+                discordClient.start();
                 discordTracker.init();
             } else {
                 localStorage.setItem(STORAGE_KEYS.DISCORD_RPC, "false");
-                DiscordPresence.stop();
+                discordClient.stop();
             }
         });
     }).catch(() => {});

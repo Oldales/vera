@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, screen } from "electron";
 import { join } from "path";
 import { IPC_CHANNELS, URLS } from "../constants";
+import { isTrustedIpcSender } from "../utils/IpcSender";
 import { getLogger } from "../utils/logger";
 import { keepOnStremio } from "../utils/SafeLinks";
 
@@ -45,11 +46,14 @@ function open(main: BrowserWindow, hash: string, at: number) {
         title: "Vera",
         icon: join(__dirname, "..", "..", "images", process.platform === "win32" ? "icon.ico" : "icon.png"),
         webPreferences: {
-            // the same page setup as the main window (main.ts), so dx.bi runs in it too
+            // the same sandboxed page setup as the main window (main.ts), so dx.bi runs in it too
             preload: join(__dirname, "..", "preload", "index.js"),
-            webSecurity: false,
-            nodeIntegration: true,
+            webSecurity: true,
+            nodeIntegration: false,
+            sandbox: true,
             contextIsolation: true,
+            allowRunningInsecureContent: false,
+            experimentalFeatures: false,
             spellcheck: false,
             backgroundThrottling: false,
         },
@@ -84,8 +88,11 @@ export default {
     // Once: macOS makes a new main window when the dock icon is clicked with none open
     setup(getMain: () => BrowserWindow | null) {
         const live = () => { const w = getMain(); return w && !w.isDestroyed() ? w : null; };
-        const fromMini = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => !!mini && !mini.isDestroyed() && e.sender === mini.webContents;
-        const fromMain = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => e.sender === live()?.webContents;
+        const liveMini = () => (mini && !mini.isDestroyed() ? mini : null);
+        const fromMini = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
+            isTrustedIpcSender(e, { getMainWindow: liveMini, allowMini: false });
+        const fromMain = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
+            isTrustedIpcSender(e, { getMainWindow: live, allowMini: false });
 
         ipcMain.handle(IPC_CHANNELS.MINI_OPEN, (e, hash: unknown, at: unknown) => {
             const main = live();
@@ -139,5 +146,13 @@ export default {
     // the mini player goes with the window it came from
     attach(main: BrowserWindow) {
         main.on("closed", close);
+    },
+
+    getWindow(): BrowserWindow | null {
+        return mini && !mini.isDestroyed() ? mini : null;
+    },
+
+    isWebContentsId(id: number): boolean {
+        return !!mini && !mini.isDestroyed() && mini.webContents.id === id;
     },
 };

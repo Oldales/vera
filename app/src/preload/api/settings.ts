@@ -2,7 +2,7 @@ import { ipcRenderer } from 'electron';
 import PluginOption from '../../interfaces/PluginSettingSchema';
 import { ENHANCED_PLUGINS_API, FILE_EXTENSIONS } from "../../constants";
 import { getLogger } from "../../utils/logger";
-import { isSafeFilename } from "../../utils/Security";
+import { isSafeFilename } from "../../utils/WebSecurity";
 
 const logger = getLogger("settingsAPI");
 

@@ -1,17 +1,14 @@
-import { readdirSync } from "fs";
-import { join } from "path";
 import { settingsBuilder } from "./settingsBuilder";
-import properties from "../../../core/Properties";
 import Helpers from "../../../utils/Helpers";
-import Updater from "../../../core/Updater";
 import logger from "../../../utils/logger";
-import ExtractMetaData from "../../../utils/ExtractMetaData";
 import { getDefaultThemeTemplate } from "../../../components/default-theme/defaultTheme";
 import { getAboutCategoryTemplate } from "../../../components/about-category/aboutCategory";
-import { STORAGE_KEYS, SELECTORS, FILE_EXTENSIONS } from "../../../constants";
+import { STORAGE_KEYS, SELECTORS } from "../../../constants";
 import { getThemeIcon, getPluginIcon, getAboutIcon } from "../../../utils/icons";
 import { getTransparencyStatus } from "../titleBar";
 import { setupBrowseModsButton, browseMods } from "../mod/modBrowser";
+import { modClient } from "../../api/modClient";
+import { updaterClient } from "../../api/updaterClient";
 import {
     setupCheckUpdatesButton,
     setupCheckUpdatesOnStartupToggle,
@@ -32,7 +29,7 @@ import * as newSettings from "./newSettings";
 function writeAbout(): void {
     Helpers.waitForElm(SELECTORS.ABOUT_CATEGORY).then(async () => {
         const isTransparencyEnabled = await getTransparencyStatus();
-        const currentVersion = Updater.getCurrentVersion();
+        const currentVersion = updaterClient.getCurrentVersion();
         const checkForUpdatesOnStartup = localStorage.getItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP) === "true";
         const discordRpc = localStorage.getItem(STORAGE_KEYS.DISCORD_RPC) === "true";
         const currentAngle = await gpuRendererAPI.getGpuRenderer();
@@ -109,8 +106,8 @@ function buildOldLayout(): void {
 
 /** Themes, Plugins and About contents (the same for both layouts; they find their category by #enhanced > div:nth-child). */
 function fillSections(): void {
-    const themesList = readdirSync(properties.themesPath).filter(f => f.endsWith(FILE_EXTENSIONS.THEME));
-    const pluginsList = readdirSync(properties.pluginsPath).filter(f => f.endsWith(FILE_EXTENSIONS.PLUGIN));
+    const themesPromise = modClient.listThemes();
+    const pluginsPromise = modClient.listPlugins();
 
     // In the redesigned Settings, the community marketplace is right where people add things
     if (newSettings.isNewLayout()) {
@@ -136,7 +133,7 @@ function fillSections(): void {
     setupExternalPlayerDropdown();
     setupExternalPlayerPathInputs();
 
-    Helpers.waitForElm(SELECTORS.THEMES_CATEGORY).then(() => {
+    Helpers.waitForElm(SELECTORS.THEMES_CATEGORY).then(async () => {
         const isCurrentThemeDefault = localStorage.getItem(STORAGE_KEYS.CURRENT_THEME) === "Default";
         // under the Themes heading (it sat above it, as an unexplained "Default · Applied" row)
         const themes = document.querySelector(SELECTORS.THEMES_CATEGORY);
@@ -144,20 +141,21 @@ function fillSections(): void {
         if (heading) heading.insertAdjacentHTML("afterend", getDefaultThemeTemplate(isCurrentThemeDefault));
         else themes?.insertAdjacentHTML("afterbegin", getDefaultThemeTemplate(isCurrentThemeDefault));
         
-        themesList.forEach(theme => {
-            const metaData = ExtractMetaData.extractMetadataFromFile(join(properties.themesPath, theme));
-            if (metaData && metaData.name.toLowerCase() !== "default") {
-                settingsBuilder.addItem("theme", theme, { ...metaData });
+        const themesList = await themesPromise;
+        themesList.forEach(({ fileName, meta }) => {
+            if (meta && meta.name.toLowerCase() !== "default") {
+                settingsBuilder.addItem("theme", fileName, { ...meta });
             }
         });
     }).catch(err => logger.error("Failed to setup themes: " + err));
     
-    pluginsList.forEach(plugin => {
-        const metaData = ExtractMetaData.extractMetadataFromFile(join(properties.pluginsPath, plugin));
-        if (metaData) {
-            settingsBuilder.addItem("plugin", plugin, { ...metaData });
-        }
-    });
+    pluginsPromise.then((pluginsList) => {
+        pluginsList.forEach(({ fileName, meta }) => {
+            if (meta) {
+                settingsBuilder.addItem("plugin", fileName, { ...meta });
+            }
+        });
+    }).catch(err => logger.error("Failed to setup plugins: " + err));
     
     modController.bindTogglePluginListener();
     if (!newSettings.isNewLayout()) modController.scrollListener(); // old layout's scrolling nav only
