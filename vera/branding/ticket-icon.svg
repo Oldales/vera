@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="1536" height="1536">
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0A0A0D"/>
+      <stop offset="1" stop-color="#08080A"/>
+    </linearGradient>
+    <linearGradient id="amber-paper" x1="0.12" y1="0" x2="0.88" y2="1">
+      <stop offset="0" stop-color="#EFC258"/>
+      <stop offset="0.45" stop-color="#E5A93C"/>
+      <stop offset="1" stop-color="#D29028"/>
+    </linearGradient>
+    <filter id="drop-shadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="1.8" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.78"/>
+    </filter>
+    <!-- Tactile heavy cardstock paper fiber grain -->
+    <filter id="paper-grain" x="-5%" y="-5%" width="110%" height="110%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.95" numOctaves="5" seed="23" result="noise"/>
+      <feDiffuseLighting in="noise" lighting-color="#FFF5DC" surfaceScale="1.15" result="lit">
+        <feDistantLight azimuth="130" elevation="58"/>
+      </feDiffuseLighting>
+      <feBlend in="SourceGraphic" in2="lit" mode="multiply" result="textured"/>
+      <feComposite in="textured" in2="SourceAlpha" operator="in"/>
+    </filter>
+    <path id="ticket-shape" fill-rule="evenodd" d="
+      M 28.8,38.0
+      L 79.2,38.0
+      Q 81.2,38.0 81.2,40.0
+      L 81.2,49.0
+      A 5.0,5.0 0 0,0 81.2,59.0
+      L 81.2,68.0
+      Q 81.2,70.0 79.2,70.0
+      L 28.8,70.0
+      Q 26.8,70.0 26.8,68.0
+      L 26.8,59.0
+      A 5.0,5.0 0 0,0 26.8,49.0
+      L 26.8,40.0
+      Q 26.8,38.0 28.8,38.0 Z
+
+      M 54,43.8
+      L 56.8,51.2
+      L 64.2,54.0
+      L 56.8,56.8
+      L 54,64.2
+      L 51.2,56.8
+      L 43.8,54.0
+      L 51.2,51.2 Z
+
+      M 36.8,43.2 a 0.88,0.88 0 0,1 1.76,0 v 1.3 a 0.88,0.88 0 0,1 -1.76,0 z
+      M 36.8,47.0 a 0.88,0.88 0 0,1 1.76,0 v 1.3 a 0.88,0.88 0 0,1 -1.76,0 z
+      M 36.8,59.7 a 0.88,0.88 0 0,1 1.76,0 v 1.3 a 0.88,0.88 0 0,1 -1.76,0 z
+      M 36.8,63.5 a 0.88,0.88 0 0,1 1.76,0 v 1.3 a 0.88,0.88 0 0,1 -1.76,0 z
+
+      M 69.44,43.2 a 0.88,0.88 0 0,1 1.76,0 v 1.3 a 0.88,0.88 0 0,1 -1.76,0 z
+      M 69.44,47.0 a 0.88,0.88 0 0,1 1.76,0 v 1.3 a 0.88,0.88 0 0,1 -1.76,0 z
+      M 69.44,59.7 a 0.88,0.88 0 0,1 1.76,0 v 1.3 a 0.88,0.88 0 0,1 -1.76,0 z
+      M 69.44,63.5 a 0.88,0.88 0 0,1 1.76,0 v 1.3 a 0.88,0.88 0 0,1 -1.76,0 z
+    "/>
+  </defs>
+  <rect x="0" y="0" width="108" height="108" fill="url(#bg-grad)"/>
+  <g transform="rotate(-10 54 54)" filter="url(#drop-shadow)">
+    <use href="#ticket-shape" fill="url(#amber-paper)" filter="url(#paper-grain)"/>
+  </g>
+</svg>

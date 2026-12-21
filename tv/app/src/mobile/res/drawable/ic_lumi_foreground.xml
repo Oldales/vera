@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wick-Porcelain Lumi v10 adaptive launcher foreground (matches vera_splash_lumi.xml & DESIGN.md) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.35"
+        android:scaleY="0.35"
+        android:translateX="54"
+        android:translateY="78">
+        <!-- Porcelain dome with curved wick -->
+        <path
+            android:fillColor="#F4F1EA"
+            android:pathData="M-68 -9 C-66 -37 -49 -59 -23 -64 C-10 -66 4 -73 10 -80 Q14 -84 14 -79 Q14 -70 7 -66 C43 -64 65 -40 68 -10 Q69 -1 59 -1 Q0 2 -59 -1 Q-69 -1 -68 -9Z" />
+        <!-- Warm base shadow -->
+        <path android:pathData="M-68 -9 C-66 -37 -49 -59 -23 -64 C-10 -66 4 -73 10 -80 Q14 -84 14 -79 Q14 -70 7 -66 C43 -64 65 -40 68 -10 Q69 -1 59 -1 Q0 2 -59 -1 Q-69 -1 -68 -9Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="0"
+                    android:endY="2"
+                    android:startX="0"
+                    android:startY="-39"
+                    android:type="linear">
+                    <item android:color="#007B654F" android:offset="0" />
+                    <item android:color="#197B654F" android:offset="0.72" />
+                    <item android:color="#3F7B654F" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Subtle 16-unit amber tint on the wick tip -->
+        <path android:pathData="M-68 -9 C-66 -37 -49 -59 -23 -64 C-10 -66 4 -73 10 -80 Q14 -84 14 -79 Q14 -70 7 -66 C43 -64 65 -40 68 -10 Q69 -1 59 -1 Q0 2 -59 -1 Q-69 -1 -68 -9Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:centerX="13"
+                    android:centerY="-81"
+                    android:endColor="#00E5A93C"
+                    android:gradientRadius="16"
+                    android:startColor="#29E5A93C"
+                    android:type="radial" />
+            </aapt:attr>
+        </path>
+        <!-- Dot eyes and smile -->
+        <group android:translateY="-33">
+            <path
+                android:fillColor="#0E0E12"
+                android:pathData="M-33.35 0a8.35 8.35 0 1 0 16.7 0a8.35 8.35 0 1 0 -16.7 0Z M16.65 0a8.35 8.35 0 1 0 16.7 0a8.35 8.35 0 1 0 -16.7 0Z" />
+            <path
+                android:pathData="M-8.2 6.4 C-4.428 14.3 4.428 14.4 8.2 5.65"
+                android:strokeColor="#0E0E12"
+                android:strokeLineCap="round"
+                android:strokeWidth="4.25" />
+        </group>
+        <!-- Floating Cinema Amber 4-point star -->
+        <group
+            android:rotation="-6"
+            android:scaleX="0.86"
+            android:scaleY="0.86"
+            android:translateX="9.673904"
+            android:translateY="-116.645687">
+            <path
+                android:fillColor="#E5A93C"
+                android:pathData="M-1.9 -34 Q0 -40 1.9 -34 C7 -12 11 -8 31 -2 Q37 0 31 2 C11 8 7 12 1.9 34 Q0 40 -1.9 34 C-7 12 -11 8 -31 2 Q-37 0 -31 -2 C-11 -8 -7 -12 -1.9 -34Z" />
+        </group>
+    </group>
+</vector>

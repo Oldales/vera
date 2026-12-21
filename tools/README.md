@@ -23,4 +23,7 @@ This folder houses Vera's backend Cloudflare Workers, offline catalog/vector pip
 - **Search icons:** `tools/icons/vera-icons.js` holds the Mood & Genre icon paths (24-unit grid). After editing it,
   regenerate the Compose vectors with `python3 tools/icons/icons2kt.py` and verify with `--check`.
 - **TV banner:** `python3 -I vera/branding/make-brand.py vera/branding/made` redraws the Android TV / Fire TV banner
-  for the name in `vera/brand.json` (needs Pillow; uses the OFL Anton font in `tv/app/src/mobile/res/font/`).
+  for the name in `vera/brand.json` (needs Pillow; uses the OFL Bricolage Grotesque font in `tv/app/src/mobile/res/font/`).
+- **App icons:** `python3 vera/branding/make-mobile-icons.py` renders `vera/branding/ticket-icon.svg` into Desktop
+  (`.png`, `.ico`, `.icns`, Discord presence), iOS (`icon-1024.png`), Android adaptive/legacy icons, and the
+  Wick–Porcelain Lumi picker icon (needs ImageMagick `magick`).
