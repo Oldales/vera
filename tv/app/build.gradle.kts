@@ -391,7 +391,7 @@ dependencies {
     "mobileImplementation"("com.google.zxing:core:3.5.3")
     "mobileImplementation"("com.google.android.gms:play-services-code-scanner:16.1.0")
     // the frosted tab bar: what's behind it, blurred (Android 12 and later; a tint before that)
-    "mobileImplementation"("dev.chrisbanes.haze:haze:1.1.1")
+    "mobileImplementation"("dev.chrisbanes.haze:haze:2.3.0")
     "mobileImplementation"("androidx.activity:activity-compose:1.9.3")
     "mobileImplementation"("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     "mobileImplementation"("io.coil-kt.coil3:coil-compose:3.0.4")
