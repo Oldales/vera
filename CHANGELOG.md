@@ -4,6 +4,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
+## 2.38.619
+
+- Android phones and tablets can now preview and choose a home screen icon under **Settings → Look & sound → App logo**.
+  Keep Lumi or choose one of ten paper ticket designs. The launcher may take a moment to show the change.
+
 ## 2.38.618
 
 - Choose from five Lumi sizes and 21 accessories on Android phones and tablets. Glasses work with every look.

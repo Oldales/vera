@@ -76,6 +76,9 @@ what is stored and where.
 - **Profiles that stay apart.** Each viewer has their own history, Home and recommendations; Kids profiles keep their
   limits on every device.
 - **Watch party.** Watch in sync with friends on any Vera device.
+- **Choose your Android home screen icon.** On phones and tablets, open *Settings → Look & sound → App logo*
+  to preview Lumi, a paper ticket or a connected ticket roll. Each ticket style comes in five colour pairs.
+  The choice stays on this device. Select *Default (Lumi)* to switch back.
 - **Customise Lumi on Android phones and tablets.** Under *Settings → Look & sound → Customise Lumi*, choose a
   size, colours, eyes and smile. Mix headwear, ears or wings, and glasses. The picker tells you when a piece will
   replace another. Your look appears in the launch animation, on Little Lumi and on all three Lumi loading screens.

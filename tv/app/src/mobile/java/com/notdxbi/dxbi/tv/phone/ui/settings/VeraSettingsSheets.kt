@@ -1,6 +1,19 @@
 package com.notdxbi.dxbi.tv.phone.ui.settings
 
+import android.content.ComponentName
+import android.content.pm.PackageManager
+import android.util.Log
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.core.graphics.drawable.toBitmap
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraAppIcon
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -120,15 +133,43 @@ internal fun SheetButtons(start: (@Composable () -> Unit)? = null, end: @Composa
 
 /** One of a choice's options: its name, the accent check on the current one (said to be selected) */
 @Composable
-internal fun ChoiceLine(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun ChoiceLine(label: String, selected: Boolean, leading: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     Row(
         // (TalkBack: one of a set, the current one read as selected: theme, accent and every other choice, UX audit #6)
         Modifier.fillMaxWidth().heightIn(min = 50.dp).veraPress(0.982f).selectable(selected, role = Role.RadioButton, onClick = onClick).padding(horizontal = VeraSpace.xl, vertical = VeraSpace.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        leading?.invoke()
         Text(label, color = Dx.Text, style = if (selected) TitleStyle.copy(fontWeight = FontWeight.SemiBold) else TitleStyle.copy(fontWeight = FontWeight.Normal), modifier = Modifier.weight(1f))
         Box(Modifier.size(24.dp)) { if (selected) Icon(VeraUiIcons.Check, contentDescription = null, tint = Dx.Accent) }
     }
+}
+
+/** Read the actual launcher artwork, including the device's adaptive icon mask. */
+@Composable
+private fun AppLogoPreview(option: VeraAppIcon.Option) {
+    val context = LocalContext.current
+    val size = 40.dp
+    val px = with(LocalDensity.current) { size.roundToPx() }
+    val image by produceState<ImageBitmap?>(initialValue = null, context, option, px) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val pm = context.packageManager
+                val alias = ComponentName(context.packageName, option.aliasClassName)
+                val info = pm.getActivityInfo(alias, PackageManager.MATCH_DISABLED_COMPONENTS)
+                info.loadIcon(pm).toBitmap(px, px).asImageBitmap()
+            }.onFailure { e ->
+                Log.w("VeraSettingsSheets", "Failed to load app logo preview for ${option.id}", e)
+            }.getOrNull()
+        }
+    }
+    val bmp = image
+    if (bmp != null) {
+        Image(bmp, contentDescription = null, modifier = Modifier.size(size))
+    } else {
+        Spacer(Modifier.size(size))
+    }
+    Spacer(Modifier.width(VeraSpace.md))
 }
 
 /** A choice: its explanation and its options */
@@ -138,7 +179,12 @@ internal fun ChoiceSheet(s: Setting, onDismiss: () -> Unit, onPick: (Any?) -> Un
         SheetHeading(nameOf(s), longText(s))
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
             items(s.options, key = { it.first?.toString() ?: "none" }) { (value, label) ->
-                ChoiceLine(label, value == s.value) { onPick(value) }
+                if (s.key == "look.appIcon") {
+                    val option = VeraAppIcon.OPTIONS.first { it.id == value }
+                    ChoiceLine(label, value == s.value, leading = { AppLogoPreview(option) }) { onPick(value) }
+                } else {
+                    ChoiceLine(label, value == s.value) { onPick(value) }
+                }
             }
         }
     }

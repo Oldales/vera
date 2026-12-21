@@ -225,7 +225,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             "Choose Lumi’s size, colours, face and accessories for launch, Little Lumi and the Lumi loading screens.",
             "", emptyList(), null)
         key == "look.appIcon" -> Setting(key, "select", "App logo",
-            "Change Vera's home screen icon on this phone. Your launcher may take a moment to update.",
+            "Change Vera's home screen icon on this phone. Your launcher may take a moment to update, and you may need to re-pin any home screen shortcut.",
             "", VeraAppIcon.OPTIONS.map { it.id to it.label }, appIcon)
         key == "look.searchAi" -> Setting(key, "toggle", "Addons' AI lists in Search", "Also ask AI search lists your addons have (such as AIOMetadata's AI Search). They can take 20 seconds or more.", "", emptyList(), veraSearchAi)
         key == "go.customise" -> Setting(key, "link", "Customise Home", "Order and hide Home's rows.", "", emptyList(), null)
@@ -639,7 +639,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                     }
                 },
             )
-            open.type == "select" && open.options.size > 12 -> VeraLanguagePickerSheet(open, onDismiss = close) { v -> pick(open, v); sheet = null }
+            open.type == "select" && open.key != "look.appIcon" && open.options.size > 12 -> VeraLanguagePickerSheet(open, onDismiss = close) { v -> pick(open, v); sheet = null }
             open.type == "select" -> ChoiceSheet(open, onDismiss = close) { v -> pick(open, v); sheet = null }
             open.type == "toggle" -> InfoSheet(open, blocked(open.key), onDismiss = close) { VeraHaptics.tick(view); pick(open, it) }
             open.type == "input" -> TextSheet(open, onDismiss = close) { text -> saveDx(open, text.trim()); sheet = null }

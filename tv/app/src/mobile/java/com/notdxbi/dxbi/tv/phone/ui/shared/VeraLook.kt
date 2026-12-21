@@ -818,7 +818,6 @@ object VeraLook {
         val resolved = VeraAppIcon.resolveId(id)
         if (!VeraAppIcon.apply(context, resolved)) return false
         appIcon.value = resolved
-        prefs?.edit()?.putString("appIcon", resolved)?.apply()
         return true
     }
 

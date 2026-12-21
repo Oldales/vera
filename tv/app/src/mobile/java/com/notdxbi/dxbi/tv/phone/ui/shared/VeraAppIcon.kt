@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.phone.ui.shared
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.util.Log
 
 /**
  * Vera (phone): switches the home-screen launcher icon by toggling `<activity-alias>` components
@@ -21,11 +22,20 @@ object VeraAppIcon {
 
     const val DEFAULT_ID = "default"
     private const val NAMESPACE = "com.notdxbi.dxbi.tv"
+    private const val TAG = "VeraAppIcon"
 
     val OPTIONS: List<Option> = listOf(
-        Option(DEFAULT_ID, "Default", "$NAMESPACE.MainActivityDefault"),
-        Option("alt1", "Alternate 1", "$NAMESPACE.MainActivityAlt1"),
-        Option("alt2", "Alternate 2", "$NAMESPACE.MainActivityAlt2"),
+        Option(DEFAULT_ID, "Default (Lumi)", "$NAMESPACE.MainActivityDefault"),
+        Option("alt1", "Ticket · Red / Charcoal", "$NAMESPACE.MainActivityAlt1"),
+        Option("ticket_red_cream", "Ticket · Red / Cream", "$NAMESPACE.MainActivityTicketRedCream"),
+        Option("ticket_amber_navy", "Ticket · Amber / Navy", "$NAMESPACE.MainActivityTicketAmberNavy"),
+        Option("ticket_mint_pine", "Ticket · Mint / Pine", "$NAMESPACE.MainActivityTicketMintPine"),
+        Option("ticket_pink_plum", "Ticket · Pink / Plum", "$NAMESPACE.MainActivityTicketPinkPlum"),
+        Option("alt2", "Roll · Red / Charcoal", "$NAMESPACE.MainActivityAlt2"),
+        Option("roll_red_cream", "Roll · Red / Cream", "$NAMESPACE.MainActivityRollRedCream"),
+        Option("roll_amber_navy", "Roll · Amber / Navy", "$NAMESPACE.MainActivityRollAmberNavy"),
+        Option("roll_mint_pine", "Roll · Mint / Pine", "$NAMESPACE.MainActivityRollMintPine"),
+        Option("roll_pink_plum", "Roll · Pink / Plum", "$NAMESPACE.MainActivityRollPinkPlum"),
     )
 
     /** Resolves an unknown or null id to [DEFAULT_ID]. */
@@ -62,10 +72,48 @@ object VeraAppIcon {
         val states = OPTIONS.associate { opt ->
             val state = runCatching {
                 pm.getComponentEnabledSetting(ComponentName(pkg, opt.aliasClassName))
+            }.onFailure { e ->
+                Log.w(TAG, "Failed to read component state for ${opt.aliasClassName}", e)
             }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
             opt.aliasClassName to state
         }
         return resolveActiveId(states)
+    }
+
+    /**
+     * Applies [transitionPlan] through [getState]/[setState]. If any update fails, logs via
+     * [onError] and restores every component changed so far in reverse order.
+     */
+    internal fun applyPlan(
+        targetId: String,
+        getState: (String) -> Int,
+        setState: (String, Int) -> Unit,
+        onError: (String, Throwable) -> Unit = { _, _ -> },
+    ): Boolean {
+        val plan = transitionPlan(targetId)
+        val changed = mutableListOf<Pair<String, Int>>()
+        return runCatching {
+            for ((aliasClassName, enable) in plan) {
+                val desired = if (enable) {
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                } else {
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                }
+                val previous = getState(aliasClassName)
+                if (previous != desired) {
+                    setState(aliasClassName, desired)
+                    changed += aliasClassName to previous
+                }
+            }
+            true
+        }.onFailure { e ->
+            onError("Failed to switch app icon to $targetId", e)
+            for ((aliasClassName, previous) in changed.asReversed()) {
+                runCatching { setState(aliasClassName, previous) }.onFailure { rollbackError ->
+                    onError("Failed to roll back $aliasClassName to state $previous", rollbackError)
+                }
+            }
+        }.getOrDefault(false)
     }
 
     /**
@@ -74,20 +122,13 @@ object VeraAppIcon {
     fun apply(context: Context, id: String): Boolean {
         val pm = context.packageManager
         val pkg = context.packageName
-        val plan = transitionPlan(id)
-        return runCatching {
-            for ((aliasClassName, enable) in plan) {
-                val component = ComponentName(pkg, aliasClassName)
-                val desired = if (enable) {
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                } else {
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                }
-                if (pm.getComponentEnabledSetting(component) != desired) {
-                    pm.setComponentEnabledSetting(component, desired, PackageManager.DONT_KILL_APP)
-                }
-            }
-            true
-        }.getOrDefault(false)
+        return applyPlan(
+            targetId = id,
+            getState = { alias -> pm.getComponentEnabledSetting(ComponentName(pkg, alias)) },
+            setState = { alias, state ->
+                pm.setComponentEnabledSetting(ComponentName(pkg, alias), state, PackageManager.DONT_KILL_APP)
+            },
+            onError = { msg, e -> Log.w(TAG, msg, e) },
+        )
     }
 }

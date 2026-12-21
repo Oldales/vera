@@ -28,7 +28,7 @@
             tools:node="replace" />
 
         <!-- Launcher aliases for Settings -> Look & sound -> App logo (VeraAppIcon.kt).
-             Alt slots currently reuse @mipmap/ic_launcher as placeholders until custom designs are added. -->
+             Keep Alt1 and Alt2 for devices that enabled the original placeholders. -->
         <activity-alias
             android:name=".MainActivityDefault"
             android:enabled="true"
@@ -45,7 +45,55 @@
             android:name=".MainActivityAlt1"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher"
+            android:icon="@mipmap/ic_ticket_red_charcoal"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityTicketRedCream"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_ticket_red_cream"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityTicketAmberNavy"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_ticket_amber_navy"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityTicketMintPine"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_ticket_mint_pine"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityTicketPinkPlum"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_ticket_pink_plum"
             android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -57,7 +105,55 @@
             android:name=".MainActivityAlt2"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher"
+            android:icon="@mipmap/ic_roll_red_charcoal"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityRollRedCream"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_roll_red_cream"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityRollAmberNavy"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_roll_amber_navy"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityRollMintPine"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_roll_mint_pine"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityRollPinkPlum"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_roll_pink_plum"
             android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>
