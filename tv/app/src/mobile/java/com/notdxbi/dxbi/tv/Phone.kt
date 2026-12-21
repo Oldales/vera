@@ -161,6 +161,32 @@ object Phone {
     /** The phone's own screens are over the page (not on a TV or other device without them) */
     fun nativeScreens() = engine != null
 
+    internal fun offerUpdate(activity: MainActivity, current: String, latest: Updates.Latest): Boolean {
+        if (engine == null) return false
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.show(
+            currentVersion = current,
+            latestVersion = latest.version,
+            sizeBytes = latest.size,
+            notes = latest.notes,
+            releasePageUrl = latest.releasePageUrl,
+        )
+        return true
+    }
+
+    internal fun updatePhase(phase: Updates.Phase) {
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.updatePhase(phase)
+    }
+
+    internal fun reopenUpdate(): Boolean {
+        if (engine == null) return false
+        return com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.reopen()
+    }
+
+    internal fun updateNotice(activity: MainActivity, text: String) {
+        if (engine != null) com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(activity, text)
+        else Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
+    }
+
     /** dxbi-engine.js, run in the page after dxbi-tv.js (only when the screens are there) */
     fun pageScript(context: Context): String =
         if (engine == null) "" else "\n" + context.assets.open("dxbi-engine.js").bufferedReader().use { it.readText() }
@@ -326,8 +352,18 @@ class UpdateReceiver : BroadcastReceiver() {
                 context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
             PackageInstaller.STATUS_SUCCESS -> Unit // (the new version is starting)
-            PackageInstaller.STATUS_FAILURE_ABORTED -> Unit // they said no
-            else -> Toast.makeText(context, "The update didn't install: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "try again later"}", Toast.LENGTH_LONG).show()
+            PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                // User cancelled Android's install confirmation: return the update sheet to Available so they can retry or dismiss.
+                com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.updatePhase(Updates.Phase.Available)
+            }
+            else -> {
+                val reason = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "try again later"
+                if (com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.offer.value != null) {
+                    com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.updatePhase(Updates.Phase.Failed("The update didn't install: $reason"))
+                } else {
+                    Toast.makeText(context, "The update didn't install: $reason", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 }

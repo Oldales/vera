@@ -11,6 +11,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   colours, face and accessories at the default size.
 - Little Lumi now wears your look. Tap for a hop, hold to pet, or tap three times for a spinning star and sparks.
   Calm keeps Lumi still.
+- **In-app update sheet (Android phone):** Replaced the stock update `AlertDialog` with a Vera darkroom bottom sheet
+  showing Lumi, a version badge, parsed GitHub release notes, inline download/verification progress, and skip/retry
+  controls; updated the update prompt title to `"Update available"` across platforms.
 
 ## 2.38.617
 

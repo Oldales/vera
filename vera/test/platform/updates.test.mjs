@@ -1,5 +1,5 @@
 // The update popup across Android phone/TV, iOS/iPad, and Windows:
-// "Time to update, honey" with the two versions under it ("<have> → <latest>"),
+// "Update available" (and the Vera bottom sheet on Android phone) with the two versions ("<have> → <latest>"),
 // checking once a day on mobile/TV and once a week on Windows.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -28,8 +28,9 @@ function loadReleaseNotesRenderer() {
     return vm.runInNewContext(`${js}\n({ escapeHtml, formatInline, renderReleaseNotes })`);
 }
 
-test('the phone and TV pop up "Time to update, honey", then the two versions, with two buttons', () => {
-    assert.match(updatesKt, /\.setTitle\("Time to update, honey"\)/);
+test('the phone uses VeraUpdateSheet and TV falls back to "Update available", then the two versions, with two buttons', () => {
+    assert.match(updatesKt, /if \(Phone\.offerUpdate\(activity, current, found\)\) return@runOnUiThread/);
+    assert.match(updatesKt, /\.setTitle\("Update available"\)/);
     assert.match(updatesKt, /\.setMessage\("\$current → \$latest"\)/);
     assert.match(updatesKt, /setPositiveButton\("Update now"\) \{ _, _ -> download\(activity, found\.url, found\.size, latest\) \}/);
     assert.match(updatesKt, /setNegativeButton\("Not now", null\)/);
@@ -52,7 +53,7 @@ test("the iPad looks once a day too, and its popup says it in the same words", (
     assert.match(iosUpdates, /return last == 0 \|\| age < 0 \|\| age >= 24 \* 60 \* 60/);
     assert.doesNotMatch(iosUpdates, /age >= 7 \* 24 \* 60 \* 60/);
     assert.match(iosUpdates, /private static let asset = "Vera-iOS\.ipa"/);
-    assert.match(iosApp, /\.alert\("Time to update, honey", isPresented:/);
+    assert.match(iosApp, /\.alert\("Update available", isPresented:/);
     assert.match(iosApp, /Text\("\\\(Page\.version\) → \\\(update\?\.version \?\? ""\)"\)/);
     assert.match(iosApp, /Button\("Open the Release"\) \{ UIApplication\.shared\.open\(release\.page\) \}/);
     assert.match(iosApp, /Button\("Skip This Version"\) \{ Updates\.skip\(release\) \}/);
@@ -78,14 +79,14 @@ test("Step 0.1 transition: iOS and Android updaters fall back cleanly when priva
 });
 
 test("Windows offers the update as ready in the same words", () => {
-    assert.match(autoUpdateTs, /title: "Time to update, honey",/);
+    assert.match(autoUpdateTs, /title: "Update available",/);
     assert.match(autoUpdateTs, /message: `\$\{app\.getVersion\(\)\} → \$\{info\.version\}`/);
     assert.doesNotMatch(autoUpdateTs, /is ready to install\./);
 });
 
 test("README says once a day for the Android apps and the iPad, once a week for Windows, and quotes the popup", () => {
     assert.match(readme, /The Android phone, Android TV and iPad look for a new release at most once a day, and Windows at most once a week\./);
-    assert.match(readme, /\*\*"Time to update, honey"\*\* with your version and the new one/);
+    assert.match(readme, /\*\*"Update available"\*\* prompt/);
     assert.match(readme, /To check right away: \*Profile → Check for updates\* on the phone,\nthe profile menu on TV, or \*Settings → Check for updates\* on Windows\./);
     assert.doesNotMatch(readme, /every app looks for an update by itself at most once a week/);
     assert.doesNotMatch(readme, /update[- ]token|VERA_UPDATE_TOKEN|private repo/i, "the public README has no update-token steps");

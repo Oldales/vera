@@ -278,6 +278,10 @@ object Updates {
 
     /** A TV app is rarely closed: it comes back from Home for days, so look again when it does */
     fun onResume(activity: MainActivity) {
+        if (awaitingExternalInstall) {
+            awaitingExternalInstall = false
+            Phone.updatePhase(Phase.Available)
+        }
         pendingInstall?.let { retry ->
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || activity.packageManager.canRequestPackageInstalls()) {
                 pendingInstall = null
@@ -294,6 +298,7 @@ object Updates {
     @Volatile private var lastCheck = 0L
     @Volatile private var offering = false
     @Volatile private var offeredRelease: Latest? = null
+    @Volatile private var awaitingExternalInstall = false
     private var pendingInstall: ((MainActivity) -> Unit)? = null
 
     internal data class Latest(
@@ -302,7 +307,18 @@ object Updates {
         val size: Long,
         val assetName: String? = null,
         val sha256SumsUrl: String? = null,
+        val notes: String? = null,
+        val releasePageUrl: String? = null,
     )
+
+    sealed class Phase {
+        data object Available : Phase()
+        data object NeedsPermission : Phase()
+        data class Downloading(val downloadedBytes: Long, val totalBytes: Long) : Phase()
+        data object Verifying : Phase()
+        data object Installing : Phase()
+        data class Failed(val message: String) : Phase()
+    }
 
     internal fun findSha256SumsUrl(assets: JSONArray): String? =
         (0 until assets.length())
@@ -364,6 +380,8 @@ object Updates {
                     size = asset.optLong("size", -1),
                     assetName = asset.optString("name").ifEmpty { null },
                     sha256SumsUrl = findSha256SumsUrl(assets),
+                    notes = r.optString("body").trim().ifEmpty { null },
+                    releasePageUrl = r.optString("html_url").takeIf { isAllowedUpdateUrl(it) },
                 )
                 build to latest
             }.maxByOrNull { it.first } ?: return null
@@ -381,6 +399,8 @@ object Updates {
             size = asset.optLong("size", -1),
             assetName = asset.optString("name").ifEmpty { null },
             sha256SumsUrl = findSha256SumsUrl(assets),
+            notes = release.optString("body").trim().ifEmpty { null },
+            releasePageUrl = release.optString("html_url").takeIf { isAllowedUpdateUrl(it) },
         )
     }
 
@@ -398,7 +418,8 @@ object Updates {
         if (!isAllowedUpdateUrl(url)) return null
         val found = client.newCall(Request.Builder().url(url).head().build()).execute().use { it.isSuccessful }
         val sumsUrl = "https://github.com/$REPO/releases/download/$tag/$SHA256SUMS_ASSET"
-        return if (found) Latest(version, url, -1, APK_ASSET, sumsUrl) else null
+        val pageUrl = "https://github.com/$REPO/releases/tag/$tag".takeIf { isAllowedUpdateUrl(it) }
+        return if (found) Latest(version, url, -1, APK_ASSET, sumsUrl, releasePageUrl = pageUrl) else null
     }
 
     // Vera: veraAsked = "Check for updates" was pressed: no daily wait or skipped version, and it says what
@@ -429,9 +450,26 @@ object Updates {
 
     private fun veraCheckApp(activity: MainActivity, asked: () -> Boolean) {
         fun veraSay(text: String) {
-            if (asked()) activity.runOnUiThread { Toast.makeText(activity, text, Toast.LENGTH_LONG).show() }
+            if (asked()) activity.runOnUiThread { Phone.updateNotice(activity, text) }
         }
-        if (offering) return
+        if (downloading.get()) {
+            if (asked()) {
+                if (!Phone.reopenUpdate()) {
+                    activity.runOnUiThread {
+                        Toast.makeText(activity, "The update is already downloading…", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            return
+        }
+        if (offering) {
+            if (asked()) {
+                if (Phone.reopenUpdate()) return
+                offering = false
+            } else {
+                return
+            }
+        }
         if (!ENABLED) { veraSay("This build doesn't update itself."); return }
         lastCheck = System.currentTimeMillis()
         val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
@@ -455,8 +493,9 @@ object Updates {
                 offering = true
                 veraOffered = latest
                 offeredRelease = found
+                if (Phone.offerUpdate(activity, current, found)) return@runOnUiThread
                 val dialog = AlertDialog.Builder(activity)
-                    .setTitle("Time to update, honey")
+                    .setTitle("Update available")
                     .setMessage("$current → $latest")
                     .setPositiveButton("Update now") { _, _ -> download(activity, found.url, found.size, latest) }
                     .setNegativeButton("Not now", null)
@@ -471,22 +510,73 @@ object Updates {
         }
     }
 
+    internal fun startDownload(activity: MainActivity) {
+        val release = offeredRelease ?: return
+        download(activity, release.url, release.size, release.version, fromPhoneSheet = true)
+    }
+
+    internal fun openInstallPermissionSettings(activity: MainActivity) {
+        val release = offeredRelease ?: return
+        pendingInstall = {
+            Phone.reopenUpdate()
+            download(it, release.url, release.size, release.version, fromPhoneSheet = true)
+        }
+        try {
+            activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
+            Phone.updateNotice(activity, "Allow Vera to install apps, then come back")
+        } catch (_: Exception) {
+            pendingInstall = null
+            Phone.updateNotice(activity, "Allow Vera to install apps in Settings, then come back")
+        }
+    }
+
+    internal fun dismissOffer() {
+        pendingInstall = null
+        awaitingExternalInstall = false
+        if (!downloading.get()) offering = false
+    }
+
+    internal fun skipOfferedVersion(activity: MainActivity) {
+        val version = offeredRelease?.version ?: return
+        pendingInstall = null
+        awaitingExternalInstall = false
+        activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
+            .edit()
+            .putString("skipped", version)
+            .apply()
+        if (!downloading.get()) offering = false
+        Phone.updateNotice(activity, "Skipped Vera $version")
+    }
+
     private val downloading = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private fun download(activity: MainActivity, url: String, size: Long, version: String) {
+    private fun download(
+        activity: MainActivity,
+        url: String,
+        size: Long,
+        version: String,
+        fromPhoneSheet: Boolean = false,
+    ) {
         if (!isAllowedUpdateUrl(url)) {
-            Toast.makeText(activity, "Blocked untrusted update address", Toast.LENGTH_LONG).show()
+            if (fromPhoneSheet) Phone.updatePhase(Phase.Failed("The update address isn't trusted."))
+            else Toast.makeText(activity, "Blocked untrusted update address", Toast.LENGTH_LONG).show()
             return
         }
         val safeVersion = sanitizeVersion(version)
         if (safeVersion == null) {
-            Toast.makeText(activity, "Invalid update version", Toast.LENGTH_LONG).show()
+            if (fromPhoneSheet) Phone.updatePhase(Phase.Failed("The update version couldn't be verified."))
+            else Toast.makeText(activity, "Invalid update version", Toast.LENGTH_LONG).show()
             return
         }
         // Android only installs apps from dx.bi once it's allowed to ("Install unknown apps")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+            if (fromPhoneSheet) {
+                // Only arm pendingInstall when the user explicitly taps Open Settings.
+                Phone.updatePhase(Phase.NeedsPermission)
+                return
+            }
             // It carries on by itself when they come back from that screen having allowed it
-            pendingInstall = { download(it, url, size, version) }
+            pendingInstall = { download(it, url, size, version, fromPhoneSheet = false) }
             try {
                 activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
                 Toast.makeText(activity, "Allow Vera to install apps, then come back", Toast.LENGTH_LONG).show()
@@ -499,12 +589,20 @@ object Updates {
         // One download at a time: pressing Update twice had two downloads writing the same file, and
         // Android then said "There was a problem parsing the package"
         if (!downloading.compareAndSet(false, true)) {
-            Toast.makeText(activity, "The update is already downloading…", Toast.LENGTH_SHORT).show()
+            if (!fromPhoneSheet) Toast.makeText(activity, "The update is already downloading…", Toast.LENGTH_SHORT).show()
             return
         }
         val releaseMeta = offeredRelease?.takeIf { it.url == url && it.version == version }
-        Toast.makeText(activity, "Downloading the update…", Toast.LENGTH_SHORT).show()
+        if (fromPhoneSheet) Phone.updatePhase(Phase.Downloading(0L, size))
+        else Toast.makeText(activity, "Downloading the update…", Toast.LENGTH_SHORT).show()
         thread(name = "dxbi-apk-download") {
+            var released = false
+            fun releaseDownloadGuard() {
+                if (!released) {
+                    released = true
+                    downloading.set(false)
+                }
+            }
             try {
                 val dir = File(activity.cacheDir, "updates").apply { deleteRecursively(); mkdirs() }
                 val apk = File(dir, "dxbi-tv-$safeVersion.apk")
@@ -516,27 +614,40 @@ object Updates {
                 // A download cut short (slow Wi-Fi, the TV sleeping) is tried again before giving up
                 var problem: String? = null
                 for (attempt in 1..3) {
-                    problem = fetchApk(url, apk, size, safeVersion, expectedSha256, activity)
+                    problem = fetchApk(
+                        url, apk, size, safeVersion, expectedSha256, activity,
+                        onProgress = if (fromPhoneSheet) ({ got, total -> Phone.updatePhase(Phase.Downloading(got, total)) }) else null,
+                        onVerifying = if (fromPhoneSheet) ({ Phone.updatePhase(Phase.Verifying) }) else null,
+                    )
                     if (problem == null) break
                 }
                 if (problem != null) throw IllegalStateException(problem)
+                if (fromPhoneSheet) Phone.updatePhase(Phase.Verifying)
                 if (!verifyApkPackage(activity, apk.path, safeVersion)) {
                     apk.delete()
                     throw IllegalStateException("the downloaded update failed signature verification")
                 }
-                install(activity, apk)
+                if (fromPhoneSheet) Phone.updatePhase(Phase.Installing)
+                // Release before handing off to Android's installer so a synchronous failure or cancel can retry immediately.
+                releaseDownloadGuard()
+                install(activity, apk, fromPhoneSheet)
             } catch (e: Exception) {
+                releaseDownloadGuard()
                 VeraCrashLog.record(activity, "update", "download", e.javaClass.simpleName)
-                activity.runOnUiThread {
-                    if (activity.isFinishing) return@runOnUiThread
-                    AlertDialog.Builder(activity)
-                        .setTitle("The update didn't download")
-                        .setMessage("${e.message}\n\nTry again later, or install it with the Downloader app from:\ngithub.com/$REPO/releases/latest/download/$APK_ASSET")
-                        .setPositiveButton("OK", null)
-                        .show()
+                if (fromPhoneSheet) {
+                    Phone.updatePhase(Phase.Failed(e.message ?: "Couldn't download the update."))
+                } else {
+                    activity.runOnUiThread {
+                        if (activity.isFinishing) return@runOnUiThread
+                        AlertDialog.Builder(activity)
+                            .setTitle("The update didn't download")
+                            .setMessage("${e.message}\n\nTry again later, or install it with the Downloader app from:\ngithub.com/$REPO/releases/latest/download/$APK_ASSET")
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
                 }
             } finally {
-                downloading.set(false)
+                releaseDownloadGuard()
             }
         }
     }
@@ -629,13 +740,27 @@ object Updates {
     }
 
     /** Hands the downloaded update to Android's installer (the phone app installs it itself where it can: its Phone.install) */
-    private fun install(activity: MainActivity, apk: File) {
+    private fun install(activity: MainActivity, apk: File, fromPhoneSheet: Boolean = false) {
         if (Phone.install(activity, apk)) return
+        if (fromPhoneSheet) awaitingExternalInstall = true
         val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.updates", apk)
         activity.runOnUiThread {
-            activity.startActivity(Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (activity.isFinishing) {
+                awaitingExternalInstall = false
+                return@runOnUiThread
+            }
+            try {
+                activity.startActivity(Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {
+                awaitingExternalInstall = false
+                if (fromPhoneSheet) {
+                    Phone.updatePhase(Phase.Failed("Couldn't open Android's app installer."))
+                } else {
+                    Toast.makeText(activity, "Couldn't open Android's app installer.", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
@@ -650,8 +775,10 @@ object Updates {
         version: String,
         expectedSha256: String?,
         activity: MainActivity,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        onVerifying: (() -> Unit)? = null,
     ): String? =
-        fetchApkWith(url, apk, size, version, http, expectedSha256) { path ->
+        fetchApkWith(url, apk, size, version, http, expectedSha256, onProgress, onVerifying) { path ->
             verifyApkPackage(activity, path, version)
         }
 
@@ -662,6 +789,8 @@ object Updates {
         version: String,
         client: OkHttpClient = http,
         expectedSha256: String? = null,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        onVerifying: (() -> Unit)? = null,
         isValidApk: (String) -> Boolean,
     ): String? {
         if (!isAllowedUpdateUrl(url)) return "the update address isn't trusted"
@@ -675,7 +804,31 @@ object Updates {
                 if (!isAllowedUpdateUrl(response.request.url.toString())) {
                     return "the update redirect address isn't trusted"
                 }
-                partial.outputStream().use { out -> response.body!!.byteStream().copyTo(out) }
+                val body = response.body ?: return "the server sent an empty update"
+                val total = if (size > 0) size else body.contentLength()
+                onProgress?.invoke(0L, total)
+                partial.outputStream().use { out ->
+                    val input = body.byteStream()
+                    val buf = ByteArray(8192)
+                    var downloaded = 0L
+                    var lastReportedBytes = 0L
+                    var lastReportedMs = System.nanoTime() / 1_000_000L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        downloaded += read
+                        if (onProgress != null) {
+                            val nowMs = System.nanoTime() / 1_000_000L
+                            if (downloaded - lastReportedBytes >= 65_536L || nowMs - lastReportedMs >= 60L) {
+                                lastReportedBytes = downloaded
+                                lastReportedMs = nowMs
+                                onProgress(downloaded, total)
+                            }
+                        }
+                    }
+                    onProgress?.invoke(downloaded, total)
+                }
             }
         } catch (e: Exception) {
             partial.delete()
@@ -686,6 +839,7 @@ object Updates {
             partial.delete()
             return "the download was incomplete ($got of $size bytes)"
         }
+        onVerifying?.invoke()
         if (expectedSha256 != null) {
             val actualSha256 = sha256Hex(partial)
             if (!MessageDigest.isEqual(actualSha256.toByteArray(Charsets.US_ASCII), expectedSha256.lowercase(Locale.US).toByteArray(Charsets.US_ASCII))) {

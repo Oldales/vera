@@ -594,6 +594,8 @@ private fun ScreensNav(stremio: Stremio, who: androidx.compose.runtime.MutableSt
         com.notdxbi.dxbi.tv.phone.ui.shared.VeraEdgeShield(Modifier.align(Alignment.BottomCenter))
         // Vera: the one Add-to sheet for a title held (or My List long-pressed) outside Library
         com.notdxbi.dxbi.tv.phone.ui.library.VeraCategoryPickHost(stremio)
+        // Vera: in-app update sheet (replaces the stock AlertDialog with Lumi, release notes, and live download progress)
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdateHost()
         // Vera: VeraNotice's snackbar, a new notice replacing the one showing
         val notices = remember { androidx.compose.material3.SnackbarHostState() }
         LaunchedEffect(Unit) {

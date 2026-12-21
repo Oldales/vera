@@ -142,7 +142,7 @@ export function setupAutoUpdate(window: () => BrowserWindow | null): void {
         const win = window();
         const options = {
             type: "info" as const,
-            title: "Time to update, honey",
+            title: "Update available",
             message: `${app.getVersion()} → ${info.version}`,
             detail: "Restart now to update, or it'll install the next time you close Vera.",
             buttons: ["Restart now", "Later"],
