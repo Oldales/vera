@@ -395,7 +395,7 @@ dependencies {
     "mobileImplementation"("androidx.activity:activity-compose:1.9.3")
     "mobileImplementation"("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     "mobileImplementation"("io.coil-kt.coil3:coil-compose:3.0.4")
-    "mobileImplementation"("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
+    "mobileImplementation"("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
 }
 
 // TV uses no Compose: exclude the Compose compiler plugin & clear its options on TV Kotlin tasks
