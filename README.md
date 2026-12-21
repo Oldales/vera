@@ -39,7 +39,7 @@ Vera is a faster, cleaner Stremio client for Android phones and tablets, Android
 
 <p align="center">
   <img src="./.github/readme-images/demo.webp" alt="Vera Android walkthrough" width="280" /><br/>
-  <sub>Home billboard & shelves → Title details, cast & trailers → Search, Moods, Genres & Studios → Profile (<a href="./.github/readme-images/demo.mp4">full MP4</a>)</sub>
+  <sub>Home billboard & shelves → Just press Play (Cinema loading & native player HUD) → Title details & cast → Search & Moods (<a href="./.github/readme-images/demo.mp4">full MP4</a>)</sub>
 </p>
 
 </details>
