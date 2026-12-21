@@ -360,7 +360,11 @@ class PlayerActivity : AppCompatActivity() {
         if (BuildConfig.PHONE_UI && savedInstanceState != null && savedInstanceState.getString("vera.run") != "${android.os.Process.myPid()}:${android.os.Process.getStartUptimeMillis()}") {
             closed = true
             // (alone in its task, as after the small window: the app's start rather than nothing)
-            if (isTaskRoot) startActivity(android.content.Intent.makeMainActivity(android.content.ComponentName(this, MainActivity::class.java)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (isTaskRoot) {
+                val start = packageManager.getLaunchIntentForPackage(packageName)?.component
+                    ?: android.content.ComponentName(this, MainActivity::class.java)
+                startActivity(android.content.Intent.makeMainActivity(start).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
             finish()
             return
         }
