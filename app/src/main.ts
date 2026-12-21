@@ -9,7 +9,7 @@ import { IPC_CHANNELS, URLS, SERVER_JS_URL } from "./constants";
 import { app } from 'electron';
 if (process.platform === 'linux') app.commandLine.appendSwitch('gtk-version', '3');
 
-import { BrowserWindow } from "electron";
+import { BrowserWindow, session } from "electron";
 import { watchLoad } from "./core/LoadWatch";
 import StreamingServer from "./utils/StreamingServer";
 import Helpers from "./utils/Helpers";
@@ -18,17 +18,20 @@ import { sanitizeHttpsUrl } from "./utils/Security";
 import StremioService from "./utils/StremioService";
 import { setupPluginSettingsAPI } from "./controllers/api/SettingsApiController";
 import { setupPluginAlertAPI } from "./controllers/api/AlertApiController";
+import { setupPreloadBridge } from "./controllers/preloadBridgeController";
 import { setupWindowControls } from "./controllers/windowController";
 import { setupUpdater } from "./controllers/updaterController";
 import { setupWindowTransparency } from "./controllers/transparencyController";
 import { gpuController } from "./controllers/gpuController";
 import DeviceClock from "./core/DeviceClock";
+import DiscordPresence from "./core/DiscordPresence";
 import FolderPicker from "./core/FolderPicker";
 import Downloads from "./core/Downloads";
 import { externalPlayerController } from "./controllers/externalPlayerController";
 import { offerEnhancedImport, seedBuiltInPlugin, cleanupLegacyVeraPlugin } from "./core/BuiltIn";
 import MpvShell from "./core/MpvShell";
 import MiniPlayer from "./core/MiniPlayer";
+import { installWebSecurityPolicy } from "./core/WebSecurityPolicy";
 import { ipcMain } from "electron";
 import { restoreWindowState } from "./core/WindowState";
 import { isFullScreen, maximize, setFullScreen, useManualMaximize } from "./core/Maximize";
@@ -85,13 +88,13 @@ if (!gotLock) {
 async function createWindow() {
     mainWindow = new BrowserWindow({
         webPreferences: {
-            preload: join(__dirname, "//preload/index.js"),
-            // Security Note: These settings are required for the plugin/theme system
-            // to work properly. The app loads web.stremio.com and needs to:
-            // 1. Make cross-origin requests to local streaming server (webSecurity: false)
-            // 2. Access Node.js APIs for file operations (nodeIntegration: true)
-            webSecurity: false,
-            nodeIntegration: true,
+            preload: join(__dirname, "preload", "index.js"),
+            // Chromium renderer sandbox + Same-Origin Policy enabled.
+            // Cross-origin addon/loopback CORS and CSP are managed by core/WebSecurityPolicy.ts,
+            // and all filesystem/Node APIs live in main-process IPC handlers.
+            webSecurity: true,
+            nodeIntegration: false,
+            sandbox: true,
             contextIsolation: true,
             // Additional security hardening/performance settings
             allowRunningInsecureContent: false,
@@ -260,7 +263,12 @@ app.on("ready", async () => {
     transparencyEnabled = existsSync(transparencyFlagPath) || mpvEnabled;
     nativeResizeEnabled = process.platform !== "win32" || !transparencyEnabled;
 
+    // Install CSP + targeted CORS policy before any window loads content.
+    installWebSecurityPolicy(session.defaultSession);
+
     // setup IPC and create window immediately without blocking on StremioService.isProcessRunning().
+    setupPreloadBridge();
+    DiscordPresence.initIPC(() => mainWindow);
     setupPluginSettingsAPI();
     setupPluginAlertAPI();
     createWindow();

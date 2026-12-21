@@ -592,3 +592,183 @@ describe("H-8: Downloads SSRF, arbitrary folder IPC, and redirect header strippi
         }
     });
 });
+
+describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, and SLSA provenance", () => {
+    test("mainWindow and MiniPlayer both enable sandbox: true, nodeIntegration: false, webSecurity: true, contextIsolation: true", () => {
+        for (const rel of ["src/main.ts", "src/core/MiniPlayer.ts"]) {
+            const src = readFileSync(join(appRoot, rel), "utf8");
+            assert.match(src, /webSecurity:\s*true\b/, `${rel} must enable webSecurity: true`);
+            assert.match(src, /nodeIntegration:\s*false\b/, `${rel} must set nodeIntegration: false`);
+            assert.match(src, /sandbox:\s*true\b/, `${rel} must enable sandbox: true`);
+            assert.match(src, /contextIsolation:\s*true\b/, `${rel} must enable contextIsolation: true`);
+            assert.doesNotMatch(src, /webSecurity:\s*false\b/, `${rel} must never set webSecurity: false`);
+            assert.doesNotMatch(src, /nodeIntegration:\s*true\b/, `${rel} must never set nodeIntegration: true`);
+        }
+    });
+
+    test("WebSecurityPolicy enforces CSP on Vera origin and scopes CORS strictly to Vera-initiated requests", () => {
+        const policy = loadTsModule("src/core/WebSecurityPolicy.ts", {
+            "../constants": { URLS: { STREMIO_WEB: "https://vera-web-cxg.pages.dev/" } },
+        });
+        const appOrigin = "https://vera-web-cxg.pages.dev";
+
+        // 1. Main frame document on Vera's origin gets strict CSP
+        const docRes = policy.applyResponseSecurityHeaders({
+            url: "https://vera-web-cxg.pages.dev/",
+            method: "GET",
+            resourceType: "mainFrame",
+            statusCode: 200,
+            responseHeaders: { "content-type": ["text/html"] },
+        }, appOrigin);
+        assert.ok(docRes, "Expected CSP header injection on mainFrame");
+        const csp = docRes.responseHeaders["Content-Security-Policy"]?.[0] || "";
+        assert.match(csp, /object-src 'none'/);
+        assert.match(csp, /base-uri 'self'/);
+        assert.match(csp, /frame-ancestors 'none'/);
+        assert.match(csp, /script-src[^;]*https:\/\/vera-web-cxg\.pages\.dev/);
+
+        // 2. Vera-initiated request to local streaming server gets targeted CORS + PNA
+        const localRes = policy.applyResponseSecurityHeaders({
+            url: "http://127.0.0.1:11470/settings",
+            method: "GET",
+            resourceType: "xhr",
+            statusCode: 200,
+            initiator: appOrigin,
+            responseHeaders: { "content-type": ["application/json"] },
+        }, appOrigin);
+        assert.equal(localRes?.responseHeaders["Access-Control-Allow-Origin"]?.[0], appOrigin);
+        assert.equal(localRes?.responseHeaders["Access-Control-Allow-Private-Network"]?.[0], "true");
+
+        // 3. Vera-initiated OPTIONS preflight to an HTTPS addon reflects Access-Control-Request-Headers
+        const preflightRes = policy.applyResponseSecurityHeaders({
+            url: "https://addon.example/manifest.json",
+            method: "OPTIONS",
+            resourceType: "xhr",
+            statusCode: 204,
+            initiator: appOrigin,
+            requestedHeaders: "Content-Type, X-Vera-Sync",
+            responseHeaders: {},
+        }, appOrigin);
+        assert.equal(preflightRes?.responseHeaders["Access-Control-Allow-Origin"]?.[0], appOrigin);
+        assert.equal(preflightRes?.responseHeaders["Access-Control-Allow-Headers"]?.[0], "Content-Type, X-Vera-Sync");
+
+        // 4. Existing upstream Access-Control-Allow-Origin is preserved, not overwritten
+        const existingCors = policy.applyResponseSecurityHeaders({
+            url: "https://addon.example/catalog.json",
+            method: "GET",
+            resourceType: "xhr",
+            statusCode: 200,
+            initiator: appOrigin,
+            responseHeaders: { "access-control-allow-origin": ["*"] },
+        }, appOrigin);
+        assert.equal(existingCors, null, "Must not overwrite upstream ACAO header");
+
+        // 5. Third-party iframe (e.g. anime embed) MUST NOT get CORS bypass to localhost or external origins
+        const embedToLocal = policy.applyResponseSecurityHeaders({
+            url: "http://127.0.0.1:11470/settings",
+            method: "GET",
+            resourceType: "xhr",
+            statusCode: 200,
+            initiator: "https://megaplay.buzz",
+            responseHeaders: {},
+        }, appOrigin);
+        assert.equal(embedToLocal, null, "Third-party iframe must never get CORS access to local streaming server");
+
+        const embedToApi = policy.applyResponseSecurityHeaders({
+            url: "https://private.example/secret",
+            method: "GET",
+            resourceType: "xhr",
+            statusCode: 200,
+            initiator: "https://megaplay.buzz",
+            responseHeaders: {},
+        }, appOrigin);
+        assert.equal(embedToApi, null, "Third-party iframe must never get CORS access to external APIs");
+    });
+
+    test("bundled preload/index.js requires only 'electron', has no __dirname, and runs cleanly inside a strict sandbox", () => {
+        const bundlePath = join(appRoot, "dist/preload/index.js");
+        if (!existsSync(bundlePath)) return; // built by `npm run dist` (checked in CI/build)
+        const bundle = readFileSync(bundlePath, "utf8");
+
+        const reqs = [...new Set([...bundle.matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1]))];
+        assert.deepEqual(reqs, ["electron"], `Sandboxed preload must require only 'electron', found: ${reqs.join(", ")}`);
+        assert.equal(/\b__dirname\b/.test(bundle), false, "Sandboxed preload must not reference bare __dirname");
+
+        // Execute the actual preload bundle in a strict sandbox with NO fs/path/os/net/Buffer/__dirname
+        const exposed = {};
+        const executedScripts = [];
+        const listeners = new Map();
+        const mockElectron = {
+            contextBridge: { exposeInMainWorld(name, api) { exposed[name] = api; } },
+            webFrame: { executeJavaScript(code) { executedScripts.push(code); return Promise.resolve(); } },
+            ipcRenderer: {
+                sendSync(ch) {
+                    if (ch === "dxbi-mini-info") return null;
+                    if (ch === "dxbi-mpv-enabled") return false;
+                    if (ch === "dxbi-preload-desktop-bridge") return "window.__testBridgeLoaded = true;";
+                    return null;
+                },
+                send() {},
+                invoke: async () => null,
+                on(ch, fn) { listeners.set(ch, fn); },
+                removeListener() {},
+            },
+        };
+        const sandbox = {
+            require(id) {
+                if (id === "electron") return mockElectron;
+                throw new Error(`Disallowed require in sandboxed preload: ${id}`);
+            },
+            module: { exports: {} },
+            exports: {},
+            process: { platform: "win32", arch: "x64", type: "renderer", versions: { electron: "45.8.2" } },
+            console,
+            window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
+            document: { documentElement: { toggleAttribute() {} } },
+            localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+            location: { href: "https://vera-web-cxg.pages.dev/", hash: "#/" },
+            Event: class Event { constructor(t) { this.type = t; } },
+            CustomEvent: class CustomEvent { constructor(t, i) { this.type = t; this.detail = i?.detail; } },
+            EventTarget,
+            URL,
+            URLSearchParams,
+            Promise,
+            Map,
+            Set,
+            Error,
+            RegExp,
+            Date,
+            Math,
+            JSON,
+            Object,
+            Array,
+            String,
+            Number,
+            Boolean,
+            setTimeout,
+            clearTimeout,
+            setInterval,
+            clearInterval,
+            requestAnimationFrame: (fn) => fn(),
+        };
+        sandbox.globalThis = sandbox;
+        vm.runInNewContext(bundle, sandbox, { filename: bundlePath });
+
+        assert.ok(exposed.StremioEnhancedAPI, "Preload must expose StremioEnhancedAPI via contextBridge");
+        assert.equal(typeof exposed.StremioEnhancedAPI.applyTheme, "function");
+        assert.equal(typeof exposed.StremioEnhancedAPI.getSetting, "function");
+        assert.ok(
+            executedScripts.some((s) => s.includes("window.__testBridgeLoaded = true;") && s.includes("sourceURL=dxbi-desktop.js")),
+            "Preload must inject dxbi-desktop.js fetched via PRELOAD_DESKTOP_BRIDGE IPC",
+        );
+    });
+
+    test("build.yml attests SLSA build provenance with SHA-pinned actions/attest-build-provenance in publish job", () => {
+        const buildYml = readFileSync(join(appRoot, "..", ".github", "workflows", "build.yml"), "utf8");
+        assert.match(buildYml, /id-token:\s*write/);
+        assert.match(buildYml, /attestations:\s*write/);
+        assert.match(buildYml, /uses:\s*actions\/attest-build-provenance@[0-9a-f]{40}\b/);
+        assert.match(buildYml, /out\/Vera-Setup-x64\.exe/);
+        assert.match(buildYml, /out\/SHA256SUMS\.txt/);
+    });
+});

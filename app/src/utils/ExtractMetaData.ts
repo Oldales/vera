@@ -1,4 +1,3 @@
-import { closeSync, openSync, readFileSync, readSync } from "fs";
 import {
     MetaData,
     MetadataKey,
@@ -6,6 +5,13 @@ import {
     ALL_METADATA_KEYS,
 } from "../interfaces/MetaData";
 import logger from "./logger";
+
+function getFs(): typeof import("fs") {
+    const getBuiltin = (process as unknown as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule;
+    const mod = getBuiltin?.("fs") as typeof import("fs") | undefined;
+    if (!mod) throw new Error("fs module is only available in the main process");
+    return mod;
+}
 
 class ExtractMetaData {
     /**
@@ -52,19 +58,20 @@ class ExtractMetaData {
 
     public static extractMetadataFromFile(filePath: string): MetaData | null {
         try {
+            const fs = getFs();
             let fileContent = "";
             let bytesRead = 0;
-            const fd = openSync(filePath, "r");
+            const fd = fs.openSync(filePath, "r");
             try {
                 const buf = Buffer.allocUnsafe(4096);
-                bytesRead = readSync(fd, buf, 0, buf.length, 0);
+                bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
                 fileContent = buf.toString("utf8", 0, bytesRead);
             } finally {
-                closeSync(fd);
+                fs.closeSync(fd);
             }
             let metadata = this.parseMetadataFromContent(fileContent);
             if (!metadata && bytesRead >= 4096) {
-                metadata = this.parseMetadataFromContent(readFileSync(filePath, "utf8"));
+                metadata = this.parseMetadataFromContent(fs.readFileSync(filePath, "utf8"));
             }
             
             if (!metadata) {

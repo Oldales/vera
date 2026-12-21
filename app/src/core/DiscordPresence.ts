@@ -1,8 +1,12 @@
+import { connect } from 'net';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { ipcMain, type BrowserWindow } from 'electron';
 import { Client as DiscordClient } from '@xhayper/discord-rpc';
 import { getLogger } from '../utils/logger';
 import type { SetActivity } from '@xhayper/discord-rpc/dist/structures/ClientUser';
 import { StatusDisplayType } from '@xhayper/discord-rpc/dist/structures/ClientUser';
-import { DISCORD } from '../constants';
+import { DISCORD, IPC_CHANNELS } from '../constants';
 
 const ActivityType = { Playing: 0, Watching: 3 } as const;
 
@@ -10,6 +14,7 @@ class DiscordPresence {
     private static logger = getLogger("DiscordPresence");
     private static rpc: DiscordClient | null = null;
     private static enabled = false;
+    private static onReadyCallback: (() => void) | null = null;
 
     private static ready = false;
 
@@ -49,7 +54,7 @@ class DiscordPresence {
 
                 // show what's on screen now (not a fake hashchange: that also re-ran the page's
                 // own navigation handlers)
-                window.dispatchEvent(new Event('dxbi-discord-ready'));
+                this.onReadyCallback?.();
             });
 
             rpc.on('disconnected', () => {
@@ -220,6 +225,57 @@ class DiscordPresence {
         this.lastSent = newActivity;
         this.lastSentAt = Date.now();
         this._sendActivity(newActivity);
+    }
+
+    /** Check whether Discord's local IPC pipe/socket is listening (runs in main process). */
+    public static isDiscordRunning(): Promise<boolean> {
+        const places: string[] = [];
+        if (process.platform === "win32") {
+            for (let i = 0; i < 10; i++) places.push(`\\\\?\\pipe\\discord-ipc-${i}`);
+        } else {
+            const base = process.env.XDG_RUNTIME_DIR || process.env.TMPDIR || process.env.TMP || process.env.TEMP || tmpdir();
+            for (const dir of [base, join(base, "app", "com.discordapp.Discord"), join(base, "snap.discord"), join(base, ".flatpak", "dev.vencord.Vesktop", "xdg-run")]) {
+                for (let i = 0; i < 10; i++) places.push(join(dir, `discord-ipc-${i}`));
+            }
+        }
+        const one = (pipePath: string) => new Promise<boolean>((resolve) => {
+            const socket = connect(pipePath);
+            const done = (ok: boolean) => { socket.destroy(); resolve(ok); };
+            socket.once("connect", () => done(true));
+            socket.once("error", () => done(false));
+            setTimeout(() => done(false), 1500);
+        });
+        return Promise.all(places.map(one)).then((r) => r.some(Boolean));
+    }
+
+    /** Register main-process IPC handlers so the sandboxed renderer never needs net/discord-rpc. */
+    public static initIPC(getMain: () => BrowserWindow | null): void {
+        this.onReadyCallback = () => {
+            const win = getMain();
+            if (win && !win.isDestroyed()) win.webContents.send(IPC_CHANNELS.DISCORD_READY);
+        };
+        ipcMain.on(IPC_CHANNELS.DISCORD_AVAILABLE, (event) => {
+            event.returnValue = this.available();
+        });
+        ipcMain.handle(IPC_CHANNELS.DISCORD_RUNNING, () => this.isDiscordRunning());
+        ipcMain.on(IPC_CHANNELS.DISCORD_START, () => this.start());
+        ipcMain.on(IPC_CHANNELS.DISCORD_STOP, () => this.stop());
+        ipcMain.on(IPC_CHANNELS.DISCORD_SET_PLAYING, (_, details: unknown, state: unknown, startTs: unknown, endTs: unknown, imageKey: unknown) => {
+            if (typeof details !== "string" || typeof state !== "string" || typeof startTs !== "number") return;
+            this.setPlaying(details, state, startTs, typeof endTs === "number" ? endTs : undefined, typeof imageKey === "string" ? imageKey : undefined);
+        });
+        ipcMain.on(IPC_CHANNELS.DISCORD_SET_PAUSED, (_, details: unknown, state: unknown, imageKey: unknown) => {
+            if (typeof details !== "string" || typeof state !== "string") return;
+            this.setPaused(details, state, typeof imageKey === "string" ? imageKey : undefined);
+        });
+        ipcMain.on(IPC_CHANNELS.DISCORD_SET_EXPLORING, (_, details: unknown, imageKey: unknown) => {
+            if (typeof details !== "string") return;
+            this.setExploring(details, typeof imageKey === "string" ? imageKey : undefined);
+        });
+        ipcMain.on(IPC_CHANNELS.DISCORD_SET_MAIN_MENU, (_, menuName: unknown) => {
+            if (typeof menuName !== "string") return;
+            this.setMainMenu(menuName);
+        });
     }
 
     private static _sendActivity(newActivity: SetActivity): void {

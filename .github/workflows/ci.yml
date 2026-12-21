@@ -39,11 +39,15 @@ jobs:
         run: |
           npm test
           node vera/test/dxbi-tests.mjs
-      - name: Typecheck Desktop app
+      - name: Build, typecheck, and test Desktop app
         working-directory: app
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: |
           npm ci
+          npm run dist
           npx tsc --noEmit
+          node --test test/desktop-security.test.mjs
 
   android-tests:
     runs-on: ubuntu-latest

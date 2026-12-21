@@ -1,8 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame } from "electron";
-import { readFileSync } from "fs";
-import { join } from "path";
-import Updater from "../core/Updater";
-import DiscordPresence from "../core/DiscordPresence";
+import { updaterClient } from "./api/updaterClient";
+import { discordClient } from "./api/discordClient";
 import { discordTracker } from "./ui/discordTracker";
 import { offerDiscordPresence } from "./ui/discordOffer";
 import EmbeddedSubtitles from "../utils/EmbeddedSubtitles";
@@ -63,14 +61,17 @@ webFrame.executeJavaScript(`
 
 // Vera's bridge for the computer (vera/bridge/desktop-bridge.js, built into static/ by copyComponents.js): the
 // same DOCUMENT_START core event hub, reconnect sync and empty-addons retry the phone and TV run. It must be in
-// the page before Stremio's scripts are, so it's read here, not loaded with the plugin.
+// the page before Stremio's scripts are, so it's fetched via sync IPC from main (sandboxed preload has no fs).
 // (REV 189: the flag on the bundle's first line and the script named for its file, so an error's stack says
 // "dxbi-desktop.js:120" at the bundle's own line 120, which the problem log can keep)
-webFrame.executeJavaScript(
-    (isMini ? "window.__veraMiniPlayer = true; " : "") +
-    readFileSync(join(__dirname, "..", "..", "static", "dxbi-desktop.js"), "utf8") +
-    "\n//# sourceURL=dxbi-desktop.js\n",
-);
+const desktopBridgeSource = ipcRenderer.sendSync(IPC_CHANNELS.PRELOAD_DESKTOP_BRIDGE);
+if (typeof desktopBridgeSource === "string" && desktopBridgeSource) {
+    webFrame.executeJavaScript(
+        (isMini ? "window.__veraMiniPlayer = true; " : "") +
+        desktopBridgeSource +
+        "\n//# sourceURL=dxbi-desktop.js\n",
+    );
+}
 
 contextBridge.exposeInMainWorld('StremioEnhancedAPI', stremioEnhancedAPI);
 
@@ -90,8 +91,8 @@ window.addEventListener("load", () => {
     Helpers.patchReactDom();
     initializeUserSettings();
     reloadServer();
-    applyUserTheme();
-    loadEnabledPlugins();
+    void applyUserTheme().catch(console.error);
+    void loadEnabledPlugins().catch(console.error);
     // The window shows once dx.bi has had a frame to dress the page (main.ts)
     requestAnimationFrame(() => requestAnimationFrame(() => ipcRenderer.send(IPC_CHANNELS.UI_READY)));
 
@@ -121,16 +122,16 @@ window.addEventListener("load", () => {
         // The whole app updates itself where it can (Windows installer, Linux AppImage); elsewhere the popup
         void ipcRenderer.invoke(IPC_CHANNELS.AUTO_UPDATE_AVAILABLE).then((avail) => {
             if (avail) ipcRenderer.send(IPC_CHANNELS.AUTO_UPDATE_CHECK, false);
-            else Updater.checkForUpdates(false).catch(console.error);
+            else updaterClient.checkForUpdates(false).catch(console.error);
         }).catch((err) => {
             console.warn("[AutoUpdate] availability check failed:", err);
-            Updater.checkForUpdates(false).catch(console.error);
+            updaterClient.checkForUpdates(false).catch(console.error);
         });
     }
 
     // Discord RPC
     if (!isMini && localStorage.getItem(STORAGE_KEYS.DISCORD_RPC) === "true") {
-        DiscordPresence.start();
+        discordClient.start();
         discordTracker.init();
     }
     // Discord running and presence never chosen: offered once (it's off until someone turns it on)
@@ -138,12 +139,12 @@ window.addEventListener("load", () => {
     // mpv or VLC playing: the status follows them. Listened to even while presence is off, so
     // switching it on mid-session works without a restart (each handler checks it's on)
     if (!isMini) {
-        ipcRenderer.on(IPC_CHANNELS.EXTERNAL_PLAYER_POSITION, (_, { position, state }: { position: number, state: string}) => {
+        ipcRenderer.on(IPC_CHANNELS.EXTERNAL_PLAYER_POSITION, (_, { position, state }: { position: number, state: string }) => {
             if (localStorage.getItem(STORAGE_KEYS.DISCORD_RPC) !== "true") return;
             if (!discordTracker.lastPlayerState) return;
-            
+
             const { metaDetails, seriesInfoDetails } = discordTracker.lastPlayerState;
-            
+
             const now = Math.floor(Date.now() / 1000);
             const startTimestamp = now - Math.floor(position);
             const duration = parseRuntime(metaDetails.runtime);
@@ -151,22 +152,22 @@ window.addEventListener("load", () => {
 
             if (metaDetails.type === "series" && seriesInfoDetails) {
                 const isKitsu = metaDetails.id.startsWith("kitsu:");
-                const title = DiscordPresence.title(metaDetails.name, seriesInfoDetails.season, seriesInfoDetails.episode, isKitsu);
+                const title = discordClient.title(metaDetails.name, seriesInfoDetails.season, seriesInfoDetails.episode, isKitsu);
 
                 const ep = !isKitsu ? `S${seriesInfoDetails.season} E${seriesInfoDetails.episode}` : `E${seriesInfoDetails.episode}`;
 
                 if (state === "playing") {
-                    DiscordPresence.setPlaying(title, `Watching ${ep}`, startTimestamp, endTimestamp, metaDetails.poster);
+                    discordClient.setPlaying(title, `Watching ${ep}`, startTimestamp, endTimestamp, metaDetails.poster);
                 } else if (state == "paused") {
-                    DiscordPresence.setPaused(title, `Paused in ${ep}`, metaDetails.poster);
+                    discordClient.setPaused(title, `Paused in ${ep}`, metaDetails.poster);
                 }
 
             } else if (metaDetails.type === "movie") {
-                
+
                 if (state === "playing") {
-                    DiscordPresence.setPlaying(metaDetails.name, 'Watching', startTimestamp, endTimestamp, metaDetails.poster);
-                } else if (state === "paused") {
-                    DiscordPresence.setPaused(metaDetails.name, "Paused", metaDetails.poster);
+                    discordClient.setPlaying(metaDetails.name, 'Watching', startTimestamp, endTimestamp, metaDetails.poster);
+                } else if (state == "paused") {
+                    discordClient.setPaused(metaDetails.name, "Paused", metaDetails.poster);
                 }
             }
         });
@@ -176,7 +177,7 @@ window.addEventListener("load", () => {
             discordTracker._externalPlayerActive = false;
             discordTracker.lastPlayerState = null;
             discordTracker.handleNavigation();
-            DiscordPresence.setMainMenu("Home");
+            discordClient.setMainMenu("Home");
         });
     }
 

@@ -16,15 +16,15 @@ function copyFiles(srcDir, destDir) {
     if (!fs.existsSync(destDir)) {
         fs.mkdirSync(destDir, { recursive: true });
     }
-    
+
     const items = fs.readdirSync(srcDir);
-    
+
     items.forEach(item => {
         const srcPath = path.join(srcDir, item);
         const destPath = path.join(destDir, item);
-        
+
         const stat = fs.statSync(srcPath);
-        
+
         if (stat.isDirectory()) {
             copyFiles(srcPath, destPath);
         } else if (stat.isFile() && !srcPath.endsWith('.ts')) {
@@ -32,6 +32,20 @@ function copyFiles(srcDir, destDir) {
             console.log(`Copied: ${srcPath} to ${destPath}`);
         }
     });
+}
+
+// Collect component HTML templates for embedding into the sandboxed preload bundle
+function collectTemplates(dir, out = {}) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+            collectTemplates(full, out);
+        } else if (entry.isFile() && entry.name.endsWith('.html')) {
+            const key = entry.name.slice(0, -'.html'.length);
+            out[key] = fs.readFileSync(full, 'utf8');
+        }
+    }
+    return out;
 }
 
 // Copy the 'version' file from the root directory
@@ -45,7 +59,35 @@ if (fs.existsSync(versionFileSrc)) {
     console.log('No version file found in the root directory.');
 }
 
-const srcDir = 'src/components';
-const destDir = 'dist/components';
+const srcDir = path.join(__dirname, 'src', 'components');
+const destDir = path.join(__dirname, 'dist', 'components');
 
 copyFiles(srcDir, destDir);
+
+// Bundle preload/index.ts into a single self-contained file for Electron sandbox: true.
+// Using platform: 'browser' with only 'electron' external guarantees zero Node built-ins
+// (fs, path, os, net, child_process, crypto, etc.) can ever enter the sandboxed preload.
+const esbuild = (() => {
+    try {
+        return require(path.join(__dirname, '..', 'node_modules', 'esbuild'));
+    } catch {
+        return require('esbuild');
+    }
+})();
+
+const templates = collectTemplates(srcDir);
+esbuild.buildSync({
+    entryPoints: [path.join(__dirname, 'src', 'preload', 'index.ts')],
+    outfile: path.join(__dirname, 'dist', 'preload', 'index.js'),
+    bundle: true,
+    platform: 'browser',
+    format: 'cjs',
+    target: 'chrome130',
+    external: ['electron'],
+    sourcemap: true,
+    define: {
+        __VERA_TEMPLATES__: JSON.stringify(templates),
+        __dirname: '""',
+    },
+});
+console.log(`Bundled sandboxed preload: dist/preload/index.js (${Object.keys(templates).length} embedded templates)`);

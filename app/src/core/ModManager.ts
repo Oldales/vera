@@ -19,6 +19,36 @@ class ModManager {
         return readFileSync(pluginPath, "utf-8");
     }
 
+    public static getThemeContent(themeName: string): { css: string; meta: MetaData | null } | null {
+        const themePath = resolveContainedPath(Properties.themesPath, themeName);
+        if (!themePath || !existsSync(themePath)) return null;
+        const css = readFileSync(themePath, "utf-8");
+        const meta = ExtractMetaData.extractMetadataFromText(css);
+        return { css, meta };
+    }
+
+    public static listInstalledThemesWithMeta(): Array<{ fileName: string; meta: MetaData | null }> {
+        const dirPath = Properties.themesPath;
+        if (!existsSync(dirPath)) return [];
+        return readdirSync(dirPath)
+            .filter(f => f.endsWith(FILE_EXTENSIONS.THEME) && statSync(join(dirPath, f)).isFile())
+            .map(fileName => ({
+                fileName,
+                meta: ExtractMetaData.extractMetadataFromFile(join(dirPath, fileName)),
+            }));
+    }
+
+    public static listInstalledPluginsWithMeta(): Array<{ fileName: string; meta: MetaData | null }> {
+        const dirPath = Properties.pluginsPath;
+        if (!existsSync(dirPath)) return [];
+        return readdirSync(dirPath)
+            .filter(f => f.endsWith(FILE_EXTENSIONS.PLUGIN) && statSync(join(dirPath, f)).isFile())
+            .map(fileName => ({
+                fileName,
+                meta: ExtractMetaData.extractMetadataFromFile(join(dirPath, fileName)),
+            }));
+    }
+
     public static getInstalledThemes(): string[] {
         const dirPath = Properties.themesPath;
         if (!existsSync(dirPath)) return [];

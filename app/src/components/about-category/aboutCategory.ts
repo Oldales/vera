@@ -1,5 +1,5 @@
 import TemplateCache from '../../utils/templateCache';
-import { escapeHtml } from '../../utils/Security';
+import { escapeHtml } from '../../utils/WebSecurity';
 import { VALID_RENDERERS } from '../../interfaces/RendererTypes';
 import { VALID_EXTERNAL_PLAYERS, type ExternalPlayer } from '../../interfaces/ExternalPlayerTypes';
 

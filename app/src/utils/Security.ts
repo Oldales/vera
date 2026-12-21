@@ -1,67 +1,19 @@
 import { basename, isAbsolute, resolve, sep } from "path";
+import {
+    CONTROL_CHARS_RE,
+    escapeHtml,
+    isSafeFilename as isSafeFilenameBase,
+    isSafeHttpUrl,
+    isSafeMediaUrl,
+    sanitizeDomId,
+    sanitizeHttpsUrl,
+} from "./WebSecurity";
 
-const HTML_ESCAPE_MAP: Record<string, string> = {
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-};
-
-const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
-
-/** Escape untrusted text for safe insertion into HTML text nodes and quoted attributes. */
-export function escapeHtml(value: unknown): string {
-    return String(value ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
-}
-
-/** Validate and normalize an HTTPS-only URL. Rejects control characters and non-https schemes. */
-export function sanitizeHttpsUrl(raw: unknown): string | null {
-    if (typeof raw !== "string") return null;
-    const trimmed = raw.trim();
-    if (!trimmed || CONTROL_CHARS_RE.test(trimmed)) return null;
-    try {
-        const parsed = new URL(trimmed);
-        if (parsed.protocol !== "https:") return null;
-        return parsed.toString();
-    } catch {
-        return null;
-    }
-}
-
-/** Validate an HTTP or HTTPS URL (rejecting control characters, leading dashes, and other schemes). */
-export function isSafeHttpUrl(raw: unknown): raw is string {
-    if (typeof raw !== "string") return false;
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("-") || CONTROL_CHARS_RE.test(trimmed)) return false;
-    try {
-        const parsed = new URL(trimmed);
-        return parsed.protocol === "http:" || parsed.protocol === "https:";
-    } catch {
-        return false;
-    }
-}
-
-/** Validate an HTTP, HTTPS, or file URL (for mpv media/subtitle/audio commands). */
-export function isSafeMediaUrl(raw: unknown): raw is string {
-    if (typeof raw !== "string") return false;
-    if (!raw || raw.startsWith("-") || CONTROL_CHARS_RE.test(raw)) return false;
-    try {
-        const parsed = new URL(raw);
-        return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "file:";
-    } catch {
-        return false;
-    }
-}
+export { escapeHtml, isSafeHttpUrl, isSafeMediaUrl, sanitizeDomId, sanitizeHttpsUrl };
 
 /** Strict single-segment filename validator (no slashes, "..", NUL, control chars, or drive letters). */
 export function isSafeFilename(name: unknown): name is string {
-    if (typeof name !== "string") return false;
-    if (!name || name.length > 255) return false;
-    if (name === "." || name === "..") return false;
-    if (CONTROL_CHARS_RE.test(name)) return false;
-    if (/[\\/:\0]/.test(name) || name.includes("..")) return false;
-    return basename(name) === name;
+    return isSafeFilenameBase(name) && basename(name) === name;
 }
 
 /** Resolve a filename strictly within baseDir, preventing path traversal. */
@@ -102,10 +54,4 @@ export function validateArchiveEntries(entries: string[]): void {
             throw new Error(`Unsafe archive entry (path traversal): ${entry}`);
         }
     }
-}
-
-/** Sanitize a string for safe use as a DOM element ID suffix. */
-export function sanitizeDomId(raw: unknown): string {
-    const cleaned = String(raw ?? "").replace(/[^a-zA-Z0-9_-]/g, "_");
-    return cleaned || "id";
 }

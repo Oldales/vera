@@ -1,10 +1,8 @@
 import { ipcRenderer } from "electron";
-import ModManager from "../../../core/ModManager";
+import { modClient } from "../../api/modClient";
 import { settingsBuilder } from "../settings/settingsBuilder";
-import Properties from "../../../core/Properties";
 import helpers from '../../../utils/Helpers';
-import { openOutside } from "../../../utils/SafeLinks";
-import { sanitizeHttpsUrl } from "../../../utils/Security";
+import { sanitizeHttpsUrl } from "../../../utils/WebSecurity";
 import { getLogger } from "../../../utils/logger";
 import { STORAGE_KEYS, SELECTORS, CLASSES, FILE_EXTENSIONS } from "../../../constants";
 import { settingsAPI, shareableKeyNames } from "../../api/settings";
@@ -15,10 +13,10 @@ import PluginSettingSchema from "../../../interfaces/PluginSettingSchema";
 const logger = getLogger("ModController");
 
 export const modController = {
-    loadPlugin: (pluginName: string): void => {
+    loadPlugin: async (pluginName: string): Promise<void> => {
         if (document.getElementById(pluginName)) return;
 
-        const pluginContent = ModManager.getPluginContent(pluginName);
+        const pluginContent = await modClient.getPluginContent(pluginName);
         if (!pluginContent) {
             logger.error(`Plugin file not found or empty: ${pluginName}`);
             return;
@@ -72,7 +70,7 @@ export const modController = {
     },
 
     removeModUI: (fileName: string, type: "plugin" | "theme"): void => {
-        ModManager.deleteModFile(fileName, type);
+        void modClient.deleteModFile(fileName, type);
 
         if (type === "plugin") {
             let enabledPlugins = JSON.parse(localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS) || "[]");
@@ -98,7 +96,7 @@ export const modController = {
                     if (!pluginName) return;
 
                     if (pluginCheckboxes[i].classList.contains(CLASSES.CHECKED)) {
-                        modController.loadPlugin(pluginName);
+                        void modController.loadPlugin(pluginName);
                     } else {
                         modController.unloadPlugin(pluginName);
                         settingsAPI.clearRegisteredSettings(pluginName.split(FILE_EXTENSIONS.PLUGIN)[0])
@@ -196,13 +194,13 @@ export const modController = {
 
     bindFolderButtons: (): void => {
         helpers.waitForElm("#openthemesfolderBtn").then(() => {
-            document.getElementById("openthemesfolderBtn")?.addEventListener("click", () => 
-                ModManager.openFolder(Properties.themesPath));
+            document.getElementById("openthemesfolderBtn")?.addEventListener("click", () =>
+                void modClient.openFolder("themes"));
         });
 
         helpers.waitForElm("#openpluginsfolderBtn").then(() => {
-            document.getElementById("openpluginsfolderBtn")?.addEventListener("click", () => 
-                ModManager.openFolder(Properties.pluginsPath));
+            document.getElementById("openpluginsfolderBtn")?.addEventListener("click", () =>
+                void modClient.openFolder("plugins"));
         });
     },
         
@@ -229,7 +227,7 @@ export const modController = {
     },
     
     checkForItemUpdatesUI: async (itemFile: string): Promise<void> => {
-        const updateData = await ModManager.checkUpdateData(itemFile);
+        const updateData = await modClient.checkUpdateData(itemFile);
         if (!updateData) return;
 
         const type = itemFile.endsWith(FILE_EXTENSIONS.THEME) ? "theme" : "plugin";
@@ -250,14 +248,14 @@ export const modController = {
                     );
 
                     if (result === 0) {
-                        modController._applyUpdate(type, itemFile, updateData.newContent!, updateData.newMetaData!);
+                        await modController._applyUpdate(type, itemFile, updateData.newContent!, updateData.newMetaData!);
                     } else if (result === 2) {
                         const safeUpdateUrl = sanitizeHttpsUrl(updateData.updateUrl);
-                        if (safeUpdateUrl) openOutside(safeUpdateUrl);
+                        if (safeUpdateUrl) void modClient.openExternalHttps(safeUpdateUrl);
                         else logger.warn(`Refusing to open non-HTTPS update URL for ${itemFile}`);
                     }
                 } else {
-                    modController._applyUpdate(type, itemFile, updateData.newContent!, updateData.newMetaData!);
+                    await modController._applyUpdate(type, itemFile, updateData.newContent!, updateData.newMetaData!);
                 }
             });
         }
@@ -287,8 +285,8 @@ export const modController = {
         container.appendChild(paragraph);
     },
 
-    _applyUpdate: (type: "plugin" | "theme", itemFile: string, newContent: string, newMetaData: any): void => {
-        ModManager.saveModFile(itemFile, type, newContent);
+    _applyUpdate: async (type: "plugin" | "theme", itemFile: string, newContent: string, newMetaData: any): Promise<void> => {
+        await modClient.saveModFile(itemFile, type, newContent);
         settingsBuilder.removeItem(itemFile);
         settingsBuilder.addItem(type, itemFile, newMetaData);
         logger.info("Update successful!");
