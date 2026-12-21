@@ -856,7 +856,7 @@ fun VeraFilmPage(
                 )
             }
             item(key = "trailersRow", contentType = "trailersRow") {
-                LazyRow(itemMod, contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap + VeraSpace.hair)) {
+                LazyRow(itemMod, contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.md)) {
                     items(videos, key = { it.key }, contentType = { "trailer" }) { v ->
                         Column(
                             Modifier

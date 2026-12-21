@@ -105,7 +105,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             syncServerActive = syncInfo.optString("active").orEmpty()
         }
     }
-    // (this profile's 18+ opt-in, the same one Search's Moods sheet has: null while unknown and on kids profiles,
+    // (this viewer's 18+ opt-in; custom moods' per-mood 18+ switch depends on this being on: null while unknown and on kids viewers,
     // which can't turn it on, so the switch isn't shown there)
     var adultOn by remember(viewer) { mutableStateOf<Boolean?>(null) }
     var adultSaving by remember(viewer) { mutableStateOf(false) }
