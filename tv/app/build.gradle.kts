@@ -388,7 +388,7 @@ dependencies {
     "mobileImplementation"("androidx.navigation:navigation-compose:2.8.5")
     // Vera (REV 123): Share your setup's QR code (ZXing's encoder, drawn by Compose) and scanning someone's (Google
     // Play services' code scanner: its own camera screen, so Vera asks for no camera permission)
-    "mobileImplementation"("com.google.zxing:core:3.5.3")
+    "mobileImplementation"("com.google.zxing:core:3.5.4")
     "mobileImplementation"("com.google.android.gms:play-services-code-scanner:16.1.0")
     // the frosted tab bar: what's behind it, blurred (Android 12 and later; a tint before that)
     "mobileImplementation"("dev.chrisbanes.haze:haze:1.1.1")
