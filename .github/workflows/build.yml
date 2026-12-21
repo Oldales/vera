@@ -359,6 +359,7 @@ jobs:
   publish:
     needs: [check, test, android-tests, build, android-mobile, android-tv, ios]
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
     steps:

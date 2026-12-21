@@ -29,7 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +53,7 @@ import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.Gutter
 import com.notdxbi.dxbi.tv.phone.ui.VeraHeading
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiAppearance
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiBodySize
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiCatalog
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiStageArt
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiStagePhysics
@@ -68,7 +69,36 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 
-private val CUSTOMIZER_TABS = listOf("Body", "Flame", "Eyes", "Smile", "Accessory")
+private enum class LumiSlot(val label: String) {
+    Colour("Body"), Size("Size"), Head("Headwear"), Sides("Ears & wings"),
+    Specs("Eyewear"), Flame("Flame"), Eyes("Eyes"), Smile("Smile");
+
+    // Crop the selected part in the row. The stage above always shows the complete look.
+    fun samples(look: LumiAppearance): List<Pair<String, LumiAppearance>> {
+        val bare = LumiAppearance(bodyId = look.bodyId, sizeId = look.sizeId, flameId = look.flameId)
+        return when (this) {
+            Colour -> LumiCatalog.BODIES.map { it.label to bare.copy(bodyId = it.id) }
+            Size -> LumiBodySize.entries.map { it.label to bare.copy(sizeId = it.id) }
+            Flame -> LumiCatalog.FLAMES.map { it.label to bare.copy(flameId = it.id) }
+            Eyes -> LumiCatalog.EYES.map { it.label to bare.copy(eyeId = it.id) }
+            Smile -> LumiCatalog.SMILES.map { it.label to bare.copy(smileId = it.id) }
+            Head -> LumiCatalog.ACCESSORIES.map { it.label to bare.copy(accessoryId = it.id) }
+            Sides -> LumiCatalog.EARS.map { it.label to bare.copy(earsId = it.id) }
+            Specs -> LumiCatalog.EYEWEAR.map { it.label to bare.copy(eyewearId = it.id) }
+        }
+    }
+
+    fun applyTo(look: LumiAppearance, sample: LumiAppearance) = when (this) {
+        Colour -> look.copy(bodyId = sample.bodyId)
+        Size -> look.copy(sizeId = sample.sizeId)
+        Flame -> look.copy(flameId = sample.flameId)
+        Eyes -> look.copy(eyeId = sample.eyeId)
+        Smile -> look.copy(smileId = sample.smileId)
+        Head -> look.withHeadwear(sample.accessoryId)
+        Sides -> look.withEars(sample.earsId)
+        Specs -> look.copy(eyewearId = sample.eyewearId)
+    }
+}
 
 /**
  * Interactive Projection Darkroom customizer for Lumi (Settings -> Look & sound -> Customize Lumi).
@@ -85,7 +115,7 @@ internal fun LumiCustomizerSheet(
     val startScreenStyle by VeraLook.startScreenStyle
     val previewClassic = startScreenStyle == "lumi"
     val previewSpiral = startScreenStyle == "lumi_spiral"
-    var activeTab by remember { mutableIntStateOf(0) }
+    var activeTab by remember { mutableStateOf(LumiSlot.Colour) }
     val previewPhysics = remember(previewClassic, previewSpiral) {
         LumiStagePhysics(flareMode = !previewClassic && !previewSpiral, spiralMode = previewSpiral).apply {
             // Start settled so the user immediately sees Lumi clearly while editing, and can tap Replay anytime
@@ -95,7 +125,7 @@ internal fun LumiCustomizerSheet(
 
     // Replay the preview when the viewer changes the light palette.
     LaunchedEffect(appearance.flameId) {
-        if (!calm && activeTab == 1) {
+        if (!calm && activeTab == LumiSlot.Flame) {
             previewPhysics.replayIntro()
         }
     }
@@ -279,8 +309,8 @@ internal fun LumiCustomizerSheet(
                 horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                items(CUSTOMIZER_TABS.indices.toList()) { idx ->
-                    val isSel = activeTab == idx
+                items(LumiSlot.entries) { slot ->
+                    val isSel = activeTab == slot
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -289,7 +319,7 @@ internal fun LumiCustomizerSheet(
                             .veraPress()
                             .clickable(role = Role.Tab) {
                                 VeraHaptics.tick(view)
-                                activeTab = idx
+                                activeTab = slot
                             }
                             .semantics { selected = isSel },
                     ) {
@@ -300,7 +330,7 @@ internal fun LumiCustomizerSheet(
                                 .padding(horizontal = VeraSpace.lg, vertical = VeraSpace.sm),
                         ) {
                             Text(
-                                CUSTOMIZER_TABS[idx],
+                                slot.label,
                                 color = if (isSel) VeraTokens.OnLight else Dx.Text,
                                 fontSize = 13.sp,
                                 fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
@@ -312,15 +342,11 @@ internal fun LumiCustomizerSheet(
 
             Spacer(Modifier.height(VeraSpace.lg))
 
-            // Keep each slot independent so glasses never obscure the eye options.
-            val options = when (activeTab) {
-                0 -> LumiCatalog.BODIES.map { it.label to LumiAppearance(bodyId = it.id) }
-                1 -> LumiCatalog.FLAMES.map { it.label to LumiAppearance(flameId = it.id) }
-                2 -> LumiCatalog.EYES.map { it.label to LumiAppearance(bodyId = appearance.bodyId, eyeId = it.id) }
-                3 -> LumiCatalog.SMILES.map { it.label to LumiAppearance(bodyId = appearance.bodyId, smileId = it.id) }
-                else -> LumiCatalog.ACCESSORIES.map { it.label to LumiAppearance(
-                    bodyId = appearance.bodyId, flameId = appearance.flameId, accessoryId = it.id,
-                ) }
+            val options = activeTab.samples(appearance)
+            val sampleWidth = when (activeTab) {
+                LumiSlot.Size -> 56.dp
+                LumiSlot.Head, LumiSlot.Sides -> 94.dp
+                else -> 64.dp
             }
             key(activeTab) {
                 LazyRow(
@@ -328,12 +354,13 @@ internal fun LumiCustomizerSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(options, key = { it.first }) { (label, sample) ->
-                        val choice = when (activeTab) {
-                            0 -> appearance.copy(bodyId = sample.bodyId)
-                            1 -> appearance.copy(flameId = sample.flameId)
-                            2 -> appearance.copy(eyeId = sample.eyeId)
-                            3 -> appearance.copy(smileId = sample.smileId)
-                            else -> appearance.copy(accessoryId = sample.accessoryId)
+                        val choice = activeTab.applyTo(appearance, sample)
+                        val replaced = when {
+                            activeTab == LumiSlot.Head && choice.earsId != appearance.earsId ->
+                                LumiCatalog.earsOf(appearance.earsId).label
+                            activeTab == LumiSlot.Sides && choice.accessoryId != appearance.accessoryId ->
+                                appearance.accessory.label
+                            else -> null
                         }
                         val picked = choice == appearance
                         val shape = RoundedCornerShape(VeraRadius.Control)
@@ -351,12 +378,20 @@ internal fun LumiCustomizerSheet(
                                 .semantics { selected = picked }
                                 .padding(horizontal = 6.dp, vertical = 7.dp),
                         ) {
-                            Box(Modifier.size(64.dp, 46.dp).clip(RoundedCornerShape(8.dp)).lumiSample(sample, activeTab))
+                            Box(
+                                Modifier.size(sampleWidth, 46.dp)
+                                    .clip(RoundedCornerShape(8.dp)).lumiSample(sample, activeTab),
+                            )
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 label, color = if (picked) Dx.Text else Dx.Muted,
                                 fontSize = 12.sp, fontWeight = FontWeight.Medium,
                                 maxLines = 1,
+                            )
+                            // Reserve one caption line so the sheet stays still across tabs and selections.
+                            Text(
+                                replaced?.let { "Replaces $it" }.orEmpty(),
+                                color = VeraTokens.TextSecondary, fontSize = 11.sp, maxLines = 1,
                             )
                         }
                     }
@@ -369,17 +404,19 @@ internal fun LumiCustomizerSheet(
 }
 
 /** Static crops of the stage artwork. No physics, frame loop or touch listener per option. */
-private fun Modifier.lumiSample(sample: LumiAppearance, slot: Int) = drawWithCache {
+private fun Modifier.lumiSample(sample: LumiAppearance, slot: LumiSlot) = drawWithCache {
     val cx = size.width / 2f
     val width = when (slot) {
-        2 -> size.width * 1.34f
-        3 -> size.width * 2.6f
-        4 -> size.width * 0.77f // leave headroom for the halo rays
+        LumiSlot.Eyes -> size.width * 1.34f
+        LumiSlot.Smile -> size.width * 2.6f
+        LumiSlot.Head, LumiSlot.Sides -> minOf(size.width * 0.63f, size.height * 0.86f)
+        LumiSlot.Colour -> size.width * 0.80f
+        LumiSlot.Size -> size.width * 0.84f
         else -> size.width * 0.94f
     }
     val baseline = when (slot) {
-        2 -> size.height / 2f + 33f * width / 136f
-        3 -> size.height / 2f + 24f * width / 136f
+        LumiSlot.Eyes -> size.height / 2f + 33f * width / 136f
+        LumiSlot.Smile -> size.height / 2f + 24f * width / 136f
         else -> size.height - 2.dp.toPx()
     }
     val art = LumiStageArt(sample, width, cx, size.height, density, baseLine = baseline)
@@ -390,7 +427,7 @@ private fun Modifier.lumiSample(sample: LumiAppearance, slot: Int) = drawWithCac
     }
     onDrawBehind {
         val canvas = drawContext.canvas.nativeCanvas
-        if (slot == 1) {
+        if (slot == LumiSlot.Flame) {
             val save = canvas.save()
             canvas.translate(cx, size.height / 2f)
             val scale = size.height / 86f
@@ -400,9 +437,8 @@ private fun Modifier.lumiSample(sample: LumiAppearance, slot: Int) = drawWithCac
             canvas.restoreToCount(save)
         } else {
             art.drawBody(canvas, starPop = 0f, clock = 0f, calm = true)
-            art.drawFace(canvas, blink = 0f, happy = false, showEyes = slot != 3)
+            art.drawFace(canvas, blink = 0f, happy = false, showEyes = slot != LumiSlot.Smile)
             if (!art.simpleSmile) art.drawSmile(canvas, false)
-            if (sample.accessoryId == "glasses") art.drawGlasses(canvas)
             val u = width / 320f
             for ((center, clip) in eyes) {
                 drawLumiModularEye(
@@ -411,6 +447,7 @@ private fun Modifier.lumiSample(sample: LumiAppearance, slot: Int) = drawWithCac
                     scratch = scratch, overheadRim = false,
                 )
             }
+            if (sample.hasGlasses) art.drawGlasses(canvas)
         }
     }
 }

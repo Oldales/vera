@@ -47,7 +47,10 @@ import kotlin.math.sin
  * Pure and allocation-free: [pose] fills a reused [Pose]. Positions are artwork units (LumiArtwork:
  * the body is 136 wide) from the bottom centre of Lumi at rest, y down, so the stage only scales them.
  */
-internal class LumiSpiralChoreo(private val hat: LumiAccessoryPreset = LumiCatalog.accessoryOf(null)) {
+internal class LumiSpiralChoreo(
+    private val hat: LumiAccessoryPreset = LumiCatalog.accessoryOf(null),
+    private val bodySize: LumiBodySize = LumiBodySize.DEFAULT,
+) {
     companion object {
         const val CYCLE_MS = 4800f
 
@@ -118,6 +121,8 @@ internal class LumiSpiralChoreo(private val hat: LumiAccessoryPreset = LumiCatal
         var leanDeg = 0f
         var bend = 0f
         var flick = 0f
+        var hopMs = -1f
+        var hopStrength = 1f
         var hatMotion = 0f
         var clearance = 0f
         var faceY = 0f
@@ -200,7 +205,8 @@ internal class LumiSpiralChoreo(private val hat: LumiAccessoryPreset = LumiCatal
     }
 
     private fun body(t: Float, rest: Float, out: Pose, extraSY: Float = 1f) {
-        sampleSpiralHop(t, out)
+        sampleSpiralHop(t, out, bodySize)
+        if (rest == 1f) out.hopMs = -1f
         val keep = 1f - rest
         val catch = pulse(t, HOME - 30f, HOME + 50f, HOME + 80f, HOME + 300f)
         val joy = pulse(t, HOME + 90f, HOME + 220f, HOME + 560f, HOME + 720f)
@@ -218,6 +224,7 @@ internal class LumiSpiralChoreo(private val hat: LumiAccessoryPreset = LumiCatal
         out.bend = (out.bend + 4f * catch) * keep
         out.wickDy = (out.wickDy + 1.84f * catch) * keep
         out.flick *= keep
+        out.hopStrength = keep
         out.hatMotion = (out.hatMotion + catchMotion(t)) * keep
         out.tipAlpha = lerp((1f - ease(t, 350f, 490f) + ease(t, HOME - 40f, HOME + 160f)).coerceIn(0f, 1f), 1f, rest)
         out.joy = joy * keep
@@ -280,7 +287,10 @@ internal class LumiSpiralChoreo(private val hat: LumiAccessoryPreset = LumiCatal
 }
 
 /** Sheet 10 at 53% cheeks and 35% firmness. Rows run from 150 to 1250 ms. */
-internal fun sampleSpiralHop(t: Float, out: LumiSpiralChoreo.Pose) {
+internal fun sampleSpiralHop(t: Float, out: LumiSpiralChoreo.Pose, bodySize: LumiBodySize = LumiBodySize.DEFAULT) {
+    out.hopMs = t
+    out.hopStrength = 1f
+    val spiralHopFrames = bodySize.frames
     val frame = ((t - 150f) / 10f).coerceIn(0f, 110f)
     val i = frame.toInt().coerceAtMost(109)
     val part = frame - i
@@ -321,7 +331,9 @@ fun VeraLumiSpiralStage(
     val frameTick = remember { mutableLongStateOf(0L) }
     // Live body hit box [cx, topY, rx, ry] and the title-safe top limit, written while drawing.
     val hit = remember { FloatArray(5) }
-    val choreo = remember(appearance.accessoryId) { LumiSpiralChoreo(appearance.accessory) }
+    val choreo = remember(appearance.accessoryId, appearance.sizeId) {
+        LumiSpiralChoreo(appearance.accessory, appearance.bodySize)
+    }
     val pose = remember { LumiSpiralChoreo.Pose() }
 
     LaunchedEffect(calm, physics) {
@@ -552,7 +564,7 @@ fun VeraLumiSpiralStage(
                                         val faceDx = gazeX * 7f * unitPx
                                         val faceDy = (gazeY * 5f + pose.faceY) * unitPx
                                         val faceC = Offset(cx, art.eyeY)
-                                        translate(left = faceDx, top = faceDy) {
+                                        translate(left = faceDx, top = appearance.faceOffsetY(faceDy, art.unit)) {
                                             rotate(degrees = -pose.leanDeg * 0.27f, pivot = faceC) {
                                                 art.drawFacePose(
                                                     drawContext.canvas.nativeCanvas, pose.cheeks, lids, joy, pose.wonder * (1f - joy),
@@ -598,7 +610,7 @@ fun VeraLumiSpiralStage(
                                                         strokeWidth = lidStrokeW * 0.8f, cap = StrokeCap.Round,
                                                     )
                                                 }
-                                                if (appearance.accessoryId == "glasses") {
+                                                if (appearance.hasGlasses) {
                                                     art.drawGlasses(drawContext.canvas.nativeCanvas)
                                                 }
                                                 if (!art.simpleSmile) {

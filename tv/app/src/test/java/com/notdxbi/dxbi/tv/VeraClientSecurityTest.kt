@@ -297,21 +297,31 @@ class VeraClientSecurityTest {
     @Test
     fun signingCertificateVerificationEnforcesMatchAndReleasePin() {
         val pinned = Updates.VERA_PINNED_CERT_SHA256
+        val betaPinned = Updates.VERA_BETA_PINNED_CERT_SHA256
         val other = "1".repeat(64)
 
-        // Release build on Oldales/vera: must match both installed cert and pinned Vera cert
-        assertTrue(Updates.isTrustedSigningCerts(setOf(pinned), setOf(pinned), isDebugBuild = false, updateRepo = "Oldales/vera"))
-        assertFalse(Updates.isTrustedSigningCerts(setOf(other), setOf(pinned), isDebugBuild = false, updateRepo = "Oldales/vera"))
-        assertFalse(Updates.isTrustedSigningCerts(setOf(other), setOf(other), isDebugBuild = false, updateRepo = "Oldales/vera"))
-        assertFalse(Updates.isTrustedSigningCerts(emptySet(), setOf(pinned), isDebugBuild = false, updateRepo = "Oldales/vera"))
-        assertFalse(Updates.isTrustedSigningCerts(setOf(pinned), emptySet(), isDebugBuild = false, updateRepo = "Oldales/vera"))
+        assertTrue(pinned != betaPinned)
+
+        // Release build on Oldales/vera: must match both installed cert and pinned production Vera cert
+        assertTrue(Updates.isTrustedSigningCerts(setOf(pinned), setOf(pinned), isDebugBuild = false, updateRepo = "Oldales/vera", isBetaBuild = false))
+        assertFalse(Updates.isTrustedSigningCerts(setOf(betaPinned), setOf(betaPinned), isDebugBuild = false, updateRepo = "Oldales/vera", isBetaBuild = false))
+        assertFalse(Updates.isTrustedSigningCerts(setOf(other), setOf(pinned), isDebugBuild = false, updateRepo = "Oldales/vera", isBetaBuild = false))
+        assertFalse(Updates.isTrustedSigningCerts(setOf(other), setOf(other), isDebugBuild = false, updateRepo = "Oldales/vera", isBetaBuild = false))
+        assertFalse(Updates.isTrustedSigningCerts(emptySet(), setOf(pinned), isDebugBuild = false, updateRepo = "Oldales/vera", isBetaBuild = false))
+        assertFalse(Updates.isTrustedSigningCerts(setOf(pinned), emptySet(), isDebugBuild = false, updateRepo = "Oldales/vera", isBetaBuild = false))
+
+        // Beta build on Oldales/vera: must match both installed cert and pinned isolated Vera Beta cert
+        assertTrue(Updates.isTrustedSigningCerts(setOf(betaPinned), setOf(betaPinned), isDebugBuild = false, updateRepo = "Oldales/vera", isBetaBuild = true))
+        assertFalse(Updates.isTrustedSigningCerts(setOf(pinned), setOf(pinned), isDebugBuild = false, updateRepo = "Oldales/vera", isBetaBuild = true))
+        assertFalse(Updates.isTrustedSigningCerts(setOf(other), setOf(betaPinned), isDebugBuild = false, updateRepo = "Oldales/vera", isBetaBuild = true))
+        assertFalse(Updates.isTrustedSigningCerts(setOf(other), setOf(other), isDebugBuild = false, updateRepo = "Oldales/vera", isBetaBuild = true))
 
         // Debug build: allows matching debug cert, rejects mismatched cert
-        assertTrue(Updates.isTrustedSigningCerts(setOf(other), setOf(other), isDebugBuild = true, updateRepo = "Oldales/vera"))
-        assertFalse(Updates.isTrustedSigningCerts(setOf(pinned), setOf(other), isDebugBuild = true, updateRepo = "Oldales/vera"))
+        assertTrue(Updates.isTrustedSigningCerts(setOf(other), setOf(other), isDebugBuild = true, updateRepo = "Oldales/vera", isBetaBuild = false))
+        assertFalse(Updates.isTrustedSigningCerts(setOf(pinned), setOf(other), isDebugBuild = true, updateRepo = "Oldales/vera", isBetaBuild = false))
 
         // Fork release build: allows matching fork cert, rejects mismatched cert
-        assertTrue(Updates.isTrustedSigningCerts(setOf(other), setOf(other), isDebugBuild = false, updateRepo = "someone/fork"))
-        assertFalse(Updates.isTrustedSigningCerts(setOf(pinned), setOf(other), isDebugBuild = false, updateRepo = "someone/fork"))
+        assertTrue(Updates.isTrustedSigningCerts(setOf(other), setOf(other), isDebugBuild = false, updateRepo = "someone/fork", isBetaBuild = false))
+        assertFalse(Updates.isTrustedSigningCerts(setOf(pinned), setOf(other), isDebugBuild = false, updateRepo = "someone/fork", isBetaBuild = false))
     }
 }
