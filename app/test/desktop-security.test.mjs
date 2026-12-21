@@ -466,7 +466,7 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
             };
             await assert.rejects(() => ModManager.downloadMod("https://mods.example/swap.plugin.js", "plugin"), /unsafe filename/);
             assert.equal(readFileSync(join(root, "outside.txt"), "utf8"), "secret");
-            assert.equal(readdirSync(pluginsDir).some((f) => f.startsWith(".tmp-")), false, "temp download file must be cleaned up on failure");
+            assert.equal(readdirSync(pluginsDir).some((f) => f.startsWith(".vera-download-")), false, "temp download file must be cleaned up on failure");
             onFetch = null;
             fetchCalled = 0;
 

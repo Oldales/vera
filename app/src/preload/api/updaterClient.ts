@@ -53,7 +53,8 @@ function stageUpdateProblemLog(): void {
     } catch { /* never in the way of the updater */ }
 }
 
-async function downloadAndExecuteUpdate(btnElement: HTMLElement): Promise<void> {
+/** Returns true only once the verified update was downloaded and opened. */
+async function downloadAndExecuteUpdate(btnElement: HTMLElement): Promise<boolean> {
     try {
         btnElement.innerText = "Downloading...";
         btnElement.style.pointerEvents = "none";
@@ -64,10 +65,12 @@ async function downloadAndExecuteUpdate(btnElement: HTMLElement): Promise<void> 
 
         logger.info(`Verified download complete: ${filePath}`);
         btnElement.innerText = "Downloaded!";
+        return true;
     } catch (error) {
         logger.error(`Update failed: ${(error as Error).message}`);
         btnElement.innerText = "Download Failed";
         btnElement.style.pointerEvents = "auto";
+        return false;
     }
 }
 
@@ -106,8 +109,11 @@ export const updaterClient = {
                     });
                     const downloadBtn = document.getElementById("download-update");
                     downloadBtn?.addEventListener("click", () => {
-                        skipVersion(latestVersion);
-                        void downloadAndExecuteUpdate(downloadBtn);
+                        // Skip this version only after it really downloaded, so a failed
+                        // download is offered again at the next start.
+                        void downloadAndExecuteUpdate(downloadBtn).then((ok) => {
+                            if (ok) skipVersion(latestVersion);
+                        });
                     });
                 }
                 return true;

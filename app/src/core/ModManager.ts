@@ -100,7 +100,8 @@ class ModManager {
         // recheck containment and atomically rename onto the final path. On POSIX this eliminates
         // the symlink-following write TOCTOU; on Windows NTFS a narrow same-user race remains
         // between containment verification and replace-rename over a reparse point.
-        const tmpName = `.tmp-${randomBytes(8).toString("hex")}-${rawFilename}`;
+        // Fixed-length name ending in .tmp: a leftover after a crash never looks like an installed mod.
+        const tmpName = `.vera-download-${randomBytes(8).toString("hex")}.tmp`;
         const tmpPath = join(saveDir, tmpName);
         try {
             writeFileSync(tmpPath, buffer, { flag: "wx", mode: 0o600 });
