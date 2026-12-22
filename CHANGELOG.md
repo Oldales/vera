@@ -10,6 +10,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   behind it. Vera shows the title's own white logo when TMDB has one (needs a TMDB key). Otherwise a plain dark logo is
   painted white, one with letters in a second colour stays as it is (the red **Into the Spider-Verse**), and a solid dark
   box gives way to the title in white words. Logos you can already read keep their colours (`TitleLogoSpec.lean`).
+- **Poster colour fades all the way down Search (Android phone and tablet):** With **Poster colour** on **On every
+  screen**, the colour no longer stops in a hard line at the first mood when you scroll.
 
 ## 2.38.624
 
