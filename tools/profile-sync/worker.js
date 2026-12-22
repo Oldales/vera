@@ -1958,6 +1958,8 @@ async function keepLogs(request, env, account) {
 //   day      "YYYY-MM-DD" on this device's clock, as a line's day. Times are ms, durations whole seconds
 //   count    how often a film was finished, or how many episodes of a show were: a second time counts again. 0: only its
 //            time is known (begun and not finished, or an old total)
+//   episodes counted as different ones are those with another videoOf (below), never just another season and episode: a
+//            split's episode that the merged show doesn't have keeps its own numbers, and those can be another one's there
 //   estimated: true    some of it is from before the diary, an import or an old total, so the page says "about". Of a person:
 //            one of the titles is. Left out otherwise, as every "?" field
 //   order    equal ones in a list go by name, compared as plain text (a < b, not localeCompare), then by id
@@ -1996,7 +1998,8 @@ async function keepLogs(request, env, account) {
 //       again      [id]: films finished more than once, in any year, the last time in this one. Oldest last time first
 //     dropped      [{ ...title, last, seconds }] for a film, [{ ...title, last, watched, aired }] for a show, newest first, in
 //                  the year of its last line (last: that line's day). seconds: of that line only. watched: how many different
-//                  episodes were finished, in any year, the imports too, so one seen three times is one. aired: as in summary.js
+//                  episodes were finished, in any year, the imports too, so one seen three times is one, and no specials.
+//                  aired: as in summary.js
 //     Imports and old titles count in "all" only, and there in topTitles, people, genres and decades (and dropped's watched).
 //     Never in a year, the chart, a streak or habits.
 //   statsHistory({ before? })              before: next of the answer above it. HISTORY_ROWS rows at a time
@@ -2016,7 +2019,8 @@ async function keepLogs(request, env, account) {
 //     imported     [{ ...title, count, seconds }], the imports that no line covers, most seconds first. []: no banner. Not the
 //                  old titles: those are Vera's own, and Remove leaves them
 //     hidden       [title], the ids in statsHidden, by name, but none that another filter leaves out (api.js): an 18+ title's name
-//                  isn't here with 18+ off. Only the id is stored: one that nothing here knows has name "" and type "movie",
+//                  isn't here with 18+ off. One for each show, also when two of its ids are stored.
+//                  Only the id is stored: one that nothing here knows has name "" and type "movie",
 //                  because phone.veraKeep drops a title without a type and then it could never be shown again. A Kids viewer
 //                  doesn't get such a one: nothing can judge it
 //   statsStory({ year })
@@ -2047,7 +2051,10 @@ async function keepLogs(request, env, account) {
 //                                          that decade's films in "all", most seconds first
 //   statsDeleteLine({ ids })               lines, all or none. The page asks when its Undo has gone
 //   statsSetOpinion({ id, type, name, kind })                              kind: "like", "dislike", "clearLike", "clearDislike"
+//                                          For the whole merged show: a clear also takes a like made on its split (opinions.js)
 //   statsHide({ id, type, name, hidden }), statsDeleteAll(), statsRemoveImport()
+//                                          hidden true stores id. false takes out every stored id of that show (idsOf in
+//                                          series-merge.js): one can be of a split, hidden before it was known to be one
 //     { ok, reason? }                      reason: "off" (nothing here can do it), "full" (HIDDEN_TITLES), "failed"
 // Titles are only ever in topTitles, liked, dropped, rows, imported, hidden, titles, items and seen, so those are what
 // phone.veraKeep judges (VERA_LISTS). That is a second look: vera/stats/api.js filters every answer itself, on every target,
@@ -2123,6 +2130,8 @@ const veraDiaryContract = (() => {
   // Raw ids. There is no parser: title ids hold colons themselves ("kitsu:1").
   const video = (titleId, season, episode) =>
     (season == null || episode == null ? `${titleId}` : `${titleId}:${season}:${episode}`);
+  // Which film or episode a line is of. wireLine can leave its videoId out
+  const videoOf = (line) => line.videoId || video(line.titleId, line.season, line.episode);
   const rawSession = (device, start, titleId, season, episode) => `${device}:${start}:${video(titleId, season, episode)}`;
   const rawImport = (titleId, season, episode) => `import:${video(titleId, season, episode)}`;
   const rawLegacy = (titleId) => `legacy:${titleId}`;
@@ -2353,7 +2362,7 @@ const veraDiaryContract = (() => {
   return Object.freeze({
     VERSION: 1, PATH: "/diary", NUMBERS, SOURCES, OPINIONS, CLASSES, MARKERS, VIEWER_STATES, OPS, REJECT,
     WIRE_FIELDS, SERVER_TIMES, AFTER, SERVER_FIELDS, DEVICE_FIELDS, TOMBSTONE_FIELDS, UNSENT,
-    rawSession, rawImport, rawLegacy, rawOpinion, rawAgain, rawIdCandidates, opaqueId,
+    videoOf, rawSession, rawImport, rawLegacy, rawOpinion, rawAgain, rawIdCandidates, opaqueId,
     isTombstone, lineBytes, wireLine, validateLine, stamped, nextStamp, written, settled,
   });
 })();
@@ -2418,8 +2427,8 @@ const veraDiaryContract = (() => {
 //     is only its own: next to another row it counts for nothing but its opinion, or one that no server hears of would hide
 //     what the other devices show. The answer has the rows' rawId and no seq, unsent, local, rejected or madeUnder.
 //   overlaps(a, b, skew) -> boolean
-//     Same viewer, same video, and start..end overlap in server time (two devices, or a retry the join missed). A line's
-//     end is its start in server time + end - start.
+//     Same viewer, same video (veraDiaryContract.videoOf), and start..end overlap in server time (two devices, or a retry
+//     the join missed). A line's end is its start in server time + end - start.
 //   countOnce(lines, skew) -> lines
 //     The lines to count: overlapping playback of one video by one viewer counts once. Sorted by start, then one sweep
 //     that carries the latest end, because pairs alone miss A-B-C where only the neighbours touch.

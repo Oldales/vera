@@ -11,17 +11,23 @@
 //     the kept viewer's own library is still imported.
 //   imported(viewer) -> Promise<{ counted: line[], covered: line[] }>
 //     The imported lines, as they are stored: counted are those that no "vera" line covers (History's banner and its list),
-//     covered the others. Both empty: nothing imported, or removed. A line covers an import when both have the same video, or
-//     the import has none, after parts.series put them under one show (series-merge.js, asMerged).
+//     covered the others. Both empty: nothing imported, or removed. A line covers an import of its title when both have the same
+//     video (veraDiaryContract.videoOf), or the import has no videoId and no episode, after parts.series put them under one
+//     show (series-merge.js, asMerged).
 //   remove(viewer) -> Promise<boolean>                the estimated lines go; the marker stays
-//   legacyLines(viewer, days) -> line[]
+//   legacyLines(viewer, days) -> Promise<line[]>
 //     The old per-title totals (statsShare) as estimated lines, made while reading and never stored. Ids with a row
 //     tombstone are left out, and all titles of a device whose old stats began on the day of deletedAt or before it.
+//     The totals don't say what is 18+, so adult is (WatchDiarySpec, oldTitleClass) "adult" when a row of the title here or
+//     its details say so, else "clean" when one of those does, else "legacy": with 18+ off such a title is left out, though
+//     its days still count. Details of the last kind are looked up for a later answer (parts.metaFetch, why "import", without
+//     waiting for them) and what they say is kept in the store's meta, class:<titleId>. A lookup that failed says nothing.
 //   tombsForLine(line, last) -> rawId[]
 //     The estimated ids a deleted line covers, of any source: the import of its video and of its title (their rawAgain too),
 //     and with last (the title's last line) the old total. Of a split series also every import here that it covers under the
-//     merged show, and the import of the merged show's video. History deletes them together in one store.remove, the line's
-//     own raw id first, or the estimate would come back, here or on another device.
+//     merged show, and the import of the merged show's video. last is then the last line of the whole show, under any of its
+//     ids, and the old totals of all of them go (veraSeriesMerge.idsOf, and the merged show's id itself). History deletes them
+//     together in one store.remove, the line's own raw id first, or the estimate would come back, here or on another device.
 //     Totals leave out an import once a "vera" line covers its title or video; an old total is never covered by one, as it
 //     holds only days before the cutover.
 //   reset() -> void                                   account switch
@@ -30,7 +36,7 @@ export function createStatsImport(_host, _parts) {
     async importTitles() { return { added: 0, done: false }; },
     async imported(_viewer) { return { counted: [], covered: [] }; },
     async remove(_viewer) { return false; },
-    legacyLines(_viewer, _days) { return []; },
+    async legacyLines(_viewer, _days) { return []; },
     tombsForLine(_line, _last) { return []; },
     reset() {},
   };

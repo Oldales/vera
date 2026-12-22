@@ -28,6 +28,7 @@
 //                                and mark
 //             recent-fetches     when meta-fetch.js made its last lookups, so a reload can't start the minute over
 //             poster:<titleId>   the poster cache
+//             class:<titleId>    "clean" or "adult": what the details of a title with an old total said (import.js, legacyLines)
 //
 // THE ROWS OF ONE LINE
 // Two viewers that are merged stay two sets of rows here. The aliases say which are read together: the rows of one id whose

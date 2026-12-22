@@ -23645,6 +23645,8 @@ function veraLogText(kind, code, details) {
 //   day      "YYYY-MM-DD" on this device's clock, as a line's day. Times are ms, durations whole seconds
 //   count    how often a film was finished, or how many episodes of a show were: a second time counts again. 0: only its
 //            time is known (begun and not finished, or an old total)
+//   episodes counted as different ones are those with another videoOf (below), never just another season and episode: a
+//            split's episode that the merged show doesn't have keeps its own numbers, and those can be another one's there
 //   estimated: true    some of it is from before the diary, an import or an old total, so the page says "about". Of a person:
 //            one of the titles is. Left out otherwise, as every "?" field
 //   order    equal ones in a list go by name, compared as plain text (a < b, not localeCompare), then by id
@@ -23683,7 +23685,8 @@ function veraLogText(kind, code, details) {
 //       again      [id]: films finished more than once, in any year, the last time in this one. Oldest last time first
 //     dropped      [{ ...title, last, seconds }] for a film, [{ ...title, last, watched, aired }] for a show, newest first, in
 //                  the year of its last line (last: that line's day). seconds: of that line only. watched: how many different
-//                  episodes were finished, in any year, the imports too, so one seen three times is one. aired: as in summary.js
+//                  episodes were finished, in any year, the imports too, so one seen three times is one, and no specials.
+//                  aired: as in summary.js
 //     Imports and old titles count in "all" only, and there in topTitles, people, genres and decades (and dropped's watched).
 //     Never in a year, the chart, a streak or habits.
 //   statsHistory({ before? })              before: next of the answer above it. HISTORY_ROWS rows at a time
@@ -23703,7 +23706,8 @@ function veraLogText(kind, code, details) {
 //     imported     [{ ...title, count, seconds }], the imports that no line covers, most seconds first. []: no banner. Not the
 //                  old titles: those are Vera's own, and Remove leaves them
 //     hidden       [title], the ids in statsHidden, by name, but none that another filter leaves out (api.js): an 18+ title's name
-//                  isn't here with 18+ off. Only the id is stored: one that nothing here knows has name "" and type "movie",
+//                  isn't here with 18+ off. One for each show, also when two of its ids are stored.
+//                  Only the id is stored: one that nothing here knows has name "" and type "movie",
 //                  because phone.veraKeep drops a title without a type and then it could never be shown again. A Kids viewer
 //                  doesn't get such a one: nothing can judge it
 //   statsStory({ year })
@@ -23734,7 +23738,10 @@ function veraLogText(kind, code, details) {
 //                                          that decade's films in "all", most seconds first
 //   statsDeleteLine({ ids })               lines, all or none. The page asks when its Undo has gone
 //   statsSetOpinion({ id, type, name, kind })                              kind: "like", "dislike", "clearLike", "clearDislike"
+//                                          For the whole merged show: a clear also takes a like made on its split (opinions.js)
 //   statsHide({ id, type, name, hidden }), statsDeleteAll(), statsRemoveImport()
+//                                          hidden true stores id. false takes out every stored id of that show (idsOf in
+//                                          series-merge.js): one can be of a split, hidden before it was known to be one
 //     { ok, reason? }                      reason: "off" (nothing here can do it), "full" (HIDDEN_TITLES), "failed"
 // Titles are only ever in topTitles, liked, dropped, rows, imported, hidden, titles, items and seen, so those are what
 // phone.veraKeep judges (VERA_LISTS). That is a second look: vera/stats/api.js filters every answer itself, on every target,
@@ -23810,6 +23817,8 @@ const veraDiaryContract = (() => {
   // Raw ids. There is no parser: title ids hold colons themselves ("kitsu:1").
   const video = (titleId, season, episode) =>
     (season == null || episode == null ? `${titleId}` : `${titleId}:${season}:${episode}`);
+  // Which film or episode a line is of. wireLine can leave its videoId out
+  const videoOf = (line) => line.videoId || video(line.titleId, line.season, line.episode);
   const rawSession = (device, start, titleId, season, episode) => `${device}:${start}:${video(titleId, season, episode)}`;
   const rawImport = (titleId, season, episode) => `import:${video(titleId, season, episode)}`;
   const rawLegacy = (titleId) => `legacy:${titleId}`;
@@ -24040,7 +24049,7 @@ const veraDiaryContract = (() => {
   return Object.freeze({
     VERSION: 1, PATH: "/diary", NUMBERS, SOURCES, OPINIONS, CLASSES, MARKERS, VIEWER_STATES, OPS, REJECT,
     WIRE_FIELDS, SERVER_TIMES, AFTER, SERVER_FIELDS, DEVICE_FIELDS, TOMBSTONE_FIELDS, UNSENT,
-    rawSession, rawImport, rawLegacy, rawOpinion, rawAgain, rawIdCandidates, opaqueId,
+    videoOf, rawSession, rawImport, rawLegacy, rawOpinion, rawAgain, rawIdCandidates, opaqueId,
     isTombstone, lineBytes, wireLine, validateLine, stamped, nextStamp, written, settled,
   });
 })();
@@ -24105,8 +24114,8 @@ const veraDiaryContract = (() => {
 //     is only its own: next to another row it counts for nothing but its opinion, or one that no server hears of would hide
 //     what the other devices show. The answer has the rows' rawId and no seq, unsent, local, rejected or madeUnder.
 //   overlaps(a, b, skew) -> boolean
-//     Same viewer, same video, and start..end overlap in server time (two devices, or a retry the join missed). A line's
-//     end is its start in server time + end - start.
+//     Same viewer, same video (veraDiaryContract.videoOf), and start..end overlap in server time (two devices, or a retry
+//     the join missed). A line's end is its start in server time + end - start.
 //   countOnce(lines, skew) -> lines
 //     The lines to count: overlapping playback of one video by one viewer counts once. Sorted by start, then one sweep
 //     that carries the latest end, because pairs alone miss A-B-C where only the neighbours touch.
@@ -24148,6 +24157,7 @@ const veraDiaryMerge = Object.freeze({
 //                                and mark
 //             recent-fetches     when meta-fetch.js made its last lookups, so a reload can't start the minute over
 //             poster:<titleId>   the poster cache
+//             class:<titleId>    "clean" or "adult": what the details of a title with an old total said (import.js, legacyLines)
 //
 // THE ROWS OF ONE LINE
 // Two viewers that are merged stay two sets of rows here. The aliases say which are read together: the rows of one id whose
@@ -24800,7 +24810,8 @@ function createDiarySync(_host, _parts) {
 /* VERA:BEGIN vera/stats/engine */
 /* VERA:SUBMODULE vera/stats/series-merge.js */
 // Split series, the pure rule: a JS port of tv/app/src/main/java/com/notdxbi/dxbi/tv/ranking/VeraSeriesMerge.kt
-// (SeriesMergeSpec.lean). STUB: Stream S writes it, all but asMerged and shown; until then no show is a split of another.
+// (SeriesMergeSpec.lean). STUB: Stream S writes it, all but asMerged, shown and idsOf; until then no show is a split of
+// another.
 //
 //   showOf(meta, id) -> { id, name, startYear, eps: [{ id, season, episode, day, title }] }
 //   judge(split, parent) -> verdict | null
@@ -24812,20 +24823,24 @@ function createDiarySync(_host, _parts) {
 //   parentVideoFor(verdict, videoId) -> string
 //   asMerged(row, verdict) -> row
 //     A copy of a line or an opinion as the merged show's: its id and name, and the video, season and episode it is there. An
-//     episode the map doesn't have keeps its own three, so it still counts as another one. Its own id (a line's) stays.
+//     episode the map doesn't have keeps its own three, so it still counts as another one. A line that lost its videoId
+//     (wireLine) gets the one it had, or it would be taken for the merged show's own season 1. Its own id (a line's) stays.
 //   shown(rows, known, refused) -> rows
 //     Lines, imports, old titles or opinions for one viewer, splits merged. A row is out when refused(id, type, row) is true for
 //     its own id or for the merged show's (WatchDiarySpec, refused_under_either_id): a Hide from stats made before the show was
 //     known to be a split has the one, a later one the other. known: series-merge-client.js.
+//   idsOf(ids, id, known) -> ids
+//     Those of ids that are the show `id` is, as itself or as a split of it. An answer only has the merged show's id, and
+//     what was saved can have any of them. To show a show again all of them go from statsHidden (WatchDiarySpec, shown_again).
 // The answers must equal the Kotlin rule's on the shared fixtures. Lines are never rewritten: a merge is read-time only.
 const veraSeriesMerge = (() => {
   const idKey = (row) => (row.titleId ? "titleId" : "id"); // an opinion has only an id
   const asMerged = (row, verdict) => {
-    const videoId = row.videoId && verdict.map?.[row.videoId];
-    const at = videoId && /:(\d+):(\d+)$/.exec(videoId);
+    const id = row[idKey(row)], own = veraDiaryContract.videoOf({ ...row, titleId: id }), there = verdict.map?.[own];
+    const at = there && /:(\d+):(\d+)$/.exec(there);
     return {
       ...row, [idKey(row)]: verdict.parentId, name: verdict.parentName || row.name,
-      ...(videoId ? { videoId } : {}), ...(at ? { season: Number(at[1]), episode: Number(at[2]) } : {}),
+      ...(own === id ? {} : { videoId: there || own }), ...(at ? { season: Number(at[1]), episode: Number(at[2]) } : {}),
     };
   };
   const shown = (rows, known, refused) => rows.flatMap((row) => {
@@ -24835,6 +24850,10 @@ const veraSeriesMerge = (() => {
     if (!verdict || !verdict.parentId || verdict.parentId === id) return [row];
     return refused(verdict.parentId, row.type, row) ? [] : [asMerged(row, verdict)];
   });
+  const idsOf = (ids, id, known) => {
+    const showId = (x) => known(x)?.parentId || x;
+    return ids.filter((x) => showId(x) === showId(id));
+  };
   return Object.freeze({
     showOf(_meta, id) { return { id, name: "", startYear: null, eps: [] }; },
     judge(_split, _parent) { return null; },
@@ -24843,6 +24862,7 @@ const veraSeriesMerge = (() => {
     parentVideoFor(_verdict, videoId) { return videoId; },
     asMerged,
     shown,
+    idsOf,
   });
 })();
 
@@ -24880,17 +24900,23 @@ function createSeriesMergeClient(_host, _parts) {
 //     the kept viewer's own library is still imported.
 //   imported(viewer) -> Promise<{ counted: line[], covered: line[] }>
 //     The imported lines, as they are stored: counted are those that no "vera" line covers (History's banner and its list),
-//     covered the others. Both empty: nothing imported, or removed. A line covers an import when both have the same video, or
-//     the import has none, after parts.series put them under one show (series-merge.js, asMerged).
+//     covered the others. Both empty: nothing imported, or removed. A line covers an import of its title when both have the same
+//     video (veraDiaryContract.videoOf), or the import has no videoId and no episode, after parts.series put them under one
+//     show (series-merge.js, asMerged).
 //   remove(viewer) -> Promise<boolean>                the estimated lines go; the marker stays
-//   legacyLines(viewer, days) -> line[]
+//   legacyLines(viewer, days) -> Promise<line[]>
 //     The old per-title totals (statsShare) as estimated lines, made while reading and never stored. Ids with a row
 //     tombstone are left out, and all titles of a device whose old stats began on the day of deletedAt or before it.
+//     The totals don't say what is 18+, so adult is (WatchDiarySpec, oldTitleClass) "adult" when a row of the title here or
+//     its details say so, else "clean" when one of those does, else "legacy": with 18+ off such a title is left out, though
+//     its days still count. Details of the last kind are looked up for a later answer (parts.metaFetch, why "import", without
+//     waiting for them) and what they say is kept in the store's meta, class:<titleId>. A lookup that failed says nothing.
 //   tombsForLine(line, last) -> rawId[]
 //     The estimated ids a deleted line covers, of any source: the import of its video and of its title (their rawAgain too),
 //     and with last (the title's last line) the old total. Of a split series also every import here that it covers under the
-//     merged show, and the import of the merged show's video. History deletes them together in one store.remove, the line's
-//     own raw id first, or the estimate would come back, here or on another device.
+//     merged show, and the import of the merged show's video. last is then the last line of the whole show, under any of its
+//     ids, and the old totals of all of them go (veraSeriesMerge.idsOf, and the merged show's id itself). History deletes them
+//     together in one store.remove, the line's own raw id first, or the estimate would come back, here or on another device.
 //     Totals leave out an import once a "vera" line covers its title or video; an old total is never covered by one, as it
 //     holds only days before the cutover.
 //   reset() -> void                                   account switch
@@ -24899,7 +24925,7 @@ function createStatsImport(_host, _parts) {
     async importTitles() { return { added: 0, done: false }; },
     async imported(_viewer) { return { counted: [], covered: [] }; },
     async remove(_viewer) { return false; },
-    legacyLines(_viewer, _days) { return []; },
+    async legacyLines(_viewer, _days) { return []; },
     tombsForLine(_line, _last) { return []; },
     reset() {},
   };
@@ -24931,7 +24957,8 @@ function createStatsLists(_host, _parts) {
 //     A film: no line and no import of it is finished, covered or not, and its latest line ended more than GAVE_UP_MS ago
 //     (WatchDiarySpec, filmDropped).
 //     A show: its latest line ended DROPPED_MS ago or longer, and it has fewer watched episodes than aired ones. Watched:
-//     the different ones that a line or an import finished, covered or not.
+//     the different ones (contract.js, episodes) that a line or an import finished, covered or not, but no specials (season
+//     0), as aired has none. A split's episode that the merged show doesn't have counts: at worst a show isn't called dropped.
 // input, shared with history.js and story.js. api.js puts every row through shown (series-merge.js) first, so the rows of a
 // split series have the merged show's id, name and episodes already, and no build looks for splits itself:
 //   lines        this viewer's lines, tombstones out, already filtered (Kids, hidden titles, statsHidden, 18+ off):
@@ -24944,8 +24971,8 @@ function createStatsLists(_host, _parts) {
 //   imports      [line], the imported ones that no "vera" line covers (imported in import.js). Each is one film or episode
 //   covered      [line], the imported ones that a "vera" line does cover. Only dropped and the labels look at them: they add
 //                no time and no count anywhere
-//   opinions     [{ id, type, name, opinion, opinionAt }] of the titles' own rows and of lines, clears too, filtered alike. So
-//                one opinion is mostly in here twice, with one opinionAt
+//   opinions     [{ id, type, name, opinion, opinionAt, adult }] of the titles' own rows and of lines, clears too, filtered
+//                alike: adult is the class of the row it is on. So one opinion is mostly in here twice, with one opinionAt
 //   aired        { showId: episodes that came out at least DROPPED_MS ago }, no specials, of a merged show all of them. A show
 //                that isn't in it isn't judged
 //   now, year (a number or "all"), weekStart
@@ -25018,6 +25045,11 @@ function createStatsStory(_host, _parts) {
 //   set({ viewer, id, type, kind }) -> Promise<{ ok, reason? }>
 //     A change made in History: through veraSearch.noteForYouSignal, and straight to the diary for an opinion the 60-day
 //     signal has forgotten. Only "tt…" ids can have one.
+//     id is the merged show's for a split series, and the opinion that History shows is the newest over all of its ids
+//     (veraSeriesMerge.idsOf over the diary's). So it is that one the change is compared with, not the one saved under id. A
+//     like or dislike is written on id's own row and the show's latest line. A clear goes to the signal and to the own row
+//     of every id that has an opinion, on that row or on a line, and to the latest line, all with one stamp: on id alone
+//     nothing would be written, and a like made on the split would stay (WatchDiarySpec, clearShow).
 //   copyOnce(viewer) -> Promise<void>
 //     The first launch: opinions still in the signal go on the titles' own rows, once per viewer (MARKERS.OPINIONS).
 function createStatsOpinions(_host, _parts) {
@@ -25041,10 +25073,14 @@ function createStatsOpinions(_host, _parts) {
 //
 // What the builds get: lines, imports, covered imports, old titles and opinions each go through
 // veraSeriesMerge.shown(rows, parts.series.known, refused) first, once parts.series.load() is done. refused(id, type, row) is
-// true for an id in statsHidden, for one that restrict.verdict refuses, and with 18+ off for a row whose class isn't "clean".
+// true for an id in statsHidden, for one that restrict.verdict refuses, and with 18+ off for a row whose class (adult, which
+// all five kinds of row have) isn't "clean". A missing one isn't.
 // A show that known() says undefined about is its own show in this answer; resolve() looks it up for a later one.
 // statsHistory's hidden goes through the same filter, only without statsHidden. It has names, and phone.veraKeep can't tell an
-// 18+ one: with 18+ off a title is left out when any row of it has another class than "clean".
+// 18+ one: with 18+ off a title is left out when any row of it has another class than "clean". Its name is only ever one that
+// such a row has. After shown a show that was hidden under two ids is one entry.
+// statsHide and statsSetOpinion get the id of an answer, so the merged show's, while statsHidden and the diary have the ids
+// things were saved under: veraSeriesMerge.idsOf finds those.
 function createVeraStats(host) {
   const parts = {};
   parts.store = createDiaryStore(host, parts);

@@ -7,7 +7,8 @@
 //     A film: no line and no import of it is finished, covered or not, and its latest line ended more than GAVE_UP_MS ago
 //     (WatchDiarySpec, filmDropped).
 //     A show: its latest line ended DROPPED_MS ago or longer, and it has fewer watched episodes than aired ones. Watched:
-//     the different ones that a line or an import finished, covered or not.
+//     the different ones (contract.js, episodes) that a line or an import finished, covered or not, but no specials (season
+//     0), as aired has none. A split's episode that the merged show doesn't have counts: at worst a show isn't called dropped.
 // input, shared with history.js and story.js. api.js puts every row through shown (series-merge.js) first, so the rows of a
 // split series have the merged show's id, name and episodes already, and no build looks for splits itself:
 //   lines        this viewer's lines, tombstones out, already filtered (Kids, hidden titles, statsHidden, 18+ off):
@@ -20,8 +21,8 @@
 //   imports      [line], the imported ones that no "vera" line covers (imported in import.js). Each is one film or episode
 //   covered      [line], the imported ones that a "vera" line does cover. Only dropped and the labels look at them: they add
 //                no time and no count anywhere
-//   opinions     [{ id, type, name, opinion, opinionAt }] of the titles' own rows and of lines, clears too, filtered alike. So
-//                one opinion is mostly in here twice, with one opinionAt
+//   opinions     [{ id, type, name, opinion, opinionAt, adult }] of the titles' own rows and of lines, clears too, filtered
+//                alike: adult is the class of the row it is on. So one opinion is mostly in here twice, with one opinionAt
 //   aired        { showId: episodes that came out at least DROPPED_MS ago }, no specials, of a merged show all of them. A show
 //                that isn't in it isn't judged
 //   now, year (a number or "all"), weekStart

@@ -23,10 +23,14 @@ import { createDiarySync } from "./sync.js";
 //
 // What the builds get: lines, imports, covered imports, old titles and opinions each go through
 // veraSeriesMerge.shown(rows, parts.series.known, refused) first, once parts.series.load() is done. refused(id, type, row) is
-// true for an id in statsHidden, for one that restrict.verdict refuses, and with 18+ off for a row whose class isn't "clean".
+// true for an id in statsHidden, for one that restrict.verdict refuses, and with 18+ off for a row whose class (adult, which
+// all five kinds of row have) isn't "clean". A missing one isn't.
 // A show that known() says undefined about is its own show in this answer; resolve() looks it up for a later one.
 // statsHistory's hidden goes through the same filter, only without statsHidden. It has names, and phone.veraKeep can't tell an
-// 18+ one: with 18+ off a title is left out when any row of it has another class than "clean".
+// 18+ one: with 18+ off a title is left out when any row of it has another class than "clean". Its name is only ever one that
+// such a row has. After shown a show that was hidden under two ids is one entry.
+// statsHide and statsSetOpinion get the id of an answer, so the merged show's, while statsHidden and the diary have the ids
+// things were saved under: veraSeriesMerge.idsOf finds those.
 export function createVeraStats(host) {
   const parts = {};
   parts.store = createDiaryStore(host, parts);

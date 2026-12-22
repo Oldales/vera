@@ -57,8 +57,8 @@
 //     is only its own: next to another row it counts for nothing but its opinion, or one that no server hears of would hide
 //     what the other devices show. The answer has the rows' rawId and no seq, unsent, local, rejected or madeUnder.
 //   overlaps(a, b, skew) -> boolean
-//     Same viewer, same video, and start..end overlap in server time (two devices, or a retry the join missed). A line's
-//     end is its start in server time + end - start.
+//     Same viewer, same video (veraDiaryContract.videoOf), and start..end overlap in server time (two devices, or a retry
+//     the join missed). A line's end is its start in server time + end - start.
 //   countOnce(lines, skew) -> lines
 //     The lines to count: overlapping playback of one video by one viewer counts once. Sorted by start, then one sweep
 //     that carries the latest end, because pairs alone miss A-B-C where only the neighbours touch.

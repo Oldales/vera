@@ -16,6 +16,11 @@
 //   set({ viewer, id, type, kind }) -> Promise<{ ok, reason? }>
 //     A change made in History: through veraSearch.noteForYouSignal, and straight to the diary for an opinion the 60-day
 //     signal has forgotten. Only "tt…" ids can have one.
+//     id is the merged show's for a split series, and the opinion that History shows is the newest over all of its ids
+//     (veraSeriesMerge.idsOf over the diary's). So it is that one the change is compared with, not the one saved under id. A
+//     like or dislike is written on id's own row and the show's latest line. A clear goes to the signal and to the own row
+//     of every id that has an opinion, on that row or on a line, and to the latest line, all with one stamp: on id alone
+//     nothing would be written, and a like made on the split would stay (WatchDiarySpec, clearShow).
 //   copyOnce(viewer) -> Promise<void>
 //     The first launch: opinions still in the signal go on the titles' own rows, once per viewer (MARKERS.OPINIONS).
 export function createStatsOpinions(_host, _parts) {

@@ -168,6 +168,8 @@ describe("the diary's line", () => {
     };
     assert.deepEqual(raws, { vera: `ab12:${T}:tt0386676:2:3`, estimated: "import:kitsu:1", opinion: "opinion:tt0386676" });
     assert.equal(contract.rawLegacy("tt1"), "legacy:tt1");
+    const videos = [LINE, { ...LINE, videoId: undefined }, { titleId: "tt1" }, { titleId: "kitsu:1", videoId: "kitsu:1:9", season: 1, episode: 2 }].map(contract.videoOf);
+    assert.deepEqual(videos, ["tt0386676:2:3", "tt0386676:2:3", "tt1", "kitsu:1:9"], "a line's video, also without its videoId");
     const id = await contract.opaqueId("salt", raws.vera);
     assert.equal(id, createHash("sha256").update(`salt${raws.vera}`).digest("hex"));
     assert.notEqual(id, await contract.opaqueId("", raws.vera));

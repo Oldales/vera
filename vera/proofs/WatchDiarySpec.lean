@@ -1120,6 +1120,11 @@ example : showDropped 40000000 [(1, 100), (2, 40000000)] [] [⟨1, 9, 1, 1000, 4
 example : showDropped 40000000 [(1, 100), (2, 100)] [2] [⟨1, 9, 1, 1000, 1400, 400, false⟩] = true ∧
     showDropped 40000000 [(1, 100), (2, 100)] [1, 2] [⟨1, 9, 1, 1000, 1400, 400, false⟩] = false := by decide
 
+/-- The app only has how many episodes came out, not which. A special (5) isn't one of them, so counted as watched it hides
+    the episode that is left. -/
+example : let ls : List Line := [⟨1, 9, 1, 1000, 1400, 400, true⟩, ⟨2, 9, 5, 1000, 1400, 400, true⟩]
+    showDropped 40000000 [(1, 100), (2, 100)] [] ls = true ∧ ¬ ls.length < 2 ∧ (ls.filter (·.video ≠ 5)).length < 2 := by decide
+
 theorem recent_line_not_dropped (now : Nat) (eps : List Ep) (seen : List Nat) (ls : List Line) (l : Line) (hl : l ∈ ls)
     (h : now < l.stop + month) : showDropped now eps seen ls = false := by
   have : ls.all (fun l => decide (l.stop + month ≤ now)) = false := by
@@ -1661,6 +1666,45 @@ theorem refused_under_either_id (refused : List Nat) (merged : Nat → Nat) (l :
 example : ([9] : List Nat).contains oneLine.title = false ∧
     keepSplit [9] (fun t => if t = 7 then 9 else t) oneLine = false := by decide
 
+/-- Showing a show again takes every stored id of it out (`idsOf`). -/
+def showAgain (merged : Nat → Nat) (show_ : Nat) (hidden : List Nat) : List Nat := hidden.filter fun h => merged h != show_
+
+theorem shown_again (merged : Nat → Nat) (show_ : Nat) (hidden : List Nat) (l : Line) (hl : merged l.title = show_)
+    (hs : merged show_ = show_) : keepSplit (showAgain merged show_ hidden) merged l = true := by
+  simp [keepSplit, showAgain, hl, hs]
+
+theorem others_stay_hidden (merged : Nat → Nat) (show_ : Nat) (hidden : List Nat) (h : Nat) (hh : h ∈ hidden)
+    (hn : merged h ≠ show_) : h ∈ showAgain merged show_ hidden := by
+  simp [showAgain, hh, hn]
+
+/-- 7 was hidden before it was known to be a split of 9. The list offers 9; taking only that out leaves 7 hidden for good. -/
+example : let merged := fun t => if t = 7 then 9 else t
+    keepSplit (([7] : List Nat).filter (· ≠ 9)) merged oneLine = false ∧ keepSplit (showAgain merged 9 [7]) merged oneLine = true := by
+  decide
+
+/-- A clear is written on every id of the show that has an opinion. An id without one gets nothing, as before. -/
+def clearShow (c : Op) (ops : List (Option Op)) : List (Option Op) := ops.map fun o => o.map fun _ => c
+
+def showOpinion (ops : List (Option Op)) : Option Op := ops.foldl joinReg none
+
+/-- The like is on the split (7), and the row in History is the merged show's (9). Cleared there only, nothing is written. -/
+example : let ops := [some (⟨50, .like, 1⟩ : Op), none]
+    showOpinion (ops.take 1 ++ clearShow ⟨60, .clear, 1⟩ (ops.drop 1)) = some ⟨50, .like, 1⟩ ∧
+    showOpinion (clearShow ⟨60, .clear, 1⟩ ops) = some ⟨60, .clear, 1⟩ := by decide
+
+theorem cleared_show (c : Op) (ops : List (Option Op)) :
+    showOpinion (clearShow c ops) = none ∨ showOpinion (clearShow c ops) = some c := by
+  have : ∀ (os : List (Option Op)) (a : Option Op), a = none ∨ a = some c →
+      (clearShow c os).foldl joinReg a = none ∨ (clearShow c os).foldl joinReg a = some c := by
+    intro os
+    induction os with
+    | nil => intro a h; exact h
+    | cons o os ih =>
+      intro a h
+      apply ih
+      rcases h with h | h <;> cases o <;> simp [h, joinReg, pick_idem]
+  exact this ops none (Or.inl rfl)
+
 /-- Filtering a finished list instead leaves a hole: a hidden title at the top takes the only place. -/
 example : ((([3, 1, 2] : List Nat).take 1).filter (· ≠ 3), (([3, 1, 2] : List Nat).filter (· ≠ 3)).take 1) = ([], [1]) := by
   decide
@@ -1781,6 +1825,25 @@ def joinClass : Option Class → Option Class → Option Class
 theorem clean_only_if_all (a b : Option Class) :
     joinClass a b = some .clean ↔ (a = some .clean ∨ a = none) ∧ (b = some .clean ∨ b = none) ∧ ¬(a = none ∧ b = none) := by
   rcases a with _ | (_ | _ | _) <;> rcases b with _ | (_ | _ | _) <;> decide
+
+/-- An old total has no class of its own (`legacyLines`): 18+ when a row of its title is, else clean when a row or the
+    title's details say so, else not known, and then it is left out with 18+ off. -/
+def oldTitleClass (rows : List Class) (details : Option Class) : Class :=
+  if rows.contains .adult || details == some .adult then .adult
+  else if rows.contains .clean || details == some .clean then .clean
+  else .legacy
+
+theorem old_title_clean (rows : List Class) (details : Option Class) (h : oldTitleClass rows details = .clean) :
+    .adult ∉ rows ∧ details ≠ some .adult ∧ (.clean ∈ rows ∨ details = some .clean) := by
+  unfold oldTitleClass at h
+  split at h
+  · cases h
+  · split at h
+    · simp_all
+    · cases h
+
+example : oldTitleClass [] none = .legacy ∧ oldTitleClass [.clean, .adult] none = .adult ∧
+    oldTitleClass [.legacy] (some .clean) = .clean := by decide
 
 theorem joinClass_comm (a b : Option Class) : joinClass a b = joinClass b a := by
   rcases a with _ | (_ | _ | _) <;> rcases b with _ | (_ | _ | _) <;> rfl

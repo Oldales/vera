@@ -46,7 +46,7 @@ const imports = SAMPLE.imports.flatMap(([key, count, seconds], i) => Array.from(
 }));
 
 // Every opinion is on its line, and the newest one of a title on the title's own row too
-const given = lines.filter((l) => l.opinion).map((l) => ({ id: l.titleId, type: l.type, name: l.name, opinion: l.opinion, opinionAt: l.opinionAt }));
+const given = lines.filter((l) => l.opinion).map((l) => ({ id: l.titleId, type: l.type, name: l.name, opinion: l.opinion, opinionAt: l.opinionAt, adult: l.adult }));
 const opinions = [...given, ...new Map(given.map((o) => [o.id, o])).values()];
 
 export const statsInput = (year = 2026) => ({

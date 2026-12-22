@@ -33,7 +33,7 @@ const undated = (title, seconds, more = {}) => ({
 });
 // As api.js hands them over: once from the line, once from the title's own row
 const opinions = (title, ...given) => given.flatMap(([opinion, at]) => {
-  const one = { id: title.titleId, type: title.type, name: title.name, opinion, opinionAt: ms(at) };
+  const one = { id: title.titleId, type: title.type, name: title.name, opinion, opinionAt: ms(at), adult: "clean" };
   return [one, { ...one }];
 });
 const input = (more) => ({
@@ -149,6 +149,15 @@ describe("the stats' rules", () => {
     assert.deepEqual(stats({ ...diary, now: now - 1 }).dropped, []);
     assert.deepEqual(stats({ ...diary, year: 2025, aired: { tt1: 3 } }).dropped, [], "everything that came out was watched");
     assert.deepEqual(only(createStatsSummary({}, {}).dropped(input(diary)), "id"), [["tt2"], ["tt1"]], "every year together");
+  });
+
+  rule("summary", "an episode is the same one without its videoId, and a special isn't one of those that came out", () => {
+    const a = show("tt1", "A"), bare = (n) => { const { videoId, ...rest } = line(a, `2026-03-0${n}T20:00`, 600, episode(1)); return rest; };
+    const special = line(a, "2026-03-04T20:00", 600, { season: 0, episode: 1 });
+    const watched = (...lines) => only(stats({ lines, aired: { tt1: 2 } }).dropped, "id", "watched", "aired");
+    assert.deepEqual(watched(line(a, "2026-03-01T20:00", 600, episode(1)), bare(2)), [["tt1", 1, 2]]);
+    assert.deepEqual(watched(bare(1), special), [["tt1", 1, 2]]);
+    assert.deepEqual(watched(bare(1), line(a, "2026-03-02T20:00", 600, episode(2))), []);
   });
 
   rule("summary", "nothing is dropped that was watched to the end before Vera, also when a line covers that import", () => {
@@ -328,14 +337,18 @@ describe("a split series", () => {
   const lines = [
     line(split, "2026-03-01T20:00", 1200, episode(1)), line(whole, "2026-03-01T20:25", 1200, seventh(1)),
     line(split, "2026-03-01T20:50", 1200, episode(2)), line(split, "2026-03-01T21:15", 1200, episode(3)),
+    line(whole, "2026-03-01T21:40", 1200, episode(3)), // another one than tt7's third, with the same numbers
   ];
 
   test("its rows are the merged show's, with its episodes, and stay in the diary as they were", () => {
     const before = structuredClone(lines), merged = shown(lines);
     assert.deepEqual(only(merged, "titleId", "name", "videoId", "season", "episode"), [
       ["tt1", "Power Rangers", "tt1:7:1", 7, 1], ["tt1", "Power Rangers", "tt1:7:1", 7, 1], ["tt1", "Power Rangers", "tt1:7:2", 7, 2], ["tt1", "Power Rangers", "tt7:1:3", 1, 3],
+      ["tt1", "Power Rangers", "tt1:1:3", 1, 3],
     ]);
     assert.deepEqual([only(merged, "id", "start"), lines], [only(lines, "id", "start"), before]);
+    const bare = lines.map(({ videoId, ...rest }) => rest); // as wireLine can leave them
+    assert.deepEqual(shown(bare).map(contract.videoOf), merged.map((l) => l.videoId), "the same ones without a videoId");
     const other = [line(film("tt5", "Film"), "2026-03-02T20:00", 60), ...opinions(film("tt6", "Other"), ["like", "2026-03-02T21:00"])];
     assert.deepEqual(shown(other), other, "not a split, or not looked at yet");
     assert.deepEqual(shown(opinions(split, ["like", "2026-03-02T10:00"])), opinions(whole, ["like", "2026-03-02T10:00"]));
@@ -344,23 +357,40 @@ describe("a split series", () => {
 
   test("it is out when its own id is refused, or the merged show's", () => {
     const refuse = (...ids) => shown([...lines, ...opinions(split, ["like", "2026-03-02T10:00"])], (id) => ids.includes(id)).length;
-    assert.deepEqual([refuse(), refuse("tt1"), refuse("tt7"), refuse("tt5")], [6, 0, 1, 6]);
-    assert.deepEqual(only(shown(lines, (_id, _type, row) => row.episode === 2), "episode"), [[1], [1], [3]], "a row by its class");
+    assert.deepEqual([refuse(), refuse("tt1"), refuse("tt7"), refuse("tt5")], [7, 0, 2, 7]);
+    assert.deepEqual(only(shown(lines, (_id, _type, row) => row.episode === 2), "episode"), [[1], [1], [3], [3]], "one row by itself");
+  });
+
+  test("showing it again takes out every id it was hidden under", () => {
+    const hidden = ["tt7", "tt1", "tt5"], hiding = (ids) => shown(lines, (id) => ids.includes(id)).length;
+    const again = (id) => { const gone = veraSeriesMerge.idsOf(hidden, id, known); return hidden.filter((x) => !gone.includes(x)); };
+    assert.deepEqual([veraSeriesMerge.idsOf(hidden, "tt1", known), veraSeriesMerge.idsOf(hidden, "tt7", known)], [["tt7", "tt1"], ["tt7", "tt1"]]);
+    assert.deepEqual([again("tt1"), again("tt5")], [["tt5"], ["tt7", "tt1"]]);
+    assert.deepEqual([hiding(hidden), hiding(["tt7"]), hiding(again("tt1"))], [0, 2, 5]);
+  });
+
+  test("an opinion is judged by its own class, as the other rows are", () => {
+    const [clean, adult] = [film("tt5", "Film"), film("tt6", "Other")].map((t) => opinions(t, ["like", "2026-03-02T10:00"]));
+    const rows = [...clean, ...adult.map((o) => ({ ...o, adult: "adult" })), ...opinions(split, ["like", "2026-03-02T10:00"]).map((o) => ({ ...o, adult: "legacy" }))];
+    const notClean = (_id, _type, row) => row.adult !== "clean";
+    assert.deepEqual(shown(rows, notClean), clean);
+    assert.deepEqual(shown([{ ...clean[0], adult: undefined }], notClean), [], "a missing class isn't clean");
+    assert.deepEqual(only(shown(rows), "id", "adult"), [["tt5", "clean"], ["tt5", "clean"], ["tt6", "adult"], ["tt6", "adult"], ["tt1", "legacy"], ["tt1", "legacy"]]);
   });
 
   rule("summary", "it is one show in every list, and an episode seen under both ids is one", () => {
     const [imports, covered] = [[undated(whole, 900, seventh(4))], [undated(split, 900, episode(2))]].map((rows) => shown(rows));
     const given = shown([...opinions(split, ["dislike", "2026-03-02T10:00"]), ...opinions(whole, ["like", "2026-03-03T10:00"])]);
     const s = stats({ lines: shown(lines), imports, covered, opinions: given, aired: { tt1: 9 }, year: "all" });
-    assert.deepEqual(only(s.topTitles, "id", "name", "count", "seconds"), [["tt1", "Power Rangers", 5, 5700]]);
-    assert.deepEqual(s.habits.binge, { id: "tt1", day: "2026-03-01", episodes: 3, seconds: 4800 });
-    assert.deepEqual(only(s.dropped, "id", "watched", "aired"), [["tt1", 4, 9]]);
+    assert.deepEqual(only(s.topTitles, "id", "name", "count", "seconds"), [["tt1", "Power Rangers", 6, 6900]]);
+    assert.deepEqual(s.habits.binge, { id: "tt1", day: "2026-03-01", episodes: 4, seconds: 6000 });
+    assert.deepEqual(only(s.dropped, "id", "watched", "aired"), [["tt1", 5, 9]]);
     assert.deepEqual(only(s.liked, "id", "name"), [["tt1", "Power Rangers"]]);
   });
 
   rule("history", "it is one row a day, with the merged show's seasons and episodes", () => {
     const { rows } = createStatsHistory({}, {}).build(input({ lines: shown(lines) }), {});
-    assert.deepEqual(only(rows, "id", "name", "seconds"), [["tt1", "Power Rangers", 4800]]);
-    assert.deepEqual(only(rows[0].lines, "id", "season", "episode"), lines.map((l, i) => [l.id, ...[[7, 1], [7, 1], [7, 2], [1, 3]][i]]));
+    assert.deepEqual(only(rows, "id", "name", "seconds"), [["tt1", "Power Rangers", 6000]]);
+    assert.deepEqual(only(rows[0].lines, "id", "season", "episode"), lines.map((l, i) => [l.id, ...[[7, 1], [7, 1], [7, 2], [1, 3], [1, 3]][i]]));
   });
 });
