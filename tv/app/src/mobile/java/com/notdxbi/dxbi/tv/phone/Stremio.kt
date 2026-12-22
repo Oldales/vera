@@ -1539,6 +1539,23 @@ class Stremio(
         return VeraSavedAnswer(VeraPlayAnswer.read(res, playerLinksOnly = true), VeraPlayAnswer.foundOf(res))
     }
 
+    /** How subtitles start now for a download's file ([saved]: its stream), or null when the page can't say */
+    suspend fun veraSubtitleStart(saved: JSONObject, veraViewer: String?): JSONObject? {
+        if (!engine.ready.value) return null
+        val subtitles = saved.optJSONArray("subtitles") ?: JSONArray()
+        val languages = JSONArray((0 until subtitles.length()).map { subtitles.optJSONObject(it)?.optString("lang").orEmpty() })
+        val args = JSONObject().put("method", "phone.veraSubtitleStart").put("args", JSONArray().put(languages))
+        if (veraViewer != null) args.put("viewer", veraViewer)
+        return try {
+            engine.call("dx", args, 2_000) as? JSONObject
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("Vera", "A download starts its subtitles as it was saved: ${e.message}")
+            null
+        }
+    }
+
     /** P0-A: 18+ on now for [who] (the page's rules for that profile say so, and it's no kids profile); unknown is off */
     fun veraAdultOn(who: String?): Boolean {
         val r = rulesSnapshot.value

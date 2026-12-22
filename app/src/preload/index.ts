@@ -23,6 +23,7 @@ import { gpuRendererAPI } from "./api/gpuRenderer";
 import { externalPlayerAPI } from "./api/externalPlayer";
 import { miniPlayerAPI, miniPlayerInfo } from "./api/miniPlayer";
 import { downloadsAPI } from "./api/downloads";
+import { whatsNewAPI } from "./api/whatsNew";
 import { pluginLogger } from "./api/pluginLogger";
 import Helpers from "../utils/Helpers";
 import { mpvShellEnabled, installMpvShell } from "./mpvShell";
@@ -44,6 +45,7 @@ export const stremioEnhancedAPI = {
     ...externalPlayerAPI,
     ...miniPlayerAPI,
     ...downloadsAPI,
+    ...whatsNewAPI,
 };
 
 

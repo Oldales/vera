@@ -279,6 +279,7 @@ androidComponents {
                 repoDir.dir("vera/bridge"),
                 repoDir.dir("vera/core"),
                 repoDir.dir("vera/party"),
+                repoDir.dir("vera/notes"),
                 repoDir.file("vera/UPSTREAM"),
                 repoDir.file("vera/REV"),
                 repoDir.file("package.json"),

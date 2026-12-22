@@ -36,19 +36,17 @@ internal const val SUBTITLE_STYLE = "Subtitle style"
 
 internal val SECTIONS = listOf(
     Section("Look & sound", VeraUiIcons.Palette, "Theme, accent, poster colour, labels, loading screen, Lumi, app logo, tab bar, sounds",
-        Group(null, listOf("look.theme", "look.accent", "look.posterColour", "look.posterLabels", "look.rating", "look.startScreen", "go.lumiCustomise", "look.appIcon", "look.bar", "soundVolume"))),
-    Section("Home", VeraUiIcons.HomeOff, "Rows, billboard, search, For you",
-        Group(null, listOf("go.customise", "airingRow", "whoIsWatching", "look.searchAi")),
-        Group("This profile", listOf("viewer.adultContent")),
-        Group("Billboard", listOf("billboard", "billboardSource", "billboardInterval", "veraAiBillboard", "veraAiPosterCheck")),
-        Group("For you", listOf("forYou", "veraOpenRouterKey", "veraAiModel", "veraAiRerank")),
-        Group("Similar story & taste", listOf("veraVectorMoods", "veraVectorMoreLike", "veraVectorForYou"))),
+        Group(null, listOf("look.theme", "look.accent", "look.posterColour", "look.posterLabels", "look.startScreen", "go.lumiCustomise", "look.appIcon", "look.bar", "soundVolume"))),
+    Section("Home", VeraUiIcons.HomeOff, "Rows, billboard, Because you watched",
+        Group(null, listOf("go.customise", "airingRow", "forYou")),
+        Group("Billboard", listOf("billboard", "billboardSource", "billboardInterval"))),
     Section("Library", VeraUiIcons.Tag, "Selecting titles, categories",
         Group(null, listOf("look.librarySelect", "look.libraryAddTo", "go.libraryCategories"))),
     Section("Streams", VeraUiIcons.StreamWaves, "Just press Play, quality, filters, torrents",
         Group("Playing", listOf("quickPlay", "quickPlayMemory", "quickPlayFallback", "gesture.resumeSame")),
-        Group("Choosing a stream", listOf("quickPlayQuality", "veraTargetRes", "veraMaxRate", "veraAdaptiveRate", "go.forgetSpeeds", "go.forgetFails", "veraHdrScreen", "veraStreamPrefer", "veraStreamHide", "veraAiStreamCheck")),
-        Group("Torrents", listOf("tvTorrents", "go.server"))),
+        Group("Choosing a stream", listOf("quickPlayQuality", "veraTargetRes", "veraMaxRate", "veraAdaptiveRate", "veraHdrScreen", "veraStreamPrefer", "veraStreamHide")),
+        Group("Torrents", listOf("tvTorrents", "go.server")),
+        Group("Reset", listOf("go.forgetSpeeds", "go.forgetFails"))),
     Section("Player", VeraUiIcons.PlayCircle, "Where videos play, gestures, clock",
         Group(null, listOf("playIn", "playerClock")),
         Group("Gestures", listOf("gesture.brightness", "gesture.volume", "gesture.doubleTap", "gesture.seek", "gesture.hold", "gesture.pinch", "go.gestureGuide"))),
@@ -58,26 +56,32 @@ internal val SECTIONS = listOf(
         Group("Anime", listOf("fillerGuide"))),
     Section("Subtitles & audio", VeraUiIcons.Subtitles, "Languages, subtitle size and colours",
         Group("Audio", listOf("st.audioLanguage", "st.secondaryAudioLanguage", "veraOriginalAudio")),
-        Group("Subtitles", listOf("veraSubtitlesAutoStart", "st.subtitlesLanguage", "st.secondarySubtitlesLanguage")),
+        Group("Subtitles", listOf("veraSubtitlesStart", "st.subtitlesLanguage", "st.secondarySubtitlesLanguage")),
         Group(SUBTITLE_STYLE, listOf("st.subtitlesSize", "st.subtitlesBold", "st.subtitlesTextColor", "st.subtitlesBackgroundColor", "st.subtitlesOutlineColor"))),
     Section("Watch party", VeraUiIcons.WatchParty, "Watch in sync with friends",
         Group(null, listOf("watchParty")),
         Group("In a party", listOf("partyFollow", "partyActivity", "partySounds"))),
-    Section("Reviews & ratings", VeraUiIcons.Star, "Critics' scores, TMDB, TVDB and MDBList keys",
-        Group(null, listOf("reviews")),
-        Group("More sources", listOf("tmdbKey", "tvdbKey", "mdblistKey"))),
-    Section("Privacy & sync", VeraUiIcons.Lock, "Cloud sync, sync server, key sync, watch stats, problem logs",
-        Group(null, listOf("profileSync", "go.syncServer", "go.syncVault", "watchStats", "veraProblemLog"))),
+    Section("Reviews & ratings", VeraUiIcons.Star, "Critics' scores, rating buttons",
+        Group(null, listOf("reviews", "look.rating"))),
+    Section("Profile", VeraUiIcons.ProfileOff, "Who's watching, adult titles",
+        Group(null, listOf("whoIsWatching", "viewer.adultContent"))),
+    // (every key and everything that needs one; the catalog rows need none, but they are the same kind of choice)
+    Section("AI & API keys", VeraUiIcons.Key, "Your keys, key sync, AI picks and matching",
+        Group("Keys", listOf("tmdbKey", "tvdbKey", "mdblistKey", "veraOpenRouterKey", "go.syncVault")),
+        Group("AI", listOf("veraAiModel", "veraAiRerank", "veraAiBillboard", "veraAiPosterCheck", "veraAiStreamCheck", "look.searchAi")),
+        Group("Similar story & taste", listOf("veraVectorMoods", "veraVectorMoreLike", "veraVectorForYou"))),
+    Section("Privacy & sync", VeraUiIcons.Lock, "Cloud sync, sync server, watch stats, problem logs",
+        Group(null, listOf("profileSync", "go.syncServer", "watchStats", "veraProblemLog"))),
 )
 
-/** The index's named groups: sections that belong together under one calm heading */
 /** Where Profile's "Support Vera" button goes: the owner's Ko-fi page (also in .github/FUNDING.yml) */
 internal const val VERA_SUPPORT_URL = "https://ko-fi.com/oldales"
 
+/** The index's named groups: sections that belong together under one calm heading */
 internal val INDEX_GROUPS = listOf(
     "Look & Home" to listOf("Look & sound", "Home", "Library"),
     "Watching & playback" to listOf("Streams", "Player", "Episodes", "Subtitles & audio"),
-    "Social, data & privacy" to listOf("Watch party", "Reviews & ratings", "Privacy & sync", "More"),
+    "Profile, keys & privacy" to listOf("Profile", "AI & API keys", "Reviews & ratings", "Watch party", "Privacy & sync", "More"),
 )
 
 /** dx.bi's settings for the big screen only (the phone has no hover cards, keyboard or Stremio page to style) */
@@ -124,7 +128,7 @@ internal val SHORT = mapOf(
     "go.customise" to "Order and hide Home's rows",
     "go.libraryCategories" to "Order, rename and delete categories",
     "go.syncServer" to "Built-in default, custom self-hosted URL, or local-only",
-    "go.syncVault" to "The same API keys on all your devices (required to sync API keys)",
+    "go.syncVault" to "Off: each device keeps its own keys",
     "go.forgetSpeeds" to "Start fresh: learn each network again from your next videos",
     "go.forgetFails" to "Play again the kinds of stream this phone couldn't decode",
 )
@@ -132,11 +136,11 @@ internal val SHORT = mapOf(
 /** The phone's wording where dx.bi's (the computer's) doesn't fit a phone */
 internal val LONG = mapOf(
     "veraAiStreamCheck" to "With an OpenRouter key, checks unconfirmed stream titles in the background without slowing Play. Leaves untitled streams and titles with the name, year and SxxEyy alone.",
-    "veraAdaptiveRate" to "Learns how fast each network (Wi-Fi, mobile data, VPN) streams on this phone. Among streams of the same resolution, the files it carries come first; it never trades 4K for 1080p (Biggest stream to pick and Highest quality to pick do that). Two minutes of a file playing without a pause proves the network carries it, so its limit rises to at least that file's rate. A pause doesn't count against the network when the same video measured the network fast enough in the minute before; a server that is slow the whole time still counts.",
-    "veraTargetRes" to "The resolution Best match and Just press Play look for first on this phone, then the closest above it, then below it. A preference, not a limit: the stream you picked last time for a title, your Prefer rules, Highest quality to pick, Biggest stream to pick and your languages come first. Best available picks the highest.",
+    "veraAdaptiveRate" to "Learns how fast each network (Wi-Fi, mobile data, VPN) streams on this phone. Among streams of the same resolution, the files it carries come first; it never trades 4K for 1080p (Biggest stream to pick and Maximum quality do that). Two minutes of a file playing without a pause proves the network carries it, so its limit rises to at least that file's rate. A pause doesn't count against the network when the same video measured the network fast enough in the minute before; a server that is slow the whole time still counts.",
+    "veraTargetRes" to "The resolution Best match and Just press Play look for first on this phone, then the closest above it, then below it. A preference, not a limit: the stream you picked last time for a title, your Prefer rules, Maximum quality, Biggest stream to pick and your languages come first. Best available picks the highest.",
     "veraHdrScreen" to "No puts normal-colour (SDR) versions ahead of HDR ones of the same quality, since HDR has to be converted for a screen without it. Auto asks this phone whether its screen shows HDR.",
     "veraAiBillboard" to "With OpenRouter and TMDB keys, AI curates the Home billboard for your taste and leans toward standout recent stream-ready releases (skipped for kids profiles; Top rated stays on acclaimed classics).",
-    "veraAiPosterCheck" to "With an OpenRouter key (Home → For you), AI looks at the billboard's textless posters from TMDB and skips ones that still have a title or logo printed on them.",
+    "veraAiPosterCheck" to "With an OpenRouter key, AI looks at the billboard's textless posters from TMDB and skips ones that still have a title or logo printed on them.",
     "veraOriginalAudio" to "Anime, and films and shows from Japan or South Korea, play in Japanese or Korean when the file has it, then in your audio language.",
 )
 
@@ -153,8 +157,19 @@ internal val NEEDS = mapOf(
     "partySounds" to ("watchParty" to "Turn on Watch party first"),
 )
 
+/** The AI switches that do nothing without an OpenRouter key */
+internal val NEEDS_OPENROUTER = setOf("veraAiRerank", "veraAiBillboard", "veraAiPosterCheck", "veraAiStreamCheck")
+
 /** API keys: hidden in their row and their box, unless Show is pressed */
 internal val SECRET = setOf("tmdbKey", "tvdbKey", "mdblistKey", "veraOpenRouterKey")
+
+/** What each key is for: on its row, and what stops when it's cleared */
+internal val KEY_USES = mapOf(
+    "tmdbKey" to "recommendations, Browse, cast pages and reviews",
+    "tvdbKey" to "artwork, cast photos and episode names",
+    "mdblistKey" to "Letterboxd, Trakt and audience scores",
+    "veraOpenRouterKey" to "AI picks, reranking and stream checks",
+)
 internal const val DEFAULT_AI_MODEL = "typesafe/jev-1.14"
 
 internal val COMMON_LANGUAGES = listOf("eng", "spa", "fre", "fra", "ger", "deu", "ita", "por", "jpn", "kor", "zho", "chi", "ara", "hin", "rus", "pol", "tur", "nld", "dut", "swe")
@@ -190,8 +205,6 @@ internal val NAMES = mapOf(
     "profileSync" to "Cloud sync",
     "veraOriginalAudio" to "Original Japanese & Korean audio",
     "veraVectorMoods" to "Moods by description",
-    "veraVectorMoreLike" to "More Like This",
-    "veraVectorForYou" to "For you: similar taste",
 )
 
 /** A setting's name on the phone */
@@ -208,13 +221,25 @@ internal fun summary(s: Setting): String {
     val typed = (s.value as? String)?.trim().orEmpty()
     return when {
         s.type == "select" -> chosen(s)
-        s.key in SECRET -> if (typed.isEmpty()) "Not added" else "Added"
+        s.key in SECRET -> when {
+            typed.isNotEmpty() -> "Added"
+            s.sharedBy.isNotBlank() -> "Shared by " + s.sharedBy
+            else -> "Not added"
+        } + KEY_USES[s.key]?.let { " · $it" }.orEmpty()
+        s.key == "go.syncVault" && s.value == true -> "On: the same API keys on all your devices"
         s.key == "veraAiModel" -> typed.ifEmpty { "Default" }
         s.key == "veraStreamHide" || s.key == "veraStreamPrefer" -> typed.ifEmpty { "None" }
         s.type == "input" -> typed.ifEmpty { "Not set" }
         s.key == "go.libraryCategories" && typed.isNotEmpty() -> typed
         else -> SHORT[s.key] ?: s.description
     }
+}
+
+/** What clearing a typed setting does, asked before it happens (one tap on Clear used to wipe a key) */
+internal fun clearWarning(s: Setting): String = when {
+    s.key in SECRET -> "Vera stops using it for ${KEY_USES[s.key]}. There's no undo: you'd have to paste the key again."
+    s.key == "veraAiModel" -> "Vera goes back to the default model."
+    else -> "This removes every word you typed here."
 }
 
 internal fun aiStatusLineOf(s: Setting): String? {

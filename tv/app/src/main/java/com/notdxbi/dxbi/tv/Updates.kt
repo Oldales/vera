@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -77,6 +78,7 @@ object Updates {
     private const val PREF_PENDING_SESSION_ID = "veraPendingSessionId"
     private const val PREF_PENDING_TARGET_VERSION = "veraPendingTargetVersion"
     private const val PREF_PENDING_RELAUNCH_DONE = "veraPendingRelaunchDone"
+    private const val PREF_WHATS_NEW_SEEN = "veraWhatsNewSeen"
     private const val VERA_PRIVATE = false
     // Separate from VERA_PRIVATE so public app updates never turn on remote dxbi.plugin.js self-updates.
     private const val PLUGIN_SELF_UPDATE = false
@@ -444,6 +446,7 @@ object Updates {
     /** Called once from MainActivity.onCreate before checkApp: confirms a completed update and hydrates the Profile badge. */
     fun onAppStarted(activity: MainActivity) {
         val current = BuildConfigVersion.name(activity)
+        val whatsNew = offerWhatsNew(activity, current)
         val completed = synchronized(postUpdateLock) {
             val cur = readPersistedUpdate(activity)
             val target = cur.targetVersion
@@ -467,11 +470,57 @@ object Updates {
                     runCatching { File(activity.cacheDir, "updates").deleteRecursively() }
                 }
             }
-            Phone.showJustUpdated(activity, current)
+            // the What's new sheet says the version itself
+            if (!whatsNew) Phone.showJustUpdated(activity, current)
         } else {
             Phone.cancelUpdatedNotification(activity)
             refreshAvailableBadge(activity)
         }
+    }
+
+    /** What an open does about What's new: whether the sheet is due, and the version to save once it's settled */
+    internal data class WhatsNewStep(val shows: Boolean, val newest: Long)
+
+    /**
+     * The first open after an update shows this version's notes, once. [seen] is the newest version whose notes this
+     * device is done with, [wasHere] whether Vera was on it before this version (all there is to go by the first
+     * time). When it [WhatsNewStep.shows], [WhatsNewStep.newest] is saved only as the sheet comes on screen, so a
+     * video or Who's watching in the way doesn't lose it. Proved in vera/proofs/WhatsNewSpec.lean.
+     */
+    internal fun whatsNewStep(seen: Long?, current: Long, wasHere: Boolean, hasNotes: Boolean): WhatsNewStep {
+        val updated = if (seen != null) seen < current else wasHere
+        return WhatsNewStep(shows = hasNotes && updated, newest = maxOf(seen ?: current, current))
+    }
+
+    /** X.Y.Z as one number, without a beta's build number or "-preview", so a version's notes show once; null: no version */
+    internal fun whatsNewOrder(version: String?): Long? {
+        val (major, minor, patch) = WHATS_NEW_VERSION_RE.find(version ?: return null)?.destructured ?: return null
+        return (major.toLong() * 1_000_000L + minor.toLong()) * 1_000_000L + patch.toLong()
+    }
+
+    private val WHATS_NEW_VERSION_RE = Regex("""^(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?!\d)""")
+
+    /** The notes this build carries (vera/build-bundles.mjs writes them); "" for a build without them, which still starts */
+    internal fun whatsNewNotes(open: () -> InputStream): String = try {
+        open().use { it.readBytes().toString(Charsets.UTF_8) }
+    } catch (e: IOException) {
+        logWarn("What's new: this build has no readable whats-new.md, so no notes show: $e")
+        ""
+    }
+
+    /** Hands this version's notes to the What's new sheet if they're due; true when it will show */
+    private fun offerWhatsNew(activity: MainActivity, current: String): Boolean {
+        val order = whatsNewOrder(current) ?: return false
+        val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        val seen = if (prefs.contains(PREF_WHATS_NEW_SEEN)) prefs.getLong(PREF_WHATS_NEW_SEEN, 0L) else null
+        if (seen != null && seen >= order) return false
+        val app = activity.packageManager.getPackageInfo(activity.packageName, 0)
+        val notes = releaseNotesFor(whatsNewNotes { activity.assets.open("whats-new.md") }, notesDevice())
+        val step = whatsNewStep(seen, order, wasHere = app.firstInstallTime < app.lastUpdateTime, hasNotes = notes != null)
+        fun settle() = prefs.edit().putLong(PREF_WHATS_NEW_SEEN, step.newest).apply()
+        if (step.shows && notes != null) return Phone.showWhatsNew(activity, current, notes, onScreen = ::settle)
+        settle()
+        return false
     }
 
     internal fun refreshAvailableBadge(context: Context) {
@@ -1443,7 +1492,12 @@ object Updates {
         maxChars: Int = 420,
     ): String {
         val header = "$current → $latest"
-        if (notes.isNullOrBlank()) return header
+        val list = formatTvNotes(notes.orEmpty(), maxBullets, maxChars)
+        return if (list.isEmpty()) header else "$header\n\nWhat's new:\n$list"
+    }
+
+    /** Release notes as plain "• …" lines for a TV dialog, cut after [maxBullets] or [maxChars]; "" when there are none */
+    internal fun formatTvNotes(notes: String, maxBullets: Int, maxChars: Int): String {
         val bullets = notes.replace("\r\n", "\n")
             .lineSequence()
             .map { it.trim() }
@@ -1460,7 +1514,6 @@ object Updates {
             }
             .filter { it.isNotEmpty() }
             .toList()
-        if (bullets.isEmpty()) return header
         val shown = mutableListOf<String>()
         var chars = 0
         var truncated = false
@@ -1478,7 +1531,7 @@ object Updates {
             chars += line.length + 1
         }
         if (truncated) shown.add("• …")
-        return "$header\n\nWhat's new:\n${shown.joinToString("\n")}"
+        return shown.joinToString("\n")
     }
 
     /**

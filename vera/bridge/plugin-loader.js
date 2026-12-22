@@ -13,7 +13,6 @@ export const DESKTOP_ONLY_SETTINGS = new Set([
   "subtitleFont",
   "subtitleCustomFont",
   "convertVideo",
-  "subtitlesStart",
   "hdrSubtitles",
   "pictureSound",
   "streamStats",

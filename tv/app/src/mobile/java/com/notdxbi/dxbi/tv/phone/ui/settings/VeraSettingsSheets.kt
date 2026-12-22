@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.core.graphics.drawable.toBitmap
@@ -57,7 +58,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -115,9 +115,11 @@ internal fun SheetHeading(title: String, about: String) {
 /** A sheet's button: a pill, the accent for the one that saves */
 @Composable
 internal fun SheetButton(label: String, primary: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    // (dimmed as one, pill and label; a layer that stays, since alpha() drops out at 1 and took the pill with it)
     Box(
-        Modifier.height(40.dp).veraPress(0.95f, enabled = enabled).clip(CircleShape).background(if (primary) Dx.Accent else Dx.Raised)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).alpha(if (enabled) 1f else .45f).padding(horizontal = VeraSpace.xl),
+        Modifier.height(40.dp).veraPress(0.95f, enabled = enabled).graphicsLayer { alpha = if (enabled) 1f else .45f }
+            .clip(CircleShape).background(if (primary) Dx.Accent else Dx.Raised)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = VeraSpace.xl),
         contentAlignment = Alignment.Center,
     ) { Text(label, color = if (primary) VeraLook.knob() else Dx.Text, style = MaterialTheme.typography.labelLarge) }
 }
@@ -420,9 +422,10 @@ internal fun SheetField(
     )
 }
 
-/** A typed setting: stream words, an API key (hidden unless Show), the AI model; Clear empties it */
+/** A typed setting: stream words, an API key (hidden unless Show), the AI model; Clear asks, then empties it */
 @Composable
 internal fun TextSheet(s: Setting, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var confirmClear by remember(s.key) { mutableStateOf(false) }
     SettingSheet(onDismiss) {
         val was = (s.value as? String).orEmpty()
         SheetHeading(nameOf(s), longText(s))
@@ -436,17 +439,27 @@ internal fun TextSheet(s: Setting, onDismiss: () -> Unit, onSave: (String) -> Un
             placeholder = when (s.key) {
                 "veraStreamHide" -> "CAM, HEVC, 3D"
                 "veraStreamPrefer" -> "Remux, Atmos"
-                "veraAiModel" -> "typesafe/jev-1.14"
+                "veraAiModel" -> DEFAULT_AI_MODEL
                 else -> if (s.key in SECRET) "Paste your key" else ""
             },
             secret = s.key in SECRET,
             modifier = Modifier.padding(horizontal = VeraSpace.xl),
         )
-        SheetButtons(start = if (was.isNotEmpty()) { { SheetButton("Clear") { onSave("") } } } else null) {
+        SheetButtons(start = if (was.isNotEmpty()) { { SheetButton("Clear") { confirmClear = true } } } else null) {
             SheetButton("Cancel", onClick = onDismiss)
-            SheetButton("Save", primary = true, enabled = text.trim() != was.trim()) { onSave(text) }
+            SheetButton("Save", primary = true, enabled = text.trim() != was.trim()) {
+                // Saving an emptied box is a Clear too
+                if (text.isBlank() && was.isNotBlank()) confirmClear = true else onSave(text)
+            }
         }
     }
+    if (confirmClear) VeraDialog(
+        title = "Clear ${nameOf(s)}?",
+        onDismiss = { confirmClear = false },
+        confirmLabel = "Clear",
+        onConfirm = { confirmClear = false; onSave("") },
+        confirmColor = VeraTokens.DestructiveSoft,
+    ) { Text(clearWarning(s)) }
 }
 
 /** The streaming server: its address, and whether it answers */

@@ -260,7 +260,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
         key == "go.syncServer" -> Setting(key, "link", "Sync server",
             "Use the built-in default, enter your own https:// self-hosted sync server, or turn Cloud sync off for local-only use.",
             "", emptyList(), null)
-        key == "go.syncVault" -> Setting(key, "link", "Encrypted API-key sync", "Use the same recovery key on each device. Keep a safe copy; Cloudflare never receives it.", "", emptyList(), null)
+        key == "go.syncVault" -> Setting(key, "link", "Encrypted API-key sync", "Use the same recovery key on each device. Keep a safe copy; Cloudflare never receives it.", "", emptyList(), vaultConfigured)
         key == "go.server" -> Setting(key, "link", "Streaming server",
             (stremioValue("streamingServerUrl") as? String)?.ifBlank { null }?.let {
                 "$it · " + when {
@@ -271,7 +271,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             } ?: "Not set",
             "", emptyList(), null)
         key == "st.audioLanguage" -> Setting(key, "select", "Audio language", "Played first when a video has several.", "", LANGUAGES, stremioValue("audioLanguage"))
-        key == "st.subtitlesLanguage" -> Setting(key, "select", "Subtitle language", "Subtitles start in this language when a video has them.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, stremioValue("subtitlesLanguage"))
+        key == "st.subtitlesLanguage" -> Setting(key, "select", "Subtitle language", "The language subtitles start in.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, stremioValue("subtitlesLanguage"))
         key == "st.secondaryAudioLanguage" -> Setting(key, "select", "Second audio language", "Played when a video doesn't have the first.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, stremioValue("secondaryAudioLanguage"))
         key == "st.secondarySubtitlesLanguage" -> Setting(key, "select", "Second subtitle language", "Subtitles start in this one when there are none in the first.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, stremioValue("secondarySubtitlesLanguage"))
         key == "st.subtitlesSize" -> Setting(key, "select", "Size", "How big subtitles are. The player's own Size (S to XL) scales this.", "", listOf(75L, 100L, 125L, 150L, 175L, 200L, 250L).map { it to "$it%" }, stremioNumber("subtitlesSize", 100))
@@ -404,9 +404,8 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     // (why a setting can't be changed yet: the one it needs is off)
     fun blocked(key: String): String? = NEEDS[key]?.let { (other, why) -> if (byKey[other]?.value == false) why else null }
         ?: when {
-            (key == "veraAiPosterCheck" || key == "veraAiBillboard") && (byKey["veraOpenRouterKey"]?.value as? String).isNullOrBlank() -> "Add an OpenRouter key under For you to use"
-            key == "veraAiRerank" && (byKey["veraOpenRouterKey"]?.value as? String).isNullOrBlank() -> "Add an OpenRouter key above to use"
-            key == "veraAiBillboard" && !hasKey("tmdbKey") -> "Add a TMDB key under Reviews & ratings to use"
+            key in NEEDS_OPENROUTER && (byKey["veraOpenRouterKey"]?.value as? String).isNullOrBlank() -> "Needs an OpenRouter key"
+            key == "veraAiBillboard" && !hasKey("tmdbKey") -> "Needs a TMDB key"
             else -> null
         }
 
@@ -424,16 +423,6 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                 syncServerStored.isNotEmpty() -> "Custom" to true
                 syncServerActive.isNotEmpty() -> "Default" to true
                 else -> "Local only" to false
-            }
-            "go.syncVault" -> if (vaultConfigured) "Encrypted" to true else null
-            "tmdbKey", "tvdbKey", "mdblistKey", "veraOpenRouterKey" -> when {
-                !(s.value as? String).isNullOrBlank() -> "Configured" to true
-                s.sharedBy.isNotBlank() -> "Shared by " + s.sharedBy to true
-                else -> "Not set" to false
-            }
-            "veraAiModel" -> {
-                val v = (s.value as? String)?.trim().orEmpty()
-                if (v.isNotEmpty() && v != DEFAULT_AI_MODEL) "Custom" to true else "Default" to false
             }
             else -> null
         }
@@ -501,14 +490,14 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             val active = sections.firstOrNull { it.name == target }
             if (active == null) {
                 val sectionChips = mapOf(
-                    "Home" to listOfNotNull("OpenRouter".takeIf { !(byKey["veraOpenRouterKey"]?.value as? String).isNullOrBlank() }),
                     "Streams" to listOfNotNull("Server".takeIf { serverUp }),
-                    "Reviews & ratings" to listOfNotNull(
+                    "AI & API keys" to listOfNotNull(
                         "TMDB".takeIf { hasKey("tmdbKey") },
                         "TVDB".takeIf { hasKey("tvdbKey") },
                         "MDBList".takeIf { hasKey("mdblistKey") },
+                        "OpenRouter".takeIf { hasKey("veraOpenRouterKey") },
+                        "Key sync".takeIf { vaultConfigured },
                     ),
-                    "Privacy & sync" to listOfNotNull("Vault".takeIf { vaultConfigured }),
                 )
                 val words = query.trim().lowercase().split(SETTINGS_WS_RE).filter { it.isNotEmpty() }
                 // (each section's settings whose name, line, explanation or choices have every word typed)

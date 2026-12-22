@@ -793,6 +793,18 @@ object VeraUiIcons {
         }
     }
 
+    val Key: ImageVector by lazy {
+        strokeIcon("Key") {
+            s {
+                circle(8f, 16f, 4.2f)
+                moveTo(11f, 13f)
+                lineTo(19.8f, 4.2f)
+                moveTo(16.2f, 7.8f)
+                lineTo(19.4f, 11f)
+            }
+        }
+    }
+
     val Block: ImageVector by lazy {
         strokeIcon("Block") {
             s {

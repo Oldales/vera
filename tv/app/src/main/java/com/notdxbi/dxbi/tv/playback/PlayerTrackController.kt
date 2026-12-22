@@ -131,7 +131,8 @@ interface TrackScheduler {
  * Pure Kotlin (zero Android/Media3/Compose dependencies) so every state transition and edge case
  * runs directly in JVM unit tests. Handles:
  *  - remembered audio language + commentary-track avoidance
- *  - subtitles that start in the viewer's language (vera/proofs/SubtitleAutoSpec.lean): the language and kind
+ *  - subtitles that start in the viewer's language (vera/proofs/SubtitleAutoSpec.lean), always or only when the
+ *    audio that plays is in another one: the language and kind
  *    remembered for this title ([SavedSubtitles]), else Stremio's subtitle language; only ever switching to a
  *    better-fitting track ([SubtitleFit]), never to another language than wanted, and off (with a note once
  *    the 15-second wait for addon subtitles is over) when the video has none in it
@@ -148,9 +149,14 @@ class PlayerTrackController(
     private val audioLanguage: String = "",
     /** Stremio's subtitle language even when subtitles don't start on their own (for Best match). */
     private val subtitleMenuLanguage: String = "",
-    /** Phone: "Start subtitles automatically" is off, so a video starts without subtitles (and they stay off
-     *  until the viewer acts) unless this title remembers them on. */
+    /** "Subtitles when a video starts" is Off: a video starts without subtitles (and they stay off until the
+     *  viewer acts) unless this title remembers them on. */
     private val subtitlesStartOff: Boolean = false,
+    /** It's "Only for foreign audio": subtitles start in [subtitleMenuLanguage] when the audio
+     *  that plays is in another one, and start off otherwise. */
+    private val subtitlesForeign: Boolean = false,
+    /** The language the title was made in ("" when unknown), for audio that doesn't say its own. */
+    private val originalLanguage: String = "",
     private val defaultLanguageProvider: () -> String = { Locale.getDefault().language },
     private val subtitleWaitMs: Long = SUBTITLE_WAIT_MS,
     private val subtitleWaitGraceMs: Long = SUBTITLE_WAIT_GRACE_MS,
@@ -170,6 +176,10 @@ class PlayerTrackController(
     private var pendingLate: String? = null
     private var pendingLateSeen = false
     private var noted = false
+    /** The audio the last step was for (with [subtitlesForeign]) */
+    private var spokenAudio: SpokenAudio? = null
+    /** Audio just asked for, until the player's next tracks show it */
+    private var audioAsked: AudioTrackOption? = null
 
     /** Phone UI summary flag ("Auto · English" until the viewer picks a specific non-top track). */
     var autoSubs: Boolean = true
@@ -193,6 +203,7 @@ class PlayerTrackController(
     fun preferredLanguages(): List<String> = VeraSubtitles.preferredLanguages(
         SavedSubtitles.parse(prefs.read().subtitles)?.takeIf { !it.off }?.lang,
         subtitleLanguage,
+        subtitleMenuLanguage.takeIf { subtitlesForeign },
         subtitleLanguage2,
         subtitleMenuLanguage,
         audioLanguage,
@@ -270,8 +281,10 @@ class PlayerTrackController(
 
     /** Called when ExoPlayer reports updated tracks (initial load, track switch, or side-loaded tracks). */
     fun onTracksChanged() {
+        audioAsked = null
         player.onStateChanged()
         val snap = player.snapshot()
+        if (restored && snap.hasAnyTracks && audioChanged(snap)) startAgain()
         if (restored || !snap.hasAnyTracks) return
         restoreTracks(snap)
     }
@@ -332,6 +345,31 @@ class PlayerTrackController(
         return (clock.elapsedMs() - start).coerceAtLeast(0L)
     }
 
+    /** The audio that plays (none yet: as at the last step, else as the title's own language) */
+    private fun spokenAudio(snap: TrackSnapshot): SpokenAudio {
+        val playing = audioAsked ?: snap.audio.firstOrNull { it.isSupported && it.isSelected }
+        if (playing == null) spokenAudio?.let { return it }
+        return VeraSubtitleStart.audio(subtitleMenuLanguage, playing?.lang, originalLanguage)
+    }
+
+    private fun audioChanged(snap: TrackSnapshot): Boolean =
+        subtitlesForeign && !subsTouched && spokenAudio != null && spokenAudio(snap) != spokenAudio
+
+    /** The viewer changed the audio: the subtitles are worked out again for it, waiting for addon subtitles for
+     *  what's left of the first wait. */
+    private fun startAgain() {
+        restored = false
+        val left = subtitleWaitMs - elapsedSinceStartMs()
+        if (left > 0) scheduleStep(left + subtitleWaitGraceMs)
+    }
+
+    private fun scheduleStep(delayMs: Long) = scheduler.scheduleOnce(delayMs) {
+        if (!restored) {
+            val snap = player.snapshot()
+            if (snap.hasAnyTracks) restoreTracks(snap)
+        }
+    }
+
     private fun markRestored() {
         restored = true
         scheduler.cancel()
@@ -343,12 +381,7 @@ class PlayerTrackController(
         if (restored || !initialSnap.hasAnyTracks) return
         if (restoreStartMs == null) {
             restoreStartMs = clock.elapsedMs()
-            scheduler.scheduleOnce(subtitleWaitMs + subtitleWaitGraceMs) {
-                if (!restored) {
-                    val snap = player.snapshot()
-                    if (snap.hasAnyTracks) restoreTracks(snap)
-                }
-            }
+            scheduleStep(subtitleWaitMs + subtitleWaitGraceMs)
         }
         val currentPrefs = prefs.read()
         val supportedAudio = initialSnap.audio.filter { it.isSupported }
@@ -366,10 +399,12 @@ class PlayerTrackController(
                 }
                 .firstOrNull { !isCommentary(it) }
             if (want != null && !want.isSelected) {
+                audioAsked = want
                 player.selectAudio(want)
                 player.onStateChanged()
             }
         }
+        val audio = if (subtitlesForeign) spokenAudio(initialSnap).also { spokenAudio = it } else null
         if (subsTouched) {
             markRestored()
             return
@@ -381,21 +416,22 @@ class PlayerTrackController(
             player.onStateChanged()
             return
         }
-        val target = target(saved)
+        val target = target(saved, audio)
         if (target.isEmpty()) {
+            val startOff = subtitlesStartOff || audio != null
             // Start-off and the show remembers subtitles on without a language tag ("on:|file").
-            if (subtitlesStartOff && saved != null) {
+            if (startOff && saved != null) {
                 restoreRememberedOn(initialSnap, saved)
                 return
             }
-            // No switch: leave the player's own selection alone.
-            if (!subtitlesStartOff) {
+            // No subtitle language: leave the player's own selection alone.
+            if (!startOff) {
                 markRestored()
                 return
             }
             // Start-off: subtitles stay off until the viewer acts, even when the player selects one on a later
             // track change, so keep watching (audio above runs once only).
-            if (initialSnap.subtitlesOn) {
+            if (initialSnap.subtitlesOn && !staysOn(initialSnap, audio)) {
                 player.disableSubtitles()
                 player.onStateChanged()
             }
@@ -471,9 +507,22 @@ class PlayerTrackController(
         return bestSubtitle(snap, remembered ?: settings, automatic = false)
     }
 
-    /** The language subtitles should be in: the one remembered for this title, else Stremio's. */
-    private fun target(saved: SavedSubtitles?): String =
-        saved?.takeIf { !it.off }?.lang?.takeIf { it.isNotEmpty() } ?: subtitleLanguage
+    /** The language subtitles should be in: the one remembered for this title, else Stremio's when the setting
+     *  asks for subtitles in this [audio]. */
+    private fun target(saved: SavedSubtitles?, audio: SpokenAudio?): String =
+        saved?.takeIf { !it.off }?.lang?.takeIf { it.isNotEmpty() }
+            ?: if (audio == SpokenAudio.FOREIGN) subtitleMenuLanguage else subtitleLanguage
+
+    /** Subtitles start off for this [audio], but the one the player shows on its own stays: signs and foreign lines
+     *  in the viewer's language under their own audio, any in their languages when nobody knows what the audio is. */
+    private fun staysOn(snap: TrackSnapshot, audio: SpokenAudio?): Boolean {
+        val fit = snap.subtitles.firstOrNull { it.isSelected }?.let { fitOf(it, null, subtitleMenuLanguage) } ?: SubtitleFit.NONE
+        return when (audio) {
+            SpokenAudio.MINE -> fit == SubtitleFit.SIGNS
+            SpokenAudio.UNKNOWN -> fit != SubtitleFit.NONE
+            else -> false
+        }
+    }
 
     private fun fitOf(c: SubtitleChoice, saved: SavedSubtitles?, target: String): SubtitleFit = when {
         VeraSubtitles.inLanguage(c, target) -> when {

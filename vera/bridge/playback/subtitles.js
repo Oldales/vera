@@ -1,17 +1,8 @@
 // Subtitle language normalization, bounded addon wait, and per-language selection for native playback.
 
-export function subtitleLabel(lang) {
-  // OpenSubtitles' own code, which Intl doesn't recognize.
-  if (/^pob$/i.test(lang || "")) return "Portuguese (Brazil)";
-  try { return new Intl.DisplayNames(["en"], { type: "language" }).of(lang) || lang; } catch (_) { return lang; }
-}
+import { sameLanguage, subtitleLabel } from "../../playback/subtitle-start.js";
 
-export function sameLanguage(a, b) {
-  if (!a || !b) return false;
-  const norm = (x) => { x = String(x).toLowerCase(); return /^(pob|pb|pt-br)$/.test(x) ? "por" : x; };
-  a = norm(a); b = norm(b);
-  return a === b || subtitleLabel(a).toLowerCase() === subtitleLabel(b).toLowerCase();
-}
+export { sameLanguage, subtitleLabel };
 
 export function createSubtitleHelper({
   core,
@@ -19,7 +10,6 @@ export function createSubtitleHelper({
   playerState,
   loc,
   win = globalThis,
-  isPhone = false,
 } = {}) {
   async function profileSettings() {
     try {
@@ -30,16 +20,17 @@ export function createSubtitleHelper({
     }
   }
 
-  // The phone has its own switch, "Start subtitles automatically" (on unless turned off); the desktop's
-  // "Subtitles when a video starts" (off by default) isn't shown there, so it never decides the phone's.
-  function subtitlesAutoStart() {
-    const settings = api.diagnostics.settings();
-    if (isPhone) return !(settings && settings.veraSubtitlesAutoStart === false);
-    return !(settings && settings.subtitlesStart === "off");
+  // "Subtitles when a video starts": "off", "always", or "foreign" (only when the audio isn't in the viewer's
+  // language, the default).
+  function subtitlesMode() {
+    const mode = api.diagnostics.settings()?.veraSubtitlesStart;
+    return mode === "off" || mode === "always" ? mode : "foreign";
   }
 
+  // The language every video starts with subtitles in: only for "always". For "foreign" the player decides, once it
+  // knows which audio plays.
   async function startSubtitleLanguage(profile = null) {
-    if (!subtitlesAutoStart()) return "";
+    if (subtitlesMode() !== "always") return "";
     return ((profile || (await profileSettings())).subtitlesLanguage) || "";
   }
 
@@ -130,7 +121,7 @@ export function createSubtitleHelper({
     sameLanguage,
     profileSettings,
     startSubtitleLanguage,
-    subtitlesAutoStart,
+    subtitlesMode,
     subtitlesSoon,
     pickSubtitles,
   };

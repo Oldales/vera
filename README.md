@@ -55,7 +55,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 ### Vera's standout features
 - `Just press Play` — stream picker weighs your languages, exact episode, device decode capabilities (Dolby Vision, HDR, 4K, AV1, Atmos), bitrate cap, and quality preferences while skipping dead links and trailers.
 - `Wrong-video & 18+ protection` — adult and VR releases are filtered before ranking. The 18+ option is off by default and never available to Kids profiles. Mislabeled files can be hidden across all synced devices.
-- `Auto subtitles` — starts in your language automatically, ranking full tracks ahead of signs-only ones.
+- `Auto subtitles` — subtitles in your language start on their own when the audio is in another one, full tracks ahead of signs-only ones. Or have them always on, or always off.
 - `Play Next & skip segments` — preloads the next episode before you get there and skips intros and credits.
 - `Quick title pages` — trailers appear first on the phone, and More Like This and the Collection shelf are saved on your device, so a title you open again is usually ready at once.
 - `Search, Moods & For you` — typo-tolerant search, built-in and custom Moods, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
@@ -82,11 +82,12 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 <details>
 <summary>Optional API keys & Share your setup</summary>
 
-None of these are needed; each one only adds extras:
+None of these are needed; each one only adds extras. On the phone they're all in *Settings → AI & API keys*; elsewhere they're in Vera's settings:
 
-- **TMDB key** (free): richer Search, Browse, cast and crew pages, and **For you** recommendations (*Settings → Reviews & ratings*).
-- **MDBList key** (free): more ratings on title pages (*Settings → Reviews & ratings*).
-- **OpenRouter key** (paid): optional AI reranking of For you and a personal Home billboard (*Settings → Home → For you*).
+- **TMDB key** (free): richer Search, Browse, cast and crew pages, and **For you** recommendations.
+- **MDBList key** (free): more ratings on title pages.
+- **TVDB key**: a second source for artwork, cast photos and episode names.
+- **OpenRouter key** (paid): optional AI reranking of For you and a personal Home billboard.
 - **Share your setup**: give a friend your addons (and, if you like, your Home and settings) with a one-time code.
 
 </details>
@@ -143,6 +144,8 @@ The Android phone, Android TV and iPad look for a new release at most once a day
 When one is out you see an **"Update available"** prompt showing what changed for your device (with download progress on Android phone),
 your version and the new one. Android installs the right APK for your device, Windows downloads in the background and asks to restart, and the iPhone / iPad opens the release page so you can install the new `.ipa` over the old one. To check right away: *Profile → Check for updates* on the phone,
 the profile menu on TV, or *Settings → Check for updates* on Windows.
+
+The first time you open the new version, a **What's new** note lists what changed for your device. It shows once.
 
 </details>
 

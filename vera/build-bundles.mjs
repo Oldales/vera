@@ -145,10 +145,19 @@ export async function buildTargetInMemory(target, esbuild = loadEsbuild()) {
   return files;
 }
 
-/** Write built files for a target and report their byte sizes. */
+/**
+ * This version's release notes, which every app carries as `whats-new.md` for the What's new sheet it opens with
+ * after an update. A build whose notes aren't written yet (a local or beta build) carries an empty file: no sheet.
+ */
+export function readWhatsNew(version = readCurrentVersion()) {
+  const notes = join(ROOT, "vera", "notes", `${version}.md`);
+  return existsSync(notes) ? readFileSync(notes, "utf8") : "";
+}
+
+/** Write built files for a target (and the release notes that go with them) and report their byte sizes. */
 function writeTargetFiles(target, files, outDir) {
   mkdirSync(outDir, { recursive: true });
-  for (const [name, content] of Object.entries(files)) {
+  for (const [name, content] of Object.entries({ ...files, "whats-new.md": readWhatsNew() })) {
     const dest = join(outDir, name);
     writeFileSync(dest, content, "utf8");
     const bytes = Buffer.byteLength(content, "utf8");

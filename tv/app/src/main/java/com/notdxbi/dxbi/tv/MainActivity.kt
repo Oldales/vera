@@ -739,11 +739,13 @@ class MainActivity : AppCompatActivity() {
         web.evaluateJavascript(code, null)
     }
 
-    /** Whether the page has a screen to show yet (what the intro waits for before fading out) */
-    fun pageReady(answer: (Boolean) -> Unit) {
-        if (!::web.isInitialized) return answer(true)
+    /** Whether the page shows one of its screens with nothing of Vera's over it: no intro, Who's watching or video */
+    fun pageFree(answer: (Boolean) -> Unit) {
+        if (!::web.isInitialized || !pageAlive) return answer(false)
         if (!ensureStremioOrigin()) return answer(false)
-        web.evaluateJavascript("!!document.querySelector('$PAGE_READY')") { answer(it == "true") }
+        web.evaluateJavascript(
+            "!!document.querySelector('$PAGE_SCREENS') && !document.querySelector('$PAGE_COVERS')",
+        ) { answer(it == "true") }
     }
 
     fun js(code: String) {
@@ -889,6 +891,7 @@ class MainActivity : AppCompatActivity() {
             return !isStremioPageUrl(trimmed, stremioHost)
         }
         // SPLASH_READY in dxbi.plugin.js (Home's rows, a details page, Settings…)
-        private const val PAGE_READY = """[class*="meta-item-container"], [class*="metadetails-container"], [class*="player-container"], [class*="settings-content"], [class*="addons-content"]"""
+        private const val PAGE_SCREENS = """[class*="meta-item-container"], [class*="metadetails-container"], [class*="settings-content"], [class*="addons-content"]"""
+        private const val PAGE_COVERS = """.dx-splash:not(.is-done), .dxe-who, .vera-tv2-who, .vera-tv2-welcome, [class*="player-container"]"""
     }
 }

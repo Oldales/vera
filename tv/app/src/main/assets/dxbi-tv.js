@@ -281,6 +281,7 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
     "veraTvSkipGaps",
     "veraCachedLanguage",
     "veraLookupLanguage",
+    "veraTitleCountry",
     "veraTv2Finding",
   ]),
   engine: Object.freeze([
@@ -957,7 +958,6 @@ const DESKTOP_ONLY_SETTINGS = new Set([
   "subtitleFont",
   "subtitleCustomFont",
   "convertVideo",
-  "subtitlesStart",
   "hdrSubtitles",
   "pictureSound",
   "streamStats",
@@ -1940,6 +1940,7 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
       return dx && typeof dx.veraCachedLanguage === "function" ? dx.veraCachedLanguage(id, type) : undefined;
     },
     lookupLanguage: (id, type, timeout) => window.__dxbi?.veraLookupLanguage?.(id, type, timeout),
+    titleCountry: (type, id, timeout) => window.__dxbi?.veraTitleCountry?.(type, id, timeout),
     tv2Finding: (active, opts) => {
       if (opts === undefined) window.__dxbi?.veraTv2Finding?.(active);
       else window.__dxbi?.veraTv2Finding?.(active, opts);
@@ -2093,8 +2094,10 @@ function installMediaInterception({
 
   return { onPlayerRoute, silenceWebPlayer };
 }
-  /* VERA:MODULE vera/bridge/playback/subtitles.js */
-// Subtitle language normalization, bounded addon wait, and per-language selection for native playback.
+  /* VERA:MODULE vera/playback/subtitle-start.js */
+// "Subtitles when a video starts": what the setting means for the video that plays (proved in
+// vera/proofs/SubtitleAutoSpec.lean, "The setting and the audio that plays"). Shared by Vera's page, the player
+// bridge and the desktop's player; the Android and iOS players have the same rule in VeraSubtitleStart.
 
 function subtitleLabel(lang) {
   // OpenSubtitles' own code, which Intl doesn't recognize.
@@ -2109,13 +2112,108 @@ function sameLanguage(a, b) {
   return a === b || subtitleLabel(a).toLowerCase() === subtitleLabel(b).toLowerCase();
 }
 
+// The spoken language behind a track's tag, without its region: "en-US" and "eng" are both English. "" for a tag
+// that doesn't name one (undetermined, several, none).
+function veraSpokenLanguage(tag) {
+  const base = String(tag || "").trim().toLowerCase().split(/[-_]/)[0];
+  if (!/^[a-z]{2,3}$/.test(base) || /^(und|mul|mis|zxx|xx|q[a-t][a-z])$/.test(base)) return "";
+  if (base === "pob" || base === "pb") return "por";
+  if (/^(nb|nob|nn|nno|nor)$/.test(base)) return "no";
+  if (base === "cn") return "yue"; // TMDB's own code for Cantonese
+  return base;
+}
+
+// The audio that plays, next to the viewer's subtitle language: "mine", "foreign" or "unknown". A track that doesn't
+// say its language counts as the language the title was made in, when that's known.
+function veraAudioKind(subtitleLanguage, trackLanguage, originalLanguage = "") {
+  const mine = veraSpokenLanguage(subtitleLanguage);
+  const audio = veraSpokenLanguage(trackLanguage) || veraSpokenLanguage(originalLanguage);
+  if (!mine || !audio) return "unknown";
+  return sameLanguage(mine, audio) ? "mine" : "foreign";
+}
+
+// What the setting asks for in this audio: subtitles, none, or neither (the video's own choice stays: no subtitle
+// language is set).
+function veraSubtitlesFor(mode, subtitleLanguage, audioKind) {
+  if (mode === "off") return "off";
+  if (!subtitleLanguage) return "";
+  return mode === "always" || audioKind === "foreign" ? "on" : "off";
+}
+
+// The setting as the native players take it with a video. "always" names the language every video starts in; for
+// "foreign" the player decides, once it knows which audio plays. profile: Stremio's own settings.
+function veraSubtitleStartOf(mode, profile) {
+  const language = (profile && profile.subtitlesLanguage) || "";
+  const start = mode === "always" ? language : "";
+  const foreign = mode === "foreign" && !!language;
+  return {
+    subtitleLanguage: start,
+    subtitleLanguage2: start || foreign ? (profile && profile.secondarySubtitlesLanguage) || "" : "",
+    subtitleMenuLanguage: language,
+    subtitlesStartOff: mode === "off",
+    subtitlesForeign: foreign,
+  };
+}
+
+// Which of a download's subtitle files starts on its own (languages: theirs, in order), or -1
+function veraSavedStartIndex(start, languages) {
+  const first = languages.findIndex((lang) => sameLanguage(lang, start.subtitleLanguage));
+  return first >= 0 || !start.subtitleLanguage ? first : languages.findIndex((lang) => sameLanguage(lang, start.subtitleLanguage2));
+}
+
+// Signs, songs and foreign lines only, not the dialogue ("Signs & Songs", "English (Forced)"), as in VeraSubtitles.isSigns.
+function veraSignsOnly(label) {
+  return /\b(signs?|songs?|forced)\b|\bs\s*&\s*s\b/i.test(label || "") && !/\b(full|dialog(ue)?s?)\b/i.test(label || "");
+}
+
+// The desktop, where Stremio picks a subtitle itself: "hide" its pick, "show" the one hidden before, or "" to leave
+// things as they are. shown: the subtitle on now ({ lang, label }), or null. Signs in the viewer's language stay
+// under audio in their language.
+function veraStremioPick(mode, subtitleLanguage, audioKind, shown, hidden) {
+  const want = veraSubtitlesFor(mode, subtitleLanguage, audioKind);
+  if (want === "on") return !shown && hidden ? "show" : "";
+  if (want !== "off" || !shown) return "";
+  const signs = mode === "foreign" && audioKind === "mine" && veraSignsOnly(shown.label)
+    && veraAudioKind(subtitleLanguage, shown.lang) === "mine";
+  return signs ? "" : "hide";
+}
+
+// The language a title was made in, from its countries as Cinemeta writes them ("Japan", "United Kingdom, United
+// States"). "" when a country speaks several, or the countries don't agree. Japan or Korea first decides on its own:
+// that's also how Vera picks a title's own audio.
+const VERA_COUNTRY_LANGUAGES = {
+  japan: "ja", "south korea": "ko", korea: "ko", "north korea": "ko",
+  "united states": "en", "united states of america": "en", usa: "en", "united kingdom": "en", uk: "en",
+  australia: "en", ireland: "en", "new zealand": "en",
+  france: "fr", germany: "de", "west germany": "de", austria: "de", italy: "it",
+  spain: "es", mexico: "es", argentina: "es", colombia: "es", chile: "es", peru: "es", venezuela: "es", uruguay: "es",
+  brazil: "pt", portugal: "pt", china: "zh", taiwan: "zh", russia: "ru", poland: "pl", sweden: "sv", norway: "no",
+  denmark: "da", finland: "fi", iceland: "is", netherlands: "nl", greece: "el", hungary: "hu", romania: "ro",
+  "czech republic": "cs", czechia: "cs", turkey: "tr", "türkiye": "tr", iran: "fa", israel: "he",
+  thailand: "th", vietnam: "vi", indonesia: "id",
+};
+
+function veraCountryLanguage(country) {
+  const languages = String(country || "").split(",").map((part) => part.trim().toLowerCase()).filter(Boolean)
+    .map((name) => VERA_COUNTRY_LANGUAGES[name] || "");
+  const first = languages[0] || "";
+  return first === "ja" || first === "ko" || languages.every((language) => language === first) ? first : "";
+}
+
+// The language a title was made in: TMDB's answer, else its country's, else Japanese for an anime catalog's id.
+function veraMadeIn(tmdbLanguage, country, id, type) {
+  return veraSpokenLanguage(tmdbLanguage) || veraCountryLanguage(country)
+    || (/^(kitsu|mal|anilist|anidb):/.test(String(id || "")) || type === "anime" ? "ja" : "");
+}
+  /* VERA:MODULE vera/bridge/playback/subtitles.js */
+// Subtitle language normalization, bounded addon wait, and per-language selection for native playback.
+
 function createSubtitleHelper({
   core,
   api,
   playerState,
   loc,
   win = globalThis,
-  isPhone = false,
 } = {}) {
   async function profileSettings() {
     try {
@@ -2126,16 +2224,17 @@ function createSubtitleHelper({
     }
   }
 
-  // The phone has its own switch, "Start subtitles automatically" (on unless turned off); the desktop's
-  // "Subtitles when a video starts" (off by default) isn't shown there, so it never decides the phone's.
-  function subtitlesAutoStart() {
-    const settings = api.diagnostics.settings();
-    if (isPhone) return !(settings && settings.veraSubtitlesAutoStart === false);
-    return !(settings && settings.subtitlesStart === "off");
+  // "Subtitles when a video starts": "off", "always", or "foreign" (only when the audio isn't in the viewer's
+  // language, the default).
+  function subtitlesMode() {
+    const mode = api.diagnostics.settings()?.veraSubtitlesStart;
+    return mode === "off" || mode === "always" ? mode : "foreign";
   }
 
+  // The language every video starts with subtitles in: only for "always". For "foreign" the player decides, once it
+  // knows which audio plays.
   async function startSubtitleLanguage(profile = null) {
-    if (!subtitlesAutoStart()) return "";
+    if (subtitlesMode() !== "always") return "";
     return ((profile || (await profileSettings())).subtitlesLanguage) || "";
   }
 
@@ -2226,7 +2325,7 @@ function createSubtitleHelper({
     sameLanguage,
     profileSettings,
     startSubtitleLanguage,
-    subtitlesAutoStart,
+    subtitlesMode,
     subtitlesSoon,
     pickSubtitles,
   };
@@ -2686,7 +2785,6 @@ function createStreamResolver({
 }
   /* VERA:MODULE vera/bridge/playback/payload.js */
 // Playback payload construction, audio/accent enrichment, resume carry/restore, late skips/subtitles, and late next checks.
-
 // Stream summary for problem logs: never includes host/URL.
 function describeStream(stream, url, torrent, headers) {
   const name = String((stream.behaviorHints && stream.behaviorHints.filename) || (url || "").split("?")[0].split("/").pop() || "");
@@ -2756,32 +2854,41 @@ function createPayloadHelper({
     return colour || (typeof getComputedStyle === "function" && doc ? getComputedStyle(doc.documentElement).getPropertyValue("--dx-accent").trim() : "");
   }
 
-  async function veraOriginalLanguage(id, type) {
-    if (veraOriginal.has(id)) return veraOriginal.get(id);
-    const cached = api.diagnostics.cachedLanguage(id, type);
-    if (cached !== undefined) {
-      veraOriginal.set(id, cached);
-      return cached;
-    }
+  // The language the title was made in ("" when nobody knows): TMDB's, else its country's. Asked once per title, and
+  // both at the same time. When TMDB didn't answer in time, this Play goes by the country and the next one asks again;
+  // so it does when nobody knows and the country didn't come either (null; "" is a title without one, and is kept).
+  function veraOriginalLanguage(meta, state) {
+    const path = state && state.selected && state.selected.metaRequest && state.selected.metaRequest.path;
+    const id = String((path && path.id) || meta.id || "");
+    const type = (path && path.type) || meta.type;
+    const key = `${type}:${id}`;
+    if (veraOriginal.has(key)) return veraOriginal.get(key);
     const timeout = typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ === "mobile" ? 450 : 900;
-    const lang = await api.diagnostics.lookupLanguage(id, type, timeout);
-    if (lang !== undefined) veraOriginal.set(id, lang);
-    return lang ?? null;
+    const asked = (async () => {
+      const cached = api.diagnostics.cachedLanguage(id, type);
+      const language = cached !== undefined ? Promise.resolve(cached)
+        : Promise.resolve(api.diagnostics.lookupLanguage(id, type, timeout)).catch(() => undefined);
+      const country = meta.country ? Promise.resolve(meta.country)
+        : Promise.resolve(api.diagnostics.titleCountry(type, id, timeout)).catch(() => null);
+      const tmdb = await language;
+      if (tmdb) return tmdb;
+      const from = await country;
+      const made = veraMadeIn("", from, id, meta.type || type);
+      if (tmdb === undefined || (!made && from == null)) veraOriginal.delete(key);
+      return made;
+    })();
+    veraOriginal.set(key, asked);
+    asked.catch(() => veraOriginal.delete(key));
+    return asked;
   }
 
   // Japanese and Korean titles start in their own audio language first unless veraOriginalAudio is off.
   async function veraAudio(meta, state, profile) {
     const settings = api.diagnostics.settings();
-    const path = state && state.selected && state.selected.metaRequest && state.selected.metaRequest.path;
-    const id = String((path && path.id) || meta.id || "");
     const mine = profile.audioLanguage || "";
     const plain = { audioLanguage: mine, audioLanguage2: profile.secondaryAudioLanguage || "" };
     if (settings && settings.veraOriginalAudio === false) return plain;
-    let original = await veraOriginalLanguage(id, (path && path.type) || meta.type);
-    if (original === null) {
-      const first = String(meta.country || "").split(",")[0].trim().toLowerCase();
-      original = /korea/.test(first) ? "ko" : first === "japan" || /^(kitsu|mal|anilist|anidb):/.test(id) || meta.type === "anime" ? "ja" : "";
-    }
+    const original = await veraOriginalLanguage(meta, state);
     const own = original === "ja" ? "jpn" : original === "ko" ? "kor" : "";
     if (!own) return plain;
     return { audioLanguage: own, audioLanguage2: mine && mine !== own ? mine : profile.secondaryAudioLanguage || "" };
@@ -2826,6 +2933,8 @@ function createPayloadHelper({
     veraSubtitleLanguage2,
     veraSubtitleMenuLanguage = "",
     veraSubtitlesStartOff = false,
+    veraSubtitlesForeign = false,
+    veraOriginalSoon = null,
     subtitles,
     skips,
     accentSoon,
@@ -2887,6 +2996,10 @@ function createPayloadHelper({
       subtitleLanguage2: veraSubtitleLanguage2,
       subtitleMenuLanguage: veraSubtitleMenuLanguage,
       subtitlesStartOff: veraSubtitlesStartOff,
+      // "Only for foreign audio": the player decides once it knows which audio plays; a track that
+      // doesn't name its language counts as the title's own.
+      subtitlesForeign: veraSubtitlesForeign,
+      originalLanguage: (await veraOriginalSoon) || "",
       subtitleStyle: {
         size: profile.subtitlesSize,
         offset: profile.subtitlesOffset,
@@ -3984,14 +4097,15 @@ function createPlaybackHandoff({
   const {
     profileSettings,
     startSubtitleLanguage,
-    subtitlesAutoStart,
+    subtitlesMode,
     subtitlesSoon,
     pickSubtitles,
-  } = createSubtitleHelper({ core, api, playerState, loc: location, win: window, isPhone: !!PHONE });
+  } = createSubtitleHelper({ core, api, playerState, loc: location, win: window });
 
   const {
     accentFor,
     veraAudio,
+    veraOriginalLanguage,
     veraRestoreResume,
     buildPlaybackPayload,
     attachLateEnrichment,
@@ -4266,12 +4380,14 @@ function createPlaybackHandoff({
     const profile = await profilePromise;
     const subtitleLanguage = await startSubtitleLanguage(profile);
     if (!current()) return;
-    const veraSubtitleLanguage2 = subtitleLanguage ? (profile.secondarySubtitlesLanguage || "") : "";
-    // The subtitle menu still ranks the viewer's subtitle language first when subtitles don't start on
-    // their own; and a phone with "Start subtitles automatically" off starts them off (unless that show
-    // remembers them on).
-    const veraSubtitleMenuLanguage = profile.subtitlesLanguage || "";
-    const veraSubtitlesStartOff = !!PHONE && !subtitlesAutoStart();
+    // The subtitle menu ranks the viewer's subtitle language first even when subtitles don't start on their own;
+    // "Off" starts every video without them (unless that show remembers them on), and "Only for foreign audio" leaves
+    // it to the player, which knows the audio (SubtitleAutoSpec.lean).
+    const {
+      subtitleMenuLanguage: veraSubtitleMenuLanguage, subtitlesStartOff: veraSubtitlesStartOff,
+      subtitlesForeign: veraSubtitlesForeign, subtitleLanguage2: veraSubtitleLanguage2,
+    } = veraSubtitleStartOf(subtitlesMode(), profile);
+    const veraOriginalSoon = veraSubtitlesForeign ? Promise.resolve().then(() => veraOriginalLanguage(meta, state)).catch(() => "") : null;
     const veraAudioSoon = Promise.resolve().then(() => veraAudio(meta, state, profile));
     veraAudioSoon.catch(() => {});
     const accentSoon = Promise.resolve().then(() => accentFor(meta));
@@ -4298,8 +4414,15 @@ function createPlaybackHandoff({
         catch (err) { console.warn("[Vera] stream kept for next time", err); }
       }
     })();
+    // (Addon subtitles are worth the wait only when they'd start: for a title made in another language, here.)
+    const subtitlesReady = async () => {
+      if (!veraSubtitlesForeign) return subtitlesSoon(state, subtitleLanguage, hash, 800);
+      const until = Date.now() + 800;
+      if (veraAudioKind(veraSubtitleMenuLanguage, "", await veraOriginalSoon) !== "foreign") return state;
+      return subtitlesSoon(state, veraSubtitleMenuLanguage, hash, Math.max(1, until - Date.now()));
+    };
     const [withSubtitles] = await Promise.all([
-      subtitlesSoon(state, subtitleLanguage, hash, 800),
+      subtitlesReady(),
       tvPlayingPromise,
     ]);
     if (!current()) return;
@@ -4312,7 +4435,7 @@ function createPlaybackHandoff({
     const { playback, nextHandoff } = await buildPlaybackPayload({
       hash, pending, state, stream, url, readyUrl, torrent, meta, videoId, episode,
       startZero, veraStart, resumeMs, headers, profile, subtitleLanguage, veraSubtitleLanguage2,
-      veraSubtitleMenuLanguage, veraSubtitlesStartOff,
+      veraSubtitleMenuLanguage, veraSubtitlesStartOff, veraSubtitlesForeign, veraOriginalSoon,
       subtitles, skips, accentSoon, veraAudioSoon, metaPath, skipType,
     });
     if (!current()) return;
@@ -4522,6 +4645,20 @@ function createPlaybackHandoff({
     plugin: api,
   };
 }
+  /* VERA:MODULE vera/core/credentials.js */
+// The one list of Vera's credential settings. dxbi.plugin.js (cloudSync's vault, Share your setup, the problem log's
+// scrubbing, the browser settings' password fields), vera/sync/vault.mjs and the sync Worker (vera/sync/worker.js,
+// synced into tools/profile-sync/worker.js by vera/sync-modules.mjs) all read these. Add a new API-key setting here.
+
+// The API keys someone types into Settings. They follow the account (SHARED_SETTINGS), encrypted with the account's
+// recovery key once it has one (vault.mjs), and are scrubbed from every log entry and report.
+const CREDENTIAL_KEYS = Object.freeze(["tmdbKey", "mdblistKey", "tvdbKey", "veraOpenRouterKey"]);
+
+// The ones Share your setup may hand to another account: never the OpenRouter key, which costs its owner money.
+const SHAREABLE_CREDENTIAL_KEYS = Object.freeze(CREDENTIAL_KEYS.filter((k) => k !== "veraOpenRouterKey"));
+
+// Device-local secrets: never synced, always wiped when the Stremio account changes or signs out.
+const LOCAL_SECRET_SETTINGS = Object.freeze(["veraBorrowedKey"]);
   /* VERA:MODULE vera/bridge/tv-shell.js */
 // TV-only WebView shell (viewport, modals, settings sheet, server scanner UI, remote input lock, Back ladder).
 // Excluded from the mobile bundle at the module-graph level (imported only by TV / universal entries).
@@ -4532,8 +4669,8 @@ const STYLE = `
     .dxtv-sheet { width: min(640px, 86vw); max-height: 84vh; overflow: auto; padding: 28px 30px; border-radius: 14px; background: #1c1c1c; color: #fff; box-shadow: 0 24px 80px rgba(0,0,0,.6); }
     .dxtv-sheet h2 { margin: 0 0 10px; font-size: 24px; font-weight: 700; }
     .dxtv-sheet p { margin: 0 0 18px; color: #c8c8c8; font-size: 16px; line-height: 1.5; white-space: pre-line; }
-    .dxtv-sheet input[type=text] { width: 100%; box-sizing: border-box; margin: 0 0 18px; padding: 12px 14px; border: 2px solid #444; border-radius: 8px; background: #111; color: #fff; font-size: 17px; }
-    .dxtv-sheet input[type=text]:focus { border-color: #fff; outline: none; }
+    .dxtv-sheet input:is([type=text], [type=password]) { width: 100%; box-sizing: border-box; margin: 0 0 18px; padding: 12px 14px; border: 2px solid #444; border-radius: 8px; background: #111; color: #fff; font-size: 17px; }
+    .dxtv-sheet input:is([type=text], [type=password]):focus { border-color: #fff; outline: none; }
     .dxtv-buttons { display: flex; flex-wrap: wrap; gap: 12px; justify-content: flex-end; }
     .dxtv-btn { padding: 11px 22px; border: 0; border-radius: 8px; background: rgba(255,255,255,.14); color: #fff; font: 600 16px Inter, system-ui, sans-serif; cursor: pointer; transition: transform .15s, background-color .15s; }
     .dxtv-btn:focus { outline: none; background: #fff; color: #000; transform: scale(1.06); }
@@ -4609,7 +4746,8 @@ function createTvShell({
     if (openModal?.owner === owner) closeModal();
   }
 
-  async function dialog({ title, message, buttons, input, qr, inputHint, reportPreview, owner, current }) {
+  // secret: the typed value is dots until Show is pressed (a TV is read by the whole room)
+  async function dialog({ title, message, buttons, input, secret, qr, inputHint, reportPreview, owner, current }) {
     message = forDevice(message);
     ensureStyle();
     closeModal();
@@ -4622,11 +4760,11 @@ function createTvShell({
       el.innerHTML = `<div class="dxtv-sheet" role="dialog">
         <h2>${esc(title)}</h2>${message ? `<p>${esc(String(message).replace(/<[^>]+>/g, ""))}</p>` : ""}
         ${qr ? `<svg class="dxtv-qr" viewBox="-4 -4 37 37" aria-hidden="true"><path d="${qr}"/></svg>` : ""}
-        ${input != null ? `<input type="text" value="${esc(input)}">` : ""}
+        ${input != null ? `<input type="${secret ? "password" : "text"}" value="${esc(input)}">` : ""}
         ${inputHint ? `<p>${esc(inputHint)}</p>` : ""}
         ${reportPreview ? `<p style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:8em;overflow:auto" tabindex="0">Note to send: ${esc(reportPreview.note || "(empty)")}</p>
         <p style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:10em;overflow:auto" tabindex="0">Also sent: ${esc(reportPreview.context)}</p>` : ""}
-        <div class="dxtv-buttons">${buttons.map((b, i) => `<button class="dxtv-btn" data-i="${i}">${esc(b)}</button>`).join("")}</div>
+        <div class="dxtv-buttons">${buttons.map((b, i) => `<button class="dxtv-btn" data-i="${i}">${esc(b)}</button>`).join("")}${input != null && secret ? `<button class="dxtv-btn" data-reveal>Show</button>` : ""}</div>
       </div>`;
       const field = el.querySelector("input");
       const finish = (i) => {
@@ -4637,6 +4775,13 @@ function createTvShell({
         resolve(input != null ? { button: i, value: field ? field.value : "" } : i);
       };
       el.addEventListener("click", (e) => {
+        const reveal = e.target.closest("[data-reveal]");
+        if (reveal) {
+          const hidden = field.type === "password";
+          field.type = hidden ? "text" : "password";
+          reveal.textContent = hidden ? "Hide" : "Show";
+          return;
+        }
         const b = e.target.closest("[data-i]");
         if (b) finish(Number(b.dataset.i));
       });
@@ -4823,7 +4968,7 @@ function createTvShell({
       } else {
         el.style.display = "none";
         openModal = null;
-        const r = await dialog({ title: o.label, message: o.description || "", buttons: ["Save", "Cancel"], input: v || "" });
+        const r = await dialog({ title: o.label, message: o.description || "", buttons: ["Save", "Cancel"], input: v || "", secret: CREDENTIAL_KEYS.includes(o.key) });
         el.style.display = "";
         openModal = { el, dismiss: () => { el.remove(); openModal = null; } };
         if (r && r.button === 0) await pluginHost.api.saveSetting(PLUGIN_KEY, o.key, r.value.trim());

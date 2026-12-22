@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Vera is an open-source (GPL-3.0) Stremio client. It bundles no media content and no stream scrapers. This document describes what data Vera stores locally, what it sends if you enable Cloud Sync or optional features, and how to run completely local-only or self-hosted.
+Vera is an open-source (GPL-3.0) Stremio client. It bundles no media content and no stream scrapers. This document describes what data Vera stores locally, what it sends with Cloud Sync (on by default) and with optional features, and how to run completely local-only or self-hosted.
 
 ## 1. Local-Only Mode (No Sync Server)
 
@@ -11,7 +11,7 @@ You can use Vera without sending any data to a Vera sync server:
 
 ## 2. Cloud Sync (`vera-sync-public` or Self-Hosted)
 
-When Cloud Sync is enabled, Vera talks to your configured sync server (either the public community instance `vera-sync-public` or your own self-hosted Cloudflare Worker).
+Cloud Sync is on by default once you're signed in to Stremio; you can turn it off at any time (section 1). While it's on, Vera talks to your configured sync server (either the public community instance `vera-sync-public` or your own self-hosted Cloudflare Worker).
 
 ### How your account is verified
 
@@ -28,7 +28,7 @@ When Cloud Sync is enabled, Vera talks to your configured sync server (either th
 
 ### API keys (`tmdbKey`, `mdblistKey`, `tvdbKey`, `veraOpenRouterKey`)
 
-- **API keys stay local to your device by default.** Vera skips syncing API keys until you explicitly turn on **Encrypted API-key sync** (Settings → Privacy & sync → Encrypted API-key sync).
+- **API keys stay local to your device by default.** Vera skips syncing API keys until you explicitly turn on **Encrypted API-key sync** (on the phone: Settings → AI & API keys → Encrypted API-key sync).
 - When Encrypted API-key sync is enabled, API keys are encrypted client-side with AES-GCM using a 256-bit recovery key stored only on your devices. The sync server never receives the recovery key.
 - `vera-sync-public` enforces `REQUIRE_ENCRYPTED_KEYS = "true"` and rejects any unencrypted API key upload.
 

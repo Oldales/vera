@@ -200,7 +200,7 @@ async function buildCustomise(page: HTMLElement, c: Classes): Promise<void> {
         }
         const secret = /key$/i.test(s.key);
         const from = String(v ?? "").trim() ? "" : sharedBy[s.key];
-        return `<div class="${c.control} dxn-control is-wide"><input class="dxn-input" data-key="${esc(s.key)}" type="${secret ? "password" : "text"}" value="${esc(v ?? "")}" placeholder="${esc(from ? "Shared by " + from : s.label)}" autocomplete="off" spellcheck="false" aria-label="${esc(s.label)}"></div>`;
+        return `<div class="${c.control} dxn-control is-wide"><input class="dxn-input" data-key="${esc(s.key)}" type="${secret ? "password" : "text"}" value="${esc(v ?? "")}" placeholder="${esc(from ? "Shared by " + from : s.label)}" autocomplete="off" spellcheck="false" aria-label="${esc(s.label)}"><span class="dxn-saved" role="status"></span></div>`;
     };
     let html = `<label class="dxn-search"><svg viewBox="0 0 24 24"><path d="M10 2a8 8 0 0 1 6.32 12.9l5.39 5.39-1.42 1.42-5.39-5.39A8 8 0 1 1 10 2zm0 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" style="fill: currentcolor"/></svg><input type="search" placeholder="Search Vera settings" aria-label="Search Vera settings" autocomplete="off" spellcheck="false"></label>`;
     for (const [group, opts] of groups) {
@@ -214,8 +214,32 @@ async function buildCustomise(page: HTMLElement, c: Classes): Promise<void> {
     html += `<p class="dxn-none">No Vera settings match your search.</p>`;
     page.insertAdjacentHTML("beforeend", html);
 
-    const save = (key: string, value: any) => {
-        settingsAPI.saveSetting(base, key, value).catch((err: unknown) => logger.error(`Saving ${key}: ${err}`));
+    /** Resolves to whether it was saved */
+    const save = (key: string, value: any): Promise<boolean> =>
+        settingsAPI.saveSetting(base, key, value).then(
+            (ok: unknown) => ok !== false,
+            (err: unknown) => { logger.error(`Saving ${key}: ${err}`); return false; },
+        );
+    // What each typed box last saved (or is saving now); a failed save forgets it, so Enter or leaving the box tries again
+    const kept = new Map(schema.map(s => [s.key, String(values[s.key] ?? "").trim()]));
+    // A typed setting is saved when you leave its box or press Enter: the line under the box says so
+    const saveTyped = async (el: HTMLInputElement) => {
+        const key = el.dataset.key!;
+        if (el.value.trim() === kept.get(key)) return;
+        const line = el.parentElement!.querySelector<HTMLElement>(".dxn-saved")!;
+        const value = el.value.trim();
+        const typed = el.value;
+        line.textContent = "";
+        kept.set(key, value);
+        const ok = await save(key, value);
+        if (!ok && kept.get(key) === value) kept.delete(key);
+        if (el.value !== typed) return;
+        line.textContent = !ok ? "Couldn't save. Try again." : value ? "Saved" : "Cleared";
+    };
+    // Trying again with the same words fires no "change", so Enter and leaving the box check too
+    const leftBox = (target: EventTarget | null) => {
+        const el = target as HTMLInputElement;
+        if (el.matches(".dxn-input")) saveTyped(el);
     };
     page.addEventListener("click", e => {
         const t = (e.target as HTMLElement).closest<HTMLElement>(".dxn-toggle");
@@ -228,10 +252,18 @@ async function buildCustomise(page: HTMLElement, c: Classes): Promise<void> {
     page.addEventListener("keydown", e => {
         const t = (e.target as HTMLElement).closest<HTMLElement>(".dxn-toggle");
         if (t && (e.key === " " || e.key === "Enter")) { e.preventDefault(); t.click(); }
+        else if (e.key === "Enter") leftBox(e.target);
     });
+    page.addEventListener("focusout", e => leftBox(e.target));
     page.addEventListener("change", e => {
         const el = e.target as HTMLInputElement | HTMLSelectElement;
-        if (el.matches(".dxn-select, .dxn-input")) save(el.dataset.key!, el.classList.contains("dxn-input") ? el.value.trim() : el.value);
+        if (el.matches(".dxn-input")) saveTyped(el as HTMLInputElement);
+        else if (el.matches(".dxn-select")) save(el.dataset.key!, el.value);
+    });
+    page.addEventListener("input", e => {
+        const el = e.target as HTMLElement;
+        if (!el.matches(".dxn-input")) return;
+        el.parentElement!.querySelector(".dxn-saved")!.textContent = "";
     });
     const search = page.querySelector<HTMLInputElement>(".dxn-search input")!;
     search.addEventListener("input", () => {
@@ -285,7 +317,9 @@ function ensureStyle(): void {
     #enhanced .dxn-desc { margin-top: .2rem; font-size: .82rem; font-weight: 400 !important; line-height: 1.45; opacity: .58; }
     #enhanced .dxn-label-text { font-weight: 500; }
     #enhanced .dxn-control { flex: none; display: flex; justify-content: flex-end; }
-    #enhanced .dxn-control.is-wide { width: min(16rem, 45%); }
+    #enhanced .dxn-control.is-wide { width: min(16rem, 45%); flex-wrap: wrap; }
+    #enhanced .dxn-saved { width: 100%; padding: .3rem 1.1rem 0; box-sizing: border-box; font-size: .82rem; line-height: 1.45; opacity: .7; }
+    #enhanced .dxn-saved:empty { display: none; }
     #enhanced .dxn-select-wrap { position: relative; display: block; width: 100%; }
     #enhanced .dxn-select-wrap::after { content: ""; position: absolute; right: 1rem; top: 50%; width: .45rem; height: .45rem; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-70%) rotate(45deg); opacity: .7; pointer-events: none; }
     #enhanced .dxn-select, #enhanced .dxn-input { width: 100%; height: 2.6rem; padding: 0 2.4rem 0 1.1rem; box-sizing: border-box; border: 0; border-radius: 2.7rem; background: rgba(255,255,255,.05); color: inherit; font: inherit; outline: none; appearance: none; cursor: pointer; text-overflow: ellipsis; }

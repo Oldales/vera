@@ -60,9 +60,17 @@ struct RootView: View {
     @State private var veraWhoClear = false
     /** Which asking an answer belongs to: one from before a sign-out, or after someone chose, is dropped */
     @State private var veraWhoRun = 0
+    @State private var veraWhoSettled = false
+    // Vera: "What's new", once on the first open after an update (UI/WhatsNewView.swift)
+    @State private var news: WhatsNew.News?
 
     /** Past the welcome screen: signed in, or browsing without an account */
     private var inside: Bool { stremio.account?.signedIn == true || stremio.guest }
+
+    /** Nothing else is on screen or about to be: signed in, Who's watching done with, no video, no update offer */
+    private var quiet: Bool {
+        inside && veraWhoClear && veraWhoSettled && !veraWho && update == nil && stremio.playback == nil
+    }
 
     var body: some View {
         ZStack {
@@ -102,8 +110,10 @@ struct RootView: View {
                     veraWhoClear = !wanted
                     veraWho = wanted
                 }
+                if stremio.veraSignOutSeq == seq { veraWhoSettled = true }
             }
         }
+        .modifier(WhatsNewSheet(quiet: quiet, news: $news))
         .overlay(alignment: .top) {
             if let message = stremio.message {
                 Text(message)
@@ -125,7 +135,7 @@ struct RootView: View {
             if stremio.ready { stremio.freshen() }
             Task { if let found = await Updates.check(onFailure: { stremio.page.js("window.veraLog?.add('update', 'noRelease')") }) { update = found } }
         }
-        .alert("Update available", isPresented: Binding(get: { update != nil }, set: { if !$0 { update = nil } }), presenting: update) { release in
+        .alert("Update available", isPresented: Binding(get: { update != nil && news == nil }, set: { if !$0 { update = nil } }), presenting: update) { release in
             Button("Open the Release") { UIApplication.shared.open(release.page) }
             Button("Skip This Version") { Updates.skip(release) }
             Button("Not Now", role: .cancel) {}
@@ -144,6 +154,7 @@ struct RootView: View {
         veraWhoRun += 1
         veraWhoAsked = false
         veraWhoClear = false
+        veraWhoSettled = false
         veraWho = false
     }
 
@@ -152,6 +163,7 @@ struct RootView: View {
         veraWhoRun += 1
         veraWho = false
         veraWhoClear = inside
+        veraWhoSettled = true
     }
 
     /** Still no viewers after a while (offline, or the page can't start): the last answer stands when it was "nobody has
@@ -159,7 +171,12 @@ struct RootView: View {
     private func veraWhoUnanswered() async {
         try? await Task.sleep(for: .seconds(15))
         guard !Task.isCancelled, inside, !veraWhoClear, !veraWho else { return }
-        if stremio.veraWasOpen { veraWhoClear = true } else { veraWho = true }
+        if stremio.veraWasOpen {
+            veraWhoClear = true
+            veraWhoSettled = true
+        } else {
+            veraWho = true
+        }
     }
 
     private var tabs: some View {

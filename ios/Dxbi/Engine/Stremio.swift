@@ -907,7 +907,7 @@ final class Stremio {
 
     /** A download, from the phone */
     func play(download item: Downloads.Item) {
-        guard let payload = Downloads.shared.playback(item) else { return }
+        guard var payload = Downloads.shared.playback(item) else { return }
         Task {
             // Vera: a kids profile plays a saved title only when its rating allows it, asked now: it may have been saved by
             // someone else. No answer (offline too) isn't a yes
@@ -941,6 +941,15 @@ final class Stremio {
             let allowed = answer is String || reply?["link"] is String
             if !allowed, stored != .clean, !(await adultOn()) {
                 return show(stored == .adult ? Self.adultDenied : Self.adultVerify)
+            }
+            // (the subtitle setting as it is now, not as the download was saved with; the page not answering keeps that)
+            var subtitles = payload.objects("subtitles")
+            let languages = subtitles.map { $0.string("lang") }
+            if let now = await ask("dx", ["method": "phone.veraSubtitleStart", "args": [languages]], timeout: 2) as? JSON {
+                for (key, value) in now where key != "start" { payload[key] = value }
+                let start = Int(now.double("start", -1))
+                for i in subtitles.indices { subtitles[i]["start"] = i == start }
+                payload["subtitles"] = subtitles
             }
             // (someone else's turn since it was asked: the checks above were for the viewer before)
             guard viewer?.id == who || (who == nil && !kidsNow) else { return }

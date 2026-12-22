@@ -131,6 +131,96 @@ class CastMediaSpecTest {
     }
 
     @Test
+    fun foreignOnlySubtitlesStartOnCastFromTheTitlesOwnLanguage() {
+        fun active(original: String, foreign: Boolean = true) = CastMediaSpec.build(JSONObject()
+            .put("url", "https://cdn.example/movie.mp4")
+            .put("subtitlesForeign", foreign)
+            .put("subtitleMenuLanguage", "eng")
+            .put("subtitleLanguage2", "fre")
+            .put("originalLanguage", original)
+            .put("subtitles", JSONArray()
+                .put(JSONObject().put("url", "https://subs.example/fr.vtt").put("lang", "fre").put("label", "French"))
+                .put(JSONObject().put("url", "https://subs.example/en.vtt").put("lang", "eng").put("label", "English")))).activeTrackIds
+        assertArrayEquals(longArrayOf(2L), active("ja"))
+        assertArrayEquals(longArrayOf(), active("en"))
+        assertArrayEquals(longArrayOf(), active(""))
+        assertArrayEquals(longArrayOf(), active("ja", foreign = false))
+    }
+
+    /** Nothing saved, foreign audio: the full subtitle, wherever the signs-only one is listed; the first language still first */
+    @Test
+    fun aCastStartsWithTheFullSubtitleBeforeASignsOnlyOne() {
+        fun starts(vararg subs: Triple<String, String, String>): String? {
+            val spec = CastMediaSpec.build(JSONObject().put("url", "https://cdn.example/movie.mp4")
+                .put("subtitlesForeign", true).put("subtitleMenuLanguage", "eng").put("subtitleLanguage2", "fre").put("originalLanguage", "ja")
+                .put("subtitles", JSONArray(subs.map { (file, lang, label) ->
+                    JSONObject().put("url", "https://subs.example/$file").put("lang", lang).put("label", label)
+                })))
+            return spec.activeTrackIds.singleOrNull()?.let { id -> spec.tracks.single { it.id == id }.url.substringAfterLast('/') }
+        }
+        val signs = Triple("signs.vtt", "eng", "Signs & Songs")
+        val full = Triple("full.vtt", "eng", "English")
+        val french = Triple("fr.vtt", "fre", "French")
+        assertEquals("full.vtt", starts(signs, full))
+        assertEquals("full.vtt", starts(full, signs))
+        assertEquals("signs.vtt", starts(signs))
+        assertEquals("signs.vtt", starts(french, signs))
+        assertEquals("fr.vtt", starts(Triple("fr-signs.vtt", "fre", "French (Forced)"), french))
+    }
+
+    /** What the viewer last chose for the title decides, over the page's "start" one and the setting */
+    @Test
+    fun theChoiceSavedForTheTitleDecidesWhatACastStartsWith() {
+        fun sub(file: String, lang: String, label: String, source: String = "addon") = JSONObject()
+            .put("url", "https://subs.example/$file").put("lang", lang).put("label", label).put("source", source)
+        fun stream(vararg subs: JSONObject) = JSONObject().put("url", "https://cdn.example/movie.mp4").put("subtitles", JSONArray(subs.toList()))
+        /** The file a cast starts with (null: none); every castable one is listed whatever that is */
+        fun starts(stream: JSONObject, saved: String?): String? {
+            val spec = CastMediaSpec.build(stream, savedSubtitles = saved)
+            assertEquals(CastMediaSpec.build(stream).tracks, spec.tracks)
+            assertEquals(spec, CastMediaSpec.build(stream, savedSubtitles = saved, probed = true))
+            return spec.activeTrackIds.singleOrNull()?.let { id -> spec.tracks.single { it.id == id }.url.substringAfterLast('/') }
+        }
+        fun always() = stream(
+            sub("en.vtt", "eng", "English").put("start", true),
+            sub("fr.srt", "fre", "French"),
+            sub("fr.vtt", "fre", "French 2"),
+            sub("fr-stream.vtt", "fr", "French", source = "stream"),
+        ).put("subtitleLanguage", "eng").put("subtitleMenuLanguage", "eng")
+        fun foreign(original: String) = always().put("subtitleLanguage", "").put("subtitlesForeign", true).put("originalLanguage", original)
+            .also { it.getJSONArray("subtitles").getJSONObject(0).remove("start") }
+
+        for (stream in listOf(always(), foreign("ja"))) {
+            assertEquals("en.vtt", starts(stream, null))
+            assertNull(starts(stream, "off"))
+            assertEquals("fr.vtt", starts(stream, "on:fre|addon"))
+            assertEquals("fr-stream.vtt", starts(stream, "on:fra|stream"))
+            assertEquals("fr-stream.vtt", starts(stream, "on:fre")) // (older values: the stream's own first)
+            assertNull(starts(stream, "on:spa|addon")) // none in that language: not another one
+            assertEquals("en.vtt", starts(stream, "on:")) // on, in the language the setting asks for
+        }
+        assertNull(starts(foreign("en"), null))
+        assertEquals("fr.vtt", starts(foreign("en"), "on:fre|addon"))
+
+        // On without a language where subtitles start off: an untagged one from there, else the viewer's language, else any
+        assertEquals("en.vtt", starts(foreign("en"), "on:|addon"))
+        val untagged = foreign("en").also { it.getJSONArray("subtitles").put(sub("untagged.vtt", "", "Track")) }
+        assertEquals("untagged.vtt", starts(untagged, "on:|addon"))
+        assertEquals("en.vtt", starts(untagged, "on:|file"))
+        assertEquals("fr.vtt", starts(stream(sub("fr.vtt", "fre", "French")).put("subtitlesStartOff", true).put("subtitleMenuLanguage", "eng"), "on:|file"))
+
+        // Signs only when those were picked, or when there's nothing else in the language
+        val signs = stream(sub("signs.vtt", "eng", "Signs & Songs"), sub("full.vtt", "eng", "English"))
+        assertEquals("full.vtt", starts(signs, "on:eng|addon"))
+        assertEquals("signs.vtt", starts(signs, "on:eng|addon|signs"))
+        assertEquals("signs.vtt", starts(stream(sub("signs.vtt", "eng", "Signs & Songs")), "on:eng|addon"))
+
+        // The player's own hand-over says what shows right now, whatever is saved
+        val handedOver = CastMediaSpec.build(always(), hasExplicitSubtitleSelection = true, savedSubtitles = "on:fre|addon")
+        assertArrayEquals(longArrayOf(), handedOver.activeTrackIds)
+    }
+
+    @Test
     fun refusesTorrentsAndCustomHeaderStreamsForBothPlayAndTakeOver() {
         val torrent = JSONObject().put("url", "http://127.0.0.1:11470/file.mkv").put("torrent", true)
         assertEquals(CastMediaSpec.REFUSE_TORRENT, CastMediaSpec.refusalReason(torrent))

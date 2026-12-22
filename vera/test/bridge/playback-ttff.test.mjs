@@ -114,7 +114,7 @@ describe("REV 101 playback TTFF improvements", () => {
     const handoffCtrl = createPlaybackHandoff({ host, hub, tv, readSettings: () => ({}), session, plugin: api, win: win1 });
 
     // 1. Original language cache hit avoids network fetch
-    const origLang = await payloadHelper.veraOriginalLanguage("tt12345", "movie");
+    const origLang = await payloadHelper.veraOriginalLanguage({ id: "tt12345", type: "movie" }, null);
     assert.equal(origLang, "ja");
     assert.equal(tmdbFetches, 0);
 
@@ -310,7 +310,7 @@ describe("REV 101 playback TTFF improvements", () => {
 
     const tOff = Date.now();
     await subtitlesSoon({ subtitles: [] }, "", "#/player/x", 4000);
-    assert.ok(Date.now() - tOff < 30, "subtitlesStart off takes 0ms");
+    assert.ok(Date.now() - tOff < 30, "no subtitle to wait for takes 0ms");
 
     const tHas = Date.now();
     await subtitlesSoon({ subtitles: [{ url: "https://a/en.srt", lang: "en" }] }, "en", "#/player/x", 4000);

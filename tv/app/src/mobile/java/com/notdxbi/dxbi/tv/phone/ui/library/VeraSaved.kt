@@ -83,8 +83,13 @@ object VeraSaved {
         val isKids = s?.viewer?.value?.kids ?: lastPrefs.getBoolean("lastKids", false)
         val scoped = withViewer(item, who)
         val label = "Starting your download"
-        fun playOffline(startingToken: Int) {
-            Downloads.play(context, scoped, fromStart, startingToken)
+        fun playOffline(startingToken: Int, subtitleStart: JSONObject? = null) {
+            Downloads.play(context, scoped, fromStart, startingToken, subtitleStart)
+        }
+        // (the page may be up without a connection: the subtitle setting as it is now, not as it was saved)
+        suspend fun playOfflineAsSet(startingToken: Int) {
+            val start = s?.veraSubtitleStart(scoped.stream, who)
+            if (VeraStarting.isCurrent(startingToken)) playOffline(startingToken, start)
         }
         val lastPinLocked = lastPrefs.getBoolean("lastPinLocked", false)
         val isOnline = online(app)
@@ -155,7 +160,7 @@ object VeraSaved {
             val link = when (val out = VeraPlayAnswer.savedOutcome(s.veraAdultOn(who), nowStored, answer)) {
                 is VeraPlayAnswer.Saved.PlayOnline -> out.link
                 VeraPlayAnswer.Saved.PlayOffline -> {
-                    if (!isKids) playOffline(token) else VeraStarting.end()
+                    if (!isKids) playOfflineAsSet(token) else VeraStarting.end()
                     return@launch
                 }
                 is VeraPlayAnswer.Saved.Block -> {
@@ -189,7 +194,7 @@ object VeraSaved {
                 // Invalidate the page's launch before falling back, keeping the existing cover visible.
                 val offlineToken = VeraStarting.begin(label, instant = true)
                 VeraStarting.onCancel?.invoke(token)
-                playOffline(offlineToken)
+                playOfflineAsSet(offlineToken)
             } else VeraStarting.end()
         }
     }

@@ -11,6 +11,7 @@ import java.util.Locale
 import com.notdxbi.dxbi.tv.playback.AudioTrackOption
 import com.notdxbi.dxbi.tv.playback.PlayerTrackController
 import com.notdxbi.dxbi.tv.playback.SavedSubtitles
+import com.notdxbi.dxbi.tv.playback.SpokenAudio
 import com.notdxbi.dxbi.tv.playback.SubtitleChoice
 import com.notdxbi.dxbi.tv.playback.TrackClock
 import com.notdxbi.dxbi.tv.playback.TrackPlayerPort
@@ -18,6 +19,7 @@ import com.notdxbi.dxbi.tv.playback.TrackPrefs
 import com.notdxbi.dxbi.tv.playback.TrackPrefsPort
 import com.notdxbi.dxbi.tv.playback.TrackScheduler
 import com.notdxbi.dxbi.tv.playback.TrackSnapshot
+import com.notdxbi.dxbi.tv.playback.VeraSubtitleStart
 import com.notdxbi.dxbi.tv.playback.VeraSubtitles
 
 class PlayerTrackControllerTest {
@@ -187,6 +189,8 @@ class PlayerTrackControllerTest {
         defaultLanguage: String = "en",
         subtitleMenuLanguage: String = "",
         subtitlesStartOff: Boolean = false,
+        subtitlesForeign: Boolean = false,
+        originalLanguage: String = "",
     ) = PlayerTrackController(
         player = player,
         prefs = prefs,
@@ -197,6 +201,8 @@ class PlayerTrackControllerTest {
         audioLanguage = audioLanguage,
         subtitleMenuLanguage = subtitleMenuLanguage,
         subtitlesStartOff = subtitlesStartOff,
+        subtitlesForeign = subtitlesForeign,
+        originalLanguage = originalLanguage,
         defaultLanguageProvider = { defaultLanguage },
     )
 
@@ -1146,5 +1152,181 @@ class PlayerTrackControllerTest {
         assertFalse(choices[0].isLate)
         assertTrue(choices[1].isLate)
         assertEquals("https://subs/fr.srt", choices[1].url)
+    }
+
+    // -----------------------------------------------------------------------------------------------
+    // "Only for foreign audio" (SubtitleAutoSpec, "The setting and the audio that plays")
+
+    private fun foreignOnly(
+        player: FakePlayer,
+        prefs: FakePrefs = FakePrefs(),
+        clock: FakeClock = FakeClock(),
+        scheduler: FakeScheduler = FakeScheduler(),
+        original: String = "",
+        second: String = "",
+    ) = controller(player, prefs = prefs, clock = clock, scheduler = scheduler, subtitleMenuLanguage = "eng", subtitleLanguage2 = second,
+        subtitlesForeign = true, originalLanguage = original)
+
+    private fun video(audio: List<AudioTrackOption>, subs: List<SubtitleChoice>) =
+        FakePlayer(TrackSnapshot(audio, subs, subtitlesOn = subs.any { it.isSelected }))
+
+    @Test
+    fun foreignAudioStartsSubtitlesInTheViewersLanguage() {
+        val fr = attachedSub(0, "fr", "French")
+        val en = attachedSub(1, "en", "English")
+        val player = video(listOf(audio(0, "ja", isSelected = true)), listOf(fr, en))
+        foreignOnly(player).onTracksChanged()
+        assertEquals(listOf(en), player.selectedSubtitles)
+    }
+
+    @Test
+    fun ownAudioTurnsAFullDefaultSubtitleOffButKeepsSignsOnly() {
+        val full = video(listOf(audio(0, "en-US", isSelected = true)), listOf(attachedSub(0, "en", "English", isSelected = true)))
+        foreignOnly(full).onTracksChanged()
+        assertFalse(full.currentSnapshot.subtitlesOn)
+
+        val signs = video(listOf(audio(0, "eng", isSelected = true)),
+            listOf(attachedSub(0, "en", "Signs & Songs", isForced = true, isSelected = true)))
+        foreignOnly(signs).onTracksChanged()
+        assertTrue(signs.currentSnapshot.subtitlesOn)
+
+        val other = video(listOf(audio(0, "eng", isSelected = true)),
+            listOf(attachedSub(0, "fr", "Forced", isForced = true, isSelected = true)))
+        foreignOnly(other).onTracksChanged()
+        assertFalse(other.currentSnapshot.subtitlesOn)
+    }
+
+    @Test
+    fun audioWithoutALanguageCountsAsTheTitlesOwn() {
+        val en = attachedSub(0, "en", "English")
+        fun shown(original: String, tag: String? = "und"): Boolean {
+            val player = video(listOf(audio(0, tag, isSelected = true)), listOf(en))
+            foreignOnly(player, original = original).onTracksChanged()
+            return player.currentSnapshot.subtitlesOn
+        }
+        assertTrue(shown("ja"))
+        assertTrue(shown("ko", tag = null))
+        assertFalse(shown("en"))
+        assertFalse("nobody knows: nothing is turned on", shown(""))
+    }
+
+    @Test
+    fun audioNobodyCanNameLeavesAShownSubtitleInTheViewersLanguage() {
+        val mine = video(listOf(audio(0, null, isSelected = true)), listOf(attachedSub(0, "en", "English", isSelected = true)))
+        foreignOnly(mine).onTracksChanged()
+        assertTrue(mine.currentSnapshot.subtitlesOn)
+
+        val other = video(listOf(audio(0, null, isSelected = true)), listOf(attachedSub(0, "fr", "French", isSelected = true)))
+        foreignOnly(other).onTracksChanged()
+        assertFalse(other.currentSnapshot.subtitlesOn)
+    }
+
+    @Test
+    fun theAudioRememberedForTheShowDecidesNotTheFilesFirst() {
+        val en = attachedSub(0, "en", "English")
+        val player = video(listOf(audio(0, "en", isSelected = true), audio(1, "ja")), listOf(en))
+        foreignOnly(player, prefs = FakePrefs(audioLanguage = "ja")).onTracksChanged()
+        assertEquals(listOf(en), player.selectedSubtitles)
+    }
+
+    @Test
+    fun changingTheAudioTurnsSubtitlesOnAndOff() {
+        val ja = audio(0, "ja", isSelected = true)
+        val enAudio = audio(1, "en")
+        val en = attachedSub(0, "en", "English")
+        val player = video(listOf(ja, enAudio), listOf(en))
+        val c = foreignOnly(player)
+        c.onTracksChanged()
+        assertTrue(player.currentSnapshot.subtitlesOn)
+        c.pickAudio(enAudio)
+        c.onTracksChanged()
+        assertFalse(player.currentSnapshot.subtitlesOn)
+        c.pickAudio(ja)
+        c.onTracksChanged()
+        assertTrue(player.currentSnapshot.subtitlesOn)
+
+        // Once the viewer has chosen, the audio no longer decides
+        c.disableSubtitles()
+        c.pickAudio(enAudio)
+        c.onTracksChanged()
+        c.pickAudio(ja)
+        c.onTracksChanged()
+        assertFalse(player.currentSnapshot.subtitlesOn)
+    }
+
+    @Test
+    fun aLateSubtitleStartsOnlyWithForeignAudio() {
+        val late = LateSubtitle("https://subs/en.srt", "eng", "English")
+        val own = video(listOf(audio(0, "en", isSelected = true)), emptyList())
+        foreignOnly(own).run { onTracksChanged(); onLateSubtitlesUpdated(listOf(late)) }
+        assertTrue(own.attachedLate.isEmpty())
+
+        val foreign = video(listOf(audio(0, "ja", isSelected = true)), emptyList())
+        foreignOnly(foreign).run { onTracksChanged(); onLateSubtitlesUpdated(listOf(late)) }
+        assertEquals(1, foreign.attachedLate.size)
+    }
+
+    @Test
+    fun audioChangedInsideTheWaitStillWaitsForAddonSubtitlesThenUsesTheSecondLanguage() {
+        val ja = audio(0, "ja", isSelected = true)
+        val fr = attachedSub(0, "fr", "French")
+        val en = attachedSub(1, "en", "English", isSelected = true)
+        val clock = FakeClock(0L)
+        val scheduler = FakeScheduler()
+        val player = video(listOf(audio(1, "en", isSelected = true), ja.copy(isSelected = false)), listOf(fr))
+        val c = foreignOnly(player, clock = clock, scheduler = scheduler, second = "fre")
+        c.onTracksChanged()
+        assertFalse(player.currentSnapshot.subtitlesOn)
+        clock.nowMs = 5_000L
+        c.pickAudio(ja)
+        c.onTracksChanged()
+        assertTrue("still waiting for one in the first language", player.selectedSubtitles.isEmpty())
+        clock.nowMs = 15_200L
+        scheduler.fire()
+        assertEquals(listOf(fr), player.selectedSubtitles)
+        assertFalse(player.selectedSubtitles.contains(en))
+    }
+
+    @Test
+    fun whatTheShowRemembersWinsOverTheAudio() {
+        val en = attachedSub(0, "en", "English")
+        val on = video(listOf(audio(0, "en", isSelected = true)), listOf(en))
+        foreignOnly(on, prefs = FakePrefs(subtitles = "on:en|file")).onTracksChanged()
+        assertEquals(listOf(en), on.selectedSubtitles)
+
+        val off = video(listOf(audio(0, "ja", isSelected = true)), listOf(en))
+        foreignOnly(off, prefs = FakePrefs(subtitles = "off")).onTracksChanged()
+        assertFalse(off.currentSnapshot.subtitlesOn)
+    }
+
+    @Test
+    fun theViewersOwnLanguageComesFirstInTheMenu() {
+        assertEquals(listOf("eng", "fre"), foreignOnly(FakePlayer(), second = "fre").preferredLanguages().take(2))
+    }
+
+    @Test
+    fun spokenLanguagesAreComparedWithoutRegionsAndAcrossCodes() {
+        fun kind(mine: String, track: String?, original: String? = "") = VeraSubtitleStart.audio(mine, track, original)
+        assertEquals(SpokenAudio.MINE, kind("eng", "en-GB"))
+        assertEquals(SpokenAudio.MINE, kind("fre", "fr"))
+        assertEquals(SpokenAudio.MINE, kind("ger", "deu"))
+        assertEquals(SpokenAudio.MINE, kind("pob", "pt-BR"))
+        assertEquals(SpokenAudio.MINE, kind("pob", "por"))
+        assertEquals(SpokenAudio.MINE, kind("nob", "no"))
+        assertEquals(SpokenAudio.MINE, kind("chi", "cmn"))
+        // As Media3 writes them: under a wider language
+        for ((mine, track) in listOf("hrv" to "hbs-hrv", "srp" to "hbs-srp", "scc" to "hbs-srp-latn", "bos" to "hbs-bos", "ind" to "ms-ind",
+            "nob" to "no-nob", "nno" to "no-nno", "chi" to "zh-cmn", "ara" to "ar-arb")) {
+            assertEquals(track, SpokenAudio.MINE, kind(mine, track))
+            assertTrue(track, VeraSubtitles.sameLanguage(track, mine))
+        }
+        assertEquals(SpokenAudio.FOREIGN, kind("may", "ms-ind"))
+        assertEquals(SpokenAudio.FOREIGN, kind("hrv", "hbs-srp"))
+        assertEquals(SpokenAudio.MINE, kind("may", "ms"))
+        assertEquals(SpokenAudio.FOREIGN, kind("chi", null, "cn"))
+        assertEquals(SpokenAudio.FOREIGN, kind("eng", "ja"))
+        assertEquals("the track's own tag comes before the title's language", SpokenAudio.MINE, kind("eng", "en", "ja"))
+        for (tag in listOf(null, "", "und", "mul", "zxx", "mis", "qaa", "xx")) assertEquals(SpokenAudio.UNKNOWN, kind("eng", tag))
+        assertEquals(SpokenAudio.UNKNOWN, kind("", "ja"))
     }
 }

@@ -18,6 +18,7 @@ final class MPV {
         var lang: String
         var codec: String
         var external: Bool
+        var forced: Bool
         var file: String
         var selected: Bool
     }
@@ -211,6 +212,7 @@ final class MPV {
                 lang: string(p + "lang") ?? "",
                 codec: string(p + "codec") ?? "",
                 external: string(p + "external") == "yes",
+                forced: string(p + "forced") == "yes",
                 file: string(p + "external-filename") ?? "",
                 selected: string(p + "selected") == "yes"
             )

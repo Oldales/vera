@@ -220,4 +220,6 @@ fun createExoTrackController(
     audioLanguage = stream.optString("audioLanguage"),
     subtitleMenuLanguage = stream.optString("subtitleMenuLanguage"),
     subtitlesStartOff = stream.optBoolean("subtitlesStartOff", false),
+    subtitlesForeign = stream.optBoolean("subtitlesForeign", false),
+    originalLanguage = stream.optString("originalLanguage"),
 )
