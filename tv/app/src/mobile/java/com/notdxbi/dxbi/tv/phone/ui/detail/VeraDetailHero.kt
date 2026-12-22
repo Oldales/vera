@@ -28,8 +28,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -63,6 +66,7 @@ import com.notdxbi.dxbi.tv.phone.ui.TitleArt
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shortRuntime
+import kotlinx.coroutines.delay
 import com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
@@ -184,6 +188,10 @@ internal fun VeraDetailHeroSection(
             // A dark logo is made white (VeraPageLogo.kt); the title stands in words until that's settled
             val logoUrl = logo.url
             val logoReady = logo.ready
+            // (a page turned on its side loads the settled logo again: should that take long, the words stand in)
+            var drawn by remember(logoUrl) { mutableStateOf(false) }
+            var late by remember(logoUrl) { mutableStateOf(false) }
+            LaunchedEffect(logoUrl) { delay(300); late = true }
             val logoRequest = remember(context, logoUrl) {
                 logoUrl?.let { ImageRequest.Builder(context).data(it).allowHardware(false).transformations(VeraLogoTrim).build() }
             }
@@ -193,7 +201,7 @@ internal fun VeraDetailHeroSection(
                 contentAlignment = logoAlign,
             ) {
                 if (artWorded) Box(Modifier.clearAndSetSemantics { contentDescription = title.name })
-                if (!artWorded && !logoReady) TitleArt(title.copy(logo = null), Modifier.fillMaxWidth(), logoTextSize, start = !centered)
+                if (!artWorded && (!logoReady || late && !drawn)) TitleArt(title.copy(logo = null), Modifier.fillMaxWidth(), logoTextSize, start = !centered)
                 if (!artWorded && logoUrl != null) AsyncImage(
                     model = logoRequest,
                     contentDescription = if (logoReady) title.name else null,
@@ -201,7 +209,7 @@ internal fun VeraDetailHeroSection(
                     alignment = logoAlign,
                     colorFilter = if (logo.painted) paintWhite else null,
                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (logoReady) 1f else 0f },
-                    onSuccess = { state -> logo.onLoaded(logoUrl, (state.result.image as? BitmapImage)?.bitmap) },
+                    onSuccess = { state -> drawn = true; logo.onLoaded(logoUrl, (state.result.image as? BitmapImage)?.bitmap) },
                     onError = { state -> if (!logo.onFailed(context, state.result.throwable)) onLogoError(logoUrl) },
                 )
             }

@@ -110,7 +110,8 @@ internal open class VeraLogoDecider(
         runCatching {
             val f = file(context)
             val e = f.edit().putString(k, choice.saved(clock()))
-            val all = f.all
+            // (its old line, if it has one, isn't in the way of the new)
+            val all = f.all - k
             if (all.size >= MAX) all.entries
                 .sortedBy { (it.value as? String)?.substringBefore('|')?.toLongOrNull() ?: 0L }
                 .take(all.size - MAX + MAX / 6)
@@ -122,18 +123,23 @@ internal open class VeraLogoDecider(
     override suspend fun ink(bitmap: Bitmap): VeraLogoInk? = source.ink(bitmap)
 
     /** Decides for the dark [logo]: a white one of the title's, best first and its picture on disk, else [own] */
-    override suspend fun choose(context: Context, t: Title, logo: String, own: VeraLogoLook): VeraLogoChoice {
+    override suspend fun choose(context: Context, t: Title, logo: String, own: VeraLogoLook): VeraLogoChoice =
+        known(context, t, logo) ?: start(context, t, logo, own).await()
+
+    /** The search for [logo], begun unless it is under way */
+    private fun start(context: Context, t: Title, logo: String, own: VeraLogoLook): Deferred<VeraLogoChoice> {
         val k = key(t, logo)
         val search = synchronized(lock) {
-            known(context, t, logo)?.let { return it }
             val asked = generation
             running.getOrPut(k) { scope.async { search(context, t, logo, own, asked) } }
         }
         search.invokeOnCompletion { running.remove(k, search) }
-        return search.await()
+        return search
     }
 
     private suspend fun search(context: Context, t: Title, logo: String, own: VeraLogoLook, asked: Int): VeraLogoChoice {
+        // (another search may have settled it just now)
+        known(context, t, logo)?.let { return it }
         val found = withTimeoutOrNull(searchMs) {
             val others = try {
                 source.logos(context, t)?.filter { it != logo }
@@ -154,7 +160,10 @@ internal open class VeraLogoDecider(
         return choice
     }
 
-    /** Has a dark logo decided, and the white one's picture on disk, before the page opens */
+    /**
+     * Has a dark logo decided, and the white one's picture on disk, before the page opens. Returns while the search
+     * goes on: a slow TMDB mustn't hold up the other cards (VeraPrefetchQueue.kt runs three at once).
+     */
     suspend fun prepare(context: Context, t: Title, logo: String) {
         val before = known(context, t, logo)
         if (before != null) {
@@ -162,7 +171,7 @@ internal open class VeraLogoDecider(
             return
         }
         val ink = source.ink(context, logo) ?: return
-        if (ink.dark) choose(context, t, logo, ink.own)
+        if (ink.dark) start(context, t, logo, ink.own)
     }
 
     private companion object {

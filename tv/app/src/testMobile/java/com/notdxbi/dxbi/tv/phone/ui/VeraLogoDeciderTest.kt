@@ -124,6 +124,17 @@ class VeraLogoDeciderTest {
     }
 
     @Test
+    fun aSlowTmdbDoesNotHoldUpTheOtherCards() = runBlocking {
+        val answer = CompletableDeferred<List<String>>()
+        val d = decider(Source { answer.await() })
+        withTimeout(1_000) { d.prepare(context, title, logo) }
+        assertNull(d.known())
+        answer.complete(listOf(white))
+        withTimeout(4_000) { while (d.known() == null) delay(5) }
+        assertEquals(found, d.known())
+    }
+
+    @Test
     fun aSearchThatHangsEnds() = runBlocking {
         val d = decider(Source { awaitCancellation() }, searchMs = 50)
         assertEquals(painted, d.choose())
@@ -170,6 +181,17 @@ class VeraLogoDeciderTest {
         assertTrue("movie:tt1:$logo" in stored)
         assertTrue("movie:old239:x" in stored)
         assertTrue("movie:old0:x" !in stored)
+    }
+
+    @Test
+    fun anExpiredChoiceMadeAgainIsNotAmongTheOldest() = runBlocking {
+        stored["movie:tt1:$logo"] = painted.saved(0)
+        for (i in 1..240) stored["movie:old$i:x"] = painted.saved(day + i)
+        day += 14 * 86_400_000L
+        val d = decider(Source { listOf(white) })
+        assertNull(d.known())
+        d.choose()
+        assertEquals(found, VeraLogoChoice.read(stored["movie:tt1:$logo"], day, 1))
     }
 
     private class Prefs(private val map: MutableMap<String, String>) : SharedPreferences {
