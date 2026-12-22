@@ -94,6 +94,7 @@ internal fun VeraDetailHeroSection(
     heroTopAspect: Float,
     artWorded: Boolean,
     logo: VeraPageLogo,
+    logoSettled: Boolean,
     onHeroBaseLoaded: (String) -> Unit,
     onHeroBaseError: (String) -> Unit,
     onHeroTopSuccess: (String, Float?) -> Unit,
@@ -186,12 +187,13 @@ internal fun VeraDetailHeroSection(
             horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
         ) {
             // A dark logo is made white (VeraPageLogo.kt). The title stands in words when it has no logo, or while
-            // its logo takes long: words that give way to the logo at once are a flicker
+            // its logo takes long: words that give way to the logo at once are a flicker. (One wait for the page, not
+            // one for each logo: a card without a logo gets one with the details)
             val logoUrl = logo.url
             val logoReady = logo.ready
             var drawn by remember(logoUrl) { mutableStateOf(false) }
-            var late by remember(logo) { mutableStateOf(false) }
-            LaunchedEffect(logo) { delay(300); late = true }
+            var late by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { delay(300); late = true }
             val logoRequest = remember(context, logoUrl) {
                 logoUrl?.let { ImageRequest.Builder(context).data(it).allowHardware(false).transformations(VeraLogoTrim).build() }
             }
@@ -201,7 +203,7 @@ internal fun VeraDetailHeroSection(
                 contentAlignment = logoAlign,
             ) {
                 if (artWorded) Box(Modifier.clearAndSetSemantics { contentDescription = title.name })
-                if (!artWorded && (logoUrl == null || late && !(logoReady && drawn))) TitleArt(title.copy(logo = null), Modifier.fillMaxWidth(), logoTextSize, start = !centered)
+                if (!artWorded && logo.inWords(drawn, late, logoSettled)) TitleArt(title.copy(logo = null), Modifier.fillMaxWidth(), logoTextSize, start = !centered)
                 if (!artWorded && logoUrl != null) AsyncImage(
                     model = logoRequest,
                     contentDescription = if (logoReady) title.name else null,

@@ -192,8 +192,9 @@ fun HomeScreen(
         derivedStateOf { if (!veraQuiet.waiting.value || list.isScrollInProgress) null else list.layoutInfo.visibleItemsInfo.map { it.key } }
     }
     val veraPulled by stremio.veraPulled.collectAsState()
-    val orderedHome = remember(veraWanted, veraResting, veraRules, viewer?.kids, veraPulled) {
-        veraQuiet.rows(veraWanted, who to filter, veraPulled, viewer?.kids == true, veraRules?.takeIf { it.viewerId == who }, homeLayout, list)
+    val veraTurn by stremio.veraHomeTurn.collectAsState()
+    val orderedHome = remember(veraWanted, veraResting, veraRules, viewer?.kids, veraPulled, veraTurn) {
+        veraQuiet.rows(veraWanted, Triple(who, filter, veraTurn), veraPulled, viewer?.kids == true, veraRules?.takeIf { it.viewerId == who }, homeLayout, list)
     }
     androidx.compose.runtime.SideEffect { veraQuiet.note() }
     val veraResume = resume.isNotEmpty()

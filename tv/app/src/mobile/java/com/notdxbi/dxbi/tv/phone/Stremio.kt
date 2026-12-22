@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -233,14 +234,38 @@ class Stremio(
     val veraFresh = MutableStateFlow<Pair<String, ListRow?>?>(null)
     val veraMoodRows = MutableStateFlow<Pair<String, List<VeraMoodRow>>?>(null)
     // Vera: For you, New for you and the mood rows as they were last shown to a viewer: Home opens with them, and the
-    // new ones replace them. {"who": viewer id, "row": the page's answer}; a kids profile's are never kept.
+    // new ones replace them. {"who": viewer id, "limits": VeraHomeLimits, "row": the page's answer}; a kids profile's
+    // are never kept.
+    private val homeLimits = VeraHomeLimits()
+    /** Goes up when the profile's limits changed: Home takes its rows whole, whatever is on screen */
+    val veraHomeTurn = MutableStateFlow(0)
     private fun saveHomeRow(key: String, who: String, row: Any?) {
-        if (viewer.value?.let { it.id == who && !it.kids } != true) return
-        if (row == null) cache.edit().remove(key).apply()
-        else cache.edit().putString(key, JSONObject().put("who", who).put("row", row).toString()).apply()
+        if (viewer.value?.id != who) return
+        val limits = homeLimits.now(who)
+        if (row == null || limits == null || limits == VeraHomeLimits.KIDS || viewer.value?.kids == true) cache.edit().remove(key).apply()
+        else cache.edit().putString(key, JSONObject().put("who", who).put("limits", limits).put("row", row).toString()).apply()
     }
-    private fun savedHomeRow(key: String, who: String?): Any? =
-        cache.getString(key, null)?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { who != null && it.optString("who") == who }?.opt("row")
+    private fun savedHomeRow(key: String, who: String?): JSONObject? =
+        cache.getString(key, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?.takeIf { who != null && it.optString("who") == who && it.optString("limits").isNotEmpty() }
+    /** For you, New for you and the moods asked for again, under the limits known now */
+    private fun veraAskHomeRows() {
+        val who = viewer.value?.id ?: return
+        if (veraBrowsingStarted) session.launchForViewer { refreshMoodRows(); veraForYouAndAfter(who) }
+    }
+    /** The rows saved for next time, gone from the phone */
+    fun veraForgetHomeRows() = cache.edit().remove("x.forYou").remove("x.fresh").remove("x.moods").apply()
+    /** [v]'s limits as known now: rows made under others leave Home and the phone. True when they did. */
+    private fun veraSeeHomeLimits(v: Viewer?): Boolean {
+        val now = VeraHomeLimits.of(v?.kids == true, rulesSnapshot.value?.takeIf { it.viewerId == v?.id })
+        if (v == null || now == null || !homeLimits.seen(v.id, now)) return false
+        forYou.value = null
+        veraFresh.value = null
+        veraMoodRows.value = null
+        veraForgetHomeRows()
+        veraHomeTurn.update { it + 1 }
+        return true
+    }
     private fun listRowFrom(o: JSONObject?): ListRow? =
         o?.optJSONArray("items").objects().takeIf { it.isNotEmpty() }?.let { items -> ListRow(o!!.optString("name"), items.map(Title::from)) }
     private fun moodRowsFrom(rows: JSONArray?): List<VeraMoodRow> = rows.objects().mapNotNull { r ->
@@ -253,10 +278,11 @@ class Stremio(
         moodRowsJob?.cancel()
         moodRowsJob = session.launchForViewer {
             val who = viewer.value?.id ?: return@launchForViewer
+            val limits = homeLimits.now(who)
             if (veraMoodRows.value?.first != who) veraMoodRows.value = null
             for (pass in 0 until 6) {
                 val answer = veraCallForViewer(who, "phone.veraMoodRows") as? JSONObject
-                if (viewer.value?.id != who) return@launchForViewer
+                if (viewer.value?.id != who || !homeLimits.holds(who, limits)) return@launchForViewer
                 if (answer == null) { if (pass < 2) { delay(2000); continue } else break }
                 val rows = answer.optJSONArray("rows") ?: JSONArray()
                 val list = moodRowsFrom(rows)
@@ -503,13 +529,15 @@ class Stremio(
 
     /**
      * Because you watched for [who], asked again while the plugin is still building it (null), then New for you,
-     * the mood rows and the billboard's upgrade, which follow it (also when it never came). False: another viewer.
+     * the mood rows and the billboard's upgrade, which follow it (also when it never came). False: another viewer,
+     * or other limits (they're asked again then).
      */
     private suspend fun veraForYouAndAfter(who: String): Boolean {
+        val limits = homeLimits.now(who)
         var answer: Any? = null
         for (pass in 0 until 36) {
             answer = veraCallForViewer(who, "phone.forYou")
-            if (viewer.value?.id != who) return false
+            if (viewer.value?.id != who || !homeLimits.holds(who, limits)) return false
             if (answer is JSONObject) break
             delay(1500)
         }
@@ -519,7 +547,7 @@ class Stremio(
             saveHomeRow("x.forYou", who, answer.takeIf { row != null })
         }
         val fresh = veraCallForViewer(who, "phone.veraNewForYou") as? JSONObject
-        if (viewer.value?.id != who) return false
+        if (viewer.value?.id != who || !homeLimits.holds(who, limits)) return false
         // (no answer isn't an empty one: the row shown stays)
         if (fresh != null || veraFresh.value?.first != who) {
             val row = listRowFrom(fresh)
@@ -541,9 +569,13 @@ class Stremio(
             val a = if (hasCacheViewer) saved("x.airing").objects().map(Airing::from) else emptyList()
             val l = if (hasCacheViewer) cache.getString("x.layout", null)?.let { runCatching { HomeLayout.from(JSONObject(it)) }.getOrNull() } else null
             val rowsWho = cache.getString("x.cacheViewer", null)
-            val f = listRowFrom(savedHomeRow("x.forYou", rowsWho) as? JSONObject)
-            val n = listRowFrom(savedHomeRow("x.fresh", rowsWho) as? JSONObject)
-            val m = moodRowsFrom(savedHomeRow("x.moods", rowsWho) as? JSONArray)
+            val rowsSaved = listOf("x.forYou", "x.fresh", "x.moods").map { savedHomeRow(it, rowsWho) }
+            // (made under one set of limits: the rows go together when those change)
+            val rowsLimits = rowsSaved.firstNotNullOfOrNull { it?.optString("limits") }
+            val (fSaved, nSaved, mSaved) = rowsSaved.map { it?.takeIf { s -> s.optString("limits") == rowsLimits }?.opt("row") }
+            val f = listRowFrom(fSaved as? JSONObject)
+            val n = listRowFrom(nSaved as? JSONObject)
+            val m = moodRowsFrom(mSaved as? JSONArray)
             val hasBillboardViewer = cache.getString("x.billboardViewer", null) != null
             val bb = if (hasBillboardViewer) saved("x.billboard").objects().map(Title::from) else emptyList()
             withContext(Dispatchers.Main.immediate) {
@@ -554,17 +586,25 @@ class Stremio(
                     if (a.isNotEmpty() && !airingLive.get() && !session.switching) airing.value = a
                     if (l != null && !layoutLive.get() && !session.switching) layout.value = l
                 }
-                // (Home shows them only to the viewer they're saved for)
-                if (rowsWho != null && !session.switching) {
-                    if (f != null && forYou.value == null) forYou.value = rowsWho to f
-                    if (n != null && veraFresh.value == null) veraFresh.value = rowsWho to n
-                    if (m.isNotEmpty() && veraMoodRows.value == null) veraMoodRows.value = rowsWho to m
+                // (Home shows them only to the viewer they're saved for, with the limits they were made under)
+                if (rowsWho != null && rowsLimits != null && !session.switching) {
+                    if (homeLimits.take(rowsWho, rowsLimits)) {
+                        if (f != null && forYou.value == null) forYou.value = rowsWho to f
+                        if (n != null && veraFresh.value == null) veraFresh.value = rowsWho to n
+                        if (m.isNotEmpty() && veraMoodRows.value == null) veraMoodRows.value = rowsWho to m
+                    } else if (homeLimits.now(rowsWho) != null) veraForgetHomeRows()
                 }
                 if (hasBillboardViewer && !billboardLive.get() && !session.switching) {
                     if (bb.isNotEmpty()) billboard.value = bb
                     veraBillboardReady.value = bb.isNotEmpty()
                 }
                 veraSavedHome.complete(rowsWho)
+            }
+        }
+        // Vera: a profile made a kids one, or 18+ switched: For you, New for you and the moods are asked for again
+        scope.launch {
+            kotlinx.coroutines.flow.combine(rulesSnapshot, viewer) { _, v -> v }.collect { v ->
+                if (veraSeeHomeLimits(v)) veraAskHomeRows()
             }
         }
         // Vera: the ratings the page found before REV 106 moved the lookup here, once the page has sent
@@ -882,7 +922,10 @@ class Stremio(
             veraViewersReply?.let { v ->
                 val list = v.optJSONArray("list").objects().map { Viewer(it.optString("id"), it.optString("name"), it.text("colour"), it.optBoolean("kids"), it.text("image"), it.text("icon")) }
                 viewers.value = list
-                viewer.value = list.firstOrNull { it.id == v.optString("current") } ?: list.firstOrNull()
+                val veraNow = list.firstOrNull { it.id == v.optString("current") } ?: list.firstOrNull()
+                // (before Home hears of it: a profile now a kids one never sees the rows it had)
+                veraSeeHomeLimits(veraNow)
+                viewer.value = veraNow
                 if (viewer.value?.id != veraBillboardViewer) { billboard.value = emptyList(); veraBillboardReady.value = false }
                 com.notdxbi.dxbi.tv.phone.ui.settings.VeraMe.me.value = viewer.value // Vera: Profile tab, Home's top bar
                 com.notdxbi.dxbi.tv.phone.ui.settings.VeraMe.all.value = list
@@ -1967,6 +2010,7 @@ class Stremio(
             detailsAgeRetry.clearAll()
             viewers.value = emptyList()
             viewer.value = null
+            homeLimits.clear()
             veraResumed = null
             resumeRoutes.clear()
             veraBillboardFor = null
@@ -2013,6 +2057,7 @@ class Stremio(
             }
             viewers.value = list
             val cur = list.firstOrNull { it.id == v.optString("current") } ?: list.firstOrNull()
+            veraSeeHomeLimits(cur)
             viewer.value = cur
             cur?.id?.let { veraCacheViewer = it; cache.edit().putString("x.cacheViewer", it).apply() }
             com.notdxbi.dxbi.tv.phone.ui.settings.VeraMe.me.value = cur
@@ -2547,7 +2592,11 @@ class Stremio(
             veraSwitchLock.lock()
             try {
                 val r = (if (!pin.isNullOrEmpty()) dx("phone.veraAddViewer", name, pin) else dx("phone.veraAddViewer", name)) as? JSONObject
-                if (r?.optBoolean("ok") == true) veraRefreshViewersNow()
+                if (r?.optBoolean("ok") == true) {
+                    val turn = veraHomeTurn.value
+                    veraRefreshViewersNow()
+                    if (veraHomeTurn.value != turn) veraAskHomeRows()
+                }
                 done.complete(r)
             } catch (t: Throwable) {
                 done.completeExceptionally(t)

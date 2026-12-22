@@ -414,6 +414,8 @@ object Phone {
                 PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = obj.optString("playbackId"))
             }
             PlayDecision.External -> {
+                // (another app doesn't say whether the link still played: the next look at the streams asks again)
+                com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear()
                 val launcher = external
                 if (launcher != null) ExternalPlayer.open(activity, json, launcher)
                 else PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = obj.optString("playbackId"))

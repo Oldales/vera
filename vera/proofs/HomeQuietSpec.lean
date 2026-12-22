@@ -148,6 +148,30 @@ theorem pulled_shows_newest (shown last : List Row) (visible : List Nat) (pinned
   | nil => simp [answers, no_visible_takes_all]
   | cons a t ih => simpa [answers] using ih _
 
+/-! ### Rows made under other limits
+
+A profile's limits (kids or not, 18+ on or not) are a number here. Rows saved last time carry the limits they were
+made under; `VeraHomeLimits` in `phone/VeraHomeLimits.kt` mirrors `seen`. -/
+
+/-- The rows in place once the profile's limits are known: gone when made under others. -/
+def seen (made now : Nat) (rows : List Row) : List Row := if made = now then rows else []
+
+/-- Home's update when the limits are known: a change takes the new rows whole. -/
+def limited (made now : Nat) (shown wanted : List Row) (visible : List Nat) (pinned : Bool) : List Row :=
+  settle shown wanted (if made = now then visible else []) pinned
+
+/-- The same limits as last time: the saved rows stay. -/
+theorem same_limits_keep (l : Nat) (rows : List Row) : seen l l rows = rows := by simp [seen]
+
+/-- After a change nothing made under the old limits is on screen, not even a row being looked at. -/
+theorem other_limits_leave (made now : Nat) (h : made ≠ now) (saved shown : List Row) (visible : List Nat)
+    (pinned : Bool) : limited made now shown (seen made now saved) visible pinned = [] := by
+  simp [limited, seen, h, no_visible_takes_all]
+
+theorem other_limits_take_all (made now : Nat) (h : made ≠ now) (shown wanted : List Row) (visible : List Nat)
+    (pinned : Bool) : limited made now shown wanted visible pinned = wanted := by
+  simp [limited, h, no_visible_takes_all]
+
 /-- The rows on screen stay together, in order: nothing is put between them. -/
 theorem visible_together (shown wanted : List Row) (visible : List Nat) (pinned : Bool)
     (h : (held shown visible).any (fun r => r.filled) = true) :

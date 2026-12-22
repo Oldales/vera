@@ -51,6 +51,12 @@ class VeraHomeQuietTest {
         assertEquals(listOf(d, a), settle(listOf(R(1, 0, false)), listOf(d, a), listOf(1), true))
     }
 
+    @Test fun rowsMadeUnderOtherLimitsLeaveEvenWhenLookedAt() {
+        // (Home passes nothing as looked at once the limits changed: Stremio.veraHomeTurn)
+        assertEquals(emptyList<R>(), settle(listOf(a, b), emptyList(), emptyList(), true))
+        assertEquals(listOf(d, c), settle(listOf(a, b), listOf(d, c), emptyList(), true))
+    }
+
     @Test fun theRulesHoldForManyLists() {
         val random = java.util.Random(7)
         fun rows(round: Int) = (1..8).filter { random.nextInt(4) != 0 }.shuffled(random).map { R(it, it * 10 + round, random.nextInt(5) != 0) }

@@ -85,7 +85,7 @@ internal object VeraStreamsAhead {
         if (videoId != null) keep.forget(videoId)
     }
 
-    /** Another profile, account or key; or a stream that no longer plays */
+    /** Another profile, account or key; a stream that no longer plays, or one another app plays (it doesn't say how that went) */
     fun clear() = keep.clear()
 
     fun onViewerSwitch() {

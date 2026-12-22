@@ -7,12 +7,13 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.util.Date
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * The addons' stream answers, kept in memory for ten minutes (longer when the addon says so), so a title opened again (or searched ahead) lists its
- * streams at once. Only a full answer is kept: 200 with at least one stream. An addon's address holds its owner's
+ * The addons' stream answers, kept in memory for ten minutes (up to an hour when the addon says so), so a title
+ * opened again (or searched ahead) lists its streams at once. Only a full answer is kept: 200 with at least one stream. An addon's address holds its owner's
  * keys, so nothing here goes to disk or to a log.
  *
  * [answer] runs on the page's own request thread and may wait for the network. Null leaves the request to the page
@@ -23,15 +24,23 @@ internal class VeraStreamKeep(
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     private val keepMs: Long = KEEP_MS,
     private val maxBytes: Long = MAX_BYTES,
+    readMs: Long = READ_MS,
 ) {
     class Answer(val code: Int, val reason: String, val headers: Map<String, String>, val body: ByteArray)
 
     private class Kept(val answer: Answer, val until: Long)
 
+    /** Set once a request went out to its server */
+    private class Reached { @Volatile var yes = false }
+
     private val http = client.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(READ_S, TimeUnit.SECONDS)
+        .readTimeout(readMs, TimeUnit.MILLISECONDS)
         .cache(null)
+        .addNetworkInterceptor { chain ->
+            chain.request().tag(Reached::class.java)?.yes = true
+            chain.proceed(chain.request())
+        }
         .build()
 
     private val lock = Any()
@@ -76,17 +85,21 @@ internal class VeraStreamKeep(
                 null
             } else running
         }
-        if (other != null) return runCatching { other.get(WAIT_S, TimeUnit.SECONDS) }.getOrNull()
+        if (other != null) return runCatching { other.get(WAIT_S, TimeUnit.SECONDS) }.getOrNull().also { if (it == null && !ahead) pageAsks(address) }
         var got: Answer? = null
         try {
             got = ask(address, headers)
             if (got != null && keepable(got)) synchronized(lock) { if (turn == turnAtStart) keep(key, got) }
+            if (got == null && !ahead) pageAsks(address)
             return got
         } finally {
             synchronized(lock) { if (asking[key] === mine) asking.remove(key) }
             mine.complete(got)
         }
     }
+
+    /** The page asks [address] itself now, after this did: its server hears it twice */
+    private fun pageAsks(address: HttpUrl) = synchronized(lock) { budget.asked(address.host, clock()) }
 
     /** True when [url]'s answer is here already or on its way */
     fun has(url: String): Boolean {
@@ -136,8 +149,9 @@ internal class VeraStreamKeep(
     }
 
     private fun ask(address: HttpUrl, headers: Map<String, String>): Answer? {
+        val reached = Reached()
         val req = try {
-            Request.Builder().url(address).apply {
+            Request.Builder().url(address).tag(Reached::class.java, reached).apply {
                 // (OkHttp asks for gzip and opens it itself, unless told what to accept)
                 for ((k, v) in headers) if (!k.equals("Accept-Encoding", true) && !k.equals("Range", true)) header(k, v)
             }.build()
@@ -146,24 +160,26 @@ internal class VeraStreamKeep(
         }
         return try {
             http.newCall(req).execute().use { r ->
-                if (r.code == 429) synchronized(lock) { budget.busy(address.host, r.header("Retry-After")?.trim()?.toLongOrNull(), clock()) }
+                if (r.code == 429) synchronized(lock) { budget.busy(address.host, retryAfterS(r.headers, System.currentTimeMillis()), clock()) }
                 when {
                     r.code == 403 -> {
                         synchronized(lock) { refused.add(address.host) }
                         null
                     }
-                    r.code != 200 && r.code != 429 -> null
+                    // (a server in trouble isn't asked twice; 503 may also be a bot check only the page can pass)
+                    r.code != 200 && r.code != 429 && (r.code < 500 || r.code == 503) -> null
                     else -> {
                         val source = r.body!!.source()
                         // (a body past the cap isn't read whole here: the page asks for it itself)
                         if (source.request(MAX_BODY + 1)) null
-                        else Answer(r.code, if (r.code == 200) "OK" else "Too Many Requests", headersOf(r.headers), source.readByteArray())
+                        else Answer(r.code, REASONS[r.code] ?: "Server Error", headersOf(r.headers), source.readByteArray())
                     }
                 }
             }
         } catch (_: SocketTimeoutException) {
-            // (it had a whole minute: asking a second time would only double the wait)
-            Answer(504, "Gateway Timeout", mapOf("Access-Control-Allow-Origin" to "*"), ByteArray(0))
+            // (it had a whole minute: asking a second time would only double the wait. A server that was never reached
+            // is the page's to try)
+            if (reached.yes) Answer(504, REASONS.getValue(504), mapOf("Access-Control-Allow-Origin" to "*"), ByteArray(0)) else null
         } catch (_: IOException) {
             null
         }
@@ -182,7 +198,8 @@ internal class VeraStreamKeep(
         const val KEEP_MS = 10 * 60_000L
         const val MAX_BYTES = 24L * 1024 * 1024
         const val MAX_BODY = 8L * 1024 * 1024
-        private const val READ_S = 60L
+        private const val READ_MS = 60_000L
+        private val REASONS = mapOf(200 to "OK", 429 to "Too Many Requests", 500 to "Internal Server Error", 502 to "Bad Gateway", 504 to "Gateway Timeout")
         private const val WAIT_S = 75L
 
         /** What described the packed body, or was for the client that asked */
@@ -200,6 +217,11 @@ internal class VeraStreamKeep(
 
         /** The core writes an episode's colons as `%3A` and others don't: one address, one answer */
         fun keyOf(u: HttpUrl): String = u.toString().replace("%3a", ":", ignoreCase = true)
+
+        /** How long "too many requests" asks to wait, written as seconds or as a date */
+        internal fun retryAfterS(headers: okhttp3.Headers, wallMs: Long): Long? =
+            headers["Retry-After"]?.trim()?.toLongOrNull()
+                ?: headers.getDate("Retry-After")?.let { d: Date -> ((d.time - wallMs + 999) / 1_000).coerceAtLeast(0L) }
 
         /** How long the addon itself says its answer holds, up to an hour (the page's own cache went by it too) */
         private fun saidMs(headers: Map<String, String>): Long {

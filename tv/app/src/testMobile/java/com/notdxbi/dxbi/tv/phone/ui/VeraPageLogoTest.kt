@@ -103,6 +103,29 @@ class VeraPageLogoTest {
     }
 
     @Test
+    fun wordsWaitForALogoTheDetailsMayStillBring() {
+        // a card without a logo: nothing yet, then the details come with one
+        val none = page(null, null)
+        assertFalse(none.inWords(drawn = false, late = false, settled = false))
+        val p = page(null)
+        assertFalse(p.inWords(drawn = false, late = false, settled = true))
+        p.onLoaded(own, null)
+        assertFalse(p.inWords(drawn = true, late = false, settled = true))
+        // it takes long: words, until the logo is drawn
+        assertTrue(none.inWords(drawn = false, late = true, settled = false))
+        assertTrue(p.inWords(drawn = false, late = true, settled = true))
+        assertFalse(p.inWords(drawn = true, late = true, settled = true))
+    }
+
+    @Test
+    fun aTitleSurelyWithoutALogoStandsInWordsAtOnce() {
+        assertTrue(page(null, null).inWords(drawn = false, late = false, settled = true))
+        val solid = page(VeraLogoChoice(VeraLogoLook.Written))
+        assertNull(solid.url)
+        assertTrue(solid.inWords(drawn = false, late = false, settled = false))
+    }
+
+    @Test
     fun aLogoThatIsNotDarkIsNeverAskedAbout() = runBlocking {
         // (or that can't be measured)
         for (drawn in listOf(plain.copy(lum = .5f), null)) {

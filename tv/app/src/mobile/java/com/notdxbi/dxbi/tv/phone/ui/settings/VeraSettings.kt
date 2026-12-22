@@ -310,6 +310,8 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                 val on = v == true
                 val was = adultOn
                 adultOn = on
+                // (Home's saved rows were made with the old choice too: gone even if the app closes before the answer)
+                stremio.veraForgetHomeRows()
                 scope.launch {
                     val state = try {
                         stremio.veraCallForViewer(who, "phone.veraAdultContent", on) as? JSONObject

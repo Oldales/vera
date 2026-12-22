@@ -562,6 +562,7 @@ internal fun VeraFilmPage(
             heroTopAspect = heroTopAspect,
             artWorded = artWorded,
             logo = pageLogo,
+            logoSettled = aboutLoaded,
             onHeroBaseLoaded = { loadedArt = loadedArt + it },
             onHeroBaseError = { failedArt = failedArt + it },
             onHeroTopSuccess = { url, aspect ->

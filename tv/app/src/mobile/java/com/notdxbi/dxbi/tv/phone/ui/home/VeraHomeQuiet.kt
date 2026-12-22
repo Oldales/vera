@@ -65,7 +65,7 @@ internal class VeraQuietHome {
     fun arranged(layout: HomeLayout) { mine = layout }
 
     /**
-     * [visit]: whose Home and its filter: any change takes the new rows whole. [pulled]: the viewer pulled to refresh
+     * [visit]: whose Home, its filter and its limits (Stremio.veraHomeTurn): any change takes the new rows whole. [pulled]: the viewer pulled to refresh
      * and answers are still coming: every one is taken whole, and so is the last.
      */
     fun rows(wanted: List<VeraHomeEntry>, visit: Any?, pulled: Boolean, kids: Boolean, rules: RulesSnapshot?, layout: HomeLayout, list: LazyListState): List<VeraHomeEntry> {

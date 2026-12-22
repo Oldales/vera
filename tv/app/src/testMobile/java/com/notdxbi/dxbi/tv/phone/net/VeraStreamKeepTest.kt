@@ -100,22 +100,62 @@ class VeraStreamKeepTest {
     }
 
     @Test
-    fun tooManyRequestsIsPassedOnButNotKeptAndAServerErrorIsThePages() {
+    fun tooManyRequestsAndAServerErrorArePassedOnButNotKept() {
         val busy = keep { Triple(429, "slow", mapOf("Retry-After" to "3")) }
         val a = busy.answer(film, emptyMap())!!
         assertEquals(429, a.code)
         assertEquals("3", a.headers["Retry-After"])
         assertFalse(busy.has(film))
-        assertNull(keep { Triple(500, "", emptyMap()) }.answer(film, emptyMap()))
+        for (code in listOf(500, 502, 504, 520)) {
+            val broken = keep { Triple(code, "", emptyMap()) }
+            assertEquals(code, broken.answer(film, emptyMap())!!.code)
+            assertFalse(broken.has(film))
+        }
+        // (503 may be a bot check, which only the page can pass)
+        assertNull(keep { Triple(503, "", emptyMap()) }.answer(film, emptyMap()))
     }
 
     @Test
-    fun aTimeoutIsAnAnswerThePageCanReadAndIsNotKept() {
-        val k = keep { throw SocketTimeoutException("slow") }
-        val a = k.answer(film, emptyMap())!!
-        assertEquals(504, a.code)
-        assertEquals("*", a.headers["Access-Control-Allow-Origin"])
-        assertFalse(k.has(film))
+    fun aServerThatHearsTheRequestAndSaysNothingIsAnAnswerThePageCanRead() {
+        // (a real server: it takes the connection and stays silent. Not under 127.0.0.1, which is the phone's own)
+        java.net.ServerSocket(0, 5, java.net.InetAddress.getLoopbackAddress()).use { silent ->
+            val client = OkHttpClient.Builder().dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String) = listOf(java.net.InetAddress.getLoopbackAddress())
+            }).build()
+            val k = VeraStreamKeep(client, clock = { now }, readMs = 300)
+            val url = "http://addon.example:${silent.localPort}/stream/movie/tt1.json"
+            val a = k.answer(url, emptyMap())!!
+            assertEquals(504, a.code)
+            assertEquals("*", a.headers["Access-Control-Allow-Origin"])
+            assertFalse(k.has(url))
+        }
+    }
+
+    @Test
+    fun aServerThatWasNeverReachedIsThePages() {
+        assertNull(keep { throw SocketTimeoutException("connect timed out") }.answer(film, emptyMap()))
+    }
+
+    @Test
+    fun aRequestThePageRepeatsCountsTwice() {
+        // each one here is asked by the phone, then by the page: two of them are the four a minute
+        val k = keep { throw java.io.IOException("reset") }
+        fun url(n: Int) = "https://addon.example/stream/movie/tt$n.json"
+        k.answer(url(1), emptyMap())
+        assertTrue(k.mayAhead(url(8)))
+        val j = keep { throw java.io.IOException("reset") }
+        j.answer(url(1), emptyMap()); j.answer(url(2), emptyMap())
+        assertFalse(j.mayAhead(url(9)))
+    }
+
+    @Test
+    fun aWaitWrittenAsADateIsRead() {
+        val wall = 1_700_000_000_000L
+        fun said(v: String) = VeraStreamKeep.retryAfterS(okhttp3.Headers.headersOf("Retry-After", v), wall)
+        assertEquals(120L, said("120"))
+        assertEquals(100L, said("Tue, 14 Nov 2023 22:15:00 GMT"))
+        assertEquals(0L, said("Tue, 14 Nov 2023 22:00:00 GMT"))
+        assertNull(said("soon"))
     }
 
     @Test

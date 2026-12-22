@@ -12,7 +12,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     Pull to refresh doesn't wait: everything new shows as soon as it arrives.
   - A title you opened before shows its saved details at once while newer ones load, and its name no longer flashes in
     plain words before the logo.
-  - Streams you just looked up are kept for 10 minutes. The first title in Continue Watching, and one you press, are
+  - Streams you just looked up are kept for 10 minutes (up to an hour when the addon allows it). The first title in Continue Watching, and one you press, are
     looked up a moment early. Nothing is downloaded or played early, and early lookups stay far below the addons'
     limits: at most 4 a minute and 20 an hour per addon server, none for a while after it says "too many requests"
     (`AheadBudgetSpec.lean`).

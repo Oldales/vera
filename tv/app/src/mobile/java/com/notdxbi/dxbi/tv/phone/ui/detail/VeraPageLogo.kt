@@ -56,6 +56,13 @@ internal class VeraPageLogo(
     /** Loaded and settled; until then the title stands in words */
     val ready: Boolean get() = url != null && loaded == url && (ink != null || readable)
 
+    /**
+     * The title stands in words: at once when there is surely no logo ([settled]: the page knows all it will), else
+     * only while the logo takes long ([late]), and then until it's [drawn]
+     */
+    fun inWords(drawn: Boolean, late: Boolean, settled: Boolean): Boolean =
+        !(ready && drawn) && (late || url == null && (logo != null || settled))
+
     fun onLoaded(url: String, bitmap: Bitmap?) {
         if (ink == null && !readable) if (bitmap == null) readable = true else undecided = bitmap
         loaded = url
