@@ -14,6 +14,7 @@ import com.notdxbi.dxbi.tv.phone.net.VeraTmdbClient
 import com.notdxbi.dxbi.tv.phone.net.parseAddonBundle
 import com.notdxbi.dxbi.tv.phone.net.sanitizeAddonName
 import com.notdxbi.dxbi.tv.phone.net.titleState
+import com.notdxbi.dxbi.tv.phone.ui.home.veraMoodRowsSoFar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -108,6 +109,8 @@ class Stremio(
     private val addonBundle: StateFlow<AddonBundle?> = engine.addons
         .map(::parseAddonBundle)
         .stateIn(scope, SharingStarted.Eagerly, parseAddonBundle(engine.addons.value))
+    /** The viewer's limits and hidden titles, once the page has sent them (Home's rows on screen: VeraHomeQuiet.kt) */
+    val veraRules: StateFlow<RulesSnapshot?> get() = rulesSnapshot
     private val rulesSnapshot: StateFlow<RulesSnapshot?> = engine.rules
         .map { RulesSnapshot.fromJson(it) }
         .stateIn(scope, SharingStarted.Eagerly, RulesSnapshot.fromJson(engine.rules.value))
@@ -229,6 +232,22 @@ class Stremio(
     val forYou = MutableStateFlow<Pair<String, ListRow?>?>(null)
     val veraFresh = MutableStateFlow<Pair<String, ListRow?>?>(null)
     val veraMoodRows = MutableStateFlow<Pair<String, List<VeraMoodRow>>?>(null)
+    // Vera: For you, New for you and the mood rows as they were last shown to a viewer: Home opens with them, and the
+    // new ones replace them. {"who": viewer id, "row": the page's answer}; a kids profile's are never kept.
+    private fun saveHomeRow(key: String, who: String, row: Any?) {
+        if (viewer.value?.let { it.id == who && !it.kids } != true) return
+        if (row == null) cache.edit().remove(key).apply()
+        else cache.edit().putString(key, JSONObject().put("who", who).put("row", row).toString()).apply()
+    }
+    private fun savedHomeRow(key: String, who: String?): Any? =
+        cache.getString(key, null)?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { who != null && it.optString("who") == who }?.opt("row")
+    private fun listRowFrom(o: JSONObject?): ListRow? =
+        o?.optJSONArray("items").objects().takeIf { it.isNotEmpty() }?.let { items -> ListRow(o!!.optString("name"), items.map(Title::from)) }
+    private fun moodRowsFrom(rows: JSONArray?): List<VeraMoodRow> = rows.objects().mapNotNull { r ->
+        val items = r.optJSONArray("items").objects().map(Title::from)
+        val filter = r.optJSONObject("filter") ?: return@mapNotNull null
+        if (items.isEmpty()) null else VeraMoodRow(r.optString("id"), r.optString("name"), r.optString("line"), r.optString("light"), filter, items)
+    }
     @Volatile private var moodRowsJob: Job? = null
     fun refreshMoodRows() {
         moodRowsJob?.cancel()
@@ -239,13 +258,12 @@ class Stremio(
                 val answer = veraCallForViewer(who, "phone.veraMoodRows") as? JSONObject
                 if (viewer.value?.id != who) return@launchForViewer
                 if (answer == null) { if (pass < 2) { delay(2000); continue } else break }
-                val list = answer.optJSONArray("rows").objects().mapNotNull { r ->
-                    val items = r.optJSONArray("items").objects().map(Title::from)
-                    val filter = r.optJSONObject("filter") ?: return@mapNotNull null
-                    if (items.isEmpty()) null else VeraMoodRow(r.optString("id"), r.optString("name"), r.optString("line"), r.optString("light"), filter, items)
-                }
-                veraMoodRows.value = who to list
-                if (!answer.optBoolean("partial")) break
+                val rows = answer.optJSONArray("rows") ?: JSONArray()
+                val list = moodRowsFrom(rows)
+                val partial = answer.optBoolean("partial")
+                // (an answer still being built doesn't take away the rows shown: the last one does)
+                veraMoodRows.value = who to (if (partial && pass < 5) veraMoodRowsSoFar(veraMoodRows.value?.second.orEmpty(), list) else list)
+                if (!partial) { saveHomeRow("x.moods", who, rows); break }
                 if (pass < 5) delay(2500)
             }
         }
@@ -496,13 +514,18 @@ class Stremio(
             delay(1500)
         }
         if (answer is JSONObject) {
-            val items = answer.optJSONArray("items").objects()
-            forYou.value = who to if (items.isEmpty()) null else ListRow(answer.optString("name"), items.map(Title::from))
+            val row = listRowFrom(answer)
+            forYou.value = who to row
+            saveHomeRow("x.forYou", who, answer.takeIf { row != null })
         }
         val fresh = veraCallForViewer(who, "phone.veraNewForYou") as? JSONObject
         if (viewer.value?.id != who) return false
-        val list = fresh?.optJSONArray("items").objects()
-        veraFresh.value = who to fresh?.takeIf { list.isNotEmpty() }?.let { ListRow(it.optString("name"), list.map(Title::from)) }
+        // (no answer isn't an empty one: the row shown stays)
+        if (fresh != null || veraFresh.value?.first != who) {
+            val row = listRowFrom(fresh)
+            veraFresh.value = who to row
+            saveHomeRow("x.fresh", who, fresh?.takeIf { row != null })
+        }
         refreshMoodRows()
         veraUpgradeBillboard(who)
         return true
@@ -517,6 +540,10 @@ class Stremio(
             val c = if (hasCacheViewer) cache.getString("continue_watching_preview", null)?.let { runCatching { JSONObject(it) }.getOrNull() } else null
             val a = if (hasCacheViewer) saved("x.airing").objects().map(Airing::from) else emptyList()
             val l = if (hasCacheViewer) cache.getString("x.layout", null)?.let { runCatching { HomeLayout.from(JSONObject(it)) }.getOrNull() } else null
+            val rowsWho = cache.getString("x.cacheViewer", null)
+            val f = listRowFrom(savedHomeRow("x.forYou", rowsWho) as? JSONObject)
+            val n = listRowFrom(savedHomeRow("x.fresh", rowsWho) as? JSONObject)
+            val m = moodRowsFrom(savedHomeRow("x.moods", rowsWho) as? JSONArray)
             val hasBillboardViewer = cache.getString("x.billboardViewer", null) != null
             val bb = if (hasBillboardViewer) saved("x.billboard").objects().map(Title::from) else emptyList()
             withContext(Dispatchers.Main.immediate) {
@@ -526,6 +553,12 @@ class Stremio(
                 if (hasCacheViewer) {
                     if (a.isNotEmpty() && !airingLive.get() && !session.switching) airing.value = a
                     if (l != null && !layoutLive.get() && !session.switching) layout.value = l
+                }
+                // (Home shows them only to the viewer they're saved for)
+                if (rowsWho != null && !session.switching) {
+                    if (f != null && forYou.value == null) forYou.value = rowsWho to f
+                    if (n != null && veraFresh.value == null) veraFresh.value = rowsWho to n
+                    if (m.isNotEmpty() && veraMoodRows.value == null) veraMoodRows.value = rowsWho to m
                 }
                 if (hasBillboardViewer && !billboardLive.get() && !session.switching) {
                     if (bb.isNotEmpty()) billboard.value = bb
@@ -862,7 +895,7 @@ class Stremio(
                 continueState.value = null
                 veraLibraryIds.value = null
                 veraCacheViewer = eWho
-                cache.edit().remove("board").remove("continue_watching_preview").remove("x.airing").remove("x.layout").remove("x.myList").putString("x.cacheViewer", eWho).apply()
+                cache.edit().remove("board").remove("continue_watching_preview").remove("x.airing").remove("x.layout").remove("x.myList").remove("x.forYou").remove("x.fresh").remove("x.moods").putString("x.cacheViewer", eWho).apply()
                 // (and this viewer's rows asked for: emptied, Home stayed empty until something else changed. Not a
                 // child of this job: a newer refreshExtras no longer sees the change, and wouldn't ask again)
                 if (veraBrowsingStarted) session.launchForViewer { loadHome(); veraReadAgain(eWho) }
@@ -1911,6 +1944,9 @@ class Stremio(
                 .remove("x.billboardViewer")
                 .remove("x.cacheViewer")
                 .remove("x.airing")
+                .remove("x.forYou")
+                .remove("x.fresh")
+                .remove("x.moods")
                 .remove("x.layout")
                 .remove("x.myList")
                 .apply()

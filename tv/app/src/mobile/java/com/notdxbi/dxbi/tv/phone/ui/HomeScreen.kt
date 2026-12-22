@@ -89,6 +89,7 @@ import com.notdxbi.dxbi.tv.phone.ui.home.VeraRowOptions
 import com.notdxbi.dxbi.tv.phone.ui.home.veraMergeHomeOrder
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
 import com.notdxbi.dxbi.tv.phone.ui.home.veraArrangeHome
+import com.notdxbi.dxbi.tv.phone.ui.home.VeraQuietHome
 import com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus
 import com.notdxbi.dxbi.tv.phone.ui.search.veraMoodGrid
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcomePlay
@@ -179,7 +180,7 @@ fun HomeScreen(
     val slides = remember(billboard, filter) { billboard.filter { fits(it.type) } }
     val catalogs = remember(rows, filter) { rows.filter { fits(it.type) && it.state != Load.Err && (it.type == "movie" || it.type == "series" || it.items.isNotEmpty()) } }
     val ambiguousCatalogNames = remember(catalogs) { catalogs.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys }
-    val orderedHome = remember(forYou, veraFresh, veraMoodRows, catalogs, who, homeLayout, filter) {
+    val veraWanted = remember(forYou, veraFresh, veraMoodRows, catalogs, who, homeLayout, filter) {
         val veraEntries = buildList<VeraHomeEntry> {
             forYou.takeIf { it?.first == who }?.second?.let { row ->
                 val films = row.items.filter { it.type == "movie" && fits(it.type) }
@@ -209,6 +210,18 @@ fun HomeScreen(
             filterHidden = true,
         )
     }
+    // Vera: rows that came while Home shows wait for the ones on screen to leave it, so nothing jumps
+    // (VeraHomeQuiet.kt, vera/proofs/HomeQuietSpec.lean)
+    val veraRules by stremio.veraRules.collectAsState()
+    val veraHidden = veraRules?.takeIf { it.viewerId == who }?.hidden.orEmpty()
+    val veraQuiet = remember { VeraQuietHome() }
+    val veraResting by remember(list) {
+        derivedStateOf { if (!veraQuiet.waiting.value || list.isScrollInProgress) null else list.layoutInfo.visibleItemsInfo.map { it.key } }
+    }
+    val orderedHome = remember(veraWanted, veraResting, veraRules, viewer?.kids, veraRefreshing) {
+        veraQuiet.rows(veraWanted, Triple(who, filter, veraRefreshing), viewer?.kids == true, veraRules?.takeIf { it.viewerId == who }, homeLayout, list)
+    }
+    androidx.compose.runtime.SideEffect { veraQuiet.note() }
     val veraResume = resume.isNotEmpty()
     // Vera (main quest phase 1, audit #12): "Couldn't reach your addons" instead of loading rows forever, when every
     // addon row failed or 15 s passed with nothing loaded (HomeFailure, vera/proofs/HomeFailureSpec.lean)
@@ -267,13 +280,16 @@ fun HomeScreen(
         val next = keys.toMutableList().apply { add(to, removeAt(from)) }
         val now = stremio.layout.value
         stremio.veraSaveLayoutQuiet(now.copy(order = veraMergeHomeOrder(now.order, next)))
+        veraQuiet.arranged(stremio.layout.value)
     }
     fun veraHide(key: String, name: String) {
         val now = stremio.layout.value
         stremio.veraSaveLayoutQuiet(now.copy(hidden = now.hidden + key))
+        veraQuiet.arranged(stremio.layout.value)
         com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.offer(veraContext, "$name hidden", "Undo") {
             val back = stremio.layout.value
             stremio.veraSaveLayoutQuiet(back.copy(hidden = back.hidden - key))
+            veraQuiet.arranged(stremio.layout.value)
         }
     }
     fun veraOptions(entry: VeraHomeEntry, name: String): VeraRowOptions {
@@ -383,17 +399,17 @@ fun HomeScreen(
                 when (entry) {
                     is VeraHomeEntry.ForYouMovie -> {
                         androidx.compose.runtime.CompositionLocalProvider(LocalVeraOnSeen provides veraOnSeen) {
-                            PosterRow("Films for you", entry.items.veraShown(veraGone), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Films for you"), onOpen = onOpen)
+                            PosterRow("Films for you", entry.items.veraShown(veraGone).veraShown(veraHidden), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Films for you"), onOpen = onOpen)
                         }
                     }
                     is VeraHomeEntry.ForYouSeries -> {
                         androidx.compose.runtime.CompositionLocalProvider(LocalVeraOnSeen provides veraOnSeen) {
-                            PosterRow("Series for you", entry.items.veraShown(veraGone), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Series for you"), onOpen = onOpen)
+                            PosterRow("Series for you", entry.items.veraShown(veraGone).veraShown(veraHidden), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Series for you"), onOpen = onOpen)
                         }
                     }
                     is VeraHomeEntry.NewForYou -> {
                         androidx.compose.runtime.CompositionLocalProvider(LocalVeraOnSeen provides veraOnSeen) {
-                            PosterRow(entry.name, entry.items.veraShown(veraGone), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, entry.name), onOpen = onOpen)
+                            PosterRow(entry.name, entry.items.veraShown(veraGone).veraShown(veraHidden), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, entry.name), onOpen = onOpen)
                         }
                     }
                     is VeraHomeEntry.Mood -> {
@@ -401,7 +417,7 @@ fun HomeScreen(
                         androidx.compose.runtime.CompositionLocalProvider(LocalVeraOnSeen provides veraOnSeen) {
                             PosterRow(
                                 mRow.name,
-                                entry.items.veraShown(veraGone),
+                                entry.items.veraShown(veraGone).veraShown(veraHidden),
                                 onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) },
                                 onMore = {
                                     val openType = when (filter) {
@@ -422,7 +438,7 @@ fun HomeScreen(
                         val title = if (filter == HomeFilter.All) row.name + typeSuffix(row.type, row.name in ambiguousCatalogNames) else row.name
                         PosterRow(
                             title = title,
-                            items = row.items.veraShown(veraGone),
+                            items = row.items.veraShown(veraGone).veraShown(veraHidden),
                             loading = row.state != Load.Ready,
                             onMore = row.discover?.let { link -> { onSeeAll(link) } },
                             onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) },
