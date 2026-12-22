@@ -125,6 +125,7 @@ export const IPC_CHANNELS = {
     DL_SETTINGS: 'dxbi-dl-settings',
     DL_PICK_FOLDER: 'dxbi-dl-pick-folder',
     DL_CHANGED: 'dxbi-dl-changed',
+    DL_ACCOUNT: 'dxbi-dl-account',
     PRELOAD_DESKTOP_BRIDGE: 'dxbi-preload-desktop-bridge',
     MOD_LIST_PLUGINS: 'dxbi-mod-list-plugins',
     MOD_LIST_THEMES: 'dxbi-mod-list-themes',

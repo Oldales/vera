@@ -476,6 +476,7 @@
     }
     // (REV 74 on the combined branch: the OpenRouter key For you's reranker uses is a setting's secret too)
     const secretsOf = session => [session?.key, ...CREDENTIAL_KEYS.map(k => settings[k]),
+      ...(typeof veraVault !== "undefined" && typeof veraVault?.current === "function" ? [veraVault.current(session?.id)] : []),
       ...Object.values(settings.veraBorrowedKey ? borrowedKeys() : {}).map(key => key?.v)];
     const reportText = (text, session) => veraLogReportText(text, secretsOf(session));
     // (an automatic entry is its kind, code and checked details; its text is built from them. One saved in another

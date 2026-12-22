@@ -890,6 +890,15 @@ internal fun SeasonBar(
 // ---------------------------------------------------------------------------------------------------
 // Reviews (dx.bi's Reviews: Wikipedia, TMDB audience reviews)
 
+internal fun isWikipediaCriticsUrl(url: String?): Boolean {
+    val parsed = url?.trim()?.let { okhttp3.HttpUrl.run { it.toHttpUrlOrNull() } } ?: return false
+    return parsed.scheme == "https" &&
+        parsed.host.equals("en.wikipedia.org", ignoreCase = true) &&
+        parsed.port == 443 &&
+        parsed.username.isEmpty() &&
+        parsed.password.isEmpty()
+}
+
 @Composable
 private fun ReviewsSection(r: Reviews) {
     val context = LocalContext.current
@@ -902,12 +911,15 @@ private fun ReviewsSection(r: Reviews) {
                 Text("What critics said", color = Dx.Muted, style = MaterialTheme.typography.labelMedium)
                 Spacer(Modifier.height(VeraSpace.sm))
                 Text(r.critics.joinToString("\n\n"), color = Dx.Text, style = MaterialTheme.typography.bodyMedium, maxLines = if (criticsOpen) Int.MAX_VALUE else 5, overflow = TextOverflow.Ellipsis)
-                if (criticsOpen && r.criticsUrl != null) Text(
+                val wikiUrl = r.criticsUrl?.takeIf(::isWikipediaCriticsUrl)
+                if (criticsOpen && wikiUrl != null) Text(
                     "Read more on Wikipedia",
                     color = Dx.Text,
                     // (a link, not a selection: neutral ink, underlined, per DESIGN.md)
                     style = MaterialTheme.typography.labelMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
-                    modifier = Modifier.padding(top = VeraSpace.sm).veraPress(0.95f).clickable { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(r.criticsUrl))) },
+                    modifier = Modifier.padding(top = VeraSpace.sm).veraPress(0.95f).clickable {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(wikiUrl))) }
+                    },
                 )
             }
         }

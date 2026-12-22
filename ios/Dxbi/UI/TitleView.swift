@@ -28,6 +28,8 @@ struct TitleView: View {
     @State private var cast: [JSON]?
 
     private var details: Details? { stremio.details?.metaId == ref.id ? stremio.details : nil }
+    /** Vera: this title may not play for the viewer (a kids profile's rating, or they hid it), or isn't cleared yet */
+    private var blocked: Bool { details?.veraBlock != nil }
     private var title: Title { details?.title ?? Title(id: ref.id, type: ref.type, name: ref.name) }
     private var current: StreamChoices? {
         guard let c = choices, let v = details?.videoId, c.videoId == v else { return nil }
@@ -36,20 +38,14 @@ struct TitleView: View {
 
     var body: some View {
         GeometryReader { g in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    header(width: g.size.width)
-                    VStack(alignment: .leading, spacing: 30) {
-                        if ref.type == "series" { episodes(width: g.size.width) }
-                        extras
-                    }
-                    .padding(.vertical, 26)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.black)
-                }
+            if let block = details?.veraBlock {
+                notFor(block)
+            } else {
+                page(width: g.size.width)
             }
-            .scrollIndicators(.hidden)
-            .ignoresSafeArea(edges: .top)
+        }
+        .onChange(of: details?.veraBlock, initial: true) { old, block in
+            if block != nil || old != nil { blockChanged(block) }
         }
         // the art's colour above, black below (what shows past either end of the page)
         .background {
@@ -62,7 +58,7 @@ struct TitleView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if let link = shareLink { ShareLink(item: link) { Image(systemName: "square.and.arrow.up") } }
+                if !blocked, let link = shareLink { ShareLink(item: link) { Image(systemName: "square.and.arrow.up") } }
             }
         }
         .sheet(isPresented: $streamsOpen) {
@@ -98,7 +94,7 @@ struct TitleView: View {
         }
         .task(id: ref.id) {
             if stremio.details?.metaId != ref.id { stremio.open(ref.type, ref.id) }
-            if ref.play, !autoPlayed, isCanonicalMovieId, stremio.viewer != nil, stremio.viewer?.kids == false {
+            if ref.play, !autoPlayed, isCanonicalMovieId, stremio.viewer != nil, stremio.viewer?.kids == false, !blocked {
                 autoPlayed = true
                 start(nil)
             }
@@ -113,15 +109,7 @@ struct TitleView: View {
             if let c = await ArtColour.of(title.backdrop) { withAnimation(.easeOut(duration: 0.4)) { tint = c } }
         }
         // a series: the episode they're on, ready before Play is pressed
-        .onChange(of: details?.state == .ready, initial: true) {
-            guard let d = details, d.state == .ready, ref.type == "series" else { return }
-            if season == nil { season = nextVideo(d)?.season ?? d.seasons.first }
-            if d.videoId == nil, let v = nextVideo(d) { stremio.open(ref.type, ref.id, videoId: v.id) }
-            if ref.play && !autoPlayed { autoPlayed = true; start(nextVideo(d)?.id) }
-        }
-        .onChange(of: details?.state == .ready && ref.type != "series", initial: true) { _, ready in
-            if ready && ref.play && !autoPlayed { autoPlayed = true; start(nil) }
-        }
+        .onChange(of: details?.state == .ready, initial: true) { whenReady() }
         // The episode picked shows in its season (back from the player, the page picks the next one
         // when the last was finished: dxbi-engine.js afterPlaying)
         .onChange(of: details?.videoId) { _, id in
@@ -129,16 +117,16 @@ struct TitleView: View {
             season = s
         }
         // dx.bi's reading of the streams, again as more addons answer
-        .task(id: "\(details?.streamsKey ?? "")-\(ref.play || waitingFor != nil)") {
-            guard let key = details?.streamsKey, details?.videoId != nil else { return }
+        .task(id: "\(details?.streamsKey ?? "")-\(ref.play || waitingFor != nil)-\(blocked)") {
+            guard !blocked, let key = details?.streamsKey, details?.videoId != nil else { return }
             let direct = ref.play || waitingFor != nil
             if key == lastStreamsKey && !direct { return }
             lastStreamsKey = key
             choices = await stremio.streams(immediate: direct)
             justPlayIfSure()
         }
-        .task(id: waitingFor) {
-            guard waitingFor != nil else { return }
+        .task(id: blocked ? nil : waitingFor) {
+            guard waitingFor != nil, !blocked else { return }
             try? await Task.sleep(for: .seconds(6))
             if let c = current, c.justPlay, waitingMatches(c), let pick = c.picked { play(pick) }
         }
@@ -156,7 +144,83 @@ struct TitleView: View {
         }
     }
 
+    private func page(width: CGFloat) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                header(width: width)
+                VStack(alignment: .leading, spacing: 30) {
+                    if ref.type == "series" { episodes(width: width) }
+                    extras
+                }
+                .padding(.vertical, 26)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.black)
+            }
+        }
+        .scrollIndicators(.hidden)
+        .ignoresSafeArea(edges: .top)
+    }
+
+    // MARK: - Not for this viewer
+
+    /** In place of the whole page (no Play, streams, episodes or menu): as on Android (VeraNotFor, DetailScreen.kt) */
+    private func notFor(_ block: String) -> some View {
+        let viewer = details?.veraViewer ?? ""
+        let who = viewer.isEmpty ? "this profile" : viewer
+        return VStack(spacing: 14) {
+            if block == "pending" {
+                ProgressView().controlSize(.large)
+                Text("Checking what this title is rated…").foregroundStyle(Dx.muted)
+            } else {
+                Image(systemName: block == "hidden" ? "eye.slash" : "lock.fill")
+                    .font(.system(size: 40, weight: .semibold))
+                    .foregroundStyle(Dx.muted)
+                    .accessibilityHidden(true)
+                Text(block == "hidden" ? "Hidden on \(who)" : "Not for \(who)").font(.title2.bold())
+                Text(block == "hidden" ? "This title was hidden on this profile." : "This title isn't rated for this profile.")
+                    .foregroundStyle(Dx.muted)
+            }
+            Button("Go back") { dismiss() }
+                .foregroundStyle(.white)
+                .padding(.top, 10)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, Dx.gutter)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /** Blocked: whatever was open or waiting to play stops. Cleared: what the page was opened for goes on. */
+    private func blockChanged(_ block: String?) {
+        if let block {
+            streamsOpen = false
+            reviewsOpen = false
+            choices = nil
+            lastStreamsKey = ""
+            if block != "pending" { waitingFor = nil }
+            return
+        }
+        guard details != nil else { return }
+        if waitingFor != nil {
+            streamsOpen = true
+        } else {
+            whenReady()
+        }
+    }
+
     // MARK: - Playing
+
+    /** The page has its details: the season and episode they're on, and Play when it was opened to play */
+    private func whenReady() {
+        guard !blocked, let d = details, d.state == .ready else { return }
+        if ref.type == "series" {
+            if season == nil { season = nextVideo(d)?.season ?? d.seasons.first }
+            if d.videoId == nil, let v = nextVideo(d) { stremio.open(ref.type, ref.id, videoId: v.id) }
+        }
+        if ref.play && !autoPlayed {
+            autoPlayed = true
+            start(nextVideo(d)?.id)
+        }
+    }
 
     private var isCanonicalMovieId: Bool {
         guard ref.type == "movie" else { return false }
@@ -171,6 +235,7 @@ struct TitleView: View {
     }
 
     private func start(_ videoId: String?) {
+        guard !blocked else { return }
         let target = videoId ?? details?.videoId ?? ref.id
         if ref.type == "series", let videoId, videoId != details?.videoId {
             choices = nil
@@ -188,11 +253,12 @@ struct TitleView: View {
 
     /** Just press Play: the stream chosen last time plays at once, anything else once every addon has answered */
     private func justPlayIfSure() {
-        guard let c = current, c.justPlay, waitingMatches(c), let pick = c.picked else { return }
+        guard !blocked, let c = current, c.justPlay, waitingMatches(c), let pick = c.picked else { return }
         if c.sameAsLastTime || c.settled { play(pick) }
     }
 
     private func play(_ option: StreamOption, in target: Stremio.Target = .player) {
+        guard !blocked else { return }
         waitingFor = nil
         streamsOpen = false
         stremio.play(option, in: target)
@@ -298,7 +364,7 @@ struct TitleView: View {
                 if details?.videoId != nil {
                     Button { streamsOpen = true } label: { Label("Choose a Stream", systemImage: "list.bullet") }
                 }
-                if stremio.viewer?.kids != true, let pick = current?.picked {
+                if stremio.viewer?.kids == false, let pick = current?.picked {
                     Button { play(pick, in: .otherApp) } label: { Label("Play with External Player", systemImage: "arrow.up.forward.app") }
                     Button { play(pick, in: .download) } label: { Label("Download", systemImage: "arrow.down.circle") }
                 }

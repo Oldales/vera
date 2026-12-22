@@ -1,8 +1,9 @@
 import TemplateCache from "../../utils/templateCache";
+import { escapeHtml } from "../../utils/WebSecurity";
 
 export async function getToastTemplate(id: string, title: string, message: string, status: "success" | "fail" | "info"): Promise<string> {
-    let template = TemplateCache.load(__dirname, 'toast');
-    let toastStatus;
+    const template = TemplateCache.load(__dirname, 'toast');
+    let toastStatus: string;
 
     switch(status) {
         case "success":
@@ -16,9 +17,8 @@ export async function getToastTemplate(id: string, title: string, message: strin
             break;
     }
     
-    return template
-        .replace("{{ id }}", id)
-        .replace("{{ title }}", title)
-        .replace("{{ message }}", message)
-        .replace("{{ status }}", toastStatus);
+    // Plain text in, HTML out: titles and messages can hold an addon's or a file's own words. All filled in one
+    // pass, so a title that spells "{{ message }}" stays as it is
+    const values: Record<string, string> = { id, title, message, status: toastStatus };
+    return template.replace(/{{ (id|title|message|status) }}/g, (_, key: string) => escapeHtml(values[key]));
 }

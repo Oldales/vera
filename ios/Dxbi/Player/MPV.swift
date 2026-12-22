@@ -145,9 +145,19 @@ final class MPV {
 
     // MARK: - Playing
 
+    /** [headers]: only the ones [url] itself may get (Playback.open follows its redirects first): mpv sends them with everything
+        it opens for the video. They're sanitized here again, whoever calls this */
     func load(_ url: String, start: Double, headers: [String: String], audioLanguage: String?, subtitleLanguage: String? = nil) {
-        let fields = headers.map { "\($0.key): \($0.value)" }.joined(separator: ",")
-        property("http-header-fields", fields)
+        // (mpv's list has commas between the headers, so the two that may have one in them get their own setting)
+        var fields: [String] = []
+        for (name, value) in NetGuard.sanitize(headers) {
+            switch name.lowercased() {
+            case "user-agent": property("user-agent", value)
+            case "referer": property("referrer", value)
+            default: fields.append("\(name): \(value)")
+            }
+        }
+        property("http-header-fields", fields.joined(separator: ","))
         property("start", start > 0 ? String(format: "%.2f", start) : "none")
         if let audioLanguage, !audioLanguage.isEmpty { property("alang", "\(audioLanguage),eng,en") }
         // (a subtitle in the video itself, in Stremio's subtitle language, starts on)
@@ -155,9 +165,11 @@ final class MPV {
         command(["loadfile", url, "replace"])
     }
 
-    /** A subtitle file, listed but not shown until it's chosen ([start]: shown straight away) */
-    func addSubtitle(_ url: String, title: String, lang: String, start: Bool = false) {
-        command(["sub-add", url, start ? "select" : "auto", title, lang], wait: false)
+    /** A subtitle file on the phone (never an address: mpv would send it the stream's headers, set in load; Playback
+        fetches those itself), listed but not shown until it's chosen ([start]: shown straight away) */
+    func addSubtitle(_ path: String, title: String, lang: String, start: Bool = false) {
+        guard path.hasPrefix("/") else { return }
+        command(["sub-add", path, start ? "select" : "auto", title, lang], wait: false)
     }
 
     // (shown at once: the button doesn't wait for mpv to say so)

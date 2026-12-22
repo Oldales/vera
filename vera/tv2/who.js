@@ -74,6 +74,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     }
 
     function canAddProfile(list) {
+      if (lockedNow()) return false;
+      if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) return false;
       if (hasStremio()) return veraStremio.adminNow() && list.length < veraStremio.max;
       return list.length < 8;
     }
@@ -322,7 +324,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const stremioOn = hasStremio();
       let checked = false;
 
-      if (from && from.kids && switching && !(stremioOn && to.stremioPin === "1") && hasParentPin()) {
+      if (from && (from.kids || Number(from.maxAge) > 0) && switching && !(stremioOn && to.stremioPin === "1") && hasParentPin()) {
         const ok = await manage.verifyParentPin(`Switching away from ${from.name} needs the parental PIN.`, anchorEl);
         if (!ok) return;
         checked = true;

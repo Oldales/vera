@@ -138,6 +138,33 @@ fun AddonsScreen(stremio: Stremio, onBack: (() -> Unit)? = null) {
     var removing by remember { mutableStateOf<Addon?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
     val installed by stremio.installedAddons.collectAsState()
+    val activeViewer by stremio.viewer.collectAsState()
+    // Defensive screen-level lock guard + per-action PIN gate: on a kids profile, Addons stays closed until
+    // the parental PIN is given; cancelling the PIN dialog while locked pops back immediately.
+    var lockState by remember(activeViewer?.id) { mutableStateOf<Boolean?>(if (activeViewer?.kids == true) true else null) }
+    var gatePinWrong by remember(activeViewer?.id) { mutableStateOf<String?>(null) }
+    var veraGateThen by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var veraGateWrong by remember { mutableStateOf<String?>(null) }
+    fun veraGate(go: () -> Unit) {
+        scope.launch {
+            when (stremio.veraLocked()) {
+                null -> VeraNotice.say(context, "Vera isn't ready yet. Try again in a moment.")
+                false -> go()
+                true -> if (stremio.veraUnlock(null)?.optBoolean("ok") == true) go() else veraGateThen = go
+            }
+        }
+    }
+    LaunchedEffect(activeViewer?.id, activeViewer?.kids) {
+        when (stremio.veraLocked()) {
+            false -> lockState = false
+            true -> lockState = stremio.veraUnlock(null)?.optBoolean("ok") != true
+            null -> {
+                lockState = true
+                VeraNotice.say(context, "Vera isn't ready yet. Try again in a moment.")
+                onBack?.invoke()
+            }
+        }
+    }
     // Vera: a stremio:// addon link (VeraAddonLink) opens the add dialog with it filled in; on a kids profile
     // the parental PIN comes first, as Profile → Addons asks
     var veraLink by remember { mutableStateOf("") }
@@ -147,25 +174,75 @@ fun AddonsScreen(stremio: Stremio, onBack: (() -> Unit)? = null) {
         val link = veraPending ?: return@LaunchedEffect
         com.notdxbi.dxbi.tv.phone.VeraAddonLink.pending.value = null
         when (stremio.veraLocked()) {
-            null -> VeraNotice.say(context, "Vera isn't ready yet. Open the addon's link again in a moment.")
-            false -> { veraLink = link; adding = true }
-            true -> if (stremio.veraUnlock(null)?.optBoolean("ok") == true) { veraLink = link; adding = true } else veraPinFor = link
+            null -> {
+                VeraNotice.say(context, "Vera isn't ready yet. Open the addon's link again in a moment.")
+                onBack?.invoke()
+            }
+            false -> { lockState = false; veraLink = link; adding = true }
+            true -> if (stremio.veraUnlock(null)?.optBoolean("ok") == true) { lockState = false; veraLink = link; adding = true } else veraPinFor = link
         }
     }
     // (a wrong PIN keeps the dialog open with a red line under the field, not a toast behind its scrim)
     var veraPinWrong by remember { mutableStateOf<String?>(null) }
     veraPinFor?.let { link ->
-        com.notdxbi.dxbi.tv.phone.ui.settings.PinDialog("Addons need the parental PIN.", error = veraPinWrong, onCancel = { veraPinFor = null; veraPinWrong = null }) { pin ->
+        com.notdxbi.dxbi.tv.phone.ui.settings.PinDialog(
+            "Addons need the parental PIN.",
+            error = veraPinWrong,
+            onCancel = {
+                veraPinFor = null
+                veraPinWrong = null
+                scope.launch {
+                    if (stremio.veraLocked() != false) onBack?.invoke()
+                }
+            },
+        ) { pin ->
             veraPinWrong = null
             scope.launch {
-                if (stremio.veraUnlock(pin)?.optBoolean("ok") == true) { veraPinFor = null; veraLink = link; adding = true }
-                else veraPinWrong = "That isn't the parental PIN."
+                val r = stremio.veraUnlock(pin)
+                val lockout = com.notdxbi.dxbi.tv.phone.ui.settings.veraPinLockoutMessage(r)
+                if (r?.optBoolean("ok") == true) {
+                    lockState = false
+                    veraPinFor = null
+                    veraLink = link
+                    adding = true
+                } else if (lockout != null) {
+                    veraPinWrong = lockout
+                } else {
+                    veraPinWrong = "That isn't the parental PIN."
+                }
+            }
+        }
+    }
+    veraGateThen?.let { go ->
+        com.notdxbi.dxbi.tv.phone.ui.settings.PinDialog(
+            "Addons need the parental PIN.",
+            error = veraGateWrong,
+            onCancel = {
+                veraGateThen = null
+                veraGateWrong = null
+                scope.launch {
+                    if (stremio.veraLocked() != false) onBack?.invoke()
+                }
+            },
+        ) { pin ->
+            veraGateWrong = null
+            scope.launch {
+                val r = stremio.veraUnlock(pin)
+                if (r?.optBoolean("ok") == true) {
+                    lockState = false
+                    veraGateThen = null
+                    go()
+                } else {
+                    veraGateWrong = com.notdxbi.dxbi.tv.phone.ui.settings.veraPinLockoutMessage(r)
+                        ?: "That isn't the parental PIN."
+                }
             }
         }
     }
     val remote by stremio.remoteAddons.collectAsState()
 
-    LaunchedEffect(list) {
+    LaunchedEffect(list, lockState) {
+        if (lockState != false) return@LaunchedEffect
         if (list == 0) stremio.loadAddons() else stremio.loadRemoteAddons(if (list == 1) "official" else "community")
     }
     fun say(text: String) = VeraNotice.say(context, text)
@@ -187,7 +264,29 @@ fun AddonsScreen(stremio: Stremio, onBack: (() -> Unit)? = null) {
 
     Column(Modifier.fillMaxSize().then(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground()).windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenTitle("Addons", onBack) {
-            IconButton(modifier = Modifier.veraPress(0.92f), onClick = { veraLink = ""; adding = true }) { Icon(VeraUiIcons.Add, contentDescription = "Add from a link", tint = Dx.Text) }
+            if (lockState == false) {
+                IconButton(modifier = Modifier.veraPress(0.92f), onClick = { veraGate { veraLink = ""; adding = true } }) { Icon(VeraUiIcons.Add, contentDescription = "Add from a link", tint = Dx.Text) }
+            }
+        }
+        if (lockState != false) {
+            if (lockState == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Dx.Accent) }
+            } else if (veraPinFor == null && veraGateThen == null) {
+                com.notdxbi.dxbi.tv.phone.ui.settings.PinDialog(
+                    "Addons need the parental PIN.",
+                    error = gatePinWrong,
+                    onCancel = { gatePinWrong = null; onBack?.invoke() },
+                ) { pin ->
+                    gatePinWrong = null
+                    scope.launch {
+                        val r = stremio.veraUnlock(pin)
+                        if (r?.optBoolean("ok") == true) lockState = false
+                        else gatePinWrong = com.notdxbi.dxbi.tv.phone.ui.settings.veraPinLockoutMessage(r)
+                            ?: "That isn't the parental PIN."
+                    }
+                }
+            }
+            return@Column
         }
         Choices(listOf("Installed", "Official", "Community"), list) { list = it }
         Spacer(Modifier.height(VeraSpace.sm))
@@ -212,9 +311,15 @@ fun AddonsScreen(stremio: Stremio, onBack: (() -> Unit)? = null) {
                         veraItem(),
                         a,
                         busy = busy == a.transportUrl,
-                        onConfigure = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(a.configureUrl))) },
-                        onInstall = { act(a, install = true) },
-                        onUninstall = { removing = a },
+                        onConfigure = {
+                            veraGate {
+                                a.safeConfigureUrl?.let { url ->
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                }
+                            }
+                        },
+                        onInstall = { veraGate { act(a, install = true) } },
+                        onUninstall = { veraGate { removing = a } },
                     )
                 }
             }
@@ -235,6 +340,12 @@ fun AddonsScreen(stremio: Stremio, onBack: (() -> Unit)? = null) {
                 working = true
                 problem = null
                 scope.launch {
+                    if (stremio.veraLocked() != false) {
+                        working = false
+                        adding = false
+                        veraGate { veraLink = link; adding = true }
+                        return@launch
+                    }
                     val failed = stremio.installFromLink(link)
                     working = false
                     if (failed == null) { adding = false; say("Addon installed") } else problem = failed

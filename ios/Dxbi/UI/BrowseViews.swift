@@ -165,7 +165,8 @@ struct DiscoverView: View {
         .screenBackground()
         .navigationTitle("Discover")
         .onAppear { stremio.discoverStart() }
-        .onChange(of: stremio.allRows.count) { stremio.discoverStart() }
+        // (the rows kept from last time have no Discover links: the page's own bring them)
+        .onChange(of: stremio.allRows.map(\.discover)) { stremio.discoverStart() }
     }
 
     private func pickers(_ d: Discover) -> some View {
@@ -269,7 +270,7 @@ struct LibraryView: View {
         .navigationTitle("Library")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if stremio.viewer?.kids != true {
+                if stremio.veraMayOpenDownloads {
                     NavigationLink { DownloadsView() } label: { Image(systemName: "arrow.down.circle") }
                         .accessibilityLabel("Downloads")
                 }

@@ -232,6 +232,14 @@
       try { return (await veraPlayerLinkVerdict(link, { meta: phoneStreams ? veraReadyMeta(phoneStreams.state) : null })).verdict; }
       catch (_) { return "unavailable"; }
     },
+    veraIsKids: () => !!(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked),
+    veraKidsAllowed: async (type, id) => {
+      try {
+        if (typeof restrict === "undefined" || !restrict || typeof restrict.kidsAge !== "function") return true;
+        if (!restrict.kidsAge() || restrict.unlocked) return true;
+        return !!(await restrict.decide(type, id));
+      } catch (_) { return false; }
+    },
     veraTraitsOfLabel: (text) => veraTraitsOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
     // (P0-A HIGH 1) What a download of [stream] keeps about itself, as phone.download's spec stores it on Android
     // (AdultSafetySpec storedAtSave): "clean" | "adult" | "legacy" (the title isn't known: checked when connected).

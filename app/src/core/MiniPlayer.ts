@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, screen } from "electron";
 import { join } from "path";
 import { IPC_CHANNELS, URLS } from "../constants";
+import { devToolsAllowed } from "../utils/DevTools";
 import { isTrustedIpcSender } from "../utils/IpcSender";
 import { getLogger } from "../utils/logger";
 import { keepOnStremio } from "../utils/SafeLinks";
@@ -52,6 +53,7 @@ function open(main: BrowserWindow, hash: string, at: number) {
             nodeIntegration: false,
             sandbox: true,
             contextIsolation: true,
+            devTools: devToolsAllowed(),
             allowRunningInsecureContent: false,
             experimentalFeatures: false,
             spellcheck: false,

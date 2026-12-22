@@ -68,6 +68,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         async check(clean) {
           const at = markNow();
           const saved = store.get("parentPin", null);
+          if (typeof parentPin.verify === "function") {
+            const res = await parentPin.verify(clean, saved);
+            if (!stillNow(at)) return false;
+            if (res.ok) return true;
+            if (res.locked) return { ok: false, error: `Too many tries. Wait ${Math.ceil((res.retryAfterMs || 30000) / 1000)}s.` };
+            return false;
+          }
           const hash = await parentPin.hash(clean);
           return stillNow(at) && hash === saved && store.get("parentPin", null) === saved;
         },
@@ -523,7 +530,19 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       openEditProfile(viewerId, anchorEl);
     }
 
-    function openAddProfile(anchorEl = null) {
+    async function openAddProfile(anchorEl = null) {
+      if (lockedNow()) {
+        notify("Open a profile first before adding a profile.");
+        return;
+      }
+      const kidsBlocked = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && !!restrict.kidsAge() && !restrict.unlocked;
+      if (kidsBlocked || (hasParentPin() && typeof viewers.anyKids === "function" && viewers.anyKids())) {
+        if (!hasParentPin()) {
+          notify("Adding a profile isn't available on a kids profile.");
+          return;
+        }
+        if (!(await verifyParentPin("Adding a profile needs the parental PIN.", anchorEl))) return;
+      }
       if (hasStremio() && !veraStremio.adminNow()) {
         notify("Only the main profile can add profiles.");
         return;

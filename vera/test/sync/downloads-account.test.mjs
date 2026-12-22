@@ -117,7 +117,7 @@ describe("Profile: kids sign-out and a guest's sign-in (B4, B5)", () => {
     const onSignOut = between(saved, "    fun onSignOut(context: Context) {", "\n    }\n");
     assert.match(onSignOut, /if \(kids\) edit\.putBoolean\("lastKids", true\)/);
     const ui = src(`${PHONE}/ui/DownloadUi.kt`);
-    assert.match(ui, /if \(offline && VeraSaved\.lastKids\(context\)\) \{/);
+    assert.match(ui, /if \(offline && VeraSaved\.offlineDownloadsBlocked\(context\)\) \{/);
   });
 });
 
@@ -168,7 +168,7 @@ describe("The phone's main screen (B9, C, D)", () => {
     const link = src("mobile/java/com/notdxbi/dxbi/tv/VeraLink.kt");
     const kept = between(link, "if (PlaybackBus.player != null", "return\n");
     assert.ok(!kept.includes("CLEAR_TOP"), kept);
-    assert.match(src(`${PHONE}/PhoneApp.kt`), /VeraAddonLink\.pending\.collect \{ if \(it != null\) nav\.navigate\(Tab\.Addons\.route\)/);
+    assert.match(src(`${PHONE}/PhoneApp.kt`), /VeraAddonLink\.pending\.collect \{[\s\S]{0,450}veraGate\([\s\S]{0,350}nav\.navigate\(Tab\.Addons\.route\)/);
     assert.match(src("tv/java/com/notdxbi/dxbi/tv/Phone.kt"), /fun addonLink\(link: android\.net\.Uri\) = false/);
   });
   test("a page crash on a phone says phone, and waits for an open player to close", () => {

@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, net, powerSaveBlocker, shell } from "electron";
 import { createServer, IncomingMessage, Server, ServerResponse } from "http";
 import { AddressInfo } from "net";
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import { createReadStream, existsSync, promises as fsp, readFileSync, statSync, writeFileSync } from "fs";
 import { basename, dirname, extname, join, resolve, sep } from "path";
 import { homedir } from "os";
@@ -11,6 +11,7 @@ import { IPC_CHANNELS } from "../constants";
 import StreamingServer from "../utils/StreamingServer";
 import { getLogger } from "../utils/logger";
 import { isSafeHttpUrl, isSafeLocalPath } from "../utils/Security";
+import { isPrivateHost } from "../utils/WebSecurity";
 import { assertTrustedIpcSender } from "../utils/IpcSender";
 
 const logger = getLogger("Downloads");
@@ -63,7 +64,13 @@ interface Entry {
     watchedAt: number;
     /** the video's own subtitle tracks have been copied out beside it */
     embedded?: boolean;
+    /** the Stremio account it was downloaded on: "" signed out, null from before Vera kept it */
+    account: string | null;
+    /** what Vera's 18+ check said of the title when it was added ("legacy": from before it was kept) */
+    veraAdult: AdultMark;
 }
+
+type AdultMark = "clean" | "adult" | "legacy";
 
 interface Settings {
     folder: string;
@@ -95,9 +102,31 @@ function str(v: unknown, max = 2000): string {
     return typeof v === "string" ? v.slice(0, max) : "";
 }
 
+const adultMark = (v: unknown): AdultMark => (v === "clean" || v === "adult" ? v : "legacy");
+
+/** An account id as the page gives it, or null for anything that isn't one */
+const accountId = (v: unknown): string | null => (typeof v === "string" && v.length <= 200 ? v : null);
+
+/**
+ * Forgets the links an entry was downloaded with: debrid and addon links carry the account's keys.
+ * (Subtitles keep their places: the page asks for them by number.) Returns whether there were any.
+ */
+function scrubSecrets(e: Entry): boolean {
+    const had = !!e.url || Object.keys(e.headers || {}).length > 0 || !!e.link?.streamTransportUrl
+        || (e.subtitles || []).some((s) => s.url) || !!e.torrent?.sources?.length;
+    e.url = "";
+    e.headers = {};
+    if (e.link) e.link.streamTransportUrl = "";
+    for (const s of e.subtitles || []) delete s.url;
+    if (e.torrent) e.torrent.sources = [];
+    return had;
+}
+
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const SENSITIVE_REDIRECT_HEADERS = new Set(["authorization", "cookie", "proxy-authorization"]);
 const MAX_DOWNLOAD_REDIRECTS = 10;
+const MAX_SUBTITLE_BYTES = 5 * 1024 * 1024;
+const MAX_ART_BYTES = 10 * 1024 * 1024;
 
 /** Restrict torrent.server to loopback (127.0.0.1 / localhost / [::1]) HTTP(S) origins only. */
 export function normalizeTorrentServer(raw: unknown): string | null {
@@ -123,7 +152,48 @@ function isPathInsideDir(candidate: string, baseDir: string): boolean {
     return target === root || target.startsWith(prefix);
 }
 
-/** Safe net.fetch wrapper: enforces http(s)-only schemes, optional loopback restriction, and strips sensitive headers on cross-origin redirects. */
+/**
+ * Throws for an address on this computer or the home network, by name or by what the name resolves to.
+ * (The request looks the name up again, so a server that changes its answer in between isn't caught.)
+ */
+async function refusePrivateHost(url: URL): Promise<void> {
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    let addresses = [host];
+    if (!isPrivateHost(host)) {
+        // (a name only a proxy can look up fails here and is left to the request itself)
+        const found = await net.resolveHost(host).catch(() => null);
+        addresses = found ? found.endpoints.map((e) => e.address) : [];
+    }
+    if (addresses.some((a) => isPrivateHost(a))) throw new Error("Refusing an address on this computer or the home network.");
+}
+
+/** A response's body, or an error as soon as it's larger than max */
+async function readCapped(res: Response, max: number): Promise<Buffer> {
+    const tooBig = () => new Error(`Refusing a file over ${max / 1024 / 1024} MB.`);
+    if (Number(res.headers.get("content-length")) > max) {
+        await res.body?.cancel();
+        throw tooBig();
+    }
+    const reader = res.body?.getReader();
+    const chunks: Buffer[] = [];
+    let size = 0;
+    while (reader) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > max) {
+            await reader.cancel();
+            throw tooBig();
+        }
+        chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks);
+}
+
+/**
+ * Safe net.fetch wrapper: enforces http(s)-only schemes, optional loopback or public-only restriction, never sends
+ * the app's own cookies or logins, and strips sensitive headers on cross-origin redirects.
+ */
 async function safeNetFetch(
     rawUrl: string,
     options: {
@@ -132,6 +202,7 @@ async function safeNetFetch(
         body?: string;
         signal?: AbortSignal;
         loopbackOnly?: boolean;
+        publicOnly?: boolean;
         bypassCustomProtocolHandlers?: boolean;
         maxRedirects?: number;
     } = {},
@@ -150,12 +221,14 @@ async function safeNetFetch(
     const headers: Record<string, string> = { ...(options.headers || {}) };
 
     for (let hop = 0; hop <= maxRedirects; hop++) {
+        if (options.publicOnly) await refusePrivateHost(currentUrl);
         const res = await net.fetch(currentUrl.toString(), {
             method,
             headers,
             body,
             signal: options.signal,
             redirect: "manual",
+            credentials: "omit",
             ...(options.bypassCustomProtocolHandlers ? { bypassCustomProtocolHandlers: true } : {}),
         } as RequestInit);
 
@@ -210,8 +283,12 @@ class DownloadsImpl {
     private saveTimer: NodeJS.Timeout | null = null;
     private sendTimer: NodeJS.Timeout | null = null;
     private blocker = -1;
+    /** the account whose downloads show (null: the page has never said, so only those that belong to nobody do) */
+    private account: string | null = null;
+    private getMainWindow: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null = () => null;
 
     setup(getMainWindow: () => Pick<BrowserWindow, "isDestroyed" | "webContents"> | null): void {
+        this.getMainWindow = getMainWindow;
         const data = app.getPath("userData");
         this.indexPath = join(data, "downloads.json");
         this.settingsPath = join(data, "downloads-settings.json");
@@ -223,6 +300,7 @@ class DownloadsImpl {
                 if (typeof loaded.quality === "string" && /^(ask|best|2160|1080|720|small)$/.test(loaded.quality)) this.settings.quality = loaded.quality;
                 if (typeof loaded.autoDelete === "string" && /^(off|finished|day)$/.test(loaded.autoDelete)) this.settings.autoDelete = loaded.autoDelete;
                 if (typeof loaded.parallel === "number" && loaded.parallel >= 1 && loaded.parallel <= 4) this.settings.parallel = Math.round(loaded.parallel);
+                this.account = accountId(loaded.account);
             }
         } catch { /* first time */ }
         try {
@@ -230,7 +308,12 @@ class DownloadsImpl {
             if (Array.isArray(saved)) this.entries = saved.filter((e) => e && typeof e.id === "string");
         } catch { /* nothing yet */ }
         // whatever was running when dx.bi closed carries on where its file got to
+        let scrubbed = false;
         for (const e of this.entries) {
+            e.account = accountId(e.account);
+            e.veraAdult = adultMark(e.veraAdult);
+            // (finished downloads from before their links were forgotten)
+            if (e.state === "done" && scrubSecrets(e)) scrubbed = true;
             if (e.state === "downloading") e.state = "queued";
             if (e.state !== "done" && e.file && existsSync(e.file)) e.received = statSync(e.file).size;
             // a finished file someone deleted by hand is gone from the list too
@@ -239,6 +322,7 @@ class DownloadsImpl {
                 e.error = "The file is gone from the downloads folder.";
             }
         }
+        if (scrubbed) this.saveNow();
         this.startServer();
         this.initIPC(getMainWindow);
         // (downloads from before subtitles were copied out of the video: done now, one at a time)
@@ -271,6 +355,10 @@ class DownloadsImpl {
             assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.DL_SETTINGS);
             return this.updateSettings(changes, false);
         });
+        ipcMain.handle(IPC_CHANNELS.DL_ACCOUNT, (event, id: unknown) => {
+            assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.DL_ACCOUNT);
+            return this.setAccount(id);
+        });
         ipcMain.handle(IPC_CHANNELS.DL_PICK_FOLDER, async (event) => {
             assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.DL_PICK_FOLDER);
             const win = BrowserWindow.fromWebContents(event.sender);
@@ -297,10 +385,51 @@ class DownloadsImpl {
         if (typeof c.quality === "string" && /^(ask|best|2160|1080|720|small)$/.test(c.quality)) this.settings.quality = c.quality;
         if (typeof c.autoDelete === "string" && /^(off|finished|day)$/.test(c.autoDelete)) this.settings.autoDelete = c.autoDelete;
         if (typeof c.parallel === "number" && c.parallel >= 1 && c.parallel <= 4) this.settings.parallel = Math.round(c.parallel);
-        await fsp.writeFile(this.settingsPath, JSON.stringify(this.settings, null, 2)).catch(() => { /* read-only? kept in memory */ });
+        await this.saveSettings();
         this.sweep();
         this.pump();
         return this.publicSettings();
+    }
+
+    private async saveSettings(): Promise<void> {
+        await fsp.writeFile(this.settingsPath, JSON.stringify({ ...this.settings, account: this.account }, null, 2))
+            .catch((err) => logger.warn(`Couldn't save the downloads settings (kept until Vera closes): ${err}`));
+    }
+
+    /** Whether an account may see an entry. One from before accounts were kept belongs to whoever is signed in. */
+    private owns(e: Entry, account = this.account): boolean {
+        return e.account === null || e.account === account;
+    }
+
+    /**
+     * The account signed in now ("" when signed out). The others' downloads leave the list and can't be
+     * played, and their links are forgotten, so their unfinished ones stop. No file is deleted: signing
+     * back in shows them again.
+     */
+    private async setAccount(id: unknown): Promise<boolean> {
+        const account = accountId(id);
+        if (account === null) return false;
+        if (account === this.account) return true;
+        this.account = account;
+        for (const e of this.entries) {
+            if (e.account === null) {
+                if (account) e.account = account;
+                continue;
+            }
+            if (this.owns(e)) continue;
+            scrubSecrets(e);
+            if (e.state === "queued" || e.state === "downloading" || e.state === "paused") {
+                // (a torrent can carry on later: it has no link to lose)
+                e.state = e.torrent ? "paused" : "failed";
+                e.error = e.torrent ? "" : "Stopped when the account changed. Download it again from the title's page.";
+                this.running.get(e.id)?.abort();
+            }
+        }
+        this.saveNow();
+        await this.saveSettings();
+        this.changed();
+        this.pump();
+        return true;
     }
 
     /** Free bytes where downloads go (the nearest folder that exists) */
@@ -318,7 +447,7 @@ class DownloadsImpl {
     /** What the page shows: everything but the links themselves (a debrid link carries its key) */
     list() {
         const base = `http://127.0.0.1:${this.port}/${this.token}`;
-        return this.entries.map((e) => ({
+        return this.entries.filter((e) => this.owns(e)).map((e) => ({
             id: e.id, type: e.type, metaId: e.metaId, videoId: e.videoId, name: e.name, episode: e.episode,
             season: e.season, number: e.number, year: e.year, quality: e.quality, provider: e.provider, filename: e.filename,
             torrent: !!e.torrent, size: e.size, received: e.received, state: e.state, error: e.error,
@@ -326,12 +455,17 @@ class DownloadsImpl {
             file: e.file, addedAt: e.addedAt, doneAt: e.doneAt, watchedAt: e.watchedAt,
             poster: e.art.poster ? `${base}/${encodeURIComponent(e.id)}/art/poster` : e.poster,
             background: e.art.background ? `${base}/${encodeURIComponent(e.id)}/art/background` : e.background,
-            link: e.link,
+            link: e.link, account: e.account ?? "", veraAdult: e.veraAdult,
             play: e.state === "done" ? {
                 url: `${base}/${encodeURIComponent(e.id)}/video${extname(e.file) || ".mkv"}`,
                 subtitles: e.subtitles.map((s, i) => s.file ? { lang: s.lang, url: `${base}/${encodeURIComponent(e.id)}/sub/${i}`, embedded: !!s.embedded } : null).filter(Boolean),
             } : null,
         }));
+    }
+
+    /** A download is added for the account that's signed in, once the page has said which one that is */
+    private isCurrent(account: string | null): boolean {
+        return account === this.account;
     }
 
     private add(spec: unknown) {
@@ -347,8 +481,15 @@ class DownloadsImpl {
         if (!metaId || (!isSafeHttpUrl(url) && !(t && /^[a-f0-9]{40}$/i.test(str(t.infoHash))))) {
             return { ok: false, error: "That stream can't be downloaded." };
         }
-        const id = `${metaId}:${videoId}`.replace(/[^\w:.-]/g, "_");
-        const old = this.entries.find((e) => e.id === id);
+        const account = s.account === undefined ? this.account : accountId(s.account);
+        // (signed out since the first start, the page names its account here first)
+        if (this.account === null && account !== null) void this.setAccount(account);
+        if (!this.isCurrent(account)) return { ok: false, error: "The account changed. Try again." };
+        // two accounts can each have the same film
+        const plainId = `${metaId}:${videoId}`.replace(/[^\w:.-]/g, "_");
+        const ownId = `${plainId}@${createHash("sha256").update(account ?? "").digest("hex").slice(0, 8)}`;
+        const old = this.entries.find((e) => (e.id === plainId || e.id === ownId) && this.owns(e, account));
+        const id = old ? old.id : this.entries.some((e) => e.id === plainId) ? ownId : plainId;
         if (old && old.state !== "failed") return { ok: false, id, error: old.state === "done" ? "Already downloaded." : "Already downloading." };
         if (old) this.remove(id, false);
         const headers: Record<string, string> = {};
@@ -374,6 +515,7 @@ class DownloadsImpl {
             file: "", size: Number(s.size) > 0 ? Number(s.size) : 0, received: 0, state: "queued", error: "",
             subtitles: (Array.isArray(s.subtitles) ? s.subtitles : []).filter((x: any) => x && isSafeHttpUrl(str(x.url))).slice(0, 4).map((x: any) => ({ lang: str(x.lang, 20) || "und", url: str(x.url) })),
             art: {}, addedAt: Date.now(), doneAt: 0, watchedAt: 0,
+            account, veraAdult: adultMark(s.veraAdult),
         };
         this.entries.push(entry);
         this.changed();
@@ -383,7 +525,7 @@ class DownloadsImpl {
     }
 
     private action(action: string, id: string) {
-        const e = this.entries.find((x) => x.id === id);
+        const e = this.entries.find((x) => x.id === id && this.owns(x));
         if (action === "openFolder") {
             if (!isSafeLocalPath(this.settings.folder)) return false;
             if (e && e.file && isPathInsideDir(e.file, this.settings.folder) && existsSync(e.file)) {
@@ -394,7 +536,7 @@ class DownloadsImpl {
             return true;
         }
         if (action === "removeWatched") {
-            for (const x of [...this.entries]) if (x.watchedAt && x.state === "done") this.remove(x.id);
+            for (const x of [...this.entries]) if (x.watchedAt && x.state === "done" && this.owns(x)) this.remove(x.id);
             return true;
         }
         if (!e) return false;
@@ -408,6 +550,12 @@ class DownloadsImpl {
             case "resume":
             case "retry":
                 if (e.state === "paused" || e.state === "failed") {
+                    if (!e.url && !e.torrent) {
+                        e.state = "failed";
+                        e.error = "Its link isn't kept. Download it again from the title's page.";
+                        this.changed();
+                        return false;
+                    }
                     e.state = "queued";
                     e.error = "";
                 }
@@ -509,6 +657,7 @@ class DownloadsImpl {
                 e.state = "done";
                 e.error = "";
                 e.doneAt = Date.now();
+                scrubSecrets(e);
                 logger.info(`Downloaded ${e.id} (${e.received} bytes)`);
             }
         } catch (err: any) {
@@ -658,7 +807,8 @@ class DownloadsImpl {
         } else if (e.episode) base = safeName(e.episode);
         const dir = join(this.settings.folder, show);
         let file = join(dir, base + ext);
-        for (let n = 2; existsSync(file) && this.entries.every((x) => x.file !== file); n++) file = join(dir, `${base} (${n})${ext}`);
+        const taken = (path: string) => existsSync(path) || this.entries.some((x) => x !== e && x.file === path);
+        for (let n = 2; taken(file); n++) file = join(dir, `${base} (${n})${ext}`);
         return file;
     }
 
@@ -670,9 +820,9 @@ class DownloadsImpl {
             if (s.file && existsSync(s.file)) continue;
             if (!s.url || !isSafeHttpUrl(s.url)) continue;
             try {
-                const { response: res } = await safeNetFetch(s.url, { signal: AbortSignal.timeout(20000), bypassCustomProtocolHandlers: true });
+                const { response: res } = await safeNetFetch(s.url, { signal: AbortSignal.timeout(20000), bypassCustomProtocolHandlers: true, publicOnly: true });
                 if (!res.ok) continue;
-                const text = await res.text();
+                const text = (await readCapped(res, MAX_SUBTITLE_BYTES)).toString("utf8").replace(/^\uFEFF/, "");
                 if (!text.trim()) continue;
                 const ext = /^﻿?WEBVTT/.test(text) ? ".vtt" : /^\s*\[Script Info\]/i.test(text) ? ".ass" : ".srt";
                 let name = `${stem}.${safeName(s.lang).toLowerCase()}`;
@@ -680,7 +830,10 @@ class DownloadsImpl {
                 used.add(name);
                 await fsp.writeFile(name + ext, text);
                 s.file = name + ext;
-            } catch { /* a subtitle that won't load isn't worth failing the video for */ }
+            } catch (err) {
+                // (one that won't load isn't worth failing the video for)
+                logger.warn(`${e.id}: a subtitle wasn't saved: ${err}`);
+            }
         }
     }
 
@@ -729,13 +882,17 @@ class DownloadsImpl {
             const url = e[kind];
             if (!isSafeHttpUrl(url)) continue;
             try {
-                const { response: res } = await safeNetFetch(url, { signal: AbortSignal.timeout(20000), bypassCustomProtocolHandlers: true });
+                const { response: res } = await safeNetFetch(url, { signal: AbortSignal.timeout(20000), bypassCustomProtocolHandlers: true, publicOnly: true });
                 if (!res.ok) continue;
+                const image = await readCapped(res, MAX_ART_BYTES);
                 const file = join(this.artDir, `${e.id.replace(/[^\w.-]/g, "_")}-${kind}.jpg`);
-                await fsp.writeFile(file, Buffer.from(await res.arrayBuffer()));
+                await fsp.writeFile(file, image);
                 if (this.entries.includes(e)) e.art[kind] = file;
                 else await fsp.rm(file, { force: true });
-            } catch { /* offline: the link stays */ }
+            } catch (err) {
+                // (the link stays, so it shows while online)
+                logger.warn(`${e.id}: its ${kind} wasn't saved: ${err}`);
+            }
         }
         this.changed();
     }
@@ -750,13 +907,22 @@ class DownloadsImpl {
         }, 1500);
         if (!this.sendTimer) this.sendTimer = setTimeout(() => {
             this.sendTimer = null;
-            const list = this.list();
-            for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(IPC_CHANNELS.DL_CHANGED, list);
+            const w = this.getMainWindow();
+            if (w && !w.isDestroyed()) w.webContents.send(IPC_CHANNELS.DL_CHANGED, this.list());
         }, 700);
     }
 
+    /** (links must be gone from the disk now, not after the next pause) */
+    private saveNow(): void {
+        try {
+            writeFileSync(this.indexPath, JSON.stringify(this.entries));
+        } catch (err) {
+            logger.warn(`Couldn't save the downloads list: ${err}`);
+        }
+    }
+
     flush(): void {
-        try { writeFileSync(this.indexPath, JSON.stringify(this.entries)); } catch { /* closing anyway */ }
+        this.saveNow();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -776,7 +942,7 @@ class DownloadsImpl {
         const parts = (req.url || "").split("?")[0].split("/").map((p) => { try { return decodeURIComponent(p); } catch { return ""; } });
         // ["", token, id, kind, extra]
         if (parts[1] !== this.token) { res.writeHead(404).end(); return; }
-        const e = this.entries.find((x) => x.id === parts[2]);
+        const e = this.entries.find((x) => x.id === parts[2] && this.owns(x));
         if (!e) { res.writeHead(404).end(); return; }
         let file = "";
         let type = "application/octet-stream";

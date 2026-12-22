@@ -9,9 +9,9 @@
     get endpoint() { return workerTransport.url("/share"); },
     // (the API keys that may go with it, vera/core/credentials.js: never the OpenRouter key, which costs its owner money)
     KEYS: SHAREABLE_CREDENTIAL_KEYS,
-    // (personal opt-ins never shared, either way: the AI stream check sends filename fragments to OpenRouter on the
-    // member's own key. They still sync between one account's own devices, through cloudSync)
-    PERSONAL: ["veraAiStreamCheck"],
+    // (personal opt-ins never shared, either way: AI settings bill the member's OpenRouter key.
+    // They still sync between one account's own devices, through cloudSync)
+    PERSONAL: ["veraAiStreamCheck", "veraAiModel", "veraAiBillboard", "veraAiPosterCheck", "veraAiRerank"],
     // (the Worker's answer to a setup it refuses: an older Worker refuses a newer setting with it)
     REFUSED: "That setup can't be shared.",
     // an older Worker's refusal of the newest settings: how many of cloudSync.newSettingTiers to leave out, and when
@@ -231,7 +231,41 @@
       }, waitForLock);
       this.check(session);
       const borrowed = new Set(added);
-      const addons = collection.filter(a => !borrowed.has(a.transportUrl));
+      const isLocalOrPrivateAddon = (rawUrl) => {
+        const s = String(rawUrl || "").trim();
+        let proto = "", hasCreds = false, h = "";
+        if (typeof URL === "function") {
+          try {
+            const u = new URL(s);
+            proto = u.protocol;
+            hasCreds = !!(u.username || u.password);
+            h = (u.hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+          } catch { return true; }
+        } else {
+          const pm = /^(https?:)\/\/([^/?#]+)/i.exec(s);
+          if (!pm) return true;
+          proto = pm[1].toLowerCase();
+          const auth = pm[2];
+          if (auth.includes("@")) return true;
+          const hm = /^(\[[0-9a-f:.]+\]|[^:]+)(?::\d{1,5})?$/i.exec(auth);
+          if (!hm) return true;
+          h = hm[1].toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+        }
+        if ((proto !== "https:" && proto !== "http:") || hasCreds || !h) return true;
+        if (h === "localhost" || h.endsWith(".localhost")) return true;
+        const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+        if (v4) {
+          const [a, b] = [Number(v4[1]), Number(v4[2])];
+          return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
+            (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+        }
+        if (h.includes(":")) {
+          return h === "::" || h === "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe8") ||
+            h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb") || h.includes("::ffff:");
+        }
+        return false;
+      };
+      const addons = collection.filter(a => !borrowed.has(a.transportUrl) && !isLocalOrPrivateAddon(a.transportUrl));
       if (!addons.length) throw new Error("You have no addons to share.");
       const o = this.options();
       if (o.settings && store.get("veraSettingsReset", false)) {
@@ -653,6 +687,16 @@
       })().catch((e) => ({ changed, ...this.failed(e) })).finally(() => { this.syncing = null; });
       this.syncing = { session, promise };
       return promise;
+    },
+
+    async leave(owner) {
+      try {
+        const session = this.session();
+        await this.ask("disconnect", { owner: String(owner || "") }, session);
+        const synced = await this.sync();
+        if (synced && synced.error) return synced;
+        return { ok: true, changed: !!(synced && synced.changed) };
+      } catch (e) { return this.failed(e); }
     },
 
     // What Share your setup shows: this account, its choices, who gets its setup and whose it gets

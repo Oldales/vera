@@ -30,8 +30,10 @@ struct OtherApp: Identifiable, Hashable {
     }
 
     func link(_ payload: JSON) -> URL? {
-        let url = payload.string("url")
-        guard !url.isEmpty, let encoded = url.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return nil }
-        return URL(string: link(id == "outplayer" ? url : encoded))
+        // (only a web address: another app would open whatever else it's given)
+        guard let url = NetGuard.webURL(payload.text("url"))?.absoluteString else { return nil }
+        // (Outplayer takes the address as it is, the others as one piece of theirs)
+        if id == "outplayer" { return URL(string: link(url)) }
+        return url.addingPercentEncoding(withAllowedCharacters: .alphanumerics).flatMap { URL(string: link($0)) }
     }
 }

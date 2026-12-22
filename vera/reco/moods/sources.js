@@ -634,10 +634,10 @@ export function createMoodSources(deps = {}) {
         if (Array.isArray(sp.anilistGenres)) subGenres.push(...sp.anilistGenres);
         if (Array.isArray(sp.anilistTags)) subTags.push(...sp.anilistTags);
       }
-      const blockedG = new Set(kids ? AL_BLOCKED_GENRES : []);
-      const blockedT = new Set(kids ? AL_BLOCKED_TAGS : []);
-      const genreIn = dedupStr([...(Array.isArray(al.genres) ? al.genres : []), ...subGenres]).filter((g) => !blockedG.has(g)).slice(0, 4);
-      const tagIn = dedupStr([...(Array.isArray(al.tags) ? al.tags : []), ...subTags]).filter((t) => !blockedT.has(t)).slice(0, 4);
+      const blockedG = new Set((kids ? [...AL_BLOCKED_GENRES, "Erotica"] : []).map((x) => String(x).trim().toLowerCase()));
+      const blockedT = new Set((kids ? [...AL_BLOCKED_TAGS, "Erotica", "Sexual Content", "Gore", "Nudity"] : []).map((x) => String(x).trim().toLowerCase()));
+      const genreIn = dedupStr([...(Array.isArray(al.genres) ? al.genres : []), ...subGenres]).filter((g) => !blockedG.has(String(g).trim().toLowerCase())).slice(0, 4);
+      const tagIn = dedupStr([...(Array.isArray(al.tags) ? al.tags : []), ...subTags]).filter((t) => !blockedT.has(String(t).trim().toLowerCase())).slice(0, 4);
       const genreNotIn = dedupStr([...(kids ? AL_BLOCKED_GENRES : []), ...(rules.rawExcludeGenres || mood?.excludeGenres || []).map((g) => TMDB_TO_ANILIST_GENRE[g])]);
       const tagNotIn = dedupStr([...(Array.isArray(al.excludeTags) ? al.excludeTags : []), ...(kids ? AL_BLOCKED_TAGS : [])]);
       const formatIn = rules.wantMedia === "movie"

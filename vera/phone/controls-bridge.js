@@ -443,6 +443,7 @@
       veraShareCancel(code) { return veraShare.ask("cancel", { code: String(code || "") }).catch((e) => veraShare.failed(e)); },
       veraShareKeep(member, keep) { return veraShare.ask("keep", { member: String(member || ""), keep: !!keep }).catch((e) => veraShare.failed(e)); },
       veraShareStop(member) { return veraShare.ask("stop", { member: String(member || "") }).catch((e) => veraShare.failed(e)); },
+      veraShareLeave(owner) { return veraShare.leave(String(owner || "")); },
       veraSharePeek(code) { return veraShare.peek(String(code || "")); },
       veraShareTake(code) { return veraShare.take(String(code || "")); },
       veraShareStep(owner, step) { return veraShare.step(String(owner || ""), String(step || "")); },
@@ -460,8 +461,14 @@
       },
       // the parental PIN: { ok } with no PIN set or the right one, else { needPin } or { wrongPin }
       async veraPin(pin) {
-        if (!parentPin.isSet()) return { ok: true };
+        const saved = store.get("parentPin", null);
+        if (!saved) return { ok: true };
+        const wait = typeof parentPin.lockoutRemaining === "function" ? parentPin.lockoutRemaining() : 0;
+        if (wait > 0) return { wrongPin: true, locked: true, retryAfterMs: wait };
         if (pin == null || pin === "") return { needPin: true };
-        if ((await parentPin.hash(String(pin).replace(/\s/g, ""))) !== store.get("parentPin", null)) return { wrongPin: true };
+        const res = typeof parentPin.verify === "function"
+          ? await parentPin.verify(pin, saved)
+          : { ok: (await parentPin.hash(String(pin).replace(/\s/g, ""))) === saved };
+        if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
         return { ok: true };
       },

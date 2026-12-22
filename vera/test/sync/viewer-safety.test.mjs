@@ -676,7 +676,10 @@ test("the owner (with a Stremio PIN) can set the parental PIN while Premium is o
     dev.viewers.signedInNow();
     await dev.veraStremio.read();
     assert.deepEqual(plain(await dev.phone.veraSetParentPin("1111")), { ok: true });
-    assert.equal(dev.store.get("parentPin", null), await sha("1111"));
+    const storedPin = dev.store.get("parentPin", null);
+    assert.match(String(storedPin), /^pbkdf2\$100000\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
+    assert.equal((await dev.parentPin.verify("1111", storedPin)).ok, true);
+    assert.equal((await dev.parentPin.verify("2222", storedPin)).ok, false);
   } finally {
     cluster.restore();
   }

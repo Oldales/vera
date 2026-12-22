@@ -825,8 +825,14 @@ describe("Vera TV2 Step 2: Who's watching + Welcome", () => {
     assert.equal(sb.doc.activeElement, digit("5"));
     sb.VERA_TV2.closeAllModals();
 
-    // Add profile: swatches and the name keyboard
+    // Add profile: requires parental PIN when kids profile exists + PIN is set, then opens swatches and name keyboard
     sb.doc.querySelector("[data-who-add]").click();
+    await flushMicrotasks();
+    const addPin = seen.filter((x) => x.opts.className === "vera-tv2-who-pin").at(-1);
+    assert.ok(addPin, "Add profile prompts for parental PIN when kids exist");
+    for (const d of "4321") addPin.entry.sheet.querySelector(`[data-pin-digit="${d}"]`).click();
+    addPin.entry.sheet.querySelector("[data-pin-ok]").click();
+    await flushMicrotasks();
     const create = seen.find((x) => x.opts.className === "vera-tv2-who-create");
     assert.equal(typeof create.opts.onKeyDown, "function");
     const swatches = [...create.entry.sheet.querySelectorAll("[data-add-colour]")];

@@ -8,23 +8,31 @@ export default {
       env.DB.prepare("DELETE FROM log_spend WHERE day < ?").bind(Math.floor(event.scheduledTime / 86400000) - 2),
     ]);
     const now = event.scheduledTime;
-    // Preserve fingerprints before removing legacy copies or the last record of a stopped share.
-    const oldCopies = await env.DB.prepare("SELECT member, v FROM share_copy WHERE json_type(v, '$.keys') = 'object' " +
-      "UNION ALL SELECT l.member, o.v FROM share_links l JOIN share_offers o ON o.owner = l.owner " +
-      "WHERE l.stopped < ? AND (l.added IS NULL OR l.added = '[]') AND json_type(o.v, '$.keys') = 'object'")
-      .bind(now - SHARE_STOPPED_KEPT).all();
-    for (const copy of oldCopies.results) await shareRememberCopy(env.DB, copy.member, copy.v);
+    // Preserve fingerprints before removing legacy copies or the last record of a stopped share that actually had key grants.
+    const oldCopies = await env.DB.prepare("SELECT p.owner, p.member, p.v FROM share_copy p " +
+      "JOIN share_key_grants g ON g.owner = p.owner AND g.member = p.member " +
+      "WHERE json_type(p.v, '$.keys') = 'object' " +
+      "UNION ALL SELECT l.owner, l.member, o.v FROM share_links l JOIN share_offers o ON o.owner = l.owner " +
+      "JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
+      "WHERE l.stopped IS NOT NULL AND ((l.stopped < ? AND (l.added IS NULL OR l.added = '[]')) OR l.stopped < ?) AND json_type(o.v, '$.keys') = 'object'")
+      .bind(now - SHARE_STOPPED_KEPT, now - SHARE_STOPPED_ADDED_KEPT).all();
+    for (const copy of oldCopies.results) await shareRememberCopy(env.DB, copy.member, copy.v, now, copy.owner || "");
     const unusedOffer = "NOT EXISTS (SELECT 1 FROM share_links l WHERE l.owner = share_offers.owner AND l.stopped IS NULL) " +
       "AND NOT EXISTS (SELECT 1 FROM share_codes c WHERE c.owner = share_offers.owner AND c.used_by IS NULL AND c.expires > ?) AND at < ?";
     await env.DB.batch([
       env.DB.prepare("DELETE FROM share_codes WHERE expires < ?").bind(now - SHARE_CODE_KEPT),
-      env.DB.prepare("DELETE FROM share_links WHERE stopped IS NOT NULL AND stopped < ? AND (added IS NULL OR added = '[]')").bind(now - SHARE_STOPPED_KEPT),
+      env.DB.prepare("DELETE FROM share_links WHERE stopped IS NOT NULL AND ((stopped < ? AND (added IS NULL OR added = '[]')) OR stopped < ?)")
+        .bind(now - SHARE_STOPPED_KEPT, now - SHARE_STOPPED_ADDED_KEPT),
       env.DB.prepare("DELETE FROM share_addon_locks WHERE until <= ?").bind(now),
       env.DB.prepare("DELETE FROM share_offers WHERE json_type(v, '$.shareKeys') IS NULL AND " + unusedOffer).bind(now, now - SHARE_CODE_AGE),
       env.DB.prepare("UPDATE share_offers SET name = '', v = json_object('shareKeys', json(v -> '$.shareKeys')), rev = rev + 1 " +
         "WHERE json_type(v, '$.addons') = 'array' AND json_type(v, '$.shareKeys') IN ('true', 'false') AND " + unusedOffer).bind(now, now - SHARE_CODE_AGE),
       env.DB.prepare("UPDATE share_copy SET v = json_remove(v, '$.keys') WHERE json_type(v, '$.keys') = 'object'"),
+      env.DB.prepare("UPDATE share_copy SET rev = NULL, v = NULL WHERE v IS NOT NULL AND EXISTS (SELECT 1 FROM share_links l WHERE l.owner = share_copy.owner AND l.member = share_copy.member AND l.since < ?)")
+        .bind(now - SHARE_COPY_AGE),
+      env.DB.prepare("DELETE FROM share_copy WHERE NOT EXISTS (SELECT 1 FROM share_links l WHERE l.owner = share_copy.owner AND l.member = share_copy.member)"),
       env.DB.prepare("DELETE FROM share_tries WHERE hour < ?").bind(Math.floor(now / 3600000) - 2),
+      env.DB.prepare("DELETE FROM share_key_history WHERE seen_at > 0 AND seen_at < ?").bind(now - 180 * 86400000),
     ]);
     // Activity-based idle-account pruning (never prune on entries.s, which tracks writes, not reads).
     // Backfill accounts that predate account_activity with `now` so active users get a full grace window,
@@ -110,7 +118,7 @@ export default {
           "SELECT 0 AS meta, name AS k, 0 AS t, 0 AS l, NULL AS v FROM sqlite_master " +
           "WHERE type = 'trigger' AND name IN ('vera_sync_insert_quota', 'vera_sync_update_quota', 'vera_sync_no_downgrade') " +
           "UNION ALL " +
-          "SELECT 1 AS meta, k, t, LENGTH(CAST(v AS BLOB)) AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?",
+          "SELECT 1 AS meta, k, t, LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64 AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?",
         ).bind(account).all()).results || [];
         let triggerCount = 0;
         initialStored = [];
@@ -143,9 +151,11 @@ export default {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
         const stored = attempt === 0
           ? initialStored
-          : (await env.DB.prepare("SELECT k, t, LENGTH(CAST(v AS BLOB)) AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?").bind(account).all()).results || [];
+          : (await env.DB.prepare("SELECT k, t, LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64 AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?").bind(account).all()).results || [];
         const have = new Map(stored.map(r => [r.k, r]));
         let size = stored.reduce((n, r) => n + r.l, 0);
+        let rowCount = stored.length;
+        let addedRows = 0;
         const writes = []; written = new Map(); echoSettings = false; behind = new Set();
         for (const e of entries) {
           const old = have.get(e.k);
@@ -161,8 +171,10 @@ export default {
             }
             const merged = newestEach(kept, sent, now), value = JSON.stringify(merged);
             if (bytes(value) > MAX_VALUE) return reply(request, 413, { error: "Merged settings are too big to sync." });
-            const delta = bytes(value) - (old?.l || 0);
+            const nextRowSize = bytes(e.k) + bytes(value) + ROW_OVERHEAD;
+            const delta = nextRowSize - (old?.l || 0);
             size += delta;
+            if (!old) { rowCount++; addedRows++; }
             const changed = !old || !same(merged, kept);
             const t = old && changed ? Math.max(e.t, old.t + 1) : old?.t || e.t;
             if (changed) {
@@ -179,8 +191,10 @@ export default {
             // Skip stale/unbased mergeable keys and echo the stored row via behind so the rest of the batch still writes.
             if (old && (e.b !== undefined ? old.t > e.b : REQUIRE_BASE.test(e.k))) { behind.add(e.k); continue; }
             if (old && old.t >= e.t) continue;
-            const delta = bytes(e.v) - (old?.l || 0);
+            const nextRowSize = bytes(e.k) + bytes(e.v) + ROW_OVERHEAD;
+            const delta = nextRowSize - (old?.l || 0);
             size += delta;
+            if (!old) { rowCount++; addedRows++; }
             // Guard against a concurrent newer revision committed after the inventory read before BEFORE INSERT triggers run.
             const statement = env.DB.prepare(
               "INSERT INTO entries(account,k,t,v,s) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM entries WHERE account=? AND k=? AND (t>=? OR t>?)) " +
@@ -189,7 +203,7 @@ export default {
             writes.push({ k: e.k, t: e.t, b: e.b, delta, statement });
           }
         }
-        if (size > MAX_ACCOUNT) return reply(request, 413, { error: "These profiles are too big to sync." });
+        if (size > MAX_ACCOUNT || (addedRows > 0 && rowCount > MAX_ACCOUNT_ROWS)) return reply(request, 413, { error: "These profiles are too big to sync." });
         if (writes.length) {
           // Quota triggers run per row: free up space before growing the account.
           writes.sort((a, b) => a.delta - b.delta);

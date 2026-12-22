@@ -6,7 +6,9 @@ import android.net.Uri
 import android.os.Parcelable
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * Plays a stream in another app (VLC, mpv, MX Player, Just Player…), with what they understand of
@@ -14,6 +16,25 @@ import org.json.JSONObject
  * back to Stremio like the built-in player's does, so Continue Watching stays right.
  */
 object ExternalPlayer {
+
+    private val ALLOWED_MEDIA_SCHEMES = setOf("http", "https", "file", "content")
+
+    internal fun isAllowedMediaUrl(url: String?): Boolean {
+        val trimmed = url?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        val colon = trimmed.indexOf(':')
+        if (colon <= 0) return false
+        val scheme = trimmed.substring(0, colon).lowercase(Locale.US)
+        if (scheme !in ALLOWED_MEDIA_SCHEMES) return false
+        return when (scheme) {
+            "http", "https" -> {
+                val rest = trimmed.substring(colon + 1)
+                rest.startsWith("//") && !rest.startsWith("///") && trimmed.toHttpUrlOrNull() != null
+            }
+            "file", "content" -> trimmed.substring(colon + 1).startsWith("//")
+            else -> false
+        }
+    }
 
     private data class Launch(val playbackId: String, val torrent: Boolean)
     private var pending: Launch? = null
@@ -23,10 +44,13 @@ object ExternalPlayer {
 
     /** The "Play with" chooser for [stream] (the details the page hands the player), from [startMs]; null with no address */
     fun chooser(stream: JSONObject, startMs: Long = stream.optLong("startMs", 0L)): Intent? {
-        val url = stream.optString("url").ifEmpty { return null }
+        val url = stream.optString("url").trim().takeIf(::isAllowedMediaUrl) ?: return null
         val title = listOf(stream.optString("title"), stream.optString("subtitle")).filter { it.isNotEmpty() }.joinToString(" · ")
         val headers = stream.optJSONObject("headers")?.let { h -> h.keys().asSequence().flatMap { sequenceOf(it, h.optString(it)) }.toList() } ?: emptyList()
-        val subs = stream.optJSONArray("subtitles")?.let { list -> (0 until list.length()).mapNotNull { list.optJSONObject(it) } } ?: emptyList()
+        val subs = stream.optJSONArray("subtitles")?.let { list ->
+            (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+                .filter { isAllowedMediaUrl(it.optString("url")) }
+        } ?: emptyList()
         val view = Intent(Intent.ACTION_VIEW)
             .setDataAndType(Uri.parse(url), "video/*")
             // MX Player, mpv and Just Player

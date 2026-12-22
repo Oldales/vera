@@ -10,6 +10,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   behind it. Vera shows the title's own white logo when TMDB has one (needs a TMDB key). Otherwise a plain dark logo is
   painted white, one with letters in a second colour stays as it is (the red **Into the Spider-Verse**), and a solid dark
   box gives way to the title in white words. Logos you can already read keep their colours (`TitleLogoSpec.lean`).
+
+## 2.38.624
+
+- **Security hardening pass (all platforms, Sync & Catalog Workers):** Closed plugin DOM-XSS/CSS-injection sinks and hardened Watch Party replay/state/peer limits, TV2 cross-profile/account state isolation, and case-insensitive AniList kids filters. Added salted PBKDF2 parental PIN hashing (100k iterations, reading legacy hashes while keeping new/changed PINs PBKDF2) with persisted clock-clamped lockout, gated profile creation, `maxAge` switches, Watch Party follow, and Kids/locked routes across Android, iOS, TV, and Windows (`ViewerSafetySpec.lean`). Enforced server-side Share your setup consent (blocking unilateral one-time → ongoing promotion), member disconnect/leave, AI billing exclusions, loopback/SSRF filtering, per-owner key-history isolation, sync 500-row/overhead quotas, catalog query-plan index fixes, and per-IP daily Mood embedding caps. Hardened Android WebView origin/POST checks, 3-tier stream header scoping, download downgrade/SSRF guards, `TorrentEngine` auth/path/bounds, Keystore secret encryption, Desktop mpv/service/download/UNC isolation, and iOS Keychain migration, header/redirect guards, and fail-closed Kids UI.
 - **AI & API keys (Android phone and tablet):** Settings has one page for every key, encrypted key sync and the AI
   switches. Each key's row says whether it's added and what it's for. A new **Profile** page holds **Who's watching?**
   and **Include adult (18+)**, so **Home** only has what changes Home. **Forget learned speeds** and **Forget failed

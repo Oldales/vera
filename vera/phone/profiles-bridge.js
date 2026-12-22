@@ -9,7 +9,8 @@
         // (the one already selected too), opens with the PIN at every start, Who's watching on or off, one viewer or
         // more (mustChoose: the picker can't be dismissed until a viewer is opened)
         const mustChoose = viewers.lockedNow();
-        return { show: (!!settings.whoIsWatching && v.list.length > 1) || (typeof veraStremio !== "undefined" && veraStremio.needsPin()) || mustChoose, mustChoose, pinSet: parentPin.isSet(), canAdd: veraStremio.on() ? v.list.length < veraStremio.max : v.list.length < 8 };
+        const kidsBlocked = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && !!restrict.kidsAge() && !restrict.unlocked;
+        return { show: (!!settings.whoIsWatching && v.list.length > 1) || (typeof veraStremio !== "undefined" && veraStremio.needsPin()) || mustChoose, mustChoose, pinSet: parentPin.isSet(), canAdd: !mustChoose && !kidsBlocked && (veraStremio.on() ? v.list.length < veraStremio.max : v.list.length < 8) };
       },
       async veraChooseViewer(id, pin) {
         // Vera (REV 195): what this choice started for (account and epoch), before anything is awaited: an answer
@@ -23,9 +24,10 @@
         const to = viewers.list().list.find((x) => x.id === id);
         if (!to) return { error: "That viewer isn't there any more." };
         let checked = false;
-        if (from.kids && id !== from.id && parentPin.isSet() && !(veraStremio.on() && to.stremioPin === "1")) {
+        if ((from.kids || Number(from.maxAge) > 0) && id !== from.id && parentPin.isSet() && !(veraStremio.on() && to.stremioPin === "1")) {
           if (pin == null || pin === "") return { needPin: true, why: `Switching away from ${from.name} needs the parental PIN.` };
-          if (!(await this.veraPinRight(pin))) return { wrongPin: true };
+          const res = await this.veraPinCheck(pin);
+          if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
           checked = true;
         }
         // Vera (REV 195): its Stremio PIN can't be checked here (Premium ended, or Stremio's page has no profiles for a
@@ -36,7 +38,8 @@
           if (!parentPin.isSet()) return { error: viewers.awayRefused(to), away: true };
           if (!checked) {
             if (pin == null || pin === "") return { needPin: true, why: `${to.name}'s Stremio PIN can't be checked right now. Type the parental PIN.` };
-            if (!(await this.veraPinRight(pin))) return { wrongPin: true };
+            const res = await this.veraPinCheck(pin);
+            if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
             checked = true;
           }
         }
@@ -46,7 +49,8 @@
         if (locked && !parentPin.isSet()) return { error: `${to.name} is locked, and this device hasn't the parental PIN yet. Try again in a moment.` };
         if (locked && !checked) {
           if (pin == null || pin === "") return { needPin: true, why: `Opening ${to.name} needs the parental PIN.` };
-          if (!(await this.veraPinRight(pin))) return { wrongPin: true };
+          const res = await this.veraPinCheck(pin);
+          if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
         }
         if (!parentPin.still(at)) return { error: "The account changed. Choose again." };
         if (!viewers.list().list.some((x) => x.id === id)) return { error: "That viewer isn't there any more." };
@@ -106,23 +110,29 @@
           admin: x.stremioMaster === "1", stremioPin: x.stremioPin === "1", manageAddons: x.stremioAddons !== "" }));
         // Vera (REV 195): a locked viewer in use shows the picker at start (mustChoose: it stays until one is opened)
         const mustChoose = viewers.lockedNow();
+        const kidsBlocked = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && !!restrict.kidsAge() && !restrict.unlocked;
         const show = (!!settings.whoIsWatching && v.list.length > 1) || (typeof veraStremio !== "undefined" && veraStremio.needsPin()) || mustChoose;
         const pinSet = parentPin.isSet();
         // Provably incapable of requiring a profile picker or PIN regardless of Stremio's profileLockTimeout.
         const instantHomeSafe = !show && !pinSet && list.length === 1 && list.every((p) => !p.pinToOpen && !p.stremioPin && !p.kids);
         return {
           current: viewers.current().id, show, mustChoose, instantHomeSafe, backdrop,
-          stremio: veraStremio.on(), canManage: !veraStremio.on() || veraStremio.adminNow(), avatars: veraStremio.on() ? veraStremio.avatars() : [], // Vera: section 23
-          pinSet, canAdd: veraStremio.on() ? v.list.length < veraStremio.max : v.list.length < 8, editNeedsPin: pinSet && (mustChoose || viewers.anyKids() || v.list.some((y) => viewers.pinLocked(y))),
+          stremio: veraStremio.on(), canManage: !mustChoose && (!veraStremio.on() || veraStremio.adminNow()), avatars: veraStremio.on() ? veraStremio.avatars() : [], // Vera: section 23
+          pinSet, canAdd: !mustChoose && !kidsBlocked && (veraStremio.on() ? v.list.length < veraStremio.max : v.list.length < 8), editNeedsPin: pinSet && (mustChoose || viewers.anyKids() || v.list.some((y) => viewers.pinLocked(y))),
           colours: VERA_COLOURS, pictures: VERA_PICTURES,
           accents: Object.entries(ACCENTS).map(([key, hex]) => ({ key, hex, label: veraAccentLabel(key) })),
           ages: KID_LEVELS.map((l) => ({ age: l.age, label: l.label })),
           list,
         };
       },
-      async veraPinRight(pin) {
+      async veraPinCheck(pin) {
         const saved = store.get("parentPin", null);
-        return !saved || (pin != null && pin !== "" && (await parentPin.hash(String(pin).replace(/\s/g, ""))) === saved);
+        if (!saved) return { ok: true };
+        if (pin == null || pin === "") return { ok: false };
+        return parentPin.verify(pin, saved);
+      },
+      async veraPinRight(pin) {
+        return !!(await this.veraPinCheck(pin)).ok;
       },
       // editing needs the PIN when there's one and a kids profile about (the computer's rule), and always
       // for a locked profile ("Ask for the PIN"), so unlocking it needs the PIN too
@@ -137,7 +147,9 @@
         if (lockedHere && !parentPin.isSet()) return { error: "Open a profile first: editing profiles needs the parental PIN, and this device hasn't one." };
         if (!(parentPin.isSet() && (locked || lockedHere || viewers.anyKids()))) return null;
         if (pin == null || pin === "") return { needPin: true, why: "Editing profiles needs the parental PIN." };
-        return (await this.veraPinRight(pin)) ? null : { wrongPin: true };
+        const res = await this.veraPinCheck(pin);
+        if (res.changed) return { error: "The account changed. Nothing was saved." };
+        return res.ok ? null : { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
       },
       // change: any of { name, avatarColour, icon, image, accent, kids (age or 0), pinToOpen, autoplay }; all checked before any is kept
       async veraSaveProfile(id, change, pin) {
@@ -227,7 +239,8 @@
         const at = parentPin.mark();
         if (parentPin.isSet()) {
           if (pin == null || pin === "") return { needPin: true, why: "Deleting a profile needs the parental PIN." };
-          if (!(await this.veraPinRight(pin))) return { wrongPin: true };
+          const res = await this.veraPinCheck(pin);
+          if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
         }
         if (!parentPin.still(at)) return { error: "The account changed. Nothing was deleted." };
         if (!viewers.list().list.some((y) => y.id === id)) return { error: "That profile isn't there any more." };
@@ -245,6 +258,7 @@
       // Vera: a Stremio profile's own PIN (4 digits; "" removes it), as in Stremio's settings (section 23)
       async veraStremioPin(id, pin) {
         if (!veraStremio.on()) return { error: "Stremio profiles aren't on." };
+        if (viewers.lockedNow()) return { error: "Open this profile first before changing its PIN." };
         if (!veraStremio.adminNow()) return { error: "Only the main profile can change profiles, as in Stremio." };
         const clean = String(pin || "").replace(/\s/g, "");
         if (clean && !/^\d{4}$/.test(clean)) return { error: "Use 4 digits." };
@@ -275,15 +289,30 @@
         try { return { list: await veraCharacters.search(clean) }; } catch (_) { return { error: "Couldn't search right now. Try again." }; }
       },
       veraIllustrated() { return VERA_ILLUSTRATED; },
-      veraAddViewer(name) {
-        const clean = String(name || "").trim().slice(0, 20);
-        if (!clean) return { error: "Type a name." };
-        // Vera: a Stremio profile (section 23)
-        if (veraStremio.on()) return veraStremio.adminNow() ? veraStremio.create(clean) : { error: "Only the main profile can add profiles, as in Stremio: open " + ((viewers.list().list.find((x) => x.stremioMaster === "1") || {}).name || "it") + " first." };
-        if (viewers.list().list.length >= 8) return { error: "There can be up to 8 viewers." };
-        const viewer = viewers.add(clean);
-        if (!viewer) return { error: `There's a profile called ${clean} already.` }; // Vera (REV 195): sync would join the two
-        return { ok: true, id: viewer.id };
+      veraAddViewer(name, pin) {
+        if (viewers.lockedNow()) return { error: "Open a profile first before adding a profile." };
+        const finish = () => {
+          const clean = String(name || "").trim().slice(0, 20);
+          if (!clean) return { error: "Type a name." };
+          // Vera: a Stremio profile (section 23)
+          if (veraStremio.on()) return veraStremio.adminNow() ? veraStremio.create(clean) : { error: "Only the main profile can add profiles, as in Stremio: open " + ((viewers.list().list.find((x) => x.stremioMaster === "1") || {}).name || "it") + " first." };
+          if (viewers.list().list.length >= 8) return { error: "There can be up to 8 viewers." };
+          const viewer = viewers.add(clean);
+          if (!viewer) return { error: `There's a profile called ${clean} already.` }; // Vera (REV 195): sync would join the two
+          return { ok: true, id: viewer.id };
+        };
+        const kidsBlocked = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && !!restrict.kidsAge() && !restrict.unlocked;
+        if (kidsBlocked || (parentPin.isSet() && viewers.anyKids())) {
+          if (!parentPin.isSet()) return { error: "Adding a profile isn't allowed on a kids profile." };
+          if (pin == null || pin === "") return { needPin: true, why: "Adding a profile needs the parental PIN." };
+          const at = parentPin.mark();
+          return this.veraPinCheck(pin).then((res) => {
+            if (res.changed || !parentPin.still(at)) return { error: "The account changed. Nothing was saved." };
+            if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
+            return finish();
+          });
+        }
+        return finish();
       },
       viewers() {
         const v = viewers.list();

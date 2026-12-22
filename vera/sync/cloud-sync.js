@@ -217,9 +217,11 @@
       const bMap = new Map((Array.isArray(b.custom) ? b.custom : []).filter(moodId).map((x) => [x.id, x]));
       const mMap = new Map((Array.isArray(m.custom) ? m.custom : []).filter(moodId).map((x) => [x.id, x]));
       const tMap = new Map((Array.isArray(t.custom) ? t.custom : []).filter(moodId).map((x) => [x.id, x]));
+      const cleanHex = (v, fb = "#9ad5ca") => (typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v.trim()) ? v.trim() : fb);
       const mergedCustom = this.list(b.custom, m.custom, t.custom, theirsNewer, moodId).map((item) => {
         if (!item || !item.id) return item;
         const mi = mMap.get(item.id), ti = tMap.get(item.id), bi = bMap.get(item.id);
+        let picked = item;
         if (mi && ti) {
           const mChanged = !bi || !this.same(bi, mi);
           const tChanged = !bi || !this.same(bi, ti);
@@ -231,10 +233,16 @@
             };
             const mu = validTs(mi.updatedAt);
             const tu = validTs(ti.updatedAt);
-            if (mu > 0 && tu > 0 && mu !== tu) return tu > mu ? ti : mi;
+            if (mu > 0 && tu > 0 && mu !== tu) picked = tu > mu ? ti : mi;
           }
         }
-        return item;
+        if (picked && typeof picked === "object" && (("color" in picked) || ("light" in picked))) {
+          const next = { ...picked };
+          if ("color" in next) next.color = cleanHex(next.color, "#9ad5ca");
+          if ("light" in next) next.light = cleanHex(next.light, next.color || "#9ad5ca");
+          return next;
+        }
+        return picked;
       }).slice(0, 12);
       return {
         ...(theirsNewer ? { ...m, ...t } : { ...t, ...m }),

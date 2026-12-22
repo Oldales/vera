@@ -1297,7 +1297,9 @@ class PhoneControls(
         item { Row1(VeraUiIcons.AspectRatio, "Picture", fitName(playerView.resizeMode) + " · " + zoomName(zoom.mode)) { page = Page.Picture } }
         if (partyCode != null) item { Row1(VeraUiIcons.WatchParty, "Watch party", partyCode ?: "") { page = Page.Party } }
         item { Row1(VeraUiIcons.Info, "Stream info", "") { page = Page.Info } }
-        item { Row1(VeraUiIcons.OpenInNew, "Play in another app", "", arrow = false) { page = null; onExternal() } }
+        if (!Phone.isKidsViewer(activity)) {
+            item { Row1(VeraUiIcons.OpenInNew, "Play in another app", "", arrow = false) { page = null; onExternal() } }
+        }
     }
 
     /** Subtitles: the best three for the viewer's languages and Off, then size and timing, all on one

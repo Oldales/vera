@@ -69,7 +69,7 @@ Keep text and title IDs out of logs, URLs and persistent caches.
    needs Workers AI read, Vectorize edit and R2 edit. On a fresh account,
    `node tools/catalog-builder/vectors.mjs provision` prints the setup commands. Check that
    both 768-dimensional cosine indexes (`@cf/google/embeddinggemma-2`) have media, anime, year, lang and runtime indexed
-   before uploading titles. Apply the additive `vector_spend` table from `schema.sql` once.
+   before uploading titles. Apply the additive `vector_spend` and `vector_ip_spend` tables from `schema.sql` before deploying the Worker (and set an optional `VECTOR_IP_SALT` Wrangler secret to key the daily per-IP budget hash).
 2. Automated delta publishing runs via `.github/workflows/catalog-vectors.yml` whenever
    `Sync Vera Catalog Index` completes on `main` (controlled by the `VERA_VECTORS=1` repo variable; skips
    no-op runs when `catalogVersion` already matches `vectors.generation`, and rebuilds semantic neighbor

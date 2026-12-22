@@ -78,9 +78,16 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 // ------------------------------------------------------------------------------------------------
 // Editing a profile
 
+/** Pure policy: Stremio PIN edits/removals are disallowed when non-managing (`limited`) or while locked (`mustChoose`). */
+internal fun veraCanEditStremioPin(limited: Boolean, mustChoose: Boolean): Boolean = !limited && !mustChoose
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?, onPin: (String) -> Unit, onClose: (Boolean) -> Unit) {
+    if (!veraCanEditProfiles(d.mustChoose)) {
+        androidx.compose.runtime.LaunchedEffect(Unit) { onClose(false) }
+        return
+    }
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(p.name) }
     var colour by remember { mutableStateOf(p.colour) }
@@ -138,7 +145,8 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
                     if (p.id == stremio.viewer.value?.id && name.trim() != p.name) VeraWelcome.renamed(name.trim())
                     onClose(true)
                 }
-                r.optBoolean("needPin") || r.optBoolean("wrongPin") -> problem = "That needs the parental PIN. Close and open Edit again."
+                r.optBoolean("needPin") -> problem = "That needs the parental PIN. Close and open Edit again."
+                r.optBoolean("wrongPin") -> problem = veraPinLockoutMessage(r) ?: "That needs the parental PIN. Close and open Edit again."
                 else -> problem = r.optString("error").ifEmpty { "Couldn't save." }
             }
         }
@@ -158,7 +166,7 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
                     onClose(true)
                 }
                 r.optBoolean("needPin") -> deletePinWhy = r.optString("why")
-                r.optBoolean("wrongPin") -> problem = "That isn't the parental PIN."
+                r.optBoolean("wrongPin") -> problem = veraPinLockoutMessage(r) ?: "That isn't the parental PIN."
                 else -> problem = r.optString("error").ifEmpty { "Couldn't delete." }
             }
         }
@@ -251,6 +259,7 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
                 }
                 if (limited) Unit
                 else if (d.stremio) {
+                    val canEditStremioPin = veraCanEditStremioPin(limited, d.mustChoose)
                     // Stremio's own PIN for this profile (asked before opening it, in Stremio's apps too)
                     Row(Modifier.fillMaxWidth().padding(vertical = VeraSpace.md), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -258,8 +267,9 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
                             Text(if (stremioPin) "4 digits to open this profile, in Stremio's apps too" else "Anyone can open this profile", color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
                         }
                         if (pinBusy) androidx.compose.material3.CircularProgressIndicator(color = Dx.Accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                        else {
+                        else if (canEditStremioPin) {
                             if (stremioPin) TextButton(modifier = Modifier.veraPress(0.95f), onClick = {
+                                if (!veraCanEditStremioPin(limited, d.mustChoose)) return@TextButton
                                 pinBusy = true
                                 scope.launch {
                                     val r = stremio.veraCall("phone.veraStremioPin", p.id, "") as? JSONObject
@@ -295,7 +305,8 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
             is Pick.Tile -> { colour = pick.colour; icon = pick.icon; image = null; photo = null }
         }
     }
-    if (settingStremioPin) NewPinDialog(stremio = true, onCancel = { settingStremioPin = false }) { newPin ->
+    if (settingStremioPin && veraCanEditStremioPin(limited, d.mustChoose)) NewPinDialog(stremio = true, onCancel = { settingStremioPin = false }) { newPin ->
+        if (!veraCanEditStremioPin(limited, d.mustChoose)) return@NewPinDialog
         settingStremioPin = false
         pinBusy = true
         scope.launch {

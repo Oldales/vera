@@ -349,18 +349,20 @@ export async function handleVibe(env, params, nowMs = Date.now(), request = null
   const q = (params.get("q") || "").trim();
   if (!q) return { status: 400, body: { error: "Provide ?q=..." } };
 
+  let vectorEligible = false;
   if (
     q.length <= MAX_VIBE_VECTOR_QUERY
     && env && env.VEC && env.AI && typeof env.VEC.query === "function" && typeof env.AI.run === "function"
     && env.MOOD_LIMIT && typeof env.MOOD_LIMIT.limit === "function"
   ) {
+    vectorEligible = true;
     let rateLimited = false;
     let vectorAllowed = false;
     try {
       const ip = normalizeRateLimitIp(request && request.headers && request.headers.get("CF-Connecting-IP"), "local");
       const lim = await env.MOOD_LIMIT.limit({ key: ip });
       if (!lim || !lim.success) rateLimited = true;
-      else vectorAllowed = await spendEmbedding(env, nowMs);
+      else vectorAllowed = await spendEmbedding(env, nowMs, ip);
     } catch { vectorAllowed = false; }
     if (rateLimited) return { status: 429, body: { error: "Rate limit exceeded" } };
     if (vectorAllowed) try {
@@ -412,6 +414,7 @@ export async function handleVibe(env, params, nowMs = Date.now(), request = null
   if (fts.status !== 200) return fts;
   return {
     status: 200,
+    ...(vectorEligible ? { noStore: true } : {}),
     body: {
       ...fts.body,
       mode: "fts_fallback",

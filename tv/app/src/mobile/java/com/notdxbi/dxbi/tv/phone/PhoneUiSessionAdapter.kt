@@ -43,6 +43,13 @@ internal object PhoneUiSessionAdapter {
         registry.registerViewerCleanup("VeraHeroPick") { VeraHeroPick.clear() }
         registry.registerViewerCleanup("VeraBillboard") { VeraBillboard.onViewerSwitch() }
         registry.registerViewerCleanup("VeraSearchFocus") { VeraSearchFocus.clear() }
+        registry.registerViewerCleanup("CoilCache") {
+            runCatching {
+                val loader = coil3.SingletonImageLoader.get(app)
+                loader.memoryCache?.clear()
+                scope.launch(Dispatchers.IO) { runCatching { loader.diskCache?.clear() } }
+            }
+        }
 
         // Account-switch / sign-out tier (10 UI singletons)
         registry.registerAccountCleanup("VeraMe") { VeraMe.clear() }

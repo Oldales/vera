@@ -303,15 +303,78 @@ private fun PersonRow(name: String, note: String, onClick: (() -> Unit)?) {
 }
 
 // ---------------------------------------------------------------------------------------------------
+// Share your setup: screen-level fail-closed parental lock guard (matching VeraSettingsScreen / AddonsScreen)
+
+@Composable
+private fun VeraShareLockGuard(
+    stremio: Stremio,
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val activeViewer by stremio.viewer.collectAsState()
+    var lockState by remember(activeViewer?.id) {
+        mutableStateOf<Boolean?>(if (activeViewer?.kids == true) true else null)
+    }
+    var gatePinWrong by remember(activeViewer?.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeViewer?.id, activeViewer?.kids) {
+        when (stremio.veraLocked()) {
+            false -> lockState = false
+            true -> lockState = stremio.veraUnlock(null)?.optBoolean("ok") != true
+            null -> {
+                lockState = true
+                VeraNotice.say(context, "Vera isn't ready yet. Try again in a moment.")
+                onBack()
+            }
+        }
+    }
+    if (lockState != false) {
+        Column(Ground) {
+            ScreenTitle(title, onBack)
+            if (lockState == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Dx.Accent)
+                }
+            } else {
+                PinDialog(
+                    "Share your setup needs the parental PIN.",
+                    error = gatePinWrong,
+                    onCancel = { gatePinWrong = null; onBack() },
+                ) { pin ->
+                    gatePinWrong = null
+                    scope.launch {
+                        val r = stremio.veraUnlock(pin)
+                        if (r?.optBoolean("ok") == true) lockState = false
+                        else gatePinWrong = veraPinLockoutMessage(r) ?: "That isn't the parental PIN."
+                    }
+                }
+            }
+        }
+        return
+    }
+    content()
+}
+
+// ---------------------------------------------------------------------------------------------------
 // Share your setup: what they get, Make a code, who you share with (and a way in for someone who has a code)
 
 @Composable
 fun VeraShareScreen(stremio: Stremio, onBack: () -> Unit, onCode: () -> Unit, onEnter: () -> Unit) {
+    VeraShareLockGuard(stremio, "Share your setup", onBack) {
+        VeraShareScreenUnlocked(stremio, onBack, onCode, onEnter)
+    }
+}
+
+@Composable
+private fun VeraShareScreenUnlocked(stremio: Stremio, onBack: () -> Unit, onCode: () -> Unit, onEnter: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var state by remember { mutableStateOf<JSONObject?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var asks by remember { mutableIntStateOf(0) }
+    var leavingFrom by remember { mutableStateOf<JSONObject?>(null) }
     VeraShareParts.OnResume { asks++ }
     LaunchedEffect(asks) {
         if (asks == 0) return@LaunchedEffect
@@ -425,7 +488,9 @@ fun VeraShareScreen(stremio: Stremio, onBack: () -> Unit, onCode: () -> Unit, on
                 Head("Your setup comes from", top = 24)
                 for (i in 0 until from.length()) {
                     val f = from.getJSONObject(i)
-                    PersonRow(f.optString("name"), if (f.optBoolean("keep")) "Their changes reach you when Vera opens" else "You have a copy of their setup", null)
+                    PersonRow(f.optString("name"), if (f.optBoolean("keep")) "Their changes reach you when Vera opens · Tap to leave" else "You have a copy of their setup · Tap to leave") {
+                        leavingFrom = f
+                    }
                 }
             }
             Head("Got someone's code?", top = 24)
@@ -477,7 +542,10 @@ fun VeraShareScreen(stremio: Stremio, onBack: () -> Unit, onCode: () -> Unit, on
                             pulled > 0 -> "Last opened Vera " + VeraShareParts.ago(pulled)
                             else -> "Hasn't opened Vera since"
                         }
-                        Row(Modifier.fillMaxWidth().veraPress(0.982f).toggleable(keep, role = Role.Switch) { keep = it; scope.launch { stremio.veraShare("Keep", p.optString("id"), it); asks++ } }.padding(vertical = VeraSpace.md),
+                        if (keep) {
+                            Row(Modifier.fillMaxWidth().veraPress(0.982f).toggleable(keep, role = Role.Switch) {
+                                if (!it) { keep = false; scope.launch { stremio.veraShare("Keep", p.optString("id"), false); asks++ } }
+                            }.padding(vertical = VeraSpace.md),
                             verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("Keep $who up to date", color = Dx.Text, style = MaterialTheme.typography.titleSmall)
@@ -486,12 +554,30 @@ fun VeraShareScreen(stremio: Stremio, onBack: () -> Unit, onCode: () -> Unit, on
                             Spacer(Modifier.width(VeraSpace.lg))
                             VeraSwitch(keep)
                         }
+                        }
                     }
                 },
                 confirmButton = { TextButton(modifier = Modifier.veraPress(0.95f), onClick = { person = null }) { Text("Done", color = VeraTokens.Ivory, fontWeight = FontWeight.SemiBold) } },
                 dismissButton = { TextButton(modifier = Modifier.veraPress(0.95f), onClick = { stopping = true }) { Text("Stop sharing", color = VeraTokens.Destructive) } },
             )
         }
+    }
+    leavingFrom?.let { f ->
+        val who = f.optString("name").ifEmpty { "this person" }
+        VeraDialog(
+            title = "Leave $who's setup?",
+            onDismiss = { leavingFrom = null },
+            confirmLabel = "Leave",
+            confirmColor = VeraTokens.Destructive,
+            onConfirm = {
+                leavingFrom = null
+                scope.launch {
+                    val r = stremio.veraShare("Leave", f.optString("owner"))
+                    if (r == null || r.has("error")) VeraNotice.say(context, r?.optString("error") ?: "Couldn't leave that setup. Try again.")
+                    asks++
+                }
+            },
+        ) { Text("Their shared addons will be removed from your account, and future changes won't be applied.") }
     }
 }
 
@@ -500,6 +586,13 @@ fun VeraShareScreen(stremio: Stremio, onBack: () -> Unit, onCode: () -> Unit, on
 
 @Composable
 fun VeraShareCodeScreen(stremio: Stremio, onBack: () -> Unit) {
+    VeraShareLockGuard(stremio, "Your code", onBack) {
+        VeraShareCodeScreenUnlocked(stremio, onBack)
+    }
+}
+
+@Composable
+private fun VeraShareCodeScreenUnlocked(stremio: Stremio, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var attempt by remember { mutableIntStateOf(0) }
@@ -656,6 +749,13 @@ private fun QrCode(text: String, modifier: Modifier) {
 
 @Composable
 fun VeraShareEnterScreen(stremio: Stremio, onBack: () -> Unit, onHome: () -> Unit) {
+    VeraShareLockGuard(stremio, "Use a code", onBack) {
+        VeraShareEnterScreenUnlocked(stremio, onBack, onHome)
+    }
+}
+
+@Composable
+private fun VeraShareEnterScreenUnlocked(stremio: Stremio, onBack: () -> Unit, onHome: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val account by stremio.account.collectAsState()
@@ -803,9 +903,15 @@ private fun VeraSharePreview(p: JSONObject, onBack: () -> Unit, onUse: () -> Uni
             val settings = p.optBoolean("settings")
             val keys = p.optBoolean("keys")
             Head("Also")
+            val settingKeys = p.optJSONArray("settingKeys")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotEmpty() } }.orEmpty()
+            val settingsNote = if (settingKeys.isNotEmpty()) {
+                val previewKeys = settingKeys.take(6).joinToString(", ")
+                val extra = if (settingKeys.size > 6) " + ${settingKeys.size - 6} more" else ""
+                "${settingKeys.size} settings: $previewKeys$extra"
+            } else "What Home shows, streams, skipping and episodes"
             if (home) AlsoRow(VeraUiIcons.HomeOff, "Home", "$name's rows, in $name's order")
-            if (settings) AlsoRow(VeraUiIcons.Settings, "Settings", "What Home shows, streams, skipping and episodes")
-            if (keys) AlsoRow(VeraUiIcons.Lock, "API keys", "$name's TMDB, MDBList and TVDB keys")
+            if (settings) AlsoRow(VeraUiIcons.Settings, "Settings", settingsNote)
+            if (keys) AlsoRow(VeraUiIcons.Lock, "API keys", "$name's TMDB, MDBList and TVDB keys (rotate keys to revoke after stopping)")
             if (!home && !settings && !keys) Note("Only the addons: your Home and settings stay as they are.", top = 0)
             Note("Streams come through whatever $name set up inside these addons, like a debrid service.", VeraUiIcons.Info, top = 14)
             Spacer(Modifier.height(VeraSpace.xxl))
@@ -820,9 +926,15 @@ private fun VeraSharePreview(p: JSONObject, onBack: () -> Unit, onUse: () -> Uni
 @Composable
 private fun AddonRow(a: JSONObject, faint: Boolean = false) {
     val name = a.optString("name").ifEmpty { a.optString("id") }
+    val host = a.optString("host")
+    val insecure = a.optBoolean("insecure")
     val types = a.optJSONArray("types")?.let { t -> (0 until t.length()).map { t.optString(it) } }.orEmpty()
     val kinds = types.mapNotNull { when (it) { "movie" -> "Films"; "series" -> "series"; "anime" -> "anime"; "tv" -> "TV"; "channel" -> "channels"; else -> null } }
         .distinct().joinToString(", ").replaceFirstChar { it.uppercase() }.ifEmpty { "Streams and more" }
+    val sub = listOfNotNull(
+        host.takeIf { it.isNotEmpty() }?.let { if (insecure) "$it (unencrypted HTTP)" else it },
+        kinds,
+    ).joinToString(" · ")
     Row(Modifier.fillMaxWidth().padding(horizontal = Gutter, vertical = VeraSpace.sm), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(40.dp).clip(RoundedCornerShape(VeraRadius.Poster)).background(androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(VeraShareParts.colour(name)))),
             contentAlignment = Alignment.Center) {
@@ -831,7 +943,7 @@ private fun AddonRow(a: JSONObject, faint: Boolean = false) {
         Spacer(Modifier.width(VeraSpace.lg))
         Column(Modifier.weight(1f)) {
             Text(name, color = Dx.Text, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-            Text(kinds, color = if (faint) Dx.Faint else Dx.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(sub, color = if (insecure) VeraTokens.Destructive else if (faint) Dx.Faint else Dx.Muted, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

@@ -44,9 +44,8 @@ final class Page: NSObject {
     var onToast: ((String) -> Void)?
     var onServersFound: (() -> Void)?
 
-    private let settings = UserDefaults.standard
-
     override init() {
+        SavedSettings.moveSecrets()
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         // Nothing in the page plays by itself (its own player, sounds): it would take over the lock
@@ -60,7 +59,7 @@ final class Page: NSObject {
         super.init()
         let controller = config.userContentController
         controller.add(WeakHandler(self), name: "dxbi")
-        controller.addUserScript(WKUserScript(source: startScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        giveStartScript()
         webView.navigationDelegate = self
         webView.isOpaque = false
         webView.backgroundColor = .black
@@ -96,8 +95,11 @@ final class Page: NSObject {
         return text
     }
 
-    private var savedSettings: JSON {
-        (settings.string(forKey: "plugin-settings")).flatMap { Json.decode($0) as? JSON } ?? [:]
+    /** What the page runs before anything of its own, with the settings as they are now */
+    private func giveStartScript() {
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: startScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
 
     private func startScript() -> String {
@@ -119,7 +121,7 @@ final class Page: NSObject {
             try { Object.defineProperty(window, name, { value: undefined, configurable: false, writable: false }); } catch (_) {}
           }
           const post = (message) => { try { window.webkit.messageHandlers.dxbi.postMessage(message); } catch (_) {} };
-          const ios = (window.__dxbiIos = { settings: \(Json.encode(savedSettings)), plugin: \(Json.quote(resource("dxbi.plugin.js"))), active: "", pendingClose: "", utcOffset: \(Self.utcOffset) });
+          const ios = (window.__dxbiIos = { settings: \(Json.encode(SavedSettings.all())), plugin: \(Json.quote(resource("dxbi.plugin.js"))), active: "", pendingClose: "", utcOffset: \(Self.utcOffset) });
           window.__veraLogApp = /iPad/.test(navigator.userAgent) || navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform) ? "iPad" : "iPhone";
           window.DxbiTV = {
             pluginSource: () => { const p = ios.plugin; ios.plugin = ""; return p || ""; },
@@ -166,6 +168,8 @@ final class Page: NSObject {
     // MARK: - Running things in the page
 
     func js(_ script: String) {
+        // (only ever in Stremio's own page: what's said to it can hold keys, PINs and addresses)
+        guard let url = webView.url, Self.isStremioPageURL(url) else { return }
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
@@ -221,23 +225,23 @@ final class Page: NSObject {
     }
 
     private func saveSetting(plugin: String, key: String, valueJson: String) {
-        var all = savedSettings
-        var mine = all[plugin] as? JSON ?? [:]
-        mine[key] = Json.decode(valueJson) ?? NSNull()
-        all[plugin] = mine
-        settings.set(Json.encode(all), forKey: "plugin-settings")
+        if !SavedSettings.save(plugin: plugin, key: key, value: Json.decode(valueJson)) {
+            onToast?("This iPhone couldn't save that API key. It works until Vera closes.")
+        }
     }
 
-    /** Stremio's streaming server at [address] answers (its settings, as Stremio asks for them) */
+    /**
+     * Stremio's streaming server at [address] answers (its settings, as Stremio asks for them). Only its own answer
+     * counts: a redirect isn't followed, and nothing over 64 KB is read
+     */
     nonisolated static func serverAnswers(_ address: String) async -> Bool {
         guard let base = URL(string: address.hasSuffix("/") ? address : address + "/"),
               base.scheme == "http" || base.scheme == "https" else { return false }
         var request = URLRequest(url: base.appending(path: "settings"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
         request.httpMethod = "GET"
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse,
-              (200...299).contains(http.statusCode),
-              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+        guard let answer = try? await NetLoad.run(request, .init(redirects: nil, limit: 64 * 1024, seconds: 6)),
+              (200...299).contains(answer.status),
+              let json = (try? JSONSerialization.jsonObject(with: answer.data)) as? [String: Any],
               json["values"] is [String: Any] else { return false }
         return true
     }
@@ -256,6 +260,20 @@ final class Page: NSObject {
         url.scheme?.lowercased() == "https" &&
             url.host == "vera-web-cxg.pages.dev" &&
             (url.port == nil || url.port == 443)
+    }
+
+    enum Going { case stay, outside, nowhere }
+
+    /** Where a link may go: [url] in the page's own window ([mainFrame]) or in something it embeds, like a trailer */
+    nonisolated static func going(to url: URL?, mainFrame: Bool) -> Going {
+        guard let url, let scheme = url.scheme?.lowercased() else { return .nowhere }
+        if mainFrame {
+            if isStremioPageURL(url) { return .stay }
+            return isAllowedExternalURL(url) ? .outside : .nowhere
+        }
+        // (about:blank is how an empty frame starts; about:srcdoc is a page written by whoever made the frame)
+        if scheme == "about" { return url.absoluteString.lowercased() == "about:blank" ? .stay : .nowhere }
+        return ["http", "https", "blob", "data"].contains(scheme) ? .stay : .nowhere
     }
 
     fileprivate func received(_ message: WKScriptMessage) {
@@ -286,11 +304,7 @@ final class Page: NSObject {
             let id = body.string("id")
             let url = body.string("url")
             let timeoutMs = body.int("timeoutMs", 5500)
-            let rawHeaders = body["headers"] as? JSON ?? [:]
-            var headers: [String: String] = [:]
-            for (k, v) in rawHeaders {
-                if let s = v as? String, !s.isEmpty { headers[k] = s }
-            }
+            let headers = NetGuard.sanitize(body["headers"] as? JSON)
             Task { @MainActor in
                 let json = await Self.probeStream(url, headers: headers, timeoutMs: timeoutMs)
                 js("window.__dxbiTv && window.__dxbiTv.probeDone && window.__dxbiTv.probeDone(\(Json.quote(id)), \(Json.quote(json)))")
@@ -305,13 +319,11 @@ final class Page: NSObject {
 
 extension Page: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard let url = action.request.url else { return .allow }
-        // Embedded trailers stay in the page
-        if action.targetFrame?.isMainFrame == false || Self.isStremioPageURL(url) || url.scheme?.lowercased() == "about" { return .allow }
-        if url.scheme?.lowercased() == "stremio" { return .cancel }
-        // Everything else leaves the app (sign-in pages, links in descriptions…) if allowed
-        if Self.isAllowedExternalURL(url) {
-            await UIApplication.shared.open(url)
+        // Embedded trailers stay in the page; everything else leaves the app (sign-in pages, links in descriptions…)
+        switch Self.going(to: action.request.url, mainFrame: action.targetFrame?.isMainFrame != false) {
+        case .stay: return .allow
+        case .outside: if let url = action.request.url { await UIApplication.shared.open(url) }
+        case .nowhere: break
         }
         return .cancel
     }
@@ -321,6 +333,8 @@ extension Page: WKNavigationDelegate {
         for (_, answer) in pending { answer.resume(throwing: Failure(message: "The page restarted")) }
         pending.removeAll()
         onGone?()
+        // (the settings as they are now, not as the app started: a PIN or a kids setting made since would be gone)
+        giveStartScript()
         webView.load(URLRequest(url: Self.parkedHome))
     }
 }
@@ -424,16 +438,6 @@ private extension Page {
         }
     }
 
-    nonisolated static func isSameOrigin(_ a: URL, _ b: URL) -> Bool {
-        let sa = a.scheme?.lowercased() ?? ""
-        let sb = b.scheme?.lowercased() ?? ""
-        let ha = a.host?.lowercased() ?? ""
-        let hb = b.host?.lowercased() ?? ""
-        let pa = a.port ?? (sa == "https" ? 443 : 80)
-        let pb = b.port ?? (sb == "https" ? 443 : 80)
-        return sa == sb && ha == hb && pa == pb
-    }
-
     nonisolated static func encodeProbeResult(
         _ reason: String,
         resolvedUrl: String? = nil,
@@ -488,14 +492,8 @@ private extension Page {
     private nonisolated static func runProbeRequest(initial: URL, headers: [String: String], secs: Double, deadline: Date) async -> String {
         var req = URLRequest(url: initial, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: secs)
         req.httpMethod = "GET"
+        for (name, value) in NetGuard.sanitize(headers) { req.setValue(value, forHTTPHeaderField: name) }
         req.setValue("bytes=0-511", forHTTPHeaderField: "Range")
-        let forbidden = Set(["range", "host", "content-length"])
-        for (k, v) in headers {
-            let key = k.trimmingCharacters(in: .whitespacesAndNewlines)
-            if key.isEmpty || forbidden.contains(key.lowercased()) { continue }
-            if key.contains("\r") || key.contains("\n") || v.contains("\r") || v.contains("\n") { continue }
-            req.setValue(v, forHTTPHeaderField: key)
-        }
         do {
             let (bytes, response) = try await probeSession.bytes(for: req)
             defer { bytes.task.cancel() }
@@ -579,7 +577,9 @@ private final class ProbeRedirectDelegate: NSObject, URLSessionTaskDelegate, @un
               let scheme = nextUrl.scheme?.lowercased(),
               (scheme == "http" || scheme == "https"),
               let host = nextUrl.host,
-              !Page.isLoopbackHost(host) else {
+              !Page.isLoopbackHost(host),
+              // (never from https to http, at any stop on the way)
+              !NetGuard.isDowngrade(from: response.url ?? initial, to: nextUrl) else {
             completionHandler(nil)
             return
         }
@@ -594,7 +594,7 @@ private final class ProbeRedirectDelegate: NSObject, URLSessionTaskDelegate, @un
         }
         var req = request
         req.setValue("bytes=0-511", forHTTPHeaderField: "Range")
-        if !Page.isSameOrigin(initial, nextUrl) {
+        if !NetGuard.isSameOrigin(initial, nextUrl) {
             for k in (req.allHTTPHeaderFields ?? [:]).keys where k.lowercased() != "range" {
                 req.setValue(nil, forHTTPHeaderField: k)
             }

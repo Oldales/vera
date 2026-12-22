@@ -134,9 +134,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     function navBar() {
       const v = viewer();
-      const color = (v && v.color) || "#e50914";
+      const rawColor = (typeof veraColour === "function" && v ? veraColour(v) : (v && v.color)) || "#e50914";
+      const color = /^#[0-9a-f]{3,8}$/i.test(String(rawColor).trim()) ? String(rawColor).trim() : "#e50914";
       const init = esc(((v && v.name) || "V").trim().charAt(0).toUpperCase() || "V");
-      const avUrl = (typeof veraImage === "function" && v ? veraImage(v) : "") || (v && (v.avatarImage || v.avatar)) || "";
+      const avUrl = typeof veraImage === "function" && v ? veraImage(v) : "";
       const avImg = avUrl ? `<img src="${esc(avUrl)}" alt="" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : "";
       const peopleIcon = (typeof ICONS !== "undefined" && ICONS && ICONS.people) || (T.icons && T.icons.people) || "";
       return `<nav class="vt-nav" aria-label="Primary">

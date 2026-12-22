@@ -7,7 +7,7 @@ Vera is an open-source (GPL-3.0) Stremio client. It bundles no media content and
 You can use Vera without sending any data to a Vera sync server:
 
 - Open **Settings → Privacy & sync** and turn off **Cloud sync** (or set **Sync server** to `off`).
-- When Cloud sync is disabled, Vera stores your profiles, preferences, watch stats, and API keys only on your device and communicates only with Stremio (`api.strem.io` / `vera-web-cxg.pages.dev`) and the addons or metadata providers you configure yourself.
+- When Cloud sync is disabled, Vera stores your profiles, preferences, watch stats, and API keys only on your device and does not send them to a Vera sync server. Vera still communicates with Stremio (`api.strem.io` / `vera-web-cxg.pages.dev`), your installed addons, and the default-on catalog, metadata, skip-segment, and update services listed in Section 6.
 
 ## 2. Cloud Sync (`vera-sync-public` or Self-Hosted)
 
@@ -15,13 +15,13 @@ Cloud Sync is on by default once you're signed in to Stremio; you can turn it of
 
 ### How your account is verified
 
-- Each `/sync` and `/share` request sends your Stremio session token in the `Authorization` header so the sync server can verify your account identity live via `POST https://api.strem.io/api/getUser`.
+- Each `/sync`, `/share`, and (when enabled on self-hosted servers) `/log` request sends your Stremio session token in the `Authorization` header so the sync server can verify your account identity live via `POST https://api.strem.io/api/getUser`.
 - The sync server **never stores** your Stremio session token in its database or cache.
 - Because the sync server receives your Stremio session token in transit, **only configure a custom sync server URL that you run yourself or completely trust.**
 
 ### Exact data stored per Stremio account
 
-- **Viewer profiles & ownership:** profile names, colors, avatars, kids/age limits, parental PIN hash (optional), library ownership (`libraryOwners`), hidden titles (`hidden:<profile>`), kids allowlist (`kidsAllow`), Continue Watching dismissals (`cwDismissed:<profile>`), Home layouts (`homeLayout:<profile>`), library categories (`libraryCategories:<profile>`), and per-profile progress (`progress:<profile>`).
+- **Viewer profiles & ownership:** profile names, colors, avatars, kids/age limits, salted PBKDF2 parental PIN hash (optional), library ownership (`libraryOwners`), hidden titles (`hidden:<profile>`), stats-hidden titles (`statsHidden:<profile>`), kids allowlist (`kidsAllow`), Continue Watching dismissals (`cwDismissed:<profile>`), Home layouts (`homeLayout:<profile>`), library categories (`libraryCategories:<profile>`), and per-profile progress (`progress:<profile>`).
 - **Non-secret shared settings:** UI, Home, playback, and skipping preferences (`settings`).
 - **Recommendations & stats:** custom moods (`veraMoods:<profile>`), For You caches (`forYou:<profile>`), watch-history marks (`watchMarks:<profile>_<device>`), per-device watch stats (`statsShare:<profile>_<device>`), and recommendation signals (`forYouSignals:<profile>_<device>`).
 - **Activity timestamp:** a throttled `account_activity.last_seen` timestamp (updated at most once every 24 hours on sync reads or writes) used solely for idle-account cleanup.
@@ -38,7 +38,8 @@ When you use **Share your setup**:
 
 - The sync server stores your shared addon list (`transportUrl` and manifest), optional Home layout, and optional non-secret settings (`share_offers`), one-time 6-character codes (`share_codes`, valid 15 minutes), and active or pending-cleanup link records (`share_links`) so addons can be removed if you stop sharing.
 - **Important warning about addon URLs:** Stremio addon URLs often contain embedded debrid tokens or personal configuration keys inside the URL itself. Only share your setup with people you trust, or self-host your own sync server.
-- `vera-sync-public` sets `ALLOW_SHARE_CREDENTIALS = "false"`, disabling separate API-key credential sharing while keeping addon-only setup sharing available.
+- `vera-sync-public` sets `ALLOW_SHARE_CREDENTIALS = "false"`, disabling separate API-key credential sharing while keeping addon-only setup sharing available. On self-hosted instances where `ALLOW_SHARE_CREDENTIALS = "true"`, shared TMDB/MDBList/TVDB keys are stored in the sync server's D1 database and delivered to linked member devices in plaintext so those devices can call the provider directly; owners who stop sharing should rotate any shared key to fully revoke access. OpenRouter keys are never shared.
+- A member's initial consent (one-time copy vs. ongoing updates, Home rows, settings) is enforced server-side: an owner cannot promote a one-time copy to ongoing updates without a new code, and members can leave/disconnect a shared setup at any time.
 
 ## 4. Problem Logs (`/log`)
 
@@ -57,9 +58,11 @@ When you use **Share your setup**:
 Depending on your configuration, Vera connects directly from your device to:
 
 - **Stremio** (`api.strem.io`, `vera-web-cxg.pages.dev`) for authentication, library, and addons.
-- **Your installed Stremio addons** for catalogs, metadata, and streams.
-- **Optional metadata/AI providers you configure** (TMDB, TVDB, MDBList, OpenRouter, AniSkip, TheIntroDB) using your own API keys.
-- **Vera Catalog** (optional, controlled by the *Similar story & taste* toggles in Settings) for semantic catalog search and recommendations.
+- **Your installed Stremio addons** (plus starter catalog addons when signed out) for catalogs, metadata, and streams.
+- **Vera Catalog** (`vera-catalog.vera-sync.workers.dev`, contacted by default) for title metadata, franchises, browse filters, ratings, and recommendations; semantic/vector Mood search, semantic neighbors, and For You vector recommendations are additionally controlled by the *Similar story & taste* toggles in Settings. To protect the shared Mood embedding quota, `vera-catalog` stores a daily salted hash of the caller's IP address alongside the day's Mood embedding count (`vector_ip_spend`), pruned automatically on subsequent UTC days.
+- **Default-on third-party metadata, artwork, skip, and update services (no API key required):** GitHub (`api.github.com` / `github.com`, for release update checks), Wikidata (`query.wikidata.org`) and Wikipedia (`en.wikipedia.org`, for ID mapping and reviews/info), AniSkip (`api.aniskip.com`) and TheIntroDB (`api.theintrodb.com`, for intro/credits skip segments when *Skip buttons* is on), AniList (`graphql.anilist.co`), Kitsu (`kitsu.io`), Metahub (`images.metahub.space`), IMDb (`v3.sg.media-imdb.com`), and AnimeFillerList (`animefillerlist.com`, when *Filler guide* is on).
+- **Watch Party relays (only when Watch Party is used):** four public MQTT brokers (`broker.hivemq.com`, `broker.emqx.io`, `test.mosquitto.org`, `public.cloud.shiftr.io`) carrying AES-GCM encrypted room messages.
+- **Optional metadata/AI providers you configure with your own API keys:** TMDB, TVDB, MDBList, and OpenRouter.
 
 ## 7. Self-Hosting Your Own Sync Server
 

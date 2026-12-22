@@ -70,6 +70,28 @@ class VeraUpdateSheetTest {
     }
 
     @Test
+    fun parseReleaseNotesSplitsTitledBulletsIntoScannableItems() {
+        val raw = """
+            - **Smarter subtitles** — Turn on automatically only for foreign audio.
+            - **Cleaner Settings**: AI switches now live under **AI & API keys**.
+            - **Private keys** -- Hidden while you type.
+            - **Faster startup** on cold launch
+        """.trimIndent()
+
+        val parsed = parseReleaseNotes(raw)
+        assertFalse(parsed.truncated)
+        assertEquals(
+            listOf(
+                ReleaseNoteLine.Item("Smarter subtitles", "Turn on automatically only for foreign audio."),
+                ReleaseNoteLine.Item("Cleaner Settings", "AI switches now live under **AI & API keys**."),
+                ReleaseNoteLine.Item("Private keys", "Hidden while you type."),
+                ReleaseNoteLine.Bullet("**Faster startup** on cold launch"),
+            ),
+            parsed.lines,
+        )
+    }
+
+    @Test
     fun formatUpdateBytesFormatsZeroKbAndMb() {
         assertEquals("0 KB", formatUpdateBytes(0L))
         assertEquals("", formatUpdateBytes(-5L))

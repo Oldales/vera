@@ -206,12 +206,11 @@ describe("P6-3: iOS foreground phone.veraFreshen & Page.serverAnswers hardening"
     assert.match(handler, /if\s+stremio\.ready\s*\{\s*stremio\.freshen\(\)\s*\}/);
   });
 
-  test("Page.swift serverAnswers requires HTTP 2xx and top-level JSON dictionary with values", () => {
+  test("Page.swift serverAnswers requires HTTP 2xx, no redirects, 64 KB cap, and top-level JSON dictionary with values", () => {
     const serverAnswersFn = extractSwiftMethod(pageSwift, "nonisolated static func serverAnswers(");
-    assert.match(serverAnswersFn, /let\s+\(data,\s*response\)\s*=\s*try\?\s+await\s+URLSession\.shared\.data\(for:\s*request\)/);
-    assert.match(serverAnswersFn, /let\s+http\s*=\s*response\s+as\?\s+HTTPURLResponse/);
-    assert.match(serverAnswersFn, /\(200\.\.\.299\)\.contains\(http\.statusCode\)/);
-    assert.match(serverAnswersFn, /JSONSerialization\.jsonObject\(with:\s*data\)\)\s+as\?\s+\[String:\s*Any\]/);
+    assert.match(serverAnswersFn, /NetLoad\.run\(request,\s*\.init\(redirects:\s*nil,\s*limit:\s*64\s*\*\s*1024,\s*seconds:\s*6\)\)/);
+    assert.match(serverAnswersFn, /\(200\.\.\.299\)\.contains\(answer\.status\)/);
+    assert.match(serverAnswersFn, /JSONSerialization\.jsonObject\(with:\s*answer\.data\)\)\s+as\?\s+\[String:\s*Any\]/);
     assert.match(serverAnswersFn, /json\["values"\]\s+is\s+\[String:\s*Any\]/);
     assert.doesNotMatch(serverAnswersFn, /<\s*500/);
   });

@@ -374,11 +374,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           <section class="vera-tv2-sr-sec">
             <h2>Moods</h2>
             <div class="vera-tv2-sr-track">
-              ${moods.map((m, i) => `
+              ${moods.map((m, i) => {
+                const mc = /^#[0-9a-f]{3,8}$/i.test(String(m.color || "").trim()) ? String(m.color).trim() : "#9ad5ca";
+                return `
                 <button class="vera-tv2-mood${m.custom ? " is-custom" : ""}${m.favorited ? " is-fav" : ""}" data-k="smo-${i}" data-act="mood" data-i="${i}" data-mood-id="${esc(m.id)}" data-row="smoods" data-zone="sres">
-                  <span class="dot" style="background:${esc(m.color)}"></span>${esc(m.name)}${m.custom ? `<span class="vera-tv2-mood-spark" style="color:${esc(m.color)}" aria-hidden="true">${SPARK_SVG}</span>` : ""}${m.favorited ? `<span class="vera-tv2-mood-fav" style="color:${esc(m.color)}" aria-hidden="true">${STAR_SVG}</span>` : ""}
+                  <span class="dot" style="background:${esc(mc)}"></span>${esc(m.name)}${m.custom ? `<span class="vera-tv2-mood-spark" style="color:${esc(mc)}" aria-hidden="true">${SPARK_SVG}</span>` : ""}${m.favorited ? `<span class="vera-tv2-mood-fav" style="color:${esc(mc)}" aria-hidden="true">${STAR_SVG}</span>` : ""}
                 </button>
-              `).join("")}${canCreate ? `
+              `; }).join("")}${canCreate ? `
                 <button class="vera-tv2-mood vera-tv2-mood-create" data-k="smo-create" data-act="create-mood" data-row="smoods" data-zone="sres">
                   <span class="ic">${VERA_TV2.icons.plus}</span>Create mood
                 </button>
@@ -918,7 +920,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const viewerChanged = !!state.viewerSig && state.viewerSig !== nextSig;
       const accountChanged = viewerChanged && sigAccountPrefix(state.viewerSig) !== sigAccountPrefix(nextSig);
       if (viewerChanged) {
-        resetViewerSearchState(accountChanged);
+        resetViewerSearchState(true);
         if (document.querySelector(".vera-tv2-modal.vera-tv2-cm, .vera-tv2-modal.vera-tv2-hold, .vera-tv2-modal.vera-tv2-undo, .vera-tv2-modal .vera-tv2-voice")) {
           VERA_TV2.closeAllModals();
         }
@@ -930,9 +932,6 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       document.body.appendChild(state.root);
       document.documentElement.classList.add("vera-tv2-on-search");
       render();
-      if (viewerChanged && !accountChanged && state.q && state.q.trim()) {
-        runSearch(state.q);
-      }
     }
 
     function unmount() {
@@ -972,20 +971,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
       const vSig = currentViewerSig();
       if (state.viewerSig && state.viewerSig !== vSig) {
-        const accountChanged = sigAccountPrefix(state.viewerSig) !== sigAccountPrefix(vSig);
         state.viewerSig = vSig;
-        resetViewerSearchState(accountChanged);
+        resetViewerSearchState(true);
         if (typeof VERA_TV2.stopWebSpeech === "function") VERA_TV2.stopWebSpeech();
         if (document.querySelector(".vera-tv2-modal.vera-tv2-cm, .vera-tv2-modal.vera-tv2-hold, .vera-tv2-modal.vera-tv2-undo, .vera-tv2-modal .vera-tv2-voice")) {
           VERA_TV2.closeAllModals();
         }
-        if (accountChanged) {
-          render();
-        } else if (state.q.trim()) {
-          runSearch(state.q);
-        } else {
-          renderRight();
-        }
+        render();
       } else {
         state.viewerSig = vSig;
       }

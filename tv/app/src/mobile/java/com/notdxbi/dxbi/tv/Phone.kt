@@ -383,21 +383,38 @@ object Phone {
         }
     }
 
+    internal enum class PlayDecision { BuiltIn, External, Cast, Download, BlockedDownload }
+
+    internal fun resolvePlayDecision(requested: String?, isKids: Boolean): PlayDecision {
+        val target = Target.entries.firstOrNull { it.name == requested } ?: Target.Player
+        if (isKids && target == Target.External) return PlayDecision.BuiltIn
+        if (isKids && target == Target.Download) return PlayDecision.BlockedDownload
+        return when (target) {
+            Target.Player -> PlayDecision.BuiltIn
+            Target.External -> PlayDecision.External
+            Target.Cast -> PlayDecision.Cast
+            Target.Download -> PlayDecision.Download
+        }
+    }
+
     /** A stream the page handed over, when it isn't for dx.bi's player: true when it's been dealt with */
     fun play(activity: MainActivity, json: String): Boolean {
-        val requested = JSONObject(json).optString("veraTarget")
-        val target = Target.entries.firstOrNull { it.name == requested } ?: Target.Player
+        val obj = JSONObject(json)
+        val decision = resolvePlayDecision(obj.optString("veraTarget"), isKidsViewer(activity))
         // (Vera, REV 104: a cast, another app or a download isn't timed)
-        if (target != Target.Player) VeraPlayTiming.untimed()
-        when (target) {
-            Target.Player -> return false
-            Target.External -> {
+        if (decision != PlayDecision.BuiltIn) VeraPlayTiming.untimed()
+        when (decision) {
+            PlayDecision.BuiltIn -> return false
+            PlayDecision.BlockedDownload -> {
+                PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = obj.optString("playbackId"))
+            }
+            PlayDecision.External -> {
                 val launcher = external
                 if (launcher != null) ExternalPlayer.open(activity, json, launcher)
-                else PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = JSONObject(json).optString("playbackId"))
+                else PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = obj.optString("playbackId"))
             }
-            Target.Cast -> Cast.play(activity, json)
-            Target.Download -> {
+            PlayDecision.Cast -> Cast.play(activity, json)
+            PlayDecision.Download -> {
                 Downloads.add(activity, json)
                 // nothing plays: the page goes back to where it was
                 PlaybackBus.closed(0, 0, ended = false, error = null)
@@ -411,12 +428,19 @@ object Phone {
             activity.js("window.__dxbiTv?.discardSavedReplay?.(${JSONObject.quote(pid)})")
         }
 
+    internal fun isKidsViewer(context: Context): Boolean {
+        val viewer = com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.stremio?.viewer?.value
+            ?: com.notdxbi.dxbi.tv.phone.ui.settings.VeraMe.me.value
+        return viewer?.kids ?: com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.lastKids(context)
+    }
+
     /**
      * dx.bi's player couldn't open or decode [stream]: other players (VLC, mpv, MX Player) bring their
      * own decoders and often can, so it's offered before giving up. [close] once the viewer chose,
      * told whether it went to another app. False when there's no address to hand on.
      */
     fun offerOtherApp(activity: android.app.Activity, stream: JSONObject, reason: String, close: (openedElsewhere: Boolean) -> Unit): Boolean {
+        if (isKidsViewer(activity)) return false
         // Vera: a download plays here only (the player's Open in another app says so too); its place is kept on the phone
         val veraUrl = stream.optString("url")
         if (stream.optString("offline").isNotEmpty() || (veraUrl.isNotEmpty() && Downloads.items.value.any { it.done && it.stream.optString("url") == veraUrl })) return false
@@ -430,7 +454,7 @@ object Phone {
                     activity.startActivity(chooser)
                     VeraCrashLog.record(activity, "player", "chooser")
                     close(true)
-                } catch (_: android.content.ActivityNotFoundException) {
+                } catch (_: Exception) {
                     ExternalPlayer.noApp(activity)
                     close(false)
                 }

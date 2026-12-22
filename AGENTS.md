@@ -119,9 +119,13 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 
 - The version is `vera/UPSTREAM` (`X.Y.Z`) plus `vera/REV` (`R`): `X.Y.(Z*100+R)`. A release-worthy change bumps
   `vera/REV`, runs `node vera/version.mjs`, and adds `vera/notes/<version>.md` in the same commit.
-- Release notes in `vera/notes/<version>.md` are user-facing (plain language, no file/class/internal names) and must
-  start with `## What's new` followed only by the device headings that have changes:
-  `### All devices`, `### Android phone and tablet`, `### TV`, `### Windows`, `### iPhone and iPad` (omit empty
+- Release notes in `vera/notes/<version>.md` are written for someone opening the app to watch something, not a developer
+  (plain language, no file/class/internal/security-plumbing jargon). `vera/release-notes.mjs --check` enforces this for
+  `2.38.624+`: every bullet uses `- **Short title** — One short plain sentence.` (title ≤ 45 chars, body ≤ 180 chars,
+  no backticks or technical/security-plumbing jargon), and each device's combined view (`All devices` + that device)
+  stays within 6 bullets and 700 chars; roll behind-the-scenes security/plumbing fixes into one plain line unless the
+  viewer needs to do something. Files must start with `## What's new` followed only by the device headings that have
+  changes: `### All devices`, `### Android phone and tablet`, `### TV`, `### Windows`, `### iPhone and iPad` (omit empty
   headings; each heading takes `- ` bullets). Check with `node vera/release-notes.mjs --check <version>` or preview the
   published body (which appends `## Which file do I download?` and checksums) with
   `node vera/release-notes.mjs --render <version>`.

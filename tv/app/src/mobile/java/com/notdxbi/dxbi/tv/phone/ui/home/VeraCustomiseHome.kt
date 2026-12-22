@@ -40,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -49,8 +50,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.launch
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -173,6 +176,21 @@ fun VeraCustomiseHomeScreen(stremio: Stremio, onBack: () -> Unit) {
     val viewer by stremio.viewer.collectAsState()
     val viewerId = viewer?.id
     val kids = viewer?.kids == true
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var lockState by remember(viewerId) { mutableStateOf<Boolean?>(if (kids) true else null) }
+    var gatePinWrong by remember(viewerId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(viewerId, kids) {
+        when (stremio.veraLocked()) {
+            false -> lockState = false
+            true -> lockState = stremio.veraUnlock(null)?.optBoolean("ok") != true
+            null -> {
+                lockState = true
+                com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(context, "Vera isn't ready yet. Try again in a moment.")
+                onBack()
+            }
+        }
+    }
 
     var layout by remember(viewerId) { mutableStateOf(saved) }
     LaunchedEffect(saved, viewerId) { layout = saved }
@@ -341,11 +359,35 @@ fun VeraCustomiseHomeScreen(stremio: Stremio, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().then(VeraLook.ground()).windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenTitle("Customise Home", onBack) {
-            TextButton(
-                modifier = Modifier.veraPress(0.95f, enabled = draggingKey == null),
-                enabled = draggingKey == null,
-                onClick = { persist(HomeLayout.NONE) },
-            ) { Text("Reset", color = Dx.Muted) }
+            if (lockState == false) {
+                TextButton(
+                    modifier = Modifier.veraPress(0.95f, enabled = draggingKey == null),
+                    enabled = draggingKey == null,
+                    onClick = { persist(HomeLayout.NONE) },
+                ) { Text("Reset", color = Dx.Muted) }
+            }
+        }
+        if (lockState != false) {
+            if (lockState == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.CircularProgressIndicator(color = Dx.Accent)
+                }
+            } else {
+                com.notdxbi.dxbi.tv.phone.ui.settings.PinDialog(
+                    "Settings need the parental PIN.",
+                    error = gatePinWrong,
+                    onCancel = { gatePinWrong = null; onBack() },
+                ) { pin ->
+                    gatePinWrong = null
+                    scope.launch {
+                        val r = stremio.veraUnlock(pin)
+                        if (r?.optBoolean("ok") == true) lockState = false
+                        else gatePinWrong = com.notdxbi.dxbi.tv.phone.ui.settings.veraPinLockoutMessage(r)
+                            ?: "That isn't the parental PIN."
+                    }
+                }
+            }
+            return@Column
         }
         Text(
             "Drag rows to reorder, jump one to the top, or hide them. Continue Watching and Airing always come first.",

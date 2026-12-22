@@ -1099,14 +1099,18 @@ test("TV2 Core + Search + Browse: profile switch invalidates mounted screens and
   const browse = tv2.get("browse");
   tv2.ensure();
 
-  // Search mounted with v1 query -> switch to v2 invalidates stale results and re-queries under v2
+  // Search mounted with v1 query -> switch to v2 invalidates stale results AND clears adult query (no query leak into Kids)
   srch.state.q = "matrix";
   await srch._test.runSearch("matrix");
   assert.equal(srch.state.results[0].name, "Res v1");
   viewer = { id: "v2", name: "Kid", kids: true };
   srch.ensure();
   await new Promise((r) => setTimeout(r, 15));
-  assert.equal(srch.state.results[0].name, "Res v2", "Search refreshed under new viewer");
+  assert.equal(srch.state.q, "", "Switching profile clears previous viewer's search query");
+  assert.equal(srch.state.results.length, 0, "Stale v1 results cleared on switch");
+  srch.state.q = "paddington";
+  await srch._test.runSearch("paddington");
+  assert.equal(srch.state.results[0].name, "Res v2", "Search queries cleanly under new viewer");
 
   // Browse mounted on non-kids mood -> switch to kids profile resets mood and reloads
   viewer = { id: "v1", name: "Adult", kids: false };
@@ -1389,7 +1393,7 @@ test("TV2 Search M3A: SEARCH_LATE_MS, kids veraKeep undecided hold, sanitized no
   assert.equal(srch.state.results.length, 1, "⚠ notice stripped from results");
   assert.equal(srch.state.top, null, "non-exact 'dune' with only 'Dune: Part Two' has no Top Result");
   assert.ok(rightBox.innerHTML.includes("Still searching…"), "Still searching… footer shown while late row is in flight");
-  assert.ok(rightBox.innerHTML.includes("addons couldn't search"), "partial-failure notice rendered");
+  assert.match(rightBox.innerHTML, /addons couldn(?:'|&#39;)t search/, "partial-failure notice rendered");
   assert.ok(!rightBox.innerHTML.includes("secret.token"), "unsanitized addon name never leaks into UI");
   assert.ok(rightBox.innerHTML.includes("an addon"), "unsafe addon name sanitized to 'an addon'");
 

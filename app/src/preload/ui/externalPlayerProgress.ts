@@ -124,8 +124,7 @@ export const externalPlayerProgress = {
 
     // The player closed
     saved(item: Shown, position: number, watched: boolean): void {
-        // the toast takes HTML
-        const what = escape(item.episode ? `${item.name} ${item.episode}` : item.name);
+        const what = item.episode ? `${item.name} ${item.episode}` : item.name;
         const message = watched ? `${what} is marked as watched.` : `${what}: saved at ${clock(position)}.`;
         Helpers.createToast('extPlayerSaved', 'Progress saved', message, 'success', 4000);
     },

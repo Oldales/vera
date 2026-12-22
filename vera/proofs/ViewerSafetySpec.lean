@@ -68,7 +68,8 @@ structure Here where
 def opened (h : Here) : Bool := h.openedId == some h.current && h.openedEpoch == h.epoch
 /-- viewers.stremioLockedAway on the current viewer. -/
 def awayLocked (h : Here) : Bool := !h.stremioOn && h.currentStremioPin && !h.proven
-def lockedNow (h : Here) : Bool := ((!h.stremioOn && h.currentLocked && !h.pinRemoved) || awayLocked h) && !opened h
+def lockedNow (h : Here) : Bool :=
+  (h.stremioOn && h.stremioNeedsPin) || (((!h.stremioOn && h.currentLocked && !h.pinRemoved) || awayLocked h) && !opened h)
 def showPicker (h : Here) : Bool := h.whoOn || h.stremioNeedsPin || lockedNow h
 def mayDismiss (h : Here) : Bool := !lockedNow h
 
@@ -107,6 +108,75 @@ theorem away_switch_relocks (h : Here) (hs : h.stremioOn = false) (hp : h.curren
 /-- Stremio's profiles back: Stremio's own PIN screen decides (stremioNeedsPin), not this lock. -/
 theorem stremio_back_lifts_away (h : Here) (hs : h.stremioOn = true) : awayLocked h = false := by
   simp [awayLocked, hs]
+
+/-- Stremio's own PIN active on the current profile: picker shows and cannot be dismissed into the locked profile. -/
+theorem stremio_pin_forces_no_dismiss (h : Here) (hs : h.stremioOn = true) (hn : h.stremioNeedsPin = true) :
+    showPicker h = true ∧ mayDismiss h = false := by
+  simp [showPicker, mayDismiss, lockedNow, hs, hn]
+
+-- ---------------------------------------------------------------------------
+-- 1b. Security hardening invariants (Add viewer, Watch Party Kids gate, PIN lockout, Locked Who's Watching)
+-- ---------------------------------------------------------------------------
+
+/-- Adding a viewer is refused while the current profile is locked or on a Kids profile without PIN verification. -/
+def mayAddViewer (lockedNowB : Bool) (kidsAge : Nat) (unlocked pinVerified : Bool) : Bool :=
+  !lockedNowB && (kidsAge == 0 || unlocked || pinVerified)
+
+theorem locked_never_adds_viewer (kidsAge : Nat) (unlocked pinVerified : Bool) :
+    mayAddViewer true kidsAge unlocked pinVerified = false := by
+  simp [mayAddViewer]
+
+theorem kids_without_pin_never_adds_viewer (kidsAge : Nat) (hk : kidsAge > 0) :
+    mayAddViewer false kidsAge false false = false := by
+  have hne : (kidsAge == 0) = false := by simp [Nat.ne_of_gt hk]
+  simp [mayAddViewer, hne]
+
+/-- Desktop Who's Watching vault & sync-server actions require both no Kids restriction and not locked. -/
+def mayAccessSyncVaultOnWho (kidsAge : Nat) (lockedNowB : Bool) : Bool :=
+  kidsAge == 0 && !lockedNowB
+
+theorem locked_hides_sync_vault (kidsAge : Nat) :
+    mayAccessSyncVaultOnWho kidsAge true = false := by
+  simp [mayAccessSyncVaultOnWho]
+
+/-- Watch Party follow / playback requires both explicit-18+ allow AND Kids verdict allow when restricted. -/
+def partyFollowAllowed (adultAllow : Bool) (kidsAge : Nat) (unlocked : Bool) (kidsVerdict : Option Bool) : Bool :=
+  adultAllow && (kidsAge == 0 || unlocked || kidsVerdict == some true)
+
+theorem party_follow_blocks_kids_denied (adultAllow : Bool) (kidsAge : Nat) (hk : kidsAge > 0) :
+    partyFollowAllowed adultAllow kidsAge false (some false) = false := by
+  have hne : (kidsAge == 0) = false := by simp [Nat.ne_of_gt hk]
+  simp [partyFollowAllowed, hne]
+
+theorem party_follow_blocks_kids_unknown (adultAllow : Bool) (kidsAge : Nat) (hk : kidsAge > 0) :
+    partyFollowAllowed adultAllow kidsAge false none = false := by
+  have hne : (kidsAge == 0) = false := by simp [Nat.ne_of_gt hk]
+  simp [partyFollowAllowed, hne]
+
+/-- Interactive parental PIN attempt rate limiting: once cooldown is active, guesses are refused before checking. -/
+structure PinRate where
+  fails : Nat
+  lockedUntil : Nat
+  deriving DecidableEq, Repr
+
+def pinCooldownMs (fails : Nat) : Nat :=
+  if fails < 5 then 0 else 30000 * (2 ^ (min (fails - 5) 5))
+
+def pinMayAttempt (r : PinRate) (now : Nat) : Bool :=
+  !(now < r.lockedUntil)
+
+def pinRecordFail (r : PinRate) (now : Nat) : PinRate :=
+  let next := r.fails + 1
+  let wait := pinCooldownMs next
+  { fails := next, lockedUntil := if wait > 0 then now + wait else 0 }
+
+theorem fifth_fail_locks_out (r : PinRate) (now : Nat) (hf : r.fails = 4) :
+    pinMayAttempt (pinRecordFail r now) now = false := by
+  simp [pinMayAttempt, pinRecordFail, pinCooldownMs, hf]
+
+theorem cooldown_blocks_before_expiry (r : PinRate) (now : Nat) (h : now < r.lockedUntil) :
+    pinMayAttempt r now = false := by
+  simp [pinMayAttempt, h]
 
 -- ---------------------------------------------------------------------------
 -- 2. Names (keys are already normalised: trim + lower case is the JS boundary)

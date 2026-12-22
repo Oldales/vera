@@ -154,7 +154,7 @@ test("Share this TV: account, the four choices (OpenRouter never shared), saving
   share.updateOptions = async (next) => { share.log.push(["updateOptions", next]); return { error: "Vera's server answered 503.", reason: "" }; };
   p.click("opt-home");
   await settle();
-  assert.match(p.html(), /Vera's server answered 503\./);
+  assert.match(p.html(), /Vera(?:'|&#39;)s server answered 503\./);
   assert.match(p.html(), /data-k="opt-home"[^>]*aria-pressed="true"/, "back to the saved choice");
 });
 
@@ -173,7 +173,7 @@ test("Share keys (REV 124): borrowed keys stay with you; the switch can't turn o
   p.ex.openShareSetup(null);
   await settle();
   let h = p.html();
-  assert.match(h, /Keys shared with you stay with you: they're never passed on\./);
+  assert.match(h, /Keys shared with you stay with you: they(?:'|&#39;)re never passed on\./);
   assert.doesNotMatch(h, /Your TMDB, MDBList and TVDB keys/);
   assert.match(h, /data-k="opt-keys"[^>]*aria-pressed="false"[^>]*aria-disabled="true"/, "locked, still reachable with the D-pad");
   p.click("opt-keys");
@@ -185,7 +185,7 @@ test("Share keys (REV 124): borrowed keys stay with you; the switch can't turn o
   const q = boot({ veraShare: shareWith({ hasKeys: false, hasBorrowedKeys: false }) });
   q.ex.openShareSetup(null);
   await settle();
-  assert.match(q.html(), /You haven't added any API keys\./);
+  assert.match(q.html(), /You haven(?:'|&#39;)t added any API keys\./);
 
   // the server still has keys on (another device chose it, or the keys were removed since): turning off works
   const off = shareWith({ hasKeys: false, hasBorrowedKeys: true });
@@ -228,12 +228,12 @@ test("Share keys (REV 124): the key switch waits for the server's answer, Make a
   share.updateOptions = async (next) => { share.log.push(["updateOptions", next]); return null; };
   p.click("opt-keys");
   await settle();
-  assert.match(p.html(), /Vera couldn't confirm the API key choice yet\./);
+  assert.match(p.html(), /Vera couldn(?:'|&#39;)t confirm the API key choice yet\./);
   assert.match(p.html(), /data-k="opt-keys"[^>]*aria-pressed="false"/);
   share.updateOptions = async (next) => { share.log.push(["updateOptions", next]); return { error: "Vera is still loading this account's settings. Try again in a moment.", reason: "" }; };
   p.click("opt-keys");
   await settle();
-  assert.match(p.html(), /Vera is still loading this account's settings\./);
+  assert.match(p.html(), /Vera is still loading this account(?:'|&#39;)s settings\./);
   assert.match(p.html(), /data-k="opt-keys"[^>]*aria-pressed="false"/);
 });
 
@@ -255,7 +255,7 @@ test("Share keys (REV 124): a code with keys says they stay hidden and are never
   await settle();
   const h = p.html();
   assert.match(h, /<span>API keys<\/span>/);
-  assert.match(h, /Vera uses Jo's TMDB, MDBList and TVDB keys until you add your own\. The keys stay hidden, are never passed on, and stop when Jo stops sharing them\./);
+  assert.match(h, /Vera receives Jo(?:'|&#39;)s TMDB, MDBList and TVDB keys to use until you add your own\. Keys stop syncing when Jo stops sharing, but owners should rotate a key if they want to revoke access completely\./);
   p.click("apply");
   await settle();
   assert.deepEqual(share.log.filter((x) => x[0] === "step").map((x) => x[2]), ["addons", "settings", "done"], "the key pull runs in the settings step");
@@ -301,7 +301,8 @@ test("Share this TV: make a code, its countdown and server check, cancel it; kee
   p.click("keep-0");
   await settle();
   assert.deepEqual(plain(share.log.find((x) => x[1] === "keep")), ["ask", "keep", { member: "m1", keep: false }]);
-  assert.match(p.html(), /Keep up to date: Off/);
+  assert.match(p.html(), /Copied once/);
+  assert.doesNotMatch(p.html(), /data-k="keep-0"/, "owner cannot unilaterally re-enable ongoing updates");
 
   p.click("stop-0");
   await settle();
@@ -414,7 +415,7 @@ test("Use a code: a failed step shows its error and Try again carries on from th
   p.click("apply");
   await settle();
   assert.match(p.html(), /class="is-fail"[\s\S]*Home rows/);
-  assert.match(p.html(), /Vera couldn't save the settings\. Try again\./);
+  assert.match(p.html(), /Vera couldn(?:'|&#39;)t save the settings\. Try again\./);
   assert.match(p.html(), /API keys/, "keys alone: the settings step says API keys");
   assert.equal(p.focused(), "apply-retry");
   p.press("Enter");

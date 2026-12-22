@@ -21,10 +21,16 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Torrents played on the TV itself, with no streaming server anywhere: libtorrent fetches the file
@@ -48,7 +54,103 @@ object TorrentEngine {
     // (a download's reader gives up a little sooner than its HTTP client would, then asks again from
     // where it got to: Media3 retries, and only fails after several waits with nothing new)
     private const val KEPT_PIECE_WAIT_MS = 45_000L
+    internal const val MAX_METADATA_BYTES = 10 * 1024 * 1024
+    internal const val MAX_HTTP_CONNECTIONS = 16
+    internal val HASH_RE = Regex("^[0-9a-fA-F]{40}$")
     const val SCHEME = "dxbi-torrent"
+
+    /** Per-process random auth token required in all local NanoHTTPD `/t/` and `/k/` URLs. */
+    private val urlToken: String = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+
+    internal fun isValidInfoHash(hash: String?): Boolean = hash != null && HASH_RE.matches(hash)
+
+    internal fun isMetadataSizeAllowed(bytes: ByteArray?): Boolean =
+        bytes != null && bytes.isNotEmpty() && bytes.size <= MAX_METADATA_BYTES
+
+    internal fun isPathWithinRoot(candidate: File, root: File): Boolean {
+        val canonicalRoot = root.canonicalFile.toPath()
+        val canonicalCandidate = candidate.canonicalFile.toPath()
+        return canonicalCandidate.startsWith(canonicalRoot) && canonicalCandidate != canonicalRoot
+    }
+
+    internal fun safeTorrentFile(root: File, relativePath: String): File {
+        val candidate = File(root, relativePath)
+        if (!isPathWithinRoot(candidate, root)) {
+            throw IOException("Torrent file path escapes root directory")
+        }
+        return candidate.canonicalFile
+    }
+
+    internal fun isAllowedHostHeader(hostHeader: String?, port: Int): Boolean {
+        val h = hostHeader?.trim()?.lowercase(Locale.US) ?: return false
+        return h == "127.0.0.1:$port" || h == "localhost:$port"
+    }
+
+    internal sealed class RouteResult {
+        data object Forbidden : RouteResult()
+        data object NotFound : RouteResult()
+        data class Kept(val hash: String, val file: Int?) : RouteResult()
+        data class Play(val hash: String, val file: Int) : RouteResult()
+    }
+
+    internal fun parseAuthorizedRoute(
+        uri: String,
+        hostHeader: String?,
+        port: Int,
+        expectedToken: String = urlToken,
+    ): RouteResult {
+        if (!isAllowedHostHeader(hostHeader, port)) return RouteResult.Forbidden
+        val isKept = uri.startsWith("/k/")
+        val isPlay = uri.startsWith("/t/")
+        if (!isKept && !isPlay) return RouteResult.NotFound
+        val parts = uri.substring(3).split("/")
+        if (parts.size < 2) return RouteResult.Forbidden
+        val providedToken = parts[0]
+        if (!MessageDigest.isEqual(providedToken.toByteArray(Charsets.UTF_8), expectedToken.toByteArray(Charsets.UTF_8))) {
+            return RouteResult.Forbidden
+        }
+        val hash = parts[1].lowercase(Locale.US)
+        if (!isValidInfoHash(hash)) return RouteResult.NotFound
+        return if (isKept) {
+            RouteResult.Kept(hash, parts.getOrNull(2)?.toIntOrNull())
+        } else {
+            RouteResult.Play(hash, parts.getOrNull(2)?.toIntOrNull() ?: -1)
+        }
+    }
+
+    internal sealed class ByteRangeResult {
+        data object Unsatisfiable : ByteRangeResult()
+        data class Valid(val start: Long, val end: Long, val ranged: Boolean) : ByteRangeResult()
+    }
+
+    internal fun parseByteRange(rangeHeader: String?, size: Long): ByteRangeResult {
+        if (size <= 0L) return ByteRangeResult.Unsatisfiable
+        if (rangeHeader == null || !rangeHeader.startsWith("bytes=")) {
+            return ByteRangeResult.Valid(0L, size - 1L, ranged = false)
+        }
+        val spec = rangeHeader.removePrefix("bytes=").substringBefore(',').trim()
+        val dash = spec.indexOf('-')
+        if (dash < 0) return ByteRangeResult.Unsatisfiable
+        val startPart = spec.substring(0, dash).trim()
+        val endPart = spec.substring(dash + 1).trim()
+        val start: Long
+        val end: Long
+        if (startPart.isEmpty()) {
+            val suffix = endPart.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+            if (suffix <= 0L) return ByteRangeResult.Unsatisfiable
+            start = maxOf(0L, size - suffix)
+            end = size - 1L
+        } else {
+            start = startPart.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+            end = if (endPart.isEmpty()) {
+                size - 1L
+            } else {
+                (endPart.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable).coerceAtMost(size - 1L)
+            }
+        }
+        if (start < 0L || start >= size || end < start) return ByteRangeResult.Unsatisfiable
+        return ByteRangeResult.Valid(start, end, ranged = true)
+    }
 
     // Well-known open trackers, added to every torrent alongside its own (as Stremio's server does):
     // many streams list few or none, and leave finding peers to the DHT
@@ -68,17 +170,19 @@ object TorrentEngine {
     private val closeExecutor = Executors.newSingleThreadExecutor { task -> Thread(task, "dxbi-torrent-close").apply { isDaemon = true } }
     private val pendingRemovals = ConcurrentHashMap<String, Future<*>>()
     private val pieceLock = Object()
-    private val alertListener = object : AlertListener {
-        private val want = intArrayOf(AlertType.PIECE_FINISHED.swig(), AlertType.METADATA_RECEIVED.swig())
-        override fun types(): IntArray = want
-        override fun alert(alert: Alert<*>?) {
-            synchronized(pieceLock) { pieceLock.notifyAll() }
+    private val alertListener by lazy {
+        object : AlertListener {
+            private val want = intArrayOf(AlertType.PIECE_FINISHED.swig(), AlertType.METADATA_RECEIVED.swig())
+            override fun types(): IntArray = want
+            override fun alert(alert: Alert<*>?) {
+                synchronized(pieceLock) { pieceLock.notifyAll() }
+            }
         }
     }
 
     /** A torrent's file being played or saved ([root]: the torrent's save folder) */
     private class Active(val hash: String, val handle: TorrentHandle, val info: TorrentInfo, val file: Int, val root: File) {
-        val path: File = File(root, info.files().filePath(file))
+        val path: File = safeTorrentFile(root, info.files().filePath(file))
         val offset: Long = info.files().fileOffset(file)
         val size: Long = info.files().fileSize(file)
         val pieceLength: Int = info.pieceLength()
@@ -145,8 +249,9 @@ object TorrentEngine {
      * background: the address answers once they're in.
      */
     fun open(context: Context, infoHash: String, fileIdx: Int, trackers: List<String>, nameHint: String): String {
+        if (!isValidInfoHash(infoHash)) throw IllegalArgumentException("Invalid torrent infoHash")
         ensure(context)
-        val hash = infoHash.lowercase()
+        val hash = infoHash.lowercase(Locale.US)
         val file = if (fileIdx >= 0) fileIdx else -1
         val token = "$hash/$file"
         val current = active
@@ -157,7 +262,7 @@ object TorrentEngine {
             failure = null
             worker.execute { start(hash, file, trackers, nameHint, token) }
         }
-        return "http://127.0.0.1:${server!!.listeningPort}/t/$token"
+        return "http://127.0.0.1:${server!!.listeningPort}/t/$urlToken/$token"
     }
 
     // (under the torrent's lock: a download of the same torrent starting at the same time shares its handle)
@@ -192,6 +297,11 @@ object TorrentEngine {
             if (opening != token) return
             if (bytes == null) {
                 failure = "No peers answered for this torrent. Try another stream."
+                synchronized(pieceLock) { pieceLock.notifyAll() }
+                return
+            }
+            if (!isMetadataSizeAllowed(bytes)) {
+                failure = "Torrent metadata is too large. Try another stream."
                 synchronized(pieceLock) { pieceLock.notifyAll() }
                 return
             }
@@ -287,7 +397,7 @@ object TorrentEngine {
 
     fun hashOf(uri: String): String? = Uri.parse(uri).takeIf { it.scheme == SCHEME }?.authority?.lowercase()
 
-    private fun address(hash: String, file: Int): Uri = Uri.parse("http://127.0.0.1:${server!!.listeningPort}/k/$hash/$file")
+    private fun address(hash: String, file: Int): Uri = Uri.parse("http://127.0.0.1:${server!!.listeningPort}/k/$urlToken/$hash/$file")
 
     /**
      * Where the downloader reads a [downloadUri] from right now: starts (or carries on) fetching it into
@@ -296,7 +406,7 @@ object TorrentEngine {
      */
     fun resolveDownload(context: Context, uri: Uri, dir: File): Uri {
         ensure(context)
-        val hash = uri.authority?.lowercase()?.takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: throw IOException("Not a torrent")
+        val hash = uri.authority?.lowercase(Locale.US)?.takeIf(::isValidInfoHash) ?: throw IOException("Not a torrent")
         val key = keyOf(uri)
         val fileIdx = uri.getQueryParameter("f")?.toIntOrNull() ?: -1
         synchronized(lockOf(hash)) {
@@ -325,13 +435,17 @@ object TorrentEngine {
             dir.mkdirs()
             // the torrent's details, from the last time or from peers (DHT and the stream's trackers)
             val saved = File(dir, "$hash.torrent")
-            val bytes = saved.takeIf { it.length() > 0 }?.readBytes() ?: run {
+            val bytes = saved.takeIf { it.length() in 1L..MAX_METADATA_BYTES.toLong() }?.readBytes() ?: run {
                 val magnet = buildString {
                     append("magnet:?xt=urn:btih:").append(hash)
                     for (t in allTrackers) append("&tr=").append(java.net.URLEncoder.encode(t, "UTF-8"))
                 }
-                s.fetchMagnet(magnet, METADATA_TIMEOUT_S, dir)?.also { runCatching { saved.writeBytes(it) } }
+                s.fetchMagnet(magnet, METADATA_TIMEOUT_S, dir)?.also { fetched ->
+                    if (!isMetadataSizeAllowed(fetched)) throw IOException("Torrent metadata too large")
+                    runCatching { saved.writeBytes(fetched) }
+                }
             } ?: throw IOException("No peers answered for this torrent")
+            if (!isMetadataSizeAllowed(bytes)) throw IOException("Torrent metadata too large")
             val info = TorrentInfo.bdecode(bytes)
             val files = info.files()
             val pick = if (fileIdx in 0 until files.numFiles()) fileIdx else chooseFile(info, uri.getQueryParameter("n").orEmpty())
@@ -470,7 +584,10 @@ object TorrentEngine {
             // as far as the end of this piece (the next may not be here yet)
             val pieceEnd = (piece.toLong() + 1) * a.pieceLength - a.offset
             val n = minOf(len.toLong(), end - pos + 1, pieceEnd - pos).toInt()
-            val file = raf ?: RandomAccessFile(a.path, "r").also { raf = it }
+            val file = raf ?: run {
+                if (!isPathWithinRoot(a.path, a.root)) throw IOException("Torrent file path escapes root directory")
+                RandomAccessFile(a.path, "r").also { raf = it }
+            }
             file.seek(pos)
             val got = file.read(b, off, n)
             if (got > 0) pos += got
@@ -482,53 +599,91 @@ object TorrentEngine {
         }
     }
 
-    private class Server : NanoHTTPD("127.0.0.1", 0) {
-        override fun serve(session: IHTTPSession): Response {
-            if (session.uri.startsWith("/k/")) {
-                val parts = session.uri.removePrefix("/k/").lowercase().split("/")
-                val file = parts.getOrNull(1)?.toIntOrNull()
-                val a = kept.values.firstOrNull { it.hash == parts[0] && (file == null || it.file == file) }
-                    ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "not downloading")
-                return send(a, session)
+    private class BoundedAsyncRunner(maxThreads: Int = MAX_HTTP_CONNECTIONS) : NanoHTTPD.AsyncRunner {
+        private val pool = ThreadPoolExecutor(
+            0,
+            maxThreads,
+            60L,
+            TimeUnit.SECONDS,
+            SynchronousQueue(),
+        ) { r -> Thread(r, "dxbi-torrent-http").apply { isDaemon = true } }
+        private val running = java.util.Collections.synchronizedSet(HashSet<NanoHTTPD.ClientHandler>())
+
+        override fun closeAll() {
+            val snapshot = synchronized(running) { running.toList() }
+            for (handler in snapshot) handler.close()
+            pool.shutdownNow()
+        }
+
+        override fun closed(clientHandler: NanoHTTPD.ClientHandler) {
+            running.remove(clientHandler)
+        }
+
+        override fun exec(code: NanoHTTPD.ClientHandler) {
+            running.add(code)
+            try {
+                pool.execute(code)
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                running.remove(code)
+                code.close()
             }
-            // /t/<hash>/<file asked for, -1: the biggest video>
-            val token = session.uri.removePrefix("/t/").lowercase().let { if (it.contains('/')) it else "$it/-1" }
-            val hash = token.substringBefore('/')
-            val file = token.substringAfter('/').toIntOrNull() ?: -1
-            fun matches(a: Active?) = a != null && a.hash == hash && (file < 0 || a.file == file)
-            // the torrent's details can take a while to arrive from peers: the player's first request waits
-            val until = System.currentTimeMillis() + (METADATA_TIMEOUT_S + 5) * 1000L
-            var a: Active?
-            synchronized(pieceLock) {
-                while (true) {
-                    a = active
-                    if (matches(a) || failure != null || opening != token) break
-                    val left = until - System.currentTimeMillis()
-                    if (left <= 0) break
-                    pieceLock.wait(minOf(left, 250L))
+        }
+    }
+
+    private class Server : NanoHTTPD("127.0.0.1", 0) {
+        init {
+            setAsyncRunner(BoundedAsyncRunner(MAX_HTTP_CONNECTIONS))
+        }
+
+        override fun serve(session: IHTTPSession): Response {
+            return when (val route = parseAuthorizedRoute(session.uri, session.headers["host"], listeningPort)) {
+                RouteResult.Forbidden -> newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "forbidden")
+                RouteResult.NotFound -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "not found")
+                is RouteResult.Kept -> {
+                    val a = kept.values.firstOrNull { it.hash == route.hash && (route.file == null || it.file == route.file) }
+                        ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "not downloading")
+                    send(a, session)
+                }
+                is RouteResult.Play -> {
+                    val hash = route.hash
+                    val file = route.file
+                    val playKey = "$hash/$file"
+                    fun matches(a: Active?) = a != null && a.hash == hash && (file < 0 || a.file == file)
+                    // the torrent's details can take a while to arrive from peers: the player's first request waits
+                    val until = System.currentTimeMillis() + (METADATA_TIMEOUT_S + 5) * 1000L
+                    var a: Active?
+                    synchronized(pieceLock) {
+                        while (true) {
+                            a = active
+                            if (matches(a) || failure != null || opening != playKey) break
+                            val left = until - System.currentTimeMillis()
+                            if (left <= 0) break
+                            pieceLock.wait(minOf(left, 250L))
+                        }
+                    }
+                    if (!matches(a)) return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, failure ?: "not playing")
+                    send(a!!, session)
                 }
             }
-            if (!matches(a)) return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, failure ?: "not playing")
-            return send(a!!, session)
         }
 
         private fun send(a: Active, session: IHTTPSession): Response {
             // the file is created as soon as the download starts; wait for it to exist
             for (i in 0 until 50) { if (a.path.exists()) break; Thread.sleep(100) }
+            if (!isPathWithinRoot(a.path, a.root)) {
+                return newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "forbidden")
+            }
 
             val size = a.size
-            var start = 0L
-            var end = size - 1
-            val range = session.headers["range"]
-            val ranged = range != null && range.startsWith("bytes=")
-            if (ranged) {
-                val parts = range!!.removePrefix("bytes=").split("-")
-                start = parts[0].toLongOrNull() ?: 0L
-                end = parts.getOrNull(1)?.toLongOrNull()?.coerceAtMost(size - 1) ?: (size - 1)
-                if (start >= size) {
-                    return newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE, MIME_PLAINTEXT, "").apply { addHeader("Content-Range", "bytes */$size") }
+            val parsedRange = parseByteRange(session.headers["range"], size)
+            if (parsedRange !is ByteRangeResult.Valid) {
+                return newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE, MIME_PLAINTEXT, "").apply {
+                    addHeader("Content-Range", "bytes */${size.coerceAtLeast(0L)}")
                 }
             }
+            val start = parsedRange.start
+            val end = parsedRange.end
+            val ranged = parsedRange.ranged
             val length = end - start + 1
             val response = newFixedLengthResponse(if (ranged) Response.Status.PARTIAL_CONTENT else Response.Status.OK, mime(a.path.name), PieceStream(a, start, end), length)
             response.addHeader("Accept-Ranges", "bytes")

@@ -16,6 +16,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       root: null,
       mounted: false,
       viewerId: null,
+      viewerSig: null,
       tab: 0,
       q: "",
       show: "All",
@@ -47,6 +48,22 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function currentViewerId() {
       const v = currentViewer();
       return String((v && v.id) || "default");
+    }
+
+    function currentViewerSig() {
+      if (VERA_TV2 && typeof VERA_TV2.viewerSig === "function") return VERA_TV2.viewerSig();
+      return currentViewerId();
+    }
+
+    function resetViewerState(vid, vSig) {
+      state.allItems = [];
+      state.viewerId = vid;
+      state.viewerSig = vSig;
+      state.q = "";
+      state.tab = 0;
+      state.show = "All";
+      state.genres = {};
+      state.myList = false;
     }
 
     function currentProfileId() {
@@ -201,9 +218,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       state.waitingRetry = false;
       const seq = ++state.reqSeq;
       const vid = currentViewerId();
-      if (state.viewerId !== vid) {
-        state.allItems = [];
-        state.viewerId = vid;
+      const vSig = currentViewerSig();
+      if (state.viewerId !== vid || state.viewerSig !== vSig) {
+        resetViewerState(vid, vSig);
       }
       state.loading = true;
       render();
@@ -246,7 +263,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
         if (typeof veraSearch !== "undefined" && veraSearch && typeof veraSearch.library === "function") {
           const res = await veraSearch.library("", true);
-          if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted || currentViewerId() !== vid) return;
+          if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted || currentViewerId() !== vid || currentViewerSig() !== vSig) return;
           if (res && res.viewer && String(res.viewer) !== vid) {
             state.allItems = [];
             return;
@@ -257,7 +274,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             state.waitingRetry = true;
             state.retryTimer = setTimeout(() => {
               state.waitingRetry = false;
-              if (seq === state.reqSeq && VERA_TV2.on() && state.mounted && currentViewerId() === vid) {
+              if (seq === state.reqSeq && VERA_TV2.on() && state.mounted && currentViewerId() === vid && currentViewerSig() === vSig) {
                 loadLibrary();
               }
             }, 1000);
@@ -886,8 +903,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
       if (!state.mounted) {
         mount();
-      } else if (state.viewerId !== currentViewerId()) {
-        state.allItems = [];
+      } else if (state.viewerId !== currentViewerId() || state.viewerSig !== currentViewerSig()) {
+        resetViewerState(currentViewerId(), currentViewerSig());
         loadLibrary();
       }
     }
@@ -895,6 +912,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function teardown() {
       unmount();
       state.viewerId = null;
+      state.viewerSig = null;
       state.allItems = [];
       state.q = "";
       state.tab = 0;

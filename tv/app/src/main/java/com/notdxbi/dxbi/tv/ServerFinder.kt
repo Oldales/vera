@@ -1,5 +1,8 @@
 package com.notdxbi.dxbi.tv
 
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -20,6 +23,7 @@ object ServerFinder {
     private const val PORT = 11470
     private const val CONNECT_MS = 350
     private const val READ_MS = 1500
+    internal const val MAX_SETTINGS_BYTES = 64 * 1024
 
     /** Calls [done] (on a background thread) with the servers' addresses, e.g. http://192.168.0.12:11470/ */
     fun find(done: (List<String>) -> Unit) {
@@ -55,19 +59,44 @@ object ServerFinder {
         emptyList()
     }
 
-    private fun isServer(host: String): Boolean {
+    internal fun isValidSettingsResponse(stream: InputStream, maxBytes: Int = MAX_SETTINGS_BYTES): Boolean {
+        val text = stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) return false
+                out.write(buf, 0, n)
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+        return try {
+            JSONObject(text).optJSONObject("values") != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    internal fun isServer(host: String, port: Int = PORT): Boolean {
         // A quick knock first: most addresses have nothing there
         try {
-            Socket().use { it.connect(InetSocketAddress(host, PORT), CONNECT_MS) }
+            Socket().use { it.connect(InetSocketAddress(host, port), CONNECT_MS) }
         } catch (_: Exception) {
             return false
         }
         return try {
-            val conn = URL("http://$host:$PORT/settings").openConnection() as HttpURLConnection
+            val conn = URL("http://$host:$port/settings").openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
             conn.connectTimeout = CONNECT_MS * 3
             conn.readTimeout = READ_MS
             try {
-                conn.responseCode == 200 && conn.inputStream.bufferedReader().use { it.readText() }.contains("\"values\"")
+                if (conn.responseCode != 200) return false
+                val cl = conn.contentLengthLong
+                if (cl > MAX_SETTINGS_BYTES) return false
+                isValidSettingsResponse(conn.inputStream)
             } finally {
                 conn.disconnect()
             }

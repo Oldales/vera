@@ -192,10 +192,13 @@ export function canonicalUrl(urlObj) {
   const path = urlObj.pathname.replace(/\/+$/, "") || "/";
   const allowed = allowedParamsForPath(path);
   const u = new URL(urlObj.origin + path);
-  const entries = [...urlObj.searchParams.entries()].sort(([a, av], [b, bv]) =>
-    a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0
-  );
-  for (const [k, v] of entries) if (k !== "__v" && allowed.has(k)) u.searchParams.append(k, v);
+  // Keep only the first occurrence per allowed key to match URLSearchParams.get() semantics.
+  const firstByKey = new Map();
+  for (const [k, v] of urlObj.searchParams.entries()) {
+    if (k !== "__v" && allowed.has(k) && !firstByKey.has(k)) firstByKey.set(k, v);
+  }
+  const entries = [...firstByKey.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [k, v] of entries) u.searchParams.set(k, v);
   return u.toString();
 }
 

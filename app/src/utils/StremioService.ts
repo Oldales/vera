@@ -1,7 +1,7 @@
 import { getLogger } from "./logger";
 import { basename, dirname, join, resolve } from "path";
-import { existsSync, unlinkSync } from "fs";
-import { execFile, spawn } from "child_process";
+import { chmodSync, existsSync, mkdtempSync, promises as fsp } from "fs";
+import { execFile, execFileSync, spawn } from "child_process";
 import { promisify } from "util";
 import * as process from 'process';
 import { homedir } from 'os';
@@ -9,7 +9,48 @@ import { app, shell } from "electron";
 import https from "https";
 import { TIMEOUTS, URLS } from "../constants/index";
 import Helpers from "./Helpers";
+import { resolveContainedPath, sanitizeHttpsUrl, windowsSystemTool } from "./Security";
 import StreamingServer from "./StreamingServer";
+
+/** Where GitHub serves release files from. The installer comes from nowhere else, redirects included. */
+const RELEASE_HOSTS = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
+
+// (no double quotes in these: they go to powershell.exe on its command line)
+/** Runs the installer as administrator, only when Windows trusts its signature */
+const INSTALL_EXE_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$sig = Get-AuthenticodeSignature -LiteralPath $env:VERA_EXE
+if ($null -eq $sig -or $sig.Status -ne 'Valid') { throw ('The installer is not signed properly: ' + $sig.Status) }
+Start-Process -FilePath $env:VERA_EXE -ArgumentList '/S' -Verb RunAs -Wait
+`.trim();
+
+/** Checks every entry first, then unpacks: only plain files and folders that stay inside the target folder */
+const EXTRACT_ZIP_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$slash = [System.IO.Path]::DirectorySeparatorChar
+$root = [System.IO.Path]::GetFullPath($env:VERA_TARGET).TrimEnd([char]92, [char]47) + $slash
+$zip = [System.IO.Compression.ZipFile]::OpenRead($env:VERA_ZIP)
+try {
+    foreach ($entry in $zip.Entries) {
+        $name = $entry.FullName
+        if ($name -match '[\x00-\x1f:]' -or $name -match '^[\x5c/]' -or ($name -split '[\x5c/]') -contains '..') { throw ('Unsafe path in the zip: ' + $name) }
+        $kind = ($entry.ExternalAttributes -shr 16) -band 0xF000
+        if (($kind -ne 0 -and $kind -ne 0x8000 -and $kind -ne 0x4000) -or ($entry.ExternalAttributes -band 0x400)) { throw ('Not a plain file or folder in the zip: ' + $name) }
+        $path = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($root, $name))
+        if (-not $path.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) { throw ('Unsafe path in the zip: ' + $name) }
+    }
+    foreach ($entry in $zip.Entries) {
+        $path = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($root, $entry.FullName))
+        if ($entry.FullName -match '[\x5c/]$') { [void][System.IO.Directory]::CreateDirectory($path); continue }
+        [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($path))
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path, $true)
+    }
+} finally {
+    $zip.Dispose()
+}
+`.trim();
 
 class StremioService {
     private static logger = getLogger("StremioService");
@@ -55,6 +96,7 @@ class StremioService {
         
     public static async downloadAndInstallService() {
         const platform = process.platform;
+        let tempDir = "";
         
         try {
             const release = await this.fetchLatestRelease();
@@ -69,10 +111,16 @@ class StremioService {
                 return;
             }
             
-            const { url: assetUrl, isZip } = assetInfo;
-            const tempDir = app.getPath("temp");
-            const fileName = basename(assetUrl);
-            const destPath = join(tempDir, fileName);
+            const { isZip } = assetInfo;
+            const assetUrl = sanitizeHttpsUrl(assetInfo.url);
+            if (!assetUrl || !RELEASE_HOSTS.includes(new URL(assetUrl).host)) {
+                throw new Error("The release's download link isn't on GitHub");
+            }
+            // a new folder only this user can open: nothing can be waiting in it, or swap the installer before it runs
+            tempDir = mkdtempSync(join(app.getPath("temp"), "vera-service-"));
+            chmodSync(tempDir, 0o700);
+            const destPath = resolveContainedPath(tempDir, basename(new URL(assetUrl).pathname));
+            if (!destPath) throw new Error("The release's file name isn't usable");
 
             this.logger.info(`Downloading latest Stremio Service (${release.tag_name}) in ${destPath}`);
             await this.downloadFile(assetUrl, destPath);
@@ -100,7 +148,18 @@ class StremioService {
             shell.openExternal(URLS.STREMIO_SERVICE_DOWNLOAD_PAGE).catch((e) => {
                 this.logger.error("Failed to open download page: " + (e as Error).message);
             });
+        } finally {
+            if (tempDir) await fsp.rm(tempDir, { recursive: true, force: true, maxRetries: 3 })
+                .catch((err: Error) => this.logger.warn("Failed to delete the installer's folder: " + err.message));
         }
+    }
+
+    /** Runs a fixed PowerShell script. Paths go in as environment variables, never as part of its text. */
+    private static async runPowerShell(script: string, paths: Record<string, string>): Promise<void> {
+        await this.execFileAsync(windowsSystemTool("WindowsPowerShell\\v1.0\\powershell.exe"), ["-ExecutionPolicy", "Bypass", "-NoProfile", "-Command", script], {
+            windowsHide: true,
+            env: { ...process.env, ...paths },
+        });
     }
     
     // grabs the latest version of Stremio Service from the official GitHub repository
@@ -156,10 +215,10 @@ class StremioService {
     
     // Checks the HTTP status and follows every redirect, so an error page is never saved as the installer
     private static downloadFile(url: string, dest: string): Promise<void> {
-        return StreamingServer.downloadFile(url, dest);
+        return StreamingServer.downloadFile(url, dest, RELEASE_HOSTS);
     }
     
-    private static async waitForInstallCompletion(timeoutMs = TIMEOUTS.INSTALL_COMPLETION, installerPath?: string): Promise<boolean> {
+    private static async waitForInstallCompletion(timeoutMs = TIMEOUTS.INSTALL_COMPLETION): Promise<boolean> {
         const start = Date.now();
         
         while (Date.now() - start < timeoutMs) {
@@ -169,13 +228,6 @@ class StremioService {
             const installed = await this.isServiceInstalled();
             if (installed) {
                 await this.start().catch((err: Error) => this.logger.error("Failed to start Stremio Service: " + err.message));
-                if(installerPath && existsSync(installerPath)) {
-                    try {
-                        unlinkSync(installerPath); // delete installer file after successful install
-                    } catch (err) {
-                        this.logger.warn("Failed to delete installer file: " + (err as Error).message);
-                    }
-                }
                 return true;
             }
             
@@ -190,7 +242,7 @@ class StremioService {
 
         if (platform === "win32") {
             return new Promise(resolve => {
-                execFile("tasklist", ["/FI", 'IMAGENAME eq stremio-service.exe'], { windowsHide: true }, (_err, stdout) => {
+                execFile(windowsSystemTool("tasklist.exe"), ["/FI", 'IMAGENAME eq stremio-service.exe'], { windowsHide: true }, (_err, stdout) => {
                     resolve(Boolean(stdout && stdout.includes("stremio-service.exe")));
                 });
             });
@@ -250,13 +302,10 @@ class StremioService {
 
         this.logger.info(`Extracting Stremio Service zip to ${extractPath}...`);
 
-        const ps = `Expand-Archive -Path "${zipPath}" -DestinationPath "${extractPath}" -Force`;
-        await this.execFileAsync("powershell.exe", ["-ExecutionPolicy", "Bypass", "-NoProfile", "-Command", ps], {
-            windowsHide: true,
-        });
+        await this.runPowerShell(EXTRACT_ZIP_SCRIPT, { VERA_ZIP: zipPath, VERA_TARGET: extractPath });
         
         this.logger.info("Waiting for Stremio Service extraction to finish...");
-        const success = await this.waitForInstallCompletion(TIMEOUTS.INSTALL_COMPLETION, zipPath);
+        const success = await this.waitForInstallCompletion();
         
         if (success) {
             this.logger.info("Stremio Service detected as extracted and running.");
@@ -266,14 +315,11 @@ class StremioService {
     }
 
     private static async installWindows(filePath: string) {
-        const ps = `Start-Process -FilePath "${filePath}" -ArgumentList '/S' -Verb RunAs -Wait`;
-        await this.execFileAsync("powershell.exe", ["-ExecutionPolicy", "Bypass", "-NoProfile", "-Command", ps], {
-            windowsHide: true,
-        });
+        await this.runPowerShell(INSTALL_EXE_SCRIPT, { VERA_EXE: filePath });
         
         // -Wait: the installer has finished, so an older copy already on disk isn't mistaken for the new one
         this.logger.info("Stremio Service installer finished. Checking the installation...");
-        const success = await this.waitForInstallCompletion(TIMEOUTS.INSTALL_COMPLETION, filePath);
+        const success = await this.waitForInstallCompletion();
         
         if (success) {
             this.logger.info("Stremio Service detected as installed or running.");
@@ -283,18 +329,27 @@ class StremioService {
     }
 
     private static async installMac(filePath: string) {
-        const volume = "/Volumes/StremioService";
+        // a new folder only this user can open, so what's copied is what was just mounted
+        const volume = mkdtempSync(join(app.getPath("temp"), "vera-dmg-"));
+        chmodSync(volume, 0o700);
+        let mounted = false;
         try {
-            await this.execFileAsync("hdiutil", ["attach", filePath, "-mountpoint", volume]);
+            await this.execFileAsync("hdiutil", ["attach", filePath, "-nobrowse", "-readonly", "-mountpoint", volume]);
+            mounted = true;
             await this.execFileAsync("cp", ["-R", `${volume}/StremioService.app`, "/Applications/"]);
         } catch (err) {
             this.logger.error(`DMG install failed: ${err}`);
         } finally {
-            await this.execFileAsync("hdiutil", ["detach", volume]).catch(() => {});
+            if (mounted) {
+                await this.execFileAsync("hdiutil", ["detach", volume, "-force"])
+                    .catch((err: Error) => this.logger.warn("Failed to unmount the installer: " + err.message));
+            }
+            // (rmdir only takes an empty folder: a volume still mounted there is left alone)
+            await fsp.rmdir(volume).catch((err: Error) => this.logger.warn("Failed to delete the mount folder: " + err.message));
         }
 
         this.logger.info("Waiting for Stremio Service installation to finish...");
-        const success = await this.waitForInstallCompletion(TIMEOUTS.INSTALL_COMPLETION, filePath); 
+        const success = await this.waitForInstallCompletion(); 
 
         if (success) {
             this.logger.info("Stremio Service detected as installed or running.");
@@ -322,7 +377,7 @@ class StremioService {
             this.logger.info(`Installing Stremio Service from ${filePath}`);
             await this.execFileAsync("flatpak", ["install", "--user", "-y", filePath]);
 
-            const success = await this.waitForInstallCompletion(TIMEOUTS.INSTALL_COMPLETION, filePath);
+            const success = await this.waitForInstallCompletion();
 
             if (success) {
                 this.logger.info("Stremio Service detected as installed or running.");
@@ -398,9 +453,8 @@ class StremioService {
     }
     
     private static getPidForWindows(): number | null {
-        const execSync = require('child_process').execSync;
         try {
-            const output = execSync('tasklist /FI "IMAGENAME eq stremio-service.exe"', { windowsHide: true }).toString();
+            const output = execFileSync(windowsSystemTool("tasklist.exe"), ["/FI", "IMAGENAME eq stremio-service.exe"], { windowsHide: true }).toString();
             
             const lines = output.split('\n');
             
@@ -422,9 +476,8 @@ class StremioService {
     
     
     private static getPidForUnix(): number | null {
-        const execSync = require('child_process').execSync;
         try {
-            const output = execSync("pgrep -f stremio-service").toString();
+            const output = execFileSync("pgrep", ["-f", "stremio-service"]).toString();
             return parseInt(output.trim(), 10);
         } catch (error) {
             this.logger.error('Error retrieving PID for Stremio service on Unix: ' + error);
@@ -432,13 +485,9 @@ class StremioService {
         return null;
     }
 
+    // Only where it's installed. Never the folder Vera was started from: that can be Downloads, or any folder
+    // someone else can put a stremio-service.exe in.
     public static findExecutable(): string | null {
-        const localPath = resolve('./stremio-service.exe');
-        if (existsSync(localPath)) {
-            this.logger.info("StremioService executable found in the current directory.");
-            return localPath;
-        }
-
         const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
         const installationPath = join(localAppData, 'Programs', 'StremioService', 'stremio-service.exe');
         const fullPath = resolve(installationPath);
@@ -477,7 +526,7 @@ class StremioService {
             switch (process.platform) {
 
                 case "win32": 
-                    const { stdout } = await this.execFileAsync("tasklist", ["/FI", 'IMAGENAME eq stremio-service.exe']);
+                    const { stdout } = await this.execFileAsync(windowsSystemTool("tasklist.exe"), ["/FI", 'IMAGENAME eq stremio-service.exe']);
                     return stdout.toLowerCase().includes("stremio-service.exe");
                 case "darwin":
                 case "linux": 
