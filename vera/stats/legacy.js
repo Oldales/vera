@@ -152,6 +152,10 @@
       }
     },
 
+    // Vera: a deleted viewer's stats must not come back from what is still in memory. Stub: does nothing yet, and nothing
+    // calls it
+    veraForget(_viewerId) {},
+
     // Vera: this device's id for its shared copy (never synced: each device has its own)
     device() {
       let id = store.get("statsDevice", null);

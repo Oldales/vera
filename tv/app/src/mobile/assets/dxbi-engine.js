@@ -184,7 +184,33 @@ const VERA_FILTERED_DX_METHODS = Object.freeze([
   "phone.veraNewForYou",
   "phone.veraMoodRows",
   "phone.veraMoodSeeds",
+  "phone.statsV3",
+  "phone.statsHistory",
+  "phone.statsActorTitles",
+  "phone.statsDecadeTitles",
 ]);
+
+/**
+ * The watch diary's methods on window.__dxbi.phone (vera/stats/api.js; shapes in vera/stats/contract.js, drafts until
+ * the pages are designed). The names are frozen. The answers that are lists of titles are also in
+ * VERA_FILTERED_DX_METHODS; the edits answer { ok, reason? }.
+ */
+const STATS_DX_METHODS = Object.freeze({
+  answers: Object.freeze([
+    "phone.statsV3",
+    "phone.statsHistory",
+    "phone.statsStory",
+    "phone.statsActorTitles",
+    "phone.statsDecadeTitles",
+  ]),
+  edits: Object.freeze([
+    "phone.statsDeleteLine",
+    "phone.statsSetOpinion",
+    "phone.statsHide",
+    "phone.statsDeleteAll",
+    "phone.statsRemoveImport",
+  ]),
+});
 
 /**
  * Plugin and engine APIs on window.__dxbi / window.__dxbi.phone / window.__dxbiEngine
@@ -221,6 +247,7 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
     "quickPlayNext",
     "streamHints",
     "findStream",
+    "veraAdultMarkedOf",
   ]),
   nextUp: Object.freeze([
     "veraUpNext",
@@ -244,6 +271,9 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
   diagnostics: Object.freeze([
     "note",
     "statsPlayed",
+    "diaryStart",
+    "diaryProgress",
+    "diaryClose",
     "settings",
     "openTrailer",
     "titleColourOf",
@@ -769,6 +799,17 @@ function createAddonRetry({ core, barrier, settledOf, recheck, onEmpty, setTimeo
     "phone.veraNewForYou": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
     "phone.veraMoodRows": async (r, keep) => (r && Array.isArray(r.rows) ? Object.assign({}, r, { rows: (await Promise.all(r.rows.map(async (row) => Object.assign({}, row, { items: await keep(row.items || []) })))).filter((row) => row.items.length) }) : r),
     "phone.veraMoodSeeds": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
+    // Drafts until the stats pages are designed. Only arrays of titles: a person or a genre has no title id, so keep()
+    // would drop every one
+    "phone.statsV3": async (r, keep) => {
+      if (!r) return r;
+      const out = Object.assign({}, r);
+      for (const key of ["topTitles", "liked", "dropped"]) if (Array.isArray(r[key])) out[key] = await keep(r[key]);
+      return out;
+    },
+    "phone.statsHistory": async (r, keep) => (r && Array.isArray(r.rows) ? Object.assign({}, r, { rows: await keep(r.rows) }) : r),
+    "phone.statsActorTitles": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
+    "phone.statsDecadeTitles": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
   };
 
 function createEngineRpc({

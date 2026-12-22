@@ -16858,10 +16858,10 @@ const partyRules = {
   // Vera: build-time default sync endpoint (injected via vera/build-bundles.mjs from VERA_SYNC_ENDPOINT;
   // empty string disables default sync unless the user configures a custom URL or keeps a persisted endpoint).
   const SYNC_ENDPOINT = typeof __VERA_SYNC_ENDPOINT__ !== "undefined" ? __VERA_SYNC_ENDPOINT__ : "";
-  const SYNCED = /^(viewers|libraryOwners|kidsAllow|settings|parentPin|(homeLayout|hidden|cwDismissed|avatarPhoto|veraMoods|forYou|forYouSignals|statsShare|watchMarks|libraryCategories|progress):[\w-]{1,40})$/;
+  const SYNCED = /^(viewers|libraryOwners|kidsAllow|settings|parentPin|(homeLayout|hidden|cwDismissed|avatarPhoto|veraMoods|forYou|forYouSignals|statsShare|watchMarks|libraryCategories|statsHidden|progress):[\w-]{1,40})$/;
   // Vera: what two devices can change at once and is merged, not replaced: the copy the account had when this
   // device's was made (base) goes with it, so the service keeps a newer one and sends it back to merge
-  const SYNC_BASED = /^(viewers|libraryOwners|kidsAllow|(hidden|veraMoods):[\w-]{1,40})$/;
+  const SYNC_BASED = /^(viewers|libraryOwners|kidsAllow|(hidden|veraMoods|statsHidden):[\w-]{1,40})$/;
   const SYNC_MAX_VALUE = 100 * 1024;
   // Vera: one device's own copy for a profile's other devices, <viewer>_<device> (statsShare: REV 41; forYouSignals: REV 117)
   const SYNC_PER_DEVICE = /^(statsShare|forYouSignals|watchMarks):/;
@@ -20604,6 +20604,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
                     store.set(`stats:${id}`, null);
                     store.set(`playback:${id}`, null);
                     store.set(`hidden:${id}`, null);
+                    store.set(`statsHidden:${id}`, null);
                     if (store.get(`avatarPhoto:${id}`, null)) store.set(`avatarPhoto:${id}`, null);
                   } else if (r && r.error) {
                     await window.StremioEnhancedAPI?.showAlert?.("warning", "Couldn't remove", r.error, ["OK"]);
@@ -20615,6 +20616,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
               store.set(`stats:${id}`, null);
               store.set(`playback:${id}`, null);
               store.set(`hidden:${id}`, null);
+              store.set(`statsHidden:${id}`, null);
             }
           } else {
             this.confirming = id;
@@ -21768,7 +21770,9 @@ const VERA_LOG_OPERATIONS = new Set([
   "native web request", "native image load",
   "phone.airing", "phone.billboard", "phone.download", "phone.downloadOption", "phone.forYou", "phone.layout",
   "phone.party.join", "phone.party.leave", "phone.party.rejoin", "phone.party.say", "phone.party.start",
-  "phone.party.state", "phone.play", "phone.stats", "phone.streams", "phone.veraAddViewer",
+  "phone.party.state", "phone.play", "phone.stats", "phone.statsActorTitles", "phone.statsDecadeTitles", "phone.statsDeleteAll",
+  "phone.statsDeleteLine", "phone.statsHide", "phone.statsHistory", "phone.statsRemoveImport", "phone.statsSetOpinion",
+  "phone.statsStory", "phone.statsV3", "phone.streams", "phone.veraAddViewer",
   "phone.veraAiringLater", "phone.veraAllow", "phone.veraAvatarShows", "phone.veraBillboardEnabled",
   "phone.veraBillboardLater", "phone.veraBillboardSeconds", "phone.veraCalledOff", "phone.veraChooseViewer",
   "phone.veraContinueDismiss", "phone.veraDecide", "phone.veraForYouSignal", "phone.veraFreshen", "phone.veraHide",
@@ -23458,6 +23462,328 @@ function veraLogText(kind, code, details) {
   window.veraLog = veraLog;
 /* VERA:END vera/sync/log-client.js */
 
+/* VERA:BEGIN vera/stats/store */
+/* VERA:SUBMODULE vera/stats/contract.js */
+// The diary's contract: what one line looks like, its ids, the Worker's /diary API and the numbers every stats module
+// uses. Runs in the plugin (all targets) and, as plain script, in the sync Worker, so it is one frozen object and
+// adds no other name to either.
+//
+// THE LINE (on the wire, and in the local store)
+//   id          opaque id: hex SHA-256 of the account's salt + the raw id
+//   viewer      the viewer the playback started for. The key is [viewer, id]; raw ids hold no viewer
+//   titleId     raw title id ("tt1160419", "kitsu:1")
+//   videoId     raw video id, series only
+//   season, episode
+//   type        "movie", "series", …
+//   name        at most 100 characters
+//   day         local date the session started, "YYYY-MM-DD" ("" for an opinion-only line or an undated estimate)
+//   start, end  the device's own clock in ms, never changed after the line is made (0 when undated)
+//   seconds     time really played
+//   duration    the player's length in seconds
+//   year, runtime (minutes), cast (3), directors, genres (3)    each may be missing
+//   finished    veraFinished's answer (vera/bridge/playback-session.js)
+//   opinion, opinionAt    "like", "dislike" or "" (cleared), and when
+//   opinionBy, editedBy   the device that wrote that field group, when it isn't `device` (the tie rule needs it)
+//   editedAt    when the session fields were last written
+//   deleted     true: a row tombstone, with only TOMBSTONE_FIELDS left (no title, no times but the edit's)
+//   device      stats.device() of the device that recorded it
+//   source      "vera", "estimated" or "opinion"
+//   adult       "clean", "adult" or "legacy" (veraAdultStored); only "clean" lines ever leave the device
+// The Worker adds, on lines it hands out:
+//   seq         its accept order. Only a pull cursor, never used to merge
+//   serverStart, serverEnd, serverOpinionAt, serverEditedAt    the times in server time; merges compare these
+// Kept on the device, never sent:
+//   rawId       so a new salt can re-hash the row. null for a pulled row whose id no candidate matches: a tombstone of a
+//               line this device never had, or an opinion that came back on one
+//   classPending, streamStub    waiting for a title lookup; the stub is at most 300 characters
+//   rejected    the Worker's reason; the line stays here and is not sent again
+//
+// THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
+//   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq? }], quota: "ok" | "full" }
+//                                           status "accepted" | "rejected" (reason: REJECT) | "full". Tombstones are
+//                                           applied even over the quota. A session write to a deleted line is
+//                                           "accepted" and changes nothing
+//   pull          { cursor }             -> { lines, viewers: [{ viewer, state, stateAt, deletedAt, seq }],
+//                                           aliases: [{ from, to, seq }], markers: [{ viewer, device, name, at, seq }],
+//                                           cursor, more }
+//   deleteAll     { viewer, at }         -> { deletedAt }  (at: the device's time, for a delete made offline)
+//   rekeyViewer   { from, to }           -> {}             (idempotent; the alias is kept for later uploads)
+//   hideViewer    { viewer }             -> {}             (soft; the Worker deletes 30 days later)
+//   restoreViewer { viewer }             -> {}
+//   mark          { viewer, marker, device?, at? } -> { at, first }  (MARKERS; first: this call wrote it)
+// Every 2xx answer also has { ok: true, v: 1, now, salt }: the server's clock, and the account's salt (made on the first
+// call). A salt that differs from the stored one means another server or a pruned account: re-hash and send again.
+// Any other status is { error } and, like a network error, keeps the lines and retries with backoff.
+// Times: anything later than sentAt counts as sentAt; the Worker shifts start, end, opinionAt, editedAt and at by
+// (its now - sentAt) and caps them at its now.
+//
+// BRIDGE ANSWERS (vera/stats/api.js, the same names on window.__dxbi.phone): DRAFTS until the mockups are approved.
+//   statsV3({ v: 3, year?, weekStart })   { v: 3, off?, year, years, watching, totals, chart, topTitles, liked, people,
+//                                           genres, decades, habits, dropped, imported?, quota }
+//   statsHistory({ page })                { off?, rows: [{ id, type, name, day, lines: [line] }], more }
+//   statsStory({ year })                  { year, ready, slides }
+//   statsActorTitles({ id, name })        { items: [{ id, type, name, year }], noKey? }
+//   statsDecadeTitles({ decade })         { items: [{ id, type, name, year }] }
+//   statsDeleteLine({ id }), statsSetOpinion({ id, type, kind }), statsHide({ id, hidden }), statsDeleteAll(),
+//   statsRemoveImport()                   { ok, reason? }
+// Only topTitles, liked, dropped, rows and items hold titles, so only those go through phone.veraKeep.
+const veraDiaryContract = (() => {
+  const NUMBERS = Object.freeze({
+    LINE_BYTES: 700,
+    UPLOAD_LINES: 200,
+    PULL_LINES: 2000,
+    HISTORY_ROWS: 200,
+    QUOTA_BYTES: 20 * 1024 * 1024,        // DIARY_QUOTA_BYTES on the main Worker
+    PUBLIC_QUOTA_BYTES: 5 * 1024 * 1024,  // … and on env.public
+    SIDE_ROWS: 1000,                      // aliases, viewer records and markers, each, per account
+    UPLOAD_EVERY_MS: 2 * 60 * 1000,
+    IMPORT_TITLES: 300,                   // per run
+    HIDDEN_TITLES: 2000,                  // statsHidden:<viewer>
+    POSTER_LOOKUPS: 20,                   // per page open
+    META_AT_ONCE: 2,
+    META_PER_MINUTE: 30,
+    TMDB_IDS_PER_LIST: 50,
+    RECLASSIFY_PER_LAUNCH: 20,
+    MIN_WATCH_SECONDS: 5 * 60,
+    JOIN_MS: 10 * 60 * 1000,              // a retry or restart of the same video continues its line
+    GAVE_UP_MS: 7 * 86400000,
+    DROPPED_MS: 30 * 86400000,
+    HARD_DELETE_MS: 30 * 86400000,        // after hideViewer
+    STORY_MIN_WATCHES: 10,
+    STORY_FROM: "12-01",
+    STORY_TO: "01-15",
+    NAME_CHARS: 100,
+    STUB_CHARS: 300,
+    CAST: 3,
+    DIRECTORS: 3,
+    GENRES: 3,
+  });
+  const SOURCES = Object.freeze(["vera", "estimated", "opinion"]);
+  const OPINIONS = Object.freeze(["like", "dislike", ""]);
+  const CLASSES = Object.freeze(["clean", "adult", "legacy"]);
+  const MARKERS = Object.freeze({ IMPORT: "import", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: per device)
+  const VIEWER_STATES = Object.freeze(["hidden", "restored", "deleted"]);
+  const OPS = Object.freeze(["upload", "pull", "deleteAll", "rekeyViewer", "hideViewer", "restoreViewer", "mark"]);
+  const REJECT = Object.freeze({
+    BAD: "bad-line",
+    BIG: "too-big",
+    NOT_CLEAN: "not-clean",
+    BEFORE_DELETE: "before-delete",
+    VIEWER_DELETED: "viewer-deleted",
+  });
+  const WIRE_FIELDS = Object.freeze([
+    "id", "viewer", "titleId", "videoId", "season", "episode", "type", "name", "day", "start", "end", "seconds",
+    "duration", "year", "runtime", "cast", "directors", "genres", "finished", "opinion", "opinionAt", "opinionBy",
+    "editedAt", "editedBy", "deleted", "device", "source", "adult",
+  ]);
+  const SERVER_FIELDS = Object.freeze(["seq", "serverStart", "serverEnd", "serverOpinionAt", "serverEditedAt"]);
+  const DEVICE_FIELDS = Object.freeze(["rawId", "classPending", "streamStub", "rejected"]);
+  const TOMBSTONE_FIELDS = Object.freeze([
+    "id", "viewer", "deleted", "editedAt", "editedBy", "opinion", "opinionAt", "opinionBy", "device", "source", "adult",
+  ]);
+
+  // Raw ids. There is no parser: title ids hold colons themselves ("kitsu:1").
+  const video = (titleId, season, episode) =>
+    (season == null || episode == null ? `${titleId}` : `${titleId}:${season}:${episode}`);
+  const rawSession = (device, start, titleId, season, episode) => `${device}:${start}:${video(titleId, season, episode)}`;
+  const rawImport = (titleId, season, episode) => `import:${video(titleId, season, episode)}`;
+  const rawLegacy = (titleId) => `legacy:${titleId}`;
+  const rawOpinion = (titleId) => `opinion:${titleId}`;
+
+  // The raw ids a pulled line can have been made from; the one whose opaqueId is the line's id is its rawId.
+  const rawIdCandidates = (line) => {
+    if (!line || !line.titleId) return [];
+    if (line.source === "opinion") return [rawOpinion(line.titleId)];
+    if (line.source === "estimated") return [rawImport(line.titleId, line.season, line.episode), rawLegacy(line.titleId)];
+    return [rawSession(line.device, line.start, line.titleId, line.season, line.episode)];
+  };
+
+  // An empty salt is allowed: a device that never reached a server uses "" and re-hashes when it gets one.
+  const opaqueId = async (salt, raw, subtle = crypto.subtle) => {
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(`${salt || ""}${raw}`));
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  };
+
+  const lineBytes = (line) => new TextEncoder().encode(JSON.stringify(line)).length;
+
+  // What is sent for a stored line: only wire fields, and shortened to fit (cast first, then directors, genres, name).
+  const wireLine = (line) => {
+    const out = {};
+    for (const key of line.deleted ? TOMBSTONE_FIELDS : WIRE_FIELDS) if (line[key] != null) out[key] = line[key];
+    for (const key of ["cast", "directors", "genres"]) {
+      if (lineBytes(out) <= NUMBERS.LINE_BYTES) return out;
+      delete out[key];
+    }
+    while (out.name && lineBytes(out) > NUMBERS.LINE_BYTES) out.name = Array.from(out.name).slice(0, -1).join("");
+    return out;
+  };
+
+  const whole = (n) => Number.isSafeInteger(n) && n >= 0;
+  const amount = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  const text = (s, max) => typeof s === "string" && s.length <= max;
+  const names = (list, max) => Array.isArray(list) && list.length <= max && list.every((s) => text(s, 100) && s !== "");
+  const missing = (v) => v == null;
+  const deviceId = (s) => typeof s === "string" && /^[a-z0-9]{1,16}$/.test(s);
+  const day = (s) => s === "" || (typeof s === "string" && /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(s));
+
+  const shaped = (l) => {
+    if (typeof l.id !== "string" || !/^[0-9a-f]{64}$/.test(l.id) || typeof l.viewer !== "string" || !/^[\w-]{1,40}$/.test(l.viewer)) return false;
+    if (!whole(l.editedAt) || !CLASSES.includes(l.adult)) return false;
+    if (!missing(l.deleted) && typeof l.deleted !== "boolean") return false;
+    if (!missing(l.editedBy) && !deviceId(l.editedBy)) return false;
+    if (!missing(l.opinionBy) && !deviceId(l.opinionBy)) return false;
+    if (missing(l.opinion) !== missing(l.opinionAt)) return false;
+    if (!missing(l.opinion) && (!OPINIONS.includes(l.opinion) || !whole(l.opinionAt))) return false;
+    if (!deviceId(l.device) || !SOURCES.includes(l.source)) return false;
+    if (l.deleted) return true;
+    if (!text(l.titleId, 120) || !l.titleId || !text(l.type, 20) || !l.type) return false;
+    if (Array.from(typeof l.name === "string" ? l.name : "").length > NUMBERS.NAME_CHARS || typeof l.name !== "string") return false;
+    if (!missing(l.videoId) && !text(l.videoId, 160)) return false;
+    if (missing(l.season) !== missing(l.episode)) return false;
+    if (!missing(l.season) && !(whole(l.season) && whole(l.episode))) return false;
+    if (!day(l.day) || !whole(l.start) || !whole(l.end) || l.end < l.start || !amount(l.seconds)) return false;
+    if (typeof l.finished !== "boolean") return false;
+    for (const key of ["duration", "year", "runtime"]) if (!missing(l[key]) && !amount(l[key])) return false;
+    if (!missing(l.cast) && !names(l.cast, NUMBERS.CAST)) return false;
+    if (!missing(l.directors) && !names(l.directors, NUMBERS.DIRECTORS)) return false;
+    if (!missing(l.genres) && !names(l.genres, NUMBERS.GENRES)) return false;
+    // A session has a start and a day; a line that only carries an opinion must carry one
+    if (l.source === "vera") return l.start > 0 && l.day !== "";
+    return l.source !== "opinion" || !missing(l.opinion);
+  };
+
+  // { ok: true } or { ok: false, reason } (REJECT). `upload`: the Worker's reading of a line it was sent, which also
+  // refuses fields that must not leave a device, server fields and any class but "clean".
+  const validateLine = (line, { upload = false } = {}) => {
+    const no = (reason) => ({ ok: false, reason });
+    if (!line || typeof line !== "object" || Array.isArray(line)) return no(REJECT.BAD);
+    const known = upload ? WIRE_FIELDS : [...WIRE_FIELDS, ...SERVER_FIELDS, ...DEVICE_FIELDS];
+    if (!Object.keys(line).every((key) => known.includes(key))) return no(REJECT.BAD);
+    if (!missing(line.streamStub) && !text(line.streamStub, NUMBERS.STUB_CHARS)) return no(REJECT.BAD);
+    if (!shaped(line)) return no(REJECT.BAD);
+    if (upload && line.adult !== "clean") return no(REJECT.NOT_CLEAN);
+    if (upload && lineBytes(line) > NUMBERS.LINE_BYTES) return no(REJECT.BIG);
+    return { ok: true };
+  };
+
+  // The stamp of an opinion write: always newer than the one it replaces.
+  const nextOpinionAt = (stamp, previous) => Math.max(stamp, (previous || 0) + 1);
+
+  return Object.freeze({
+    VERSION: 1, PATH: "/diary", NUMBERS, SOURCES, OPINIONS, CLASSES, MARKERS, VIEWER_STATES, OPS, REJECT,
+    WIRE_FIELDS, SERVER_FIELDS, DEVICE_FIELDS, TOMBSTONE_FIELDS,
+    rawSession, rawImport, rawLegacy, rawOpinion, rawIdCandidates, opaqueId,
+    lineBytes, wireLine, validateLine, nextOpinionAt,
+  });
+})();
+
+/* VERA:SUBMODULE vera/stats/merge.js */
+// The one merge the plugin and the sync Worker share. One namespaced object, because the Worker's files are joined as
+// plain script (vera/sync/worker/common.js already owns names like `same` and `bytes`).
+// STUB: Stream A writes it, after WatchDiarySpec. Nothing calls it yet, on either side.
+//
+//   mergeLines(mine, theirs) -> line
+//     Two copies of one [viewer, id], joined per field group:
+//       session fields  the newest editedAt; a tie goes to the higher editedBy || device
+//       opinion fields  the newest opinionAt; a tie goes to the clear (""), then to the device
+//       deleted         final for the session fields. Only a strictly newer opinion brings the row back, as an
+//                       opinion-only line
+//     Compares serverEditedAt / serverOpinionAt when both copies have them, else the device times. Never seq.
+//   overlaps(a, b) -> boolean
+//     Same viewer, same video, and start..end overlap (two devices, or a retry the join missed).
+//   countOnce(lines) -> lines
+//     The lines to count: overlapping playback of one video by one viewer counts once.
+const veraDiaryMerge = Object.freeze({
+  mergeLines(mine, _theirs) { return mine; },
+  overlaps(_a, _b) { return false; },
+  countOnce(lines) { return lines; },
+});
+
+/* VERA:SUBMODULE vera/stats/store.js */
+// The diary on this device. STUB: Stream B writes it to the design below; until then nothing is opened or kept.
+//
+// THE LOCAL STORE
+// One IndexedDB database per account, "veraDiary:<name>", where <name> is a hash of the account's id:
+//   accountSession.auth()?.id (the main account's id, shared by its Stremio profiles), or the dxbi.syncAccount marker
+//   while Stremio's profile is still loading on a cold start. Never the session key: a new key must open the same
+//   diary. With neither, the "guest" database, which is deleted on sign-in.
+// Object stores (version 1, and no upgrade per viewer):
+//   lines   keyPath ["viewer", "id"], index "viewer". Rows are contract lines plus the device-only fields
+//   meta    key -> value:
+//             salt               the account's salt from the last answer ("" before the first one)
+//             cursor             the change cursor of the last pull
+//             viewer:<id>        { state, stateAt, deletedAt }: the Worker's record, and this device's own copy of
+//                                deletedAt, so a device offline past the prune can't send old lines again
+//             marker:<viewer>:<name>[:<device>]    import, opinion-copy and cutover markers
+//             open:<playbackId>  a session still playing, so a WebView restart can finish it
+//             alias:<from>       the viewer it was merged into
+//             rekey              { from, to } written before the lines are, so a kill halfway is finished at start
+//             outbox             queued operations: Delete all with its device time, hide, restore
+//             poster:<titleId>   the poster cache
+//
+// Two guards, not one:
+//   Local writes (recorder, opinions, applied pulls) check the account's identity and a reset generation, both read
+//   when the write starts and again inside the transaction's turn. Only the account-switch hook bumps the generation.
+//   So a write begun before sign-out can't land after signing back in, while turning Cloud sync off or changing the
+//   server (both bump the session epoch) never drops a recorder or opinion write.
+//   Network replies and queue sends check accountSession.isCurrent(snapshot): snapshot before the first await, check
+//   after each one. A reply from the old server is never applied.
+//
+// Account switch: the hooks are synchronous (vera/sync/session.js), so the hook bumps the generation, closes the
+//   connection and starts deleteDatabase without waiting. Close comes first, or the delete stays blocked. open() waits for
+//   a pending delete of the same name. Every connection also closes itself on "versionchange".
+// Startup sweep: a killed app can leave another account's database behind. After cloudSync's reconcileAccount(), and
+//   never before, delete every "veraDiary:" database but the current account's and the dxbi.syncAccount marker's.
+//   Names come from indexedDB.databases(), and from a small localStorage list (dxbi.diaryDbs) for WebViews without it:
+//   a name goes on the list before the database is opened and off it after the delete succeeds.
+// Field groups: patchSession writes only session fields and patchOpinion only opinion fields, each in one read-write
+//   transaction, so a late recorder flush can't erase an opinion given at the end of a video.
+// Deletes: a deleted row stays as a tombstone with its rawId, so a new server can be told about it.
+//
+// Eviction: this store is a cache that sync can refill, and must survive being emptied.
+//   Android WebView  no quota prompt, "best effort" storage: Chromium may evict the whole origin (localStorage's
+//                    neighbours included) when the disk is nearly full; Clear data removes it
+//   WKWebView        the app's own data store. Script-writable storage of a site can be removed under Safari's rules
+//                    after 7 days without use; an app-bound origin is not, a web origin should be assumed to be
+//   Electron         best effort as well, and kept with the user data folder
+//   navigator.storage.persist() may be asked where it exists; the answer changes nothing the code relies on.
+//   So: lines are sent as soon as the limits allow, a missing cursor means a full pull, and an evicted device-only line
+//   (18+, legacy or Cloud sync off) is lost.
+//
+// createDiaryStore(host, parts)
+//   open() -> Promise<boolean>              false: no IndexedDB, or it failed; the diary is off for this run
+//   get(viewer, id) -> Promise<line | null>
+//   lines(viewer) -> Promise<line[]>        tombstones included
+//   patchSession(viewer, rawId, fields) -> Promise<boolean>    false: refused by a guard, or the row is a tombstone
+//   patchOpinion(viewer, rawId, fields) -> Promise<boolean>
+//   apply(lines) -> Promise<number>         pulled lines, through veraDiaryMerge.mergeLines
+//   remove(viewer, ids) -> Promise<boolean> turns rows into tombstones
+//   removeBefore(viewer, deletedAt) -> Promise<number>
+//   rekey(from, to) -> Promise<void>
+//   rehash(salt) -> Promise<void>           every row under its new opaque id, old keys removed
+//   meta(key) -> Promise<any>, setMeta(key, value) -> Promise<boolean>
+//   reset() -> void                         the account-switch hook: synchronous
+//   sweep() -> Promise<void>                the startup sweep
+function createDiaryStore(_host, _parts) {
+  return {
+    async open() { return false; },
+    async get(_viewer, _id) { return null; },
+    async lines(_viewer) { return []; },
+    async patchSession(_viewer, _rawId, _fields) { return false; },
+    async patchOpinion(_viewer, _rawId, _fields) { return false; },
+    async apply(_lines) { return 0; },
+    async remove(_viewer, _ids) { return false; },
+    async removeBefore(_viewer, _deletedAt) { return 0; },
+    async rekey(_from, _to) {},
+    async rehash(_salt) {},
+    async meta(_key) { return null; },
+    async setMeta(_key, _value) { return false; },
+    reset() {},
+    async sweep() {},
+  };
+}
+/* VERA:END vera/stats/store */
+
 
   function redact(text) {
     const plain = Object.values(borrowedKeys()).reduce((value, key) => key?.v ? value.replaceAll(key.v, "[key]") : value,
@@ -23470,6 +23796,61 @@ function veraLogText(kind, code, details) {
       .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]")
       .replace(/\b[0-9a-f]{32,}\b/gi, (h) => (h.length === 40 ? h : "[key]")); // (40: torrent hashes stay)
   }
+
+/* VERA:BEGIN vera/stats/recorder */
+/* VERA:SUBMODULE vera/stats/meta-fetch.js */
+// The one queue every stats lookup goes through: the recorder's cast and year, re-classification, the import, series
+// merge, title facts, posters and TMDB ids. STUB: Stream B writes it; until then every lookup answers null at once.
+//
+// createStatsMetaFetch(host, parts)
+//   meta(type, id, { why, signal }) -> Promise<object | null>
+//     The title's full meta, or null (not found, failed, or refused by a limit). Never a library item or a player stub.
+//   json(url, { why, signal, headers }) -> Promise<object | null>
+//     Any other JSON the stats need (TMDB external_ids), under the same limits.
+//   budget(why) -> number      lookups `why` may still make now
+//   clear() -> void            account switch: drops what is waiting
+// why: "record" | "reclassify" | "import" | "series" | "facts" | "poster" | "tmdb"
+// Limits (veraDiaryContract.NUMBERS): META_AT_ONCE, META_PER_MINUTE, waits while Home or Search is loading,
+// RECLASSIFY_PER_LAUNCH, POSTER_LOOKUPS per page open, TMDB_IDS_PER_LIST. Two callers asking for one title share it.
+function createStatsMetaFetch(_host, _parts) {
+  return {
+    async meta(_type, _id, _options) { return null; },
+    async json(_url, _options) { return null; },
+    budget(_why) { return 0; },
+    clear() {},
+  };
+}
+
+/* VERA:SUBMODULE vera/stats/recorder.js */
+// Turns playback into diary lines. STUB: Stream B writes it, Stream B2 feeds it; until then it keeps nothing.
+//
+// createDiaryRecorder(host, parts). The first three are window.__dxbi methods too (PLUGIN_PLAYBACK_API.diagnostics).
+//   diaryStart({ playbackId, metaId, type, name, videoId, season, episode, viewer, veraAdult, streamMarked, streamStub })
+//     Playback was handed to a player. Saves the open session, so a WebView restart before the first tick can still
+//     build the line. viewer is the one it started for, never the current one later on. streamMarked is
+//     veraStreamAdultMarked's answer when the title's meta was ready; when it wasn't, streamStub is the stream's name,
+//     title and file name (STUB_CHARS) and the line waits as classPending.
+//   diaryProgress({ playbackId, timeMs, durationMs, playedMs })
+//     Ignored after that playbackId was closed.
+//   diaryClose({ playbackId, timeMs, durationMs, playedMs, ended, creditsAt, finished, resumed, streamMarked, retry })
+//     finished is veraFinished's answer. retry: a retry or quality switch, so the line stays open JOIN_MS for the next
+//     playbackId of the same video and viewer. resumed: restored after a WebView restart.
+//   flush() -> void
+//     Saves the open session on this device. Never uploads, never throws, and returns before it is saved.
+//   closeStale() -> Promise<void>
+//     At startup: closes open sessions older than JOIN_MS, by their last saved tick.
+// A line exists from MIN_WATCH_SECONDS on, joined time included. Nothing is recorded while Watch stats is off.
+// Answers are always undefined: nothing in playback may wait for the diary.
+function createDiaryRecorder(_host, _parts) {
+  return {
+    diaryStart(_session) {},
+    diaryProgress(_tick) {},
+    diaryClose(_end) {},
+    flush() {},
+    async closeStale() {},
+  };
+}
+/* VERA:END vera/stats/recorder */
 
   const report = {
     sentAt: 0,
@@ -23674,14 +24055,330 @@ function veraLogText(kind, code, details) {
     } : {}),
   };
 
+/* VERA:BEGIN vera/stats/sync */
+/* VERA:SUBMODULE vera/stats/queue.js */
+// What still has to reach the Worker: lines and operations. STUB: Stream B writes it; until then it is always empty.
+//
+// createDiaryQueue(host, parts). Backed by the store, so it survives a restart.
+//   add(viewer, ids) -> void                      lines to send; only "clean" ones are ever handed out
+//   addOp({ op, viewer, at?, to? }) -> void       deleteAll, hideViewer, restoreViewer or rekeyViewer; idempotent
+//   next() -> Promise<{ ops, lines } | null>      operations first, then at most UPLOAD_LINES lines, aliases applied
+//   settle(results) -> Promise<void>              the Worker's per-line answer: accepted leaves, rejected is not sent
+//                                                 again, full stays
+//   quotaFull() -> boolean
+//   retryAt() -> number                           backoff after a failed send; 0 when there is none
+//   clear() -> void                               account switch: dropped, never sent to another account
+function createDiaryQueue(_host, _parts) {
+  return {
+    add(_viewer, _ids) {},
+    addOp(_operation) {},
+    async next() { return null; },
+    async settle(_results) {},
+    quotaFull() { return false; },
+    retryAt() { return 0; },
+    clear() {},
+  };
+}
+
+/* VERA:SUBMODULE vera/stats/sync.js */
+// Talks to the Worker's /diary (API in contract.js). STUB: Stream B writes it; until then it makes no request.
+//
+// createDiarySync(host, parts). Requests go through host.workerTransport().post("/diary", …) with a session snapshot.
+//   run({ why }) -> Promise<boolean>              queued operations, uploads, then a pull until `more` is false
+//                                                 why: "start" | "video-end" | "timer" | "page" | "sync-on" | "server"
+//                                                 At most one upload every UPLOAD_EVERY_MS, except on "video-end"
+//   marker(viewer, name) -> Promise<number>       when it was set, 0 when it wasn't (server's, else this device's copy)
+//   mark(viewer, name) -> Promise<{ at, first }>  only this device's copy while Cloud sync is off
+//   state() -> { on, quotaFull, lastAt }          for the page
+// Called by vera/sync/cloud-sync.js through veraStats:
+//   viewersSeen(ids)       every viewer id present after each `viewers` merge, the first pull included
+//   viewersPurged(ids)     purgeDeleted's `sure` ids, after its early returns
+//   viewersMerged(aliases) { from: to } when profiles merge
+//   endpointChanged()      migrateForEndpoint: forget the cursor, re-hash, send again
+//   syncToggled(on)        Cloud sync switched
+//   accountReady()         after reconcileAccount(): the sweep and the first run may start
+//   reset()                account switch: synchronous
+function createDiarySync(_host, _parts) {
+  return {
+    async run(_options) { return false; },
+    async marker(_viewer, _name) { return 0; },
+    async mark(_viewer, _name) { return { at: 0, first: false }; },
+    state() { return { on: false, quotaFull: false, lastAt: 0 }; },
+    viewersSeen(_ids) {},
+    viewersPurged(_ids) {},
+    viewersMerged(_aliases) {},
+    endpointChanged() {},
+    syncToggled(_on) {},
+    accountReady() {},
+    reset() {},
+  };
+}
+/* VERA:END vera/stats/sync */
+
   // ---------------------------------------------------------------------------
   // Watch stats: real viewing time, counted while a video is actually playing
   // ---------------------------------------------------------------------------
+
+/* VERA:BEGIN vera/stats/engine */
+/* VERA:SUBMODULE vera/stats/series-merge.js */
+// Split series, the pure rule: a JS port of tv/app/src/main/java/com/notdxbi/dxbi/tv/ranking/VeraSeriesMerge.kt
+// (SeriesMergeSpec.lean). STUB: Stream S writes it; until then no show is a split of another.
+//
+//   showOf(meta, id) -> { id, name, startYear, eps: [{ id, season, episode, day, title }] }
+//   judge(split, parent) -> verdict | null
+//     { splitId, parentId, season, videoId, map: { splitVideoId: parentVideoId } }: the split is one of the parent's
+//     seasons. null: they are two shows, or there isn't enough to tell.
+//   isParentCandidate(splitName, splitYear, parentName, parentYear) -> boolean
+//   shortQueries(name, max = 2) -> string[]     names to search the parent by
+//   parentVideoFor(verdict, videoId) -> string
+// The answers must equal the Kotlin rule's on the shared fixtures. Lines are never rewritten: a merge is read-time only.
+const veraSeriesMerge = Object.freeze({
+  showOf(_meta, id) { return { id, name: "", startYear: null, eps: [] }; },
+  judge(_split, _parent) { return null; },
+  isParentCandidate(_splitName, _splitYear, _parentName, _parentYear) { return false; },
+  shortQueries(_name, _max) { return []; },
+  parentVideoFor(_verdict, videoId) { return videoId; },
+});
+
+/* VERA:SUBMODULE vera/stats/series-merge-client.js */
+// Finds and remembers which shows are splits, as VeraSeriesMergeClient.kt does on the phone. STUB: Stream S writes it.
+//
+// createSeriesMergeClient(host, parts)
+//   known(id) -> verdict | null | undefined
+//     From memory only, never waits. null: known not to be a split. undefined: not looked at yet.
+//   resolve(titles: [{ id, name, year }]) -> Promise<Map<id, verdict | null>>
+//     Looks up what is missing through parts.metaFetch (why "series"). A title it couldn't check is left out of the map.
+//   load() -> Promise<void>     this account's saved verdicts
+//   clear() -> void             account switch
+function createSeriesMergeClient(_host, _parts) {
+  return {
+    known(_id) { return undefined; },
+    async resolve(_titles) { return new Map(); },
+    async load() {},
+    clear() {},
+  };
+}
+
+/* VERA:SUBMODULE vera/stats/import.js */
+// "Before Vera": estimated lines from the viewer's Stremio library, once per viewer. STUB: Stream D writes it; until
+// then nothing is read or imported.
+//
+// createStatsImport(host, parts)
+//   importTitles() -> Promise<{ added, done }>
+//     The current viewer, at most IMPORT_TITLES a run, carried on at the next launch. It reads viewerLibrary.raw(uid):
+//     with Stremio profiles on, only with a stremioId; without, raw() narrowed by viewerLibrary.mine(id). It starts
+//     only once Stremio's library has finished loading (veraSearch's librarySince / libraryOnItsWay), so an empty cold
+//     start never writes the marker. A bare library item has no class: "legacy" and classPending until a full meta says.
+//     It never writes over a row tombstone.
+//   banner(viewer) -> Promise<{ titles } | null>      null: nothing imported, or removed
+//   remove(viewer) -> Promise<boolean>                the estimated lines go; the marker stays
+//   legacyLines(viewer, days) -> line[]
+//     The old per-title totals (statsShare) as estimated lines, made while reading and never stored. Ids with a row
+//     tombstone are left out.
+//   reset() -> void                                   account switch
+function createStatsImport(_host, _parts) {
+  return {
+    async importTitles() { return { added: 0, done: false }; },
+    async banner(_viewer) { return null; },
+    async remove(_viewer) { return false; },
+    legacyLines(_viewer, _days) { return []; },
+    reset() {},
+  };
+}
+
+/* VERA:SUBMODULE vera/stats/lists.js */
+// The lists behind a tap: an actor's titles you haven't seen, a decade's best films. STUB: Stream L writes it.
+//
+// createStatsLists(host, parts)
+//   actorTitles({ id, name }, seen: Set<titleId>) -> Promise<{ items, noKey? }>
+//     TMDB person credits as IMDb titles, at most TMDB_IDS_PER_LIST looked up. noKey: there is no TMDB key, so the page
+//     hides the link. TMDB's adult: true credits are dropped while 18+ is off.
+//   decadeTitles(decade, seen: Set<titleId>) -> Promise<{ items }>       from the catalog Worker
+//   genreLink(genre) -> { type, genre } | null                           what Browse opens with
+// items: [{ id, type, name, year }], not yet filtered for the viewer: vera/stats/api.js does that on every target.
+function createStatsLists(_host, _parts) {
+  return {
+    async actorTitles(_person, _seen) { return { items: [] }; },
+    async decadeTitles(_decade, _seen) { return { items: [] }; },
+    genreLink(_genre) { return null; },
+  };
+}
+
+/* VERA:SUBMODULE vera/stats/summary.js */
+// The numbers on the Stats tab. Pure: no network, no store, no clock of its own. STUB: Stream C writes it.
+//
+// createStatsSummary(host, parts)
+//   build(input) -> model | null        null until it is written
+//   dropped(input) -> [{ id, type, name, last }]
+//     Films whose latest line gave up (unfinished, not resumed in GAVE_UP_MS), and shows with aired episodes left and
+//     no line for DROPPED_MS.
+// input, shared with history.js and story.js:
+//   lines        this viewer's lines, tombstones out, already filtered (Kids, hidden titles, statsHidden, 18+ off):
+//                filtering happens before anything is counted
+//   legacyDays   { "YYYY-MM-DD": seconds } per device, for days before that device's cutover only
+//   aired        { showId: aired episode count }
+//   series       (titleId) -> verdict | null, vera/stats/series-merge-client.js
+//   deletedAt    nothing dated before it counts
+//   now, year, weekStart
+// The model's shape follows statsV3 in contract.js, which is a DRAFT until the mockups are approved.
+function createStatsSummary(_host, _parts) {
+  return {
+    build(_input) { return null; },
+    dropped(_input) { return []; },
+  };
+}
+
+/* VERA:SUBMODULE vera/stats/history.js */
+// The History tab: lines grouped by title and day, newest first. Pure. STUB: Stream C writes it.
+//
+// createStatsHistory(host, parts)
+//   build(input, { page }) -> { rows, more } | null     HISTORY_ROWS a page; input as in vera/stats/summary.js
+//     rows: [{ id, type, name, day, lines }]            DRAFT until the mockups are approved. id is the title's id (the
+//     merged show's for a split series), so phone.veraKeep can judge the row; each line keeps its own id for edits.
+function createStatsHistory(_host, _parts) {
+  return {
+    build(_input, _options) { return null; },
+  };
+}
+
+/* VERA:SUBMODULE vera/stats/story.js */
+// The December story. Pure. STUB: Stream C writes it.
+//
+// createStatsStory(host, parts)
+//   build(input, year) -> { year, ready, slides } | null     input as in vera/stats/summary.js
+//     ready: at least STORY_MIN_WATCHES that year and today is between STORY_FROM and STORY_TO.
+//     slides are a DRAFT until the mockups are approved.
+function createStatsStory(_host, _parts) {
+  return {
+    build(_input, _year) { return null; },
+  };
+}
+/* VERA:END vera/stats/engine */
 
   function dayKey(date) {
     const d = date || new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
+
+/* VERA:BEGIN vera/stats/api */
+/* VERA:SUBMODULE vera/stats/opinions.js */
+// Mirrors likes and dislikes into the diary. STUB: Stream I writes it; nothing registers the listener yet.
+//
+// createStatsOpinions(host, parts)
+//   rated({ viewer, title: { id, type, name }, kind, rating, stamp }) -> void
+//     veraSearch.setRatingListener's listener: called after vera/reco/signals.js saved a change. rating is what the title
+//     has now ("like", "dislike" or "") and is what the diary gets; kind is only what was pressed. Goes on the title's
+//     latest line, or on an opinion-only line. Nothing is written when the diary already says so, or while Watch stats
+//     is off. The stamp is veraDiaryContract.nextOpinionAt's.
+//   set({ viewer, id, type, kind }) -> Promise<{ ok, reason? }>
+//     A change made in History: through veraSearch.noteForYouSignal, and straight to the diary for an opinion the 60-day
+//     signal has forgotten. Only "tt…" ids can have one.
+//   moveFrom(viewer, line) -> Promise<void>
+//     The line carrying a title's opinion is being deleted: it moves to the line before, or to an opinion-only line that
+//     keeps the title's class.
+//   copyOnce(viewer) -> Promise<void>
+//     The first launch: opinions still in the signal become opinion-only lines, once per viewer (MARKERS.OPINIONS).
+function createStatsOpinions(_host, _parts) {
+  return {
+    rated(_change) {},
+    async set(_change) { return { ok: false, reason: "off" }; },
+    async moveFrom(_viewer, _line) {},
+    async copyOnce(_viewer) {},
+  };
+}
+
+/* VERA:SUBMODULE vera/stats/api.js */
+// veraStats: the watch diary's one object, on every target (TV2 and Windows call it directly, the phones through the
+// one-line phone.stats… wrappers in phone-bridge.js). STUB: Stream I writes the answers.
+//
+// Every module gets the same (host, parts): host is the plugin's globals (STATS_WIRING in manifest.mjs), parts the other
+// modules, filled in before any of them is called. So a module may use parts.x in a method, never while it is created.
+//
+// Answers are null until they are written, which the pages read as "nothing to show". Their shapes are in contract.js.
+// Every method that answers titles filters them for the current viewer itself (restrict.verdict; null is "no" for a
+// Kids viewer), because TV2 and Windows never pass through VERA_LISTS.
+function createVeraStats(host) {
+  const parts = {};
+  parts.store = createDiaryStore(host, parts);
+  parts.metaFetch = createStatsMetaFetch(host, parts);
+  parts.recorder = createDiaryRecorder(host, parts);
+  parts.queue = createDiaryQueue(host, parts);
+  parts.sync = createDiarySync(host, parts);
+  parts.series = createSeriesMergeClient(host, parts);
+  parts.imports = createStatsImport(host, parts);
+  parts.lists = createStatsLists(host, parts);
+  parts.summary = createStatsSummary(host, parts);
+  parts.history = createStatsHistory(host, parts);
+  parts.story = createStatsStory(host, parts);
+  parts.opinions = createStatsOpinions(host, parts);
+  const off = () => ({ ok: false, reason: "off" });
+
+  return {
+    // Answers
+    async statsV3(_options) { return null; },
+    async statsHistory(_options) { return null; },
+    async statsStory(_options) { return null; },
+    async statsActorTitles(_person) { return null; },
+    async statsDecadeTitles(_options) { return null; },
+    // Edits, all for the current viewer: { ok, reason? }
+    async statsDeleteLine(_line) { return off(); },
+    async statsSetOpinion(_change) { return off(); },
+    async statsHide(_change) { return off(); },
+    async statsDeleteAll() { return off(); },
+    async statsRemoveImport() { return off(); },
+    // The recorder's input (window.__dxbi.diaryStart …), and the save stats.flush() starts with
+    diaryStart(session) { parts.recorder.diaryStart(session); },
+    diaryProgress(tick) { parts.recorder.diaryProgress(tick); },
+    diaryClose(end) { parts.recorder.diaryClose(end); },
+    flushDiary() { parts.recorder.flush(); },
+    // From vera/sync/cloud-sync.js
+    viewersSeen(ids) { parts.sync.viewersSeen(ids); },
+    viewersPurged(ids) { parts.sync.viewersPurged(ids); },
+    viewersMerged(aliases) { parts.sync.viewersMerged(aliases); },
+    endpointChanged() { parts.sync.endpointChanged(); },
+    syncToggled(on) { parts.sync.syncToggled(on); },
+    accountReady() { parts.sync.accountReady(); },
+    // The account-switch hook: synchronous. What is queued goes before the store closes
+    accountSwitched() {
+      parts.queue.clear();
+      parts.metaFetch.clear();
+      parts.sync.reset();
+      parts.imports.reset();
+      parts.series.clear();
+      parts.store.reset();
+    },
+  };
+}
+
+const veraStats = createVeraStats({
+  accountSession: () => accountSession,
+  workerTransport: () => workerTransport,
+  cloudSync: () => cloudSync,
+  settings: () => settings,
+  storage: () => store,
+  viewers: () => viewers,
+  restrict: () => restrict,
+  viewerLibrary: () => viewerLibrary,
+  libraryOwner: () => veraLibraryOwner(),
+  stremio: () => veraStremio,
+  stats: () => stats,
+  search: () => veraSearch,
+  signals: () => veraSignals,
+  watch: () => veraWatch,
+  catalog: () => veraCatalog,
+  tmdbKey: () => apiKey("tmdbKey"),
+  adultTitleClass: (meta) => veraAdultTitleClass(meta),
+  adultStored: (title, marked) => veraAdultStored(title, marked),
+  streamAdultMarked: (stream, meta) => veraStreamAdultMarked(stream, meta),
+  fetch: (url, init) => fetch(url, init),
+  indexedDB: () => (typeof indexedDB === "undefined" ? null : indexedDB),
+  localStorage: () => (typeof localStorage === "undefined" ? null : localStorage),
+  now: () => Date.now(),
+  dayKey: (date) => dayKey(date),
+  log: (...args) => log(...args),
+});
+accountSession.onAccountSwitch("diary", () => veraStats.accountSwitched());
+/* VERA:END vera/stats/api */
 
   /* VERA:BEGIN vera/stats/legacy.js */
   function hoursText(sec) {
@@ -23837,6 +24534,10 @@ function veraLogText(kind, code, details) {
         this.load();
       }
     },
+
+    // Vera: a deleted viewer's stats must not come back from what is still in memory. Stub: does nothing yet, and nothing
+    // calls it
+    veraForget(_viewerId) {},
 
     // Vera: this device's id for its shared copy (never synced: each device has its own)
     device() {
@@ -27207,6 +27908,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
                           store.set(`stats:${viewer.id}`, null);
                           store.set(`playback:${viewer.id}`, null);
                           store.set(`hidden:${viewer.id}`, null);
+                          store.set(`statsHidden:${viewer.id}`, null);
                           if (store.get(`avatarPhoto:${viewer.id}`, null)) store.set(`avatarPhoto:${viewer.id}`, null);
                         }
                         cEntry.close(false);
@@ -55278,6 +55980,7 @@ const veraSearchLibrary = {
     // Recommendations, taste, More like this and Moods live in vera/reco/*; the calls the app makes
     // on veraSearch are handed on to them. Moods are phone and TV only (the desktop build strips them).
     noteForYouSignal(...a) { return veraSignals.noteForYouSignal(...a); },
+    setRatingListener(...a) { return veraSignals.setRatingListener(...a); },
     flushForYouSignals(...a) { return veraSignals.flushForYouSignals(...a); },
     clearSignalShares(...a) { return veraSignals.clearSignalShares(...a); },
     forYouSignalsFor(...a) { return veraSignals.forYouSignalsFor(...a); },
@@ -58565,6 +59268,10 @@ function createSignalStore(deps = {}) {
   const veraTaste = deps.taste;
   const veraWatch = deps.watch;
   return {
+    // fn({ viewer, title, kind, rating, stamp }), called after a like or dislike is saved (vera/stats/opinions.js).
+    // Stub: nothing sets one, and it isn't called yet
+    setRatingListener(_fn) {},
+
     SIGNAL_TTL: 60 * 86400000,
     SIGNAL_MAX: 400,
     SIGNAL_SHARE_MAX: 100,
@@ -67403,6 +68110,17 @@ function createMoods(deps = {}) {
           series: x.series,
         };
       },
+      // Vera: the diary's answers and edits, one line each (vera/stats/api.js, on every target)
+      statsV3: (opts) => veraStats.statsV3(opts),
+      statsHistory: (opts) => veraStats.statsHistory(opts),
+      statsStory: (opts) => veraStats.statsStory(opts),
+      statsActorTitles: (opts) => veraStats.statsActorTitles(opts),
+      statsDecadeTitles: (opts) => veraStats.statsDecadeTitles(opts),
+      statsDeleteLine: (opts) => veraStats.statsDeleteLine(opts),
+      statsSetOpinion: (opts) => veraStats.statsSetOpinion(opts),
+      statsHide: (opts) => veraStats.statsHide(opts),
+      statsDeleteAll: () => veraStats.statsDeleteAll(),
+      statsRemoveImport: () => veraStats.statsRemoveImport(),
 /* VERA:END vera/stats/phone-bridge.js */
       // The cast with their photos: TMDB's (with a TMDB key in Vera settings), and Wikipedia's for anyone
       // TMDB has none of, or for everyone without a key. [names]: the title's cast and directors as Stremio
@@ -69751,6 +70469,10 @@ function createMoods(deps = {}) {
     closeParty: () => watchParty.closePanel(),
     findStream: (media, stillWanted, opts) => watchParty.findStream(media, stillWanted, opts),
     quickPlayNext: () => quickPlay.next(),
+    // Vera: the watch diary's input (vera/stats/recorder.js)
+    diaryStart: (session) => veraStats.diaryStart(session),
+    diaryProgress: (tick) => veraStats.diaryProgress(tick),
+    diaryClose: (end) => veraStats.diaryClose(end),
     ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "desktop" ? { // (phone and TV: dxbi-tv.js calls these)
     // Vera: how the phone's player closed (dxbi-tv.js): kept for next time, or forgotten (section 24)
     veraPlayed: (played, failed, opts) => { try { stats.flush(); } catch (_) { /* no stats here */ } return veraLast.closed(!!played, !!failed, opts); }, // (and the stats it counted go to the profile's other devices now: section 17b)

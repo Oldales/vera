@@ -19,6 +19,17 @@ import { createEngineViews, loadable, projectAddonsSnapshot } from "./views.js";
     "phone.veraNewForYou": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
     "phone.veraMoodRows": async (r, keep) => (r && Array.isArray(r.rows) ? Object.assign({}, r, { rows: (await Promise.all(r.rows.map(async (row) => Object.assign({}, row, { items: await keep(row.items || []) })))).filter((row) => row.items.length) }) : r),
     "phone.veraMoodSeeds": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
+    // Drafts until the stats pages are designed. Only arrays of titles: a person or a genre has no title id, so keep()
+    // would drop every one
+    "phone.statsV3": async (r, keep) => {
+      if (!r) return r;
+      const out = Object.assign({}, r);
+      for (const key of ["topTitles", "liked", "dropped"]) if (Array.isArray(r[key])) out[key] = await keep(r[key]);
+      return out;
+    },
+    "phone.statsHistory": async (r, keep) => (r && Array.isArray(r.rows) ? Object.assign({}, r, { rows: await keep(r.rows) }) : r),
+    "phone.statsActorTitles": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
+    "phone.statsDecadeTitles": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
   };
 
 export function createEngineRpc({
