@@ -2451,7 +2451,7 @@ test('REV 90 (Bundle C): Desktop/TV & Sync Core profile-isolation parity (struct
 
   // Runtime check: stats.flush() veraUnshared fast-path pins statsShare to originating viewer even after viewers.current() switches
   const statsStart = builtPlugin.indexOf('  const stats = {');
-  const statsEnd = builtPlugin.indexOf('\n  // Stremio\'s own record of what you\'ve watched', statsStart);
+  const statsEnd = builtPlugin.indexOf('\n/* VERA:END vera/stats/legacy.js */', statsStart);
   assert.ok(statsStart > 0 && statsEnd > statsStart, 'located stats block in built plugin');
   const storeMap = {};
   let curViewer = 'A';

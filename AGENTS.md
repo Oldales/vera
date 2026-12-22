@@ -12,7 +12,7 @@ the visual rules in [DESIGN.md](DESIGN.md). When a feature ships, update [README
 |---|---|
 | `dxbi.plugin.js` | The shared plugin (Home, title pages, picker, sync, settings). Mixes dx.bi code with `VERA:BEGIN..END` blocks synced from `vera/` |
 | `dxbi.theme.css` | Desktop and TV theme; bundled into the plugin by `node tools/bundle-theme.mjs` |
-| `vera/` | Vera's modules: `ai`, `bridge`, `core`, `desktop`, `party`, `phone`, `picker`, `playback`, `profiles`, `reco`, `search`, `sync`, `tv2`, plus `proofs/` (Lean 4) and `test/` |
+| `vera/` | Vera's modules: `ai`, `bridge`, `core`, `desktop`, `party`, `phone`, `picker`, `playback`, `profiles`, `reco`, `search`, `stats`, `sync`, `tv2`, plus `proofs/` (Lean 4) and `test/` |
 | `tv/` | One Gradle project for the phone app (`mobile` flavor) and the TV app (`tv` flavor), Kotlin + Compose + Media3 |
 | `app/` | Windows app: Electron + mpv |
 | `ios/` | iPhone / iPad app: SwiftUI + MPVKit |
@@ -26,7 +26,7 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
 
 ## Module sync and bundles
 
-- After editing anything under `vera/{ai,bridge,core,desktop,party,phone,picker,playback,profiles,reco,search,sync,tv2}/`,
+- After editing anything under `vera/{ai,bridge,core,desktop,party,phone,picker,playback,profiles,reco,search,stats,sync,tv2}/`,
   run `node vera/sync-modules.mjs`. It copies the modules into `dxbi.plugin.js`,
   `tools/profile-sync/{worker.js,schema.sql}`, `tv/app/src/main/assets/dxbi-tv.js` and
   `tv/app/src/mobile/assets/dxbi-engine.js`. `--check` verifies without writing.
