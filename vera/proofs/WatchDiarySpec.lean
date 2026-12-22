@@ -1,0 +1,1588 @@
+/-
+  Vera Watch Diary Specification (Lean 4).
+  The rules of the stats diary, as `vera/stats/merge.js` (Worker and plugin), the recorder, the store, the sync queue
+  and the stats engine implement them. Every definition is executable, so a fixture test can name the theorem it checks.
+
+  1. Order: two copies of a field group are compared by a list of numbers, so no tie is left open.
+  2. Merge: a row is three registers (session, opinion, delete stamp) plus the viewer's `wiped` (Delete all). Merging
+     takes the later of each register; `norm` strips what a delete covers. The result depends only on which writes
+     arrived, never on their order, repeats or lateness.
+  3. Why one `deleted` flag is not enough: counterexamples to the simpler row.
+  4. Server time: `toServer` / `toDevice`, which clocks can and can't decide, what the network delay can.
+  5. Delete all: offline, late lines, the device's own copy, the 120-day prune.
+  6. Pulls use `seq`, merges use edit times.
+  7. Recorder: ticks -> sessions -> lines (10-minute retry, 5-minute rule, viewer of the playback, switch off).
+  8. Finished (`veraFinished`), gave up, dropped.
+  9. Opinions: `note`, the title's newest opinion, moving an opinion off a deleted line.
+  10. Overlap: one video on two devices at once is counted once.
+  11. Old stats: the cutover day, old titles, estimated lines and their tombstones.
+  12. Filters come before counting.
+  13. Upload queue: answers other than 2xx, refused lines, Cloud sync turned back on.
+
+  Ids, titles, videos, viewers and devices are numbers here; the JS compares strings the same way (one total order).
+
+  Check with:
+    lean vera/proofs/WatchDiarySpec.lean
+-/
+
+namespace Vera.WatchDiary
+
+-- ---------------------------------------------------------------------------
+-- 1. Order
+-- ---------------------------------------------------------------------------
+
+/-- Compare field by field; the first difference decides. -/
+def lexLe : List Nat → List Nat → Bool
+  | [], _ => true
+  | _ :: _, [] => false
+  | a :: as, b :: bs => decide (a < b) || (a == b && lexLe as bs)
+
+theorem lexLe_refl : ∀ a, lexLe a a = true
+  | [] => rfl
+  | a :: as => by simp [lexLe, lexLe_refl as]
+
+theorem lexLe_total : ∀ a b, lexLe a b = true ∨ lexLe b a = true
+  | [], _ => Or.inl rfl
+  | _ :: _, [] => Or.inr rfl
+  | a :: as, b :: bs => by
+    simp only [lexLe, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+    rcases Nat.lt_trichotomy a b with h | h | h
+    · exact Or.inl (Or.inl h)
+    · rcases lexLe_total as bs with h' | h'
+      · exact Or.inl (Or.inr ⟨h, h'⟩)
+      · exact Or.inr (Or.inr ⟨h.symm, h'⟩)
+    · exact Or.inr (Or.inl h)
+
+theorem lexLe_antisymm : ∀ a b, lexLe a b = true → lexLe b a = true → a = b
+  | [], [], _, _ => rfl
+  | [], _ :: _, _, h => by simp [lexLe] at h
+  | _ :: _, [], h, _ => by simp [lexLe] at h
+  | a :: as, b :: bs, h1, h2 => by
+    simp only [lexLe, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h1 h2
+    rcases h1 with h1 | ⟨h1, h1'⟩ <;> rcases h2 with h2 | ⟨h2, h2'⟩
+    · omega
+    · omega
+    · omega
+    · rw [h1, lexLe_antisymm as bs h1' h2']
+
+theorem lexLe_trans : ∀ a b c, lexLe a b = true → lexLe b c = true → lexLe a c = true
+  | [], _, _, _, _ => rfl
+  | _ :: _, [], _, h, _ => by simp [lexLe] at h
+  | _ :: _, _ :: _, [], _, h => by simp [lexLe] at h
+  | a :: as, b :: bs, c :: cs, h1, h2 => by
+    simp only [lexLe, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at *
+    rcases h1 with h1 | ⟨h1, h1'⟩ <;> rcases h2 with h2 | ⟨h2, h2'⟩
+    · exact Or.inl (by omega)
+    · exact Or.inl (by omega)
+    · exact Or.inl (by omega)
+    · exact Or.inr ⟨by omega, lexLe_trans as bs cs h1' h2'⟩
+
+/-- A field group's sort key. `inj`: the key holds every field, so equal keys are equal values. -/
+class Keyed (α : Type) where
+  key : α → List Nat
+  inj : ∀ a b, key a = key b → a = b
+
+open Keyed (key)
+
+def le [Keyed α] (a b : α) : Bool := lexLe (key a) (key b)
+
+/-- The later of two values. -/
+def pick [Keyed α] (a b : α) : α := if le a b then b else a
+
+theorem le_refl [Keyed α] (a : α) : le a a = true := lexLe_refl _
+theorem le_total [Keyed α] (a b : α) : le a b = true ∨ le b a = true := lexLe_total _ _
+theorem le_antisymm [Keyed α] {a b : α} (h1 : le a b = true) (h2 : le b a = true) : a = b :=
+  Keyed.inj a b (lexLe_antisymm _ _ h1 h2)
+theorem le_trans [Keyed α] {a b c : α} (h1 : le a b = true) (h2 : le b c = true) : le a c = true :=
+  lexLe_trans _ _ _ h1 h2
+
+theorem pick_idem [Keyed α] (a : α) : pick a a = a := by simp [pick]
+
+theorem pick_comm [Keyed α] (a b : α) : pick a b = pick b a := by
+  unfold pick
+  by_cases h1 : le a b = true <;> by_cases h2 : le b a = true
+  · rw [le_antisymm h1 h2]
+  · simp [h1, h2]
+  · simp [h1, h2]
+  · exact absurd (le_total a b) (by simp [h1, h2])
+
+theorem pick_assoc [Keyed α] (a b c : α) : pick (pick a b) c = pick a (pick b c) := by
+  unfold pick
+  by_cases h1 : le a b = true <;> by_cases h2 : le b c = true
+  · simp [h1, h2, le_trans h1 h2]
+  · simp [h1, h2]
+  · simp [h1, h2]
+  · have hba : le b a = true := (le_total a b).resolve_left h1
+    have hcb : le c b = true := (le_total b c).resolve_left h2
+    by_cases h3 : le a c = true
+    · exact absurd (le_trans h3 hcb) h1
+    · simp [h1, h2, h3]
+
+/-- A missing register loses to any value. -/
+def joinReg [Keyed α] : Option α → Option α → Option α
+  | none, y => y
+  | x, none => x
+  | some a, some b => some (pick a b)
+
+theorem joinReg_none [Keyed α] (x : Option α) : joinReg x none = x := by cases x <;> rfl
+theorem joinReg_idem [Keyed α] (x : Option α) : joinReg x x = x := by
+  cases x <;> simp [joinReg, pick_idem]
+theorem joinReg_comm [Keyed α] (x y : Option α) : joinReg x y = joinReg y x := by
+  cases x <;> cases y <;> simp [joinReg, pick_comm]
+theorem joinReg_assoc [Keyed α] (x y z : Option α) : joinReg (joinReg x y) z = joinReg x (joinReg y z) := by
+  cases x <;> cases y <;> cases z <;> simp [joinReg, pick_assoc]
+
+-- ---------------------------------------------------------------------------
+-- 2. The row and its merge
+-- ---------------------------------------------------------------------------
+
+/-- Session fields. Ties on `editedAt` go to the device id; the same device writing twice in one millisecond keeps
+    the later end, then the longer play (the other fields follow, so nothing is left open). -/
+structure Sess where
+  editedAt : Nat
+  dev : Nat
+  stop : Nat
+  secs : Nat
+  finished : Bool
+  info : Nat          -- name, cast, year ...: one canonical text
+  deriving DecidableEq, Repr
+
+instance : Keyed Sess where
+  key s := [s.editedAt, s.dev, s.stop, s.secs, s.finished.toNat, s.info]
+  inj a b h := by
+    cases a; cases b
+    simp only [List.cons.injEq, and_true] at h
+    obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+    simp only [Sess.mk.injEq]
+    refine ⟨h1, h2, h3, h4, ?_, h6⟩
+    revert h5
+    rename_i f1 _ _ _ _ _ f2 _
+    cases f1 <;> cases f2 <;> simp
+
+inductive Rating where
+  | dislike
+  | like
+  | clear
+  deriving DecidableEq, Repr
+
+def Rating.rank : Rating → Nat
+  | .dislike => 0
+  | .like => 1
+  | .clear => 2
+
+/-- Opinion fields. A tie on `at_` goes to a clear, then the device id, then the rating itself. -/
+structure Op where
+  at_ : Nat
+  rating : Rating
+  dev : Nat
+  deriving DecidableEq, Repr
+
+instance : Keyed Op where
+  key o := [o.at_, (o.rating == .clear).toNat, o.dev, o.rating.rank]
+  inj a b h := by
+    obtain ⟨t1, r1, d1⟩ := a
+    obtain ⟨t2, r2, d2⟩ := b
+    simp only [List.cons.injEq, and_true] at h
+    obtain ⟨h1, _, h3, h4⟩ := h
+    subst h1; subst h3
+    cases r1 <;> cases r2 <;> simp [Rating.rank] at h4 ⊢
+
+/-- A stamp: the later one. -/
+instance : Keyed Nat where
+  key n := [n]
+  inj a b h := by simpa using h
+
+/-- One row as the server and the devices hold it. `del`: when this row was deleted (never forgotten, also when an
+    opinion brings the row back). `wiped`: the viewer's `deletedAt`. -/
+structure Cell where
+  sess : Option Sess
+  op : Option Op
+  del : Option Nat
+  wiped : Option Nat
+  deriving DecidableEq, Repr
+
+def empty : Cell := ⟨none, none, none, none⟩
+
+/-- Register by register: `merge.js`. -/
+def join (a b : Cell) : Cell :=
+  ⟨joinReg a.sess b.sess, joinReg a.op b.op, joinReg a.del b.del, joinReg a.wiped b.wiped⟩
+
+theorem join_empty (a : Cell) : join a empty = a := by simp [join, empty, joinReg_none]
+theorem empty_join (a : Cell) : join empty a = a := by simp [join, empty, joinReg]
+theorem join_idem (a : Cell) : join a a = a := by simp [join, joinReg_idem]
+theorem join_comm (a b : Cell) : join a b = join b a := by
+  simp [join, joinReg_comm a.sess, joinReg_comm a.op, joinReg_comm a.del, joinReg_comm a.wiped]
+theorem join_assoc (a b c : Cell) : join (join a b) c = join a (join b c) := by
+  simp [join, joinReg_assoc]
+
+/-- Strictly after a stamp (no stamp: always). -/
+def after : Option Nat → Nat → Bool
+  | none, _ => true
+  | some d, t => decide (d < t)
+
+/-- What a delete covers is stripped. Session fields go for good with the row's delete, and with a Delete all at or
+    after the row's `start`; the opinion goes unless it is newer than both. `start` is the row's own, fixed when the
+    row is first accepted. -/
+def norm (start : Nat) (c : Cell) : Cell :=
+  { c with
+    sess := if c.del.isNone && after c.wiped start then c.sess else none
+    op := c.op.filter fun o => after c.del o.at_ && after c.wiped o.at_ }
+
+theorem after_joinReg (x y : Option Nat) (t : Nat) : after (joinReg x y) t = (after x t && after y t) := by
+  cases x <;> cases y <;> simp only [joinReg, after, Bool.true_and, Bool.and_true]
+  rename_i a b
+  simp only [pick, le, key, lexLe, Bool.and_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq]
+  rw [Bool.eq_iff_iff]
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  split <;> omega
+
+theorem isNone_joinReg [Keyed α] (x y : Option α) : (joinReg x y).isNone = (x.isNone && y.isNone) := by
+  cases x <;> cases y <;> rfl
+
+theorem le_at {o p : Op} (h : le o p = true) : o.at_ ≤ p.at_ := by
+  simp only [le, key, lexLe, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
+  rcases h with h | h <;> omega
+
+theorem after_mono {d : Option Nat} {t u : Nat} (h : t ≤ u) (ha : after d t = true) : after d u = true := by
+  cases d with
+  | none => rfl
+  | some d => simp only [after, decide_eq_true_eq] at *; omega
+
+/-- Dropping a covered opinion early never changes what a later merge keeps. -/
+theorem filter_joinReg (ga gb : Op → Bool) (up : ∀ o p, le o p = true → ga o = true → ga p = true)
+    (x y : Option Op) :
+    (joinReg (x.filter ga) y).filter (fun o => ga o && gb o) = (joinReg x y).filter (fun o => ga o && gb o) := by
+  cases x with
+  | none => rfl
+  | some a =>
+    cases hga : ga a with
+    | true => simp [Option.filter, hga]
+    | false =>
+      cases y with
+      | none => simp [Option.filter, hga, joinReg]
+      | some b =>
+        simp only [Option.filter, hga, joinReg, pick]
+        by_cases h : le a b = true
+        · simp [h]
+        · have hba : le b a = true := (le_total a b).resolve_left h
+          have hgb : ga b = false := by
+            cases hb : ga b with
+            | false => rfl
+            | true => rw [up b a hba hb] at hga; cases hga
+          simp [h, hga, hgb]
+
+/-- Stripping first or merging first gives the same row. -/
+theorem norm_join (start : Nat) (a b : Cell) : norm start (join (norm start a) b) = norm start (join a b) := by
+  obtain ⟨s1, o1, d1, w1⟩ := a
+  obtain ⟨s2, o2, d2, w2⟩ := b
+  simp only [norm, join, isNone_joinReg, after_joinReg, Cell.mk.injEq, and_true]
+  constructor
+  · cases h1 : (d1.isNone && after w1 start) with
+    | true => simp
+    | false =>
+      have hz : (d1.isNone && d2.isNone && (after w1 start && after w2 start)) = false := by
+        cases hd : d1.isNone <;> cases hw : after w1 start <;> simp_all
+      simp [hz]
+  · have key := filter_joinReg (fun o => after d1 o.at_ && after w1 o.at_)
+      (fun o => after d2 o.at_ && after w2 o.at_)
+      (fun o p h hg => by
+        simp only [Bool.and_eq_true] at hg ⊢
+        exact ⟨after_mono (le_at h) hg.1, after_mono (le_at h) hg.2⟩) o1 o2
+    have e : (fun o : Op => after d1 o.at_ && after d2 o.at_ && (after w1 o.at_ && after w2 o.at_)) =
+        (fun o : Op => after d1 o.at_ && after w1 o.at_ && (after d2 o.at_ && after w2 o.at_)) := by
+      funext o
+      cases after d1 o.at_ <;> cases after d2 o.at_ <;> cases after w1 o.at_ <;> cases after w2 o.at_ <;> rfl
+    rw [e]
+    exact key
+
+theorem norm_idem (start : Nat) (a : Cell) : norm start (norm start a) = norm start a := by
+  have h := norm_join start a empty
+  rwa [join_empty, join_empty] at h
+
+/-- What the store does with a write: merge, then strip. -/
+def step (start : Nat) (c w : Cell) : Cell := norm start (join c w)
+
+def run (start : Nat) (ws : List Cell) : Cell := ws.foldl (step start) empty
+def joinAll (ws : List Cell) : Cell := ws.foldl join empty
+
+/-- The merge itself, on stripped rows: idempotent, commutative and associative. -/
+theorem step_idem (start : Nat) (a : Cell) : step start a a = norm start a := by simp [step, join_idem]
+theorem step_comm (start : Nat) (a b : Cell) : step start a b = step start b a := by simp [step, join_comm a b]
+theorem step_assoc (start : Nat) (a b c : Cell) :
+    step start (step start a b) c = step start a (step start b c) := by
+  unfold step
+  rw [norm_join, join_assoc, join_comm a (norm start (join b c)), norm_join, join_comm _ a]
+
+theorem foldl_step (start : Nat) : ∀ (ws : List Cell) (c d : Cell), norm start c = norm start d →
+    norm start (ws.foldl (step start) c) = norm start (ws.foldl join d)
+  | [], _, _, h => h
+  | w :: ws, c, d, h => by
+    simp only [List.foldl_cons]
+    apply foldl_step start ws
+    rw [step, norm_idem, ← norm_join, h, norm_join]
+
+theorem norm_run (start : Nat) (ws : List Cell) : norm start (run start ws) = run start ws := by
+  unfold run
+  rcases List.eq_nil_or_concat ws with h | ⟨l, w, h⟩
+  · subst h; cases start <;> rfl
+  · subst h; simp [step, norm_idem]
+
+/-- Stripping on every write equals merging everything and stripping once. -/
+theorem run_eq (start : Nat) (ws : List Cell) : run start ws = norm start (joinAll ws) := by
+  rw [← norm_run]
+  exact foldl_step start ws empty empty rfl
+
+theorem foldl_join (ws : List Cell) (c : Cell) : ws.foldl join c = join c (joinAll ws) := by
+  induction ws generalizing c with
+  | nil => simp [joinAll, join_empty]
+  | cons w ws ih => simp only [joinAll, List.foldl_cons, empty_join]; rw [ih, ih w, join_assoc]
+
+theorem joinAll_cons (w : Cell) (ws : List Cell) : joinAll (w :: ws) = join w (joinAll ws) := by
+  simp only [joinAll, List.foldl_cons, empty_join]; exact foldl_join ws w
+
+theorem joinAll_append (xs ys : List Cell) : joinAll (xs ++ ys) = join (joinAll xs) (joinAll ys) := by
+  unfold joinAll; rw [List.foldl_append]; exact foldl_join ys _
+
+theorem joinAll_absorbs {w : Cell} : ∀ {ws : List Cell}, w ∈ ws → join w (joinAll ws) = joinAll ws
+  | x :: xs, h => by
+    rw [joinAll_cons]
+    rcases List.mem_cons.mp h with h | h
+    · subst h; rw [← join_assoc, join_idem]
+    · rw [← join_assoc, join_comm w x, join_assoc, joinAll_absorbs h]
+
+theorem joinAll_subset {ys : List Cell} : ∀ {xs : List Cell}, (∀ w ∈ xs, w ∈ ys) →
+    join (joinAll xs) (joinAll ys) = joinAll ys
+  | [], _ => empty_join _
+  | x :: xs, h => by
+    rw [joinAll_cons, join_assoc, joinAll_subset fun w hw => h w (List.mem_cons_of_mem _ hw)]
+    exact joinAll_absorbs (h x List.mem_cons_self)
+
+/-- The row depends only on which writes arrived: any order, any repeats, however late. -/
+theorem converges (start : Nat) (xs ys : List Cell) (h : ∀ w, w ∈ xs ↔ w ∈ ys) : run start xs = run start ys := by
+  rw [run_eq, run_eq]
+  have h1 := joinAll_subset (xs := xs) (ys := ys) fun w hw => (h w).mp hw
+  have h2 := joinAll_subset (xs := ys) (ys := xs) fun w hw => (h w).mpr hw
+  rw [← h1, join_comm, h2]
+
+-- The writes
+
+def sessionWrite (s : Sess) : Cell := { empty with sess := some s }
+def opinionWrite (o : Op) : Cell := { empty with op := some o }
+def rowDelete (t : Nat) : Cell := { empty with del := some t }
+def deleteAll (t : Nat) : Cell := { empty with wiped := some t }
+
+theorem joinAll_del {t : Nat} {ws : List Cell} (h : rowDelete t ∈ ws) : ∃ d, (joinAll ws).del = some d ∧ t ≤ d := by
+  rw [← joinAll_absorbs h]
+  simp only [join, rowDelete]
+  cases (joinAll ws).del with
+  | none => exact ⟨t, rfl, Nat.le_refl t⟩
+  | some d =>
+    refine ⟨pick t d, rfl, ?_⟩
+    simp only [pick, le, key, lexLe, Bool.and_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq]
+    split <;> omega
+
+theorem joinAll_wiped {t : Nat} {ws : List Cell} (h : deleteAll t ∈ ws) :
+    ∃ d, (joinAll ws).wiped = some d ∧ t ≤ d := by
+  rw [← joinAll_absorbs h]
+  simp only [join, deleteAll]
+  cases (joinAll ws).wiped with
+  | none => exact ⟨t, rfl, Nat.le_refl t⟩
+  | some d =>
+    refine ⟨pick t d, rfl, ?_⟩
+    simp only [pick, le, key, lexLe, Bool.and_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq]
+    split <;> omega
+
+/-- A row tombstone is final for session fields, whatever else arrives, before or after. -/
+theorem tombstone_final (start t : Nat) (ws : List Cell) (h : rowDelete t ∈ ws) : (run start ws).sess = none := by
+  obtain ⟨d, hd, _⟩ := joinAll_del h
+  simp [run_eq, norm, hd]
+
+/-- Delete all is final for every line that started at or before it, however late the line arrives. -/
+theorem wiped_final (start d : Nat) (ws : List Cell) (h : deleteAll d ∈ ws) (hs : start ≤ d) :
+    (run start ws).sess = none := by
+  obtain ⟨e, he, hle⟩ := joinAll_wiped h
+  have : after (some e) start = false := by simp only [after, decide_eq_false_iff_not]; omega
+  simp [run_eq, norm, he, this]
+
+/-- No opinion at or before a Delete all or the row's own delete is shown (opinion-only lines too: they have no
+    session, so `opinionAt` alone decides). -/
+theorem no_old_opinion (start : Nat) (ws : List Cell) (o : Op) (h : (run start ws).op = some o) :
+    (∀ t, rowDelete t ∈ ws → t < o.at_) ∧ (∀ d, deleteAll d ∈ ws → d < o.at_) := by
+  rw [run_eq] at h
+  simp only [norm, Option.filter_eq_some_iff, Bool.and_eq_true] at h
+  constructor
+  · intro t ht
+    obtain ⟨d, hd, hle⟩ := joinAll_del ht
+    have := h.2.1
+    simp only [hd, after, decide_eq_true_eq] at this; omega
+  · intro t ht
+    obtain ⟨d, hd, hle⟩ := joinAll_wiped ht
+    have := h.2.2
+    simp only [hd, after, decide_eq_true_eq] at this; omega
+
+/-- A session write never touches the opinion: wherever it lands among the other writes, the opinion is the same. -/
+theorem opinion_survives_session (start : Nat) (s : Sess) (xs ys : List Cell) :
+    (run start (xs ++ sessionWrite s :: ys)).op = (run start (xs ++ ys)).op := by
+  simp only [run_eq, joinAll_append, joinAll_cons]
+  simp [norm, join, sessionWrite, empty, joinReg]
+
+/-- And an opinion never touches the session fields. -/
+theorem session_survives_opinion (start : Nat) (o : Op) (xs ys : List Cell) :
+    (run start (xs ++ opinionWrite o :: ys)).sess = (run start (xs ++ ys)).sess := by
+  simp only [run_eq, joinAll_append, joinAll_cons]
+  simp [norm, join, opinionWrite, empty, joinReg]
+
+theorem joinAll_op {o : Op} {ws : List Cell} (h : opinionWrite o ∈ ws) :
+    ∃ p, (joinAll ws).op = some p ∧ le o p = true := by
+  rw [← joinAll_absorbs h]
+  simp only [join, opinionWrite]
+  cases (joinAll ws).op with
+  | none => exact ⟨o, rfl, le_refl o⟩
+  | some q =>
+    refine ⟨pick o q, rfl, ?_⟩
+    unfold pick
+    split
+    · assumption
+    · exact le_refl o
+
+/-- An opinion strictly newer than every delete that arrived is not lost, and the row it brings back is opinion-only:
+    what shows is that opinion or a later one, with no session fields. -/
+theorem newer_opinion_revives (start t : Nat) (o : Op) (ws : List Cell) (hdel : rowDelete t ∈ ws)
+    (ho : opinionWrite o ∈ ws) (h1 : after (joinAll ws).del o.at_ = true)
+    (h2 : after (joinAll ws).wiped o.at_ = true) :
+    (run start ws).sess = none ∧ ∃ p, (run start ws).op = some p ∧ le o p = true := by
+  refine ⟨tombstone_final start t ws hdel, ?_⟩
+  obtain ⟨p, hp, hle⟩ := joinAll_op ho
+  refine ⟨p, ?_, hle⟩
+  rw [run_eq]
+  simp [norm, hp, Option.filter, after_mono (le_at hle) h1, after_mono (le_at hle) h2]
+
+/-- An opinion at the delete's own stamp doesn't bring the row back: only a strictly newer one does. -/
+theorem same_stamp_opinion_stays_deleted (start t : Nat) (r : Rating) (d : Nat) :
+    run start [rowDelete t, opinionWrite ⟨t, r, d⟩] = rowDelete t := by
+  simp [run_eq, joinAll, join, rowDelete, opinionWrite, empty, joinReg, norm, after, Option.filter]
+
+/-- Two opinions at one stamp: the clear wins, whichever device gave it and whichever came first. -/
+theorem clear_wins_tie (t d e : Nat) (r : Rating) : pick (⟨t, r, d⟩ : Op) ⟨t, .clear, e⟩ = ⟨t, .clear, e⟩ ∨
+    r = .clear := by
+  cases r
+  · left; simp [pick, le, key, lexLe]
+  · left; simp [pick, le, key, lexLe]
+  · right; rfl
+
+/-- Two ratings at one stamp: the higher device id wins. -/
+theorem device_breaks_tie (t d e : Nat) (r q : Rating) (hr : r ≠ .clear) (hq : q ≠ .clear) (h : d < e) :
+    pick (⟨t, r, d⟩ : Op) ⟨t, q, e⟩ = ⟨t, q, e⟩ := by
+  have hl : le (⟨t, r, d⟩ : Op) ⟨t, q, e⟩ = true := by
+    cases r <;> cases q <;> first
+      | exact absurd rfl hr
+      | exact absurd rfl hq
+      | (show lexLe [t, 0, d, _] [t, 0, e, _] = true; simp [lexLe, h])
+  simp [pick, hl]
+
+/-- A newer opinion wins over any older one, a clear included. -/
+theorem newest_opinion_wins (o p : Op) (h : o.at_ < p.at_) : pick o p = p := by
+  simp [pick, le, key, lexLe, h]
+
+/-- The same for session fields. -/
+theorem newest_edit_wins (s t : Sess) (h : s.editedAt < t.editedAt) : pick s t = t := by
+  simp [pick, le, key, lexLe, h]
+
+/-- What History and the counts see: a clear shows as no opinion. -/
+def shownRating (c : Cell) : Option Rating :=
+  match c.op with
+  | some o => if o.rating = .clear then none else some o.rating
+  | none => none
+
+def shown (c : Cell) : Bool := c.sess.isSome || (shownRating c).isSome
+
+-- ---------------------------------------------------------------------------
+-- 3. Why the row keeps its delete stamp for good
+-- ---------------------------------------------------------------------------
+
+/-- The simpler row: one `deleted` flag and one `editedAt`; an opinion newer than the delete clears the flag. -/
+structure FlagRow where
+  deleted : Bool
+  editedAt : Nat
+  sess : Option Sess
+  op : Option Op
+  deriving DecidableEq, Repr
+
+def flagMerge (a b : FlagRow) : FlagRow :=
+  let op := joinReg a.op b.op
+  let d := max (if a.deleted then a.editedAt else 0) (if b.deleted then b.editedAt else 0)
+  if a.deleted || b.deleted then
+    match op with
+    | some o => if d < o.at_ then ⟨false, d, none, some o⟩ else ⟨true, d, none, none⟩
+    | none => ⟨true, d, none, none⟩
+  else ⟨false, max a.editedAt b.editedAt, joinReg a.sess b.sess, op⟩
+
+def lateSess : Sess := ⟨50, 1, 40, 600, true, 0⟩
+def fSess : FlagRow := ⟨false, 50, some lateSess, none⟩
+def fDel : FlagRow := ⟨true, 100, none, none⟩
+def fLike : FlagRow := ⟨false, 0, none, some ⟨200, .like, 2⟩⟩
+
+/-- With the flag alone, delete, then like, then a late session upload brings the deleted session back ... -/
+theorem flag_row_revives_session : (flagMerge (flagMerge fDel fLike) fSess).sess = some lateSess := by decide
+
+/-- ... while another order keeps it deleted: two devices end up with different rows for good. -/
+theorem flag_row_not_assoc : flagMerge (flagMerge fDel fLike) fSess ≠ flagMerge fDel (flagMerge fLike fSess) := by
+  decide
+
+/-- The kept stamp gives one answer in both orders: the like, no session. -/
+example : run 10 [rowDelete 100, opinionWrite ⟨200, .like, 2⟩, sessionWrite lateSess] =
+    run 10 [sessionWrite lateSess, opinionWrite ⟨200, .like, 2⟩, rowDelete 100] := by decide
+example : (run 10 [rowDelete 100, opinionWrite ⟨200, .like, 2⟩, sessionWrite lateSess]).sess = none := by decide
+
+/-- A tie left open (same `editedAt`, same device, other content; "keep mine") depends on the order. -/
+def keepMine (a b : Sess) : Sess := if a.editedAt < b.editedAt then b else a
+
+theorem open_tie_not_comm : ∃ a b : Sess, a.editedAt = b.editedAt ∧ a.dev = b.dev ∧ keepMine a b ≠ keepMine b a :=
+  ⟨⟨5, 1, 10, 300, false, 0⟩, ⟨5, 1, 20, 600, false, 0⟩, rfl, rfl, by decide⟩
+
+/-- `start` has to be the row's fixed one. If each upload shifted it again, stripping would depend on the order:
+    here one device saw start 90 (covered by the Delete all at 95) and the other 100 (not covered). -/
+example : (run 90 [deleteAll 95, sessionWrite lateSess]).sess ≠ (run 100 [deleteAll 95, sessionWrite lateSess]).sess := by
+  decide
+
+-- ---------------------------------------------------------------------------
+-- 4. Server time
+-- ---------------------------------------------------------------------------
+
+/-- A device stamp in server time: `min(t, sentAt) + (now - sentAt)`, where `now` is the server's clock when the
+    batch arrives and `sentAt` the device's when it left. Device readings are `Int`: a device clock can be anything. -/
+def toServer (now sentAt t : Int) : Int := min t sentAt + (now - sentAt)
+
+/-- A server stamp on this device's clock, from any `/diary` answer (`now` the server's, `here` the device's). -/
+def toDevice (now here t : Int) : Int := t + (here - now)
+
+/-- "Capped at server now" follows from setting later events to `sentAt`: no second cap is needed. -/
+theorem never_after_now (now sentAt t : Int) : toServer now sentAt t ≤ now := by unfold toServer; omega
+
+/-- A clock that is wrong by the same amount when the event happens and when it is sent changes nothing. -/
+theorem constant_skew_cancels (now sent t skew : Int) :
+    toServer now (sent + skew) (t + skew) = toServer now sent t := by unfold toServer; omega
+
+/-- What is left is the time the request took: an event at `t`, sent at `sent`, gets `t + delay`. -/
+theorem shift_is_true_time_plus_delay (now sent t skew : Int) (h : t ≤ sent) :
+    toServer now (sent + skew) (t + skew) = t + (now - sent) := by unfold toServer; omega
+
+/-- One batch keeps its order (two events can meet at the cap, never swap). -/
+theorem shift_mono (now sent a b : Int) (h : a ≤ b) : toServer now sent a ≤ toServer now sent b := by
+  unfold toServer; omega
+
+theorem shift_strict (now sent a b : Int) (h : a < b) (hb : b ≤ sent) :
+    toServer now sent a < toServer now sent b := by unfold toServer; omega
+
+/-- A line and a Delete all from two devices, each clock wrong by its own amount: the answer can only be wrong when
+    the two are closer together than the difference between the two requests' delays. Survived though it should go: -/
+theorem survives_only_within_delay (tl sl nl kl td sd nd kd : Int) (hl : tl ≤ sl) (hd : td ≤ sd)
+    (h : ¬ toServer nl (sl + kl) (tl + kl) ≤ toServer nd (sd + kd) (td + kd)) :
+    td - tl < (nl - sl) - (nd - sd) := by unfold toServer at h; omega
+
+/-- ... and gone though it started after. -/
+theorem lost_only_within_delay (tl sl nl kl td sd nd kd : Int) (hl : tl ≤ sl) (hd : td ≤ sd)
+    (h : toServer nl (sl + kl) (tl + kl) ≤ toServer nd (sd + kd) (td + kd)) :
+    tl - td ≤ (nd - sd) - (nl - sl) := by unfold toServer at h; omega
+
+/-- The half that matters: a line started before the Delete all by more than its own request's delay never survives,
+    whatever either device's clock says. -/
+theorem no_line_survives_by_clock (tl sl nl kl td sd nd kd : Int) (hl : tl ≤ sl) (hd : td ≤ sd) (hnd : sd ≤ nd)
+    (h : tl + (nl - sl) ≤ td) :
+    toServer nl (sl + kl) (tl + kl) ≤ toServer nd (sd + kd) (td + kd) := by unfold toServer; omega
+
+/-- A line and a Delete all in one request from one device: a line started no later than the delete is always
+    covered, even when the clock jumped, because "covered" is `start ≤ deletedAt`. -/
+theorem same_request_delete_covers (now sent tl td : Int) (h : tl ≤ td) :
+    toServer now sent tl ≤ toServer now sent td := shift_mono now sent tl td h
+
+/-- With `start < deletedAt` instead, two stamps set to `sentAt` meet and the line survives its own Delete all. -/
+theorem strict_compare_lets_capped_line_live :
+    ∃ now sent tl td : Int, tl < td ∧ ¬ toServer now sent tl < toServer now sent td :=
+  ⟨1000, 100, 200, 300, by decide, by decide⟩
+
+/-- The limit of the shift: a clock corrected between recording and sending. The line started at 1000 with the clock
+    an hour fast (4600), history was deleted at 2000, the clock was put right, the line went out at 3000: it counts as
+    started at 3000 and survives. `constant_skew_cancels` needs one skew for both readings. -/
+theorem corrected_clock_survives : ¬ toServer 3000 3000 (1000 + 3600) ≤ 2000 := by decide
+
+/-- An event after `sentAt` always means the clock went back, so the server can tell and refuse such a line for a
+    viewer with a `deletedAt` instead of giving it today's date. (A smaller correction leaves no trace.) -/
+theorem later_than_sent_means_clock_moved (t sent k1 k2 : Int) (h : t ≤ sent) (later : sent + k2 < t + k1) :
+    k2 < k1 := by omega
+
+/-- `sentAt` belongs to one attempt. A retry that keeps the first attempt's `sentAt` (200) and arrives at 1000 moves a
+    line started at 100 to 900, past a Delete all at 500. Stamped again (990), it stays covered. -/
+example : ¬ toServer 1000 200 100 ≤ 500 := by decide
+example : toServer 1000 990 100 ≤ 500 := by decide
+
+/-- Pulled stamps are put on the device's clock once, so a store holds one clock and going back is exact: rows sent
+    again to a new server keep their time (up to the clocks' difference between the two calls). -/
+theorem round_trip (now sent t skew : Int) (h : t ≤ now) (hs : now ≤ sent) :
+    toServer sent (sent + skew) (toDevice now (now + skew) t) = t := by unfold toServer toDevice; omega
+
+/-- Without that, a stamp already in server time (100) is shifted again when it is sent on: from a device an hour
+    behind it becomes 3700. -/
+example : toServer 5000 (5000 - 3600) 100 = 3700 := by decide
+
+/-- And merging one server stamp with one device stamp picks the wrong edit: the older edit (server time 1000) beats
+    this device's newer one (true time 2000, clock an hour behind). On one clock the newer one wins. -/
+example : ¬ (1000 : Int) < 2000 - 3600 := by decide
+example : toDevice 3000 (3000 - 3600) 1000 < 2000 - 3600 := by decide
+
+-- ---------------------------------------------------------------------------
+-- 5. Delete all
+-- ---------------------------------------------------------------------------
+
+/-- A Delete all made at `td` with no connection: applied here at once (`deleteAll` on this device's clock) and
+    queued with its device time. When it is sent, the server gets the delete's own time plus the delay, not the time
+    sync came back. -/
+def sendQueuedDelete (now sentAt : Int) (queuedAt : Int) : Int := toServer now sentAt queuedAt
+
+theorem offline_delete_keeps_its_time (td sd nd kd : Int) (h : td ≤ sd) :
+    sendQueuedDelete nd (sd + kd) (td + kd) = td + (nd - sd) := shift_is_true_time_plus_delay nd sd td kd h
+
+/-- It reaches every device: once any of them has merged it, no line started by then is left, whether that line was
+    there first or comes later. -/
+theorem offline_delete_reaches (start d : Nat) (before later : List Cell) (h : start ≤ d) :
+    (run start (before ++ deleteAll d :: later)).sess = none :=
+  wiped_final start d _ (by simp) h
+
+/-- A line started after it stays. -/
+theorem later_line_stays (start d : Nat) (s : Sess) (h : d < start) :
+    (run start [deleteAll d, sessionWrite s]).sess = some s := by
+  simp [run_eq, joinAll, join, deleteAll, sessionWrite, empty, joinReg, norm, after, h]
+
+/-- An opinion given after the Delete all on a line started before it stays as opinion-only: the line's session is
+    refused, not the whole write (watching at 40, Delete all at 95 on another device, liked at 120). -/
+theorem opinion_after_wipe_stays (start d : Nat) (s : Sess) (o : Op) (h1 : start ≤ d) (h2 : d < o.at_) :
+    run start [deleteAll d, { sessionWrite s with op := some o }] = { deleteAll d with op := some o } := by
+  have hn : ¬ d < start := by omega
+  simp [run_eq, joinAll, join, deleteAll, sessionWrite, empty, joinReg, norm, after, hn, h2, Option.filter]
+
+/-- After the 120-day prune the server is empty. A device that keeps its own copy of the marker brings it back: what
+    the new server holds is exactly the device's row, so nothing covered comes back. -/
+theorem pruned_server_relearns (start : Nat) (c : Cell) : run start [norm start c] = norm start c := by
+  rw [run_eq]; simp [joinAll, empty_join, norm_idem]
+
+theorem device_marker_blocks_old_lines (start d : Nat) (ws : List Cell) (h : deleteAll d ∈ ws) (hs : start ≤ d) :
+    (run start [run start ws]).sess = none := by
+  rw [run_eq start ws, pruned_server_relearns, ← run_eq]; exact wiped_final start d ws h hs
+
+/-- The gap: a device that never pulled the marker before the prune brings its old lines back, until a device that
+    knows the marker syncs. -/
+example : (run 40 [sessionWrite lateSess]).sess = some lateSess ∧
+    (run 40 [sessionWrite lateSess, deleteAll 95]).sess = none := by decide
+
+-- ---------------------------------------------------------------------------
+-- 6. Pulls by accept order, merges by edit time
+-- ---------------------------------------------------------------------------
+
+/-- The server's rows with the change number each was last changed at. -/
+structure Server where
+  row : Nat → Cell
+  seq : Nat → Nat
+  last : Nat
+
+/-- Accepting a write: merged by edit time; the row gets the next number. -/
+def accept (s : Server) (id : Nat) (w : Cell) : Server :=
+  { row := fun i => if i = id then join (s.row i) w else s.row i
+    seq := fun i => if i = id then s.last + 1 else s.seq i
+    last := s.last + 1 }
+
+structure Client where
+  row : Nat → Cell
+  cursor : Nat
+
+/-- One page: every row changed after the cursor, up to number `upTo`. -/
+def pull (s : Server) (c : Client) (upTo : Nat) : Client :=
+  { row := fun i => if c.cursor < s.seq i ∧ s.seq i ≤ upTo then join (c.row i) (s.row i) else c.row i
+    cursor := max c.cursor upTo }
+
+/-- Everything up to the cursor is already in the device's rows. -/
+def CaughtUp (s : Server) (c : Client) : Prop :=
+  ∀ i, s.seq i ≤ c.cursor → join (c.row i) (s.row i) = c.row i
+
+theorem accept_keeps (s : Server) (c : Client) (id : Nat) (w : Cell) (hc : c.cursor ≤ s.last) (h : CaughtUp s c) :
+    CaughtUp (accept s id w) c := by
+  intro i hi
+  by_cases e : i = id
+  · simp only [accept, e, ite_true] at hi; omega
+  · simp only [accept, e, ite_false] at hi ⊢; exact h i hi
+
+theorem pull_keeps (s : Server) (c : Client) (upTo : Nat) (h : CaughtUp s c) : CaughtUp s (pull s c upTo) := by
+  intro i hi
+  simp only [pull] at hi ⊢
+  by_cases hin : c.cursor < s.seq i ∧ s.seq i ≤ upTo
+  · simp only [hin, and_self, ite_true]; rw [join_assoc, join_idem]
+  · simp only [hin, ite_false]; exact h i (by omega)
+
+/-- Pulled to the last number, page by page or at once, with writes accepted in between: the device misses nothing. -/
+theorem pull_misses_nothing (s : Server) (c : Client) (h : CaughtUp s c) (hs : ∀ i, s.seq i ≤ s.last) (i : Nat) :
+    join ((pull s c s.last).row i) (s.row i) = (pull s c s.last).row i :=
+  pull_keeps s c s.last h i (Nat.le_trans (hs i) (Nat.le_max_right _ _))
+
+/-- Accept order never decides a merge: an old edit accepted last changes nothing about the newer one. -/
+theorem late_old_edit_loses (start : Nat) (s t : Sess) (h : s.editedAt < t.editedAt) (ha : after none start = true) :
+    (run start [sessionWrite t, sessionWrite s]).sess = some t := by
+  rw [step_order]
+  simp [run_eq, joinAll, join, sessionWrite, empty, joinReg, norm, ha, newest_edit_wins s t h]
+where
+  step_order : run start [sessionWrite t, sessionWrite s] = run start [sessionWrite s, sessionWrite t] :=
+    converges start _ _ fun w => by simp [or_comm]
+
+-- ---------------------------------------------------------------------------
+-- 7. Recorder: ticks -> sessions -> lines (times in seconds)
+-- ---------------------------------------------------------------------------
+
+def minPlay : Nat := 300
+def retryGap : Nat := 600
+
+/-- One progress report. `viewer` is who the playback started for (`pending.viewer`), `secs` what was played since
+    the last report. -/
+structure Tick where
+  at_ : Nat
+  viewer : Nat
+  video : Nat
+  secs : Nat
+  finished : Bool
+  deriving DecidableEq, Repr
+
+structure Session where
+  viewer : Nat
+  video : Nat
+  start : Nat
+  last : Nat
+  secs : Nat
+  finished : Bool
+  deriving DecidableEq, Repr
+
+structure Rec where
+  on : Bool                  -- the Watch stats switch
+  live : Option Session
+  done : List Session
+  deriving DecidableEq, Repr
+
+/-- Same viewer, same video, within 10 minutes of the last report: a retry, a quality switch, a WebView restart. -/
+def joins (o : Session) (t : Tick) : Bool :=
+  o.viewer == t.viewer && o.video == t.video && decide (t.at_ ≤ o.last + retryGap)
+
+def extend (o : Session) (t : Tick) : Session :=
+  { o with last := max o.last t.at_, secs := o.secs + t.secs, finished := o.finished || t.finished }
+
+def fresh (t : Tick) : Session := ⟨t.viewer, t.video, t.at_, t.at_, t.secs, t.finished⟩
+
+def feed (r : Rec) (t : Tick) : Rec :=
+  if r.on then
+    match r.live with
+    | none => { r with live := some (fresh t) }
+    | some o => if joins o t then { r with live := some (extend o t) } else { r with live := some (fresh t), done := o :: r.done }
+  else r
+
+def sessions (r : Rec) : List Session := r.live.toList ++ r.done
+
+/-- A session is a line once 5 minutes were played. -/
+def lines (r : Rec) : List Session := (sessions r).filter fun o => decide (minPlay ≤ o.secs)
+
+theorem line_iff_five_minutes (r : Rec) (o : Session) : o ∈ lines r ↔ o ∈ sessions r ∧ minPlay ≤ o.secs := by
+  simp [lines]
+
+/-- Every report within 10 minutes of the one before. -/
+def chained : Session → List Tick → Prop
+  | _, [] => True
+  | o, t :: ts => joins o t = true ∧ chained (extend o t) ts
+
+/-- However many retries: one session, the same start (so the same line id), the same viewer, the time added up. -/
+theorem retries_are_one_session (d : List Session) : ∀ (ts : List Tick) (o : Session), chained o ts →
+    ∃ o', ts.foldl feed ⟨true, some o, d⟩ = ⟨true, some o', d⟩ ∧ o'.start = o.start ∧ o'.viewer = o.viewer ∧
+      o'.video = o.video ∧ o'.secs = o.secs + (ts.map Tick.secs).sum
+  | [], o, _ => ⟨o, rfl, rfl, rfl, rfl, by simp⟩
+  | t :: ts, o, h => by
+    obtain ⟨o', e, h1, h2, h3, h4⟩ := retries_are_one_session d ts (extend o t) h.2
+    refine ⟨o', ?_, h1, h2, h3, ?_⟩
+    · simpa [feed, h.1] using e
+    · rw [h4]; simp [extend]; omega
+
+/-- Two short tries of 3 minutes, 5 minutes apart: one line. 11 minutes apart: none. -/
+example : (lines ([⟨100, 1, 7, 180, false⟩, ⟨400, 1, 7, 180, false⟩].foldl feed ⟨true, none, []⟩)).length = 1 := by decide
+example : lines ([⟨100, 1, 7, 180, false⟩, ⟨761, 1, 7, 180, false⟩].foldl feed ⟨true, none, []⟩) = [] := by decide
+
+def playedBy (v k : Nat) (r : Rec) : Nat :=
+  (((sessions r).filter fun o => o.viewer == v && o.video == k).map Session.secs).sum
+
+/-- Every second goes to exactly the viewer and video it was played for: none lost, none twice, and who is the
+    current viewer when it is saved plays no part. -/
+theorem seconds_conserved (v k : Nat) (r : Rec) (t : Tick) (h : r.on = true) :
+    playedBy v k (feed r t) = playedBy v k r + (if t.viewer = v ∧ t.video = k then t.secs else 0) := by
+  obtain ⟨on, live, done⟩ := r
+  simp only at h
+  subst h
+  cases live with
+  | none =>
+    simp only [feed, playedBy, sessions, Option.toList, List.nil_append, List.cons_append, List.filter_cons, fresh,
+      ite_true, Bool.and_eq_true, beq_iff_eq]
+    split <;> simp <;> omega
+  | some o =>
+    cases hj : joins o t with
+    | true =>
+      have hj' := hj
+      simp only [joins, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hj'
+      simp only [feed, hj, playedBy, sessions, Option.toList, List.nil_append, List.cons_append, List.filter_cons,
+        extend, ite_true, Bool.and_eq_true, beq_iff_eq, ← hj'.1.1, ← hj'.1.2]
+      split <;> simp <;> omega
+    | false =>
+      simp only [feed, hj, playedBy, sessions, Option.toList, List.nil_append, List.cons_append, List.filter_cons,
+        fresh, ite_true, Bool.and_eq_true, beq_iff_eq, Bool.false_eq_true, ite_false]
+      split <;> split <;> simp <;> omega
+
+/-- Turning the switch off closes the open session: what was played while it was on stays (a line if 5 minutes). -/
+def turnOff (r : Rec) : Rec := { on := false, live := none, done := sessions r }
+
+theorem turn_off_keeps_lines (r : Rec) : lines (turnOff r) = lines r := by
+  simp [lines, turnOff, sessions]
+
+/-- While it is off nothing is recorded, whatever plays. -/
+theorem off_records_nothing (r : Rec) (h : r.on = false) (ts : List Tick) : ts.foldl feed r = r := by
+  induction ts with
+  | nil => rfl
+  | cons t ts ih => simp only [List.foldl_cons]; rw [show feed r t = r by simp [feed, h]]; exact ih
+
+/-- A recorder that pulls a tombstone for its open line goes on under a new id. The id is built from the start, so
+    the new start must differ from the deleted one. -/
+def restartAfterDelete (o : Session) (now : Nat) : Session :=
+  { o with start := max now (o.start + 1), last := max now (o.start + 1), secs := 0, finished := false }
+
+theorem restart_has_new_id (o : Session) (now : Nat) : (restartAfterDelete o now).start ≠ o.start := by
+  simp only [restartAfterDelete]; omega
+
+-- ---------------------------------------------------------------------------
+-- 8. Finished, gave up, dropped
+-- ---------------------------------------------------------------------------
+
+/-- `veraFinished` (`playback-session.js`), in whole milliseconds. -/
+def finishedAt (t dur : Nat) (ended error : Bool) (credits : List Nat) : Bool :=
+  if error then false
+  else if ended then true
+  else if dur = 0 ∨ t = 0 then false
+  else if 9 * dur ≤ 10 * t then true
+  else credits.any fun c => decide (dur < 2 * c) && decide (c + 5000 ≤ dur) && decide (dur < 2 * t) &&
+    decide (c ≤ t + min 10000 (dur / 50))
+
+theorem error_never_finishes (t dur : Nat) (e : Bool) (cs : List Nat) : finishedAt t dur e true cs = false := rfl
+
+theorem ninety_percent_finishes (t dur : Nat) (e : Bool) (cs : List Nat) (hd : 0 < dur) (h : 9 * dur ≤ 10 * t) :
+    finishedAt t dur e false cs = true := by
+  have : ¬ (dur = 0 ∨ t = 0) := by omega
+  cases e <;> simp [finishedAt, this, h]
+
+/-- Without the player's own "ended", nothing counts as finished before half way, whatever the credits marks say. -/
+theorem finished_past_half (t dur : Nat) (cs : List Nat) (h : finishedAt t dur false false cs = true) :
+    dur < 2 * t := by
+  unfold finishedAt at h
+  simp only [Bool.false_eq_true, ite_false] at h
+  split at h
+  · cases h
+  · split at h
+    · omega
+    · simp only [List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨_, _, h, _⟩ := h
+      exact h.2
+
+/-- A line as the page reads it. A film's video is its title. -/
+structure Line where
+  viewer : Nat
+  title : Nat
+  video : Nat
+  start : Nat
+  stop : Nat
+  secs : Nat
+  finished : Bool
+  deriving DecidableEq, Repr
+
+instance : Keyed Line where
+  key l := [l.start, l.stop, l.secs, l.finished.toNat, l.viewer, l.title, l.video]
+  inj a b h := by
+    obtain ⟨v1, t1, k1, a1, b1, c1, f1⟩ := a
+    obtain ⟨v2, t2, k2, a2, b2, c2, f2⟩ := b
+    simp only [List.cons.injEq, and_true] at h
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+    subst h1 h2 h3 h5 h6 h7
+    cases f1 <;> cases f2 <;> simp at h4 ⊢
+
+def week : Nat := 7 * 86400
+def month : Nat := 30 * 86400
+
+def resumes (l m : Line) : Bool :=
+  m.viewer == l.viewer && m.video == l.video && decide (l.start < m.start) && decide (m.start ≤ l.stop + week)
+
+/-- Worked out when the page is read, never stored. -/
+def gaveUp (now : Nat) (ls : List Line) (l : Line) : Bool :=
+  !l.finished && decide (l.stop + week < now) && !ls.any (resumes l)
+
+theorem finished_never_gave_up (now : Nat) (ls : List Line) (l : Line) (h : l.finished = true) :
+    gaveUp now ls l = false := by simp [gaveUp, h]
+
+theorem not_gave_up_for_a_week (now : Nat) (ls : List Line) (l : Line) (h : now ≤ l.stop + week) :
+    gaveUp now ls l = false := by
+  have : ¬ l.stop + week < now := by omega
+  simp [gaveUp, this]
+
+/-- A line that resumes it, however late it is uploaded and wherever it lands in the list, takes "gave up" back. -/
+theorem resumed_never_gave_up (now : Nat) (ls : List Line) (l m : Line) (hm : m ∈ ls) (h : resumes l m = true) :
+    gaveUp now ls l = false := by
+  have : ls.any (resumes l) = true := List.any_eq_true.mpr ⟨m, hm, h⟩
+  simp [gaveUp, this]
+
+/-- With no new lines it stays given up. -/
+theorem gave_up_stays (now later : Nat) (ls : List Line) (l : Line) (h : now ≤ later) (hg : gaveUp now ls l = true) :
+    gaveUp later ls l = true := by
+  simp only [gaveUp, Bool.and_eq_true, decide_eq_true_eq] at *
+  exact ⟨⟨hg.1.1, by omega⟩, hg.2⟩
+
+def latest (ls : List Line) : Option Line := ls.foldl (fun a l => joinReg a (some l)) none
+
+/-- Lines arriving in another order give the same latest line. -/
+theorem latest_any_order {xs ys : List Line} (h : xs.Perm ys) : latest xs = latest ys := by
+  unfold latest
+  apply h.foldl_eq'
+  intro x _ y _ z
+  rw [joinReg_assoc, joinReg_comm (some x), ← joinReg_assoc]
+
+/-- The rule as written: the film's latest line gave up. `ls`: one viewer's lines of one film. -/
+def filmDroppedByLatest (now : Nat) (ls : List Line) : Bool :=
+  match latest ls with
+  | some l => gaveUp now ls l
+  | none => false
+
+/-- And never one that was watched to the end before. -/
+def filmDropped (now : Nat) (ls : List Line) : Bool :=
+  filmDroppedByLatest now ls && !ls.any (·.finished)
+
+def seenFilm : Line := ⟨1, 5, 5, 1000, 8000, 7000, true⟩
+def sampledAgain : Line := ⟨1, 5, 5, 900000, 900400, 400, false⟩
+
+/-- As written, a film watched to the end and later sampled again for 6 minutes is listed as dropped. -/
+example : filmDroppedByLatest 9000000 [seenFilm, sampledAgain] = true := by decide
+
+theorem finished_film_never_dropped (now : Nat) (ls : List Line) (l : Line) (hl : l ∈ ls) (h : l.finished = true) :
+    filmDropped now ls = false := by
+  have : ls.any (·.finished) = true := List.any_eq_true.mpr ⟨l, hl, h⟩
+  simp [filmDropped, this]
+
+/-- An episode and when it aired. -/
+abbrev Ep := Nat × Nat
+
+def unwatched (ls : List Line) (e : Ep) : Bool := !ls.any fun l => l.video == e.1 && l.finished
+
+/-- Shows as written: an aired episode not watched, and no line for 30 days. `ls`: one viewer's lines of one show. -/
+def showDroppedByAired (now : Nat) (eps : List Ep) (ls : List Line) : Bool :=
+  !ls.isEmpty && ls.all (fun l => decide (l.stop + month ≤ now)) &&
+    eps.any fun e => decide (e.2 ≤ now) && unwatched ls e
+
+/-- Only an episode that has been out for 30 days counts. -/
+def showDropped (now : Nat) (eps : List Ep) (ls : List Line) : Bool :=
+  !ls.isEmpty && ls.all (fun l => decide (l.stop + month ≤ now)) &&
+    eps.any fun e => decide (e.2 + month ≤ now) && unwatched ls e
+
+/-- As written, a caught-up viewer "drops" the show the second a new season airs. -/
+example : showDroppedByAired 40000000 [(1, 100), (2, 40000000)] [⟨1, 9, 1, 1000, 4000, 2900, true⟩] = true := by decide
+example : showDropped 40000000 [(1, 100), (2, 40000000)] [⟨1, 9, 1, 1000, 4000, 2900, true⟩] = false := by decide
+
+theorem recent_line_not_dropped (now : Nat) (eps : List Ep) (ls : List Line) (l : Line) (hl : l ∈ ls)
+    (h : now < l.stop + month) : showDropped now eps ls = false := by
+  have : ls.all (fun l => decide (l.stop + month ≤ now)) = false := by
+    rw [List.all_eq_false]; exact ⟨l, hl, by simp; omega⟩
+  simp [showDropped, this]
+
+/-- Caught up on everything that aired more than 30 days ago: not dropped. -/
+theorem caught_up_not_dropped (now : Nat) (eps : List Ep) (ls : List Line)
+    (h : ∀ e ∈ eps, e.2 + month ≤ now → unwatched ls e = false) : showDropped now eps ls = false := by
+  have : (eps.any fun e => decide (e.2 + month ≤ now) && unwatched ls e) = false := by
+    rw [List.any_eq_false]
+    intro e he
+    by_cases hm : e.2 + month ≤ now
+    · simp [h e he hm]
+    · simp [hm]
+  simp [showDropped, this]
+
+theorem dropped_implies_as_written (now : Nat) (eps : List Ep) (ls : List Line) (h : showDropped now eps ls = true) :
+    showDroppedByAired now eps ls = true := by
+  simp only [showDropped, showDroppedByAired, Bool.and_eq_true, List.any_eq_true, decide_eq_true_eq] at *
+  obtain ⟨h1, e, he, h2, h3⟩ := h
+  exact ⟨h1, e, he, by omega, h3⟩
+
+-- ---------------------------------------------------------------------------
+-- 9. Opinions
+-- ---------------------------------------------------------------------------
+
+/-- What an opinion shows: a clear and "never rated" look the same. -/
+def reveal : Option Op → Option Rating
+  | some o => if o.rating = .clear then none else some o.rating
+  | none => none
+
+def titleOpinion (ops : List Op) : Option Op := ops.foldl (fun a o => joinReg a (some o)) none
+
+/-- The listener. `prev` is the TITLE's newest opinion over all its lines, clears included; `rating` is what
+    `titleRating` returned (never worked out from the kind). `none`: nothing to write. -/
+def note (prev : Option Op) (stamp dev : Nat) (rating : Rating) : Option Op :=
+  if reveal prev = reveal (some ⟨stamp, rating, dev⟩) then none
+  else match prev with
+    | none => some ⟨stamp, rating, dev⟩
+    | some p => some ⟨max stamp (p.at_ + 1), rating, dev⟩
+
+/-- A clear over nothing, a second like over a like: nothing is written. -/
+theorem unchanged_writes_nothing (prev : Option Op) (stamp dev : Nat) (r : Rating)
+    (h : reveal prev = reveal (some ⟨0, r, 0⟩)) : note prev stamp dev r = none := by
+  have : reveal (some ⟨stamp, r, dev⟩) = reveal (some ⟨0, r, 0⟩) := rfl
+  simp [note, h, this]
+
+theorem titleOpinion_append (ops : List Op) (o : Op) :
+    titleOpinion (ops ++ [o]) = joinReg (titleOpinion ops) (some o) := by simp [titleOpinion]
+
+theorem titleOpinion_any_order {xs ys : List Op} (h : xs.Perm ys) : titleOpinion xs = titleOpinion ys := by
+  unfold titleOpinion
+  apply h.foldl_eq'
+  intro x _ y _ z
+  rw [joinReg_assoc, joinReg_comm (some x), ← joinReg_assoc]
+
+/-- After the listener ran, the title shows exactly the rating just given, however slow this device's clock is. -/
+theorem last_choice_shows (ops : List Op) (stamp dev : Nat) (r : Rating) :
+    reveal (titleOpinion (ops ++ (note (titleOpinion ops) stamp dev r).toList)) = reveal (some ⟨stamp, r, dev⟩) := by
+  unfold note
+  split
+  · rename_i h; simpa using h
+  · cases hp : titleOpinion ops with
+    | none => simp only [Option.toList]; rw [titleOpinion_append, hp]; rfl
+    | some p =>
+      simp only [Option.toList]
+      rw [titleOpinion_append, hp]
+      simp only [joinReg]
+      rw [newest_opinion_wins p _ (by simp only; omega)]
+      rfl
+
+/-- `prev` has to be the title's, not the line's: with the line's own (none here) a dislike from a slow clock (400)
+    loses to the like another line holds (500). -/
+example : reveal (titleOpinion ([⟨500, .like, 1⟩] ++ (note none 400 1 .dislike).toList)) = some .like := by decide
+
+/-- A clear is a write with a stamp, never an erased field: erasing it lets the older like on another line show. -/
+example : reveal (titleOpinion [⟨10, .dislike, 1⟩, ⟨20, .like, 1⟩, ⟨30, .clear, 1⟩]) = none := by decide
+example : reveal (titleOpinion [⟨10, .dislike, 1⟩, ⟨20, .like, 1⟩]) = some .like := by decide
+
+/-- Later than everything the row holds: its opinion, its delete and the viewer's Delete all. -/
+def stampFor (c : Cell) (now : Nat) : Nat :=
+  max now (max ((c.op.map Op.at_).getD 0) (max (c.del.getD 0) (c.wiped.getD 0)) + 1)
+
+/-- Moving an opinion to another row (a line, or `opinion:titleId`, itself maybe a tombstone) lands when it is stamped
+    with `stampFor` that row. -/
+theorem moved_opinion_lands (start : Nat) (c : Cell) (r : Rating) (dev now : Nat) :
+    (step start c (opinionWrite ⟨stampFor c now, r, dev⟩)).op = some ⟨stampFor c now, r, dev⟩ := by
+  obtain ⟨s, o, d, w⟩ := c
+  have hd : after d (stampFor ⟨s, o, d, w⟩ now) = true := by
+    cases d with
+    | none => rfl
+    | some x => exact decide_eq_true (by simp only [stampFor, Option.getD_some]; omega)
+  have hw : after w (stampFor ⟨s, o, d, w⟩ now) = true := by
+    cases w with
+    | none => rfl
+    | some x => exact decide_eq_true (by simp only [stampFor, Option.getD_some]; omega)
+  have ho : joinReg o (some (⟨stampFor ⟨s, o, d, w⟩ now, r, dev⟩ : Op)) =
+      some ⟨stampFor ⟨s, o, d, w⟩ now, r, dev⟩ := by
+    cases o with
+    | none => rfl
+    | some p =>
+      simp only [joinReg]
+      rw [newest_opinion_wins p _ (by simp [stampFor]; omega)]
+  simp [step, norm, join, opinionWrite, empty, joinReg_none, ho, Option.filter, hd, hw]
+
+/-- With its old stamp it is lost when the `opinion:` row was deleted since. -/
+example : (run 0 [rowDelete 60, opinionWrite ⟨50, .like, 1⟩]).op = none := by decide
+
+/-- What moving can't get right: the tablet disliked at 100; the phone, not knowing, deleted that line at 200 and moved
+    the like it saw. The like wins on every device, though the dislike was the person's last word. -/
+example :
+    let line := run 10 [opinionWrite ⟨50, .like, 1⟩, opinionWrite ⟨100, .dislike, 2⟩, rowDelete 200]
+    let previous := run 5 [opinionWrite ⟨201, .like, 1⟩]
+    reveal (joinReg line.op previous.op) = some .like := by decide
+
+/-- One `opinion:titleId` row per title, joined to its lines when read, has nothing to move: the line's delete is
+    another row's, and the dislike stays. -/
+example :
+    let titleRow := run 0 [opinionWrite ⟨50, .like, 1⟩, opinionWrite ⟨100, .dislike, 2⟩]
+    let line := run 10 [sessionWrite lateSess, rowDelete 200]
+    reveal (joinReg line.op titleRow.op) = some .dislike := by decide
+
+/-- The first-launch copy of old likes is an opinion write with its own old stamp: a Delete all since covers it, and
+    any opinion given since wins over it. -/
+theorem copied_opinion_respects_delete (start d : Nat) (o : Op) (ws : List Cell) (hd : deleteAll d ∈ ws)
+    (h : o.at_ ≤ d) : (run start (opinionWrite o :: ws)).op ≠ some o := by
+  intro he
+  have := (no_old_opinion start _ o he).2 d (List.mem_cons_of_mem _ hd)
+  omega
+
+-- ---------------------------------------------------------------------------
+-- 10. Overlap: one video at one time is counted once
+-- ---------------------------------------------------------------------------
+
+/-- One line's time. `secs` can be less than the length (pauses). -/
+structure Span where
+  start : Nat
+  stop : Nat
+  secs : Nat
+  deriving DecidableEq, Repr
+
+instance : Keyed Span where
+  key s := [s.start, s.stop, s.secs]
+  inj a b h := by cases a; cases b; simp at h ⊢; exact h
+
+def valid (s : Span) : Prop := s.start < s.stop ∧ s.secs ≤ s.stop - s.start
+
+/-- Overlap isn't transitive (A meets B, B meets C, A doesn't meet C), so merging pairs as they come depends on the
+    order. Sorting first and sweeping once doesn't. -/
+def overlaps (a b : Span) : Bool := decide (a.start < b.stop) && decide (b.start < a.stop)
+example : overlaps ⟨0, 10, 10⟩ ⟨9, 20, 11⟩ = true ∧ overlaps ⟨9, 20, 11⟩ ⟨19, 30, 11⟩ = true ∧
+    overlaps ⟨0, 10, 10⟩ ⟨19, 30, 11⟩ = false := by decide
+
+def ins (a : Span) : List Span → List Span
+  | [] => [a]
+  | x :: xs => if le a x then a :: x :: xs else x :: ins a xs
+
+def sort (l : List Span) : List Span := l.foldr ins []
+
+/-- `total` / `plays`: groups closed so far. `first`, `stop`, `secs`: the open group. -/
+structure Sweep where
+  total : Nat
+  plays : Nat
+  first : Nat
+  stop : Nat
+  secs : Nat
+  deriving DecidableEq, Repr
+
+/-- A line that starts before the open group ends joins it. It adds only the time it played outside the part already
+    covered; the group is never shorter than its longest line. -/
+def addSpan (g : Sweep) (s : Span) : Sweep :=
+  if s.start < g.stop then
+    { g with stop := max g.stop s.stop
+             secs := max (g.secs + (s.secs - (min g.stop s.stop - s.start))) s.secs }
+  else ⟨g.total + g.secs, g.plays + 1, s.start, s.stop, s.secs⟩
+
+def sweep (l : List Span) : Sweep := l.foldl addSpan ⟨0, 0, 0, 0, 0⟩
+def counted (l : List Span) : Nat := (sweep (sort l)).total + (sweep (sort l)).secs
+def plays (l : List Span) : Nat := (sweep (sort l)).plays
+
+-- The same hour on two devices; a move from one device to the other with a minute of both; two real plays.
+example : (counted [⟨0, 3600, 3600⟩, ⟨0, 3600, 3600⟩], plays [⟨0, 3600, 3600⟩, ⟨0, 3600, 3600⟩]) = (3600, 1) := by decide
+example : (counted [⟨3000, 7000, 4000⟩, ⟨0, 3060, 3060⟩], plays [⟨3000, 7000, 4000⟩, ⟨0, 3060, 3060⟩]) = (7000, 1) := by decide
+example : (counted [⟨5000, 8000, 3000⟩, ⟨0, 3000, 3000⟩], plays [⟨5000, 8000, 3000⟩, ⟨0, 3000, 3000⟩]) = (6000, 2) := by decide
+
+theorem ins_comm (a b : Span) : ∀ l, ins a (ins b l) = ins b (ins a l)
+  | [] => by
+    by_cases h1 : le a b = true <;> by_cases h2 : le b a = true
+    · rw [le_antisymm h1 h2]
+    · simp [ins, h1, h2]
+    · simp [ins, h1, h2]
+    · exact absurd (le_total a b) (by simp [h1, h2])
+  | x :: xs => by
+    by_cases hax : le a x = true <;> by_cases hbx : le b x = true
+    · by_cases h1 : le a b = true <;> by_cases h2 : le b a = true
+      · rw [le_antisymm h1 h2]
+      · simp [ins, h1, h2, hax, hbx]
+      · simp [ins, h1, h2, hax, hbx]
+      · exact absurd (le_total a b) (by simp [h1, h2])
+    · have hba : ¬ le b a = true := fun h => hbx (le_trans h hax)
+      simp [ins, hax, hbx, hba]
+    · have hab : ¬ le a b = true := fun h => hax (le_trans h hbx)
+      simp [ins, hax, hbx, hab]
+    · simp [ins, hax, hbx, ins_comm a b xs]
+
+theorem sort_any_order {xs ys : List Span} (h : xs.Perm ys) : sort xs = sort ys := by
+  induction h with
+  | nil => rfl
+  | cons a _ ih => simp only [sort, List.foldr_cons] at *; rw [ih]
+  | swap a b l => simp only [sort, List.foldr_cons]; exact ins_comm b a _
+  | trans _ _ ih1 ih2 => rw [ih1, ih2]
+
+/-- The time and the number of plays don't depend on the order the lines arrived in. -/
+theorem counted_any_order {xs ys : List Span} (h : xs.Perm ys) : counted xs = counted ys ∧ plays xs = plays ys := by
+  simp [counted, plays, sort_any_order h]
+
+theorem mem_ins (a x : Span) : ∀ l, x ∈ ins a l ↔ x = a ∨ x ∈ l
+  | [] => by simp [ins]
+  | y :: ys => by
+    unfold ins
+    split
+    · simp
+    · simp only [List.mem_cons, mem_ins a x ys]
+      constructor <;> intro h <;> rcases h with h | h | h <;> simp [h]
+
+theorem mem_sort (x : Span) : ∀ l, x ∈ sort l ↔ x ∈ l
+  | [] => by simp [sort]
+  | y :: ys => by
+    have := mem_sort x ys
+    simp only [sort, List.foldr_cons, mem_ins, List.mem_cons] at *
+    rw [this]
+
+def Sorted (l : List Span) : Prop := l.Pairwise fun a b => le a b = true
+
+theorem ins_sorted (a : Span) : ∀ l, Sorted l → Sorted (ins a l)
+  | [], _ => by simp [ins, Sorted]
+  | x :: xs, h => by
+    have hx := List.pairwise_cons.mp h
+    unfold ins
+    split
+    · rename_i hax
+      refine List.pairwise_cons.mpr ⟨?_, h⟩
+      intro y hy
+      rcases List.mem_cons.mp hy with rfl | hy
+      · exact hax
+      · exact le_trans hax (hx.1 y hy)
+    · rename_i hax
+      refine List.pairwise_cons.mpr ⟨?_, ins_sorted a xs hx.2⟩
+      intro y hy
+      rcases (mem_ins a y xs).mp hy with rfl | hy
+      · exact (le_total x y).resolve_right hax
+      · exact hx.1 y hy
+
+theorem sort_sorted : ∀ l, Sorted (sort l)
+  | [] => List.Pairwise.nil
+  | x :: xs => ins_sorted x _ (sort_sorted xs)
+
+theorem ins_dup (a : Span) : ∀ l, Sorted l → a ∈ l → ∃ p q, l = p ++ a :: q ∧ ins a l = p ++ a :: a :: q
+  | x :: xs, h, ha => by
+    have hx := List.pairwise_cons.mp h
+    by_cases hax : le a x = true
+    · have : a = x := by
+        rcases List.mem_cons.mp ha with h' | h'
+        · exact h'
+        · exact le_antisymm hax (hx.1 a h')
+      subst this
+      exact ⟨[], xs, rfl, by simp [ins, le_refl]⟩
+    · have ha' : a ∈ xs := by
+        rcases List.mem_cons.mp ha with h' | h'
+        · subst h'; exact absurd (le_refl a) hax
+        · exact h'
+      obtain ⟨p, q, e1, e2⟩ := ins_dup a xs hx.2 ha'
+      exact ⟨x :: p, q, by simp [e1], by simp [ins, hax, e2]⟩
+
+theorem addSpan_twice (g : Sweep) (s : Span) (h : valid s) : addSpan (addSpan g s) s = addSpan g s := by
+  obtain ⟨h1, h2⟩ := h
+  unfold addSpan
+  by_cases hj : s.start < g.stop
+  · have : s.start < max g.stop s.stop := by omega
+    simp only [hj, this, ite_true, Sweep.mk.injEq, true_and]
+    constructor <;> omega
+  · simp only [hj, ite_false, h1, ite_true, Sweep.mk.injEq, true_and]
+    constructor <;> omega
+
+/-- The same line twice (two devices recorded it alike) changes neither the time nor the number of plays. -/
+theorem repeated_line_counts_once (s : Span) (xs : List Span) (h : valid s) (hm : s ∈ xs) :
+    counted (s :: xs) = counted xs ∧ plays (s :: xs) = plays xs := by
+  obtain ⟨p, q, e1, e2⟩ := ins_dup s (sort xs) (sort_sorted xs) ((mem_sort s xs).mpr hm)
+  have : sweep (sort (s :: xs)) = sweep (sort xs) := by
+    have e3 : sort (s :: xs) = p ++ s :: s :: q := e2
+    rw [e3, e1]
+    simp only [sweep, List.foldl_append, List.foldl_cons]
+    rw [addSpan_twice _ s h]
+  simp [counted, plays, this]
+
+theorem start_le {a b : Span} (h : le a b = true) : a.start ≤ b.start := by
+  simp only [le, key, lexLe, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
+  rcases h with h | h <;> omega
+
+theorem sweep_bound (lo hi : Nat) : ∀ (l : List Span) (g : Sweep), Sorted l →
+    (∀ s ∈ l, valid s ∧ lo ≤ s.start ∧ s.stop ≤ hi ∧ g.first ≤ s.start) →
+    g.total ≤ g.first - lo → g.secs ≤ g.stop - g.first → g.first ≤ g.stop → g.stop ≤ hi → (lo ≤ g.first ∨ g.stop = 0) →
+    (l.foldl addSpan g).total + (l.foldl addSpan g).secs ≤ hi - lo
+  | [], g, _, _, h1, h2, h3, h4, h5 => by simp only [List.foldl_nil]; omega
+  | s :: l, g, hs, ha, h1, h2, h3, h4, h5 => by
+    have hp := List.pairwise_cons.mp hs
+    obtain ⟨⟨v1, v2⟩, b1, b2, b3⟩ := ha s List.mem_cons_self
+    simp only [List.foldl_cons]
+    by_cases hj : s.start < g.stop
+    · have e : addSpan g s = { g with stop := max g.stop s.stop, secs := max (g.secs + (s.secs - (min g.stop s.stop - s.start))) s.secs } := by
+        simp [addSpan, hj]
+      rw [e]
+      apply sweep_bound lo hi l _ hp.2
+      · intro t ht
+        obtain ⟨a1, a2, a3, a4⟩ := ha t (List.mem_cons_of_mem _ ht)
+        exact ⟨a1, a2, a3, a4⟩
+      · exact h1
+      · simp only; omega
+      · simp only; omega
+      · simp only; omega
+      · simp only; omega
+    · have e : addSpan g s = ⟨g.total + g.secs, g.plays + 1, s.start, s.stop, s.secs⟩ := by simp [addSpan, hj]
+      rw [e]
+      apply sweep_bound lo hi l _ hp.2
+      · intro t ht
+        obtain ⟨a1, a2, a3, _⟩ := ha t (List.mem_cons_of_mem _ ht)
+        exact ⟨a1, a2, a3, start_le (hp.1 t ht)⟩
+      · simp only; omega
+      · simp only; omega
+      · simp only; omega
+      · simp only; omega
+      · simp only; omega
+
+/-- Between `lo` and `hi` no video counts for more time than there was, on however many devices it played. -/
+theorem never_more_than_the_clock (lo hi : Nat) (l : List Span)
+    (h : ∀ s ∈ l, valid s ∧ lo ≤ s.start ∧ s.stop ≤ hi) : counted l ≤ hi - lo := by
+  apply sweep_bound lo hi (sort l) _ (sort_sorted l)
+  · intro s hs
+    obtain ⟨a, b, c⟩ := h s ((mem_sort s l).mp hs)
+    exact ⟨a, b, c, Nat.zero_le _⟩
+  all_goals simp
+
+theorem sweep_grows : ∀ (l : List Span) (g : Sweep), g.total + g.secs ≤
+    (l.foldl addSpan g).total + (l.foldl addSpan g).secs
+  | [], _ => Nat.le_refl _
+  | s :: l, g => by
+    refine Nat.le_trans ?_ (sweep_grows l (addSpan g s))
+    unfold addSpan; split <;> simp only <;> omega
+
+/-- No line's own time is lost to an overlap. -/
+theorem never_less_than_one_line (l : List Span) (s : Span) (h : s ∈ l) : s.secs ≤ counted l := by
+  obtain ⟨p, q, e⟩ := List.append_of_mem ((mem_sort s l).mpr h)
+  unfold counted sweep
+  rw [e, List.foldl_append, List.foldl_cons]
+  refine Nat.le_trans ?_ (sweep_grows q _)
+  unfold addSpan; split <;> simp only <;> omega
+
+/-- Lines overlap only within one viewer and one video. -/
+def timeOf (v k : Nat) (ls : List Line) : Nat :=
+  counted ((ls.filter fun l => l.viewer == v && l.video == k).map fun l => ⟨l.start, l.stop, l.secs⟩)
+
+theorem timeOf_any_order (v k : Nat) {xs ys : List Line} (h : xs.Perm ys) : timeOf v k xs = timeOf v k ys :=
+  (counted_any_order ((h.filter _).map _)).1
+
+theorem other_viewer_changes_nothing (v k : Nat) (l : Line) (ls : List Line) (h : l.viewer ≠ v ∨ l.video ≠ k) :
+    timeOf v k (l :: ls) = timeOf v k ls := by
+  have : (l.viewer == v && l.video == k) = false := by rcases h with h | h <;> simp [h]
+  simp [timeOf, this]
+
+-- ---------------------------------------------------------------------------
+-- 11. Old stats (days are numbers)
+-- ---------------------------------------------------------------------------
+
+/-- The cutover marker is written by the first line, with the day that line STARTED on. -/
+def writeMarker (marker : Option Nat) (day : Nat) : Option Nat := some (marker.getD day)
+
+/-- What happens to a device later: another line, a line deleted, everything deleted. Only a first line writes. -/
+inductive DiaryEvent where
+  | line (day : Nat)
+  | deleteLine
+  | deleteAll
+
+def markerAfter (m : Option Nat) : DiaryEvent → Option Nat
+  | .line d => writeMarker m d
+  | _ => m
+
+/-- Once written it never moves. -/
+theorem cutover_never_moves (m : Nat) (es : List DiaryEvent) : es.foldl markerAfter (some m) = some m := by
+  induction es with
+  | nil => rfl
+  | cons e es ih => cases e <;> simpa [markerAfter, writeMarker] using ih
+
+/-- An old daily total counts before the device's cutover and after the viewer's Delete all day. -/
+def oldDayCounts (marker wipedDay : Option Nat) (day : Nat) : Bool :=
+  after wipedDay day && marker.all fun m => decide (day < m)
+
+/-- As written: before the later of the two, and nothing before `deletedAt`. -/
+def oldDayByLater (marker wiped day : Nat) : Bool := decide (day < max marker wiped) && decide (wiped < day)
+
+/-- The "later of" adds nothing: with the second rule it is only the marker. On its own it would let the days between
+    the cutover and the Delete all count (day 12: marker 10, deleted on 15). -/
+theorem later_of_is_the_marker (marker wiped day : Nat) :
+    oldDayByLater marker wiped day = oldDayCounts (some marker) (some wiped) day := by
+  simp only [oldDayByLater, oldDayCounts, after, Option.all]
+  rw [Bool.eq_iff_iff]; simp only [Bool.and_eq_true, decide_eq_true_eq]; omega
+example : (12 : Nat) < max 10 15 := by decide
+
+theorem nothing_old_before_delete (marker : Option Nat) (wiped day : Nat) (h : day ≤ wiped) :
+    oldDayCounts marker (some wiped) day = false := by
+  have : ¬ wiped < day := by omega
+  simp [oldDayCounts, after, this]
+
+/-- No day of one device counts from both: its lines are from the marker's day on. -/
+theorem no_day_twice (marker day : Nat) (w : Option Nat) (h : marker ≤ day) :
+    oldDayCounts (some marker) w day = false := by
+  have : ¬ day < marker := by omega
+  simp [oldDayCounts, this]
+
+/-- With the day the line was SAVED on instead, a film started before midnight counts twice on day 9. -/
+example : oldDayCounts (writeMarker none 10) none 9 = true ∧ oldDayCounts (writeMarker none 9) none 9 = false := by decide
+
+/-- A device's old titles, whose totals can't be split by day: all or none. -/
+def oldTitles (wipedDay : Option Nat) (startedDay : Nat) (titles : List Nat) : List Nat :=
+  if after wipedDay startedDay then titles else []
+
+theorem old_titles_before_delete_gone (wiped started : Nat) (ts : List Nat) (h : started ≤ wiped) :
+    oldTitles (some wiped) started ts = [] := by
+  have : ¬ wiped < started := by omega
+  simp [oldTitles, after, this]
+
+/-- An estimated line: `import:title[:S:E]`, or `legacy:title` with no video. -/
+structure Est where
+  imported : Bool
+  title : Nat
+  video : Option Nat
+  deriving DecidableEq, Repr
+
+/-- A real line of the same title, and of the same video when the estimate names one. -/
+def coveredBy (ls : List Line) (e : Est) : Bool :=
+  ls.any fun l => l.title == e.title && (e.video.isNone || e.video == some l.video)
+
+def estCounts (tombs : List Est) (wiped : Option Nat) (ls : List Line) (day : Nat) (e : Est) : Bool :=
+  !tombs.contains e && after wiped day && !coveredBy ls e
+
+/-- A deleted title never comes back from old stats or from a new import. -/
+theorem estimated_tombstone_final (tombs : List Est) (w : Option Nat) (ls : List Line) (day : Nat) (e : Est)
+    (h : e ∈ tombs) : estCounts tombs w ls day e = false := by simp [estCounts, h]
+
+theorem estimated_before_delete_gone (tombs : List Est) (wiped day : Nat) (ls : List Line) (e : Est)
+    (h : day ≤ wiped) : estCounts tombs (some wiped) ls day e = false := by
+  have : ¬ wiped < day := by omega
+  simp [estCounts, after, this]
+
+/-- An estimate and a real line of the same video never both count. -/
+theorem estimated_never_doubles (tombs : List Est) (w : Option Nat) (ls : List Line) (day : Nat) (e : Est) (l : Line)
+    (hl : l ∈ ls) (ht : l.title = e.title) (hv : e.video = none ∨ e.video = some l.video) :
+    estCounts tombs w ls day e = false := by
+  have : coveredBy ls e = true := by
+    apply List.any_eq_true.mpr
+    refine ⟨l, hl, ?_⟩
+    rcases hv with hv | hv <;> simp [ht, hv]
+  simp [estCounts, this]
+
+def oneLine : Line := ⟨1, 7, 71, 100, 3000, 2900, true⟩
+
+/-- Deleting that one real line brings the estimate back into the totals: the person deletes a watch and it is still
+    counted ... -/
+example : estCounts [] none [oneLine] 1 ⟨true, 7, some 71⟩ = false ∧ estCounts [] none [] 1 ⟨true, 7, some 71⟩ = true := by
+  decide
+
+/-- ... unless a line's delete also writes the tombstones of its own estimated ids. -/
+def tombsForLine (l : Line) : List Est := [⟨true, l.title, some l.video⟩, ⟨true, l.title, none⟩]
+
+theorem deleted_line_stays_gone (tombs : List Est) (w : Option Nat) (ls : List Line) (day : Nat) (l : Line) :
+    estCounts (tombsForLine l ++ tombs) w ls day ⟨true, l.title, some l.video⟩ = false :=
+  estimated_tombstone_final _ w ls day _ (by simp [tombsForLine])
+
+/-- `legacy:title` has no video, so one new episode takes a show's whole old total away. Its days are before the
+    cutover and the lines after, so the two never count the same time: only an import needs this check. -/
+example : estCounts [] none [oneLine] 1 ⟨false, 7, none⟩ = false := by decide
+
+-- ---------------------------------------------------------------------------
+-- 12. Filters come before counting
+-- ---------------------------------------------------------------------------
+
+/-- Every number, list and slide, and History, is worked out from the kept lines. -/
+def answer (keep : Line → Bool) (count : List Line → α) (ls : List Line) : α := count (ls.filter keep)
+
+/-- So a hidden line changes nothing at all, whatever is counted and wherever it sits. -/
+theorem hidden_lines_change_nothing (keep : Line → Bool) (count : List Line → α) (xs hidden ys : List Line)
+    (h : ∀ l ∈ hidden, keep l = false) : answer keep count (xs ++ hidden ++ ys) = answer keep count (xs ++ ys) := by
+  have : hidden.filter keep = [] := by
+    rw [List.filter_eq_nil_iff]; intro l hl; simp [h l hl]
+  simp [answer, this]
+
+/-- Filtering a finished list instead leaves a hole: a hidden title at the top takes the only place. -/
+example : ((([3, 1, 2] : List Nat).take 1).filter (· ≠ 3), (([3, 1, 2] : List Nat).filter (· ≠ 3)).take 1) = ([], [1]) := by
+  decide
+
+-- ---------------------------------------------------------------------------
+-- 13. The upload queue
+-- ---------------------------------------------------------------------------
+
+/-- A row waiting to go up. `rev`: which edit of it. `day`: its start, or `opinionAt` for an opinion-only row. -/
+structure Item where
+  id : Nat
+  rev : Nat
+  clean : Bool
+  hiddenFromStats : Bool
+  day : Nat
+  deriving DecidableEq, Repr
+
+structure Queue where
+  pending : List Item
+  refused : List Item
+  deriving DecidableEq, Repr
+
+inductive Answer where
+  | ok (accepted : Item → Bool)   -- 2xx: one verdict per line
+  | quotaFull
+  | failed                        -- any other status, or no answer
+
+/-- `sent`: the batch as it left. An `ok` takes exactly those edits off the queue, whatever the verdicts. -/
+def settle (sent : List Item) (q : Queue) : Answer → Queue
+  | .ok accepted =>
+    { pending := q.pending.filter fun i => !sent.contains i
+      refused := q.refused ++ sent.filter fun i => !accepted i }
+  | _ => q
+
+/-- Not a 2xx: every line stays queued. -/
+theorem no_ok_keeps_everything (sent : List Item) (q : Queue) : settle sent q .failed = q ∧ settle sent q .quotaFull = q :=
+  ⟨rfl, rfl⟩
+
+/-- The verdicts play no part in what is left to send. -/
+theorem refusal_never_blocks (sent : List Item) (q : Queue) (f g : Item → Bool) :
+    (settle sent q (.ok f)).pending = (settle sent q (.ok g)).pending := rfl
+
+/-- A refused line is kept on the device, off the queue. -/
+theorem refused_is_kept (sent : List Item) (q : Queue) (f : Item → Bool) (i : Item) (hi : i ∈ sent) (h : f i = false) :
+    i ∈ (settle sent q (.ok f)).refused ∧ i ∉ (settle sent q (.ok f)).pending := by simp [settle, hi, h]
+
+/-- An edit made while the batch was on its way stays queued: the answer was for the older one. -/
+theorem newer_edit_stays_queued (sent : List Item) (q : Queue) (f : Item → Bool) (i : Item) (hi : i ∈ q.pending)
+    (h : ∀ s ∈ sent, s.id = i.id → s.rev ≠ i.rev) : i ∈ (settle sent q (.ok f)).pending := by
+  simp only [settle, List.mem_filter, Bool.not_eq_true', List.contains_eq_mem, decide_eq_false_iff_not]
+  exact ⟨hi, fun hs => h i hs rfl rfl⟩
+
+/-- One answered batch of the first `n`. -/
+def sendRound (n : Nat) (f : Item → Bool) (q : Queue) : Queue := settle (q.pending.take n) q (.ok f)
+
+theorem round_shrinks (n : Nat) (f : Item → Bool) (q : Queue) :
+    (sendRound n f q).pending.length ≤ q.pending.length - n := by
+  have e : (sendRound n f q).pending = (q.pending.drop n).filter fun i => !(q.pending.take n).contains i := by
+    simp only [sendRound, settle]
+    conv => lhs; rw [← List.take_append_drop n q.pending]
+    rw [List.filter_append]
+    have : (List.take n q.pending).filter (fun i => !(List.take n (List.take n q.pending ++ List.drop n q.pending)).contains i) = [] := by
+      rw [List.take_append_drop, List.filter_eq_nil_iff]; intro i hi; simp [hi]
+    rw [this, List.take_append_drop, List.nil_append]
+  rw [e]
+  exact Nat.le_trans (List.length_filter_le _ _) (by simp)
+
+/-- Whatever is refused, the queue empties in as many answers as it has batches. -/
+theorem queue_drains (n : Nat) (f : Item → Bool) : ∀ (k : Nat) (q : Queue), q.pending.length ≤ k * n →
+    (Nat.repeat (sendRound n f) k q).pending = []
+  | 0, q, h => by
+    have : q.pending.length = 0 := by omega
+    simpa [Nat.repeat] using List.length_eq_zero_iff.mp this
+  | k + 1, q, h => by
+    have comm : ∀ (m : Nat) (q : Queue), Nat.repeat (sendRound n f) (m + 1) q = Nat.repeat (sendRound n f) m (sendRound n f q) := by
+      intro m
+      induction m with
+      | zero => intro q; rfl
+      | succ m ih => intro q; simp only [Nat.repeat] at *; rw [ih q]
+    rw [comm]
+    apply queue_drains n f k
+    have := round_shrinks n f q
+    rw [Nat.succ_mul] at h
+    omega
+
+/-- Adding looks at the Watch stats switch; sending never does, so what was recorded while it was on still goes. -/
+def enqueue (statsOn : Bool) (q : Queue) (i : Item) : Queue :=
+  if statsOn then { q with pending := q.pending ++ [i] } else q
+
+theorem switch_off_queues_nothing (q : Queue) (i : Item) : enqueue false q i = q := rfl
+
+/-- Cloud sync turned back on: the device-only rows that go up. -/
+def uploadable (wiped : Option Nat) (rows : List Item) : List Item := rows.filter fun i => i.clean && after wiped i.day
+
+/-- Exactly the clean ones after the viewer's Delete all; "Hide from stats" plays no part. -/
+theorem turned_on_uploads (w : Option Nat) (rows : List Item) (i : Item) :
+    i ∈ uploadable w rows ↔ i ∈ rows ∧ i.clean = true ∧ after w i.day = true := by simp [uploadable]
+
+example : uploadable (some 10) [⟨1, 1, true, true, 11⟩, ⟨2, 1, false, false, 11⟩, ⟨3, 1, true, false, 10⟩] =
+    [⟨1, 1, true, true, 11⟩] := by decide
+
+end Vera.WatchDiary
