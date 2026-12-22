@@ -93,7 +93,7 @@ class VeraMoodAdultUiStateTest {
         assertTrue(paused.enabled)
         assertTrue(paused.countsAsActive)
         assertNull(paused.includeAdultForSave)
-        assertTrue(paused.caption.contains("paused while Include adult (18+) is off in Settings → Home"))
+        assertTrue(paused.caption.contains("paused while Include adult (18+) is off in Settings → Profile"))
 
         val cleared = moodAdultUiState(
             kids = false,
@@ -144,7 +144,7 @@ class VeraMoodAdultUiStateTest {
         assertTrue(createOn.enabled)
         assertTrue(createOn.countsAsActive)
         assertEquals(true, createOn.includeAdultForSave)
-        assertTrue(createOn.caption.contains("Settings → Home"))
+        assertTrue(createOn.caption.contains("Settings → Profile"))
 
         val createOff = moodAdultUiState(
             kids = false,
@@ -161,7 +161,7 @@ class VeraMoodAdultUiStateTest {
         assertFalse(createOff.enabled)
         assertFalse(createOff.countsAsActive)
         assertNull(createOff.includeAdultForSave)
-        assertTrue(createOff.caption.contains("Turn on Include adult (18+) in Settings → Home for this viewer first."))
+        assertTrue(createOff.caption.contains("Turn on Include adult (18+) in Settings → Profile for this viewer first."))
 
         val whileCreating = moodAdultUiState(
             kids = false,

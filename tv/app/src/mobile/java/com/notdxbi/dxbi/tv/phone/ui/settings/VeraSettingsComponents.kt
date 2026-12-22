@@ -308,7 +308,7 @@ internal fun SettingRow(s: Setting, top: Boolean, blocked: String?, status: Pair
                 if (status != null) VeraStatusChip(status.first, ok = status.second)
             }
             val line = blocked ?: summary(s)
-            if (line.isNotBlank() && (blocked != null || status == null || s.key !in SECRET)) Text(line, color = Dx.Muted, style = LineStyle, modifier = Modifier.padding(top = VeraSpace.hair))
+            if (line.isNotBlank()) Text(line, color = Dx.Muted, style = LineStyle, modifier = Modifier.padding(top = VeraSpace.hair))
             if (blocked == null && !note.isNullOrBlank()) Text(note, color = Dx.Faint, style = LineStyle, modifier = Modifier.padding(top = VeraSpace.hair))
         }
         if (hasMore(s)) IconButton(onClick = onInfo, modifier = Modifier.veraPress(0.92f).size(40.dp)) {

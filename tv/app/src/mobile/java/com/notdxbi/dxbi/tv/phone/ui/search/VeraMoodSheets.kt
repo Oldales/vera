@@ -108,10 +108,10 @@ internal fun moodAdultUiState(
         else -> null
     }
     val caption = when {
-        adultAllowed -> "Focus this mood on 18+ titles only. Off still allows 18+ titles while Include adult (18+) is on in Settings → Home."
-        effective -> "Saved for this mood, but paused while Include adult (18+) is off in Settings → Home."
+        adultAllowed -> "Focus this mood on 18+ titles only. Off still allows 18+ titles while Include adult (18+) is on in Settings → Profile."
+        effective -> "Saved for this mood, but paused while Include adult (18+) is off in Settings → Profile."
         canRestoreSaved -> "Cleared for this mood — save to apply, or switch back on to keep it paused."
-        else -> "Turn on Include adult (18+) in Settings → Home for this viewer first."
+        else -> "Turn on Include adult (18+) in Settings → Profile for this viewer first."
     }
     return MoodAdultUiState(
         visible = visible,

@@ -6,6 +6,20 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **AI & API keys (Android phone and tablet):** Settings has one page for every key, encrypted key sync and the AI
+  switches. Each key's row says whether it's added and what it's for. A new **Profile** page holds **Who's watching?**
+  and **Include adult (18+)**, so **Home** only has what changes Home. **Forget learned speeds** and **Forget failed
+  stream kinds** are at the bottom of **Streams**, and the rating buttons are under **Reviews & ratings**.
+- **Clear asks first (Android phone and tablet):** Clearing a key, the AI model or your stream words asks before it
+  happens.
+- **Plainer setting names (all platforms):** **Highest quality to pick** is now **Maximum quality**, **Target resolution**
+  is **Preferred quality**, **For you: similar taste** is **Match my taste**, and **More Like This: similar story** is
+  **Similar stories in More Like This**. The keys are just **TMDB key**, **TVDB key**, **MDBList key** and **OpenRouter
+  key**. Your choices stay as they were.
+- **Keys are hidden while you type (TV, iPhone and iPad):** They show as dots until you press **Show** or the eye.
+- **Typed settings are kept (iPhone and iPad):** A key or word is saved when you leave its box, not only on Return.
+  **Trailer delay** is gone from the list, since trailers don't play there.
+- **Saved (Windows):** A typed setting says **Saved** under its box.
 - **Subtitles only for foreign audio (all platforms):** **Subtitles when a video starts** is now the same setting on every
   device: **Only for foreign audio** (the default), **Always** or **Off**. Foreign audio is any language other than your
   subtitle language in Stremio's settings. Switching the audio during a video works the subtitles out again, unless you

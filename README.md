@@ -82,11 +82,12 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 <details>
 <summary>Optional API keys & Share your setup</summary>
 
-None of these are needed; each one only adds extras:
+None of these are needed; each one only adds extras. On the phone they're all in *Settings → AI & API keys*; elsewhere they're in Vera's settings:
 
-- **TMDB key** (free): richer Search, Browse, cast and crew pages, and **For you** recommendations (*Settings → Reviews & ratings*).
-- **MDBList key** (free): more ratings on title pages (*Settings → Reviews & ratings*).
-- **OpenRouter key** (paid): optional AI reranking of For you and a personal Home billboard (*Settings → Home → For you*).
+- **TMDB key** (free): richer Search, Browse, cast and crew pages, and **For you** recommendations.
+- **MDBList key** (free): more ratings on title pages.
+- **TVDB key**: a second source for artwork, cast photos and episode names.
+- **OpenRouter key** (paid): optional AI reranking of For you and a personal Home billboard.
 - **Share your setup**: give a friend your addons (and, if you like, your Home and settings) with a one-time code.
 
 </details>

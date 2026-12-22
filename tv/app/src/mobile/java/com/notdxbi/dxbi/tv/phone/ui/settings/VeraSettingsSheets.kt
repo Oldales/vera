@@ -422,9 +422,10 @@ internal fun SheetField(
     )
 }
 
-/** A typed setting: stream words, an API key (hidden unless Show), the AI model; Clear empties it */
+/** A typed setting: stream words, an API key (hidden unless Show), the AI model; Clear asks, then empties it */
 @Composable
 internal fun TextSheet(s: Setting, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var confirmClear by remember(s.key) { mutableStateOf(false) }
     SettingSheet(onDismiss) {
         val was = (s.value as? String).orEmpty()
         SheetHeading(nameOf(s), longText(s))
@@ -438,17 +439,27 @@ internal fun TextSheet(s: Setting, onDismiss: () -> Unit, onSave: (String) -> Un
             placeholder = when (s.key) {
                 "veraStreamHide" -> "CAM, HEVC, 3D"
                 "veraStreamPrefer" -> "Remux, Atmos"
-                "veraAiModel" -> "typesafe/jev-1.14"
+                "veraAiModel" -> DEFAULT_AI_MODEL
                 else -> if (s.key in SECRET) "Paste your key" else ""
             },
             secret = s.key in SECRET,
             modifier = Modifier.padding(horizontal = VeraSpace.xl),
         )
-        SheetButtons(start = if (was.isNotEmpty()) { { SheetButton("Clear") { onSave("") } } } else null) {
+        SheetButtons(start = if (was.isNotEmpty()) { { SheetButton("Clear") { confirmClear = true } } } else null) {
             SheetButton("Cancel", onClick = onDismiss)
-            SheetButton("Save", primary = true, enabled = text.trim() != was.trim()) { onSave(text) }
+            SheetButton("Save", primary = true, enabled = text.trim() != was.trim()) {
+                // Saving an emptied box is a Clear too
+                if (text.isBlank() && was.isNotBlank()) confirmClear = true else onSave(text)
+            }
         }
     }
+    if (confirmClear) VeraDialog(
+        title = "Clear ${nameOf(s)}?",
+        onDismiss = { confirmClear = false },
+        confirmLabel = "Clear",
+        onConfirm = { confirmClear = false; onSave("") },
+        confirmColor = VeraTokens.DestructiveSoft,
+    ) { Text(clearWarning(s)) }
 }
 
 /** The streaming server: its address, and whether it answers */
