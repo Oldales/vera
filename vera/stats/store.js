@@ -11,8 +11,8 @@
 //             salt               the account's salt from the last answer. "" before the first one and while Cloud sync
 //                                has never been on: rows are keyed with it, and rehash() gives them their real ids later
 //             cursor             the change cursor of the last pull
-//             skew               the server's now - this device's now, written with every answer before it is used
-//                                (contract.js, TIMES). 0 before the first
+//             skew               the answer's now - its request's sentAt, written with every answer (contract.js, TIMES: only
+//                                to compare on this device). 0 before the first
 //             viewer:<id>        { state, stateAt, deletedAt, emptiedSeq }: the Worker's record, and this device's own copy
 //                                of deletedAt, so a device offline past the prune can't send old lines again. One for each
 //                                id, merged ones too. deletedAt is in server time, so only an answer or a pull writes it: a
@@ -69,13 +69,15 @@
 //   open() -> Promise<boolean>              false: no IndexedDB, or it failed; the diary is off for this run
 //   get(viewer, id) -> Promise<line | null>
 //   lines(viewer) -> Promise<line[]>        tombstones included
-//   patchSession(viewer, rawId, fields) -> Promise<boolean>    false: refused by a guard, or the row is a tombstone
-//   patchOpinion(viewer, rawId, fields) -> Promise<boolean>    Both add their part to unsent, clear rejected and take the
-//                                           part's server… stamp off (contract.js, TIMES)
+//   patchSession(viewer, rawId, fields) -> Promise<boolean>    false: refused by a guard, or the row has a deletedAt
+//   patchOpinion(viewer, rawId, fields) -> Promise<boolean>    Both are veraDiaryContract.written. It makes the
+//                                           stamp, unless fields has an opinionAt for two rows (opinions.js).
+//                                           rawId, here and in remove and reclassify: a row whose rawId is null is named by
+//                                           its opaque id instead (64 hex digits; a raw id always has a ":")
 //   apply(page) -> Promise<number>          a pull's whole answer, lines, viewers, aliases and markers as one list in seq
 //                                           order, and its cursor, all in one transaction: a cursor saved without its rows
 //                                           would skip them. How many rows changed.
-//                                             a line     through veraDiaryMerge.mergeLines with pulled, its server… stamps as
+//                                             a line     through veraDiaryMerge.mergeLines with pulled, its server times as
 //                                                        they came. A row keeps the rawId it has; a new one gets the candidate
 //                                                        that matches, or null
 //                                             a viewer   its record is kept, then removeBefore, then what emptiedSeq says went
@@ -84,28 +86,34 @@
 //                                           with a deletedAt leaves its tombstone. Rows with something unsent stay, and so do
 //                                           rows without a seq: no server had them
 //   settle(sent, results, { sentAt, now }) -> Promise<void>    the Worker's answers to the lines as they were sent. accepted:
-//                                           the row keeps the seq, and unsent loses the parts that weren't written again
-//                                           meanwhile. Those get their server… stamp the way the Worker makes it, from the
-//                                           stamp sent: min(stamp, sentAt) + now - sentAt; a row without a serverStart gets
-//                                           that too. rejected: the reason is kept
+//                                           the row keeps the seq and becomes veraDiaryContract.settled(row,
+//                                           stamped(sent, { sentAt, now }), device): a part written again meanwhile stays
+//                                           unsent, and newer than the one that was sent. rejected: the reason is kept,
+//                                           unless a part was written since (its own stamp isn't the one sent)
 //   remove(viewer, rawIds) -> Promise<boolean>    raw ids, like the patches: turns rows into tombstones, and writes one
 //                                           for an id with no row yet. The first is the deleted line, the others what it
-//                                           covers (the estimated ids: import.js, tombsForLine). Each id is judged on its
-//                                           own: its tombstone is local only when the deleted line wasn't clean, the id's
-//                                           own row wasn't either, and there is no tombstone without local there yet
+//                                           covers (the estimated ids: import.js, tombsForLine). Each is
+//                                           veraDiaryContract.written(row, "delete", …), and judged on its own: its tombstone
+//                                           is local only when the deleted line wasn't clean, the id's own row wasn't
+//                                           either, and that row has no deletedAt without local
 //   reclassify(viewer, rawId, adult) -> Promise<boolean>    a clean row that isn't clean after all: a tombstone that is sent
 //                                           under its id, and the row as it was under rawAgain(rawId), with class adult, no
-//                                           seq, and every part it has unsent. false: a guard, or no clean row there
+//                                           seq, and every part it has unsent. A row without a rawId only
+//                                           leaves the tombstone: it is an opinion that came back on a deleted line, and
+//                                           the title's own row has the rating. false: a guard, or no clean row there.
+//                                           A row that turns clean loses local, in the same write as its class
 //   removeBefore(id, deletedAt) -> Promise<number>    the lines made under that id (madeUnder, else viewer), wherever they
 //                                           are now: sessions started at or before it and opinions given until then, all in
-//                                           server time. deletedAt too: at the press this device's now + skew, then again
-//                                           with the answer's and with every pulled record's. Tombstones stay
+//                                           server time (contract.js, TIMES). deletedAt too: at the press this device's now +
+//                                           skew, then again with the answer's and with every pulled record's. Tombstones
+//                                           stay
 //   rekey(from, to) -> Promise<void>        rows only, and each but a tombstone gets madeUnder = from unless it has one:
 //                                           every id keeps its own markers and deletedAt. Two rows that meet: mergeLines
 //                                           without pulled
 //   rehash(salt) -> Promise<void>           every row under its new opaque id, old keys removed. The new server has nothing
-//                                           yet: seq, rejected and every emptiedSeq go, and all parts a row has are unsent.
-//                                           The server… stamps stay: they are the true times, on any server.
+//                                           yet: seq, rejected and every emptiedSeq go, the cursor goes back to 0, and all
+//                                           parts a row has are unsent (no session on an opinion-only line). The server times and …After stay: they are the true
+//                                           times, on any server. The page that brought the new salt is never applied.
 //                                           Also a new generation, so a write begun under the old salt can't leave a row
 //                                           with an old id
 //   meta(key) -> Promise<any>, setMeta(key, value) -> Promise<boolean>

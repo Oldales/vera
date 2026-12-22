@@ -139,52 +139,126 @@ describe("the in-memory /diary", () => {
     assert.deepEqual([kept.seconds, kept.serverStart], [99, T - 7200000]);
   });
 
-  test("another device's line reaches a new server with its start on the right clock", () => {
+  test("a pulled line reaches a new server with every time it had, whatever the clock says now", () => {
     const { ask, server } = setup();
     // Recorded by a device a day ahead, pulled by one an hour behind, which then sends it to a new server
     const ahead = T + 86400000;
-    ask("upload", { sentAt: ahead, lines: [line(1, { start: ahead - 7200000, end: ahead - 3600000, editedAt: ahead })] });
-    const [held] = ask("pull").body.lines;
-    server.forget("a");
-    assert.deepEqual(statuses(ask("upload", { sentAt: T - 3600000, lines: [contract.wireLine(held, 3600000)] })), ["accepted"]);
-    const [kept] = server.lines("main", "a");
-    assert.deepEqual([kept.start, kept.shift], [held.start, undefined]);
-    for (const key of ["serverStart", "serverEnd", "serverEditedAt"]) assert.equal(kept[key], held[key], key);
+    const lines = [line(1, { start: ahead - 7200000, end: ahead - 3600000, editedAt: ahead, opinion: "like", opinionAt: ahead - 5000 }), deleted(2, ahead - 4000)];
+    ask("upload", { sentAt: ahead, lines });
+    const strip = ({ seq: _, ...row }) => row;
+    const held = ask("pull").body.lines.map(strip);
+    for (const sentAt of [T - 3600000, T, T + 86400000]) {
+      server.forget("a");
+      assert.deepEqual(statuses(ask("upload", { sentAt, lines: held.map(contract.wireLine) })), ["accepted", "accepted"]);
+      assert.deepEqual(ask("pull").body.lines.map(strip).sort((a, b) => (a.id < b.id ? -1 : 1)), held.toSorted((a, b) => (a.id < b.id ? -1 : 1)));
+    }
   });
 
-  test("so does a device's own line after its clock was put right", () => {
+  test("a line sent again after its clock was set back or put right keeps the start a server accepted", () => {
     const { ask, server } = setup();
     const fast = 3600000;
     const mine = line(1, { start: T - 7200000 + fast, end: T - 5400000 + fast, editedAt: T - 5400000 + fast });
     ask("upload", { sentAt: T + fast, lines: [mine] });
-    // Pulled while the clock was still fast: what is kept can't depend on it
-    const [held] = ask("pull", { sentAt: T + fast }).body.lines;
+    const [held] = ask("pull").body.lines;
     assert.equal(held.serverStart, T - 7200000);
-    // A new server hears of a Delete all from just before the line, then of the line itself, from a clock that is right now
-    const send = (at, one) => {
+    // A new server hears of a Delete all first, then of the line, from a clock that is right now or far behind
+    const send = (deletedAt, one, sentAt = T) => {
       server.forget("a");
-      ask("deleteAll", { viewers: ["main"], at });
-      return statuses(ask("upload", { lines: [one] }));
+      ask("deleteAll", { viewers: ["main"], serverAt: deletedAt });
+      return statuses(ask("upload", { sentAt, lines: [one] }));
     };
-    const shifted = contract.wireLine(held, 0);
-    assert.deepEqual(send(T - 7000000, mine), ["accepted"], "without a shift it seems to have started after the delete");
-    assert.deepEqual(send(T - 7000000, shifted), [contract.REJECT.BEFORE_DELETE]);
-    assert.deepEqual(send(T - 7300000, shifted), ["accepted"]);
+    assert.deepEqual(send(T - 7000000, contract.wireLine(held)), [contract.REJECT.BEFORE_DELETE]);
+    for (const sentAt of [T, T - 86400000]) assert.deepEqual(send(T - 7300000, contract.wireLine(held), sentAt), ["accepted"]);
+    // Written again here since: the session is new, its start still the one that was accepted
+    const later = contract.written(held, "session", { now: T - 86400000, device: "phone" });
+    assert.deepEqual(send(T - 7300000, contract.wireLine(later), T - 86400000), ["accepted"]);
     assert.equal(server.lines("main", "a")[0].serverStart, held.serverStart);
-    // Sent while it was fast, it is the same line
-    server.forget("a");
-    ask("upload", { sentAt: T + fast, lines: [contract.wireLine(held, -fast)] });
-    assert.deepEqual([server.lines("main", "a")[0].serverStart, server.lines("main", "a")[0].serverEditedAt], [held.serverStart, held.serverEditedAt]);
   });
 
-  test("an opinion and a delete pulled under a wrong clock keep their time on a new server too", () => {
+  test("a new server gets each viewer's Delete all at the time the old one gave it", () => {
     const { ask, server } = setup();
-    ask("upload", { lines: [line(1, { opinion: "like", opinionAt: T - 5000 }), deleted(2, T - 4000)] });
-    const held = ask("pull", { sentAt: T + 86400000 }).body.lines;
+    ask("deleteAll", { viewers: ["main"], sentAt: T - 60000, at: T - 65000 });
+    const [{ deletedAt }] = ask("pull").body.viewers;
+    assert.equal(deletedAt, T - 5000);
     server.forget("a");
-    ask("upload", { sentAt: T - 60000, lines: held.map((l) => contract.wireLine(l, 60000)) });
-    const [gone, liked] = server.lines("main", "a");
-    assert.deepEqual([liked.serverOpinionAt, gone.serverDeletedAt], [T - 5000, T - 4000]);
+    for (const [sentAt, serverAt, kept] of [[T + 3600000, deletedAt, deletedAt], [T - 3600000, deletedAt, deletedAt], [T, T + 5, T]]) {
+      assert.equal(ask("deleteAll", { viewers: ["main"], sentAt, serverAt }).body.deletedAt, kept);
+    }
+    assert.equal(ask("mark", { viewer: "main", marker: contract.MARKERS.IMPORT, sentAt: 5, serverAt: deletedAt }).body.at, deletedAt);
+  });
+
+  // One device and its row: send() is the request as the Worker hears it `took` ms later, hear() its answer, or a pull
+  const device = (options) => {
+    const { ask, server, at } = setup(options);
+    const send = (row, sentAt, took) => {
+      const sent = contract.wireLine(row);
+      at(sentAt + took);
+      const { body } = ask("upload", { sentAt, lines: [sent] });
+      assert.deepEqual(statuses({ body }), ["accepted"]);
+      return contract.stamped(sent, { sentAt, now: body.now });
+    };
+    const pull = () => ask("pull").body.lines.at(-1);
+    return { send, pull, server, hear: (row, theirs) => contract.settled(row, theirs, "phone") };
+  };
+  const write = (row, part, now, fields) => contract.written(row, part, { now, device: "phone", fields });
+
+  test("what is written while an older write is on its way wins, however slow that one was and even if its answer is lost", () => {
+    const start = line(1, { unsent: ["session"] });
+    const { unsent: _, ...whole } = start;
+    const like = write(start, "opinion", T, { opinion: "like" });
+    const cases = {
+      "a clear": [like, (row) => write(row, "opinion", T + 1000, { opinion: "" }), (kept) => kept.opinion === ""],
+      "a delete": [like, (row) => write(row, "delete", T + 1000), (kept) => contract.isTombstone(kept)],
+      "a longer session": [start, (row) => write(row, "session", T - 3000000, { seconds: 99 }), (kept) => kept.seconds === 99],
+      "a like after a delete": [
+        write(start, "delete", T),
+        (row) => write(row, "opinion", T + 1000, { ...whole, source: "opinion", day: "", start: 0, end: 0, seconds: 0, opinion: "like" }),
+        (kept) => kept.opinion === "like" && !contract.isTombstone(kept),
+      ],
+    };
+    for (const [name, [first, change, won]] of Object.entries(cases)) {
+      for (const lost of [false, true]) {
+        const { send, pull, hear, server } = device();
+        const answer = send(first, T + 500, 20000);
+        const newer = change(first);
+        assert.equal(contract.validateLine(newer).ok, true, name);
+        const waiting = hear(newer, lost ? pull() : answer);
+        assert.ok(waiting.unsent.length, name);
+        const second = send(waiting, T + 21000, 10);
+        const [kept] = server.lines("main", "a");
+        assert.ok(won(kept), `${name}, answer lost: ${lost}`);
+        // And the device knows the times the Worker gave it, without a pull
+        const settled = hear(waiting, second);
+        assert.equal(settled.unsent, undefined, name);
+        const times = ["serverOpinionAt", "serverDeletedAt", ...(kept.source === "vera" ? ["serverEditedAt", "serverEnd"] : [])];
+        for (const key of times) assert.equal(settled[key], kept[key], `${name} ${key}`);
+      }
+    }
+  });
+
+  test("a write after the clock was put back an hour still wins over the ones a server has", () => {
+    const { send, hear, server } = device();
+    const like = write(line(1), "opinion", T, { opinion: "like" });
+    const held = hear(like, send(like, T, 0));
+    const cleared = write(held, "opinion", T - 3600000, { opinion: "" });
+    assert.equal(cleared.opinionAt, T - 3600000);
+    const again = send(cleared, T - 3599000, 3600000 + 5);
+    assert.equal(server.lines("main", "a")[0].opinion, "");
+    assert.equal(hear(cleared, again).serverOpinionAt, server.lines("main", "a")[0].serverOpinionAt);
+  });
+
+  test("a delete is still sent when a rating that must stay here came after it", () => {
+    const { send, hear, server } = device();
+    const held = hear(line(1), send(line(1), T, 0));
+    const gone = write(held, "delete", T + 1000);
+    const back = write(gone, "opinion", T + 2000, {
+      ...line(1), unsent: ["delete", "opinion"], source: "opinion", day: "", start: 0, end: 0, seconds: 0, finished: false, opinion: "like", adult: "adult",
+    });
+    assert.equal(contract.validateLine(back).ok, true);
+    const after = hear(back, send(back, T + 3000, 0));
+    assert.equal(contract.isTombstone(server.lines("main", "a")[0]), true);
+    assert.deepEqual([after.opinion, after.unsent], ["like", ["opinion"]], "the rating stays, and stays unsent");
+    assert.equal(after.serverDeletedAt, server.lines("main", "a")[0].serverDeletedAt);
   });
 
   test("a full diary keeps nothing new, but still deletes", () => {

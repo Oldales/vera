@@ -8,7 +8,7 @@
      takes the later of each register; `norm` strips what a delete covers. The result depends only on which writes
      arrived, never on their order, repeats or lateness.
   3. Why one `deleted` flag is not enough: counterexamples to the simpler row.
-  4. Server time: `toServer` / `toDevice`, which clocks can and can't decide, what the network delay can.
+  4. Server time: `toServer`, times that are known already, floors, what clocks and the network delay can and can't decide.
   5. Delete all: offline, late lines, the device's own copy, the 120-day prune.
   6. Pulls use `seq`, merges use edit times.
   7. Recorder: ticks -> sessions -> lines (10-minute retry, 5-minute rule, viewer of the playback, switch off).
@@ -553,9 +553,6 @@ example : (run 90 [deleteAll 95, sessionWrite lateSess]).sess ≠ (run 100 [dele
     batch arrives and `sentAt` the device's when it left. Device readings are `Int`: a device clock can be anything. -/
 def toServer (now sentAt t : Int) : Int := min t sentAt + (now - sentAt)
 
-/-- A server stamp on this device's clock, from any `/diary` answer (`now` the server's, `here` the device's). -/
-def toDevice (now here t : Int) : Int := t + (here - now)
-
 /-- "Capped at server now" follows from setting later events to `sentAt`: no second cap is needed. -/
 theorem never_after_now (now sentAt t : Int) : toServer now sentAt t ≤ now := by unfold toServer; omega
 
@@ -616,38 +613,61 @@ theorem later_than_sent_means_clock_moved (t sent k1 k2 : Int) (h : t ≤ sent) 
 example : ¬ toServer 1000 200 100 ≤ 500 := by decide
 example : toServer 1000 990 100 ≤ 500 := by decide
 
-/-- A device keeps a pulled stamp in server time, and turns it over only when it sends it, with the clocks of its latest
-    answer. Then going back is exact: rows sent again to a new server keep their time, whatever the device's clock says. -/
-theorem round_trip (now sent t skew : Int) (h : t ≤ now) (hs : now ≤ sent) :
-    toServer sent (sent + skew) (toDevice now (now + skew) t) = t := by unfold toServer toDevice; omega
-
-/-- Turned over at the pull and kept that way, it goes wrong as soon as the clock is corrected: pulled at 5000 by a device
-    an hour fast, sent at 6000 by the same device with a right clock, a stamp of 1000 becomes 4600. -/
-example : toServer 6000 6000 (toDevice 5000 (5000 + 3600) 1000) = 4600 := by decide
-
-/-- Sent as it is, a stamp in server time (100) is shifted again when it is sent on: from a device an hour
-    behind it becomes 3700. -/
+/-- A stamp in server time (100) is not a device stamp: shifted like one, from a device an hour behind, it becomes 3700. -/
 example : toServer 5000 (5000 - 3600) 100 = 3700 := by decide
 
-/-- A line's own `start` is the recorder's reading: the id and the day come from it, so it is never rewritten. What puts
-    it on the sender's clock is kept beside it (`shift`), and `start + shift` is what is sent. With `srv` the start the
-    server gave the line, a device that pulled it can send it to a new server and it starts at `srv` there too. It is
-    worked out when the line is sent, never kept: `now` and `here` are the latest answer's. -/
-def shiftFor (srv now here start : Int) : Int := (srv - start) + (here - now)
+/-- So a time the server gave is sent as that, beside the device's own, and nothing is shifted: a new server only makes
+    sure that it isn't in its future. No clock of the sender is in it, so none can spoil it. -/
+def known (now srv : Int) : Int := min srv now
 
-theorem shifted_start_round_trips (now sent start srv skew : Int) (h : srv ≤ now) (hs : now ≤ sent) :
-    toServer sent (sent + skew) (start + shiftFor srv now (now + skew) start) = srv := by
-  unfold toServer shiftFor; omega
+theorem known_stays (now srv : Int) (h : srv ≤ now) : known now srv = srv := by unfold known; omega
 
-/-- The same shift keeps the length, so the end lands where it was too. -/
-theorem shift_keeps_length (start fin sh : Int) : (fin + sh) - (start + sh) = fin - start := by omega
+/-- Turned into the device's clock with one answer's clocks and back with another request's, it moves by whatever differs
+    between the two. Here the app slept for an hour before it read the answer: a stamp of 1000 becomes 4600. -/
+example : toServer 9000 9000 (1000 + ((5000 + 3600) - 5000)) = 4600 := by decide
 
-/-- Sending the recorder's reading as it is: a phone whose clock is an hour fast starts a line at 1000 (it reads 4600,
-    the server says 1000). A tablet with a right clock sends that 4600 to a new server at 9000, so the line starts an
-    hour late, after a Delete all of 2000 that covered it. With the shift it is 1000 again. The tablet may be that same
-    phone, its clock put right since: a device's own lines need the shift as well. -/
-example : toServer 9000 9000 4600 = 4600 ∧ ¬ toServer 9000 9000 4600 ≤ 2000 ∧
-    toServer 9000 9000 (4600 + shiftFor 1000 5000 5000 4600) = 1000 := by decide
+/-- A line's own `start` is the recorder's reading: the id and the day come from it, so it is never rewritten. A phone
+    whose clock is an hour fast starts a line at 1000 and reads 4600. Sent on as a device stamp by a tablet with a right
+    clock, or by that phone once its clock is right, the line starts an hour late, after a Delete all of 2000 that
+    covered it. The start the server gave it stays covered. -/
+example : ¬ toServer 9000 9000 4600 ≤ 2000 ∧ known 9000 1000 ≤ 2000 := by decide
+
+/-- Two writes of one device that go out in two requests can change places: the first request took longer (30 against 1),
+    so a like at 100 is stamped 130 and the clear at 105 only 106. -/
+example : ¬ toServer 131 101 100 < toServer 107 106 105 := by decide
+
+/-- So a write says what it is newer than: `after`, the server's stamp of what it replaces. -/
+def stampAfter (now sentAt t after : Int) : Int := max (toServer now sentAt t) (after + 1)
+
+/-- Then it wins, whatever the clocks and the delays were. `after` isn't capped: the Worker's own clock may be some
+    milliseconds behind the one that gave it. -/
+theorem newer_write_wins (now sentAt t after : Int) : after < stampAfter now sentAt t after := by
+  unfold stampAfter; omega
+
+/-- It costs nothing where the shifted stamp was newer already. -/
+theorem floor_only_when_needed (now sentAt t after : Int) (h : after < toServer now sentAt t) :
+    stampAfter now sentAt t after = toServer now sentAt t := by unfold stampAfter; omega
+
+/-- And it never dates a write later than its own request, but for that one step past what it replaces. -/
+theorem floor_stays_near (now sentAt t after : Int) : stampAfter now sentAt t after ≤ max now (after + 1) := by
+  unfold stampAfter toServer; omega
+
+/-- A chain of writes, each made while the one before was on its way: with the stamp the server gave the last one as the
+    floor of the next, they keep the order they were made in. A floor of a floor is enough when the middle one was never
+    sent. -/
+theorem chain_keeps_order (n1 s1 t1 n2 s2 t2 a : Int) :
+    stampAfter n1 s1 t1 a < stampAfter n2 s2 t2 (stampAfter n1 s1 t1 a) ∧
+    a < stampAfter n2 s2 t2 (a + 1) := by
+  constructor
+  · exact newer_write_wins ..
+  · have := newer_write_wins n2 s2 t2 (a + 1); omega
+
+/-- A row that was deleted and rated again goes out as one line, and the rating has to stay the newer of the two. Both
+    stamps can meet at `sentAt` after the clock was set back, so the rating's floor is the delete's own time. -/
+theorem rating_after_its_delete (now sentAt d o after : Int) :
+    stampAfter now sentAt d after < stampAfter now sentAt o (stampAfter now sentAt d after) := newer_write_wins ..
+
+example : toServer 1000 100 300 = toServer 1000 100 200 := by decide
 
 /-- The first accepted start stays. A line sent again from a clock put back in between has `start > sentAt`, which proves
     nothing about a line the server already placed: only a line with no accepted start is taken as covered then. -/
@@ -670,9 +690,14 @@ theorem settled_takes_theirs [Keyed α] (x s t : Option α) (h : joinReg x s = s
 example : joinReg (some 5) (some 3) ≠ some (3 : Nat) := by decide
 
 /-- And merging one server stamp with one device stamp picks the wrong edit: the older edit (server time 1000) beats
-    this device's newer one (true time 2000, clock an hour behind). On one clock the newer one wins. -/
+    this device's newer one (true time 2000, clock an hour behind). With the difference added the newer one wins. -/
 example : ¬ (1000 : Int) < 2000 - 3600 := by decide
-example : toDevice 3000 (3000 - 3600) 1000 < 2000 - 3600 := by decide
+example : (1000 : Int) < (2000 - 3600) + 3600 := by decide
+
+/-- That difference comes from one request, so between two copies of this device's own it decides nothing: its write that
+    is still waiting (105, stamped 106 by a quick request) is newer than its own that a slow one got to the server (130).
+    The pulled copy names its writer, so the waiting one gets the pulled stamp as its floor. -/
+example : ¬ (130 : Int) < 105 + 1 ∧ (130 : Int) < stampAfter 107 106 105 130 := by decide
 
 -- ---------------------------------------------------------------------------
 -- 5. Delete all

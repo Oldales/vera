@@ -28,7 +28,6 @@ const newerOpinion = later((l) => [l.serverOpinionAt, l.opinion === "", l.opinio
 const newerDelete = later((l) => [l.serverDeletedAt]);
 const OPINION_FIELDS = ["opinion", "opinionAt", "opinionBy", "serverOpinionAt"];
 const DELETE_FIELDS = ["deletedAt", "serverDeletedAt"];
-const SERVER_STAMPS = contract.SERVER_FIELDS.filter((key) => key.startsWith("server"));
 const only = (line, keys) => Object.fromEntries(keys.filter((key) => line[key] != null).map((key) => [key, line[key]]));
 const without = (line, keys) => Object.fromEntries(Object.entries(line).filter(([key]) => !keys.includes(key)));
 const hasSession = (line) => line.source !== "opinion" && !contract.isTombstone(line);
@@ -66,7 +65,7 @@ function strip(line, wiped = 0) {
     };
   }
   if (!dead) return null;
-  const tombstone = only(opinion ? line : without(line, OPINION_FIELDS), [...contract.TOMBSTONE_FIELDS, "serverDeletedAt", "serverOpinionAt"]);
+  const tombstone = only(opinion ? line : without(line, OPINION_FIELDS), contract.TOMBSTONE_FIELDS);
   return opinion ? { ...tombstone, opinionBy: line.opinionBy || line.device } : tombstone;
 }
 const unchanged = (a, b) => {
@@ -90,6 +89,7 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
 
   function handle(account, body, time) {
     const shifted = (t) => (t ? Math.max(0, Math.min(t, body.sentAt) + time - body.sentAt) : 0);
+    const pressed = () => (body.serverAt ? Math.min(body.serverAt, time) : body.at ? shifted(body.at) : time);
     const kept = (viewer) => account.aliases.get(viewer)?.to ?? viewer;
     const record = (viewer, change) => account.viewers.set(viewer, { ...account.viewers.get(viewer), viewer, ...change, seq: ++account.seq });
     const cutOf = (viewer) => account.viewers.get(viewer)?.deletedAt || 0;
@@ -100,7 +100,7 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
       if (!before || !unchanged(before, after)) lines.set(key, { ...after, seq: ++account.seq });
       return lines.get(key).seq;
     };
-    const bytes = (lines) => [...lines.values()].reduce((sum, line) => sum + contract.lineBytes(contract.wireLine(without(line, SERVER_STAMPS))), 0);
+    const bytes = (lines) => [...lines.values()].reduce((sum, line) => sum + contract.lineBytes(contract.wireLine(line)), 0);
 
     const restore = (viewer) => {
       const state = account.viewers.get(viewer)?.state;
@@ -131,18 +131,12 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
           if (!checked.ok) return refuse(checked.reason);
           const viewer = kept(sent.viewer);
           if (account.viewers.get(viewer)?.state === "deleted") return refuse(REJECT.VIEWER_DELETED);
-          const line = without({ ...sent, viewer }, ["shift"]);
+          const first = account.lines.get(`${viewer} ${sent.id}`)?.serverStart;
+          const line = { ...contract.stamped(sent, { sentAt: body.sentAt, now: time, first }), viewer };
           if (viewer !== sent.viewer && !contract.isTombstone(sent)) line.madeUnder = sent.viewer;
-          if (sent.deletedAt != null) line.serverDeletedAt = shifted(sent.deletedAt);
-          if (sent.opinion != null) line.serverOpinionAt = shifted(sent.opinionAt);
           const wiped = cutOf(sent.viewer); // the Delete all of the id the line was made under
-          if (!contract.isTombstone(sent)) {
-            const first = account.lines.get(`${viewer} ${sent.id}`)?.serverStart;
-            const [start, end] = [sent.start, sent.end].map((t) => (sent.start ? t + (sent.shift || 0) : t));
-            Object.assign(line, { serverEditedAt: shifted(sent.editedAt), serverStart: first || shifted(start), serverEnd: shifted(end) });
-            // A start its own clock hadn't reached can't be trusted, unless it was accepted before
-            if (wiped && !first && start > body.sentAt) line.serverStart = wiped;
-          }
+          // A start its own clock hadn't reached can't be trusted, unless a server accepted it before
+          if (wiped && !first && sent.serverStart == null && sent.start > body.sentAt) line.serverStart = wiped;
           const left = strip(line, wiped);
           if (!left) return refuse(REJECT.BEFORE_DELETE);
           good.push([left, results[i]]);
@@ -177,7 +171,7 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
       deleteAll() {
         const { viewers } = body;
         if (!Array.isArray(viewers) || !viewers.length || !viewers.every(isViewer)) return null;
-        const at = body.at ? shifted(body.at) : time;
+        const at = pressed();
         for (const id of new Set(viewers)) if (cutOf(id) < at) record(id, { deletedAt: at });
         for (const [key, line] of account.lines) {
           if (!viewers.includes(madeOf(line))) continue;
@@ -221,7 +215,7 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
         const device = body.marker === MARKERS.CUTOVER ? body.device || "" : "";
         const key = `${viewer} ${body.marker} ${device}`;
         const first = !account.markers.has(key);
-        if (first) account.markers.set(key, { viewer, device, name: body.marker, at: body.at ? shifted(body.at) : time, seq: ++account.seq });
+        if (first) account.markers.set(key, { viewer, device, name: body.marker, at: pressed(), seq: ++account.seq });
         return { at: account.markers.get(key).at, first };
       },
     };

@@ -5,9 +5,9 @@
 //     veraSearch.setRatingListener's listener: called after vera/reco/signals.js saved a change. rating is what the title
 //     has now ("like", "dislike" or "") and is what the diary gets; kind is only what was pressed, and anything but like,
 //     dislike, clearLike and clearDislike is ignored ("Not interested" reports a change too).
-//     Written twice with one stamp (veraDiaryContract.nextOpinionAt's): on the title's own row (rawOpinion), which is the
-//     rating that lasts, and on the title's latest line, if there is one, as history. The title's opinion is the newest
-//     over both. Deleting a line never moves its opinion anywhere: the title's row already has it.
+//     Written twice with one stamp (the later of veraDiaryContract.nextStamp's for the two rows): on the title's own row
+//     (rawOpinion), which is the rating that lasts, and on the title's latest line, if there is one, as history. The
+//     title's opinion is the newest over both. Deleting a line never moves its opinion anywhere: the title's row already has it.
 //     Nothing is written when the diary already says so, or while Watch stats is off.
 //   set({ viewer, id, type, kind }) -> Promise<{ ok, reason? }>
 //     A change made in History: through veraSearch.noteForYouSignal, and straight to the diary for an opinion the 60-day
