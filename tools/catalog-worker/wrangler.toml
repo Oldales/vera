@@ -24,8 +24,9 @@ bucket_name = "vera-catalog-blobs"
 VECTOR_MOODS = "1"
 SEMANTIC_NEIGHBORS = "1"
 VECTOR_FOR_YOU = "1"
-# Mood descriptions embedded per UTC day, for everyone together.
+# Mood descriptions embedded per UTC day, for everyone together and per IP.
 VECTOR_DAILY_CAP = "2000"
+VECTOR_IP_DAILY_CAP = "50"
 
 # vectors/active.json in R2 says which slot, a or b, is live: a switch of generation needs no deploy.
 [ai]
@@ -67,6 +68,7 @@ VECTOR_MOODS = "1"
 SEMANTIC_NEIGHBORS = "1"
 VECTOR_FOR_YOU = "1"
 VECTOR_DAILY_CAP = "2000"
+VECTOR_IP_DAILY_CAP = "50"
 
 [[env.beta.d1_databases]]
 binding = "DB"

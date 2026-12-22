@@ -57,24 +57,32 @@ enum Updates {
         request.setValue("dxbi-ios", forHTTPHeaderField: "User-Agent")
         let authToken = (token?.isEmpty == false) ? token : nil
         if let authToken { request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
-        guard var (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
-        var status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        // (NetLoad: a redirect to another site doesn't get the token)
+        guard var answer = try? await NetLoad.run(request, .init(redirects: 5, limit: 2 << 20, seconds: 30)) else { return nil }
+        var status = answer.status
         if authToken != nil, status == 401 || status == 403 {
             var publicRequest = URLRequest(url: url)
             publicRequest.setValue("dxbi-ios", forHTTPHeaderField: "User-Agent")
-            guard let retry = try? await URLSession.shared.data(for: publicRequest) else { return nil }
-            (data, response) = retry
-            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard let retry = try? await NetLoad.run(publicRequest, .init(redirects: 5, limit: 2 << 20, seconds: 30)) else { return nil }
+            answer = retry
+            status = answer.status
         }
         guard status == 200,
-              let o = (try? JSONSerialization.jsonObject(with: data)) as? JSON,
+              let o = (try? JSONSerialization.jsonObject(with: answer.data)) as? JSON,
               o.objects("assets").contains(where: { $0.string("name") == asset && ($0.text("state") ?? "uploaded") == "uploaded" }),
-              let page = URL(string: o.string("html_url")), page.scheme == "https" else { return nil }
+              let page = releasePage(o.string("html_url")) else { return nil }
         return Release(
             version: o.string("tag_name").replacingOccurrences(of: "v", with: ""),
             page: page,
             notes: releaseNotes(from: o.text("body"))
         )
+    }
+
+    /** A release's page, opened in the browser: only GitHub's own, over https */
+    static func releasePage(_ link: String) -> URL? {
+        guard let page = URL(string: link), page.scheme?.lowercased() == "https", page.host?.lowercased() == "github.com",
+              page.port == nil || page.port == 443, page.user == nil else { return nil }
+        return page
     }
 
     /** Pulls only "All devices" and "iPhone and iPad" bullets from `## What's new`, or nil for older/empty bodies */

@@ -54,7 +54,7 @@ function reportFields(value, shape) {
 function cleanReport(text) {
   let report;
   try { report = JSON.parse(text); }
-  catch { return veraLogReportText(text.slice(0, LOG_REPORT_TEXT)); }
+  catch { return ""; }
   return object(report) ? JSON.stringify(reportFields(report, REPORT_FIELDS)) : "";
 }
 
@@ -123,9 +123,15 @@ async function keepLogs(request, env, account) {
     }
     const preRows = (await env.DB.prepare(preSql).bind(...preArgs).all()).results || [];
     if (!preRows.some(r => r.tag === "sync")) return reply(request, 403, { error: "The problem log is for accounts that sync with Vera." });
-    if (singleReport && (entries[0].at < now - VERA_LOG_REPORT_RETRY || reportText !== entries[0].text))
+    const reportDigest = reportEvent && reportText ? await sha256(reportText) : null;
+    const priorRow = reportEvent && entries[0].at >= now - VERA_LOG_REPORT_RETRY
+      ? (preRows.find(r => r.tag === "receipt") || preRows.find(r => r.tag === "legacy"))
+      : null;
+    if (priorRow) return (reportDigest && reportText === entries[0].text && (priorRow.digest ? priorRow.digest === reportDigest : cleanReport(priorRow.text) === reportText))
+      ? reply(request, 200, { ok: true, account, kept: 0, skipped: 0, results: ["accepted"] })
+      : reply(request, 409, { error: "This report's id was used for another report." });
+    if (singleReport && (entries[0].at < now - VERA_LOG_REPORT_RETRY || !reportText || reportText !== entries[0].text))
       return reply(request, 200, { ok: true, account, kept: 0, skipped: 1, results: ["refused"] });
-    const reportDigest = reportEvent ? await sha256(reportText) : null;
     async function priorReport() {
       if (!reportEvent) return null;
       const [receipt, legacy] = (await env.DB.prepare(
@@ -138,10 +144,6 @@ async function keepLogs(request, env, account) {
         : reply(request, 409, { error: "This report's id was used for another report." });
       return null;
     }
-    const priorRow = reportEvent ? (preRows.find(r => r.tag === "receipt") || preRows.find(r => r.tag === "legacy")) : null;
-    if (priorRow) return (priorRow.digest ? priorRow.digest === reportDigest : cleanReport(priorRow.text) === reportText)
-      ? reply(request, 200, { ok: true, account, kept: 0, skipped: 0, results: ["accepted"] })
-      : reply(request, 409, { error: "This report's id was used for another report." });
     const seen = new Set(preRows.filter(r => r.tag === "seen").map(r => r.digest));
     const writing = entries.map((entry, index) => {
       if (!keepable[index] || entry.kind === "report" || !entry.event) return keepable[index];

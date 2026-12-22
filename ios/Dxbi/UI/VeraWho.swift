@@ -1,5 +1,14 @@
 import SwiftUI
 
+/** What to say after too many wrong PINs ([ms]: how long the page said to wait; it says nothing when it doesn't know) */
+enum PinWait {
+    static func text(_ ms: Double) -> String {
+        let seconds = Int((min(max(ms > 0 ? ms : 30_000, 1000), 86_400_000) / 1000).rounded(.up))
+        if seconds < 60 { return "Too many tries. Wait \(seconds) s." }
+        return "Too many tries. Wait \((seconds + 59) / 60) min."
+    }
+}
+
 /**
  * Vera: "Who's watching?", as on the computer. It shows once when the app starts with
  * more than one viewer (dx.bi's "Who's watching?" setting), and from Profile. Each viewer has their
@@ -25,7 +34,12 @@ struct WhoIsWatchingView: View {
     @State private var pinStremio = false // (a Stremio profile's own PIN, not the parental one)
     @State private var busy = false
     @State private var problem: String?
-    @State private var pinFor: String?
+    /** What the PIN being asked for is for */
+    private enum PinUse: Equatable {
+        case open(String)
+        case add(String)
+    }
+    @State private var pinFor: PinUse?
     @State private var pinWhy = ""
     @State private var pin = ""
     @State private var adding = false
@@ -39,7 +53,7 @@ struct WhoIsWatchingView: View {
                     Text("Who's watching?").font(.largeTitle.bold()).foregroundStyle(.white)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 112, maximum: 150), spacing: 24)], spacing: 28) {
                         ForEach(list.indices, id: \.self) { i in tile(list[i]) }
-                        if canAdd && list.count < 8 && stremio.viewer?.kids != true { addTile }
+                        if mayAdd && stremio.viewer?.kids == false { addTile }
                     }
                     .frame(maxWidth: 640)
                     if let problem {
@@ -51,8 +65,9 @@ struct WhoIsWatchingView: View {
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 480)
                     if loaded && !mustChoose {
-                        Button("Done") { onDone() }.foregroundStyle(Dx.muted).disabled(busy)
+                        Button("Done") { done() }.foregroundStyle(Dx.muted).disabled(busy)
                     }
+                    if !loaded && !loadFailed { ProgressView() }
                     if loadFailed {
                         Button("Try Again") { Task { await load() } }.foregroundStyle(.white).disabled(busy)
                     }
@@ -65,7 +80,11 @@ struct WhoIsWatchingView: View {
                 .frame(maxWidth: .infinity)
             }
         }
+        // (nothing but opening a viewer, Done or Sign Out closes it)
+        .interactiveDismissDisabled(mustChoose || !loaded)
         .task { await load() }
+        // (opened before the page could answer: the viewers are here now)
+        .onChange(of: stremio.viewers.count) { _, count in if !loaded, count > 0 { Task { await load() } } }
         .alert("Sign out?", isPresented: $askSignOut) {
             Button("Sign Out", role: .destructive) {
                 stremio.signOut()
@@ -78,15 +97,25 @@ struct WhoIsWatchingView: View {
         .alert(pinStremio ? "Profile PIN" : "Parental PIN", isPresented: Binding(get: { pinFor != nil }, set: { if !$0 { pinFor = nil } })) {
             SecureField("PIN", text: $pin).keyboardType(.numberPad)
             Button("OK") {
-                if let id = pinFor { choose(id, pin: pin) }
+                // (taken out of the field at once: it's asked for again every time)
+                let typed = pin
+                pin = ""
+                switch pinFor {
+                case .open(let id)?: choose(id, pin: typed)
+                case .add(let name)?: add(name, pin: typed)
+                case nil: break
+                }
             }
-            Button("Cancel", role: .cancel) { pinFor = nil }
+            Button("Cancel", role: .cancel) {
+                pin = ""
+                pinFor = nil
+            }
         } message: {
             Text(pinWhy)
         }
         .alert("Add profile", isPresented: $adding) {
             TextField("Name", text: $newName)
-            Button("Add") { add() }
+            Button("Add") { add(newName, pin: nil) }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -127,6 +156,13 @@ struct WhoIsWatchingView: View {
         .disabled(busy)
     }
 
+    /** Adding a profile: only once the page has said who's here, and never from a locked or a kids one (a new profile has
+        no PIN and no age limit, so it'd be a way around both) */
+    private var mayAdd: Bool {
+        guard loaded, canAdd, !mustChoose, list.count < 8, let here = list.first(where: { $0.string("id") == current }) else { return false }
+        return !here.bool("kids")
+    }
+
     private var addTile: some View {
         Button {
             newName = ""
@@ -152,11 +188,19 @@ struct WhoIsWatchingView: View {
         return Color(red: Double((n >> 16) & 0xFF) / 255, green: Double((n >> 8) & 0xFF) / 255, blue: Double(n & 0xFF) / 255)
     }
 
+    /** Done never leaves a locked viewer in use (the button is hidden then; this is for a tap already on its way) */
+    private func done() {
+        guard loaded, !mustChoose else { return }
+        onDone()
+    }
+
     private func load() async {
-        if let v = await stremio.veraViewers() {
-            list = v.objects("list")
-            current = v.string("current")
+        guard let v = await stremio.veraViewers() else {
+            if !loaded { loadFailed = true }
+            return
         }
+        list = v.objects("list")
+        current = v.string("current")
         if let w = await stremio.veraWho() {
             canAdd = w.bool("canAdd")
             mustChoose = w.bool("mustChoose")
@@ -173,7 +217,6 @@ struct WhoIsWatchingView: View {
         Task {
             let answer = await stremio.veraChooseViewer(id, pin: pin)
             busy = false
-            self.pin = ""
             guard let r = answer else {
                 problem = "Couldn't switch right now. Try again in a moment."
                 return
@@ -181,31 +224,50 @@ struct WhoIsWatchingView: View {
             if r.bool("ok") {
                 pinFor = nil
                 onDone()
-            } else if r.bool("needPin") {
-                pinWhy = r.string("why")
-                pinStremio = r.bool("stremioPin")
-                pinFor = id
-            } else if r.bool("wrongPin") {
-                problem = r.bool("stremioPin") ? "That isn't the profile's PIN." : "That isn't the parental PIN."
-            } else {
+            } else if !(await askPin(r, for: .open(id))) {
                 problem = r.text("error") ?? "Couldn't switch."
             }
         }
     }
 
-    private func add() {
-        let name = newName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, !busy else { return }
+    private func add(_ typedName: String, pin: String?) {
+        let name = String(typedName.trimmingCharacters(in: .whitespaces).prefix(20))
+        guard !name.isEmpty, !busy, mayAdd, stremio.viewer?.kids == false else { return }
         busy = true
+        problem = nil
         Task {
-            defer { busy = false }
-            let r = await stremio.veraAddViewer(String(name.prefix(20)))
+            let r = await stremio.veraAddViewer(name, pin: pin)
+            busy = false
             if r?.bool("ok") == true {
-                problem = nil
                 await load()
+            } else if let r, await askPin(r, for: .add(name)) {
+                return
             } else {
                 problem = r?.text("error") ?? "Couldn't add the profile right now. Try again in a moment."
             }
         }
+    }
+
+    /**
+     * [answer] wants a PIN, or wasn't given the right one: asks for it (again), or after too many tries says how long to
+     * wait. false when it's about something else
+     */
+    private func askPin(_ answer: JSON, for use: PinUse) async -> Bool {
+        let wrong = answer.bool("wrongPin")
+        guard wrong || answer.bool("needPin") else { return false }
+        if answer.bool("locked") {
+            pinFor = nil
+            problem = PinWait.text(answer.double("retryAfterMs"))
+            return true
+        }
+        let profile = answer.bool("stremioPin")
+        // (the alert just closed has to be gone first: one opened while it's closing never shows)
+        try? await Task.sleep(for: .milliseconds(600))
+        guard !busy, pinFor == nil, !adding, !askSignOut else { return true }
+        pin = ""
+        pinStremio = profile
+        pinWhy = wrong ? (profile ? "That isn't the profile's PIN. Try again." : "That isn't the parental PIN. Try again.") : answer.string("why")
+        pinFor = use
+        return true
     }
 }

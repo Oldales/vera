@@ -60,6 +60,7 @@ import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -159,7 +160,11 @@ fun PhoneApp(engine: Engine) {
                 else -> com.notdxbi.dxbi.tv.phone.ui.settings.VeraStartup(
                     stremio = stremio,
                     engineReady = a != null || ready,
-                    onOfflineDownloads = { offline = true },
+                    onOfflineDownloads = {
+                        if (!com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.offlineDownloadsBlocked(context)) {
+                            offline = true
+                        }
+                    },
                 ) { Screens(stremio, onSnackbarBarInset = { snackbarBarInset = it }) }
             }
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraStartingScreen()
@@ -279,11 +284,50 @@ private fun ScreensNav(
     // top, Search's field takes the keyboard, Library opens its Filter/Sort/Group sheet, Profile opens Settings. A
     // second tap on the same tab within VERA_BAR_DOUBLE_MS (a double tap from another tab) does the same in one go.
     val lastTap = remember { androidx.compose.runtime.mutableStateOf<Pair<String, Long>?>(null) }
+    val veraGateScope = rememberCoroutineScope()
+    val veraGateContext = LocalContext.current
+    var veraGatePending by remember { mutableStateOf<Pair<() -> Unit, (() -> Unit)?>?>(null) }
+    var veraGatePinWrong by remember { mutableStateOf<String?>(null) }
+    fun veraGate(onCancel: (() -> Unit)? = null, go: () -> Unit) {
+        veraGateScope.launch {
+            when (stremio.veraLocked()) {
+                null -> {
+                    com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(veraGateContext, "Vera isn't ready yet. Try again in a moment.")
+                    onCancel?.invoke()
+                }
+                false -> go()
+                true -> if (stremio.veraUnlock(null)?.optBoolean("ok") == true) go() else veraGatePending = go to onCancel
+            }
+        }
+    }
+    veraGatePending?.let { (go, cancel) ->
+        com.notdxbi.dxbi.tv.phone.ui.settings.PinDialog(
+            "Settings and Addons need the parental PIN.",
+            error = veraGatePinWrong,
+            onCancel = {
+                veraGatePending = null
+                veraGatePinWrong = null
+                cancel?.invoke()
+            },
+        ) { pin ->
+            veraGatePinWrong = null
+            veraGateScope.launch {
+                val r = stremio.veraUnlock(pin)
+                if (r?.optBoolean("ok") == true) {
+                    veraGatePending = null
+                    go()
+                } else {
+                    veraGatePinWrong = com.notdxbi.dxbi.tv.phone.ui.settings.veraPinLockoutMessage(r)
+                        ?: "That isn't the parental PIN."
+                }
+            }
+        }
+    }
     // (the tab showing as the tap lands: read then, not from the last composition)
     fun showing(): String? = nav.currentBackStackEntry?.destination?.route.orEmpty().substringBefore('?').let { r -> tabs.firstOrNull { it.route == r }?.route }
     fun searchAndType() { if (showing() == Tab.Search.route) searchFocusTap++ else nav.switchTo(Tab.Search, veraSearchTabRoute(true)) }
     fun libraryFilter() { if (showing() != Tab.Library.route) nav.switchTo(Tab.Library); com.notdxbi.dxbi.tv.phone.ui.shared.VeraTabTop.sheet(Tab.Library.route) }
-    fun openSettings() { if (showing() != Tab.Profile.route) nav.switchTo(Tab.Profile); nav.push("settings") }
+    fun openSettings() { veraGate { if (showing() != Tab.Profile.route) nav.switchTo(Tab.Profile); nav.push("settings") } }
     val onTab: (Tab) -> Unit = { t ->
         val now = android.os.SystemClock.uptimeMillis()
         val double = veraBarDouble(lastTap.value, t.route, now)
@@ -322,8 +366,23 @@ private fun ScreensNav(
             nav.openTitle(it.title, play = true, stremio = stremio, replaceSame = true, resumeToken = it.startingToken, resumeVideoId = it.videoId)
         }
     }
-    // Vera: a stremio:// addon link: the Addons screen, which offers to install it (VeraAddonLink)
-    LaunchedEffect(nav) { com.notdxbi.dxbi.tv.phone.VeraAddonLink.pending.collect { if (it != null) nav.navigate(Tab.Addons.route) { launchSingleTop = true } } }
+    // Vera: a stremio:// addon link: the Addons screen, which offers to install it (VeraAddonLink);
+    // gated behind the parental PIN on kids profiles so Addons is never pushed if cancelled.
+    LaunchedEffect(nav) {
+        com.notdxbi.dxbi.tv.phone.VeraAddonLink.pending.collect { link ->
+            if (link != null) {
+                veraGate(
+                    onCancel = {
+                        if (com.notdxbi.dxbi.tv.phone.VeraAddonLink.pending.value == link) {
+                            com.notdxbi.dxbi.tv.phone.VeraAddonLink.pending.value = null
+                        }
+                    },
+                ) {
+                    nav.navigate(Tab.Addons.route) { launchSingleTop = true }
+                }
+            }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
     Row(Modifier.fillMaxSize().then(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground())) {
     if (tab != null && sideways) TabRail(tabs, tab, onHold, tabActions, hasProfileUpdate = hasUpdateBadge) { onTab(it) }
@@ -390,12 +449,12 @@ private fun ScreensNav(
                             nav.switchTo(Tab.Search, "search?focus=false")
                         },
                         onOpenSettings = { section ->
-                            nav.push(if (section.isEmpty()) "settings" else "settings?section=${Uri.encode(section)}")
+                            veraGate { nav.push(if (section.isEmpty()) "settings" else "settings?section=${Uri.encode(section)}") }
                         },
                         // Vera (main quest phase 1): Edit Home, at the end of Home and in each row's menu
-                        onEditHome = { nav.push("customise") },
+                        onEditHome = { veraGate { nav.push("customise") } },
                         // (Home's "Couldn't reach your addons": what's saved still plays)
-                        onDownloads = { nav.push("downloads") },
+                        onDownloads = { veraGate { nav.push("downloads") } },
                     )
                 }
                 composable(
@@ -411,7 +470,7 @@ private fun ScreensNav(
                         focus = e.arguments?.getBoolean("focus") == true,
                         onOpen = { nav.openTitle(it) },
                         onPlay = { nav.openTitle(it, play = true, stremio = stremio) },
-                        onDownloads = { nav.push("downloads") },
+                        onDownloads = { veraGate { nav.push("downloads") } },
                     )
                 }
                 composable(Tab.Addons.route) { AddonsScreen(stremio, onBack = { nav.popBackStack() }) }
@@ -581,7 +640,7 @@ private fun ScreensNav(
                             nav.navigate("search?focus=false")
                         },
                         onOpen = { nav.openTitle(it) }, // Vera: More Like This
-                        onDownloads = { nav.push("downloads") }, // (main quest #24: the failed page's second button)
+                        onDownloads = { veraGate { nav.push("downloads") } }, // (main quest #24: the failed page's second button)
                     )
                 }
                 composable("downloads") {
@@ -592,6 +651,7 @@ private fun ScreensNav(
                             com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus.open.value = com.notdxbi.dxbi.tv.phone.ui.search.veraTypeGrid("movie")
                             nav.switchTo(Tab.Search, "search?focus=false")
                         },
+                        stremio = stremio,
                     )
                 }
                 // (a tab of its own, or opened from Profile)

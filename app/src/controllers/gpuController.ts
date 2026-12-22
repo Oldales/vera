@@ -25,7 +25,9 @@ export const gpuController = {
         if (existsSync(bootConfigPath)) {
             try {
                 const config = JSON.parse(readFileSync(bootConfigPath, 'utf-8'));
-                if (config.renderer) userRenderer = config.renderer;
+                // (it goes into a Chromium switch: only the renderers Vera offers)
+                if (VALID_RENDERERS.includes(config?.renderer)) userRenderer = config.renderer;
+                else if (config?.renderer) logger.warn(`Invalid renderer '${config.renderer}' in the boot config. Using auto.`);
             } catch (e) {
                 logger.error("Failed to read boot config.");
             }
@@ -93,8 +95,12 @@ export const gpuController = {
         const bootConfigPath = join(userDataPath, 'boot-config.json');
         const senderOpts = { getMainWindow, allowMini: false };
 
-        ipcMain.handle(IPC_CHANNELS.SET_GPU_RENDERER, (event, selectedRenderer: string) => {
+        ipcMain.handle(IPC_CHANNELS.SET_GPU_RENDERER, (event, selectedRenderer: unknown): boolean => {
             assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.SET_GPU_RENDERER);
+            if (!VALID_RENDERERS.includes(selectedRenderer as Renderer)) {
+                logger.warn(`Refused an unknown GPU renderer: ${String(selectedRenderer).slice(0, 40)}`);
+                return false;
+            }
             let config: { renderer: string } = { renderer: 'auto' };
 
             if (existsSync(bootConfigPath)) {
@@ -106,7 +112,7 @@ export const gpuController = {
                 }
             }
 
-            config.renderer = selectedRenderer;
+            config.renderer = selectedRenderer as Renderer;
             writeFileSync(bootConfigPath, JSON.stringify(config, null, 2));
             
             logger.info(`User updated GPU renderer to: ${selectedRenderer}. Requires restart.`);

@@ -377,4 +377,253 @@ class VeraClientSecurityTest {
         assertTrue(Updates.isTrustedSigningCerts(setOf(other), setOf(other), isDebugBuild = false, updateRepo = "someone/fork", isBetaBuild = false))
         assertFalse(Updates.isTrustedSigningCerts(setOf(pinned), setOf(other), isDebugBuild = false, updateRepo = "someone/fork", isBetaBuild = false))
     }
+
+    // --- Pass 2A #1: WebView origin drift detection ---
+
+    @Test
+    fun webViewOriginDriftSkipsInitialBlankAndTriggersOnOffOrigin() {
+        val host = MainActivity.RELEASE_HOST
+        assertFalse(MainActivity.shouldReloadDriftedOrigin(null, host))
+        assertFalse(MainActivity.shouldReloadDriftedOrigin("", host))
+        assertFalse(MainActivity.shouldReloadDriftedOrigin("about:blank", host))
+        assertFalse(MainActivity.shouldReloadDriftedOrigin("https://$host/#/dxbi", host))
+
+        assertTrue(MainActivity.shouldReloadDriftedOrigin("https://evil.example/form", host))
+        assertTrue(MainActivity.shouldReloadDriftedOrigin("http://$host/", host))
+        assertTrue(MainActivity.shouldReloadDriftedOrigin("https://$host.evil.example/", host))
+    }
+
+    // --- Pass 2A #6: TorrentEngine hardening ---
+
+    @Test
+    fun torrentEngineValidatesHashPathContainmentTokenHostRangeAndMetadataCap() {
+        val validHash = "0123456789abcdef0123456789abcdef01234567"
+        assertTrue(TorrentEngine.isValidInfoHash(validHash))
+        assertTrue(TorrentEngine.isValidInfoHash(validHash.uppercase()))
+        assertFalse(TorrentEngine.isValidInfoHash("short"))
+        assertFalse(TorrentEngine.isValidInfoHash("../" + "a".repeat(37)))
+        assertFalse(TorrentEngine.isValidInfoHash("g".repeat(40)))
+        assertFalse(TorrentEngine.isValidInfoHash(null))
+
+        val root = Files.createTempDirectory("vera-torrent-root").toFile()
+        try {
+            val nested = TorrentEngine.safeTorrentFile(root, "Season1/ep01.mkv")
+            assertTrue(TorrentEngine.isPathWithinRoot(nested, root))
+            assertFalse(TorrentEngine.isPathWithinRoot(root, root))
+            try {
+                TorrentEngine.safeTorrentFile(root, "../../etc/passwd")
+                fail("Expected traversal path to throw")
+            } catch (_: java.io.IOException) {
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+
+        val tok = "deadbeef0123456789abcdef01234567"
+        assertTrue(TorrentEngine.isAllowedHostHeader("127.0.0.1:45678", 45678))
+        assertTrue(TorrentEngine.isAllowedHostHeader("localhost:45678", 45678))
+        assertFalse(TorrentEngine.isAllowedHostHeader("evil.example:45678", 45678))
+        assertFalse(TorrentEngine.isAllowedHostHeader("127.0.0.1:9999", 45678))
+        assertFalse(TorrentEngine.isAllowedHostHeader(null, 45678))
+
+        assertEquals(
+            TorrentEngine.RouteResult.Play(validHash, 2),
+            TorrentEngine.parseAuthorizedRoute("/t/$tok/$validHash/2", "127.0.0.1:8080", 8080, tok),
+        )
+        assertEquals(
+            TorrentEngine.RouteResult.Kept(validHash, 0),
+            TorrentEngine.parseAuthorizedRoute("/k/$tok/$validHash/0", "localhost:8080", 8080, tok),
+        )
+        assertEquals(
+            TorrentEngine.RouteResult.Forbidden,
+            TorrentEngine.parseAuthorizedRoute("/t/wrongtoken/$validHash/0", "127.0.0.1:8080", 8080, tok),
+        )
+        assertEquals(
+            TorrentEngine.RouteResult.Forbidden,
+            TorrentEngine.parseAuthorizedRoute("/t/$tok/$validHash/0", "rebind.evil:8080", 8080, tok),
+        )
+        assertEquals(
+            TorrentEngine.RouteResult.NotFound,
+            TorrentEngine.parseAuthorizedRoute("/t/$tok/not-a-hash/0", "127.0.0.1:8080", 8080, tok),
+        )
+
+        assertTrue(TorrentEngine.isMetadataSizeAllowed(ByteArray(128)))
+        assertFalse(TorrentEngine.isMetadataSizeAllowed(ByteArray(0)))
+        assertFalse(TorrentEngine.isMetadataSizeAllowed(null))
+        assertFalse(TorrentEngine.isMetadataSizeAllowed(ByteArray(TorrentEngine.MAX_METADATA_BYTES + 1)))
+
+        assertEquals(TorrentEngine.ByteRangeResult.Unsatisfiable, TorrentEngine.parseByteRange(null, 0L))
+        assertEquals(TorrentEngine.ByteRangeResult.Unsatisfiable, TorrentEngine.parseByteRange("bytes=0-10", 0L))
+        assertEquals(TorrentEngine.ByteRangeResult.Unsatisfiable, TorrentEngine.parseByteRange("bytes=500-100", 1000L))
+        assertEquals(TorrentEngine.ByteRangeResult.Unsatisfiable, TorrentEngine.parseByteRange("bytes=1000-", 1000L))
+        assertEquals(TorrentEngine.ByteRangeResult.Unsatisfiable, TorrentEngine.parseByteRange("bytes=-0", 1000L))
+        assertEquals(TorrentEngine.ByteRangeResult.Valid(0L, 999L, ranged = false), TorrentEngine.parseByteRange(null, 1000L))
+        assertEquals(TorrentEngine.ByteRangeResult.Valid(100L, 499L, ranged = true), TorrentEngine.parseByteRange("bytes=100-499", 1000L))
+        assertEquals(TorrentEngine.ByteRangeResult.Valid(900L, 999L, ranged = true), TorrentEngine.parseByteRange("bytes=-100", 1000L))
+    }
+
+    // --- Pass 2A #7: ServerFinder hardening ---
+
+    @Test
+    fun serverFinderEnforcesJsonValuesObjectSizeCapAndNoRedirects() {
+        assertTrue(ServerFinder.isValidSettingsResponse("""{"values":{"serverVersion":"4.20.8"}}""".byteInputStream()))
+        assertFalse(ServerFinder.isValidSettingsResponse("""{"note":"contains \"values\" substring"}""".byteInputStream()))
+        assertFalse(ServerFinder.isValidSettingsResponse("""{"values":"not-an-object"}""".byteInputStream()))
+        assertFalse(ServerFinder.isValidSettingsResponse("""{"values":[1,2,3]}""".byteInputStream()))
+        assertFalse(ServerFinder.isValidSettingsResponse("not json".byteInputStream()))
+        val oversized = """{"values":{"pad":"${"A".repeat(ServerFinder.MAX_SETTINGS_BYTES)}"}}"""
+        assertFalse(ServerFinder.isValidSettingsResponse(oversized.byteInputStream()))
+
+        // Verify live HTTP redirect is rejected (instanceFollowRedirects = false)
+        java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1")).use { ss ->
+            val port = ss.localPort
+            val t = Thread {
+                repeat(2) {
+                    val s = try { ss.accept() } catch (_: Throwable) { return@Thread }
+                    try {
+                        s.soTimeout = 1000
+                        val req = s.getInputStream().bufferedReader().readLine()
+                        if (req != null) {
+                            s.getOutputStream().write(
+                                ("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:$port/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").toByteArray(),
+                            )
+                            s.getOutputStream().flush()
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        runCatching { s.close() }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            assertFalse("Redirecting /settings must be rejected", ServerFinder.isServer("127.0.0.1", port))
+            t.join(1500)
+        }
+    }
+
+    // --- Pass 2A #8: Updates cache wipe guard ---
+
+    @Test
+    fun updatesRefusesCacheWipeWhileInstallSessionOrExternalViewActive() {
+        assertTrue(Updates.canWipeUpdateCache(Updates.InstallState.Idle))
+        assertFalse(Updates.canWipeUpdateCache(Updates.InstallState.ExternalView))
+        assertFalse(Updates.canWipeUpdateCache(Updates.InstallState.SessionActive(sessionId = 42)))
+    }
+
+    // --- Pass 2A #2 & #15: VeraHttp secret query params & SSRF publicGet ---
+
+    @Test
+    fun veraHttpSecretQueryAndPrivateIpSsrfProtection() {
+        val secretUrls = listOf(
+            "https://api.example/x?api_key=1",
+            "https://api.example/x?apikey=1",
+            "https://api.example/x?token=1",
+            "https://api.example/x?key=1",
+            "https://api.example/x?auth=1",
+            "https://api.example/x?access_token=1",
+            "https://api.example/x?secret=1",
+            "https://api.example/x?password=1",
+            "https://api.example/x?sig=1",
+            "https://api.example/x?SIGNATURE=1",
+        )
+        for (u in secretUrls) {
+            assertTrue("Expected secret query detected for $u", com.notdxbi.dxbi.tv.diagnostics.VeraHttp.hasSecretQueryParam(okhttp3.HttpUrl.run { u.toHttpUrl() }))
+        }
+        assertFalse(com.notdxbi.dxbi.tv.diagnostics.VeraHttp.hasSecretQueryParam(okhttp3.HttpUrl.run { "https://api.example/x?page=2&lang=en".toHttpUrl() }))
+
+        val blockedHosts = listOf(
+            "127.0.0.1",
+            "localhost",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.1",
+            "100.64.0.1",
+            "100.127.255.254",
+            "169.254.169.254",
+            "0.0.0.0",
+            "[::1]",
+            "[fc00::1]",
+            "[fd12:3456::1]",
+            "[fe80::1]",
+            "[::ffff:10.0.0.1]",
+            "[::ffff:192.168.1.1]",
+        )
+        for (h in blockedHosts) {
+            assertTrue("Expected private/local host blocked: $h", com.notdxbi.dxbi.tv.diagnostics.VeraHttp.isPrivateOrLocalHost(h))
+        }
+        for (pub in listOf("1.1.1.1", "8.8.8.8", "172.32.0.1", "100.128.0.1", "subtitles.example.com")) {
+            assertFalse("Expected public host allowed: $pub", com.notdxbi.dxbi.tv.diagnostics.VeraHttp.isPrivateOrLocalHost(pub))
+        }
+
+        // publicGet blocks literal private IP, non-http scheme, DNS-resolved private IP, HTTPS->HTTP downgrade, and >5 redirects
+        assertFalse(com.notdxbi.dxbi.tv.diagnostics.VeraHttp.publicGet("http://10.0.0.1/sub.srt") { _, _ -> true })
+        assertFalse(com.notdxbi.dxbi.tv.diagnostics.VeraHttp.publicGet("http://169.254.169.254/latest/meta-data") { _, _ -> true })
+        assertFalse(com.notdxbi.dxbi.tv.diagnostics.VeraHttp.publicGet("file:///etc/passwd") { _, _ -> true })
+        val privateDns = object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<java.net.InetAddress> = listOf(java.net.InetAddress.getByName("10.0.0.5"))
+        }
+        try {
+            com.notdxbi.dxbi.tv.diagnostics.VeraHttp.publicOnlyDns(privateDns).lookup("rebind.example.com")
+            fail("Expected private DNS resolution to be rejected")
+        } catch (_: java.net.UnknownHostException) {
+        }
+
+        val downgradeClient = mockClient { req ->
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(302)
+                .message("Found")
+                .header("Location", "http://subtitles.example.com/downgraded.srt")
+                .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                .build()
+        }
+        assertFalse(
+            com.notdxbi.dxbi.tv.diagnostics.VeraHttp.publicGet(
+                "https://subtitles.example.com/sub.srt",
+                clientOverride = downgradeClient,
+            ) { _, _ -> true },
+        )
+
+        var hops = 0
+        val loopClient = mockClient { req ->
+            hops++
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(302)
+                .message("Found")
+                .header("Location", "https://subtitles.example.com/hop$hops.srt")
+                .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                .build()
+        }
+        assertFalse(
+            com.notdxbi.dxbi.tv.diagnostics.VeraHttp.publicGet(
+                "https://subtitles.example.com/hop0.srt",
+                maxRedirects = 5,
+                clientOverride = loopClient,
+            ) { _, _ -> true },
+        )
+        assertEquals(6, hops) // initial + 5 redirects -> aborted on 6th redirect response
+    }
+
+    // --- Pass 2A #10: VeraPluginSecrets AES-256-GCM encryption ---
+
+    @Test
+    fun pluginSecretsEncryptsAndDetectsTampering() {
+        val keyGen = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }
+        val key = keyGen.generateKey()
+        val payload = """{"tmdbKey":"tmdb-secret","veraOpenRouterKey":"sk-or-v1-abc"}"""
+        val enc1 = com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.encryptString(payload, key)
+        val enc2 = com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.encryptString(payload, key)
+        assertTrue(enc1.startsWith("v1:"))
+        assertFalse("Ciphertext must not contain plaintext key", enc1.contains("tmdb-secret"))
+        assertFalse("Each encryption must use a fresh random IV", enc1 == enc2)
+        assertEquals(payload, com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.decryptString(enc1, key))
+        assertEquals(payload, com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.decryptString(enc2, key))
+        // Tampered blob fails GCM auth
+        val tampered = enc1.dropLast(2) + if (enc1.endsWith("AA")) "BB" else "AA"
+        assertNull(com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.decryptString(tampered, key))
+        assertNull(com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.decryptString("plaintext", key))
+    }
 }

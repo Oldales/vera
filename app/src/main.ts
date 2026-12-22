@@ -16,6 +16,7 @@ import Helpers from "./utils/Helpers";
 import { keepOnStremio, openOutside } from "./utils/SafeLinks";
 import { sanitizeHttpsUrl } from "./utils/Security";
 import { isTrustedIpcSender } from "./utils/IpcSender";
+import { devToolsAllowed } from "./utils/DevTools";
 import StremioService from "./utils/StremioService";
 import { setupPluginSettingsAPI } from "./controllers/api/SettingsApiController";
 import { setupPluginAlertAPI } from "./controllers/api/AlertApiController";
@@ -32,7 +33,7 @@ import { externalPlayerController } from "./controllers/externalPlayerController
 import { offerEnhancedImport, seedBuiltInPlugin, cleanupLegacyVeraPlugin } from "./core/BuiltIn";
 import MpvShell from "./core/MpvShell";
 import MiniPlayer from "./core/MiniPlayer";
-import { installWebSecurityPolicy } from "./core/WebSecurityPolicy";
+import { installPermissionPolicy, installWebSecurityPolicy } from "./core/WebSecurityPolicy";
 import { ipcMain } from "electron";
 import { restoreWindowState } from "./core/WindowState";
 import { noteEarlierRuns } from "./core/WhatsNew";
@@ -107,6 +108,8 @@ async function createWindow() {
             nodeIntegration: false,
             sandbox: true,
             contextIsolation: true,
+            // (off here also covers macOS's own menu item for them)
+            devTools: devToolsAllowed(),
             // Additional security hardening/performance settings
             allowRunningInsecureContent: false,
             experimentalFeatures: false,
@@ -285,11 +288,11 @@ app.on("ready", async () => {
     nativeResizeEnabled = process.platform !== "win32" || !transparencyEnabled;
 
     // Install CSP + targeted CORS policy before any window loads content.
-    installWebSecurityPolicy(session.defaultSession, {
-        isAllowedWebContents: (id) =>
-            (!!mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.id === id) ||
-            MiniPlayer.isWebContentsId(id),
-    });
+    const isAllowedWebContents = (id: number) =>
+        (!!mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.id === id) ||
+        MiniPlayer.isWebContentsId(id);
+    installWebSecurityPolicy(session.defaultSession, { isAllowedWebContents });
+    installPermissionPolicy(session.defaultSession, { isAllowedWebContents });
 
     // setup IPC and create window immediately without blocking on StremioService.isProcessRunning().
     const mainAndMini = {
@@ -459,8 +462,8 @@ app.on("window-all-closed", () => {
 app.on('browser-window-created', (_, window) => {
     window.webContents.on('before-input-event', (event:any, input:any) => {
         switch (true) {
-            // Opens Devtools on Ctrl + Shift + I
-            case input.control && input.shift && input.key === 'I':
+            // Opens Devtools on Ctrl + Shift + I (an installed Vera: only when started with --devtools)
+            case input.control && input.shift && input.key === 'I' && devToolsAllowed():
             window.webContents.toggleDevTools();
             event.preventDefault();
             break;

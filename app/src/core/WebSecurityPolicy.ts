@@ -323,3 +323,46 @@ export function installWebSecurityPolicy(
         }
     });
 }
+
+/** Any page inside Vera's windows, embedded trailers included */
+const PAGE_PERMISSIONS = new Set(["fullscreen", "mediaKeySystem"]);
+/**
+ * Only Vera's own page: its copy buttons, full screen without a click just before it (as it always had),
+ * and Chromium's local network permissions, without which the https page can't reach the streaming server
+ * (127.0.0.1:11470), saved downloads or a server on the LAN.
+ */
+const APP_PERMISSIONS = new Set(["clipboard-sanitized-write", "automatic-fullscreen", "local-network", "local-network-access", "loopback-network"]);
+
+export interface PermissionQuestion {
+    permission: string;
+    /** the window asking (null: a worker, which has none) */
+    webContentsId: number | null;
+    /** the page asking: its origin or address */
+    requestingUrl: string | undefined;
+}
+
+/** Whether a page may have a browser permission. Camera, microphone, location, notifications and the rest: never. */
+export function isPermissionAllowed(question: PermissionQuestion, options: WebSecurityPolicyOptions = {}): boolean {
+    const { permission, webContentsId, requestingUrl } = question;
+    if (webContentsId !== null && options.isAllowedWebContents && !options.isAllowedWebContents(webContentsId)) return false;
+    if (PAGE_PERMISSIONS.has(permission)) return webContentsId !== null;
+    return APP_PERMISSIONS.has(permission) && isOriginMatch(requestingUrl, options.appOrigin ?? VERA_APP_ORIGIN);
+}
+
+/** Electron grants every permission a page asks for unless told otherwise. */
+export function installPermissionPolicy(ses: Session, options: WebSecurityPolicyOptions = {}): void {
+    ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) =>
+        isPermissionAllowed({
+            permission,
+            webContentsId: webContents ? webContents.id : null,
+            requestingUrl: details.requestingUrl || requestingOrigin,
+        }, options));
+    ses.setPermissionRequestHandler((webContents, permission, callback, details) =>
+        callback(isPermissionAllowed({
+            permission,
+            webContentsId: webContents ? webContents.id : null,
+            requestingUrl: details.requestingUrl,
+        }, options)));
+    // USB, HID, serial and Bluetooth devices
+    ses.setDevicePermissionHandler(() => false);
+}

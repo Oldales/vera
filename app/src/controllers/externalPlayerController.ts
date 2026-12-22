@@ -3,11 +3,12 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { spawn, type ChildProcess } from 'child_process';
 import { randomBytes } from 'crypto';
 import { getLogger } from '../utils/logger';
-import { isSafeHttpUrl, isSafeLocalPath } from '../utils/Security';
+import { mpvSocketPath } from '../utils/PrivateDir';
+import { isSafeHttpUrl, isSafeLocalPath, urlForLog } from '../utils/Security';
 import { assertTrustedIpcSender } from '../utils/IpcSender';
 import { IPC_CHANNELS } from '../constants';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { homedir, tmpdir } from 'os';
+import { homedir } from 'os';
 import { join } from 'path';
 import { VALID_EXTERNAL_PLAYERS, type ExternalPlayer, type ExternalPlayerOptions, type ExternalPlayerStatus } from '../interfaces/ExternalPlayerTypes';
 
@@ -15,8 +16,7 @@ const logger = getLogger("ExternalPlayerController");
 
 // A fresh pipe (Windows) or socket (Linux, Mac) for each mpv launch, so dx.bi never talks to another mpv window
 function newMpvSocket(): string {
-    const name = `dxbi-mpv-${randomBytes(6).toString('hex')}`;
-    return process.platform === 'win32' ? `\\\\.\\pipe\\${name}` : join(tmpdir(), `${name}.sock`);
+    return mpvSocketPath(`dxbi-mpv-${randomBytes(6).toString('hex')}`);
 }
 // A free port picked for each launch (9090 is often another program's), and VLC is kept from handing
 // the link to a VLC already open, which has no web remote: dx.bi then never heard where you were
@@ -35,7 +35,7 @@ function freePort(): Promise<number> {
 }
 // VLC's web remote can browse files: a fresh password each launch, and only reachable from this computer
 const VLC_HTTP_HOST = '127.0.0.1';
-const VLC_HTTP_PASSWORD = randomBytes(18).toString('base64url');
+let vlcHttpPassword = '';
 // Where the player is gets asked this often: closing the player loses at most this much
 const POLL_EVERY_MS = 1000;
 // When dx.bi closes while a player is open, the page gets this long to save the place first
@@ -174,7 +174,7 @@ async function getMpvStatus(socketPath: string): Promise<ExternalPlayerStatus | 
 
 async function getVlcStatus(): Promise<ExternalPlayerStatus | null> {
     try {
-        const auth = Buffer.from(`:${VLC_HTTP_PASSWORD}`).toString('base64');
+        const auth = Buffer.from(`:${vlcHttpPassword}`).toString('base64');
         const res = await fetch(`http://${VLC_HTTP_HOST}:${vlcHttpPort}/requests/status.json`, {
             headers: { Authorization: `Basic ${auth}` }
         });
@@ -273,7 +273,10 @@ export const externalPlayerController = {
             }
 
             const mpvSocket = newMpvSocket();
-            if (player === 'vlc') vlcHttpPort = await freePort();
+            if (player === 'vlc') {
+                vlcHttpPort = await freePort();
+                vlcHttpPassword = randomBytes(16).toString('hex');
+            }
             const args = player === 'mpv'
                 ? [
                     `--input-ipc-server=${mpvSocket}`,
@@ -284,7 +287,7 @@ export const externalPlayerController = {
                 ]
                 : [
                     '--no-one-instance', '--no-playlist-enqueue',
-                    '--extraintf=http', `--http-host=${VLC_HTTP_HOST}`, `--http-password=${VLC_HTTP_PASSWORD}`, `--http-port=${vlcHttpPort}`,
+                    '--extraintf=http', `--http-host=${VLC_HTTP_HOST}`, `--http-password=${vlcHttpPassword}`, `--http-port=${vlcHttpPort}`,
                     // closes at the end like mpv, so the end of the video is the end of watching
                     '--play-and-exit',
                     ...(options.startSeconds ? [`--start-time=${options.startSeconds}`] : []),
@@ -293,7 +296,7 @@ export const externalPlayerController = {
                     streamUrl,
                 ];
 
-            logger.info(`Launching ${player} at ${playerPath} with URL: ${streamUrl}`);
+            logger.info(`Launching ${player} at ${playerPath} with a stream from ${urlForLog(streamUrl)}`);
 
             // spawn, not execFile: execFile buffers the player's output and kills it past 1 MB
             const child = spawn(playerPath, args, { stdio: 'ignore' });

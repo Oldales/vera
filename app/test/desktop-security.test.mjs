@@ -1,124 +1,11 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, timingSafeEqual } from "node:crypto";
-import * as fsMod from "node:fs";
-import * as pathMod from "node:path";
+import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import vm from "node:vm";
-import * as esbuild from "esbuild";
-
-const appRoot = resolve(import.meta.dirname, "..");
-
-function loadAllComponentTemplates() {
-    const out = {};
-    const walk = (dir) => {
-        for (const entry of readdirSync(dir, { withFileTypes: true })) {
-            const full = join(dir, entry.name);
-            if (entry.isDirectory()) walk(full);
-            else if (entry.isFile() && entry.name.endsWith(".html")) {
-                out[entry.name.slice(0, -".html".length)] = readFileSync(full, "utf8");
-            }
-        }
-    };
-    walk(join(appRoot, "src/components"));
-    return out;
-}
-const COMPONENT_TEMPLATES = loadAllComponentTemplates();
-
-function compileTs(relPath) {
-    const absPath = join(appRoot, relPath);
-    const src = readFileSync(absPath, "utf8");
-    const { code } = esbuild.transformSync(src, {
-        loader: "ts",
-        format: "cjs",
-        target: "node20",
-        sourcefile: absPath,
-    });
-    return { code, absPath };
-}
-
-function loadTsModule(relPath, mocks = {}, globals = {}) {
-    const { code, absPath } = compileTs(relPath);
-    const mod = { exports: {} };
-    const req = (spec) => {
-        if (Object.prototype.hasOwnProperty.call(mocks, spec)) {
-            const m = mocks[spec];
-            if (m && typeof m === "object" && Object.prototype.hasOwnProperty.call(m, "default") && !("__esModule" in m)) {
-                return { __esModule: true, ...m };
-            }
-            return m;
-        }
-        if (spec === "path" || spec === "node:path") return pathMod;
-        if (spec === "fs" || spec === "node:fs") return fsMod;
-        if (spec === "os" || spec === "node:os") return { homedir: () => tmpdir(), tmpdir: () => tmpdir() };
-        if (spec === "crypto" || spec === "node:crypto") return { createHash, timingSafeEqual, randomBytes: (n) => Buffer.alloc(n, 1) };
-        if (spec.startsWith(".")) {
-            const baseDir = pathMod.dirname(absPath);
-            const candidate = resolve(baseDir, spec + ".ts");
-            if (existsSync(candidate)) {
-                const rel = pathMod.relative(appRoot, candidate);
-                return loadTsModule(rel, mocks, globals);
-            }
-            const indexCandidate = resolve(baseDir, spec, "index.ts");
-            if (existsSync(indexCandidate)) {
-                const rel = pathMod.relative(appRoot, indexCandidate);
-                return loadTsModule(rel, mocks, globals);
-            }
-        }
-        throw new Error(`Unexpected require(${spec}) from ${relPath}`);
-    };
-    const sandbox = {
-        module: mod,
-        exports: mod.exports,
-        require: req,
-        __filename: absPath,
-        __dirname: pathMod.dirname(absPath),
-        __VERA_TEMPLATES__: COMPONENT_TEMPLATES,
-        console,
-        Buffer,
-        URL,
-        Set,
-        Map,
-        WeakSet,
-        Date,
-        Promise,
-        Error,
-        Array,
-        Object,
-        String,
-        Number,
-        Boolean,
-        RegExp,
-        Math,
-        JSON,
-        queueMicrotask,
-        setTimeout,
-        clearTimeout,
-        setInterval,
-        clearInterval,
-        AbortController,
-        AbortSignal,
-        Response,
-        process,
-        ...globals,
-    };
-    vm.runInNewContext(code, sandbox, { filename: absPath });
-    return mod.exports;
-}
-
-const silentLogger = { info() {}, warn() {}, error() {} };
-const VERA_ORIGIN = "https://vera-web-cxg.pages.dev";
-
-function makeTrustedWindow(id = 1) {
-    const webContents = { id, send() {} };
-    const win = { isDestroyed: () => false, webContents };
-    const event = { sender: webContents, senderFrame: { parent: null, url: `${VERA_ORIGIN}/#/` } };
-    const iframeEvent = { sender: webContents, senderFrame: { parent: {}, url: `${VERA_ORIGIN}/#/` } };
-    const evilOriginEvent = { sender: webContents, senderFrame: { parent: null, url: "https://evil.example/" } };
-    return { win, webContents, event, iframeEvent, evilOriginEvent };
-}
+import { appRoot, loadTsModule, makeTrustedWindow, silentLogger, VERA_ORIGIN } from "./helpers.mjs";
 
 describe("C-1: External player command execution hardening", () => {
     test("ignores renderer-supplied paths, enforces http(s) URLs, passes --, and only launches dialog-verified paths", async () => {
@@ -216,6 +103,9 @@ describe("C-2: MpvShell strict command & property allowlists", () => {
             ["sub-add", "smb://evil/sub.srt"],
             ["audio-add", "--flag"],
             ["af", "lavfi=[amovie=/etc/passwd]"],
+            // (a key typed into mpv's own console runs any command)
+            ["keypress", "SPACE"],
+            ["script-message", "x"],
         ]) {
             assert.equal(policy.validateMpvCommand(bad), null, `Expected command to be blocked: ${JSON.stringify(bad)}`);
         }
@@ -223,7 +113,7 @@ describe("C-2: MpvShell strict command & property allowlists", () => {
         for (const good of [
             ["loadfile", "https://stream.example/movie.mkv", "replace"],
             ["loadfile", "http://127.0.0.1:11470/hash/0", "replace", -1, { start: 30 }],
-            ["loadfile", "file:///tmp/video.mkv", "replace", "start=10"],
+            ["loadfile", "https://stream.example/movie.mkv", "replace", "start=10"],
             ["stop"],
             ["seek", 10, "relative"],
             ["sub-add", "https://subs.example/en.srt", "select"],
@@ -234,7 +124,6 @@ describe("C-2: MpvShell strict command & property allowlists", () => {
             ["playlist-next"],
             ["show-text", "Paused"],
             ["af", "lavfi=[lowshelf=f=200:g=-3,acompressor=threshold=-26dB:ratio=3:makeup=1.4]"],
-            ["keypress", "SPACE"],
         ]) {
             assert.ok(policy.validateMpvCommand(good), `Expected command to be allowed: ${JSON.stringify(good)}`);
         }
@@ -509,7 +398,7 @@ describe("H-5: Shell injection removal, tar-slip validation, and version regex",
     test("StreamingServer uses no execSync and validates Cargo.toml server version", () => {
         const src = readFileSync(join(appRoot, "src/utils/StreamingServer.ts"), "utf8");
         assert.equal(/\bexecSync\s*\(/.test(src), false, "StreamingServer.ts must not call execSync");
-        assert.match(src, /SERVER_VERSION_RE\s*=\s*\/\^v\?\\d\+\\\.\\d\+\\\.\\d\+\(\?:-\[0-9A-Za-z\.-\]\+\)\?\$\//);
+        assert.ok(src.includes("SERVER_VERSION_RE = /^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$/;"));
     });
 });
 
@@ -1322,6 +1211,7 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
         const miniOns = new Map();
         const miniMod = loadTsModule("src/core/MiniPlayer.ts", {
             electron: {
+                app: { isPackaged: true },
                 BrowserWindow: class {
                     constructor() {
                         this.webContents = mini.webContents;

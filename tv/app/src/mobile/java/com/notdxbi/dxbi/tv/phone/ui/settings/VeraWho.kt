@@ -91,6 +91,26 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraBlurredBackdrop
 
+/** Pure policy: editing profiles (and entering Edit mode) is disallowed while the active profile is locked (`mustChoose`). */
+internal fun veraCanEditProfiles(mustChoose: Boolean): Boolean = !mustChoose
+
+/** Pure policy: Add profile is hidden while locked (`mustChoose`) or on a kids profile unless PIN-verified. */
+internal fun veraCanShowAddProfile(
+    mustChoose: Boolean,
+    isKids: Boolean,
+    canAdd: Boolean,
+    canManage: Boolean,
+    pinVerified: Boolean,
+): Boolean = !mustChoose && canAdd && canManage && (!isKids || pinVerified)
+
+/** Formats a clear lockout wait message when a PIN verification response reports lockout (`locked: true`). */
+internal fun veraPinLockoutMessage(response: JSONObject?): String? {
+    if (response == null || !response.optBoolean("locked", false)) return null
+    val ms = response.optLong("retryAfterMs", 0L)
+    val secs = ((if (ms > 0L) ms else 30_000L) + 999L) / 1000L
+    return "Too many tries. Wait ${secs}s."
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 /**
@@ -108,7 +128,9 @@ fun WhoIsWatching(
     // (its first shown frame is on screen: what was under it may go now, never before: #26)
     val drawnNow = rememberUpdatedState(onDrawn)
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val context = LocalContext.current
     val viewers by stremio.viewers.collectAsState()
+    val activeViewer by stremio.viewer.collectAsState()
     val ready by stremio.ready.collectAsState()
     val startupProfiles by stremio.veraStartupProfiles.collectAsState()
     val startupFresh by stremio.veraStartupFresh.collectAsState()
@@ -120,6 +142,7 @@ fun WhoIsWatching(
     var editPin by remember { mutableStateOf<String?>(null) }
     var editTarget by remember { mutableStateOf<Profile?>(null) }
     var askEditPin by remember { mutableStateOf<Profile?>(null) }
+    var askAddPin by remember { mutableStateOf(false) }
     var pinFor by remember { mutableStateOf<Profile?>(null) }
     var pinWhy by remember { mutableStateOf("") }
     var pinStremio by remember { mutableStateOf(false) } // (a Stremio profile's own PIN, not the parental one)
@@ -128,19 +151,49 @@ fun WhoIsWatching(
     var busy by remember { mutableStateOf(false) }
     var pickingId by remember { mutableStateOf<String?>(null) }
     var firstLoad by remember { mutableStateOf(true) }
+    val currentProfile = data?.let { dd -> dd.list.firstOrNull { it.id == dd.current } }
+    val isKids = (currentProfile?.kids ?: 0) > 0 || activeViewer?.kids == true
+    val canEdit = veraCanEditProfiles(data?.mustChoose == true)
+    val showAddTile = data?.let { dd ->
+        veraCanShowAddProfile(
+            mustChoose = dd.mustChoose,
+            isKids = isKids,
+            canAdd = dd.canAdd,
+            canManage = dd.canManage,
+            pinVerified = editPin != null,
+        )
+    } == true
+    LaunchedEffect(canEdit) {
+        if (!canEdit) {
+            editing = false
+            editTarget = null
+            askEditPin = null
+            askAddPin = false
+            adding = false
+        }
+    }
     LaunchedEffect(startupProfiles, startupFresh) {
-        if (initial != null && startupFresh) startupProfiles?.let { data = Profiles(it) }
+        if (initial != null && startupFresh) startupProfiles?.let {
+            data = Profiles(it)
+            com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.noteProfiles(context, it, fresh = true)
+        }
     }
     LaunchedEffect(lifecycle, ready, viewers, startupFresh, reloads) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             if (!firstLoad || initial == null || (ready && startupFresh)) {
-                (stremio.veraCall("phone.veraProfiles") as? JSONObject)?.let { data = Profiles(it) }
+                (stremio.veraCall("phone.veraProfiles") as? JSONObject)?.let {
+                    data = Profiles(it)
+                    com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.noteProfiles(context, it, fresh = true)
+                }
             }
             firstLoad = false
             // Bounded one-shot check if a late startup sync has not yet supplied backdrop/avatars.
             if (data == null || (data?.backdrop.isNullOrEmpty() && data?.list?.any { it.image == null } == true)) {
                 delay(2500)
-                (stremio.veraCall("phone.veraProfiles") as? JSONObject)?.let { data = Profiles(it) }
+                (stremio.veraCall("phone.veraProfiles") as? JSONObject)?.let {
+                    data = Profiles(it)
+                    com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.noteProfiles(context, it, fresh = true)
+                }
             }
         }
     }
@@ -174,7 +227,11 @@ fun WhoIsWatching(
                 r == null -> { pickingId = null; problem = "Couldn't switch right now. Try again in a moment." }
                 r.optBoolean("ok") -> { pinFor = null; VeraWelcome.picked(p.name); onDone() }
                 r.optBoolean("needPin") -> { pickingId = null; pinWhy = r.optString("why"); pinStremio = r.optBoolean("stremioPin"); pinFor = p }
-                r.optBoolean("wrongPin") -> { pickingId = null; problem = if (r.optBoolean("stremioPin")) "That isn't ${p.name}'s PIN." else "That isn't the parental PIN." }
+                r.optBoolean("wrongPin") -> {
+                    pickingId = null
+                    problem = veraPinLockoutMessage(r)
+                        ?: if (r.optBoolean("stremioPin")) "That isn't ${p.name}'s PIN." else "That isn't the parental PIN."
+                }
                 else -> { pickingId = null; problem = r.optString("error").ifEmpty { "Couldn't switch." } }
             }
         }
@@ -184,6 +241,10 @@ fun WhoIsWatching(
     // (another profile than the main one opens only its own, and changes only its look there: Stremio lets
     // only the main profile change names, its avatars and PINs; no parental PIN for that)
     fun edit(p: Profile) {
+        if (!veraCanEditProfiles(data?.mustChoose == true)) {
+            problem = "Choose a profile first to edit profiles."
+            return
+        }
         if (data?.canManage == false) {
             if (p.id == data?.current) editTarget = p
             else problem = "Only the main profile can change other profiles, as in Stremio. Press and hold your own to change its picture and colour."
@@ -197,7 +258,7 @@ fun WhoIsWatching(
     var selfOpened by remember { mutableStateOf(false) }
     LaunchedEffect(data) {
         val dd = data ?: return@LaunchedEffect
-        if (!selfEdit || selfOpened) return@LaunchedEffect
+        if (!selfEdit || selfOpened || !veraCanEditProfiles(dd.mustChoose)) return@LaunchedEffect
         selfOpened = true
         dd.list.firstOrNull { it.id == dd.current }?.let { edit(it) }
     }
@@ -279,7 +340,7 @@ fun WhoIsWatching(
                 IntroRise(0, introRise, revealed) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Logo(size = 32.sp)
-                        Pill(if (editing) "Done" else "Edit", VeraUiIcons.Edit.takeIf { !editing }) { editing = !editing }
+                        if (canEdit) Pill(if (editing) "Done" else "Edit", VeraUiIcons.Edit.takeIf { !editing }) { editing = !editing }
                     }
                 }
                 Spacer(Modifier.height(56.dp))
@@ -305,14 +366,18 @@ fun WhoIsWatching(
                                 picked = picked,
                                 dimmed = dimmed,
                                 calm = calm,
-                                onClick = { if (editing) edit(p) else choose(p, null) },
-                                onLongClick = { edit(p) },
+                                onClick = { if (editing && canEdit) edit(p) else choose(p, null) },
+                                onLongClick = { if (canEdit) edit(p) },
                             )
                         }
                     }
-                    if (d.canAdd) StaggeredTile(d.list.size, tilesShown, calm, introGroup = if (introRise) 2 + d.list.size / 2 else null, introGo = revealed) {
+                    if (showAddTile) StaggeredTile(d.list.size, tilesShown, calm, introGroup = if (introRise) 2 + d.list.size / 2 else null, introGo = revealed) {
                         val addAlpha by animateFloatAsState(if (pickingId != null) 0.28f else 1f, tween(if (calm) 0 else VeraMotion.Dur.Exit, easing = VeraMotion.EaseOut), label = "addDim")
-                        Box(Modifier.graphicsLayer { alpha = addAlpha }) { AddTile { adding = true } }
+                        Box(Modifier.graphicsLayer { alpha = addAlpha }) {
+                            AddTile {
+                                if (d.editNeedsPin && editPin == null) askAddPin = true else adding = true
+                            }
+                        }
                     }
                 }
                 problem?.let {
@@ -321,10 +386,14 @@ fun WhoIsWatching(
                 }
                 Spacer(Modifier.height(40.dp))
                 // (a profile chosen before the app has finished starting is opened once it has)
-                IntroRise(2 + ((d?.list?.size ?: 0) + (if (d?.canAdd == true) 1 else 0) + 1) / 2, introRise, revealed) {
+                IntroRise(2 + ((d?.list?.size ?: 0) + (if (showAddTile) 1 else 0) + 1) / 2, introRise, revealed) {
                     if (busy) VeraCinemaArc(color = Dx.Accent, strokeWidth = 2.dp, size = 20.dp)
                     else Text(
-                        if (editing) "Tap a profile to change its name, picture and settings." else "Press and hold a profile to edit it",
+                        when {
+                            !canEdit -> "Choose a profile to continue."
+                            editing -> "Tap a profile to change its name, picture and settings."
+                            else -> "Press and hold a profile to edit it"
+                        },
                         color = Dx.Muted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
                     )
                 }
@@ -346,20 +415,41 @@ fun WhoIsWatching(
     askEditPin?.let { p ->
         PinDialog("Editing profiles needs the parental PIN.", onCancel = { askEditPin = null }) { pin ->
             scope.launch {
-                if (stremio.veraCall("phone.veraPinRight", pin) == true) { editPin = pin; askEditPin = null; editTarget = p }
-                else { askEditPin = null; problem = "That isn't the parental PIN." }
+                val r = stremio.veraCall("phone.veraPinRight", pin)
+                val obj = r as? JSONObject
+                if (r == true || obj?.optBoolean("ok") == true) { editPin = pin; askEditPin = null; editTarget = p }
+                else { askEditPin = null; problem = veraPinLockoutMessage(obj) ?: "That isn't the parental PIN." }
             }
         }
     }
-    if (adding) {
+    if (askAddPin) {
+        PinDialog("Adding a profile needs the parental PIN.", onCancel = { askAddPin = false }) { pin ->
+            scope.launch {
+                val r = stremio.veraCall("phone.veraPinRight", pin)
+                val obj = r as? JSONObject
+                if (r == true || obj?.optBoolean("ok") == true) { editPin = pin; askAddPin = false; adding = true }
+                else { askAddPin = false; problem = veraPinLockoutMessage(obj) ?: "That isn't the parental PIN." }
+            }
+        }
+    }
+    if (adding && showAddTile) {
         NameDialog(onCancel = { adding = false }) { name ->
             scope.launch {
-                val r = stremio.veraAddViewer(name)
+                val r = stremio.veraAddViewer(name, editPin)
                 adding = false
-                problem = when {
-                    r == null -> "Couldn't add the profile right now. Try again in a moment."
-                    r.optBoolean("ok") -> null
-                    else -> r.optString("error").ifEmpty { "Couldn't add the profile." }
+                when {
+                    r == null -> problem = "Couldn't add the profile right now. Try again in a moment."
+                    r.optBoolean("ok") -> problem = null
+                    r.optBoolean("needPin") -> {
+                        editPin = null
+                        askAddPin = true
+                        problem = r.optString("why").ifEmpty { "Adding a profile needs the parental PIN." }
+                    }
+                    r.optBoolean("wrongPin") -> {
+                        editPin = null
+                        problem = veraPinLockoutMessage(r) ?: "That isn't the parental PIN."
+                    }
+                    else -> problem = r.optString("error").ifEmpty { "Couldn't add the profile." }
                 }
                 reloads++
             }
@@ -367,7 +457,7 @@ fun WhoIsWatching(
     }
     val d = data
     editTarget?.let { p ->
-        if (d != null) EditProfile(stremio, p, d, editPin, onPin = { editPin = it }) { changed ->
+        if (d != null && veraCanEditProfiles(d.mustChoose)) EditProfile(stremio, p, d, editPin, onPin = { editPin = it }) { changed ->
             editTarget = null
             if (changed) { stremio.refreshExtras(); reloads++ }
             if (selfEdit && data?.mustChoose != true) onDone()

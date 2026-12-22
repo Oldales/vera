@@ -78,6 +78,7 @@ final class Stremio {
     init() {
         guest = cache.bool(forKey: "guest")
         otherApp = cache.string(forKey: "otherApp")
+        scrubSaved()
         // the last of each, from the launch before (Home caches only when viewer-tagged, REV 90)
         veraCacheViewer = cache.string(forKey: "x.cacheViewer")
         veraBillboardViewer = cache.string(forKey: "x.billboardViewer")
@@ -120,6 +121,46 @@ final class Stremio {
 
     // MARK: - State from the page
 
+    /**
+     * What's kept on the phone of a state (the live one stays whole). An addon's address often has a debrid key in it, so
+     * none is kept: not the account's addon list, a row's Discover link, or a Continue Watching item's player link. Rows
+     * have See All again once the page answers.
+     */
+    private static func forDisk(_ field: String, _ data: JSON) -> JSON {
+        var kept = data
+        switch field {
+        case "ctx":
+            kept["addons"] = nil
+        case "board":
+            kept["catalogs"] = data.objects("catalogs").map { row -> JSON in
+                var row = row
+                row["discover"] = nil
+                return row
+            }
+        case "continue_watching_preview":
+            kept["items"] = data.objects("items").map { item -> JSON in
+                var item = item
+                item["play"] = nil
+                return item
+            }
+        default: break
+        }
+        return kept
+    }
+
+    /** Copies saved by a version that kept those addresses: cleaned, once */
+    private func scrubSaved() {
+        guard !cache.bool(forKey: "state.scrubbed") else { return }
+        for field in ["ctx", "board", "continue_watching_preview"] where cache.object(forKey: "state.\(field)") != nil {
+            if let old = remembered(field) {
+                cache.set(Json.encode(Self.forDisk(field, old)), forKey: "state.\(field)")
+            } else {
+                cache.removeObject(forKey: "state.\(field)")
+            }
+        }
+        cache.set(true, forKey: "state.scrubbed")
+    }
+
     private func remembered(_ field: String) -> JSON? {
         cache.string(forKey: "state.\(field)").flatMap { Json.decode($0) as? JSON }
     }
@@ -133,7 +174,7 @@ final class Stremio {
         if veraSigningOut { return }
         if field != "ctx", veraSwitchDepth > 0 { return }
         if save, ["ctx", "board", "continue_watching_preview"].contains(field) {
-            cache.set(Json.encode(data), forKey: "state.\(field)")
+            cache.set(Json.encode(Self.forDisk(field, data)), forKey: "state.\(field)")
             if field != "ctx", let tag = veraTag(viewer) {
                 veraCacheViewer = tag
                 cache.set(tag, forKey: "x.cacheViewer")
@@ -156,6 +197,8 @@ final class Stremio {
                     veraClearAccountState(signingOut: false)
                     needsReload = ready
                 } else if signedIn && !nextKey.isEmpty && prevKey.isEmpty && ready {
+                    // (the viewers from before signing in: App.swift asks who's watching once this account's are here)
+                    viewers = []
                     needsReload = true
                 }
             }
@@ -275,6 +318,7 @@ final class Stremio {
                     cache.removeObject(forKey: k)
                 }
                 cache.set(whoTag, forKey: "x.cacheViewer")
+                veraForgetPictures()
                 await loadHome()
                 guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
             } else if let whoTag, veraCacheViewer == nil {
@@ -436,7 +480,8 @@ final class Stremio {
 
     /** Plays one of [streams] (dx.bi keeps the next best ready in case it won't play) */
     func play(_ option: StreamOption, in target: Target = .player) {
-        let allowOther = viewer?.kids != true
+        // (another app and Downloads only once the page has said the viewer isn't a kids profile)
+        let allowOther = viewer?.kids == false
         nextTarget = !allowOther && (target == .otherApp || target == .download) ? .player : (target == .player && allowOther && otherApp != nil ? .otherApp : target)
         Task {
             // (P0-A: a denial or a failed check never plays; the listed link stands in only with 18+ on)
@@ -457,13 +502,13 @@ final class Stremio {
     /** 18+ is on for the viewer on screen now (the page's own rules; unreadable means off) */
     private func adultOn() async -> Bool {
         guard let rules = await dx("phone.veraRulesSnapshot") as? JSON else { return false }
-        return viewer?.kids != true && rules.int("kidsAge") <= 0 && rules.bool("adultContent")
-            && (viewer == nil || rules.string("viewerId") == viewer?.id)
+        return viewer?.kids == false && rules.int("kidsAge") <= 0 && rules.bool("adultContent")
+            && rules.string("viewerId") == viewer?.id
     }
 
     /** Continue Watching: Stremio's own player link for where they left off */
     func play(link: String) {
-        nextTarget = viewer?.kids != true && otherApp != nil ? .otherApp : .player
+        nextTarget = viewer?.kids == false && otherApp != nil ? .otherApp : .player
         Task { await ask("play", ["link": link]) }
     }
 
@@ -570,6 +615,9 @@ final class Stremio {
         let r = await dx("phone.veraContinueAsGuest") as? JSON
         guard r?.bool("ok") == true else { return "Stremio hasn't finished signing out on this iPhone yet. Try again in a moment." }
         guest = true
+        // (the viewers now are the guest's: App.swift asks who's watching once they're here)
+        viewers = []
+        refreshExtras()
         return nil
     }
 
@@ -666,6 +714,13 @@ final class Stremio {
             cache.removeObject(forKey: k)
         }
         if let tag = veraCacheViewer { cache.set(tag, forKey: "x.cacheViewer") }
+        veraForgetPictures()
+    }
+
+    /** The pictures and answers kept on the phone say what the viewer before was looking at */
+    private func veraForgetPictures() {
+        URLCache.shared.removeAllCachedResponses()
+        VeraImageCache.shared.clear()
     }
 
     // Vera (REV 90): clear all account- and viewer-scoped state on sign-out or account change
@@ -691,22 +746,32 @@ final class Stremio {
         }
     }
 
-    func chooseViewer(_ id: String) {
-        Task {
-            veraSwitchDepth += 1
-            let target = viewers.first { $0.id == id }
-            let targetTag = veraTag(target)
-            let switched = viewer?.id != id || (veraCacheViewer != nil && veraCacheViewer != targetTag) || (veraBillboardViewer != nil && veraBillboardViewer != targetTag)
-            await dx("viewers.select", id)
-            if switched { veraOnViewerSwitch(to: target) }
-            veraSwitchDepth -= 1
-            if switched { await loadHome() }
-            refreshExtras()
+    // Vera: "Who's watching?" (UI/VeraWho.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
+    func veraWho() async -> JSON? {
+        let who = await dx("phone.veraWho") as? JSON
+        if let who {
+            let open = !who.bool("show") && !who.bool("mustChoose")
+            cache.set(open ? veraTag(viewer) : nil, forKey: "x.openViewer")
         }
+        return who
     }
 
-    // Vera: "Who's watching?" (UI/VeraWho.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
-    func veraWho() async -> JSON? { await dx("phone.veraWho") as? JSON }
+    /** The page can't say who's watching (offline): the last time it could, the viewer whose Home is kept here was free
+        to open, with nobody to choose and no PIN */
+    var veraWasOpen: Bool { veraCacheViewer != nil && cache.string(forKey: "x.openViewer") == veraCacheViewer }
+
+    /** The way to Downloads shows: never on a kids profile. Offline the page can't say who's watching, and that's what
+        downloads are for: then only when the last viewer was free to open and wasn't a kids one */
+    var veraMayOpenDownloads: Bool {
+        if let viewer { return !viewer.kids }
+        return veraWasOpen && veraCacheViewer?.hasSuffix(":0") == true
+    }
+
+    /** What a kids profile sees for a saved title that isn't for it (as on Android, VeraSaved.kt) */
+    private static let kidsDenied = "This title isn't allowed on a kids profile."
+
+    /** Whether a kids profile is in use; before the page has said, the last one that was */
+    private var kidsNow: Bool { viewer?.kids ?? (veraCacheViewer?.hasSuffix(":1") == true) }
 
     func veraSyncServer(_ action: String, _ value: String = "") async -> JSON? { await ask("dx", ["method": "phone.veraSyncServer", "args": [action, value]], timeout: 30) as? JSON }
 
@@ -733,8 +798,11 @@ final class Stremio {
         return r
     }
 
-    func veraAddViewer(_ name: String) async -> JSON? {
-        let r = await dx("phone.veraAddViewer", name) as? JSON
+    /** Adds a viewer. The page can ask for the parental PIN first ({ needPin }, then { wrongPin, locked, retryAfterMs }) */
+    func veraAddViewer(_ name: String, pin: String? = nil) async -> JSON? {
+        var args: [Any] = [name]
+        if let pin, !pin.isEmpty { args.append(pin) }
+        let r = await ask("dx", ["method": "phone.veraAddViewer", "args": args]) as? JSON
         if r?.bool("ok") == true { refreshExtras() }
         return r
     }
@@ -757,8 +825,12 @@ final class Stremio {
     // MARK: - Playback: the page hands a stream over (dxbi-tv.js startHandoff), the player reports back
 
     private func handOver(_ json: String) {
-        guard let payload = Json.decode(json) as? JSON else { return }
-        let target = nextTarget
+        guard var payload = Json.decode(json) as? JSON else { return }
+        // (only Downloads says a video is on the phone: play(download:))
+        payload["offline"] = nil
+        // (a kids profile has neither another app nor Downloads: no buttons for them, and none here either; nor before
+        // the page has said who's watching)
+        let target = viewer?.kids == false ? nextTarget : .player
         nextTarget = .player
         page.js("window.__dxbiIos.active = \(Json.quote(json))")
         if target == .download {
@@ -785,7 +857,7 @@ final class Stremio {
 
     /** The player's external player button: carries on in another app */
     func playExternally(_ playback: Playback) {
-        guard viewer?.kids != true else { return }
+        guard viewer?.kids == false else { return }
         if playback.payload.text("offline") != nil { return playback.show("Downloads play here only") }
         guard let app = OtherApp.find(otherApp), let url = app.link(playback.payload) else {
             show("No external player found: install Infuse, VLC, Outplayer or SenPlayer.")
@@ -837,15 +909,24 @@ final class Stremio {
     func play(download item: Downloads.Item) {
         guard var payload = Downloads.shared.playback(item) else { return }
         Task {
+            // Vera: a kids profile plays a saved title only when its rating allows it, asked now: it may have been saved by
+            // someone else. No answer (offline too) isn't a yes
+            let who = viewer?.id
+            if kidsNow {
+                let type = item.payload.string("metaType")
+                let id = item.payload.string("veraTitle")
+                guard !type.isEmpty, !id.isEmpty, await dx("phone.veraDecide", type, id) as? Bool == true else {
+                    return show(Self.kidsDenied)
+                }
+            }
             // (P0-A #7: a saved file is checked under the viewer's 18+ setting now, as Play checks a stream. A download
             // keeps its class from when it was saved (the play payload's veraAdult); offline with 18+ off only a clean
             // one plays, and one saved before P0-A waits for one connected check)
             let original = item.payload
-            let url = original.string("url")
             var saved: [String: Any] = [
-                "url": url, "type": original.string("metaType"), "metaId": original.string("veraTitle"),
+                "url": SavedDownload.standIn(original), "type": original.string("metaType"), "metaId": original.string("veraTitle"),
                 "videoId": original.string("videoId"),
-                "filename": String((url.split(separator: "?").first ?? "").split(separator: "/").last ?? ""),
+                "filename": original.string("filename"),
             ]
             if item.adultClass != .legacy { saved["veraAdult"] = item.adultClass.rawValue }
             let answer = await dx("phone.veraSavedLink", saved, [Any]())
@@ -870,6 +951,8 @@ final class Stremio {
                 for i in subtitles.indices { subtitles[i]["start"] = i == start }
                 payload["subtitles"] = subtitles
             }
+            // (someone else's turn since it was asked: the checks above were for the viewer before)
+            guard viewer?.id == who || (who == nil && !kidsNow) else { return }
             let playback = Playback(payload: payload, stremio: self)
             self.playback = playback
             PlayerHost.show(playback, stremio: self)

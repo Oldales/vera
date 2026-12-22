@@ -16,10 +16,14 @@ export const downloadsAPI = {
         list: (): Promise<unknown[]> => ipcRenderer.invoke(IPC_CHANNELS.DL_LIST),
         /** { type, metaId, videoId, name, episode, season, number, year, poster, background, quality, provider,
          *  filename, url, headers, torrent: { infoHash, fileIdx, sources, server }, subtitles: [{ lang, url }],
-         *  link: { streamTransportUrl, metaTransportUrl }, size } → { ok, id, error } */
+         *  link: { streamTransportUrl, metaTransportUrl }, size, account, veraAdult: "clean" | "adult" } → { ok, id, error }
+         *  (account: the signed-in account's id, "" signed out; refused when it isn't setAccount()'s) */
         add: (spec: unknown): Promise<{ ok: boolean; id?: string; error?: string }> => ipcRenderer.invoke(IPC_CHANNELS.DL_ADD, spec),
         /** pause, resume, retry, remove, finished, unwatched, openFolder, removeWatched */
         action: (action: string, id?: string): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.DL_ACTION, action, id || ""),
+        /** The account signed in now ("" signed out), once the page knows: the list then holds only its downloads,
+         *  and the links kept for any other account's are forgotten. Files stay. */
+        setAccount: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.DL_ACCOUNT, id),
         /** { folder, quality, autoDelete, parallel } (any of them) → the settings now, with free space */
         settings: (changes?: unknown): Promise<unknown> => ipcRenderer.invoke(IPC_CHANNELS.DL_SETTINGS, changes || {}),
         pickFolder: (): Promise<unknown> => ipcRenderer.invoke(IPC_CHANNELS.DL_PICK_FOLDER),

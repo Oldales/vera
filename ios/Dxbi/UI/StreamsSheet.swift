@@ -159,7 +159,7 @@ struct StreamsSheet: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button { onPlay(s, .player) } label: { Label("Play", systemImage: "play.fill") }
-            if stremio.viewer?.kids != true {
+            if stremio.viewer?.kids == false {
                 Button { onPlay(s, .otherApp) } label: { Label("Play with External Player", systemImage: "arrow.up.forward.app") }
                 Button { onPlay(s, .download) } label: { Label("Download", systemImage: "arrow.down.circle") }
             }

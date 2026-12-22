@@ -235,9 +235,7 @@ object VeraHttp {
                     val resp = chain.proceed(req)
                     val policy = req.tag(VeraCachePolicy::class.java)
                     val hasAuthHeader = req.header("Authorization") != null
-                    val hasSecretQuery = req.url.queryParameterNames.any {
-                        it.equals("api_key", ignoreCase = true) || it.equals("apikey", ignoreCase = true)
-                    }
+                    val hasSecretQuery = hasSecretQueryParam(req.url)
                     if (hasAuthHeader || hasSecretQuery || isPrivateAddonUrl(req.url)) {
                         return@addNetworkInterceptor resp.newBuilder()
                             .removeHeader("Pragma")
@@ -481,6 +479,7 @@ object VeraHttp {
                         val loc = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
                         val next = cur.resolve(loc) ?: return null
                         if (next.scheme != "http" && next.scheme != "https") return null
+                        if (isSchemeDowngrade(cur, next)) return null
                         cur = next
                         why.host = next.host
                         return@use
@@ -565,6 +564,7 @@ object VeraHttp {
                         val loc = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
                         val next = cur.resolve(loc) ?: return null
                         if (next.scheme != "http" && next.scheme != "https") return null
+                        if (isSchemeDowngrade(cur, next)) return null
                         cur = next
                         why.host = next.host
                         return@use
@@ -626,6 +626,7 @@ object VeraHttp {
                         val loc = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() } ?: return false
                         val next = cur.resolve(loc) ?: return false
                         if (next.scheme != "http" && next.scheme != "https") return false
+                        if (isSchemeDowngrade(cur, next)) return false
                         cur = next
                         return@use
                     }
@@ -676,7 +677,9 @@ object VeraHttp {
                 val loc = response.header("Location")
                 response.close()
                 if (loc.isNullOrEmpty()) return null
-                cur = cur.resolve(loc) ?: return null
+                val next = cur.resolve(loc) ?: return null
+                if (isSchemeDowngrade(cur, next)) return null
+                cur = next
                 return@repeat
             }
             return response
@@ -709,6 +712,22 @@ object VeraHttp {
     private val ADDON_RESOURCES = setOf("catalog", "meta", "stream", "subtitles", "addon_catalog")
     private val NO_STORE: CacheControl = CacheControl.Builder().noCache().noStore().build()
     private val FORBIDDEN_PROBE_HEADERS = setOf("range", "host", "content-length")
+    private val SECRET_QUERY_PARAMS = setOf(
+        "api_key",
+        "apikey",
+        "token",
+        "key",
+        "auth",
+        "access_token",
+        "secret",
+        "password",
+        "sig",
+        "signature",
+    )
+    private val STRICT_DECIMAL_IPV4 = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+
+    internal fun hasSecretQueryParam(url: HttpUrl): Boolean =
+        url.queryParameterNames.any { it.lowercase(Locale.US) in SECRET_QUERY_PARAMS }
 
     private val probeExecutor = Executors.newFixedThreadPool(4) { r ->
         Thread(r, "vera-probe").apply { isDaemon = true }
@@ -780,10 +799,160 @@ object VeraHttp {
         return isLoopbackHost(host)
     }
 
+    private fun isPrivateOrLocalIpv4Bytes(b0: Int, b1: Int, b2: Int, b3: Int): Boolean {
+        if (b0 == 0) return true // 0.0.0.0/8 unspecified
+        if (b0 == 10) return true // 10.0.0.0/8 RFC 1918
+        if (b0 == 100 && (b1 and 0xC0) == 64) return true // 100.64.0.0/10 CGNAT
+        if (b0 == 127) return true // 127.0.0.0/8 loopback
+        if (b0 == 169 && b1 == 254) return true // 169.254.0.0/16 link-local / metadata
+        if (b0 == 172 && (b1 and 0xF0) == 16) return true // 172.16.0.0/12 RFC 1918
+        if (b0 == 192 && b1 == 168) return true // 192.168.0.0/16 RFC 1918
+        if (b0 == 192 && b1 == 0 && b2 == 0) return true // 192.0.0.0/24 IETF protocol assignments
+        if (b0 == 198 && (b1 == 18 || b1 == 19)) return true // 198.18.0.0/15 benchmarking
+        if ((b0 and 0xF0) == 224) return true // 224.0.0.0/4 multicast
+        if ((b0 and 0xF0) == 240) return true // 240.0.0.0/4 reserved / broadcast (incl. 255.255.255.255)
+        return false
+    }
+
+    fun isPrivateOrLocalAddress(addr: InetAddress): Boolean {
+        if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) return true
+        val bytes = addr.address
+        if (bytes.size == 4) {
+            return isPrivateOrLocalIpv4Bytes(
+                bytes[0].toInt() and 0xFF,
+                bytes[1].toInt() and 0xFF,
+                bytes[2].toInt() and 0xFF,
+                bytes[3].toInt() and 0xFF,
+            )
+        }
+        if (bytes.size == 16) {
+            val b0 = bytes[0].toInt() and 0xFF
+            // Unique local addresses fc00::/7
+            if ((b0 and 0xFE) == 0xFC) return true
+            // IPv4-mapped IPv6 ::ffff:0:0/96
+            val isV4Mapped = (0..9).all { bytes[it].toInt() == 0 } &&
+                (bytes[10].toInt() and 0xFF) == 0xFF &&
+                (bytes[11].toInt() and 0xFF) == 0xFF
+            if (isV4Mapped) {
+                return isPrivateOrLocalIpv4Bytes(
+                    bytes[12].toInt() and 0xFF,
+                    bytes[13].toInt() and 0xFF,
+                    bytes[14].toInt() and 0xFF,
+                    bytes[15].toInt() and 0xFF,
+                )
+            }
+            // NAT64 well-known prefix 64:ff9b::/96
+            val isNat64 = (bytes[0].toInt() and 0xFF) == 0x00 &&
+                (bytes[1].toInt() and 0xFF) == 0x64 &&
+                (bytes[2].toInt() and 0xFF) == 0xFF &&
+                (bytes[3].toInt() and 0xFF) == 0x9B &&
+                (4..11).all { bytes[it].toInt() == 0 }
+            if (isNat64) {
+                return isPrivateOrLocalIpv4Bytes(
+                    bytes[12].toInt() and 0xFF,
+                    bytes[13].toInt() and 0xFF,
+                    bytes[14].toInt() and 0xFF,
+                    bytes[15].toInt() and 0xFF,
+                )
+            }
+        }
+        return false
+    }
+
+    fun isPrivateOrLocalHost(host: String): Boolean {
+        if (isLoopbackHost(host)) return true
+        val h = host.trim().trimStart('[').trimEnd(']').trimEnd('.').lowercase(Locale.US)
+        if (h.isEmpty()) return true
+        STRICT_DECIMAL_IPV4.matchEntire(h)?.let { m ->
+            val octets = (1..4).map { m.groupValues[it].toIntOrNull() ?: return true }
+            if (octets.any { it !in 0..255 }) return true
+            return isPrivateOrLocalIpv4Bytes(octets[0], octets[1], octets[2], octets[3])
+        }
+        if (':' in h) {
+            val withoutZone = h.substringBefore('%')
+            val parsed = runCatching { InetAddress.getByName(withoutZone) }.getOrNull() ?: return true
+            return isPrivateOrLocalAddress(parsed)
+        }
+        return false
+    }
+
+    internal fun publicOnlyDns(delegate: Dns = Dns.SYSTEM): Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            if (isPrivateOrLocalHost(hostname)) throw UnknownHostException("Blocked private/local host: $hostname")
+            val addrs = delegate.lookup(hostname)
+            if (addrs.isEmpty()) throw UnknownHostException("No addresses for $hostname")
+            for (addr in addrs) {
+                if (isPrivateOrLocalAddress(addr)) {
+                    throw UnknownHostException("Blocked private/local address for $hostname")
+                }
+            }
+            return addrs
+        }
+    }
+
+    /**
+     * Issues a GET request to a public HTTP/HTTPS resource (such as an external subtitle download),
+     * blocking private/loopback/link-local/CGNAT IPs on every hop (including DNS-pinned addresses),
+     * forbidding HTTPS -> HTTP downgrades, and capping redirects at [maxRedirects].
+     */
+    internal fun publicGet(
+        startUrl: String,
+        maxRedirects: Int = 5,
+        connectTimeoutMs: Long = 20_000L,
+        readTimeoutMs: Long = 60_000L,
+        clientOverride: OkHttpClient? = null,
+        dnsDelegate: Dns = Dns.SYSTEM,
+        allowSameOriginPrivate: HttpUrl? = null,
+        consume: (Call, Response) -> Boolean,
+    ): Boolean {
+        val origin = startUrl.trim().toHttpUrlOrNull() ?: return false
+        if (origin.scheme != "http" && origin.scheme != "https") return false
+        val samePrivateOrigin = allowSameOriginPrivate != null &&
+            isSameOrigin(allowSameOriginPrivate, origin) &&
+            isPrivateOrLocalHost(origin.host)
+        if (!samePrivateOrigin && isPrivateOrLocalHost(origin.host)) return false
+        val base = clientOverride ?: client
+        val http = base.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(if (samePrivateOrigin) dnsDelegate else publicOnlyDns(dnsDelegate))
+            .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+        val effectiveMaxRedirects = if (samePrivateOrigin) 0 else maxRedirects
+        var cur = origin
+        var hops = 0
+        while (true) {
+            if (cur.scheme != "http" && cur.scheme != "https") return false
+            if (!samePrivateOrigin && isPrivateOrLocalHost(cur.host)) return false
+            val call = http.newCall(Request.Builder().url(cur).build())
+            call.execute().use { resp ->
+                if (resp.code in REDIRECT_CODES) {
+                    if (hops >= effectiveMaxRedirects) return false
+                    val loc = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+                    val next = cur.resolve(loc) ?: return false
+                    if (next.scheme != "http" && next.scheme != "https") return false
+                    if (isSchemeDowngrade(cur, next)) return false
+                    if (isPrivateOrLocalHost(next.host)) return false
+                    cur = next
+                    hops++
+                    return@use
+                }
+                return consume(call, resp)
+            }
+        }
+    }
+
     fun isSameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
         a.scheme.equals(b.scheme, ignoreCase = true) &&
             a.host.equals(b.host, ignoreCase = true) &&
             a.port == b.port
+
+    /** True when a redirect downgrades from `https://` to a non-HTTPS scheme such as `http://`. */
+    fun isSchemeDowngrade(from: HttpUrl, to: HttpUrl): Boolean =
+        from.scheme.equals("https", ignoreCase = true) && !to.scheme.equals("https", ignoreCase = true)
 
     /**
      * What the plugin may ask through the app ([Bridge.veraFetch]): OpenRouter's two endpoints and TheTVDB's API. Asked
@@ -910,6 +1079,7 @@ object VeraHttp {
         headers: Map<String, String> = emptyMap(),
         timeoutMs: Int = 5500,
         allowLoopback: Boolean = false,
+        clientOverride: OkHttpClient? = null,
     ): ProbeResult {
         val initial = url.trim().toHttpUrlOrNull() ?: return ProbeResult("", null, 0)
         if (initial.scheme !in setOf("http", "https")) return ProbeResult("", null, 0)
@@ -917,7 +1087,7 @@ object VeraHttp {
 
         val totalBudgetMs = timeoutMs.coerceIn(500, 15_000).toLong()
         val deadlineNs = System.nanoTime() + totalBudgetMs * 1_000_000L
-        val baseClient = if (allowLoopback) probeLoopbackClient else probeBaseClient
+        val baseClient = clientOverride ?: if (allowLoopback) probeLoopbackClient else probeBaseClient
 
         var current = initial
         var hops = 0
@@ -927,6 +1097,8 @@ object VeraHttp {
                 val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
                 if (remainingMs <= 0L) return ProbeResult(PROBE_TIMEOUT, null, 0)
                 val probeClient = baseClient.newBuilder()
+                    .followRedirects(false)
+                    .followSslRedirects(false)
                     .callTimeout(remainingMs, TimeUnit.MILLISECONDS)
                     .build()
 
@@ -951,6 +1123,7 @@ object VeraHttp {
                         if (hops >= maxRedirects) return ProbeResult("", null, code)
                         val resolved = current.resolve(loc) ?: return ProbeResult("", null, code)
                         if (resolved.scheme !in setOf("http", "https")) return ProbeResult("", null, code)
+                        if (isSchemeDowngrade(current, resolved)) return ProbeResult("", null, code)
                         if (!allowLoopback && isLoopbackHost(resolved.host)) return ProbeResult("", null, code)
                         nextUrl = resolved
                     } else {

@@ -257,8 +257,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       return VERA_TV2.moodsUi.openMoodUndoModal(mood, undo, {
         bodyText: "Restore this custom mood or continue browsing.",
         restoreSelector: ".vera-tv2-moods-row .vera-tv2-mood",
-        captureViewer: () => currentViewerId(),
-        isSameViewer: (v) => currentViewerId() === v,
+        captureViewer: () => currentViewerSig(),
+        isSameViewer: (v) => currentViewerSig() === v,
         onRestored(ok) {
           refreshHomeMoods(ok ? mood.id : null, true);
         },
@@ -490,7 +490,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         moodHoldUnbinds.clear();
         row.innerHTML = `<div class="vera-tv2-rowh"><h2>Moods</h2><span class="vera-tv2-sub">Pick how you feel</span></div>`
           + `<div class="vera-tv2-moods-track vera-tv2-track">${moods.map((m) =>
-            `<button type="button" class="vera-tv2-mood${m.custom ? " is-custom" : ""}${m.favorited ? " is-fav" : ""}" data-mood-id="${VERA_TV2.esc(m.id)}" style="--mood-color:${VERA_TV2.esc(m.color)}">`
+            `<button type="button" class="vera-tv2-mood${m.custom ? " is-custom" : ""}${m.favorited ? " is-fav" : ""}" data-mood-id="${VERA_TV2.esc(m.id)}" style="--mood-color:${/^#[0-9a-f]{3,8}$/i.test(String(m.color || "").trim()) ? VERA_TV2.esc(String(m.color).trim()) : "#9ad5ca"}">`
             + `<span class="vera-tv2-mood-ic">${moodIconSvg(m.key)}</span>`
             + `<span>${VERA_TV2.esc(m.name)}</span>`
             + (m.custom ? `<span class="vera-tv2-mood-spark" aria-hidden="true">${SPARKLE_SVG}</span>` : "")

@@ -113,6 +113,9 @@ fun VeraStartup(
     }
     // Home's card, made ready while the profile is picked: its first posters and their colours (VeraBillboard)
     val context = androidx.compose.ui.platform.LocalContext.current
+    val offlineBlocked = com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.offlineDownloadsBlocked(context) ||
+        com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.isPinLockedProfile(profiles) ||
+        com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.isKidsProfile(profiles)
     LaunchedEffect(engineReady) {
         if (engineReady) VeraBillboard.warm(context, stremio.billboard.value)
     }
@@ -147,7 +150,7 @@ fun VeraStartup(
             withFrameNanos { }
             pickerHeld = false
         }
-    } else if (offline) {
+    } else if (offline && !offlineBlocked) {
         DownloadsScreen(onBack = { offline = false }, offline = true)
     } else {
         val showPicker = engineReady && profiles?.let(::veraStartupWantsPicker) == true && !problem
@@ -162,7 +165,11 @@ fun VeraStartup(
         }
         val showError = engineReady && problem
         val waitingForProfiles = !engineReady || (!showError && profiles == null)
-        val openDownloads = { if (onOfflineDownloads != null) onOfflineDownloads() else offline = true }
+        val openDownloads = {
+            if (!offlineBlocked) {
+                if (onOfflineDownloads != null) onOfflineDownloads() else offline = true
+            }
+        }
         Box(Modifier.fillMaxSize().then(VeraLook.ground())) {
             AnimatedVisibility(
                 visible = veraStartupLoaderShown(showPicker, pickerDrawn),
@@ -195,16 +202,22 @@ fun VeraStartup(
                                     if (showError) {
                                         Text("Couldn't load profiles.", color = Dx.Muted)
                                         TextButton(modifier = Modifier.veraPress(0.95f), onClick = { stremio.veraLoadStartup() }) { Text("Try again", color = Dx.Text) }
-                                        TextButton(modifier = Modifier.veraPress(0.95f), onClick = openDownloads) { Text("Watch your downloads", color = Dx.Muted) }
+                                        if (!offlineBlocked) {
+                                            TextButton(modifier = Modifier.veraPress(0.95f), onClick = openDownloads) { Text("Watch your downloads", color = Dx.Muted) }
+                                        }
                                     } else if (!engineReady && slowBoot) {
-                                        Text("Can't connect? Your downloads play without internet.", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = VeraSpace.xxxl))
-                                        Spacer(Modifier.height(VeraSpace.sm))
-                                        androidx.compose.material3.Button(
-                                            modifier = Modifier.veraPress(0.97f),
-                                            onClick = openDownloads,
-                                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens.LightSurface, contentColor = com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens.OnLight),
-                                        ) { Text("Watch your downloads") }
-                                    } else {
+                                        if (!offlineBlocked) {
+                                            Text("Can't connect? Your downloads play without internet.", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = VeraSpace.xxxl))
+                                            Spacer(Modifier.height(VeraSpace.sm))
+                                            androidx.compose.material3.Button(
+                                                modifier = Modifier.veraPress(0.97f),
+                                                onClick = openDownloads,
+                                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens.LightSurface, contentColor = com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens.OnLight),
+                                            ) { Text("Watch your downloads") }
+                                        } else {
+                                            Text("Connect to the internet to unlock your profile.", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = VeraSpace.xxxl))
+                                        }
+                                    } else if (!offlineBlocked) {
                                         TextButton(modifier = Modifier.veraPress(0.95f), onClick = openDownloads) { Text("Watch your downloads", color = Dx.Muted) }
                                     }
                                 }

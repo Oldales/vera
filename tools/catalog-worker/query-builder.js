@@ -424,7 +424,7 @@ function appendPeoplePredicates(params, where, args) {
       where.push("t.pk IN (SELECT title_pk FROM title_people WHERE person_id IN (?, ?))");
       args.push(`c:${studio}`, `n:${studio}`);
     } else {
-      where.push("t.pk IN (SELECT title_pk FROM title_people WHERE role IN ('company','network') AND LOWER(name) = LOWER(?))");
+      where.push("t.pk IN (SELECT title_pk FROM title_people WHERE role IN ('company','network') AND name = ? COLLATE NOCASE)");
       args.push(studio);
     }
   }
@@ -448,7 +448,6 @@ export function buildCatalogPredicates(params, nowMs = Date.now(), { ftsMode = "
 
   const ftsQuery = sanitizeFtsQuery(params.get("q") || "", { mode: ftsMode });
   if (ftsQuery) {
-    joins.push("JOIN titles_fts ON titles_fts.rowid = t.pk");
     where.push("titles_fts MATCH ?");
     args.push(ftsQuery);
   }
@@ -585,7 +584,8 @@ export function buildCatalogPredicates(params, nowMs = Date.now(), { ftsMode = "
   const gemsOnly = String(params.get("sort") || "").toLowerCase().trim() === "gem" || parseBoolParam(params.get("gems"));
   if (gemsOnly) {
     where.push("t.gem_score > 0");
-    where.push("t.release_date IS NOT NULL AND t.release_date <= ?");
+    // Unary `+` keeps SQLite on idx_titles_gem / idx_titles_media_gem instead of scanning idx_titles_media_release.
+    where.push("t.release_date IS NOT NULL AND +t.release_date <= ?");
     args.push(isoDateOffsetDays(nowMs, -GEM_MIN_AGE_DAYS));
     where.push(GEM_NOT_FOLLOW_UP_SQL);
   }
@@ -618,10 +618,11 @@ export function buildCatalogQuery(params, nowMs = Date.now(), { ftsMode = "and" 
       orderBy = `t.pop ${sqlDir}, t.score DESC, t.pk ${sqlDir}`;
       break;
     case "newest":
-      orderBy = `COALESCE(t.release_date, '') ${sqlDir}, t.score DESC, t.pk ${sqlDir}`;
+      if (dir === "asc") where.push("t.release_date IS NOT NULL");
+      orderBy = `t.release_date ${sqlDir}, t.pk ${dir === "asc" ? "DESC" : "ASC"}`;
       break;
     case "gem":
-      orderBy = `t.gem_score ${sqlDir}, t.score DESC, t.pk ${sqlDir}`;
+      orderBy = `t.gem_score ${sqlDir}, t.pk ${dir === "asc" ? "DESC" : "ASC"}`;
       break;
     case "ep_avg":
       orderBy = `t.ep_avg ${sqlDir}, t.score DESC, t.pk ${sqlDir}`;
@@ -646,7 +647,9 @@ export function buildCatalogQuery(params, nowMs = Date.now(), { ftsMode = "and" 
 
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const joinSql = joins.join(" ");
-  const sql = `SELECT ${SELECT_COLS} FROM titles t ${joinSql} ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`;
+  // Pin FTS5 as the outer driver via CROSS JOIN when `q` is present so range filters never trigger a nested-loop FTS scan.
+  const fromSql = ftsQuery ? "FROM titles_fts CROSS JOIN titles t ON t.pk = titles_fts.rowid" : "FROM titles t";
+  const sql = `SELECT ${SELECT_COLS} ${fromSql} ${joinSql} ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`;
   args.push(limit + 1, offset);
 
   if (args.length > MAX_D1_BIND_PARAMS) {

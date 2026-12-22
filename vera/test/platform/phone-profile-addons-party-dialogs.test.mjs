@@ -18,8 +18,8 @@ test("a wrong parental PIN stays inside the open PIN dialog, never a Toast", () 
   for (const [file, src] of [["ProfileScreen.kt", profile], ["MoreScreens.kt", more]]) {
     assert.doesNotMatch(src, /Toast\.makeText/, `${file} still shows a Toast`);
     assert.match(src, /var veraPinWrong by remember \{ mutableStateOf<String\?>\(null\) \}/, file);
-    assert.match(src, /PinDialog\("[^"]+", error = veraPinWrong, onCancel = \{ \w+ = null; veraPinWrong = null \}\) \{ pin ->\n\s+veraPinWrong = null\n/, file);
-    assert.match(src, /else veraPinWrong = "That isn't the parental PIN\."/, file);
+    assert.match(src, /PinDialog\(\s*"[^"]+",\s*error = veraPinWrong,\s*onCancel = \{[\s\S]{0,250}veraPinWrong = null[\s\S]{0,250}\},?\s*\) \{ pin ->\n\s+veraPinWrong = null\n/, file);
+    assert.match(src, /else\s*\{?\s*veraPinWrong = "That isn't the parental PIN\."/, file);
   }
 });
 

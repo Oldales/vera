@@ -69,8 +69,12 @@ export default {
 
     if (env && env.IP_LIMIT && typeof env.IP_LIMIT.limit === "function") {
       const ip = normalizeRateLimitIp(request.headers.get("CF-Connecting-IP"), "local");
-      const lim = await env.IP_LIMIT.limit({ key: ip }).catch(() => ({ success: true }));
-      if (!lim.success) return jsonResponse(request, 429, { error: "Rate limit exceeded" });
+      try {
+        const lim = await env.IP_LIMIT.limit({ key: ip });
+        if (!lim || !lim.success) return jsonResponse(request, 429, { error: "Rate limit exceeded" });
+      } catch {
+        return jsonResponse(request, 503, { error: "Rate limiter unavailable" });
+      }
     }
 
     if (invalidAudienceParam(url.searchParams)) {

@@ -130,7 +130,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       items.push({ action: "open", icon: VERA_TV2.icons.play, label: "Open mood", sub: "" });
     }
 
-    const color = mood.color || mood.light || "#9ad5ca";
+    const rawColor = String(mood.color || mood.light || "").trim();
+    const color = /^#[0-9a-f]{3,8}$/i.test(rawColor) ? rawColor : "#9ad5ca";
     const headHtml = opts.headerIconHtml
       ? `<div class="vera-tv2-hold-head vera-tv2-mood-hold-head">`
         + `<span class="vera-tv2-mood-hold-ic" style="color:${esc(color)}">${opts.headerIconHtml}</span>`
@@ -390,6 +391,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       busy = true;
       syncUi();
       const openedViewer = getViewerId();
+      const openedViewerSig = getViewerSig();
       const kids = isKids();
       const extraOpts = {
         ...(quickOnly ? { length: "short" } : {}),
@@ -421,7 +423,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       } catch (err) {
         errMsg = (err && err.message) || (editMood ? "Could not save mood" : "Could not create mood");
       }
-      if (closed || !VERA_TV2.on() || getViewerId() !== openedViewer) return;
+      if (closed || !VERA_TV2.on() || getViewerId() !== openedViewer || (openedViewerSig && getViewerSig() !== openedViewerSig)) return;
       if (!res || !res.ok || !res.mood) {
         busy = false;
         syncUi();

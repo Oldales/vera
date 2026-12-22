@@ -40,6 +40,8 @@ const VERA_LOG_RE_B64_TOKEN = /(?<![\w+/-])[A-Za-z\d_+/-]{6,}={0,2}(?![\w+/-])/g
 const VERA_LOG_RE_REDACTED_TAG = /\[(?:key|link|magnet)\]/;
 const VERA_LOG_RE_ESCAPES = /[\\&%]/;
 const VERA_LOG_RE_CTRL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+const VERA_LOG_RE_FORMAT = /\p{Cf}+/gu;
+const VERA_LOG_RE_OS_USER = /((?:[A-Za-z]:\\Users\\|\/(?:Users|home)\/))[^\\/\s"'<>]+/g;
 
 function veraLogUnescape(text) {
   let s = text;
@@ -250,8 +252,9 @@ function veraLogHexDecode(token, bytes, known, depth) {
   return decoded === null ? token : veraLogEncodedSecret(token, decoded, known, depth);
 }
 function veraLogRedactCore(raw, known, depth) {
-  // (full-width and other compatibility forms folded first: bob＠gmail．com is an address, round 6 review)
-  const normalized = VERA_LOG_RE_NON_ASCII.test(raw) ? raw.normalize("NFKC") : raw;
+  // Strip invisible Unicode format/zero-width chars before matching so bob\u200b@gmail.com or split secrets cannot evade redaction.
+  const stripped = VERA_LOG_RE_NON_ASCII.test(raw) ? raw.replace(VERA_LOG_RE_FORMAT, "").normalize("NFKC") : raw;
+  const normalized = stripped;
   let text = veraLogDropWritten(normalized, known);
   const beforeDecode = text;
   if (depth > 0 && text.length >= 6) {
@@ -286,6 +289,9 @@ function veraLogRedactCore(raw, known, depth) {
   if (text !== beforeDecode || beforeDecode !== normalized) text = veraLogDropWritten(text, known);
   // (any script: viewer@exämple.test is an address too, REV 65 review)
   if (text.includes("@")) text = text.replace(VERA_LOG_RE_EMAIL, "[email]");
+  if (text.includes("Users\\") || text.includes("/Users/") || text.includes("/home/")) {
+    text = text.replace(VERA_LOG_RE_OS_USER, "$1[user]");
+  }
   // (a key from 20 characters when it mixes letters and digits, as debrid keys do; a long plain word stays)
   if (text.length >= 20) {
     text = text.replace(VERA_LOG_RE_LONG_KEY, token => token.length >= 24 || (VERA_LOG_RE_DIGIT.test(token) && VERA_LOG_RE_ALPHA.test(token)) ? "[key]" : token);
@@ -312,7 +318,7 @@ function veraLogRedact(value, secrets = [], depth = 3) {
 // Keep line breaks and tabs in reports. Replace controls a terminal could act on.
 function veraLogReportText(text, secrets) {
   const redacted = veraLogRedact(text, secrets);
-  const plain = redacted.replace(VERA_LOG_RE_CTRL, " ");
+  const plain = redacted.replace(VERA_LOG_RE_CTRL, " ").replace(VERA_LOG_RE_FORMAT, "");
   return plain === redacted ? plain : veraLogRedact(plain, secrets);
 }
 
@@ -412,7 +418,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraSyncServer", "phone.veraSyncVault", "phone.veraUnlock", "phone.veraUpgradeBillboard", "phone.viewers", "report.preview",
   // (REV 123: Share your setup)
   "phone.veraShareState", "phone.veraShareOptions", "phone.veraShareCode", "phone.veraShareCodeState", "phone.veraShareCancel",
-  "phone.veraShareKeep", "phone.veraShareStop", "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareStep",
+  "phone.veraShareKeep", "phone.veraShareStop", "phone.veraShareLeave", "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareStep",
   "phone.veraShareSync",
   "report.send",
 ]);
@@ -428,7 +434,7 @@ function veraLogOperation(value) {
 // (REV 120) Why a bridge call failed: the engine's own errors (dxbi-engine.js), each a fixed phrase here. One that ends
 // in a name is kept without it
 const VERA_LOG_REASONS = ["no title open", "that isn't this title's", "that addon isn't in the list any more",
-  "that addon isn't installed", "dx.bi needs this addon", "That isn't an addon link",
+  "that addon isn't installed", "dx.bi needs this addon", "That isn't an addon link", "Remote addons must use HTTPS",
   "Couldn't load an addon from that link", "The addon didn't answer", "not a player link", "not a page address",
   "dx.bi didn't load in time", "dx.bi has no", "unknown op", "Stremio didn't answer",
   // (REV 143: why the learned connection speeds were forgotten)
@@ -895,7 +901,7 @@ const REQUIRE_BASE = /^(viewers|veraMoods:[\w-]{1,40})$/;
 const API_KEYS = ["tmdbKey", "mdblistKey", "tvdbKey", "veraOpenRouterKey"];
 // API keys allowed in Share your setup (excludes OpenRouter, which bills its owner).
 const SHARE_KEYS = ["tmdbKey", "mdblistKey", "tvdbKey"];
-const MAX_BODY = 1536 * 1024, MAX_VALUE = 100 * 1024, MAX_ACCOUNT = 1024 * 1024;
+const MAX_BODY = 1536 * 1024, MAX_VALUE = 100 * 1024, MAX_ACCOUNT = 1024 * 1024, MAX_ACCOUNT_ROWS = 500, ROW_OVERHEAD = 64;
 const utf8 = new TextEncoder();
 const bytes = value => utf8.encode(value).byteLength;
 const object = v => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -972,6 +978,62 @@ function normalizeRateLimitIp(raw, fallback = "unknown") {
   return `${nums.slice(0, 4).map(n => n.toString(16)).join(":")}::/64`;
 }
 
+function isPrivateIpv4Octets(a, b) {
+  return a === 0 || a === 10 || a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168);
+}
+
+function isPrivateOrLoopbackHost(rawHost) {
+  const host = String(rawHost || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!host) return true;
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const octets = v4.slice(1).map(Number);
+    if (octets.some(o => o > 255)) return true;
+    return isPrivateIpv4Octets(octets[0], octets[1]);
+  }
+  if (!host.includes(":")) return false;
+  let addr = host;
+  const lastColon = addr.lastIndexOf(":");
+  const tail = addr.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const octets = tail.split(".");
+    if (octets.length !== 4 || octets.some(o => !/^\d{1,3}$/.test(o) || Number(o) > 255)) return true;
+    const hi = ((Number(octets[0]) << 8) | Number(octets[1])).toString(16);
+    const lo = ((Number(octets[2]) << 8) | Number(octets[3])).toString(16);
+    addr = addr.slice(0, lastColon + 1) + hi + ":" + lo;
+  }
+  const halves = addr.split("::");
+  if (halves.length > 2) return true;
+  let groups;
+  if (halves.length === 2) {
+    const left = halves[0] ? halves[0].split(":") : [];
+    const right = halves[1] ? halves[1].split(":") : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 0) return true;
+    groups = [...left, ...Array(missing).fill("0"), ...right];
+  } else {
+    groups = addr.split(":");
+  }
+  if (groups.length !== 8 || groups.some(g => !/^[0-9a-f]{1,4}$/.test(g))) return true;
+  const nums = groups.map(g => parseInt(g, 16));
+  const allZeroPrefix = nums[0] === 0 && nums[1] === 0 && nums[2] === 0 && nums[3] === 0 && nums[4] === 0;
+  if (allZeroPrefix && nums[5] === 0 && nums[6] === 0 && (nums[7] === 0 || nums[7] === 1)) return true; // :: and ::1
+  if ((nums[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+  if ((nums[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if (allZeroPrefix && (nums[5] === 0xffff || nums[5] === 0)) {
+    return isPrivateIpv4Octets(nums[6] >> 8, nums[6] & 255); // ::ffff:a.b.c.d & ::a.b.c.d
+  }
+  if (nums[0] === 0x0064 && nums[1] === 0xff9b && nums[2] === 0 && nums[3] === 0 && nums[4] === 0 && nums[5] === 0) {
+    return isPrivateIpv4Octets(nums[6] >> 8, nums[6] & 255); // NAT64 64:ff9b::/96
+  }
+  return false;
+}
+
 function headers(request, status = 200) {
   const origin = request.headers.get("Origin") || "";
   const allowOrigin = ALLOWED_ORIGINS.has(origin) ? origin : "https://web.stremio.com";
@@ -1044,9 +1106,12 @@ async function userOf(key) {
 const SHARE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars (no I, O, 0, 1)
 const SHARE_CODE = /^[A-HJ-NP-Z2-9]{6}$/;
 const SHARE_CODE_AGE = 15 * 60000, SHARE_CODE_KEPT = 86400000, SHARE_STOPPED_KEPT = 60 * 86400000;
+const SHARE_STOPPED_ADDED_KEPT = 365 * 86400000, SHARE_COPY_AGE = 30 * 86400000;
 const SHARE_MAX_OFFER = 512 * 1024, SHARE_MAX_LINKS = 20, SHARE_MAX_FROM = 5, SHARE_TRIES = 10;
-// Settings kept per-account (vera/sync/share.js PERSONAL): AI stream check bills the member's key.
-const SHARE_PERSONAL = ["veraAiStreamCheck"];
+const SHARE_MAX_TOTAL_LINKS = 40, SHARE_MAX_TOTAL_FROM = 20, SHARE_MAX_CODES_DAY = 60;
+const SHARE_MAX_ADDED = 100, SHARE_MAX_ADDED_URL = 4096, SHARE_MAX_ADDED_BYTES = 256 * 1024;
+// Settings kept per-account (vera/sync/share.js PERSONAL): AI settings bill the member's OpenRouter key.
+const SHARE_PERSONAL = ["veraAiStreamCheck", "veraAiModel", "veraAiBillboard", "veraAiPosterCheck", "veraAiRerank"];
 
 const shareText = (v, max) => typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max) : "";
 function shareMask(email) {
@@ -1066,13 +1131,23 @@ function shareOffer(p, why = {}) {
   for (const a of p.addons) {
     if (!object(a) || typeof a.transportUrl !== "string" || a.transportUrl.length > 4096 || !/^https?:\/\//i.test(a.transportUrl) ||
         !object(a.manifest) || typeof a.manifest.id !== "string" || !a.manifest.id || (a.flags !== undefined && !object(a.flags))) return null;
-    addons.push({ transportUrl: a.transportUrl, manifest: a.manifest, flags: a.flags || {} });
+    let parsedUrl;
+    try { parsedUrl = new URL(a.transportUrl); } catch { return null; }
+    if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") return null;
+    if (parsedUrl.username || parsedUrl.password) return null;
+    if (!parsedUrl.hostname) return null;
+    // Skip local/private addons (e.g. Stremio's Local Files on 127.0.0.1) instead of breaking the whole setup.
+    if (isPrivateOrLoopbackHost(parsedUrl.hostname)) continue;
+    addons.push({ transportUrl: parsedUrl.href, manifest: a.manifest, flags: a.flags || {} });
   }
+  if (!addons.length) return null;
   let home = null, settings = null, keys = null;
   if (p.home != null) {
     if (!object(p.home) || !shareStrings(p.home.order, 500) || !shareStrings(p.home.hidden, 500) || !object(p.home.names) ||
         !Object.values(p.home.names).every(n => typeof n === "string" && n.length <= 100)) return null;
-    home = { order: p.home.order, hidden: p.home.hidden, names: p.home.names };
+    if (p.home.order.length || p.home.hidden.length || Object.keys(p.home.names).length) {
+      home = { order: p.home.order, hidden: p.home.hidden, names: p.home.names };
+    }
   }
   if (p.settings != null) {
     if (!object(p.settings)) return null;
@@ -1080,8 +1155,9 @@ function shareOffer(p, why = {}) {
     if (list.length > 100 || !list.every(([, v]) => v === null || typeof v === "boolean" || Number.isFinite(v) || (typeof v === "string" && v.length <= 2000))) return null;
     if (list.some(([k]) => API_KEYS.includes(k))) return null;
     if (!list.every(([k]) => SHARED.has(k))) { why.reason = "unknown-setting"; return null; }
-    // Drop personal opt-ins instead of refusing older clients that still include them.
-    settings = Object.fromEntries(list.filter(([k]) => !SHARE_PERSONAL.includes(k)));
+    // Drop personal opt-ins instead of refusing older clients that still include them; empty settings stays null.
+    const filtered = list.filter(([k]) => !SHARE_PERSONAL.includes(k));
+    if (filtered.length) settings = Object.fromEntries(filtered);
   }
   if (p.keys != null) {
     if (!object(p.keys) || !Object.entries(p.keys).every(([k, v]) => SHARE_KEYS.includes(k) && typeof v === "string" && v.length <= 2000)) return null;
@@ -1148,21 +1224,34 @@ async function shareKeyFingerprints(keys) {
   }));
 }
 
-async function shareRememberCopy(db, member, v) {
+async function shareRememberCopy(db, member, v, now = Date.now(), owner = "") {
   for (const { key, hash } of await shareKeyFingerprints(v && JSON.parse(v).keys)) {
-    await db.prepare("INSERT OR IGNORE INTO share_key_history(member, field, fingerprint) VALUES (?, ?, ?)")
-      .bind(member, key, hash).run();
+    await db.prepare(
+      "INSERT INTO share_key_history(member, field, fingerprint, seen_at, owner) VALUES (?, ?, ?, ?, ?) " +
+      "ON CONFLICT(member, field, fingerprint) DO UPDATE SET seen_at = MAX(share_key_history.seen_at, excluded.seen_at)"
+    ).bind(member, key, hash, now, owner).run();
   }
 }
 
-// Preview returned before taking a code: names and types only, never addon transport URLs.
+// Preview returned before taking a code: names, types, host (including non-default port; never path/query/tokens), and setting keys.
 function sharePreview(name, offer, rev) {
   return {
     name, rev, keep: offer.keep, home: !!offer.home, settings: !!offer.settings, keys: !!shareLiveKeys(offer),
-    addons: offer.addons.map(a => ({
-      name: shareText(a.manifest.name, 80) || "Unnamed addon",
-      types: Array.isArray(a.manifest.types) ? a.manifest.types.filter(t => typeof t === "string").slice(0, 6).map(t => t.slice(0, 30)) : [],
-    })),
+    settingKeys: offer.settings ? Object.keys(offer.settings).filter(k => !SHARE_PERSONAL.includes(k)).slice(0, 50) : [],
+    addons: offer.addons.map(a => {
+      let host = "", insecure = false;
+      try {
+        const u = new URL(a.transportUrl);
+        host = (u.host || u.hostname || "").slice(0, 120);
+        insecure = u.protocol === "http:";
+      } catch { /* fallback empty */ }
+      return {
+        name: shareText(a.manifest.name, 80) || "Unnamed addon",
+        host,
+        insecure,
+        types: Array.isArray(a.manifest.types) ? a.manifest.types.filter(t => typeof t === "string").slice(0, 6).map(t => t.slice(0, 30)) : [],
+      };
+    }),
   };
 }
 
@@ -1189,7 +1278,9 @@ async function share(request, env, account, email) {
   const stoppedCode = () => reply(request, 410, { error: "This code ran out or was already used. Ask them for a new one.", reason: "ended" });
   const hasLock = "EXISTS (SELECT 1 FROM share_addon_locks WHERE member = ? AND token = ? AND until > ?)";
   const addonList = (added) => added ? JSON.parse(added) : [];
-  const validAdded = (added) => Array.isArray(added) && added.length <= 400 && added.every(u => typeof u === "string" && u.length <= 4096);
+  const validAdded = (added) => Array.isArray(added) && added.length <= SHARE_MAX_ADDED &&
+    added.every(u => typeof u === "string" && u.length <= SHARE_MAX_ADDED_URL && /^https?:\/\//i.test(u)) &&
+    bytes(JSON.stringify(added)) <= SHARE_MAX_ADDED_BYTES;
 
   // Older clients could save borrowed values as ordinary settings; check current copies and history.
   async function borrowedKeyFilter(member, input, last) {
@@ -1223,20 +1314,26 @@ async function share(request, env, account, email) {
     if (same(last, next)) return;
     for (const { key, value, hash } of await shareKeyFingerprints(last)) {
       if (next?.[key] === value) continue;
-      await db.prepare("INSERT OR IGNORE INTO share_key_history(member, field, fingerprint) " +
-        "SELECT member, ?, ? FROM share_links WHERE owner = ?").bind(key, hash, account).run();
+      await db.prepare(
+        "INSERT INTO share_key_history(member, field, fingerprint, seen_at, owner) " +
+        "SELECT l.member, ?, ?, ?, ? FROM share_links l " +
+        "JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
+        "WHERE l.owner = ? AND l.stopped IS NULL " +
+        "ON CONFLICT(member, field, fingerprint) DO UPDATE SET seen_at = MAX(share_key_history.seen_at, excluded.seen_at)"
+      ).bind(key, hash, now, account, account).run();
     }
   }
 
   async function archivePending(owner, member) {
-    const [copy] = await rows("SELECT v FROM share_copy WHERE owner = ? AND member = ?", owner, member);
-    if (copy) await shareRememberCopy(db, member, copy.v);
+    const [copy] = await rows("SELECT p.v FROM share_copy p JOIN share_key_grants g ON g.owner = p.owner AND g.member = p.member WHERE p.owner = ? AND p.member = ?", owner, member);
+    if (copy) await shareRememberCopy(db, member, copy.v, now, owner);
   }
 
   async function archiveLink(owner, member) {
     const [offer] = await rows("SELECT o.v FROM share_links l JOIN share_offers o ON o.owner = l.owner " +
+      "JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
       "WHERE l.owner = ? AND l.member = ?", owner, member);
-    if (offer) await shareRememberCopy(db, member, offer.v);
+    if (offer) await shareRememberCopy(db, member, offer.v, now, owner);
   }
 
   async function typed() {
@@ -1304,8 +1401,11 @@ async function share(request, env, account, email) {
         if (typeof body.hasKeys === "boolean" && body.hasKeys !== !!offer.has_keys) {
           return reply(request, 409, { error: "Your API key sharing setting changed on another device. Check the switch and try again.", reason: "staleKeys" });
         }
-        const [links] = await rows("SELECT COUNT(*) AS n FROM share_links WHERE owner = ? AND stopped IS NULL", account);
-        if (links.n >= SHARE_MAX_LINKS) return reply(request, 409, { error: `You share with ${SHARE_MAX_LINKS} accounts already: stop sharing with one first.` });
+        const [links] = await rows("SELECT COUNT(*) AS n, SUM(CASE WHEN stopped IS NULL THEN 1 ELSE 0 END) AS active FROM share_links WHERE owner = ?", account);
+        if ((links.active || 0) >= SHARE_MAX_LINKS) return reply(request, 409, { error: `You share with ${SHARE_MAX_LINKS} accounts already: stop sharing with one first.` });
+        if ((links.n || 0) >= SHARE_MAX_TOTAL_LINKS) return reply(request, 409, { error: "Too many pending or recent share links. Try again later." });
+        const [recentCodes] = await rows("SELECT COUNT(*) AS n FROM share_codes WHERE owner = ? AND made > ?", account, now - SHARE_CODE_KEPT);
+        if ((recentCodes.n || 0) >= SHARE_MAX_CODES_DAY) return reply(request, 429, { error: "Too many share codes created today. Try again tomorrow." });
         for (let attempt = 0; attempt < 4; attempt++) {
           const code = shareNewCode();
           const stmts = [
@@ -1404,14 +1504,20 @@ async function share(request, env, account, email) {
               "WHERE code = ? AND owner = ? AND used_by IS NULL AND expires > ? " +
               "AND EXISTS (SELECT 1 FROM share_offers WHERE owner = ? AND rev = ? AND v = ?) " +
               "AND (SELECT COUNT(*) FROM share_links WHERE member = ? AND owner <> ? AND stopped IS NULL) < ? " +
+              "AND (SELECT COUNT(*) FROM share_links WHERE member = ? AND owner <> ?) < ? " +
               "AND (SELECT COUNT(*) FROM share_links WHERE owner = ? AND member <> ? AND stopped IS NULL) < ? " +
+              "AND (SELECT COUNT(*) FROM share_links WHERE owner = ? AND member <> ?) < ? " +
               "AND NOT EXISTS (SELECT 1 FROM share_addon_locks WHERE member = ? AND until > ?)")
-              .bind(account, now, owner, account, code, owner, now, owner, rev, c.v, account, owner, SHARE_MAX_FROM, owner, account, SHARE_MAX_LINKS, account, now),
-            db.prepare("INSERT INTO share_links(owner, member, name, email, keep, since, pulled) SELECT owner, used_by, ?, ?, ?, used_at, ? " +
+              .bind(account, now, owner, account, code, owner, now, owner, rev, c.v,
+                account, owner, SHARE_MAX_FROM, account, owner, SHARE_MAX_TOTAL_FROM,
+                owner, account, SHARE_MAX_LINKS, owner, account, SHARE_MAX_TOTAL_LINKS, account, now),
+            db.prepare("INSERT INTO share_links(owner, member, name, email, keep, allow_keep, allow_home, allow_settings, since, pulled) " +
+              "SELECT owner, used_by, ?, ?, ?, ?, ?, ?, used_at, ? " +
               "FROM share_codes WHERE code = ? AND changes() = 1 ON CONFLICT(owner, member) DO UPDATE SET " +
-              "name = excluded.name, email = excluded.email, keep = excluded.keep, since = excluded.since, pulled = excluded.pulled, " +
+              "name = excluded.name, email = excluded.email, keep = excluded.keep, allow_keep = excluded.allow_keep, " +
+              "allow_home = excluded.allow_home, allow_settings = excluded.allow_settings, since = excluded.since, pulled = excluded.pulled, " +
               "pulled_rev = NULL, stopped = NULL")
-              .bind(name, shareMask(email), offer.keep ? 1 : 0, now, code),
+              .bind(name, shareMask(email), offer.keep ? 1 : 0, offer.keep ? 1 : 0, offer.home ? 1 : 0, offer.settings ? 1 : 0, now, code),
             db.prepare("INSERT INTO share_copy(owner, member, viewer, rev, v) SELECT ?, ?, ?, ?, ? WHERE changes() = 1 " +
               "ON CONFLICT(owner, member) DO UPDATE SET viewer = excluded.viewer, rev = excluded.rev, v = excluded.v")
               .bind(owner, account, viewer, rev, JSON.stringify({ ...shareSetup(offer), keys: null })),
@@ -1440,7 +1546,7 @@ async function share(request, env, account, email) {
       }
       case "pull": {
         if (!body.summary) await db.prepare("UPDATE share_links SET pulled = ? WHERE member = ? AND stopped IS NULL").bind(now, account).run();
-        const list = await rows("SELECT l.owner, l.keep, l.stopped, l.since, l.pulled_rev, l.added, o.name, o.rev, o.v, " +
+        const list = await rows("SELECT l.owner, l.keep, l.allow_keep, l.allow_home, l.allow_settings, l.stopped, l.since, l.pulled_rev, l.added, o.name, o.rev, o.v, " +
           "p.rev AS pending_rev, p.v AS pending_v, p.viewer, g.since AS key_grant FROM share_links l " +
           "LEFT JOIN share_offers o ON o.owner = l.owner LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member " +
           "LEFT JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
@@ -1448,7 +1554,8 @@ async function share(request, env, account, email) {
         const out = await Promise.all(list.map(async l => {
           const stopped = !!l.stopped || !l.v;
           const added = addonList(l.added);
-          const fresh = !stopped && (l.pulled_rev == null || (!!l.keep && l.rev > l.pulled_rev));
+          const allowKeep = !!l.keep && !!l.allow_keep;
+          const fresh = !stopped && (l.pulled_rev == null || (allowKeep && l.rev > l.pulled_rev));
           const current = stopped ? null : JSON.parse(l.v);
           let keys = allowShareCredentials && l.key_grant ? shareLiveKeys(current) : null;
           if (keys) {
@@ -1457,15 +1564,29 @@ async function share(request, env, account, email) {
             if (!Object.keys(keys).length) keys = null;
           }
           const setup = fresh && !body.summary ? JSON.parse(l.pending_v || l.v) : null;
-          const offer = setup && { v: setup.v, addons: setup.addons, home: setup.home, settings: setup.settings, keys: null, keep: setup.keep };
+          const allowedSettings = setup && l.allow_settings && setup.settings
+            ? Object.fromEntries(Object.entries(setup.settings).filter(([k]) => !SHARE_PERSONAL.includes(k)))
+            : null;
+          const offer = setup && {
+            v: setup.v,
+            addons: setup.addons,
+            home: l.allow_home ? setup.home : null,
+            settings: allowedSettings && Object.keys(allowedSettings).length ? allowedSettings : null,
+            keys: null,
+            keep: allowKeep,
+          };
           return { owner: l.owner, name: l.name || "", since: l.since, rev: l.pending_rev || l.rev || 0, viewer: l.viewer,
-            keep: !!l.keep, stopped, added, ...(!stopped && body.borrowedKeys === true ? { keys } : { hasKeys: !!keys }), ...(offer ? { offer } : {}) };
+            keep: allowKeep, stopped, added, ...(!stopped && body.borrowedKeys === true ? { keys } : { hasKeys: !!keys }), ...(offer ? { offer } : {}) };
         }));
         if (body.borrowedKeys === true) {
-          const seen = (await Promise.all(out.map(link => shareKeyFingerprints(link.keys)))).flat();
-          if (seen.length) await db.batch(seen.map(({ key, hash }) =>
-            db.prepare("INSERT OR IGNORE INTO share_key_history(member, field, fingerprint) VALUES (?, ?, ?)")
-              .bind(account, key, hash)));
+          const seen = (await Promise.all(out.map(async link =>
+            (await shareKeyFingerprints(link.keys)).map(item => ({ ...item, owner: link.owner }))
+          ))).flat();
+          if (seen.length) await db.batch(seen.map(({ owner: keyOwner, key, hash }) =>
+            db.prepare(
+              "INSERT INTO share_key_history(member, field, fingerprint, seen_at, owner) VALUES (?, ?, ?, ?, ?) " +
+              "ON CONFLICT(member, field, fingerprint) DO UPDATE SET seen_at = MAX(share_key_history.seen_at, excluded.seen_at)"
+            ).bind(account, key, hash, now, keyOwner)));
         }
         return reply(request, 200, { from: out, now });
       }
@@ -1478,13 +1599,13 @@ async function share(request, env, account, email) {
           "ON CONFLICT(member) DO UPDATE SET token = excluded.token, until = excluded.until WHERE share_addon_locks.until <= ?")
           .bind(account, nextToken, Date.now() + 120000, Date.now()).run();
         if (!locked.meta.changes) return busy();
-        const links = await rows("SELECT l.owner, l.since, l.stopped, l.added, l.pulled_rev, l.keep, COALESCE(p.rev, o.rev) AS rev " +
+        const links = await rows("SELECT l.owner, l.since, l.stopped, l.added, l.pulled_rev, l.keep, l.allow_keep, COALESCE(p.rev, o.rev) AS rev " +
           "FROM share_links l LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member " +
           "LEFT JOIN share_offers o ON o.owner = l.owner WHERE l.member = ?", account);
         if (summary) return reply(request, 200, { token: nextToken, added: links.flatMap(l => addonList(l.added)) });
         const link = links.find(l => l.owner === owner && l.since === since);
         const work = link && (body.stopped ? link.stopped != null :
-          link.stopped == null && link.rev === rev && (link.pulled_rev == null || (link.keep && link.pulled_rev < rev)));
+          link.stopped == null && link.rev === rev && (link.pulled_rev == null || (link.keep && link.allow_keep && link.pulled_rev < rev)));
         if (!work) {
           await db.prepare("DELETE FROM share_addon_locks WHERE member = ? AND token = ?").bind(account, nextToken).run();
           if (!body.stopped && link && link.stopped == null && rev > 0 && link.pulled_rev >= rev) {
@@ -1516,7 +1637,7 @@ async function share(request, env, account, email) {
         await archivePending(owner, account);
         const [updated] = await db.batch([
           db.prepare("UPDATE share_links SET pulled = ?, pulled_rev = ? WHERE owner = ? AND member = ? AND since = ? AND stopped IS NULL " +
-            "AND (pulled_rev IS NULL OR (keep = 1 AND pulled_rev < ?)) AND ? = COALESCE((SELECT rev FROM share_copy WHERE owner = ? AND member = ?), " +
+            "AND (pulled_rev IS NULL OR (keep = 1 AND allow_keep = 1 AND pulled_rev < ?)) AND ? = COALESCE((SELECT rev FROM share_copy WHERE owner = ? AND member = ?), " +
             "(SELECT rev FROM share_offers WHERE owner = ?), 0) AND " + hasLock)
             .bind(now, rev, owner, account, since, rev, rev, owner, account, owner, account, token, Date.now()),
           db.prepare("UPDATE share_copy SET rev = NULL, v = NULL WHERE owner = ? AND member = ? AND rev = ? AND changes() = 1").bind(owner, account, rev),
@@ -1530,19 +1651,33 @@ async function share(request, env, account, email) {
           .bind(owner, account, since, account, token, Date.now()).run();
         return removed.meta.changes ? reply(request, 200, { ok: true }) : stale();
       }
+      case "disconnect": {
+        if (!owner) return reply(request, 400, { error: "Leave whose setup?" });
+        await archivePending(owner, account);
+        await archiveLink(owner, account);
+        const [res] = await db.batch([
+          db.prepare("UPDATE share_links SET stopped = ? WHERE owner = ? AND member = ? AND stopped IS NULL").bind(now, owner, account),
+          db.prepare("DELETE FROM share_copy WHERE owner = ? AND member = ?").bind(owner, account),
+          db.prepare("DELETE FROM share_key_grants WHERE owner = ? AND member = ?").bind(owner, account),
+        ]);
+        return res.meta.changes ? reply(request, 200, { ok: true }) : stale();
+      }
       case "links": {
-        const list = await rows("SELECT member, name, email, keep, since, pulled, pulled_rev FROM share_links WHERE owner = ? AND stopped IS NULL ORDER BY since", account);
+        const list = await rows("SELECT member, name, email, keep, allow_keep, since, pulled, pulled_rev FROM share_links WHERE owner = ? AND stopped IS NULL ORDER BY since", account);
         const [o] = await rows("SELECT rev, v FROM share_offers WHERE owner = ?", account);
         const setup = o && JSON.parse(o.v);
         return reply(request, 200, {
           rev: o?.rev || 0, now, shareKeys: allowShareCredentials && setup?.shareKeys === true,
           allowShareCredentials,
-          links: list.map(l => ({ id: l.member, name: l.name, email: l.email, keep: !!l.keep, since: l.since, pulled: l.pulled || 0, latest: !!o && l.pulled_rev === o.rev })),
+          links: list.map(l => ({ id: l.member, name: l.name, email: l.email, keep: !!l.keep && !!l.allow_keep, allowKeep: !!l.allow_keep, since: l.since, pulled: l.pulled || 0, latest: !!o && l.pulled_rev === o.rev })),
         });
       }
       case "keep": {
         if (!member || typeof body.keep !== "boolean") return reply(request, 400, { error: "Keep whom up to date?" });
-        await db.prepare("UPDATE share_links SET keep = ? WHERE owner = ? AND member = ? AND stopped IS NULL").bind(body.keep ? 1 : 0, account, member).run();
+        if (body.keep) {
+          return reply(request, 403, { error: "Turning ongoing updates on requires a new share code approved by this person.", reason: "consentRequired" });
+        }
+        await db.prepare("UPDATE share_links SET keep = 0, allow_keep = 0 WHERE owner = ? AND member = ? AND stopped IS NULL").bind(account, member).run();
         return reply(request, 200, { ok: true });
       }
       case "stop": {
@@ -1621,7 +1756,7 @@ function reportFields(value, shape) {
 function cleanReport(text) {
   let report;
   try { report = JSON.parse(text); }
-  catch { return veraLogReportText(text.slice(0, LOG_REPORT_TEXT)); }
+  catch { return ""; }
   return object(report) ? JSON.stringify(reportFields(report, REPORT_FIELDS)) : "";
 }
 
@@ -1690,9 +1825,15 @@ async function keepLogs(request, env, account) {
     }
     const preRows = (await env.DB.prepare(preSql).bind(...preArgs).all()).results || [];
     if (!preRows.some(r => r.tag === "sync")) return reply(request, 403, { error: "The problem log is for accounts that sync with Vera." });
-    if (singleReport && (entries[0].at < now - VERA_LOG_REPORT_RETRY || reportText !== entries[0].text))
+    const reportDigest = reportEvent && reportText ? await sha256(reportText) : null;
+    const priorRow = reportEvent && entries[0].at >= now - VERA_LOG_REPORT_RETRY
+      ? (preRows.find(r => r.tag === "receipt") || preRows.find(r => r.tag === "legacy"))
+      : null;
+    if (priorRow) return (reportDigest && reportText === entries[0].text && (priorRow.digest ? priorRow.digest === reportDigest : cleanReport(priorRow.text) === reportText))
+      ? reply(request, 200, { ok: true, account, kept: 0, skipped: 0, results: ["accepted"] })
+      : reply(request, 409, { error: "This report's id was used for another report." });
+    if (singleReport && (entries[0].at < now - VERA_LOG_REPORT_RETRY || !reportText || reportText !== entries[0].text))
       return reply(request, 200, { ok: true, account, kept: 0, skipped: 1, results: ["refused"] });
-    const reportDigest = reportEvent ? await sha256(reportText) : null;
     async function priorReport() {
       if (!reportEvent) return null;
       const [receipt, legacy] = (await env.DB.prepare(
@@ -1705,10 +1846,6 @@ async function keepLogs(request, env, account) {
         : reply(request, 409, { error: "This report's id was used for another report." });
       return null;
     }
-    const priorRow = reportEvent ? (preRows.find(r => r.tag === "receipt") || preRows.find(r => r.tag === "legacy")) : null;
-    if (priorRow) return (priorRow.digest ? priorRow.digest === reportDigest : cleanReport(priorRow.text) === reportText)
-      ? reply(request, 200, { ok: true, account, kept: 0, skipped: 0, results: ["accepted"] })
-      : reply(request, 409, { error: "This report's id was used for another report." });
     const seen = new Set(preRows.filter(r => r.tag === "seen").map(r => r.digest));
     const writing = entries.map((entry, index) => {
       if (!keepable[index] || entry.kind === "report" || !entry.event) return keepable[index];
@@ -2467,23 +2604,31 @@ export default {
       env.DB.prepare("DELETE FROM log_spend WHERE day < ?").bind(Math.floor(event.scheduledTime / 86400000) - 2),
     ]);
     const now = event.scheduledTime;
-    // Preserve fingerprints before removing legacy copies or the last record of a stopped share.
-    const oldCopies = await env.DB.prepare("SELECT member, v FROM share_copy WHERE json_type(v, '$.keys') = 'object' " +
-      "UNION ALL SELECT l.member, o.v FROM share_links l JOIN share_offers o ON o.owner = l.owner " +
-      "WHERE l.stopped < ? AND (l.added IS NULL OR l.added = '[]') AND json_type(o.v, '$.keys') = 'object'")
-      .bind(now - SHARE_STOPPED_KEPT).all();
-    for (const copy of oldCopies.results) await shareRememberCopy(env.DB, copy.member, copy.v);
+    // Preserve fingerprints before removing legacy copies or the last record of a stopped share that actually had key grants.
+    const oldCopies = await env.DB.prepare("SELECT p.owner, p.member, p.v FROM share_copy p " +
+      "JOIN share_key_grants g ON g.owner = p.owner AND g.member = p.member " +
+      "WHERE json_type(p.v, '$.keys') = 'object' " +
+      "UNION ALL SELECT l.owner, l.member, o.v FROM share_links l JOIN share_offers o ON o.owner = l.owner " +
+      "JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
+      "WHERE l.stopped IS NOT NULL AND ((l.stopped < ? AND (l.added IS NULL OR l.added = '[]')) OR l.stopped < ?) AND json_type(o.v, '$.keys') = 'object'")
+      .bind(now - SHARE_STOPPED_KEPT, now - SHARE_STOPPED_ADDED_KEPT).all();
+    for (const copy of oldCopies.results) await shareRememberCopy(env.DB, copy.member, copy.v, now, copy.owner || "");
     const unusedOffer = "NOT EXISTS (SELECT 1 FROM share_links l WHERE l.owner = share_offers.owner AND l.stopped IS NULL) " +
       "AND NOT EXISTS (SELECT 1 FROM share_codes c WHERE c.owner = share_offers.owner AND c.used_by IS NULL AND c.expires > ?) AND at < ?";
     await env.DB.batch([
       env.DB.prepare("DELETE FROM share_codes WHERE expires < ?").bind(now - SHARE_CODE_KEPT),
-      env.DB.prepare("DELETE FROM share_links WHERE stopped IS NOT NULL AND stopped < ? AND (added IS NULL OR added = '[]')").bind(now - SHARE_STOPPED_KEPT),
+      env.DB.prepare("DELETE FROM share_links WHERE stopped IS NOT NULL AND ((stopped < ? AND (added IS NULL OR added = '[]')) OR stopped < ?)")
+        .bind(now - SHARE_STOPPED_KEPT, now - SHARE_STOPPED_ADDED_KEPT),
       env.DB.prepare("DELETE FROM share_addon_locks WHERE until <= ?").bind(now),
       env.DB.prepare("DELETE FROM share_offers WHERE json_type(v, '$.shareKeys') IS NULL AND " + unusedOffer).bind(now, now - SHARE_CODE_AGE),
       env.DB.prepare("UPDATE share_offers SET name = '', v = json_object('shareKeys', json(v -> '$.shareKeys')), rev = rev + 1 " +
         "WHERE json_type(v, '$.addons') = 'array' AND json_type(v, '$.shareKeys') IN ('true', 'false') AND " + unusedOffer).bind(now, now - SHARE_CODE_AGE),
       env.DB.prepare("UPDATE share_copy SET v = json_remove(v, '$.keys') WHERE json_type(v, '$.keys') = 'object'"),
+      env.DB.prepare("UPDATE share_copy SET rev = NULL, v = NULL WHERE v IS NOT NULL AND EXISTS (SELECT 1 FROM share_links l WHERE l.owner = share_copy.owner AND l.member = share_copy.member AND l.since < ?)")
+        .bind(now - SHARE_COPY_AGE),
+      env.DB.prepare("DELETE FROM share_copy WHERE NOT EXISTS (SELECT 1 FROM share_links l WHERE l.owner = share_copy.owner AND l.member = share_copy.member)"),
       env.DB.prepare("DELETE FROM share_tries WHERE hour < ?").bind(Math.floor(now / 3600000) - 2),
+      env.DB.prepare("DELETE FROM share_key_history WHERE seen_at > 0 AND seen_at < ?").bind(now - 180 * 86400000),
     ]);
     // Activity-based idle-account pruning (never prune on entries.s, which tracks writes, not reads).
     // Backfill accounts that predate account_activity with `now` so active users get a full grace window,
@@ -2569,7 +2714,7 @@ export default {
           "SELECT 0 AS meta, name AS k, 0 AS t, 0 AS l, NULL AS v FROM sqlite_master " +
           "WHERE type = 'trigger' AND name IN ('vera_sync_insert_quota', 'vera_sync_update_quota', 'vera_sync_no_downgrade') " +
           "UNION ALL " +
-          "SELECT 1 AS meta, k, t, LENGTH(CAST(v AS BLOB)) AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?",
+          "SELECT 1 AS meta, k, t, LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64 AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?",
         ).bind(account).all()).results || [];
         let triggerCount = 0;
         initialStored = [];
@@ -2602,9 +2747,11 @@ export default {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
         const stored = attempt === 0
           ? initialStored
-          : (await env.DB.prepare("SELECT k, t, LENGTH(CAST(v AS BLOB)) AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?").bind(account).all()).results || [];
+          : (await env.DB.prepare("SELECT k, t, LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64 AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?").bind(account).all()).results || [];
         const have = new Map(stored.map(r => [r.k, r]));
         let size = stored.reduce((n, r) => n + r.l, 0);
+        let rowCount = stored.length;
+        let addedRows = 0;
         const writes = []; written = new Map(); echoSettings = false; behind = new Set();
         for (const e of entries) {
           const old = have.get(e.k);
@@ -2620,8 +2767,10 @@ export default {
             }
             const merged = newestEach(kept, sent, now), value = JSON.stringify(merged);
             if (bytes(value) > MAX_VALUE) return reply(request, 413, { error: "Merged settings are too big to sync." });
-            const delta = bytes(value) - (old?.l || 0);
+            const nextRowSize = bytes(e.k) + bytes(value) + ROW_OVERHEAD;
+            const delta = nextRowSize - (old?.l || 0);
             size += delta;
+            if (!old) { rowCount++; addedRows++; }
             const changed = !old || !same(merged, kept);
             const t = old && changed ? Math.max(e.t, old.t + 1) : old?.t || e.t;
             if (changed) {
@@ -2638,8 +2787,10 @@ export default {
             // Skip stale/unbased mergeable keys and echo the stored row via behind so the rest of the batch still writes.
             if (old && (e.b !== undefined ? old.t > e.b : REQUIRE_BASE.test(e.k))) { behind.add(e.k); continue; }
             if (old && old.t >= e.t) continue;
-            const delta = bytes(e.v) - (old?.l || 0);
+            const nextRowSize = bytes(e.k) + bytes(e.v) + ROW_OVERHEAD;
+            const delta = nextRowSize - (old?.l || 0);
             size += delta;
+            if (!old) { rowCount++; addedRows++; }
             // Guard against a concurrent newer revision committed after the inventory read before BEFORE INSERT triggers run.
             const statement = env.DB.prepare(
               "INSERT INTO entries(account,k,t,v,s) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM entries WHERE account=? AND k=? AND (t>=? OR t>?)) " +
@@ -2648,7 +2799,7 @@ export default {
             writes.push({ k: e.k, t: e.t, b: e.b, delta, statement });
           }
         }
-        if (size > MAX_ACCOUNT) return reply(request, 413, { error: "These profiles are too big to sync." });
+        if (size > MAX_ACCOUNT || (addedRows > 0 && rowCount > MAX_ACCOUNT_ROWS)) return reply(request, 413, { error: "These profiles are too big to sync." });
         if (writes.length) {
           // Quota triggers run per row: free up space before growing the account.
           writes.sort((a, b) => a.delta - b.delta);

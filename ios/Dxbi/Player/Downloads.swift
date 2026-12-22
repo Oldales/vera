@@ -7,8 +7,8 @@ import UIKit
  * included) downloads in the background, iOS carrying on while the app is away, with up to three of
  * its subtitles alongside, and plays from the phone in dx.bi's player, picking up where it was left.
  *
- * Each lives in Application Support/Downloads/<id>/: item.json (the page's play payload, as it was
- * handed over), the video, and its subtitle files.
+ * Each lives in Application Support/Downloads/<id>/: item.json (what the page's play payload says about
+ * the video, never the stream's address or headers: SavedDownload.swift), the video, and its subtitle files.
  */
 @MainActor
 @Observable
@@ -53,6 +53,9 @@ final class Downloads: NSObject {
     /** For its messages */
     @ObservationIgnored weak var stremio: Stremio?
 
+    /** Downloads being got ready (their subtitles, where the stream's address leads), before iOS has them */
+    @ObservationIgnored private var preparing: [String: Task<Void, Never>] = [:]
+
     /** iOS finishing downloads while the app was away (AppDelegate hands it over) */
     @ObservationIgnored var backgroundDone: (() -> Void)?
 
@@ -93,19 +96,28 @@ final class Downloads: NSObject {
 
     private func load() {
         let ids = (try? FileManager.default.contentsOfDirectory(atPath: Self.folder.path)) ?? []
+        // (saved before the stream's address and headers were left out: taken out of the file now)
+        var old: [Item] = []
         items = ids.compactMap { id in
             guard let data = try? Data(contentsOf: Self.folder(id).appendingPathComponent("item.json")),
                   let o = (try? JSONSerialization.jsonObject(with: data)) as? JSON, let payload = o.object("payload") else { return nil }
-            return Item(id: id, payload: payload, state: Item.State(rawValue: o.string("state")) ?? .failed,
-                        written: Int64(o.int("written")), expected: Int64(o.int("expected")), file: o.text("file"))
+            let item = Item(id: id, payload: SavedDownload.kept(payload), state: Item.State(rawValue: o.string("state")) ?? .failed,
+                            written: Int64(o.int("written")), expected: Int64(o.int("expected")), file: o.text("file"))
+            if SavedDownload.needsScrub(payload) { old.append(item) }
+            return item
         }
         .sorted { $0.state != .done && $1.state == .done }
+        old.forEach(save)
     }
 
     private func save(_ item: Item) {
         let o: JSON = ["payload": item.payload, "state": item.state.rawValue, "written": item.written, "expected": item.expected, "file": item.file ?? NSNull()]
-        guard let data = try? JSONSerialization.data(withJSONObject: o) else { return }
-        try? data.write(to: Self.folder(item.id).appendingPathComponent("item.json"))
+        do {
+            let data = try JSONSerialization.data(withJSONObject: o)
+            try SavedDownload.write(data, to: Self.folder(item.id).appendingPathComponent("item.json"))
+        } catch {
+            print("[dx.bi] a download's details couldn't be saved: \(error.localizedDescription)")
+        }
     }
 
     private func update(_ id: String, persist: Bool = true, _ change: (inout Item) -> Void) {
@@ -120,7 +132,7 @@ final class Downloads: NSObject {
 
     /** A stream the page handed over (its play payload) */
     func add(_ payload: JSON) {
-        guard let url = URL(string: payload.string("url")), url.scheme?.hasPrefix("http") == true else {
+        guard let url = NetGuard.webURL(payload.text("url")) else {
             return say("Only debrid and direct streams can be downloaded")
         }
         // (the same stream always gets the same folder)
@@ -130,29 +142,46 @@ final class Downloads: NSObject {
             return say(existing.state == .done ? "Already downloaded" : "Already downloading")
         }
         try? FileManager.default.createDirectory(at: Self.folder(id), withIntermediateDirectories: true)
-        let item = Item(id: id, payload: payload, state: .downloading)
+        let item = Item(id: id, payload: SavedDownload.kept(payload.merging(["subtitles": [Any]()]) { $1 }), state: .downloading)
         items.removeAll { $0.id == id }
         items.insert(item, at: 0)
         save(item)
         say("Downloading \(item.title)")
-        Task {
+        preparing[id]?.cancel()
+        preparing[id] = Task {
             // subtitles are small: saved first (up to three, already ordered by language)
             var saved: [JSON] = []
             for (i, s) in payload.objects("subtitles").prefix(3).enumerated() {
-                guard let subURL = URL(string: s.string("url")), let (data, _) = try? await URLSession.shared.data(from: subURL) else { continue }
-                let name = "sub\(i).\(subURL.pathExtension.isEmpty || subURL.pathExtension.count > 4 ? "srt" : subURL.pathExtension)"
-                guard (try? data.write(to: Self.folder(id).appendingPathComponent(name))) != nil else { continue }
+                guard let subURL = URL(string: s.string("url")) else { continue }
+                let name = "sub\(i).\(SubtitleFetch.ending(subURL))"
+                do {
+                    try await SubtitleFetch.save(subURL, to: Self.folder(id).appendingPathComponent(name), sameOriginAs: url)
+                } catch {
+                    print("[dx.bi] a download's subtitle couldn't be saved: \(error.localizedDescription)")
+                    continue
+                }
                 var local = s
                 local["file"] = name
                 saved.append(local)
             }
-            var withSubtitles = payload
-            withSubtitles["subtitles"] = saved
-            update(id) { $0.payload = withSubtitles }
-            var request = URLRequest(url: url)
-            for (k, v) in payload.object("headers") ?? [:] {
-                if let v = v as? String { request.setValue(v, forHTTPHeaderField: k) }
+            // (removed while they were being saved)
+            guard !Task.isCancelled else { return }
+            update(id) { $0.payload = SavedDownload.kept(payload.merging(["subtitles": saved]) { $1 }) }
+            // Where the address leads, first: iOS follows a background download's redirects by itself, with every header
+            // and to http too, and never asks
+            let target: NetGuard.Target
+            do {
+                target = try await NetGuard.follow(url, headers: NetGuard.sanitize(payload.object("headers")))
+            } catch {
+                guard !Task.isCancelled else { return }
+                preparing[id] = nil
+                update(id) { $0.state = .failed }
+                return say("\(item.title) couldn't be downloaded: \(error.localizedDescription)")
             }
+            guard !Task.isCancelled else { return }
+            preparing[id] = nil
+            var request = URLRequest(url: target.url)
+            for (name, value) in target.headers { request.setValue(value, forHTTPHeaderField: name) }
             let task = session.downloadTask(with: request)
             task.taskDescription = id
             task.resume()
@@ -160,6 +189,7 @@ final class Downloads: NSObject {
     }
 
     func remove(_ item: Item) {
+        preparing.removeValue(forKey: item.id)?.cancel()
         session.getAllTasks { tasks in tasks.filter { $0.taskDescription == item.id }.forEach { $0.cancel() } }
         try? FileManager.default.removeItem(at: Self.folder(item.id))
         UserDefaults.standard.removeObject(forKey: "download.at.\(item.id)")
@@ -220,18 +250,23 @@ extension Downloads: URLSessionDownloadDelegate {
         guard let id = downloadTask.taskDescription else { return }
         // (the file has to be moved before this returns: iOS deletes it after)
         let original = downloadTask.originalRequest?.url
-        let ext = [downloadTask.response?.suggestedFilename.map { URL(fileURLWithPath: $0).pathExtension }, original?.pathExtension]
-            .compactMap { $0 }.first { !$0.isEmpty && $0.count <= 4 } ?? "mkv"
-        let name = "video.\(ext)"
+        let suggested = downloadTask.response?.suggestedFilename
+        let name = "video.\(SavedDownload.ending([suggested, original?.lastPathComponent]))"
         let target = Self.folder(id).appendingPathComponent(name)
         try? FileManager.default.removeItem(at: target)
-        let moved = (try? FileManager.default.moveItem(at: location, to: target)) != nil
+        // (a video that came over http from an https address isn't kept: anyone on the way could have changed it)
+        let safe = original.flatMap { from in downloadTask.response?.url.map { !NetGuard.isDowngrade(from: from, to: $0) } } ?? true
+        let moved = safe && (try? FileManager.default.moveItem(at: location, to: target)) != nil
         let ok = moved && ((downloadTask.response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? true)
         MainActor.assumeIsolated {
             update(id) {
                 $0.state = ok ? .done : .failed
                 $0.file = ok ? name : nil
-                if ok { $0.written = max($0.written, $0.expected) }
+                if ok {
+                    $0.written = max($0.written, $0.expected)
+                    // (its address had no name in it: the server's, for the 18+ check)
+                    if $0.payload.text("filename") == nil, let named = suggested.flatMap(SavedDownload.mediaName) { $0.payload["filename"] = named }
+                }
             }
             if let item = items.first(where: { $0.id == id }) { say(ok ? "Downloaded \(item.title)" : "\(item.title) couldn't be downloaded") }
         }

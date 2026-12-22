@@ -145,7 +145,7 @@ const keywordList = (text, params, ftsMode = "or") => {
   withText.set("q", terms.join(" "));
   const { where, args, joins, ftsQuery } = buildCatalogPredicates(withText, Date.now(), { ftsMode });
   if (!ftsQuery) return [];
-  return db.prepare(`SELECT t.pk FROM titles t ${joins.join(" ")} WHERE ${where.join(" AND ")} ORDER BY bm25(titles_fts) ASC, t.pk ASC LIMIT ${VECTOR_TOP_K}`)
+  return db.prepare(`SELECT t.pk FROM titles_fts CROSS JOIN titles t ON t.pk = titles_fts.rowid ${joins.join(" ")} WHERE ${where.join(" AND ")} ORDER BY bm25(titles_fts) ASC, t.pk ASC LIMIT ${VECTOR_TOP_K}`)
     .all(...args).map((r) => r.pk);
 };
 const nearest = async (index, vector, params) => {

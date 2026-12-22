@@ -55,13 +55,21 @@ struct RootView: View {
     // Vera: "Who's watching?" once at start when there's more than one viewer (UI/VeraWho.swift)
     @State private var veraWho = false
     @State private var veraWhoAsked = false
+    /** The screens may show: nobody has to choose, or someone has. Until then a cover stands in for them, so the Home kept
+        from last time (maybe a viewer's behind a PIN) never shows first */
+    @State private var veraWhoClear = false
+    /** Which asking an answer belongs to: one from before a sign-out, or after someone chose, is dropped */
+    @State private var veraWhoRun = 0
     @State private var veraWhoSettled = false
     // Vera: "What's new", once on the first open after an update (UI/WhatsNewView.swift)
     @State private var news: WhatsNew.News?
 
+    /** Past the welcome screen: signed in, or browsing without an account */
+    private var inside: Bool { stremio.account?.signedIn == true || stremio.guest }
+
     /** Nothing else is on screen or about to be: signed in, Who's watching done with, no video, no update offer */
     private var quiet: Bool {
-        (stremio.account?.signedIn == true || stremio.guest) && veraWhoSettled && !veraWho && update == nil && stremio.playback == nil
+        inside && veraWhoClear && veraWhoSettled && !veraWho && update == nil && stremio.playback == nil
     }
 
     var body: some View {
@@ -72,36 +80,35 @@ struct RootView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .ignoresSafeArea()
-            if stremio.account?.signedIn == true || stremio.guest {
-                tabs
+            if inside {
+                if veraWhoClear { tabs } else { LaunchCover().task { await veraWhoUnanswered() } }
             } else {
                 WelcomeView()
             }
         }
         .screenBackground()
-        .fullScreenCover(isPresented: $veraWho) { WhoIsWatchingView { veraWho = false }.environment(stremio) }
-        .onChange(of: stremio.veraSignOutSeq) { _, _ in
-            veraWhoAsked = false
-            veraWhoSettled = false
-            veraWho = false
-        }
-        .onChange(of: stremio.viewers.count, initial: true) { _, count in
+        .fullScreenCover(isPresented: $veraWho) { WhoIsWatchingView { veraWhoDone() }.environment(stremio) }
+        .onChange(of: stremio.veraSignOutSeq) { _, _ in veraWhoReset() }
+        .onChange(of: inside) { _, now in if !now { veraWhoReset() } }
+        .onChange(of: inside ? stremio.viewers.count : 0, initial: true) { _, count in
             guard !veraWhoAsked, count > 0 else { return }
             veraWhoAsked = true
             let seq = stremio.veraSignOutSeq
+            let run = veraWhoRun
             Task {
                 // (REV 195: a few tries for an engine still starting; no answer at all isn't proof the viewer in use
                 // may open, so the picker shows and says what's needed. mustChoose: the viewer in use is locked.)
                 var who = await stremio.veraWho()
                 var tries = 0
-                while who == nil, tries < 3, stremio.veraSignOutSeq == seq {
+                while who == nil, tries < 3, stremio.veraSignOutSeq == seq, run == veraWhoRun {
                     tries += 1
                     try? await Task.sleep(for: .seconds(1))
                     who = await stremio.veraWho()
                 }
                 let wanted = who == nil || who?.bool("show") == true || who?.bool("mustChoose") == true
-                if wanted, stremio.veraSignOutSeq == seq, stremio.account?.signedIn == true {
-                    veraWho = true
+                if run == veraWhoRun, stremio.veraSignOutSeq == seq, stremio.account?.signedIn == true || stremio.guest {
+                    veraWhoClear = !wanted
+                    veraWho = wanted
                 }
                 if stremio.veraSignOutSeq == seq { veraWhoSettled = true }
             }
@@ -141,6 +148,37 @@ struct RootView: View {
         }
     }
 
+    // MARK: - Who's watching, at start
+
+    private func veraWhoReset() {
+        veraWhoRun += 1
+        veraWhoAsked = false
+        veraWhoClear = false
+        veraWhoSettled = false
+        veraWho = false
+    }
+
+    /** The picker closed: a viewer was opened (or it was a sign-out, which goes to the welcome screen) */
+    private func veraWhoDone() {
+        veraWhoRun += 1
+        veraWho = false
+        veraWhoClear = inside
+        veraWhoSettled = true
+    }
+
+    /** Still no viewers after a while (offline, or the page can't start): the last answer stands when it was "nobody has
+        to choose", so downloads play offline. Otherwise the picker, with Try Again and Sign Out */
+    private func veraWhoUnanswered() async {
+        try? await Task.sleep(for: .seconds(15))
+        guard !Task.isCancelled, inside, !veraWhoClear, !veraWho else { return }
+        if stremio.veraWasOpen {
+            veraWhoClear = true
+            veraWhoSettled = true
+        } else {
+            veraWho = true
+        }
+    }
+
     private var tabs: some View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house.fill", value: AppTab.home) {
@@ -158,6 +196,20 @@ struct RootView: View {
         }
         .dxMinimizeTabBarOnScroll()
         .onChange(of: stremio.pendingSearch) { _, q in if q != nil { tab = .search } }
+    }
+}
+
+/** In place of the screens while it isn't known yet who may use them */
+private struct LaunchCover: View {
+    var body: some View {
+        VStack(spacing: 28) {
+            Logo(size: 84)
+            ProgressView()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Dx.background.ignoresSafeArea())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Starting")
     }
 }
 
