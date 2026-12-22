@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Visual mood states shared across Lumi empty, loading, error, party, and welcome slots. */
@@ -67,6 +69,7 @@ fun LumiCompanion(
     @Suppress("UNUSED_PARAMETER") beamIntensity: Float = 1f,
     interactive: Boolean = true,
     @Suppress("UNUSED_PARAMETER") gazeOverride: Offset? = null,
+    depth: LumiDepth = LumiDepth.Page,
 ) {
     LumiMark(
         size = size,
@@ -76,6 +79,7 @@ fun LumiCompanion(
         mood = mood,
         interactive = interactive,
         modifier = modifier,
+        depth = depth,
     )
 }
 
@@ -96,17 +100,23 @@ fun LumiMark(
     modifier: Modifier = Modifier,
     /** Its calm pose, whatever the motion setting: a quiet mark beside a message (Home's "Couldn't reach your addons") */
     still: Boolean = false,
+    /** On [LumiDepth.Frame] (Home's header) its star stays in its place while another Lumi shows */
+    depth: LumiDepth = LumiDepth.Page,
 ) {
     val calm = VeraCalm.current() || still
     val view = LocalView.current
     val look = VeraLook.lumiAppearance.value
+    // One Lumi on the screen: this one leaves while a newer one shows (LumiOnScreen.kt).
+    val spot = rememberLumiSpot(depth)
+    val presence = rememberLumiPresence(spot)
+    val starStays by rememberUpdatedState(depth == LumiDepth.Frame)
     val physics = remember(mood, calm, look) { LumiMarkPhysics(mood, look) }
     val frameTick = remember { mutableLongStateOf(0L) }
     val allowTouch by rememberUpdatedState(interactive && !calm)
     // Wakes the sleeping frame loop on a touch.
     val wake = remember { Channel<Unit>(Channel.CONFLATED) }
 
-    LaunchedEffect(physics) {
+    LaunchedEffect(physics, presence) {
         if (calm) {
             frameTick.longValue = 1L
             return@LaunchedEffect
@@ -114,6 +124,12 @@ fun LumiMark(
         var lastNs = 0L
         while (true) {
             val waitS = physics.idleWaitS(mood)
+            // Gone: no frames until it's back. A star that stays finishes its move first.
+            if (!presence.here && presence.value <= 0f && (waitS > 0f || !starStays)) {
+                lastNs = 0L
+                snapshotFlow { presence.here }.first { it }
+                continue
+            }
             if (waitS > 0f) {
                 // Still pose already drawn: request no frames until the next blink/glance or a touch.
                 lastNs = 0L
@@ -135,12 +151,12 @@ fun LumiMark(
     }
 
     // Non-blocking gesture handler: yields vertical scrolling immediately if finger moves past touchSlop.
-    val touchMod = Modifier.pointerInput(physics, interactive) {
+    val touchMod = Modifier.pointerInput(physics, presence, interactive) {
         val slop = viewConfiguration.touchSlop
         val holdMs = viewConfiguration.longPressTimeoutMillis
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            if (!allowTouch) return@awaitEachGesture
+            if (!allowTouch || !presence.here) return@awaitEachGesture
             val downPos = down.position
             var lastPos = downPos
             val downTimeMs = System.currentTimeMillis()
@@ -216,6 +232,7 @@ fun LumiMark(
     Spacer(
         modifier
             .size(size)
+            .lumiSpot(spot)
             .clearAndSetSemantics {}
             .then(touchMod)
             .graphicsLayer()
@@ -244,53 +261,62 @@ fun LumiMark(
                     frameTick.longValue
 
                     if (unit <= 0f) return@onDrawBehind
+                    val there = presence.value
+                    val starThere = if (starStays) 1f else there
+                    if (starThere <= 0f) return@onDrawBehind
                     val p = physics.pose
                     val isCombo = physics.comboTimer > 0f
-                    translate(w / 2, h / 2 + (67.5f + p.bodyDy) * unit) {
-                        rotate(p.leanDeg, pivot = Offset.Zero) {
-                            scale(unit, unit, pivot = Offset.Zero) {
-                                scale(p.sx, p.sy, pivot = Offset.Zero) {
-                                    drawIntoCanvas {
-                                        art.body(it.nativeCanvas, p, calm)
-                                    }
-                                    translate(physics.faceX, -33f + look.faceOffsetY(p.faceY)) {
-                                        if (isCombo) {
-                                            drawMiniStar(scratchStar, Offset(-25f, 0f), 10f, ink, physics.eyeSpin)
-                                            drawMiniStar(scratchStar, Offset(25f, 0f), 10f, ink, -physics.eyeSpin)
-                                            scale(if (look.hasGlasses) .73f else 1f, 1f, pivot = Offset.Zero) {
-                                                drawPath(comboMouth, ink)
-                                                clipPath(comboMouth) {
-                                                    drawOval(VeraTokens.LumiBlush, Offset(-8f, 9f), Size(16f, 9f))
-                                                }
+                    fun DrawScope.posed(draw: DrawScope.() -> Unit) =
+                        translate(w / 2, h / 2 + (67.5f + p.bodyDy) * unit) {
+                            rotate(p.leanDeg, pivot = Offset.Zero) { scale(unit, unit, pivot = Offset.Zero, block = draw) }
+                        }
+                    if (there > 0f) faded(there) {
+                        posed {
+                            scale(p.sx, p.sy, pivot = Offset.Zero) {
+                                drawIntoCanvas {
+                                    art.body(it.nativeCanvas, p, calm)
+                                }
+                                translate(physics.faceX, -33f + look.faceOffsetY(p.faceY)) {
+                                    if (isCombo) {
+                                        drawMiniStar(scratchStar, Offset(-25f, 0f), 10f, ink, physics.eyeSpin)
+                                        drawMiniStar(scratchStar, Offset(25f, 0f), 10f, ink, -physics.eyeSpin)
+                                        scale(if (look.hasGlasses) .73f else 1f, 1f, pivot = Offset.Zero) {
+                                            drawPath(comboMouth, ink)
+                                            clipPath(comboMouth) {
+                                                drawOval(VeraTokens.LumiBlush, Offset(-8f, 9f), Size(16f, 9f))
                                             }
-                                            drawIntoCanvas { art.cheerGlasses(it.nativeCanvas) }
-                                        } else rotate(-p.leanDeg * .22f, pivot = Offset.Zero) {
-                                            drawIntoCanvas {
-                                                art.face(
-                                                    it.nativeCanvas, p,
-                                                    settled = physics.settled, concern = physics.concern,
-                                                    curious = mood == LumiMood.Empty,
-                                                )
-                                            }
+                                        }
+                                        drawIntoCanvas { art.cheerGlasses(it.nativeCanvas) }
+                                    } else rotate(-p.leanDeg * .22f, pivot = Offset.Zero) {
+                                        drawIntoCanvas {
+                                            art.face(
+                                                it.nativeCanvas, p,
+                                                settled = physics.settled, concern = physics.concern,
+                                                curious = mood == LumiMood.Empty,
+                                            )
                                         }
                                     }
                                 }
-                                translate(p.starX, p.starY) {
-                                    rotate(p.starAngle, pivot = Offset.Zero) {
-                                        scale(p.starSize, p.starSize, pivot = Offset.Zero) {
-                                            drawIntoCanvas { art.star(it.nativeCanvas) }
-                                        }
+                            }
+                        }
+                    }
+                    faded(starThere) {
+                        posed {
+                            translate(p.starX, p.starY) {
+                                rotate(p.starAngle, pivot = Offset.Zero) {
+                                    scale(p.starSize, p.starSize, pivot = Offset.Zero) {
+                                        drawIntoCanvas { art.star(it.nativeCanvas) }
                                     }
-                                    if (physics.spark > 0f) {
-                                        val d = physics.sparkProgress
-                                        for (side in -1..1 step 2) {
-                                            if (side < 0 && mood != LumiMood.Party) continue
-                                            val z = physics.spark * (if (side > 0) 1f else .8f) / 37f
-                                            translate(side * (39f + d * 14f), 14f - 17f * d + if (side > 0) 3f else 0f) {
-                                                rotate(-6f + side * 18f * d, pivot = Offset.Zero) {
-                                                    scale(z, z, pivot = Offset.Zero) {
-                                                        drawIntoCanvas { art.star(it.nativeCanvas) }
-                                                    }
+                                }
+                                if (physics.spark > 0f) {
+                                    val d = physics.sparkProgress
+                                    for (side in -1..1 step 2) {
+                                        if (side < 0 && mood != LumiMood.Party) continue
+                                        val z = physics.spark * (if (side > 0) 1f else .8f) / 37f
+                                        translate(side * (39f + d * 14f), 14f - 17f * d + if (side > 0) 3f else 0f) {
+                                            rotate(-6f + side * 18f * d, pivot = Offset.Zero) {
+                                                scale(z, z, pivot = Offset.Zero) {
+                                                    drawIntoCanvas { art.star(it.nativeCanvas) }
                                                 }
                                             }
                                         }
@@ -301,10 +327,10 @@ fun LumiMark(
                     }
 
                     // The original three-point burst stays in screen space while the star spins.
-                    if (isCombo && physics.sparkProgress < .99f) {
+                    if (isCombo && there > 0f && physics.sparkProgress < .99f) {
                         val progress = physics.sparkProgress
                         val easeOut = 1f - (1f - progress) * (1f - progress)
-                        val sparkAlpha = (1f - progress * progress).coerceIn(0f, 1f)
+                        val sparkAlpha = (1f - progress * progress).coerceIn(0f, 1f) * there
                         val sparkR = x(1.45f) * (1f - 0.55f * progress)
                         val dx = x(5.8f + 2.6f * easeOut)
                         val dy = y(5.6f - 2.2f * easeOut)
@@ -316,6 +342,17 @@ fun LumiMark(
                 }
             },
     )
+}
+
+/** [draw] at [alpha] as one picture: overlapping shapes don't show through each other */
+private inline fun DrawScope.faded(alpha: Float, draw: DrawScope.() -> Unit) {
+    if (alpha >= 1f) return draw()
+    val canvas = drawContext.canvas.nativeCanvas
+    // (room around it for a hop and its sparks, not the whole screen)
+    val (w, h) = size
+    val layer = canvas.saveLayerAlpha(-w, -h, 2 * w, 2 * h, (alpha * 255).toInt().coerceIn(0, 255))
+    draw()
+    canvas.restoreToCount(layer)
 }
 
 private fun DrawScope.drawMiniStar(

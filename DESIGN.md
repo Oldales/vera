@@ -54,6 +54,13 @@ ears or wings, and glasses occupy separate layers. Keep glasses below low brims 
 inside compact marks. When two pieces overlap, show which one will be removed before applying the new choice.
 Keep the connection error mark grey with a dim star.
 
+**One Lumi at a time (Android phone and tablet).** The newest Lumi stays and the earlier one fades out (150 ms). When
+the newer one goes, the earlier one fades back in (200 ms). Its space stays the same, so nothing around it moves. The
+Home header keeps its star while Lumi is away, and never hides another Lumi. A sheet or the loading screen keeps its
+Lumi when one loads on the page behind it. With *Remove animations* on, the change is
+instant. Pages that swap (tabs, screens) leave each other's Lumi alone, so a swipe never flickers. The customiser's
+previews don't count. The rule is `LumiOnScreen.kt`, proved in `OneLumiSpec.lean`.
+
 Lumi is a small, squishy, round cinema spirit sitting in the front row of a darkroom, gazing upward into a warm projector beam. Clean geometric Rive vector shapes — never sketchy brush strokes, muddy flat brown, or harsh neon yellow.
 
 **Why Silver-Screen Porcelain wins as Lumi's canonical body palette:**

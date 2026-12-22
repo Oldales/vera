@@ -6,6 +6,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **One Lumi at a time (Android phone and tablet):** When a second Lumi appears (Watch party, "Couldn't reach your
+  addons", the update sheet), the earlier one fades out and comes back when the newer one goes. The Home header keeps
+  Lumi's star, so the greeting doesn't move (`OneLumiSpec.lean`).
 - **Lumi colours, eyes and smiles (Android phone and tablet):** Replaced the first Lumi options with the character guide's.
   Bodies are now Porcelain, Pink, Peach, Honey, Sage, Mint, Sky, Periwinkle and Charcoal; star colours are Tungsten,
   Coral, Rose, Tangerine, Lemon and Blue. The Cat smile uses the Catnap mouth, and Cozy eyes, Soft bean and Tiny were redrawn to match.

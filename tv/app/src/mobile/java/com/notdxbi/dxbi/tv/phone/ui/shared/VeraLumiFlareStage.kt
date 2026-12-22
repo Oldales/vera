@@ -371,7 +371,7 @@ private fun sampleKeys(value: Float, keys: FloatArray, smooth: Boolean = false):
     return keys[lastIdx + 1]
 }
 
-private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+internal tailrec fun Context.findHostActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findHostActivity()
     else -> null

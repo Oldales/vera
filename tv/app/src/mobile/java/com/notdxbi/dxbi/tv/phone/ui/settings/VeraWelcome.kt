@@ -49,6 +49,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.Logo
 import com.notdxbi.dxbi.tv.phone.ui.VeraHeading
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiDepth
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiMark
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
@@ -198,6 +199,7 @@ fun VeraWelcomeTitle(scrolled: Boolean) {
                     tint = VeraTokens.Ivory,
                     glintTint = accent,
                     eyeCutout = VeraTokens.LumiEye,
+                    depth = LumiDepth.Frame,
                     modifier = Modifier.graphicsLayer {
                         alpha = markIn.coerceIn(0f, 1f)
                         val s = .6f + .4f * markIn

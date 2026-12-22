@@ -521,6 +521,7 @@ fun VeraPreVideoCurtain(
             when (startStyle) {
                 "lumi_flare" -> {
                     val activePhysics = stagePhysics?.takeIf { it.flareMode } ?: remember { LumiStagePhysics(flareMode = true) }
+                    LumiCoversScreen()
                     VeraLumiFlareStage(
                         physics = activePhysics,
                         apertureIntensity = apertureIntensity,
@@ -529,6 +530,7 @@ fun VeraPreVideoCurtain(
                 }
                 "lumi_spiral" -> {
                     val activePhysics = stagePhysics?.takeIf { it.spiralMode } ?: remember { LumiStagePhysics(spiralMode = true) }
+                    LumiCoversScreen()
                     VeraLumiSpiralStage(
                         physics = activePhysics,
                         apertureIntensity = apertureIntensity,
@@ -537,6 +539,7 @@ fun VeraPreVideoCurtain(
                 }
                 "lumi" -> {
                     val activePhysics = stagePhysics?.takeIf { it.matchesStyle("lumi") } ?: remember { LumiStagePhysics() }
+                    LumiCoversScreen()
                     VeraLumiStage(
                         physics = activePhysics,
                         apertureIntensity = apertureIntensity,
@@ -561,7 +564,7 @@ fun VeraPreVideoCurtain(
                     .padding(horizontal = VeraSpace.section, vertical = VeraSpace.xxl),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                LumiCompanion(mood = LumiMood.Error, size = 104.dp, interactive = false)
+                LumiCompanion(mood = LumiMood.Error, size = 104.dp, interactive = false, depth = LumiDepth.Curtain)
                 Spacer(Modifier.height(VeraSpace.lg))
                 Text(
                     "Taking too long to start.",

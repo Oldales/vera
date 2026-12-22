@@ -97,6 +97,9 @@ the proof before the code, and keep each file clean:
   overlaps. Eyewear stays independent. `LumiPortrait` shares the loading artwork with launch and Little Lumi.
   Check the five sizes and the compact gestures with `LumiWardrobeTest`, `LumiMarkPhysicsTest` and the matching
   proofs in `vera/proofs/LumiWardrobeSpec.lean` and `vera/proofs/LumiMarkSpec.lean`.
+  Only the newest Lumi on screen shows (`LumiOnScreen.kt`, `OneLumiSpec.lean`, `LumiLineupTest`). `LumiMark` and
+  `LumiCompanion` follow this by themselves. Sheets and dialogs count as in front of the page without
+  help. A new full-screen Lumi stage calls `LumiCoversScreen()`, a new pager wraps each page in `LumiPageOf`.
 
 ### Compose traps seen here
 
