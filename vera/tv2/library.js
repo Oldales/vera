@@ -658,7 +658,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           }
           return;
         }
-        const ctrl = t.closest('[data-row="lbar"], [data-row="lchips"], [data-k="l-clear"]');
+        const ctrl = t.closest('[data-row="lbar"], [data-row="lchips"], [data-row="lempty"]');
         if (ctrl && root.contains(ctrl)) state.lastFocusKey = ctrl.dataset.k;
       };
       const onClick = (e) => {
@@ -682,6 +682,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           openSearchKeyboard(actEl);
         } else if (act === "lfilters") {
           openFilterDrawer(actEl);
+        } else if (act === "llogin") {
+          location.hash = "#/intro?form=login";
         } else if (act === "lclear") {
           clearFilters();
         } else if (act === "lchipx") {
@@ -698,6 +700,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       };
     }
 
+    // Signed out, Stremio's own page (hidden under this one) is only a picture and a Log in link
+    function isSignedOut() {
+      return !!document.querySelector('#app [class*="library-container"] [class*="placeholder"] a[href*="#/intro"]');
+    }
+
     function render(restoreKey) {
       if (!state.mounted || !state.root) return;
       ensureRootBound();
@@ -707,6 +714,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       state.lastItems = items;
       state.lastChips = chips;
       const hasFilters = chips.length > 0 || !!state.q.trim();
+      state.signedOut = isSignedOut();
 
       const gridHtml = items.length
         ? `<div class="vera-tv2-grid">${items.map((it, i) => `
@@ -723,7 +731,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           `).join("")}</div>`
         : state.loading
           ? `<div class="vera-tv2-gridempty"><p>Loading your library…</p></div>`
-          : `<div class="vera-tv2-gridempty"><p>${hasFilters ? "Nothing in your library matches" : "Nothing in your library yet"}</p>${hasFilters ? `<button class="vera-tv2-btn" data-k="l-clear" data-act="lclear">Clear filters</button>` : ""}</div>`;
+          : hasFilters
+            ? `<div class="vera-tv2-gridempty"><p>Nothing in your library matches</p><button class="vera-tv2-btn" data-row="lempty" data-k="l-clear" data-act="lclear">Clear filters</button></div>`
+            : state.signedOut
+              ? `<div class="vera-tv2-gridempty"><p>Log in to see your library</p><button class="vera-tv2-btn" data-row="lempty" data-k="l-login" data-act="llogin">Log in</button></div>`
+              : `<div class="vera-tv2-gridempty"><p>Nothing in your library yet</p></div>`;
 
       if (typeof VERA_TV2.holdClearInside === "function") VERA_TV2.holdClearInside(state.root);
       // Notice: NO big "Library" h1 title — the highlighted header tab says where you are (HANDOFF.md §3.6)
@@ -746,7 +758,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (!VERA_TV2.hasModal()) {
         const target = (activeKey && state.root.querySelector(`[data-k="${CSS.escape(activeKey)}"]`))
           || state.root.querySelector(".vera-tv2-gp")
-          || state.root.querySelector('[data-k="l-clear"]')
+          || state.root.querySelector('[data-row="lempty"]')
           || state.root.querySelector('[data-k="l-srch"]');
         if (target && typeof target.focus === "function") {
           try { target.focus({ preventScroll: true }); } catch (_) { target.focus(); }
@@ -791,7 +803,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (e.key === "ArrowUp") { e.preventDefault(); focusHeaderTab(); return true; }
         if (e.key === "ArrowDown") {
           e.preventDefault();
-          const next = chipBtns[0] || cards[0] || state.root.querySelector('[data-k="l-clear"]');
+          const next = chipBtns[0] || cards[0] || state.root.querySelector('[data-row="lempty"]');
           if (next) next.focus();
           return true;
         }
@@ -804,13 +816,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (e.key === "ArrowUp") { e.preventDefault(); const b = barEntry(); if (b) b.focus(); return true; }
         if (e.key === "ArrowDown") {
           e.preventDefault();
-          const next = cards[0] || state.root.querySelector('[data-k="l-clear"]');
+          const next = cards[0] || state.root.querySelector('[data-row="lempty"]');
           if (next) next.focus();
           return true;
         }
       }
 
-      if (cur.dataset.k === "l-clear" && e.key === "ArrowUp") {
+      if (row === "lempty" && e.key === "ArrowUp") {
         e.preventDefault();
         const next = chipBtns[0] || barEntry();
         if (next) next.focus();
@@ -906,6 +918,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       } else if (state.viewerId !== currentViewerId() || state.viewerSig !== currentViewerSig()) {
         resetViewerState(currentViewerId(), currentViewerSig());
         loadLibrary();
+      } else if (!state.loading && !state.lastItems.length && state.signedOut !== isSignedOut()) {
+        render();
       }
     }
 

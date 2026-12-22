@@ -4,8 +4,21 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
-## Unreleased
+## 2.38.625
 
+- **Remote fixes (TV):**
+  - Stremio's news pop-up no longer takes the selection from **Who's watching?** and Vera's own windows, which left the
+    remote dead until the app was restarted.
+  - Home selects the billboard's **Play** when it opens, and Back from a title returns to the same poster, or the nearest
+    one if the row changed. Another viewer always starts at the top. OK held from the page before no longer presses Play
+    (`TvHomeFocusSpec.lean`).
+  - A row hidden in **Customise Home**, or by **Video rows only**, now leaves Home. It used to stay on TV. The other rows
+    keep their TV order.
+  - The avatar menu opens in front of Search, Discover and Library with its first option selected, and closes back to the
+    avatar.
+  - In Settings, Left goes from any option to the open section, and Right returns to that option.
+  - Closing a pop-up returns to the button it was opened from.
+- **Signed-out Library (TV):** Stremio's own page no longer shows through. One message and a **Log in** button replace it.
 - **Poster colour fades all the way down Search (Android phone and tablet):** With **Poster colour** on **On every
   screen**, the colour no longer stops in a hard line at the first mood when you scroll.
 
