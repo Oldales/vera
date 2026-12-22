@@ -2130,7 +2130,8 @@ const veraDiaryContract = (() => {
   // Raw ids. There is no parser: title ids hold colons themselves ("kitsu:1").
   const video = (titleId, season, episode) =>
     (season == null || episode == null ? `${titleId}` : `${titleId}:${season}:${episode}`);
-  // Which film or episode a line is of. wireLine can leave its videoId out
+  // Which film or episode a line is of. When wireLine leaves the videoId out, this gives the same one without it, but for
+  // a line whose ids alone are too long
   const videoOf = (line) => line.videoId || video(line.titleId, line.season, line.episode);
   const rawSession = (device, start, titleId, season, episode) => `${device}:${start}:${video(titleId, season, episode)}`;
   const rawImport = (titleId, season, episode) => `import:${video(titleId, season, episode)}`;
@@ -2172,9 +2173,11 @@ const veraDiaryContract = (() => {
   };
 
   // What is sent for a stored line: only wire fields, under the id it was made under, and shortened to fit (cast first,
-  // then directors, genres, videoId, name). null: the line may not leave this device. A deleted line is sent as its
-  // tombstone, whatever the row still holds, unless an opinion that may be sent brought it back; a tombstone goes under the
-  // row's viewer.
+  // then directors, genres, a videoId that the title, season and episode give too, name). An addon's own videoId
+  // ("kitsu:1:5" of season 1) stays: without it the line would be of another episode. Only when the line is too long with
+  // no name at all, which takes ids of the greatest length, does it go too. null: the line may not leave this
+  // device. A deleted line is sent as its tombstone, whatever the row still holds, unless an opinion that may be sent
+  // brought it back; a tombstone goes under the row's viewer.
   const wireLine = (line) => {
     if (line.local) return null;
     const clean = line.adult === "clean";
@@ -2185,12 +2188,19 @@ const veraDiaryContract = (() => {
     if (!gone) out.viewer = line.madeUnder || line.viewer;
     else if (out.opinion === "") out.opinionBy = line.opinionBy || line.device;
     else for (const key of OPINION_FIELDS) delete out[key];
-    for (const key of ["cast", "directors", "genres", "videoId"]) {
+    const plain = out.videoId === video(out.titleId, out.season, out.episode);
+    for (const key of ["cast", "directors", "genres", ...(plain ? ["videoId"] : [])]) {
       if (lineBytes(out) <= NUMBERS.LINE_BYTES) return out;
       delete out[key];
     }
-    while (out.name && lineBytes(out) > NUMBERS.LINE_BYTES) out.name = Array.from(out.name).slice(0, -1).join("");
-    return out;
+    const cut = (row) => {
+      while (row.name && lineBytes(row) > NUMBERS.LINE_BYTES) row.name = Array.from(row.name).slice(0, -1).join("");
+      return row;
+    };
+    const short = cut({ ...out });
+    if (lineBytes(short) <= NUMBERS.LINE_BYTES) return short;
+    delete out.videoId;
+    return cut(out);
   };
 
   // The line that was sent, with the times the Worker gives it. `first`: the serverStart it has for that line already. The
@@ -2418,7 +2428,7 @@ const veraDiaryContract = (() => {
 //     rejected stays while something is still unsent.
 //     local goes: a pulled line shows that a server has it. The delete is unsent then, when the row has one that wins.
 //     name and type are labels, not merged: the session's, else the opinion's; a device takes the pulled ones. cast,
-//     directors, genres and videoId may have been left out to fit LINE_BYTES (wireLine), so a device keeps its own when
+//     directors, genres and a plain videoId may have been left out to fit LINE_BYTES (wireLine), so a device keeps its own when
 //     the pulled session has none.
 //   asOne(viewer, rows, skew) -> line | null
 //     The rows of one id that a device reads as one line of `viewer`, to show and to count. Never stored and never sent:

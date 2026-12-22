@@ -144,6 +144,13 @@ describe("the diary's line", () => {
     assert.ok(contract.lineBytes(wire) <= contract.NUMBERS.LINE_BYTES);
     assert.equal(contract.validateLine(wire, { upload: true }).ok, true);
     assert.deepEqual([wire.cast, wire.name], [undefined, big.name]);
+    // An id that the season and episode don't give stays, and the name gives way, or it would be another episode there
+    for (const [titleId, videoId, kept] of [["kitsu:12345", "kitsu:12345:5", true], ["kitsu:12345", "kitsu:12345:1:5", false]]) {
+      const row = { ...LINE, titleId, videoId, season: 1, episode: 5, name: "名".repeat(80), type: "t".repeat(20), opinion: "dislike", opinionAt: T, opinionBy: "d".repeat(16) };
+      const sent = contract.wireLine(row);
+      assert.deepEqual([sent.videoId === videoId, sent.name === row.name, contract.videoOf(sent)], [kept, !kept, videoId]);
+      assert.equal(contract.validateLine(sent, { upload: true }).ok, true);
+    }
     // Every field as long as it may be: still a line that is taken
     const [most, much, by] = [9999999999999, 99999999, "d".repeat(16)];
     const longest = {

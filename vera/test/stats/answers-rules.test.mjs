@@ -158,6 +158,8 @@ describe("the stats' rules", () => {
     assert.deepEqual(watched(line(a, "2026-03-01T20:00", 600, episode(1)), bare(2)), [["tt1", 1, 2]]);
     assert.deepEqual(watched(bare(1), special), [["tt1", 1, 2]]);
     assert.deepEqual(watched(bare(1), line(a, "2026-03-02T20:00", 600, episode(2))), []);
+    const run = [1, 2, 3].map((n) => { const { videoId, ...rest } = line(a, `2026-03-05T1${n}:00`, 3000, episode(n)); return rest; });
+    assert.deepEqual(stats({ lines: run }).habits.binge, { id: "tt1", day: "2026-03-05", episodes: 3, seconds: 9000 });
   });
 
   rule("summary", "nothing is dropped that was watched to the end before Vera, also when a line covers that import", () => {
@@ -386,6 +388,11 @@ describe("a split series", () => {
     assert.deepEqual(s.habits.binge, { id: "tt1", day: "2026-03-01", episodes: 4, seconds: 6000 });
     assert.deepEqual(only(s.dropped, "id", "watched", "aired"), [["tt1", 5, 9]]);
     assert.deepEqual(only(s.liked, "id", "name"), [["tt1", "Power Rangers"]]);
+  });
+
+  rule("story", "its binge has the split's own episode and the merged show's with the same numbers", () => {
+    const { slides } = createStatsStory({}, {}).build(input({ lines: shown([...lines, ...lines.map((l) => ({ ...l, id: hex() }))]) }), 2026);
+    assert.deepEqual(slides.find((s) => s.kind === "binge").episodes, [seventh(1), seventh(2), episode(3), episode(3)]);
   });
 
   rule("history", "it is one row a day, with the merged show's seasons and episodes", () => {

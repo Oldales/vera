@@ -22,7 +22,7 @@
 //     its details say so, else "clean" when one of those does, else "legacy": with 18+ off such a title is left out, though
 //     its days still count. Details of the last kind are looked up for a later answer (parts.metaFetch, why "import", without
 //     waiting for them) and what they say is kept in the store's meta, class:<titleId>. A lookup that failed says nothing.
-//   tombsForLine(line, last) -> rawId[]
+//   tombsForLine(line, last) -> Promise<rawId[]>
 //     The estimated ids a deleted line covers, of any source: the import of its video and of its title (their rawAgain too),
 //     and with last (the title's last line) the old total. Of a split series also every import here that it covers under the
 //     merged show, and the import of the merged show's video. last is then the last line of the whole show, under any of its
@@ -37,7 +37,7 @@ export function createStatsImport(_host, _parts) {
     async imported(_viewer) { return { counted: [], covered: [] }; },
     async remove(_viewer) { return false; },
     async legacyLines(_viewer, _days) { return []; },
-    tombsForLine(_line, _last) { return []; },
+    async tombsForLine(_line, _last) { return []; },
     reset() {},
   };
 }

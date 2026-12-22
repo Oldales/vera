@@ -23817,7 +23817,8 @@ const veraDiaryContract = (() => {
   // Raw ids. There is no parser: title ids hold colons themselves ("kitsu:1").
   const video = (titleId, season, episode) =>
     (season == null || episode == null ? `${titleId}` : `${titleId}:${season}:${episode}`);
-  // Which film or episode a line is of. wireLine can leave its videoId out
+  // Which film or episode a line is of. When wireLine leaves the videoId out, this gives the same one without it, but for
+  // a line whose ids alone are too long
   const videoOf = (line) => line.videoId || video(line.titleId, line.season, line.episode);
   const rawSession = (device, start, titleId, season, episode) => `${device}:${start}:${video(titleId, season, episode)}`;
   const rawImport = (titleId, season, episode) => `import:${video(titleId, season, episode)}`;
@@ -23859,9 +23860,11 @@ const veraDiaryContract = (() => {
   };
 
   // What is sent for a stored line: only wire fields, under the id it was made under, and shortened to fit (cast first,
-  // then directors, genres, videoId, name). null: the line may not leave this device. A deleted line is sent as its
-  // tombstone, whatever the row still holds, unless an opinion that may be sent brought it back; a tombstone goes under the
-  // row's viewer.
+  // then directors, genres, a videoId that the title, season and episode give too, name). An addon's own videoId
+  // ("kitsu:1:5" of season 1) stays: without it the line would be of another episode. Only when the line is too long with
+  // no name at all, which takes ids of the greatest length, does it go too. null: the line may not leave this
+  // device. A deleted line is sent as its tombstone, whatever the row still holds, unless an opinion that may be sent
+  // brought it back; a tombstone goes under the row's viewer.
   const wireLine = (line) => {
     if (line.local) return null;
     const clean = line.adult === "clean";
@@ -23872,12 +23875,19 @@ const veraDiaryContract = (() => {
     if (!gone) out.viewer = line.madeUnder || line.viewer;
     else if (out.opinion === "") out.opinionBy = line.opinionBy || line.device;
     else for (const key of OPINION_FIELDS) delete out[key];
-    for (const key of ["cast", "directors", "genres", "videoId"]) {
+    const plain = out.videoId === video(out.titleId, out.season, out.episode);
+    for (const key of ["cast", "directors", "genres", ...(plain ? ["videoId"] : [])]) {
       if (lineBytes(out) <= NUMBERS.LINE_BYTES) return out;
       delete out[key];
     }
-    while (out.name && lineBytes(out) > NUMBERS.LINE_BYTES) out.name = Array.from(out.name).slice(0, -1).join("");
-    return out;
+    const cut = (row) => {
+      while (row.name && lineBytes(row) > NUMBERS.LINE_BYTES) row.name = Array.from(row.name).slice(0, -1).join("");
+      return row;
+    };
+    const short = cut({ ...out });
+    if (lineBytes(short) <= NUMBERS.LINE_BYTES) return short;
+    delete out.videoId;
+    return cut(out);
   };
 
   // The line that was sent, with the times the Worker gives it. `first`: the serverStart it has for that line already. The
@@ -24105,7 +24115,7 @@ const veraDiaryContract = (() => {
 //     rejected stays while something is still unsent.
 //     local goes: a pulled line shows that a server has it. The delete is unsent then, when the row has one that wins.
 //     name and type are labels, not merged: the session's, else the opinion's; a device takes the pulled ones. cast,
-//     directors, genres and videoId may have been left out to fit LINE_BYTES (wireLine), so a device keeps its own when
+//     directors, genres and a plain videoId may have been left out to fit LINE_BYTES (wireLine), so a device keeps its own when
 //     the pulled session has none.
 //   asOne(viewer, rows, skew) -> line | null
 //     The rows of one id that a device reads as one line of `viewer`, to show and to count. Never stored and never sent:
@@ -24911,7 +24921,7 @@ function createSeriesMergeClient(_host, _parts) {
 //     its details say so, else "clean" when one of those does, else "legacy": with 18+ off such a title is left out, though
 //     its days still count. Details of the last kind are looked up for a later answer (parts.metaFetch, why "import", without
 //     waiting for them) and what they say is kept in the store's meta, class:<titleId>. A lookup that failed says nothing.
-//   tombsForLine(line, last) -> rawId[]
+//   tombsForLine(line, last) -> Promise<rawId[]>
 //     The estimated ids a deleted line covers, of any source: the import of its video and of its title (their rawAgain too),
 //     and with last (the title's last line) the old total. Of a split series also every import here that it covers under the
 //     merged show, and the import of the merged show's video. last is then the last line of the whole show, under any of its
@@ -24926,7 +24936,7 @@ function createStatsImport(_host, _parts) {
     async imported(_viewer) { return { counted: [], covered: [] }; },
     async remove(_viewer) { return false; },
     async legacyLines(_viewer, _days) { return []; },
-    tombsForLine(_line, _last) { return []; },
+    async tombsForLine(_line, _last) { return []; },
     reset() {},
   };
 }
@@ -25036,7 +25046,10 @@ function createStatsStory(_host, _parts) {
 //     dislike, clearLike and clearDislike is ignored ("Not interested" reports a change too).
 //     Written twice with one stamp (one veraDiaryContract.nextStamp over all the rows of both lines): on the title's own row
 //     (rawOpinion), which is the rating that lasts, and on the title's latest line, if there is one, as history. The
-//     title's opinion is the newest over both. Deleting a line never moves its opinion anywhere: the title's row already has it.
+//     title's opinion is the newest over both. A clear also goes on the line that has the title's newest opinion, when that
+//     is newer than the own row's or the own row has none: patchOpinion clears nothing on a row without one, and that like
+//     would stay. Older lines keep theirs, as history. Deleting a line never moves its opinion anywhere: the title's row
+//     already has it.
 //     Both through store.patchOpinion, with the title's id, type and name, and adult when the title's class is known here:
 //     its own row may not be there yet, or be a tombstone. A row that is there keeps its class, so when the title is known
 //     to be 18+ and a row of either line is clean, store.reclassify comes first. A line that was found 18+ lives on under
@@ -25047,9 +25060,10 @@ function createStatsStory(_host, _parts) {
 //     signal has forgotten. Only "tt…" ids can have one.
 //     id is the merged show's for a split series, and the opinion that History shows is the newest over all of its ids
 //     (veraSeriesMerge.idsOf over the diary's). So it is that one the change is compared with, not the one saved under id. A
-//     like or dislike is written on id's own row and the show's latest line. A clear goes to the signal and to the own row
-//     of every id that has an opinion, on that row or on a line, and to the latest line, all with one stamp: on id alone
-//     nothing would be written, and a like made on the split would stay (WatchDiarySpec, clearShow).
+//     like or dislike is written on id's own row and the show's latest line. A clear goes to the signal of every one of its
+//     ids, and in the diary, with one stamp, for every id that has an opinion on the rows that rated clears for it, and on
+//     the show's latest line. On id alone nothing would be written, and a like made on the split would stay, here, on the
+//     split's title page and in For You (WatchDiarySpec, clearShow).
 //   copyOnce(viewer) -> Promise<void>
 //     The first launch: opinions still in the signal go on the titles' own rows, once per viewer (MARKERS.OPINIONS).
 function createStatsOpinions(_host, _parts) {

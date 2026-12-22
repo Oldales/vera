@@ -48,7 +48,7 @@
 //     rejected stays while something is still unsent.
 //     local goes: a pulled line shows that a server has it. The delete is unsent then, when the row has one that wins.
 //     name and type are labels, not merged: the session's, else the opinion's; a device takes the pulled ones. cast,
-//     directors, genres and videoId may have been left out to fit LINE_BYTES (wireLine), so a device keeps its own when
+//     directors, genres and a plain videoId may have been left out to fit LINE_BYTES (wireLine), so a device keeps its own when
 //     the pulled session has none.
 //   asOne(viewer, rows, skew) -> line | null
 //     The rows of one id that a device reads as one line of `viewer`, to show and to count. Never stored and never sent:
