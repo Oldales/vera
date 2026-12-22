@@ -6,6 +6,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import com.notdxbi.dxbi.tv.MainActivity
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.phone.isCanonicalMovieId
 import kotlinx.coroutines.CoroutineScope
@@ -93,7 +94,7 @@ internal object VeraStreamsAhead {
         keep.clear()
     }
 
-    private const val PAGE = "https://web.stremio.com"
+    private val PAGE = MainActivity.STREMIO_ORIGIN
 }
 
 /** The addresses of [video]'s streams, one for every addon that has any for it */

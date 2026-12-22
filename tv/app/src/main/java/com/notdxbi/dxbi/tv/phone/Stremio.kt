@@ -253,6 +253,8 @@ class Stremio(
         val who = viewer.value?.id ?: return
         if (veraBrowsingStarted) session.launchForViewer { refreshMoodRows(); veraForYouAndAfter(who) }
     }
+    /** A profile was deleted: the title pages saved for it go. Everyone's do, and are saved again as they're opened. */
+    suspend fun veraForgetPages() = withContext(Dispatchers.IO) { net.metaKeep?.clear() }
     /** The rows saved for next time, gone from the phone */
     fun veraForgetHomeRows() = cache.edit().remove("x.forYou").remove("x.fresh").remove("x.moods").apply()
     /** [v]'s limits as known now: rows made under others leave Home and the phone. True when they did. */
@@ -278,11 +280,12 @@ class Stremio(
         moodRowsJob?.cancel()
         moodRowsJob = session.launchForViewer {
             val who = viewer.value?.id ?: return@launchForViewer
-            val limits = homeLimits.now(who)
+            val asking = homeLimits.Asking(who)
             if (veraMoodRows.value?.first != who) veraMoodRows.value = null
             for (pass in 0 until 6) {
-                val answer = veraCallForViewer(who, "phone.veraMoodRows") as? JSONObject
-                if (viewer.value?.id != who || !homeLimits.holds(who, limits)) return@launchForViewer
+                val said = asking.ask { veraCallForViewer(who, "phone.veraMoodRows") }
+                if (viewer.value?.id != who || said == null) return@launchForViewer
+                val answer = said.value as? JSONObject
                 if (answer == null) { if (pass < 2) { delay(2000); continue } else break }
                 val rows = answer.optJSONArray("rows") ?: JSONArray()
                 val list = moodRowsFrom(rows)
@@ -533,11 +536,12 @@ class Stremio(
      * or other limits (they're asked again then).
      */
     private suspend fun veraForYouAndAfter(who: String): Boolean {
-        val limits = homeLimits.now(who)
+        val asking = homeLimits.Asking(who)
         var answer: Any? = null
         for (pass in 0 until 36) {
-            answer = veraCallForViewer(who, "phone.forYou")
-            if (viewer.value?.id != who || !homeLimits.holds(who, limits)) return false
+            val said = asking.ask { veraCallForViewer(who, "phone.forYou") }
+            if (viewer.value?.id != who || said == null) return false
+            answer = said.value
             if (answer is JSONObject) break
             delay(1500)
         }
@@ -546,8 +550,9 @@ class Stremio(
             forYou.value = who to row
             saveHomeRow("x.forYou", who, answer.takeIf { row != null })
         }
-        val fresh = veraCallForViewer(who, "phone.veraNewForYou") as? JSONObject
-        if (viewer.value?.id != who || !homeLimits.holds(who, limits)) return false
+        val saidFresh = asking.ask { veraCallForViewer(who, "phone.veraNewForYou") }
+        if (viewer.value?.id != who || saidFresh == null) return false
+        val fresh = saidFresh.value as? JSONObject
         // (no answer isn't an empty one: the row shown stays)
         if (fresh != null || veraFresh.value?.first != who) {
             val row = listRowFrom(fresh)
@@ -1179,14 +1184,27 @@ class Stremio(
                 if (saved != null && current()) {
                     nativeMetaState.value = NativeMetaState(type, id, com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult(Load.Ready, saved, null))
                 }
-                suspend fun changed(res: com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult): Boolean {
+                // (the answer with its pictures repaired can come while the plain one is being saved: it's the last word)
+                var repairedIn = false
+                val saving = kotlinx.coroutines.sync.Mutex()
+                fun show(res: com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult) {
+                    if (openTarget.value?.let { it.type == type && it.id == id } == true) nativeMetaState.value = NativeMetaState(type, id, res)
+                }
+                /** Kept for the next visit. False when it says what the saved page did. */
+                suspend fun keepNew(res: com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult, repaired: Boolean): Boolean {
                     val meta = res.metaJson
                     if (res.state != Load.Ready || meta == null) return saved == null
-                    return withContext(Dispatchers.IO) {
-                        val slim = com.notdxbi.dxbi.tv.phone.net.VeraMetaKeep.slim(meta)
-                        val differs = saved == null || !com.notdxbi.dxbi.tv.phone.net.VeraMetaKeep.same(saved, slim)
-                        if (keep != null && keepWho != null && viewer.value?.id == keepWho) keep.put(keepWho, type, id, slim)
-                        differs
+                    saving.lock()
+                    try {
+                        if (repairedIn && !repaired) return false
+                        return withContext(Dispatchers.IO) {
+                            val slim = com.notdxbi.dxbi.tv.phone.net.VeraMetaKeep.slim(meta)
+                            val differs = saved == null || !com.notdxbi.dxbi.tv.phone.net.VeraMetaKeep.same(saved, slim)
+                            if (keep != null && keepWho != null && viewer.value?.id == keepWho) keep.put(keepWho, type, id, slim)
+                            differs
+                        }
+                    } finally {
+                        saving.unlock()
                     }
                 }
                 val slowJob = launch { delay(10_000); com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes.note("waiting", "title details", veraSince(began)) }
@@ -1206,8 +1224,9 @@ class Stremio(
                         repairAsyncScope = if (saved == null) this else null,
                         onRepaired = { repaired ->
                             if (viewer.value?.id == whoAtOpen && openTarget.value?.let { it.type == type && it.id == id } == true) {
-                                nativeMetaState.value = NativeMetaState(type, id, repaired)
-                                launch { changed(repaired) }
+                                repairedIn = true
+                                show(repaired)
+                                launch { keepNew(repaired, repaired = true) }
                             }
                         },
                     )
@@ -1218,9 +1237,11 @@ class Stremio(
                 if (res.asked && res.state == Load.Err) com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes.note("failed", "title details", veraSince(began))
                 res.metaJson?.takeIf { it.optBoolean(com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.MERGED_NAME_KEY, false) }
                     ?.text("name")?.let { net.seriesMerge.noteParentName(id, it) }
-                if (changed(res) && openTarget.value?.let { it.type == type && it.id == id } == true) {
-                    nativeMetaState.value = NativeMetaState(type, id, res)
-                }
+                // (nothing up yet: shown before it's saved, so a repaired one always comes after it)
+                if (saved == null) {
+                    if (!repairedIn) show(res)
+                    keepNew(res, repaired = false)
+                } else if (keepNew(res, repaired = false)) show(res)
             }
         }
         val args = JSONObject()

@@ -174,19 +174,42 @@ class VeraLogoDeciderTest {
     }
 
     @Test
+    fun theLogoATitleSettledOnIsKeptTwoWeeks() = runBlocking {
+        val d = decider(Source { listOf(white) })
+        assertNull(d.last(context, title))
+        d.settled(context, title, logo)
+        // (the app started anew; and what was decided for that logo is another matter)
+        assertEquals(logo, decider(Source { null }).last(context, title))
+        assertNull(d.known())
+        assertNull(d.last(context, title.copy(id = "tt2")))
+        // the visits after don't make it last longer
+        day += 7 * 86_400_000L
+        d.settled(context, title, logo)
+        day += 7 * 86_400_000L
+        assertEquals(logo, d.last(context, title))
+        day += 1
+        assertNull(d.last(context, title))
+        // another one (the first is gone from its server) takes its place, and all go with the account
+        d.settled(context, title, white)
+        assertEquals(white, d.last(context, title))
+        d.forget()
+        assertNull(d.last(context, title))
+    }
+
+    @Test
     fun theOldestMakeRoom() = runBlocking {
-        for (i in 0 until 240) stored["movie:old$i:x"] = VeraLogoChoice(VeraLogoLook.Painted).saved(i.toLong())
+        for (i in 0 until 480) stored["movie:old$i:x"] = VeraLogoChoice(VeraLogoLook.Painted).saved(i.toLong())
         decider(Source { listOf(white) }).choose()
-        assertTrue(stored.size < 240)
+        assertTrue(stored.size < 480)
         assertTrue("movie:tt1:$logo" in stored)
-        assertTrue("movie:old239:x" in stored)
+        assertTrue("movie:old479:x" in stored)
         assertTrue("movie:old0:x" !in stored)
     }
 
     @Test
     fun anExpiredChoiceMadeAgainIsNotAmongTheOldest() = runBlocking {
         stored["movie:tt1:$logo"] = painted.saved(0)
-        for (i in 1..240) stored["movie:old$i:x"] = painted.saved(day + i)
+        for (i in 1..480) stored["movie:old$i:x"] = painted.saved(day + i)
         day += 14 * 86_400_000L
         val d = decider(Source { listOf(white) })
         assertNull(d.known())

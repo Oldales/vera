@@ -44,8 +44,8 @@ internal object VeraTitleInk : VeraLogoDecider(VeraLogoPictures)
 /**
  * Decides on a dark logo (VeraTitleInkRules.kt has the rules): one of the title's logos on TMDB that is white already,
  * else the logo itself: as it is, painted, or the title in words. Decided while the title's card is on screen
- * (VeraTitlePrefetch.kt) or as its page opens, and kept two weeks, so the page opens with it. Nothing here is the
- * viewer's.
+ * (VeraTitlePrefetch.kt) or as its page opens, and kept two weeks, so the page opens with it. Also which logo a title's
+ * page settled on, for the visits after. It goes with the account (PhoneUiSessionAdapter).
  */
 internal open class VeraLogoDecider(
     private val source: VeraLogoSource,
@@ -77,7 +77,19 @@ internal open class VeraLogoDecider(
 
     private fun key(t: Title, logo: String) = "${t.type}:${t.id}:$logo"
 
-    /** A TMDB key changed: so may the logos it finds */
+    /** The logo [t]'s page settled on in the last two weeks: the same one on every visit, whichever card opens it */
+    fun last(context: Context, t: Title): String? {
+        val (at, logo) = runCatching { file(context).getString(key(t, ""), null) }.getOrNull()?.split('|', limit = 2)
+            ?.takeIf { it.size == 2 } ?: return null
+        return logo.takeIf { clock() - (at.toLongOrNull() ?: 0L) in 0..TTL_MS }
+    }
+
+    /** [t]'s page settled on [logo]. Its two weeks start with the first visit, so a new logo gets its turn after them. */
+    fun settled(context: Context, t: Title, logo: String) {
+        if (last(context, t) != logo) runCatching { write(context, key(t, ""), "${clock()}|$logo") }
+    }
+
+    /** A TMDB key changed: so may the logos it finds. Another account: its titles aren't this one's */
     fun forget() = synchronized(lock) {
         generation++
         running.clear()
@@ -107,17 +119,19 @@ internal open class VeraLogoDecider(
 
     private fun save(context: Context, k: String, choice: VeraLogoChoice) {
         known[k] = Known(choice, Long.MAX_VALUE)
-        runCatching {
-            val f = file(context)
-            val e = f.edit().putString(k, choice.saved(clock()))
-            // (its old line, if it has one, isn't in the way of the new)
-            val all = f.all - k
-            if (all.size >= MAX) all.entries
-                .sortedBy { (it.value as? String)?.substringBefore('|')?.toLongOrNull() ?: 0L }
-                .take(all.size - MAX + MAX / 6)
-                .forEach { e.remove(it.key) }
-            e.apply()
-        }
+        runCatching { write(context, k, choice.saved(clock())) }
+    }
+
+    private fun write(context: Context, k: String, line: String) {
+        val f = file(context)
+        val e = f.edit().putString(k, line)
+        // (its old line, if it has one, isn't in the way of the new)
+        val all = f.all - k
+        if (all.size >= MAX) all.entries
+            .sortedBy { (it.value as? String)?.substringBefore('|')?.toLongOrNull() ?: 0L }
+            .take(all.size - MAX + MAX / 6)
+            .forEach { e.remove(it.key) }
+        e.apply()
     }
 
     override suspend fun ink(bitmap: Bitmap): VeraLogoInk? = source.ink(bitmap)
@@ -176,7 +190,7 @@ internal open class VeraLogoDecider(
 
     private companion object {
         const val FILE = "vera-title-ink"
-        const val MAX = 240
+        const val MAX = 480
         const val TTL_MS = 14L * 86_400_000L
 
         /** How long a choice made without seeing every logo stands (no TMDB answer, a picture that didn't load) */

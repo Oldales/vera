@@ -56,6 +56,9 @@ internal class VeraPageLogo(
     /** Loaded and settled; until then the title stands in words */
     val ready: Boolean get() = url != null && loaded == url && (ink != null || readable)
 
+    /** [logo] is the page's: it shows, or it was seen and the title reads better in words */
+    val settled: Boolean get() = logo != null && (ready || url == null)
+
     /**
      * The title stands in words: at once when there is surely no logo ([settled]: the page knows all it will), else
      * only while the logo takes long ([late]), and then until it's [drawn]
@@ -110,7 +113,8 @@ internal class VeraPageLogos(
     /**
      * The logos to try, best first: the card's, the one of [about] (which has the textless poster too), then the
      * details' own ([loaded]), which waits until About has [answered]. Whichever came first used to win, so a title
-     * could change its logo from one visit to the next (`offer` in TitleLogoSpec.lean).
+     * could change its logo from one visit to the next (`offer` in TitleLogoSpec.lean). The one it settled on last time
+     * goes before them all ([rememberVeraPageLogo]): one card brings a logo and the next doesn't.
      */
     fun offer(about: String?, answered: Boolean, loaded: String?): List<String?> =
         listOf(card, about, loaded.takeIf { answered })
@@ -129,11 +133,13 @@ internal class VeraPageLogos(
 @Composable
 internal fun rememberVeraPageLogo(logos: VeraPageLogos, title: Title, offered: List<String?>): VeraPageLogo {
     val context = LocalContext.current
-    val logo = logos.next(offered)
+    val last = remember(logos) { VeraTitleInk.last(context, title) }
+    val logo = logos.next(listOf(last) + offered)
     val page = remember(logos, logo) {
         logos.page(logo) { VeraPageLogo(title, logo, logo?.let { VeraTitleInk.known(context, title, it) }) }
     }
     SideEffect { logos.show(page) }
     LaunchedEffect(page, page.undecided) { page.decide(context) }
+    LaunchedEffect(page, page.settled) { if (page.settled && logo != null) VeraTitleInk.settled(context, title, logo) }
     return page
 }

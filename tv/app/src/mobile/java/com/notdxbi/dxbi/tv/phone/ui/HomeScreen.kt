@@ -140,7 +140,7 @@ fun HomeScreen(
     val allRows by stremio.allRows.collectAsState()
     val veraRefreshing by stremio.veraRefreshing.collectAsState()
     val veraPullState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
-    val airing by stremio.airing.collectAsState()
+    val veraAiring by stremio.airing.collectAsState()
     // Vera: the hold menu (VeraHoldMenu.kt): the poster or Continue Watching card held, and the titles just marked
     // Not interested ("type:id"), gone from the rows at once
     var veraHeld by remember { mutableStateOf<VeraHomeHeld?>(null) }
@@ -188,9 +188,10 @@ fun HomeScreen(
     }
     val veraPulled by stremio.veraPulled.collectAsState()
     val veraTurn by stremio.veraHomeTurn.collectAsState()
-    val orderedHome = remember(veraWanted, veraResting, veraRules, viewer?.kids, veraPulled, veraTurn) {
-        veraQuiet.rows(veraWanted, Triple(who, filter, veraTurn), veraPulled, viewer?.kids == true, veraRules?.takeIf { it.viewerId == who }, homeLayout, list)
+    val orderedHome = remember(veraWanted, veraAiring, veraResting, veraRules, viewer?.kids, veraPulled, veraTurn) {
+        veraQuiet.rows(veraWanted, veraAiring, Triple(who, filter, veraTurn), veraPulled, viewer?.kids == true, veraRules?.takeIf { it.viewerId == who }, homeLayout, list)
     }
+    val airing = veraQuiet.airing
     androidx.compose.runtime.SideEffect { veraQuiet.note() }
     val veraResume = resume.isNotEmpty()
     // Vera (main quest phase 1, audit #12): "Couldn't reach your addons" instead of loading rows forever, when every
@@ -344,7 +345,7 @@ fun HomeScreen(
                 )
             }
 
-            if (!veraFailing && filter == HomeFilter.All && airing.isNotEmpty()) item(key = "airing", contentType = "airing") { AiringRow(airing) { onOpen(Title(it.id, "series", it.name)) } }
+            if (!veraFailing && filter == HomeFilter.All && airing.isNotEmpty()) item(key = VeraQuietHome.AIRING, contentType = "airing") { AiringRow(airing) { onOpen(Title(it.id, "series", it.name)) } }
 
             // Vera (REV 84): unified ordered Home rows (Films/Series/New for you, pinned Moods, and addon catalogs)
             if (!veraFailing && orderedHome.isEmpty()) {
@@ -421,7 +422,7 @@ fun HomeScreen(
             }
 
             // Vera (main quest phase 1, frame 7): the last thing on Home is the way into Customise Home
-            if (!veraFailing && orderedHome.isNotEmpty()) item(key = "editHome", contentType = "editHome") { VeraEditHomeEnd { veraGate(onEditHome) } }
+            if (!veraFailing && orderedHome.isNotEmpty()) item(key = VeraQuietHome.EDIT, contentType = "editHome") { VeraEditHomeEnd { veraGate(onEditHome) } }
         }
         }
         }

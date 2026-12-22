@@ -13,8 +13,25 @@ internal class VeraHomeLimits {
     /** The limits [who]'s rows are made under now; null while they aren't known */
     @Synchronized fun now(who: String): String? = of?.takeIf { it.first == who }?.second
 
-    /** An answer asked for under [asked] may still be shown to [who] */
-    fun holds(who: String, asked: String?): Boolean = asked == null || now(who) == asked
+    /** An answer asked for under [asked] may still be shown to [who]: one from before they were known may not */
+    fun holds(who: String, asked: String?): Boolean = now(who) == asked
+
+    class Answer<T>(val value: T)
+
+    /** One round of asking for [who]'s rows. It ends when known limits change: the rows are asked for anew then. */
+    inner class Asking(private val who: String) {
+        private var under = now(who)
+
+        /** What [call] says under the limits known now; asked again when they became known meanwhile. Null: over. */
+        suspend fun <T> ask(call: suspend () -> T): Answer<T>? {
+            while (true) {
+                if (under == null) under = now(who)
+                val answer = call()
+                if (holds(who, under)) return Answer(answer)
+                if (under != null) return null
+            }
+        }
+    }
 
     /** [who]'s rows saved under [limits] may be shown: nothing else is known yet, or it says the same */
     @Synchronized fun take(who: String, limits: String): Boolean {

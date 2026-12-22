@@ -70,5 +70,6 @@ internal object PhoneUiSessionAdapter {
         registry.registerKeyChangeCleanup("VeraHeroPick") { VeraHeroPick.clear() }
         registry.registerKeyChangeCleanup("VeraBillboard") { VeraBillboard.clearLogoPicks() }
         registry.registerKeyChangeCleanup("VeraTitleInk") { VeraTitleInk.forget() }
+        registry.registerAccountCleanup("VeraTitleInk") { VeraTitleInk.forget() }
     }
 }

@@ -148,6 +148,33 @@ theorem pulled_shows_newest (shown last : List Row) (visible : List Nat) (pinned
   | nil => simp [answers, no_visible_takes_all]
   | cons a t ih => simpa [answers] using ih _
 
+/-! ### Airing This Week
+
+It has a place of its own between Continue Watching and the rows. `between`: something above that place and a row with
+titles below it are both on screen, so putting it in would push that row down. `veraAiringPlace` mirrors `place`. -/
+
+/-- Airing coming or going waits while that would move what is on screen; its own titles are always the newest. -/
+def place {α : Type} (shown wanted : List α) (onScreen between : Bool) : List α :=
+  if (shown.isEmpty && between) || (wanted.isEmpty && onScreen) then shown else wanted
+
+/-- It isn't put in above a row being looked at. -/
+theorem place_not_put_in {α : Type} (wanted : List α) (o : Bool) : place [] wanted o true = [] := by
+  simp [place]
+
+/-- It isn't taken away while it's on screen. -/
+theorem place_not_taken {α : Type} (shown wanted : List α) (b : Bool) (h : shown ≠ []) :
+    place shown wanted true b ≠ [] := by
+  unfold place
+  split
+  · exact h
+  · rename_i hc
+    intro hw
+    simp [hw] at hc
+
+/-- With neither on screen (also: Home takes everything whole) it's exactly the new answer. -/
+theorem place_takes_new {α : Type} (shown wanted : List α) : place shown wanted false false = wanted := by
+  simp [place]
+
 /-! ### Rows made under other limits
 
 A profile's limits (kids or not, 18+ on or not) are a number here. Rows saved last time carry the limits they were
@@ -159,6 +186,15 @@ def seen (made now : Nat) (rows : List Row) : List Row := if made = now then row
 /-- Home's update when the limits are known: a change takes the new rows whole. -/
 def limited (made now : Nat) (shown wanted : List Row) (visible : List Nat) (pinned : Bool) : List Row :=
   settle shown wanted (if made = now then visible else []) pinned
+
+/-- An answer counts only when the limits after it are the ones it was asked for under (`none`: not known yet), so one
+asked for before they were known is asked for again. `VeraHomeLimits.Asking` mirrors it. -/
+def counts (asked after : Option Nat) : Bool := asked == after
+
+theorem unknown_then_known_asks_again (l : Nat) : counts none (some l) = false := rfl
+
+theorem counted_is_current (asked after : Option Nat) (h : counts asked after = true) : asked = after := by
+  simpa [counts] using h
 
 /-- The same limits as last time: the saved rows stay. -/
 theorem same_limits_keep (l : Nat) (rows : List Row) : seen l l rows = rows := by simp [seen]

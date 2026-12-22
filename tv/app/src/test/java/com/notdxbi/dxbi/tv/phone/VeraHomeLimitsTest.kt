@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.phone
 
 import com.notdxbi.dxbi.tv.phone.net.RulesSnapshot
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -48,8 +49,29 @@ class VeraHomeLimitsTest {
         assertTrue(l.holds("a", asked))
         l.seen("a", "grown")
         assertFalse(l.holds("a", asked))
-        // (asked before anything was known: the page went by its own rules)
-        assertTrue(l.holds("a", null))
+    }
+
+    @Test fun anAnswerAskedForBeforeTheLimitsWereKnownIsAskedForAgain() = runBlocking {
+        val l = VeraHomeLimits()
+        var asked = 0
+        val said = l.Asking("a").ask { if (++asked == 1) { l.seen("a", "grown"); "adult rows" } else "rows" }
+        assertEquals(2, asked)
+        assertEquals("rows", said?.value)
+        // (still not known: the page went by its own rules)
+        assertEquals("early", VeraHomeLimits().Asking("a").ask { "early" }?.value)
+    }
+
+    @Test fun aRoundOfAskingEndsWhenTheLimitsChange() = runBlocking {
+        val l = VeraHomeLimits()
+        l.seen("a", "18+")
+        val round = l.Asking("a")
+        assertEquals("one", round.ask { "one" }?.value)
+        // (between two calls, then during one: Home asks anew itself)
+        l.seen("a", "grown")
+        assertNull(round.ask { "two" })
+        assertNull(l.Asking("a").ask { l.seen("a", VeraHomeLimits.KIDS); "three" })
+        // no answer isn't the same as over
+        assertNull(l.Asking("a").ask<String?> { null }!!.value)
     }
 
     @Test fun anotherProfileIsNoChange() {

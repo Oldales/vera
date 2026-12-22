@@ -62,26 +62,31 @@ theorem without_white (e p : Bool) : look true false e p ≠ .white := by
 /-! ## Which logo the page takes
 
 A title can have a logo from the tapped card, from About and from its details, and the last
-two arrive in either order. `VeraPageLogos.offer` mirrors `offer`. -/
+two arrive in either order. A title's page shown before starts with the logo it settled on then
+(`last`), whatever card opened it. `VeraPageLogos.offer` and `next` mirror `offer`. -/
 
 /-- The logo taken so far: the details' own waits until About has answered. -/
-def offer {α : Type} (card about : Option α) (answered : Bool) (loaded : Option α) : Option α :=
-  card <|> about <|> (if answered then loaded else none)
+def offer {α : Type} (last card about : Option α) (answered : Bool) (loaded : Option α) : Option α :=
+  last <|> card <|> about <|> (if answered then loaded else none)
+
+/-- Every later visit takes the logo of the one before, from whichever card and in whatever order. -/
+theorem same_next_visit {α : Type} (x : α) (c a l : Option α) (s : Bool) :
+    offer (some x) c a s l = some x := by simp [offer]
 
 /-- A logo taken before About's answer is in (it holds nothing yet) is the one the whole
 page ends with: what is on screen is never the wrong one. -/
-theorem early_is_final {α : Type} (card about l l' : Option α) (x : α)
-    (h : offer card none false l = some x) : offer card about true l' = some x := by
-  cases card <;> simp_all [offer]
+theorem early_is_final {α : Type} (last card about l l' : Option α) (x : α)
+    (h : offer last card none false l = some x) : offer last card about true l' = some x := by
+  cases last <;> cases card <;> simp_all [offer]
 
 /-- With About's logo in hand the details' own can't change it, come before or after. -/
-theorem order_free {α : Type} (card : Option α) (a : α) (l l' : Option α) (s s' : Bool) :
-    offer card (some a) s l = offer card (some a) s' l' := by
-  cases card <;> simp [offer]
+theorem order_free {α : Type} (last card : Option α) (a : α) (l l' : Option α) (s s' : Bool) :
+    offer last card (some a) s l = offer last card (some a) s' l' := by
+  cases last <;> cases card <;> simp [offer]
 
 /-- Once both have answered, a title with any logo shows one. -/
-theorem none_lost {α : Type} (card about loaded : Option α)
-    (h : offer card about true loaded = none) : card = none ∧ about = none ∧ loaded = none := by
-  cases card <;> cases about <;> cases loaded <;> simp_all [offer]
+theorem none_lost {α : Type} (last card about loaded : Option α)
+    (h : offer last card about true loaded = none) : card = none ∧ about = none ∧ loaded = none := by
+  cases last <;> cases card <;> cases about <;> cases loaded <;> simp_all [offer]
 
 end TitleLogo

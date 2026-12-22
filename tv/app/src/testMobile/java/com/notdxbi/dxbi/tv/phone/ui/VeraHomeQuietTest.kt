@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.phone.ui
 import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.veraMoodRowsSoFar
+import com.notdxbi.dxbi.tv.phone.ui.home.veraAiringPlace
 import com.notdxbi.dxbi.tv.phone.ui.home.veraReorderHome
 import com.notdxbi.dxbi.tv.phone.ui.home.veraSettleHome
 import org.json.JSONObject
@@ -78,6 +79,18 @@ class VeraHomeQuietTest {
             assertEquals("the rows on screen stay, together", stay, out.subList(at, at + stay.size))
             if (pinned) assertEquals(0, at)
         }
+    }
+
+    @Test fun airingComesAndGoesOnlyWhereNothingMoves() {
+        val new = listOf("a")
+        // not put in above a row looked at; anywhere else at once
+        assertEquals(emptyList<String>(), veraAiringPlace(emptyList(), new, onScreen = false, between = true))
+        assertEquals(new, veraAiringPlace(emptyList(), new, onScreen = false, between = false))
+        // not taken away on screen; off it, it is
+        assertEquals(new, veraAiringPlace(new, emptyList(), onScreen = true, between = true))
+        assertEquals(emptyList<String>(), veraAiringPlace(new, emptyList(), onScreen = false, between = true))
+        // its own titles are the newest
+        assertEquals(listOf("b"), veraAiringPlace(new, listOf("b"), onScreen = true, between = true))
     }
 
     @Test fun aRowMovedByTheViewerMovesAtOnceWithItsTitles() {

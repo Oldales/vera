@@ -207,6 +207,28 @@ class VeraPageLogoTest {
     }
 
     @Test
+    fun aPageSettlesOnALogoItHasSeen() {
+        val p = page(null)
+        assertFalse(p.settled)
+        p.onLoaded(own, null)
+        assertTrue(p.settled)
+        assertTrue(page(VeraLogoChoice(VeraLogoLook.Written)).settled)
+        // still being decided on, or no logo at all
+        assertFalse(page(null).apply { onLoaded(own, picture) }.settled)
+        assertFalse(page(null, null).settled)
+    }
+
+    @Test
+    fun theLogoOfTheLastVisitComesBeforeTheCards() {
+        val other = "https://x/other.png"
+        val card = VeraPageLogos(other)
+        assertEquals(own, card.next(listOf(own) + card.offer(white, true, null)))
+        // (it doesn't load any more)
+        card.failed += own
+        assertEquals(other, card.next(listOf(own) + card.offer(white, true, null)))
+    }
+
+    @Test
     fun aPageBuiltAnewKeepsTheLogoOnScreen() {
         val held = VeraPageLogos()
         val other = "https://x/other.png"

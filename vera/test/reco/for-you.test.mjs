@@ -1087,7 +1087,7 @@ test('Android Settings → AI & API keys lists OpenRouter key and model (Default
   assert.ok(summaryFn.includes('s.key == "veraAiModel" -> typed.ifEmpty { "Default" }'), 'model id shown under its name with Default fallback when blank');
   assert.ok(/s\.key in SECRET -> when \{\s+typed\.isNotEmpty\(\) -> "Added"/.test(summaryFn) && !/s\.key in SECRET[\s\S]{0,250}\$typed/.test(summaryFn) && /(?:private|internal) val SECRET = setOf\([^)]*"veraOpenRouterKey"/.test(settingsKt), 'API key stays hidden: Added / Not added');
   const stremioKt = readFileSync(androidKtPath('Stremio.kt'), 'utf8');
-  assert.ok(stremioKt.includes('for (pass in 0 until 36) {\n            answer = veraCallForViewer(who, "phone.forYou")'), 'Android phone polls long enough for TMDB + OpenRouter rebuild');
+  assert.ok(stremioKt.includes('for (pass in 0 until 36) {\n            val said = asking.ask { veraCallForViewer(who, "phone.forYou") }'), 'Android phone polls long enough for TMDB + OpenRouter rebuild');
   assert.ok(stremioKt.includes('fun veraNoteSeen(') && stremioKt.includes('fun veraNoteDwell('), 'Stremio exposes impression and dwell bridge helpers');
   assert.ok(stremioKt.includes('veraSeenPending') && stremioKt.includes('optBoolean("ok") == true'), 'veraNoteSeen commits 2h debounce only after bridge confirmation');
   const compKt = readFileSync(androidKtPath('ui/Components.kt'), 'utf8');

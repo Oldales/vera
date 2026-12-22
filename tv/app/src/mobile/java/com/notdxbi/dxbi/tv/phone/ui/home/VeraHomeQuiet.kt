@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.phone.ui.home
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import com.notdxbi.dxbi.tv.phone.Airing
 import com.notdxbi.dxbi.tv.phone.HomeLayout
 import com.notdxbi.dxbi.tv.phone.Load
 import com.notdxbi.dxbi.tv.phone.Title
@@ -33,6 +34,13 @@ internal fun <T> veraSettleHome(
     return before + stay + rest.drop(before.size).filter { keyOf(it) !in stayKeys }
 }
 
+/**
+ * Airing This Week's titles: it isn't put in above a row being looked at ([between]: something above its place and a row
+ * with titles are both on screen), nor taken away while it's [onScreen]. `place` in vera/proofs/HomeQuietSpec.lean.
+ */
+internal fun <T> veraAiringPlace(shown: List<T>, wanted: List<T>, onScreen: Boolean, between: Boolean): List<T> =
+    if ((shown.isEmpty() && between) || (wanted.isEmpty() && onScreen)) shown else wanted
+
 /** The order the viewer just asked for (a row moved or hidden), with the rows on screen keeping their titles */
 internal fun <T> veraReorderHome(shown: List<T>, wanted: List<T>, visible: Set<Any>, keyOf: (T) -> Any, filled: (T) -> Boolean): List<T> {
     val held = shown.filter { keyOf(it) in visible && filled(it) }.associateBy(keyOf)
@@ -49,6 +57,11 @@ internal class VeraQuietHome {
     private var shown: List<VeraHomeEntry> = emptyList()
     private var asked: List<VeraHomeEntry> = emptyList()
     private var visit: Any? = null
+
+    /** Airing This Week as shown, settled with the rows by [rows] */
+    var airing: List<Airing> = emptyList()
+        private set
+    private var airingAsked: List<Airing> = emptyList()
     private var wasPulled = false
     private var limits: Pair<Int, Boolean>? = null
     private var mine: HomeLayout? = null
@@ -60,7 +73,7 @@ internal class VeraQuietHome {
      * [visit]: whose Home, its filter and its limits (Stremio.veraHomeTurn): any change takes the new rows whole. [pulled]: the viewer pulled to refresh
      * and answers are still coming: every one is taken whole, and so is the last.
      */
-    fun rows(wanted: List<VeraHomeEntry>, visit: Any?, pulled: Boolean, kids: Boolean, rules: RulesSnapshot?, layout: HomeLayout, list: LazyListState): List<VeraHomeEntry> {
+    fun rows(wanted: List<VeraHomeEntry>, airing: List<Airing>, visit: Any?, pulled: Boolean, kids: Boolean, rules: RulesSnapshot?, layout: HomeLayout, list: LazyListState): List<VeraHomeEntry> {
         val now = rules?.let { it.kidsAge to it.adultContent }
         val limitsChanged = limits != null && now != null && now != limits
         if (now != null) limits = now
@@ -70,12 +83,18 @@ internal class VeraQuietHome {
         val moved = mine != null && mine == layout
         if (moved) mine = null
         val keys: Set<Any> = if (whole) emptySet() else Snapshot.withoutReadObservation { list.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key } }
+        val held = shown.filter { filled(it) }.mapTo(HashSet<Any>()) { it.itemKey }
+        this.airing = veraAiringPlace(
+            this.airing, airing, onScreen = AIRING in keys,
+            between = keys.any { it in held } && keys.any { k -> k != AIRING && k != EDIT && shown.none { it.itemKey == k } },
+        )
+        airingAsked = airing
         val next = when {
             whole -> wanted
             moved -> veraReorderHome(shown, wanted, keys, { it.itemKey }, ::filled)
             else -> {
                 val rowKeys = shown.mapTo(HashSet<Any>()) { it.itemKey }
-                veraSettleHome(shown, wanted, keys, keys.any { it !in rowKeys && it != "editHome" }, { it.itemKey }, ::filled)
+                veraSettleHome(shown, wanted, keys, keys.any { it !in rowKeys && it != EDIT }, { it.itemKey }, ::filled)
             }
         }
         // (a row held on screen keeps its titles, with what the viewer did to them since: watched, in the Library)
@@ -93,7 +112,7 @@ internal class VeraQuietHome {
 
     /** After a composition: whether anything newer is still waiting */
     fun note() {
-        waiting.value = shown.size != asked.size || shown.indices.any { shown[it] !== asked[it] && !same(shown[it], asked[it]) }
+        waiting.value = airing != airingAsked || shown.size != asked.size || shown.indices.any { shown[it] !== asked[it] && !same(shown[it], asked[it]) }
     }
 
     private fun marked(held: VeraHomeEntry, new: VeraHomeEntry): VeraHomeEntry {
@@ -110,6 +129,12 @@ internal class VeraQuietHome {
             held is VeraHomeEntry.Catalog && new is VeraHomeEntry.Catalog -> VeraHomeEntry.Catalog(held.row.copy(discover = new.row.discover ?: held.row.discover, items = marks(held.row.items, new.row.items)))
             else -> held
         }
+    }
+
+    companion object {
+        /** Airing This Week's place in Home's list, and the Customise Home line at its end */
+        const val AIRING = "airing"
+        const val EDIT = "editHome"
     }
 
     private fun filled(e: VeraHomeEntry) = e !is VeraHomeEntry.Catalog || e.row.state == Load.Ready
