@@ -97,6 +97,9 @@ describe("the diary's line", () => {
     assert.equal(check({ ...back, adult: "legacy", local: true }, {}), "ok", "or one whose opinion came back and may not be sent");
     assert.equal(check({ ...back, local: true }, {}), REJECT.BAD, "a clean one is sent");
     assert.equal(contract.validateLine({ ...gone, local: false }).ok, false);
+    assert.equal(check({ unheard: true }, {}), "ok", "a pair that a merge here made");
+    assert.equal(check({ unheard: false }, {}), REJECT.BAD);
+    assert.equal("unheard" in contract.wireLine({ ...LINE, unheard: true, unsent: ["session"] }), false);
     // The delete below an opinion that stays here is still sent, and says nothing about the opinion
     assert.deepEqual(contract.wireLine({ ...LINE, ...back, adult: "adult" }), { id: LINE.id, viewer: "main", deletedAt: T });
     const wire = contract.wireLine({ ...LINE, rawId: "r", unsent: ["session"], classPending: true, streamStubs: [{ text: "s" }], rejected: "x", seq: 1, serverStart: 5, serverEnd: 6 });
@@ -293,6 +296,18 @@ describe("the diary's line", () => {
     // This device's own writes go by its own stamps alone: this one is the later of the two, whatever the guess says
     assert.deepEqual(after(mine, { ...LINE, opinion: "dislike", opinionAt: T + 1, serverOpinionAt: T + 900 }),
       [undefined, undefined, undefined]);
+  });
+
+  test("a serverStart of 0 is none", () => {
+    const { settled, stamped } = contract;
+    const how = { device: "ab12", skew: 0 };
+    assert.equal(settled({ ...LINE, serverStart: 0, unsent: ["session"] }, { ...LINE, serverStart: 7 }, how).serverStart, 7);
+    assert.equal(settled({ ...LINE, serverStart: 7, unsent: ["session"] }, { ...LINE, serverStart: 0 }, how).serverStart, 7);
+    assert.equal(settled({ ...LINE, serverStart: 7, unsent: ["session"] }, { ...LINE, serverStart: 9 }, how).serverStart, 7, "the first one stays");
+    assert.equal("serverStart" in settled({ ...LINE, unsent: ["session"] }, { ...LINE, serverStart: 0 }, how), false);
+    const at = { sentAt: T + 50, now: T };
+    assert.equal(stamped({ ...LINE, serverStart: 0 }, at).serverStart, LINE.start - 50, "turned, as if it had none");
+    assert.equal(stamped({ ...LINE, serverStart: 7 }, at).serverStart, 7);
   });
 
   test("the numbers the plan settles", () => {

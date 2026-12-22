@@ -14,7 +14,9 @@
 //                                                 the same ids, { viewers, serverAt }, queued right after it
 //                                                 When a rekeyViewer from here is answered the cursor goes back to 0: two
 //                                                 rows were made one here, maybe before a Delete all of one id was heard
-//                                                 of, and the Worker's may be the other one, with a seq already passed
+//                                                 of, and the Worker's may be the other one, with a seq already passed, or
+//                                                 it has neither (store.js, apply: unheard). The same transaction takes the
+//                                                 operation off the queue and puts the cursor back
 //                                                 why: "start" | "video-end" | "timer" | "page" | "sync-on" | "server"
 //                                                 At most one upload every UPLOAD_EVERY_MS, except on "video-end"
 //   marker(viewer, name, device?) -> Promise<number>

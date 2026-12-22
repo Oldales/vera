@@ -19,6 +19,8 @@
   12. Filters come before counting.
   13. Upload queue: answers other than 2xx, refused lines, Cloud sync turned back on.
   14. The 18+ class of two copies that meet.
+  15. A delete that stays on the device (`local`): never one of a line that the server is known to have.
+  16. Two rows that a merge makes one, when the device hasn't heard every Delete all (`wiped`, `unheard`).
 
   Ids, titles, videos, viewers and devices are numbers here; the JS compares strings the same way (one total order).
 
@@ -681,6 +683,24 @@ theorem accepted_start_stays (wiped f now sentAt start : Int) : placed wiped (so
 
 theorem set_back_clock_is_covered (wiped now sentAt start : Int) (h : sentAt < start) :
     placed wiped none now sentAt start ≤ wiped := by simp only [placed, h, ite_true]; omega
+
+/-- The `serverStart` of two copies that meet. 0 (an opinion that never had a session) is none; else the server's, and of two
+    rows of the device the earlier. -/
+def firstStart (pulled : Bool) (mine theirs : Nat) : Nat :=
+  if theirs = 0 then mine else if mine = 0 || pulled then theirs else min mine theirs
+
+/-- A rating without a session never takes a start away, on either side. -/
+theorem no_start_takes_nothing (pulled : Bool) (s : Nat) : firstStart pulled s 0 = s ∧ firstStart pulled 0 s = s := by
+  unfold firstStart; constructor
+  · simp
+  · by_cases h : s = 0 <;> simp [h]
+
+theorem firstStart_comm (a b : Nat) : firstStart false a b = firstStart false b a := by
+  unfold firstStart
+  by_cases ha : a = 0 <;> by_cases hb : b = 0 <;> simp [ha, hb, Nat.min_comm]
+
+/-- Taking the pulled one whatever it is would: the session's start is gone, and a late Delete all covers nothing. -/
+example : firstStart true 500 0 = 500 ∧ (0 : Nat) ≠ 500 := by decide
 
 /-- What a device compares with a pulled copy: only the parts the server hasn't accepted yet. `x` is a part it accepted, `s`
     the server's register right after, `t` whatever came later: the full join is the server's own copy. -/
@@ -1709,5 +1729,165 @@ theorem joinClass_comm (a b : Option Class) : joinClass a b = joinClass b a := b
 
 theorem joinClass_assoc (a b c : Option Class) : joinClass (joinClass a b) c = joinClass a (joinClass b c) := by
   rcases a with _ | (_ | _ | _) <;> rcases b with _ | (_ | _ | _) <;> rcases c with _ | (_ | _ | _) <;> rfl
+
+-- ---------------------------------------------------------------------------
+-- 15. A delete that stays on the device
+-- ---------------------------------------------------------------------------
+
+/-- A row as far as `local` goes. `seq`: the server gave it one. `told`: this device has heard that the present server holds
+    the line (a pull brought it, or an answer accepted it). -/
+structure Copy where
+  seq : Bool
+  clean : Bool
+  gone : Bool
+  loc : Bool
+  told : Bool
+  deriving DecidableEq, Repr
+
+/-- A server can have this one: it has a `seq`, it may be sent, or its delete is one that is sent. -/
+def reachable (r : Copy) : Bool := r.seq || r.clean || (r.gone && !r.loc)
+
+/-- The row of an id when the line `by_` is deleted (itself, or the line whose delete covers this id). -/
+def remove (by_ r : Copy) : Copy := { r with clean := false, gone := true, loc := !reachable by_ && !reachable r }
+
+/-- Two rows of the device that become one. -/
+def meet (a b : Copy) : Copy where
+  seq := a.seq || b.seq
+  clean := a.clean && b.clean
+  gone := a.gone || b.gone
+  loc := (a.gone || b.gone) && !reachable a && !reachable b
+  told := a.told || b.told
+
+/-- What happens to a row. -/
+inductive Change
+  | hear                 -- accepted, or pulled
+  | write                -- played or rated: nothing here changes
+  | delete (by_ : Copy)
+  | join (other : Copy)
+  | adult                -- not clean after all (reclassify): the old id's row
+  | clean                -- clean after all
+  | newServer            -- the `seq` goes, and everything is pulled again
+
+def change (r : Copy) : Change → Copy
+  | .hear => { r with seq := true, told := true, loc := false }
+  | .write => r
+  | .delete by_ => remove by_ r
+  | .join other => meet r other
+  | .adult => if r.clean || r.seq then remove r r else r
+  | .clean => { r with clean := true, loc := false }
+  | .newServer => { r with seq := false, told := false }
+
+/-- A row that the server is known to have has its `seq`, and its delete is one that is sent. -/
+def Sent (r : Copy) : Prop := r.told = true → r.seq = true ∧ r.loc = false
+
+theorem change_keeps_sent (r : Copy) (c : Change) (h : Sent r) (hj : ∀ o, c = .join o → Sent o) : Sent (change r c) := by
+  cases c with
+  | hear => intro _; exact ⟨rfl, rfl⟩
+  | write => exact h
+  | delete by_ => intro t; have := h t; simp [change, remove, reachable, this.1]
+  | join o =>
+    have ho := hj o rfl
+    intro t
+    simp only [change, meet, Bool.or_eq_true] at t
+    rcases t with t | t
+    · have := h t; simp [change, meet, reachable, this.1]
+    · have := ho t; simp [change, meet, reachable, this.1]
+  | adult =>
+    intro t
+    by_cases hc : (r.clean || r.seq) = true
+    · simp only [change, hc, ite_true, remove] at t
+      have := h t
+      simp [change, remove, reachable, this.1]
+    · simp only [change, hc] at t
+      have := h t
+      simp [this.1] at hc
+  | clean => intro t; exact ⟨(h t).1, rfl⟩
+  | newServer => intro t; exact absurd t (by simp [change])
+
+/-- So however a row got here, a line that the server is known to have is never deleted on this device alone. -/
+theorem known_line_is_deleted_there (cs : List Change) : ∀ (r : Copy), Sent r → (∀ o, Change.join o ∈ cs → Sent o) →
+    Sent (cs.foldl change r) := by
+  induction cs with
+  | nil => intro r h _; exact h
+  | cons c cs ih =>
+    intro r h hj
+    exact ih _ (change_keeps_sent r c h (fun o e => hj o (by simp [e]))) (fun o m => hj o (List.mem_cons_of_mem _ m))
+
+/-- An upload whose answer got lost isn't known here, and its delete can be `local`. The next pull brings that line, and
+    from then on the delete is sent. -/
+theorem pulled_line_ends_local (r : Copy) : (change r .hear).loc = false := rfl
+
+/-- The class alone doesn't tell. A clean line that a pull added to a row whose class isn't known yet leaves that row
+    "legacy"; its delete would have stayed here, and the server keeps the line for good. -/
+def removeByClass (r : Copy) : Copy := { r with clean := false, gone := true, loc := !r.clean && !(r.gone && !r.loc) }
+
+example : (removeByClass (change ⟨false, false, false, false, false⟩ .hear)).loc = true ∧
+    (change (change ⟨false, false, false, false, false⟩ .hear) (.delete ⟨false, false, false, false, false⟩)).loc = false := by
+  decide
+
+-- ---------------------------------------------------------------------------
+-- 16. Two rows that a merge makes one, when the device hasn't heard every Delete all
+-- ---------------------------------------------------------------------------
+
+/-- A viewer record with a Delete all: whose, at what time, and its place in the pull. -/
+structure Wipe where
+  viewer : Nat
+  at_ : Nat
+  seq : Nat
+  deriving DecidableEq, Repr
+
+def cutFor (ws : List Wipe) (v : Nat) : Nat := ws.foldl (fun n w => if w.viewer = v then max n w.at_ else n) 0
+
+/-- What a device knows while it applies a page that ends at `upTo`: the records it was handed, and with `ahead` also the
+    times of those that come on a later page. -/
+def knownWipes (ahead : Bool) (upTo : Nat) (ws : List Wipe) : List Wipe :=
+  ws.filter fun w => decide (w.seq ≤ upTo) || ahead
+
+/-- With them no page is applied without a Delete all that its lines have been through. -/
+theorem ahead_knows_all (upTo : Nat) (ws : List Wipe) : knownWipes true upTo ws = ws := by simp [knownWipes]
+
+theorem ahead_same_cut (upTo v : Nat) (ws : List Wipe) : cutFor (knownWipes true upTo ws) v = cutFor ws v := by
+  rw [ahead_knows_all]
+
+/-- Which id two rows that meet are kept under: the one with the older Delete all, then the kept viewer. -/
+def keptUnder (ws : List Wipe) (kept other : Nat) : Nat := if cutFor ws other < cutFor ws kept then other else kept
+
+/-- One Delete all for both 1 (kept) and 2, whose records are on two pages, with the merge on the first: without the times
+    ahead the device keeps the row under 2, and the server under 1. -/
+example : let ws := [Wipe.mk 1 50 5, Wipe.mk 2 50 6]
+    keptUnder (knownWipes false 5 ws) 1 2 = 2 ∧ keptUnder (knownWipes true 5 ws) 1 2 = 1 ∧ keptUnder ws 1 2 = 1 := by decide
+
+/-- A row of the device as far as `unheard` goes. -/
+structure Pair where
+  seq : Bool
+  waits : Bool      -- something is unsent
+  loc : Bool
+  unheard : Bool    -- made of two rows by a merge on this device, and no pull has brought it since
+  deriving DecidableEq, Repr
+
+/-- The pull from the start that follows the answer to that merge, to its end: a line that is there comes. -/
+def heardAll (there : Bool) (r : Pair) : Pair := if there then { r with seq := true, loc := false, unheard := false } else r
+
+/-- Then what is still unheard isn't on the server: it goes, unless it is still to be sent or never was one of the server's. -/
+def dropUnheard (r : Pair) : Option Pair :=
+  if r.unheard && r.seq && !r.waits && !r.loc then none else some { r with unheard := false }
+
+/-- A line on the server has a place in the pull after 0, so a pull from the start to the end brings it. -/
+theorem from_the_start_brings_all (s : Server) (i : Nat) (h : 0 < s.seq i) (hs : s.seq i ≤ s.last) (r : Nat → Cell) :
+    (pull s ⟨r, 0⟩ s.last).row i = join (r i) (s.row i) := by simp [pull, h, hs]
+
+/-- So a pair that waits for nothing is on the device exactly when it is on the server. -/
+theorem pair_ends_as_the_server_has_it (there : Bool) (r : Pair) (hu : r.unheard = true) (hs : r.seq = true)
+    (hw : r.waits = false) (hl : r.loc = false) : (dropUnheard (heardAll there r)).isSome = there := by
+  cases there <;> simp [heardAll, dropUnheard, hu, hs, hw, hl]
+
+/-- Nothing that the server never got is lost: what waits to be sent, a delete that stays here, a row without a `seq`. -/
+theorem unheard_keeps_what_is_only_here (there : Bool) (r : Pair) (h : r.waits = true ∨ r.loc = true ∨ r.seq = false) :
+    (dropUnheard (heardAll there r)).isSome = true := by
+  rcases h with h | h | h <;> cases there <;> simp [heardAll, dropUnheard, h]
+
+/-- A row that no merge here made is never dropped for not being on a page. -/
+theorem unheard_only_pairs (r : Pair) (h : r.unheard = false) : dropUnheard r = some r := by
+  cases r; simp_all [dropUnheard]
 
 end Vera.WatchDiary

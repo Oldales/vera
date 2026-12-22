@@ -341,6 +341,29 @@ describe("the in-memory /diary", () => {
     assert.equal(contract.isTombstone(server.lines("main", "a")[0]), true);
   });
 
+  test("a clear on a deleted line is only taken off by a Delete all that comes after it", () => {
+    // It can have been made under a viewer that was merged in, and a tombstone doesn't say so
+    const gone = deleted(1, T - 9000, { opinion: "", opinionAt: T - 5000, opinionBy: "tv" });
+    const { ask, server } = setup();
+    ask("deleteAll", { viewers: ["main"], at: T - 1000 });
+    assert.deepEqual(statuses(ask("upload", { lines: [gone] })), ["accepted"]);
+    assert.deepEqual(server.lines("main", "a").map((l) => l.opinion), [""]);
+    ask("deleteAll", { viewers: ["main"] });
+    assert.deepEqual(server.lines("main", "a").map((l) => [l.deletedAt, l.opinion]), [[T - 9000, undefined]]);
+  });
+
+  test("a rating without a session never takes the start of one away", () => {
+    const rated = { source: "opinion", day: "", start: 0, end: 0, seconds: 0, finished: false, opinion: "like", opinionAt: T - 10, editedAt: T - 10 };
+    const { ask, server } = setup();
+    ask("upload", { lines: [line(1, { ...rated, serverStart: 0 })] });
+    ask("deleteAll", { viewers: ["main"], at: T - 1000 });
+    // The session's clock was ahead: no server has had its start, so the 0 it was told is no proof that one had
+    const ahead = line(1, { start: T + 5000, end: T + 9000, editedAt: T + 9000, serverStart: 0 });
+    assert.deepEqual(statuses(ask("upload", { lines: [ahead] })), [contract.REJECT.BEFORE_DELETE]);
+    ask("upload", { lines: [line(1, { start: T - 500, end: T - 100, editedAt: T - 100, serverStart: 0 })] });
+    assert.deepEqual(server.lines("main", "a").map((l) => [l.serverStart, l.opinion]), [[T - 500, "like"]]);
+  });
+
   test("a start its own clock hadn't reached is refused only after a Delete all", () => {
     const { ask, server } = setup();
     const ahead = (n) => line(n, { start: T + 60000, end: T + 60000 });
@@ -400,6 +423,24 @@ describe("the in-memory /diary", () => {
     assert.deepEqual(server.lines("main", "a").map((l) => [l.viewer, l.madeUnder]), [["main", "old"]]);
   });
 
+  test("a page names the Delete alls that come on a later one, because its lines have been through them", () => {
+    const { ask } = setup({ pullLines: 1 });
+    ask("upload", { lines: [line(1)] });
+    assert.deepEqual(ask("pull").body.wiped, []);
+    const { deletedAt } = ask("deleteAll", { viewers: ["main", "kid"], at: T - 1000 }).body;
+    const pages = [ask("pull").body];
+    while (pages.at(-1).more) pages.push(ask("pull", { cursor: pages.at(-1).cursor }).body);
+    const seen = new Set();
+    for (const page of pages) {
+      for (const { viewer } of page.viewers) seen.add(viewer);
+      const known = [...seen, ...page.wiped.map((w) => w.viewer)];
+      assert.deepEqual(known.sort(), ["kid", "main"], "both are known on every page, each once");
+      assert.ok(page.wiped.every((w) => w.deletedAt === deletedAt && Object.keys(w).length === 2));
+    }
+    assert.ok(pages.length > 1);
+    assert.deepEqual(pages.at(-1).wiped, []);
+  });
+
   test("two rows of one id that meet in a merge keep the id with the older Delete all", () => {
     const both = ["old", "main"].map((viewer) => line(1, { viewer, source: "estimated", start: 0, end: 0, day: "" }));
     for (const [wiped, made] of [["main", "old"], ["old", undefined], [null, undefined]]) {
@@ -410,6 +451,20 @@ describe("the in-memory /diary", () => {
       ask("rekeyViewer", { from: "old", to: "main" });
       assert.deepEqual(server.lines("main", "a").map((l) => l.madeUnder), [made], `${wiped}`);
     }
+  });
+
+  test("a merge hands out the alias first, then every line it moved, also one that changes nothing where it lands", () => {
+    const { ask } = setup();
+    const both = (viewer, seconds) => line(1, { viewer, seconds, editedAt: T - (viewer === "main" ? 100 : 900) });
+    ask("upload", { lines: [both("main", 60), both("old", 30), line(2, { viewer: "old" }), line(3)] });
+    const { cursor } = ask("pull").body;
+    ask("rekeyViewer", { from: "old", to: "main" });
+    const { aliases, lines } = ask("pull", { cursor }).body;
+    // A device makes one row of its two at the alias, and has to hear after it which one the server kept
+    assert.deepEqual(lines.map((l) => [l.id, l.seconds, l.madeUnder]).sort(), [[id(1), 60, undefined], [id(2), 3600, "old"]]);
+    assert.equal(aliases.length, 1);
+    assert.ok(lines.every((l) => l.seq > aliases[0].seq), "after the alias");
+    assert.equal(new Set(lines.map((l) => l.seq)).size, 2);
   });
 
   test("a merge into a viewer that was merged itself follows it, and brings a hidden one back", () => {

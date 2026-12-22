@@ -136,8 +136,9 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
           if (viewer !== sent.viewer && !contract.isTombstone(sent)) line.madeUnder = sent.viewer;
           const wiped = cutOf(sent.viewer); // the Delete all of the id the line was made under
           // A start its own clock hadn't reached can't be trusted, unless a server accepted it before
-          if (wiped && !first && sent.serverStart == null && sent.start > body.sentAt) line.serverStart = wiped;
-          const left = strip(line, wiped);
+          if (wiped && !first && !sent.serverStart && sent.start > body.sentAt) line.serverStart = wiped;
+          // Which id a tombstone was made under isn't known, so its clear stays (merge.js, cutOf)
+          const left = strip(line, contract.isTombstone(sent) ? 0 : wiped);
           if (!left) return refuse(REJECT.BEFORE_DELETE);
           good.push([left, results[i]]);
         });
@@ -166,6 +167,9 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
         const page = changes.slice(0, pullLines);
         const answer = { lines: [], viewers: [], aliases: [], markers: [], cursor: page.at(-1)?.[1].seq ?? from, more: page.length < changes.length };
         for (const [kind, row] of page) answer[kind].push(row);
+        // The page's lines are as they are after every Delete all, also one whose record comes on a later page
+        answer.wiped = [...account.viewers.values()].filter((v) => v.deletedAt && v.seq > answer.cursor)
+          .map(({ viewer, deletedAt }) => ({ viewer, deletedAt }));
         return answer;
       },
       deleteAll() {
@@ -185,11 +189,6 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
         if (!isViewer(body.from) || !isViewer(body.to)) return null;
         const to = kept(body.to);
         if (kept(body.from) !== body.from || body.from === to) return {};
-        for (const [key, line] of [...account.lines]) {
-          if (line.viewer !== body.from) continue;
-          account.lines.delete(key);
-          put(account.lines, { ...line, viewer: to, ...(contract.isTombstone(line) ? {} : { madeUnder: madeOf(line) }) });
-        }
         // A device can still have lines under any of these ids from before `from` was emptied
         const emptied = account.viewers.get(body.from)?.emptiedSeq || 0;
         const point = (from) => account.aliases.set(from, {
@@ -197,6 +196,16 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
         });
         for (const [viewer, alias] of account.aliases) if (alias.to === body.from) point(viewer);
         point(body.from);
+        // The lines after the alias, each with a new seq, also where a moved one changes nothing: a device has made one row of
+        // its two by then, and the server's copy decides
+        for (const [key, line] of [...account.lines]) {
+          if (line.viewer !== body.from) continue;
+          account.lines.delete(key);
+          const moved = { ...line, viewer: to, ...(contract.isTombstone(line) ? {} : { madeUnder: madeOf(line) }) };
+          const seq = account.seq;
+          put(account.lines, moved);
+          if (account.seq === seq) account.lines.get(`${to} ${line.id}`).seq = ++account.seq;
+        }
         // The kept viewer is in use, so a record hiding it is undone
         return restore(to);
       },
