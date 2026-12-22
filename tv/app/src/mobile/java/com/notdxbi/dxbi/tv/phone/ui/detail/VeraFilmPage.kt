@@ -336,7 +336,7 @@ internal fun VeraFilmPage(
     val cast = remember(about, details) {
         about?.cast?.takeIf { it.isNotEmpty() } ?: details?.cast.orEmpty().map { VeraPerson(it, null, null) }.distinctBy { VeraAbout.personKey(it) }
     }
-    val pageLogo = rememberVeraPageLogo(logos, title, listOf(title.logo, about?.logo))
+    val pageLogo = rememberVeraPageLogo(logos, title, logos.offer(about?.logo, aboutLoaded, title.logo))
     val videos = remember(quickVideos, more, title.trailer) {
         quickVideos.ifEmpty { more?.videos.orEmpty() }.takeIf { it.isNotEmpty() } ?: title.trailer?.let { listOf(VeraVideo(it, "Trailer", "Trailer")) }.orEmpty()
     }

@@ -59,4 +59,29 @@ and never for the white one again. -/
 theorem without_white (e p : Bool) : look true false e p ≠ .white := by
   cases e <;> cases p <;> decide
 
+/-! ## Which logo the page takes
+
+A title can have a logo from the tapped card, from About and from its details, and the last
+two arrive in either order. `VeraPageLogos.offer` mirrors `offer`. -/
+
+/-- The logo taken so far: the details' own waits until About has answered. -/
+def offer {α : Type} (card about : Option α) (answered : Bool) (loaded : Option α) : Option α :=
+  card <|> about <|> (if answered then loaded else none)
+
+/-- A logo taken before About's answer is in (it holds nothing yet) is the one the whole
+page ends with: what is on screen is never the wrong one. -/
+theorem early_is_final {α : Type} (card about l l' : Option α) (x : α)
+    (h : offer card none false l = some x) : offer card about true l' = some x := by
+  cases card <;> simp_all [offer]
+
+/-- With About's logo in hand the details' own can't change it, come before or after. -/
+theorem order_free {α : Type} (card : Option α) (a : α) (l l' : Option α) (s s' : Bool) :
+    offer card (some a) s l = offer card (some a) s' l' := by
+  cases card <;> simp [offer]
+
+/-- Once both have answered, a title with any logo shows one. -/
+theorem none_lost {α : Type} (card about loaded : Option α)
+    (h : offer card about true loaded = none) : card = none ∧ about = none ∧ loaded = none := by
+  cases card <;> cases about <;> cases loaded <;> simp_all [offer]
+
 end TitleLogo

@@ -189,6 +189,24 @@ class VeraPageLogoTest {
     }
 
     @Test
+    fun theSameLogoShowsWhicheverAnswerComesFirst() {
+        val white = "https://x/white.png"
+        // the details first, then About
+        val slow = VeraPageLogos()
+        assertNull(slow.next(slow.offer(null, false, own)))
+        assertEquals(white, slow.next(slow.offer(white, true, own)))
+        // About first
+        val quick = VeraPageLogos()
+        assertEquals(white, quick.next(quick.offer(white, true, null)))
+        // About has none: the details' own
+        assertEquals(own, quick.next(quick.offer(null, true, own)))
+        // the card's own stays, whatever comes
+        val card = VeraPageLogos("https://x/card.png")
+        assertEquals("https://x/card.png", card.next(card.offer(null, false, "https://x/card.png")))
+        assertEquals("https://x/card.png", card.next(card.offer(white, true, own)))
+    }
+
+    @Test
     fun aPageBuiltAnewKeepsTheLogoOnScreen() {
         val held = VeraPageLogos()
         val other = "https://x/other.png"

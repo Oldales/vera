@@ -120,7 +120,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val wide = config.screenWidthDp > config.screenHeightDp && config.screenWidthDp >= 600
-    val logos = remember(type, id) { com.notdxbi.dxbi.tv.phone.ui.detail.VeraPageLogos() }
+    val logos = remember(type, id) { com.notdxbi.dxbi.tv.phone.ui.detail.VeraPageLogos(preview?.takeIf { it.id == id }?.logo) }
     var sheet by rememberSaveable { mutableStateOf(false) }
     // sideways: whether the right side shows the streams (a film always does)
     var paneStreams by rememberSaveable { mutableStateOf(false) }

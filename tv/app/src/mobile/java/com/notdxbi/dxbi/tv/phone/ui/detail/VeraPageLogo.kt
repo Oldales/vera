@@ -99,10 +99,21 @@ internal class VeraPageLogo(
  * page anew, and that one too must show the logo already on screen.
  */
 @Stable
-internal class VeraPageLogos {
+internal class VeraPageLogos(
+    /** The logo the tapped card brought */
+    private val card: String? = null,
+) {
     /** The addons' logos that didn't load */
     var failed by mutableStateOf(emptySet<String>())
     private var shown: VeraPageLogo? = null
+
+    /**
+     * The logos to try, best first: the card's, the one of [about] (which has the textless poster too), then the
+     * details' own ([loaded]), which waits until About has [answered]. Whichever came first used to win, so a title
+     * could change its logo from one visit to the next (`offer` in TitleLogoSpec.lean).
+     */
+    fun offer(about: String?, answered: Boolean, loaded: String?): List<String?> =
+        listOf(card, about, loaded.takeIf { answered })
 
     /** The logo on screen for as long as it loads, else the first of [offered] */
     fun next(offered: List<String?>): String? = (listOf(shown?.logo) + offered).firstOrNull { it != null && it !in failed }
