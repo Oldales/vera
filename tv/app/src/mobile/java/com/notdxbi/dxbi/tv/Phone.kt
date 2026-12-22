@@ -24,6 +24,7 @@ import coil3.request.allowRgb565
 import coil3.request.transitionFactory
 import com.notdxbi.dxbi.tv.phone.Engine
 import com.notdxbi.dxbi.tv.phone.PhoneApp
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -203,6 +204,13 @@ object Phone {
                 Toast.makeText(activity, "Updated to Vera $version", Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    /** Queues this version's notes for the What's new sheet; false when there are no native screens to show it on */
+    internal fun showWhatsNew(activity: MainActivity, version: String, notes: String, onScreen: () -> Unit): Boolean {
+        if (engine == null) return false
+        VeraUpdatePrompt.showWhatsNew(VeraUpdatePrompt.WhatsNew(version, notes, onScreen))
+        return true
     }
 
     private const val UPDATE_CHANNEL_ID = "vera_updates"

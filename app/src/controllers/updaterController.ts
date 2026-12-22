@@ -2,6 +2,7 @@ import { type BrowserWindow, ipcMain } from "electron";
 import { IPC_CHANNELS } from "../constants";
 import logger from "../utils/logger";
 import Updater from "../core/Updater";
+import { pendingWhatsNew, whatsNewShown } from "../core/WhatsNew";
 import { assertTrustedIpcSender, isTrustedIpcSender } from "../utils/IpcSender";
 
 export function setupUpdater(
@@ -38,5 +39,15 @@ export function setupUpdater(
         assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.UPDATE_DOWNLOAD_ASSET);
         const verified = await Updater.downloadVerifiedLatestReleaseMain();
         return verified.filePath;
+    });
+
+    ipcMain.handle(IPC_CHANNELS.WHATS_NEW_PENDING, (event) => {
+        assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.WHATS_NEW_PENDING);
+        return pendingWhatsNew();
+    });
+
+    ipcMain.handle(IPC_CHANNELS.WHATS_NEW_SHOWN, (event) => {
+        assertTrustedIpcSender(event, senderOpts, IPC_CHANNELS.WHATS_NEW_SHOWN);
+        whatsNewShown();
     });
 }

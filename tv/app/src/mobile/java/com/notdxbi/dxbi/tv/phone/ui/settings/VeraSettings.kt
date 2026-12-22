@@ -255,7 +255,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             } ?: "Not set",
             "", emptyList(), null)
         key == "st.audioLanguage" -> Setting(key, "select", "Audio language", "Played first when a video has several.", "", LANGUAGES, stremioValue("audioLanguage"))
-        key == "st.subtitlesLanguage" -> Setting(key, "select", "Subtitle language", "Subtitles start in this language when a video has them.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, stremioValue("subtitlesLanguage"))
+        key == "st.subtitlesLanguage" -> Setting(key, "select", "Subtitle language", "The language subtitles start in.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, stremioValue("subtitlesLanguage"))
         key == "st.secondaryAudioLanguage" -> Setting(key, "select", "Second audio language", "Played when a video doesn't have the first.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, stremioValue("secondaryAudioLanguage"))
         key == "st.secondarySubtitlesLanguage" -> Setting(key, "select", "Second subtitle language", "Subtitles start in this one when there are none in the first.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, stremioValue("secondarySubtitlesLanguage"))
         key == "st.subtitlesSize" -> Setting(key, "select", "Size", "How big subtitles are. The player's own Size (S to XL) scales this.", "", listOf(75L, 100L, 125L, 150L, 175L, 200L, 250L).map { it to "$it%" }, stremioNumber("subtitlesSize", 100))

@@ -407,7 +407,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraSaveProfile", "phone.veraSaveProfilePhoto", "phone.veraSavedLink", "phone.veraSearchBrowse",
   "phone.veraSearchCancel", "phone.veraSearchConfig", "phone.veraSearchGenres", "phone.veraSearchList",
   "phone.veraSearchMarks", "phone.veraSearchPrefs", "phone.veraSearchSpotlight", "phone.veraSearchWatched",
-  "phone.veraForgetPlayFails", "phone.veraContinueAsGuest", "phone.veraSetParentPin", "phone.veraSkipGaps", "phone.veraSoftRefresh", "phone.veraStreamWrong", "phone.veraStremioPin",
+  "phone.veraForgetPlayFails", "phone.veraContinueAsGuest", "phone.veraSetParentPin", "phone.veraSkipGaps", "phone.veraSoftRefresh", "phone.veraStreamWrong", "phone.veraStremioPin", "phone.veraSubtitleStart",
   "phone.veraSyncServer", "phone.veraSyncVault", "phone.veraUnlock", "phone.veraUpgradeBillboard", "phone.viewers", "report.preview",
   // (REV 123: Share your setup)
   "phone.veraShareState", "phone.veraShareOptions", "phone.veraShareCode", "phone.veraShareCodeState", "phone.veraShareCancel",

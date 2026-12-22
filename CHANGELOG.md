@@ -6,6 +6,17 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Subtitles only for foreign audio (all platforms):** **Subtitles when a video starts** is now the same setting on every
+  device: **Only for foreign audio** (the default), **Always** or **Off**. Foreign audio is any language other than your
+  subtitle language in Stremio's settings. Switching the audio during a video works the subtitles out again, unless you
+  already picked some yourself. A default subtitle track in the file no longer turns itself on over audio in your language.
+  Phones and iPhones used to start subtitles every time, TV and Windows never did, so an untouched setting changes on both.
+  Downloads follow it too. A phone with **Start subtitles automatically** off stays **Off** (`SubtitleAutoSpec.lean`).
+- **Original audio finds the country again (all platforms except Windows):** Japanese and Korean titles start in their own
+  audio when TMDB can't be asked for the language: the title's country is looked up instead of being lost on the way.
+- **What's new after an update (all platforms):** The first time you open a new version, Vera shows what changed on that
+  device, once. The notes come with the app, so it works offline. A fresh install stays quiet (`WhatsNewSpec.lean`).
+- **Bullets in the update prompt (Windows):** The list of changes shows its bullets again.
 - **One Lumi at a time (Android phone and tablet):** When a second Lumi appears (Watch party, "Couldn't reach your
   addons", the update sheet), the earlier one fades out and comes back when the newer one goes. The Home header keeps
   Lumi's star, so the greeting doesn't move (`OneLumiSpec.lean`).

@@ -49,6 +49,41 @@ interface VeraSubtitleInfo {
     val forced: Boolean
 }
 
+/** The audio that plays, next to the viewer's subtitle language */
+enum class SpokenAudio { MINE, FOREIGN, UNKNOWN }
+
+/** "Subtitles when a video starts" (vera/playback/subtitle-start.js, SubtitleAutoSpec.lean): which audio is in the
+ *  viewer's language */
+object VeraSubtitleStart {
+    private val NO_LANGUAGE = Regex("und|mul|mis|zxx|xx|q[a-t][a-z]")
+    private val NORWEGIAN = setOf("nb", "nob", "nn", "nno", "no", "nor")
+
+    /** The spoken language behind a track's tag, without its region ("en-US" and "eng" are both English); ""
+     *  for a tag that doesn't name one (undetermined, several, none) */
+    fun spoken(tag: String?): String {
+        val clean = tag.orEmpty().trim()
+        val base = VeraSubtitles.playerCode(clean) ?: clean.lowercase(java.util.Locale.ROOT).split('-', '_').first()
+        return when {
+            !Regex("[a-z]{2,3}").matches(base) || NO_LANGUAGE.matches(base) -> ""
+            base == "pb" -> "por"
+            base in NORWEGIAN -> "nor"
+            base == "cn" -> "yue" // TMDB's own code for Cantonese
+            else -> VeraSubtitles.iso3(base)
+        }
+    }
+
+    /** A track that doesn't say its language counts as the one the title was made in, when that's known */
+    fun audio(subtitleLanguage: String?, trackLanguage: String?, originalLanguage: String?): SpokenAudio {
+        val mine = spoken(subtitleLanguage)
+        val audio = spoken(trackLanguage).ifEmpty { spoken(originalLanguage) }
+        return when {
+            mine.isEmpty() || audio.isEmpty() -> SpokenAudio.UNKNOWN
+            mine == audio -> SpokenAudio.MINE
+            else -> SpokenAudio.FOREIGN
+        }
+    }
+}
+
 object VeraSubtitles {
     const val IN_FILE = 0
     const val WITH_STREAM = 1
@@ -76,9 +111,32 @@ object VeraSubtitles {
         return attachedIds.any { it == sid || it.endsWith(":$sid") }
     }
 
+    /** The languages with two three-letter codes: Stremio's settings use the first ("fre"), files often the other */
+    private val TWO_CODES = mapOf(
+        "alb" to "sqi", "arm" to "hye", "baq" to "eus", "bur" to "mya", "chi" to "zho", "cze" to "ces", "dut" to "nld",
+        "fre" to "fra", "geo" to "kat", "ger" to "deu", "gre" to "ell", "ice" to "isl", "mac" to "mkd", "may" to "msa",
+        "per" to "fas", "rum" to "ron", "slo" to "slk", "tib" to "bod", "wel" to "cym",
+        "cmn" to "zho", "arb" to "ara", "pob" to "por", // (Mandarin, standard Arabic; OpenSubtitles' own code for Brazilian Portuguese)
+        "scc" to "srp", "scr" to "hrv", "nob" to "nor", "nno" to "nor", // (Norwegian's two written forms are one language here)
+    )
+
+    /** Tags Media3 files under a wider language (Util.normalizeLanguageCode: "hr" comes back as "hbs-hrv") */
+    private val PLAYER_CODES = mapOf("hbs-hrv" to "hrv", "hbs-srp" to "srp", "hbs-bos" to "bos", "ms-ind" to "ind", "ak-twi" to "twi")
+
+    /** The language itself behind one of those tags, with or without a region; null for any other tag */
+    fun playerCode(tag: String): String? =
+        PLAYER_CODES[tag.lowercase(java.util.Locale.ROOT).split('-', '_').take(2).joinToString("-")]
+
+    /** One three-letter code per language ("fr", "fre" and "fra" are all "fra") */
+    fun iso3(lang: String): String {
+        playerCode(lang)?.let { return it }
+        val code = try { java.util.Locale.forLanguageTag(lang).isO3Language } catch (_: java.util.MissingResourceException) { lang }
+            .lowercase(java.util.Locale.ROOT)
+        return TWO_CODES[code] ?: code
+    }
+
     fun sameLanguage(a: String?, b: String?): Boolean {
         if (a.isNullOrEmpty() || b.isNullOrEmpty()) return false
-        fun iso3(x: String) = try { java.util.Locale.forLanguageTag(x).isO3Language } catch (_: Exception) { x }.lowercase()
         return a.equals(b, ignoreCase = true) || iso3(a) == iso3(b)
     }
 

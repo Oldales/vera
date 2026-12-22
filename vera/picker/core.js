@@ -183,7 +183,8 @@ export function veraDesiredLangs(profile, meta, opts = null) {
     ? !!opts.originalAudio
     : (typeof settings !== "undefined" && !!settings && !!settings.veraOriginalAudio);
   if (origAudio && meta) {
-    const country = String(meta.country || "").toLowerCase();
+    // (Stremio's own title data has no country: the plugin keeps Cinemeta's)
+    const country = String(meta.country || (typeof veraCachedCountry === "function" && veraCachedCountry(meta.type, meta.id)) || "").toLowerCase();
     const genres = Array.isArray(meta.genres) ? meta.genres.map((g) => String(g).toLowerCase()) : [];
     const id = String(meta.id || "");
     if (id.startsWith("kitsu:") || id.startsWith("mal:") || genres.includes("anime") || (/\bjapan\b/.test(country) && genres.includes("animation"))) add("jpn");

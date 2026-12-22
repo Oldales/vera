@@ -108,6 +108,7 @@
           const mtype = veraType || (veraMetaObj && veraMetaObj.type) || "";
           veraSearch.warmLanguage(metaId, mtype).catch(() => null);
         }
+        if (typeof veraTitleCountry === "function") veraTitleCountry(veraType || (veraMetaObj && veraMetaObj.type) || "", metaId).catch(() => null);
         // (Vera: its link checked ahead while the title page is open, cascading at most one step on a dead/clip verdict)
         if (choice) veraStreamPicker.probeAhead(choice.item, veraDirect ? 0 : 250, sel.spares[0] || null);
         // (settled: the title's details are in and no addon is still answering)

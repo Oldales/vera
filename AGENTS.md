@@ -33,7 +33,8 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
 - After editing `dxbi.theme.css` or `vera/tv2/*.css`, run `node tools/bundle-theme.mjs`.
 - `node vera/build-bundles.mjs` builds the `mobile`, `tv` and `desktop` targets (`__VERA_TARGET__` is folded away).
   `mobile` leaves out `tv-shell.js`. `desktop` also emits `dxbi-desktop.js`, loaded before Stremio's scripts by
-  `app/src/preload/index.ts`. Run `npm ci` at the repo root once first (esbuild, eslint).
+  `app/src/preload/index.ts`. Each target also gets `whats-new.md`, its part of `vera/notes/<version>.md`, for the
+  What's new sheet. Run `npm ci` at the repo root once first (esbuild, eslint).
 - Code that `dxbi-tv.js` runs is shared by phone and TV: gate it `!== "desktop"`, never `=== "mobile"`. A name one
   target block uses from another must be in both blocks' destructured `const { … }` and fallback objects
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
@@ -63,8 +64,8 @@ R8 optimization; pass `-PveraR8Optimize=true` to check that locally.
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`,
-`RecommendationSpec`, `MoreLikeCacheSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`, …). Change
-the proof before the code, and keep each file clean:
+`RecommendationSpec`, `MoreLikeCacheSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
+`WhatsNewSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety

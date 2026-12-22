@@ -26,13 +26,15 @@ targets:
     platform: iOS
     sources:
       - path: Dxbi
-      # The engine the app runs underneath: vera/dist/mobile/{dxbi.plugin.js,dxbi-tv.js,dxbi-engine.js} are generated
+      # The engine the app runs underneath: vera/dist/mobile/{dxbi.plugin.js,dxbi-tv.js,dxbi-engine.js,whats-new.md} are generated
       # by `node vera/build-bundles.mjs --target mobile --out vera/dist/mobile` before running `xcodegen`.
       - path: ../vera/dist/mobile/dxbi.plugin.js
         buildPhase: resources
       - path: ../vera/dist/mobile/dxbi-tv.js
         buildPhase: resources
       - path: ../vera/dist/mobile/dxbi-engine.js
+        buildPhase: resources
+      - path: ../vera/dist/mobile/whats-new.md
         buildPhase: resources
       - path: ../tv/app/src/mobile/res/font/anton.ttf
         buildPhase: resources

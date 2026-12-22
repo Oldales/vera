@@ -835,7 +835,7 @@ final class Stremio {
 
     /** A download, from the phone */
     func play(download item: Downloads.Item) {
-        guard let payload = Downloads.shared.playback(item) else { return }
+        guard var payload = Downloads.shared.playback(item) else { return }
         Task {
             // (P0-A #7: a saved file is checked under the viewer's 18+ setting now, as Play checks a stream. A download
             // keeps its class from when it was saved (the play payload's veraAdult); offline with 18+ off only a clean
@@ -860,6 +860,15 @@ final class Stremio {
             let allowed = answer is String || reply?["link"] is String
             if !allowed, stored != .clean, !(await adultOn()) {
                 return show(stored == .adult ? Self.adultDenied : Self.adultVerify)
+            }
+            // (the subtitle setting as it is now, not as the download was saved with; the page not answering keeps that)
+            var subtitles = payload.objects("subtitles")
+            let languages = subtitles.map { $0.string("lang") }
+            if let now = await ask("dx", ["method": "phone.veraSubtitleStart", "args": [languages]], timeout: 2) as? JSON {
+                for (key, value) in now where key != "start" { payload[key] = value }
+                let start = Int(now.double("start", -1))
+                for i in subtitles.indices { subtitles[i]["start"] = i == start }
+                payload["subtitles"] = subtitles
             }
             let playback = Playback(payload: payload, stremio: self)
             self.playback = playback

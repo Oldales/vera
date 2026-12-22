@@ -51,6 +51,10 @@ final class Playback: Identifiable {
     let upNextSeconds: Int
     var subtitles: [Subtitle]
     @ObservationIgnored private var fileLoaded = false
+    @ObservationIgnored private let subtitleStart: SubtitleStart
+    @ObservationIgnored private var subtitlesPicked = false
+    @ObservationIgnored private var subtitlesWaited = false
+    @ObservationIgnored private var startedWith: [MPV.Track] = []
 
     // what the screen shows (copied from mpv as it changes)
     var position: Double = 0
@@ -92,6 +96,13 @@ final class Playback: Identifiable {
             guard let url = s.text("url") else { return nil }
             return Subtitle(url: url, label: s.text("label") ?? s.string("lang"), lang: s.string("lang"), source: s.text("source") ?? "addon", start: s.bool("start"))
         }
+        subtitleStart = SubtitleStart(
+            off: payload.bool("subtitlesStartOff"),
+            foreign: payload.bool("subtitlesForeign"),
+            language: payload.string("subtitleMenuLanguage"),
+            second: payload.string("subtitleLanguage2"),
+            original: payload.string("originalLanguage")
+        )
         let player = MPV()
         mpv = player
         pip = PictureInPicture(mpv: player)
@@ -143,6 +154,14 @@ final class Playback: Identifiable {
     private func loaded() {
         fileLoaded = true
         for s in subtitles { mpv.addSubtitle(s.url, title: s.label, lang: s.lang, start: s.start) }
+        startSubtitles()
+        // (subtitle files keep coming for a while: only then the second language counts)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard let self, !closing else { return }
+            subtitlesWaited = true
+            startSubtitles()
+        }
     }
 
     private func update() {
@@ -152,6 +171,7 @@ final class Playback: Identifiable {
         if paused != mpv.paused { paused = mpv.paused; nowPlaying() }
         if buffering != mpv.buffering { buffering = mpv.buffering }
         if speed != mpv.speed { speed = mpv.speed; nowPlaying() }
+        if startedWith != mpv.tracks { startSubtitles() }
         if tracks != mpv.tracks { settleTracks() }
         pip.refresh()
         autoSkipIfDue()
@@ -209,6 +229,34 @@ final class Playback: Identifiable {
             try? await Task.sleep(for: .seconds(1.5))
             if !Task.isCancelled { tracks = mpv.tracks }
         }
+    }
+
+    /** The subtitles the video starts with, worked out again when the sound or the list changes, until the viewer picks */
+    private func startSubtitles() {
+        guard fileLoaded, !subtitlesPicked, !closing else { return }
+        let now = mpv.tracks
+        startedWith = now
+        let order = ["video": 0, "stream": 1]
+        let choices = now.filter { $0.type == "sub" }.map { t in
+            SubtitleStart.Choice(id: t.id, lang: t.lang, label: t.title, forced: t.forced, source: order[source(of: t)] ?? 2)
+        }
+        let step = subtitleStart.step(
+            audio: now.first { $0.type == "audio" && $0.selected }?.lang ?? "",
+            shown: now.first { $0.type == "sub" && $0.selected }?.id,
+            choices: choices,
+            waited: subtitlesWaited
+        )
+        switch step {
+        case .leave: break
+        case .off: mpv.select("sub", nil)
+        case .show(let id): mpv.select("sub", id)
+        }
+    }
+
+    /** The viewer's own choice (nil: off), which stays whatever the sound is changed to */
+    func pickSubtitle(_ id: Int?) {
+        subtitlesPicked = true
+        mpv.select("sub", id)
     }
 
     var audioTracks: [MPV.Track] { tracks.filter { $0.type == "audio" } }

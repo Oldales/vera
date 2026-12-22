@@ -1,4 +1,5 @@
 // Playback payload construction, audio/accent enrichment, resume carry/restore, late skips/subtitles, and late next checks.
+import { veraMadeIn } from "../../playback/subtitle-start.js";
 
 // Stream summary for problem logs: never includes host/URL.
 export function describeStream(stream, url, torrent, headers) {
@@ -69,32 +70,41 @@ export function createPayloadHelper({
     return colour || (typeof getComputedStyle === "function" && doc ? getComputedStyle(doc.documentElement).getPropertyValue("--dx-accent").trim() : "");
   }
 
-  async function veraOriginalLanguage(id, type) {
-    if (veraOriginal.has(id)) return veraOriginal.get(id);
-    const cached = api.diagnostics.cachedLanguage(id, type);
-    if (cached !== undefined) {
-      veraOriginal.set(id, cached);
-      return cached;
-    }
+  // The language the title was made in ("" when nobody knows): TMDB's, else its country's. Asked once per title, and
+  // both at the same time. When TMDB didn't answer in time, this Play goes by the country and the next one asks again;
+  // so it does when nobody knows and the country didn't come either (null; "" is a title without one, and is kept).
+  function veraOriginalLanguage(meta, state) {
+    const path = state && state.selected && state.selected.metaRequest && state.selected.metaRequest.path;
+    const id = String((path && path.id) || meta.id || "");
+    const type = (path && path.type) || meta.type;
+    const key = `${type}:${id}`;
+    if (veraOriginal.has(key)) return veraOriginal.get(key);
     const timeout = typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ === "mobile" ? 450 : 900;
-    const lang = await api.diagnostics.lookupLanguage(id, type, timeout);
-    if (lang !== undefined) veraOriginal.set(id, lang);
-    return lang ?? null;
+    const asked = (async () => {
+      const cached = api.diagnostics.cachedLanguage(id, type);
+      const language = cached !== undefined ? Promise.resolve(cached)
+        : Promise.resolve(api.diagnostics.lookupLanguage(id, type, timeout)).catch(() => undefined);
+      const country = meta.country ? Promise.resolve(meta.country)
+        : Promise.resolve(api.diagnostics.titleCountry(type, id, timeout)).catch(() => null);
+      const tmdb = await language;
+      if (tmdb) return tmdb;
+      const from = await country;
+      const made = veraMadeIn("", from, id, meta.type || type);
+      if (tmdb === undefined || (!made && from == null)) veraOriginal.delete(key);
+      return made;
+    })();
+    veraOriginal.set(key, asked);
+    asked.catch(() => veraOriginal.delete(key));
+    return asked;
   }
 
   // Japanese and Korean titles start in their own audio language first unless veraOriginalAudio is off.
   async function veraAudio(meta, state, profile) {
     const settings = api.diagnostics.settings();
-    const path = state && state.selected && state.selected.metaRequest && state.selected.metaRequest.path;
-    const id = String((path && path.id) || meta.id || "");
     const mine = profile.audioLanguage || "";
     const plain = { audioLanguage: mine, audioLanguage2: profile.secondaryAudioLanguage || "" };
     if (settings && settings.veraOriginalAudio === false) return plain;
-    let original = await veraOriginalLanguage(id, (path && path.type) || meta.type);
-    if (original === null) {
-      const first = String(meta.country || "").split(",")[0].trim().toLowerCase();
-      original = /korea/.test(first) ? "ko" : first === "japan" || /^(kitsu|mal|anilist|anidb):/.test(id) || meta.type === "anime" ? "ja" : "";
-    }
+    const original = await veraOriginalLanguage(meta, state);
     const own = original === "ja" ? "jpn" : original === "ko" ? "kor" : "";
     if (!own) return plain;
     return { audioLanguage: own, audioLanguage2: mine && mine !== own ? mine : profile.secondaryAudioLanguage || "" };
@@ -139,6 +149,8 @@ export function createPayloadHelper({
     veraSubtitleLanguage2,
     veraSubtitleMenuLanguage = "",
     veraSubtitlesStartOff = false,
+    veraSubtitlesForeign = false,
+    veraOriginalSoon = null,
     subtitles,
     skips,
     accentSoon,
@@ -200,6 +212,10 @@ export function createPayloadHelper({
       subtitleLanguage2: veraSubtitleLanguage2,
       subtitleMenuLanguage: veraSubtitleMenuLanguage,
       subtitlesStartOff: veraSubtitlesStartOff,
+      // "Only for foreign audio": the player decides once it knows which audio plays; a track that
+      // doesn't name its language counts as the title's own.
+      subtitlesForeign: veraSubtitlesForeign,
+      originalLanguage: (await veraOriginalSoon) || "",
       subtitleStyle: {
         size: profile.subtitlesSize,
         offset: profile.subtitlesOffset,
