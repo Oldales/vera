@@ -108,6 +108,12 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   Only the newest Lumi on screen shows (`LumiOnScreen.kt`, `OneLumiSpec.lean`, `LumiLineupTest`). `LumiMark` and
   `LumiCompanion` follow this by themselves. Sheets and dialogs count as in front of the page without
   help. A new full-screen Lumi stage calls `LumiCoversScreen()`, a new pager wraps each page in `LumiPageOf`.
+- **Very large composables:** R8 can write a huge function in a way Android refuses to load. Unit tests and debug builds
+  don't show it; the app closes when the screen opens (`DetailScreen`, 2026-12). Before shipping, install the optimised
+  APK and open the screen, or push its `classes*.dex` to an emulator and run, as root,
+  `/apex/com.android.art/bin/dex2oat64 --dex-file=<dex> --oat-file=/data/local/tmp/o.odex --compiler-filter=verify
+  --abort-on-hard-verifier-error --instruction-set=x86_64` (exit 1 = rejected; `cmd package compile` says Success
+  either way). The fix is to split the function: it passed at 214 registers and failed at 250 and 276.
 
 ### Compose traps seen here
 

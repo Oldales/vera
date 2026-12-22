@@ -1326,7 +1326,7 @@ test("the title page's Play shows it's working while its saved route is looked u
   // (L13: which pieces are wired, not how each line is spelled; veraDetailResume's outcomes run in VeraResumeRoutesTest.kt)
   const ui = (f) => readFileSync(androidKtPath(f), "utf8");
   const detail = ui("DetailScreen.kt");
-  assert.ok((detail.match(/playBusy = resumeLookup\b/g) || []).length >= 4, "every film and series layout");
+  assert.ok((detail.match(/playBusy = resumeLookup\b/g) || []).length >= 2, "the film page and the series page (each one call for upright and sideways)");
   const lookup = between(detail, "            resumeLookup = true", "            return\n");
   const tried = lookup.indexOf("tryVeraResumeFromDetail("), reset = lookup.indexOf("resumeLookup = false");
   assert.ok(tried >= 0 && lookup.indexOf("finally", tried) > tried && reset > lookup.indexOf("finally", tried), "reset in a finally, on every outcome");
