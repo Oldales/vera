@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -109,6 +110,8 @@ class Stremio(
     private val addonBundle: StateFlow<AddonBundle?> = engine.addons
         .map(::parseAddonBundle)
         .stateIn(scope, SharingStarted.Eagerly, parseAddonBundle(engine.addons.value))
+    /** The viewer's limits and hidden titles, once the page has sent them (Home's rows on screen: VeraHomeQuiet.kt) */
+    val veraRules: StateFlow<RulesSnapshot?> get() = rulesSnapshot
     private val rulesSnapshot: StateFlow<RulesSnapshot?> = engine.rules
         .map { RulesSnapshot.fromJson(it) }
         .stateIn(scope, SharingStarted.Eagerly, RulesSnapshot.fromJson(engine.rules.value))
@@ -230,23 +233,76 @@ class Stremio(
     val forYou = MutableStateFlow<Pair<String, ListRow?>?>(null)
     val veraFresh = MutableStateFlow<Pair<String, ListRow?>?>(null)
     val veraMoodRows = MutableStateFlow<Pair<String, List<VeraMoodRow>>?>(null)
+    // Vera: For you, New for you and the mood rows as they were last shown to a viewer: Home opens with them, and the
+    // new ones replace them. {"who": viewer id, "limits": VeraHomeLimits, "row": the page's answer}; a kids profile's
+    // are never kept.
+    private val homeLimits = VeraHomeLimits()
+    /** Goes up when the profile's limits changed: Home takes its rows whole, whatever is on screen */
+    val veraHomeTurn = MutableStateFlow(0)
+    /** Rows were made before the profile's limits were known, so they couldn't be saved: asked again once they are */
+    private var homeRowsUnsaved = false
+    private fun saveHomeRow(key: String, who: String, row: Any?) {
+        if (viewer.value?.id != who) return
+        val limits = homeLimits.now(who)
+        homeRowsUnsaved = homeRowsUnsaved || limits == null
+        if (row == null || limits == null || limits == VeraHomeLimits.KIDS || viewer.value?.kids == true) cache.edit().remove(key).apply()
+        else cache.edit().putString(key, JSONObject().put("who", who).put("limits", limits).put("row", row).toString()).apply()
+    }
+    private fun savedHomeRow(key: String, who: String?): JSONObject? =
+        cache.getString(key, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?.takeIf { who != null && it.optString("who") == who && it.optString("limits").isNotEmpty() }
+    /** For you, New for you and the moods asked for again, under the limits known now */
+    private fun veraAskHomeRows() {
+        val who = viewer.value?.id ?: return
+        if (veraBrowsingStarted) session.launchForViewer { refreshMoodRows(); veraForYouAndAfter(who) }
+    }
+    /** A profile was deleted: the title pages saved for it go. Everyone's do, and are saved again as they're opened. */
+    suspend fun veraForgetPages() = withContext(Dispatchers.IO) { net.metaKeep?.clear() }
+    /** The rows saved for next time, gone from the phone */
+    fun veraForgetHomeRows() = cache.edit().remove("x.forYou").remove("x.fresh").remove("x.moods").apply()
+    /** [v]'s limits as known now: rows made under others leave Home and the phone. True when they did. */
+    private fun veraSeeHomeLimits(v: Viewer?): Boolean {
+        val now = VeraHomeLimits.of(v?.kids == true, rulesSnapshot.value?.takeIf { it.viewerId == v?.id })
+        if (v == null || now == null) return false
+        if (!homeLimits.seen(v.id, now)) {
+            if (!homeRowsUnsaved || viewer.value?.id != v.id) return false
+            homeRowsUnsaved = false
+            if (now != VeraHomeLimits.KIDS) veraAskHomeRows()
+            return false
+        }
+        homeRowsUnsaved = false
+        forYou.value = null
+        veraFresh.value = null
+        veraMoodRows.value = null
+        veraForgetHomeRows()
+        veraHomeTurn.update { it + 1 }
+        return true
+    }
+    private fun listRowFrom(o: JSONObject?): ListRow? =
+        o?.optJSONArray("items").objects().takeIf { it.isNotEmpty() }?.let { items -> ListRow(o!!.optString("name"), items.map(Title::from)) }
+    private fun moodRowsFrom(rows: JSONArray?): List<VeraMoodRow> = rows.objects().mapNotNull { r ->
+        val items = r.optJSONArray("items").objects().map(Title::from)
+        val filter = r.optJSONObject("filter") ?: return@mapNotNull null
+        if (items.isEmpty()) null else VeraMoodRow(r.optString("id"), r.optString("name"), r.optString("line"), r.optString("light"), filter, items)
+    }
     @Volatile private var moodRowsJob: Job? = null
     fun refreshMoodRows() {
         moodRowsJob?.cancel()
         moodRowsJob = session.launchForViewer {
             val who = viewer.value?.id ?: return@launchForViewer
+            val asking = homeLimits.Asking(who)
             if (veraMoodRows.value?.first != who) veraMoodRows.value = null
             for (pass in 0 until 6) {
-                val answer = veraCallForViewer(who, "phone.veraMoodRows") as? JSONObject
-                if (viewer.value?.id != who) return@launchForViewer
+                val said = asking.ask { veraCallForViewer(who, "phone.veraMoodRows") }
+                if (viewer.value?.id != who || said == null) return@launchForViewer
+                val answer = said.value as? JSONObject
                 if (answer == null) { if (pass < 2) { delay(2000); continue } else break }
-                val list = answer.optJSONArray("rows").objects().mapNotNull { r ->
-                    val items = r.optJSONArray("items").objects().map(Title::from)
-                    val filter = r.optJSONObject("filter") ?: return@mapNotNull null
-                    if (items.isEmpty()) null else VeraMoodRow(r.optString("id"), r.optString("name"), r.optString("line"), r.optString("light"), filter, items)
-                }
-                veraMoodRows.value = who to list
-                if (!answer.optBoolean("partial")) break
+                val rows = answer.optJSONArray("rows") ?: JSONArray()
+                val list = moodRowsFrom(rows)
+                val partial = answer.optBoolean("partial")
+                // (an answer still being built doesn't take away the rows shown: the last one does)
+                veraMoodRows.value = who to (if (partial && pass < 5) veraMoodRowsSoFar(veraMoodRows.value?.second.orEmpty(), list) else list)
+                if (!partial) { saveHomeRow("x.moods", who, rows); break }
                 if (pass < 5) delay(2500)
             }
         }
@@ -395,6 +451,8 @@ class Stremio(
 
     private val nativeMetaState = MutableStateFlow<NativeMetaState?>(null)
     private val openTarget = MutableStateFlow<OpenTarget?>(null)
+    /** The open title (type to id) when its page is the one saved last time and the newer answer failed: asked again */
+    val veraStale = MutableStateFlow<Pair<String, String>?>(null)
     private val metaAgeTick = MutableStateFlow(0)
     @Volatile private var metaJob: Job? = null
     private val detailsAgeRetry = DetailsAgeRetryController()
@@ -486,24 +544,33 @@ class Stremio(
 
     /**
      * Because you watched for [who], asked again while the plugin is still building it (null), then New for you,
-     * the mood rows and the billboard's upgrade, which follow it (also when it never came). False: another viewer.
+     * the mood rows and the billboard's upgrade, which follow it (also when it never came). False: another viewer,
+     * or other limits (they're asked again then).
      */
     private suspend fun veraForYouAndAfter(who: String): Boolean {
+        val asking = homeLimits.Asking(who)
         var answer: Any? = null
         for (pass in 0 until 36) {
-            answer = veraCallForViewer(who, "phone.forYou")
-            if (viewer.value?.id != who) return false
+            val said = asking.ask { veraCallForViewer(who, "phone.forYou") }
+            if (viewer.value?.id != who || said == null) return false
+            answer = said.value
             if (answer is JSONObject) break
             delay(1500)
         }
         if (answer is JSONObject) {
-            val items = answer.optJSONArray("items").objects()
-            forYou.value = who to if (items.isEmpty()) null else ListRow(answer.optString("name"), items.map(Title::from))
+            val row = listRowFrom(answer)
+            forYou.value = who to row
+            saveHomeRow("x.forYou", who, answer.takeIf { row != null })
         }
-        val fresh = veraCallForViewer(who, "phone.veraNewForYou") as? JSONObject
-        if (viewer.value?.id != who) return false
-        val list = fresh?.optJSONArray("items").objects()
-        veraFresh.value = who to fresh?.takeIf { list.isNotEmpty() }?.let { ListRow(it.optString("name"), list.map(Title::from)) }
+        val saidFresh = asking.ask { veraCallForViewer(who, "phone.veraNewForYou") }
+        if (viewer.value?.id != who || saidFresh == null) return false
+        val fresh = saidFresh.value as? JSONObject
+        // (no answer isn't an empty one: the row shown stays)
+        if (fresh != null || veraFresh.value?.first != who) {
+            val row = listRowFrom(fresh)
+            veraFresh.value = who to row
+            saveHomeRow("x.fresh", who, fresh?.takeIf { row != null })
+        }
         refreshMoodRows()
         veraUpgradeBillboard(who)
         return true
@@ -518,6 +585,14 @@ class Stremio(
             val c = if (hasCacheViewer) cache.getString("continue_watching_preview", null)?.let { runCatching { JSONObject(it) }.getOrNull() } else null
             val a = if (hasCacheViewer) saved("x.airing").objects().map(Airing::from) else emptyList()
             val l = if (hasCacheViewer) cache.getString("x.layout", null)?.let { runCatching { HomeLayout.from(JSONObject(it)) }.getOrNull() } else null
+            val rowsWho = cache.getString("x.cacheViewer", null)
+            val rowsSaved = listOf("x.forYou", "x.fresh", "x.moods").map { savedHomeRow(it, rowsWho) }
+            // (made under one set of limits: the rows go together when those change)
+            val rowsLimits = rowsSaved.firstNotNullOfOrNull { it?.optString("limits") }
+            val (fSaved, nSaved, mSaved) = rowsSaved.map { it?.takeIf { s -> s.optString("limits") == rowsLimits }?.opt("row") }
+            val f = listRowFrom(fSaved as? JSONObject)
+            val n = listRowFrom(nSaved as? JSONObject)
+            val m = moodRowsFrom(mSaved as? JSONArray)
             val hasBillboardViewer = cache.getString("x.billboardViewer", null) != null
             val bb = if (hasBillboardViewer) saved("x.billboard").objects().map(Title::from) else emptyList()
             withContext(Dispatchers.Main.immediate) {
@@ -528,10 +603,25 @@ class Stremio(
                     if (a.isNotEmpty() && !airingLive.get() && !session.switching) airing.value = a
                     if (l != null && !layoutLive.get() && !session.switching) layout.value = l
                 }
+                // (Home shows them only to the viewer they're saved for, with the limits they were made under)
+                if (rowsWho != null && rowsLimits != null && !session.switching) {
+                    if (homeLimits.take(rowsWho, rowsLimits)) {
+                        if (f != null && forYou.value == null) forYou.value = rowsWho to f
+                        if (n != null && veraFresh.value == null) veraFresh.value = rowsWho to n
+                        if (m.isNotEmpty() && veraMoodRows.value == null) veraMoodRows.value = rowsWho to m
+                    } else if (homeLimits.now(rowsWho) != null) veraForgetHomeRows()
+                }
                 if (hasBillboardViewer && !billboardLive.get() && !session.switching) {
                     if (bb.isNotEmpty()) billboard.value = bb
                     veraBillboardReady.value = bb.isNotEmpty()
                 }
+                veraSavedHome.complete(rowsWho)
+            }
+        }
+        // Vera: a profile made a kids one, or 18+ switched: For you, New for you and the moods are asked for again
+        scope.launch {
+            kotlinx.coroutines.flow.combine(rulesSnapshot, viewer) { _, v -> v }.collect { v ->
+                if (veraSeeHomeLimits(v)) veraAskHomeRows()
             }
         }
         // Vera: the ratings the page found before REV 106 moved the lookup here, once the page has sent
@@ -600,7 +690,7 @@ class Stremio(
             var last: Pair<String, List<String>>? = null
             addonBundle.collect { b ->
                 if (b == null || !b.settled) return@collect
-                if (viewer.value?.id == b.viewer) com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch.setAddons(b.addons)
+                if (viewer.value?.id == b.viewer) veraPreloadFrom(b.addons)
                 val now = b.viewer to b.addons.map { a -> a.transportUrl + "|" + a.catalogs.joinToString(",") { "${it.type}/${it.id}" } }
                 val was = last
                 last = now
@@ -794,6 +884,8 @@ class Stremio(
 
     @Volatile private var extrasJob: Job? = null
     val veraBillboardReady = MutableStateFlow(false)
+    /** The Home saved last time is in place: whose it is (null: nothing saved) */
+    val veraSavedHome = kotlinx.coroutines.CompletableDeferred<String?>()
     @Volatile private var veraBillboardFetchJob: Job? = null
     @Volatile private var veraBillboardFetchViewer: String? = null
     @Volatile private var veraBillboardFetching = false
@@ -828,6 +920,12 @@ class Stremio(
         }
     }
 
+    /** The settled addons of the viewer on screen, for what is fetched before it's asked for */
+    private fun veraPreloadFrom(addons: List<com.notdxbi.dxbi.tv.phone.net.AddonDescriptor>) {
+        com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch.setAddons(addons)
+        com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.setAddons(addons)
+    }
+
     fun refreshExtras() {
         if (!veraBrowsingStarted) return // no Home artwork or recommendations behind the startup picker
         veraBillboardUpgradeJob?.cancel()
@@ -841,7 +939,10 @@ class Stremio(
             veraViewersReply?.let { v ->
                 val list = v.optJSONArray("list").objects().map { Viewer(it.optString("id"), it.optString("name"), it.text("colour"), it.optBoolean("kids"), it.text("image"), it.text("icon")) }
                 viewers.value = list
-                viewer.value = list.firstOrNull { it.id == v.optString("current") } ?: list.firstOrNull()
+                val veraNow = list.firstOrNull { it.id == v.optString("current") } ?: list.firstOrNull()
+                // (before Home hears of it: a profile now a kids one never sees the rows it had)
+                veraSeeHomeLimits(veraNow)
+                viewer.value = veraNow
                 if (viewer.value?.id != veraBillboardViewer) { billboard.value = emptyList(); veraBillboardReady.value = false }
                 com.notdxbi.dxbi.tv.phone.ui.settings.VeraMe.me.value = viewer.value // Vera: Profile tab, Home's top bar
                 com.notdxbi.dxbi.tv.phone.ui.settings.VeraMe.all.value = list
@@ -860,7 +961,7 @@ class Stremio(
                 continueState.value = null
                 veraLibraryIds.value = null
                 veraCacheViewer = eWho
-                cache.edit().remove("board").remove("continue_watching_preview").remove("x.airing").remove("x.layout").remove("x.myList").putString("x.cacheViewer", eWho).apply()
+                cache.edit().remove("board").remove("continue_watching_preview").remove("x.airing").remove("x.layout").remove("x.myList").remove("x.forYou").remove("x.fresh").remove("x.moods").putString("x.cacheViewer", eWho).apply()
                 // (and this viewer's rows asked for: emptied, Home stayed empty until something else changed. Not a
                 // child of this job: a newer refreshExtras no longer sees the change, and wouldn't ask again)
                 if (veraBrowsingStarted) session.launchForViewer { loadHome(); veraReadAgain(eWho) }
@@ -870,9 +971,8 @@ class Stremio(
             }
             if (eWho != null) {
                 refreshLibraryIds(eWho)
-                addonBundle.value?.takeIf { it.settled && it.viewer == eWho }?.let {
-                    com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch.setAddons(it.addons)
-                }
+                // (the addons may have come before the viewer did)
+                addonBundle.value?.takeIf { it.settled && it.viewer == eWho }?.let { veraPreloadFrom(it.addons) }
             }
             val layoutGenAtStart = veraLayoutGen.get()
             launch {
@@ -1081,13 +1181,48 @@ class Stremio(
         val prevTarget = openTarget.value
         val sameTitle = prevTarget != null && prevTarget.type == type && prevTarget.id == id
         openTarget.value = OpenTarget(type, id, streamsFor, streamAlias)
-        if (!sameTitle || nativeMetaState.value?.let { it.type == type && it.id == id && it.result.state == Load.Ready } != true) {
+        val stale = sameTitle && veraStale.value == type to id
+        val own = nativeMetaState.value?.takeIf { it.type == type && it.id == id }?.result?.state
+        if (com.notdxbi.dxbi.tv.phone.ui.detail.DetailAnswer.run { asks(sameTitle, stale, src(own)) }) {
             metaJob?.cancel()
             detailsAgeRetry.cancelActive()
-            // (asked again: a failed answer for this title is dropped, so Try again on #24 reads as asking)
-            nativeMetaState.value = null
+            // (asked again: a failed answer for this title is dropped, so Try again on #24 reads as asking; a saved
+            // page stays up)
+            if (!stale) nativeMetaState.value = null
+            veraStale.value = null
             metaJob = session.launchForViewer {
                 val began = veraNow()
+                // (seen before: the page opens with what it showed last time, and changes only if the new answer differs)
+                val keep = net.metaKeep
+                val keepWho = viewer.value?.id
+                fun current() = viewer.value?.id == keepWho && openTarget.value?.let { it.type == type && it.id == id } == true
+                val saved = if (keep != null && keepWho != null) withContext(Dispatchers.IO) { keep.get(keepWho, type, id) } else null
+                if (saved != null && current()) {
+                    nativeMetaState.value = NativeMetaState(type, id, com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult(Load.Ready, saved, null))
+                }
+                // (the answer with its pictures repaired can come while the plain one is being saved: it's the last word)
+                var repairedIn = false
+                val saving = kotlinx.coroutines.sync.Mutex()
+                fun show(res: com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult) {
+                    if (openTarget.value?.let { it.type == type && it.id == id } == true) nativeMetaState.value = NativeMetaState(type, id, res)
+                }
+                /** Kept for the next visit. False when it says what the saved page did. */
+                suspend fun keepNew(res: com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult, repaired: Boolean): Boolean {
+                    val meta = res.metaJson
+                    if (res.state != Load.Ready || meta == null) return saved == null
+                    saving.lock()
+                    try {
+                        if (repairedIn && !repaired) return false
+                        return withContext(Dispatchers.IO) {
+                            val slim = com.notdxbi.dxbi.tv.phone.net.VeraMetaKeep.slim(meta)
+                            val differs = saved == null || !com.notdxbi.dxbi.tv.phone.net.VeraMetaKeep.same(saved, slim)
+                            if (keep != null && keepWho != null && viewer.value?.id == keepWho) keep.put(keepWho, type, id, slim)
+                            differs
+                        }
+                    } finally {
+                        saving.unlock()
+                    }
+                }
                 val slowJob = launch { delay(10_000); com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes.note("waiting", "title details", veraSince(began)) }
                 val res = try {
                     val bundle = kotlinx.coroutines.flow.combine(addonBundle, viewer) { b, v ->
@@ -1101,10 +1236,13 @@ class Stremio(
                         type = type,
                         id = id,
                         mergedParent = mergedParent,
-                        repairAsyncScope = this,
+                        // (with a saved page up, the answer comes with its pictures repaired: not blank first)
+                        repairAsyncScope = if (saved == null) this else null,
                         onRepaired = { repaired ->
                             if (viewer.value?.id == whoAtOpen && openTarget.value?.let { it.type == type && it.id == id } == true) {
-                                nativeMetaState.value = NativeMetaState(type, id, repaired)
+                                repairedIn = true
+                                show(repaired)
+                                launch { keepNew(repaired, repaired = true) }
                             }
                         },
                     )
@@ -1115,9 +1253,12 @@ class Stremio(
                 if (res.asked && res.state == Load.Err) com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes.note("failed", "title details", veraSince(began))
                 res.metaJson?.takeIf { it.optBoolean(com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.MERGED_NAME_KEY, false) }
                     ?.text("name")?.let { net.seriesMerge.noteParentName(id, it) }
-                if (openTarget.value?.let { it.type == type && it.id == id } == true) {
-                    nativeMetaState.value = NativeMetaState(type, id, res)
-                }
+                // (nothing up yet: shown before it's saved, so a repaired one always comes after it)
+                if (saved == null) {
+                    if (!repairedIn) show(res)
+                    keepNew(res, repaired = false)
+                } else if (keepNew(res, repaired = false)) show(res)
+                if (saved != null && !repairedIn && res.state != Load.Ready && current()) veraStale.value = type to id
             }
         }
         val args = JSONObject()
@@ -1130,6 +1271,8 @@ class Stremio(
             // leaving only the preview, or "Finding streams…" for good; a newer open meanwhile takes over)
             val up = engine.ready.value || withTimeoutOrNull(30_000) { engine.ready.first { it } } != null
             if (up && turn != veraOpenSeq.get()) return@launchForViewer
+            // (the core keeps an addon's failed answer for the same request: see retryDetails)
+            if (up && stale && details.value?.let { it.metaId == id && it.state == Load.Err } == true) ask("unload", JSONObject().put("field", "meta_details"))
             val ok = up && ask("load", JSONObject().put("field", "meta_details").put("model", "MetaDetails").put("args", args)) != null
             if (!ok) synchronized(this@Stremio) {
                 if (lastOpenKey == key) {
@@ -1146,6 +1289,7 @@ class Stremio(
      * drops Vera's own failed answer and asks again.
      */
     fun retryDetails(type: String, id: String, videoId: String?) {
+        com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.forget(id, videoId)
         session.launchForViewer {
             val coreFailed = details.value?.let { it.metaId == id && it.state == Load.Err } == true
             if (coreFailed) ask("unload", JSONObject().put("field", "meta_details"))
@@ -1825,6 +1969,8 @@ class Stremio(
     @Volatile private var veraBillboardLaterJob: Job? = null
     @Volatile private var veraBillboardUpgradeJob: Job? = null
     val veraRefreshing = MutableStateFlow(false)
+    /** From a pull to refresh until all of its answers are in: Home takes each one at once (the spinner stops sooner) */
+    val veraPulled = MutableStateFlow(false)
     @Volatile private var veraCacheViewer: String? = cache.getString("x.cacheViewer", null)
     private val veraPullGen = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var veraPullRefreshJob: Job? = null
@@ -1845,6 +1991,7 @@ class Stremio(
         veraPullRefreshJob?.cancel()
         veraPullRefreshJob = null
         veraRefreshing.value = false
+        veraPulled.value = false
     }
 
     private fun registerDefaultSessionCleanups() {
@@ -1859,6 +2006,7 @@ class Stremio(
             detailsAgeRetry.cancelActive()
             openTarget.value = null
             nativeMetaState.value = null
+            veraStale.value = null
             boardLive.set(true)
             continueLive.set(true)
             billboardLive.set(true)
@@ -1885,6 +2033,9 @@ class Stremio(
                 .remove("x.billboardViewer")
                 .remove("x.cacheViewer")
                 .remove("x.airing")
+                .remove("x.forYou")
+                .remove("x.fresh")
+                .remove("x.moods")
                 .remove("x.layout")
                 .remove("x.myList")
                 .apply()
@@ -1897,6 +2048,8 @@ class Stremio(
             detailsAgeRetry.clearAll()
             viewers.value = emptyList()
             viewer.value = null
+            homeLimits.clear()
+            homeRowsUnsaved = false
             veraResumed = null
             resumeRoutes.clear()
             veraBillboardFor = null
@@ -1921,6 +2074,9 @@ class Stremio(
         session.registerAccountCleanup("VeraPlayerPrefs") { com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs.clearAll(app) }
         session.registerAccountCleanup("stremio.profiles") { veraForgetProfiles() }
         session.registerKeyChangeCleanup("VeraNet") { net.onKeysChanged() }
+        // (the viewer's addons and what they answered: the next viewer's own list comes with the switch)
+        session.registerViewerCleanup("VeraStreamsAhead") { com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.onViewerSwitch() }
+        session.registerKeyChangeCleanup("VeraStreamsAhead") { com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear() }
     }
 
     private fun veraOnViewerSwitch() {
@@ -1940,6 +2096,7 @@ class Stremio(
             }
             viewers.value = list
             val cur = list.firstOrNull { it.id == v.optString("current") } ?: list.firstOrNull()
+            veraSeeHomeLimits(cur)
             viewer.value = cur
             cur?.id?.let { veraCacheViewer = it; cache.edit().putString("x.cacheViewer", it).apply() }
             com.notdxbi.dxbi.tv.phone.ui.settings.VeraMe.me.value = cur
@@ -2043,6 +2200,7 @@ class Stremio(
         if (veraRefreshing.value) return
         val myPullGen = veraPullGen.incrementAndGet()
         veraRefreshing.value = true
+        veraPulled.value = true
         extrasJob?.cancel()
         veraBillboardFetchGen.incrementAndGet()
         veraBillboardFetching = false
@@ -2063,8 +2221,17 @@ class Stremio(
                 loadHome(forceNetwork = true)
                 refreshExtras()
                 withTimeoutOrNull(4500) { veraBillboardSeq.first { it > startSeq } }
-            } finally {
                 if (veraPullGen.get() == myPullGen) veraRefreshing.value = false
+                // (the slower rows: For you starts New for you and the moods, so what runs is looked at again each time)
+                withTimeoutOrNull(60_000) {
+                    while (true) (listOfNotNull(boardJob, extrasJob, moodRowsJob).firstOrNull { it.isActive } ?: break).join()
+                    delay(500) // (the last answer on its way to the screen)
+                }
+            } finally {
+                if (veraPullGen.get() == myPullGen) {
+                    veraRefreshing.value = false
+                    veraPulled.value = false
+                }
             }
         }
     }
@@ -2464,7 +2631,11 @@ class Stremio(
             veraSwitchLock.lock()
             try {
                 val r = (if (!pin.isNullOrEmpty()) dx("phone.veraAddViewer", name, pin) else dx("phone.veraAddViewer", name)) as? JSONObject
-                if (r?.optBoolean("ok") == true) veraRefreshViewersNow()
+                if (r?.optBoolean("ok") == true) {
+                    val turn = veraHomeTurn.value
+                    veraRefreshViewersNow()
+                    if (veraHomeTurn.value != turn) veraAskHomeRows()
+                }
                 done.complete(r)
             } catch (t: Throwable) {
                 done.completeExceptionally(t)
@@ -2685,4 +2856,11 @@ class Stremio(
             }
         }
     }
+}
+
+/** The mood rows while the page is still building them: each one's new titles, and the ones not built yet as they were */
+internal fun veraMoodRowsSoFar(shown: List<Stremio.VeraMoodRow>, built: List<Stremio.VeraMoodRow>): List<Stremio.VeraMoodRow> {
+    val new = built.associateBy { it.id }
+    val old = shown.mapTo(HashSet()) { it.id }
+    return shown.map { new[it.id] ?: it } + built.filter { it.id !in old }
 }

@@ -357,6 +357,8 @@ object Cast {
         casting = false
         clearProgressListener()
         clearEndListener()
+        // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)
+        if (error != null) com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear()
         PlaybackBus.closed(if (ended) durationMs else lastMs, durationMs, ended, error, playbackId = playbackId.ifEmpty { null }, veraRendered = veraPlayed)
     }
 

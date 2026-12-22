@@ -71,7 +71,8 @@ private val EPISODE_RUNTIME_RE = Regex("\\d+")
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VeraSeriesPage(
+internal fun VeraSeriesPage(
+    logos: VeraPageLogos,
     stremio: Stremio, title: Title, details: Details?, scores: List<Score>, listState: LazyListState,
     next: Video?, season: Int?, onSeason: (Int) -> Unit,
     saved: (String) -> Downloads.Item?, busy: String?, onDownload: (List<String>, String) -> Unit,
@@ -190,6 +191,7 @@ fun VeraSeriesPage(
     }
 
     VeraFilmPage(
+        logos = logos,
         stremio = stremio,
         title = title,
         details = details,

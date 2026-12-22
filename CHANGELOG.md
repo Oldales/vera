@@ -6,6 +6,26 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Faster after the first time (Android phone and tablet):**
+  - Home opens with every row it had last time, posters already drawn, then updates quietly. A row on screen never moves
+    or changes under your finger: new rows, Airing This Week and a new order wait until that part is off screen
+    (`HomeQuietSpec.lean`). Only Continue Watching and the billboard always show their newest. Pull to refresh doesn't
+    wait: everything new shows as soon as it arrives.
+  - A title you opened before shows its saved details at once while newer ones load, and its name no longer flashes in
+    plain words before the logo. It keeps the same logo whichever card you open it from. (If a white logo is slow to
+    arrive on the first visit, you get it from the second.)
+  - Streams you just looked up are kept for 10 minutes (up to an hour when the addon allows it). The first title in Continue Watching, and one you press, are
+    looked up a moment early. Nothing is downloaded or played early, and early lookups stay far below the addons'
+    limits: at most 4 a minute and 20 an hour per addon server, none for a while after it says "too many requests"
+    (`AheadBudgetSpec.lean`).
+  - Getting things ready early is full on Wi-Fi, light on mobile data and off in battery saver.
+  - The hidden Stremio page is no longer drawn behind the app.
+- **Better pictures (Android phone and tablet):** Posters use full colour, wide-screen phones get a sharper TMDB poster,
+  and up to 500 MB of pictures are kept on the device (was 200 MB).
+- **White titles instead of a glow (Android phone and tablet):** A dark logo on a title page no longer gets a white glow
+  behind it. Vera shows the title's own white logo when TMDB has one (needs a TMDB key). Otherwise a plain dark logo is
+  painted white, one with letters in a second colour stays as it is (the red **Into the Spider-Verse**), and a solid dark
+  box gives way to the title in white words. Logos you can already read keep their colours (`TitleLogoSpec.lean`).
 - **Native TV app, step 0 (TV, nothing visible yet):** The phone's engine, networking, models and theme now sit in shared
   code that the TV app builds too, behind `BuildConfig.NATIVE_TV`: on in Vera TV Beta, off in released TV apps. With it on,
   the TV shows one native test screen. The phone app and the released TV app work as before.

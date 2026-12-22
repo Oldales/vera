@@ -117,7 +117,8 @@ internal fun veraSeriesCastWaits(isSeries: Boolean, details: Details?): Boolean 
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun VeraFilmPage(
+internal fun VeraFilmPage(
+    logos: VeraPageLogos,
     stremio: Stremio,
     title: Title,
     details: Details?,
@@ -335,10 +336,7 @@ fun VeraFilmPage(
     val cast = remember(about, details) {
         about?.cast?.takeIf { it.isNotEmpty() } ?: details?.cast.orEmpty().map { VeraPerson(it, null, null) }.distinctBy { VeraAbout.personKey(it) }
     }
-    var failedLogos by remember(title.type, title.id) { mutableStateOf(emptySet<String>()) }
-    var shownLogo by remember(title.type, title.id) { mutableStateOf<String?>(null) }
-    val logo = listOfNotNull(shownLogo, title.logo, about?.logo).firstOrNull { it !in failedLogos }
-    SideEffect { if (shownLogo != logo) shownLogo = logo }
+    val pageLogo = rememberVeraPageLogo(logos, title, logos.offer(about?.logo, aboutLoaded, title.logo))
     val videos = remember(quickVideos, more, title.trailer) {
         quickVideos.ifEmpty { more?.videos.orEmpty() }.takeIf { it.isNotEmpty() } ?: title.trailer?.let { listOf(VeraVideo(it, "Trailer", "Trailer")) }.orEmpty()
     }
@@ -435,7 +433,7 @@ fun VeraFilmPage(
         else if (wasFailed) {
             wasFailed = false
             failedArt = emptySet()
-            failedLogos = emptySet()
+            logos.failed = emptySet()
             if (about == null && aboutLoaded) {
                 aboutLoaded = false
                 aboutAsk++
@@ -563,7 +561,8 @@ fun VeraFilmPage(
             heroFace = heroFace,
             heroTopAspect = heroTopAspect,
             artWorded = artWorded,
-            logo = logo,
+            logo = pageLogo,
+            logoSettled = aboutLoaded,
             onHeroBaseLoaded = { loadedArt = loadedArt + it },
             onHeroBaseError = { failedArt = failedArt + it },
             onHeroTopSuccess = { url, aspect ->
@@ -572,7 +571,7 @@ fun VeraFilmPage(
                 loadedArt = loadedArt + url
             },
             onHeroTopError = { failedArt = failedArt + it },
-            onLogoError = { failedLogos = failedLogos + it },
+            onLogoError = { url, error -> logos.fail(url, error) },
             ratingsRevealed = ratingsShown,
             detailsAlpha = { detailsAlpha },
         )

@@ -58,14 +58,15 @@ test("typed search stays pending during a slow Stremio profile switch and still 
 
 test("Home recommendation requests and displayed rows both carry their viewer", { skip: !root }, () => {
     const stremio = phone("Stremio.kt");
-    const home = phone("ui/HomeScreen.kt");
+    const home = phone("ui/home/VeraHomeRows.kt");
+    assert.match(phone("ui/HomeScreen.kt"), /veraHomeRows\(who, forYou, veraFresh, veraMoodRows,/);
     assert.doesNotMatch(stremio, /saved\("x\.(veraForYou|veraFresh)"\)/);
     for (const [method, row] of [["forYou", "forYou"], ["veraNewForYou", "veraFresh"]]) {
         assert.match(stremio, new RegExp('veraCallForViewer\\(who, "phone\\.' + method + '"'));
         assert.match(stremio, new RegExp(row + '\\.value = who to'));
     }
     assert.match(home, /forYou\.takeIf \{ it\?\.first == who \}\?\.second/);
-    assert.match(home, /veraFresh\.takeIf \{ it\?\.first == who \}\?\.second/);
+    assert.match(home, /fresh\.takeIf \{ it\?\.first == who \}\?\.second/);
 });
 
 test("Best match carries the name's place and uses literal names to break ties", { skip: !root }, () => {

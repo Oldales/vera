@@ -103,6 +103,9 @@ object Phone {
         engine?.onMessage("""{"type":"gone"}""")
     }
 
+    /** The TV leaves every request of the page to the page */
+    fun intercept(request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? = null
+
     fun detach(activity: MainActivity) {
         // (a screen being rebuilt attaches the new one before the old one is gone)
         if (screenRoot?.get()?.context !== activity) return

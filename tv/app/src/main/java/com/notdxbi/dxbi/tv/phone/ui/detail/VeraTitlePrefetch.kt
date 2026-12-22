@@ -1,13 +1,13 @@
 package com.notdxbi.dxbi.tv.phone.ui.detail
 
 import android.content.Context
-import android.net.ConnectivityManager
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -17,6 +17,8 @@ import coil3.request.ImageRequest
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.net.AddonDescriptor
 import com.notdxbi.dxbi.tv.phone.net.VeraNet
+import com.notdxbi.dxbi.tv.phone.net.VeraPreload
+import com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,7 +33,7 @@ import com.notdxbi.dxbi.tv.phone.ui.veraGridPoster
  * cast and the rest) and, on Wi-Fi, the poster and logo pictures on disk, so the page opens with them. A card on
  * screen half a second (more on mobile data) is fetched; Home's banner and Search's top result first, a card under a
  * finger before anything. On mobile data only the banner's title and the top result get their pictures ahead. Off screen 10 s: its fetch
- * stops (VeraPrefetchQueue.kt). What's fetched stays: About on disk 3 days, pictures in the image cache.
+ * stops (VeraPrefetchQueue.kt). Battery saver stops all of it. What's fetched stays: About on disk 3 days, pictures in the image cache.
  */
 internal object VeraTitlePrefetch {
     private const val SEEN_MS = 500L
@@ -67,7 +69,9 @@ internal object VeraTitlePrefetch {
     fun hide(t: Title) = queue.hide(key(t))
 
     fun want(t: Title, level: VeraPrefetchLevel) {
-        if (app == null || !eligible(t)) return
+        val context = app ?: return
+        // (battery saver: nothing is fetched before it is asked for)
+        if (!eligible(t) || VeraPreload.now(context) == VeraPreload.Off) return
         val k = key(t)
         synchronized(titles) { titles.putIfAbsent(k, t) }
         if (level == VeraPrefetchLevel.Pressed) {
@@ -93,19 +97,7 @@ internal object VeraTitlePrefetch {
         }
     }
 
-    @Volatile private var meteredCachedAt = 0L
-    @Volatile private var meteredCachedValue = true
-
-    private fun metered(context: Context): Boolean {
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (meteredCachedAt != 0L && now - meteredCachedAt < 5_000L) return meteredCachedValue
-        val value = runCatching {
-            (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
-        }.getOrDefault(true)
-        meteredCachedValue = value
-        meteredCachedAt = now
-        return value
-    }
+    private fun metered(context: Context): Boolean = VeraPreload.now(context) != VeraPreload.Full
 
     private suspend fun fetch(key: String, likely: Boolean): Boolean {
         val context = app ?: return true
@@ -158,6 +150,7 @@ internal object VeraTitlePrefetch {
                         loader.execute(
                             ImageRequest.Builder(context).data(logoUrl).size(96).memoryCachePolicy(CachePolicy.DISABLED).build(),
                         )
+                        VeraTitleInk.prepare(context, t, logoUrl)
                     } catch (ce: kotlinx.coroutines.CancellationException) { throw ce } catch (_: Exception) {}
                 }
             }
@@ -202,12 +195,28 @@ internal fun VeraPrefetchOnScreen(t: Title, level: VeraPrefetchLevel = VeraPrefe
     }
 }
 
-/** A finger on the card puts its title first in the queue, before the tap even counts (it doesn't take the touch) */
-internal fun Modifier.veraPrefetchPress(t: Title): Modifier =
+/** How long a finger rests on a card before its streams are searched: a scroll has moved by then */
+private const val REST_MS = 120L
+
+/**
+ * A finger on the card puts its title first in the queue, before the tap even counts (it doesn't take the touch). One
+ * that rests there also starts the title's stream search: a film's, or the episode [videoId]'s.
+ */
+internal fun Modifier.veraPrefetchPress(t: Title, videoId: String? = null): Modifier =
     if (!VeraTitlePrefetch.eligible(t)) this
-    else pointerInput(t.type, t.id) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            VeraTitlePrefetch.want(t, VeraPrefetchLevel.Pressed)
+    else composed {
+        val context = LocalContext.current.applicationContext
+        pointerInput(t.type, t.id, videoId) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                VeraTitlePrefetch.want(t, VeraPrefetchLevel.Pressed)
+                val left = withTimeoutOrNull(REST_MS) {
+                    do {
+                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                        val moved = e.changes.any { (it.position - down.position).getDistance() > viewConfiguration.touchSlop }
+                    } while (!moved && e.changes.any { it.pressed })
+                }
+                if (left == null) VeraStreamsAhead.search(context, t.type, t.id, videoId, light = true)
+            }
         }
     }

@@ -71,7 +71,9 @@ import com.notdxbi.dxbi.tv.phone.Continue
 import com.notdxbi.dxbi.tv.phone.Load
 import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.Title
+import androidx.lifecycle.repeatOnLifecycle
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraPrefetchOnScreen
+import com.notdxbi.dxbi.tv.phone.ui.detail.veraPrefetchPress
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraBillboard
 import com.notdxbi.dxbi.tv.phone.ui.home.veraRowMeta
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraBillboardCard
@@ -81,7 +83,8 @@ import com.notdxbi.dxbi.tv.phone.ui.home.VeraHomeEntry
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraRowOptions
 import com.notdxbi.dxbi.tv.phone.ui.home.veraMergeHomeOrder
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
-import com.notdxbi.dxbi.tv.phone.ui.home.veraArrangeHome
+import com.notdxbi.dxbi.tv.phone.ui.home.veraHomeRows
+import com.notdxbi.dxbi.tv.phone.ui.home.VeraQuietHome
 import com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus
 import com.notdxbi.dxbi.tv.phone.ui.search.veraMoodGrid
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcomePlay
@@ -137,7 +140,7 @@ fun HomeScreen(
     val allRows by stremio.allRows.collectAsState()
     val veraRefreshing by stremio.veraRefreshing.collectAsState()
     val veraPullState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
-    val airing by stremio.airing.collectAsState()
+    val veraAiring by stremio.airing.collectAsState()
     // Vera: the hold menu (VeraHoldMenu.kt): the poster or Continue Watching card held, and the titles just marked
     // Not interested ("type:id"), gone from the rows at once
     var veraHeld by remember { mutableStateOf<VeraHomeHeld?>(null) }
@@ -172,36 +175,24 @@ fun HomeScreen(
     val slides = remember(billboard, filter) { billboard.filter { fits(it.type) } }
     val catalogs = remember(rows, filter) { rows.filter { fits(it.type) && it.state != Load.Err && (it.type == "movie" || it.type == "series" || it.items.isNotEmpty()) } }
     val ambiguousCatalogNames = remember(catalogs) { catalogs.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys }
-    val orderedHome = remember(forYou, veraFresh, veraMoodRows, catalogs, who, homeLayout, filter) {
-        val veraEntries = buildList<VeraHomeEntry> {
-            forYou.takeIf { it?.first == who }?.second?.let { row ->
-                val films = row.items.filter { it.type == "movie" && fits(it.type) }
-                val series = row.items.filter { it.type != "movie" && fits(it.type) }
-                if (films.isNotEmpty()) add(VeraHomeEntry.ForYouMovie(films))
-                if (series.isNotEmpty()) add(VeraHomeEntry.ForYouSeries(series))
-            }
-            veraFresh.takeIf { it?.first == who }?.second?.let { row ->
-                val items = row.items.filter { fits(it.type) }
-                if (items.isNotEmpty()) add(VeraHomeEntry.NewForYou(row.name, items))
-            }
-            veraMoodRows.takeIf { it?.first == who }?.second.orEmpty().forEach { mRow ->
-                val items = mRow.items.filter { fits(it.type) }
-                if (items.isNotEmpty()) add(VeraHomeEntry.Mood(mRow, items))
-            }
-            catalogs.forEach { row ->
-                if (row.state != Load.Ready || row.items.isNotEmpty()) add(VeraHomeEntry.Catalog(row))
-            }
-        }
-        val canonicalVera = veraEntries.filter { it.layoutKey.startsWith("vera:") }.map { it.layoutKey }
-        veraArrangeHome(
-            items = veraEntries,
-            layout = homeLayout,
-            keyOf = { it.layoutKey },
-            catalogRankOf = { _, i -> i },
-            canonicalVeraOrder = canonicalVera,
-            filterHidden = true,
-        )
+    val veraWanted = remember(forYou, veraFresh, veraMoodRows, catalogs, who, homeLayout, filter) {
+        veraHomeRows(who, forYou, veraFresh, veraMoodRows, catalogs, homeLayout, ::fits)
     }
+    // Vera: rows that came while Home shows wait for the ones on screen to leave it, so nothing jumps
+    // (VeraHomeQuiet.kt, vera/proofs/HomeQuietSpec.lean)
+    val veraRules by stremio.veraRules.collectAsState()
+    val veraHidden = veraRules?.takeIf { it.viewerId == who }?.hidden.orEmpty()
+    val veraQuiet = remember { VeraQuietHome() }
+    val veraResting by remember(list) {
+        derivedStateOf { if (!veraQuiet.waiting.value || list.isScrollInProgress) null else list.layoutInfo.visibleItemsInfo.map { it.key } }
+    }
+    val veraPulled by stremio.veraPulled.collectAsState()
+    val veraTurn by stremio.veraHomeTurn.collectAsState()
+    val orderedHome = remember(veraWanted, veraAiring, veraResting, veraRules, viewer?.kids, veraPulled, veraTurn) {
+        veraQuiet.rows(veraWanted, veraAiring, Triple(who, filter, veraTurn), veraPulled, viewer?.kids == true, veraRules?.takeIf { it.viewerId == who }, homeLayout, list)
+    }
+    val airing = veraQuiet.airing
+    androidx.compose.runtime.SideEffect { veraQuiet.note() }
     val veraResume = resume.isNotEmpty()
     // Vera (main quest phase 1, audit #12): "Couldn't reach your addons" instead of loading rows forever, when every
     // addon row failed or 15 s passed with nothing loaded (HomeFailure, vera/proofs/HomeFailureSpec.lean)
@@ -260,13 +251,16 @@ fun HomeScreen(
         val next = keys.toMutableList().apply { add(to, removeAt(from)) }
         val now = stremio.layout.value
         stremio.veraSaveLayoutQuiet(now.copy(order = veraMergeHomeOrder(now.order, next)))
+        veraQuiet.arranged(stremio.layout.value)
     }
     fun veraHide(key: String, name: String) {
         val now = stremio.layout.value
         stremio.veraSaveLayoutQuiet(now.copy(hidden = now.hidden + key))
+        veraQuiet.arranged(stremio.layout.value)
         com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.offer(veraContext, "$name hidden", "Undo") {
             val back = stremio.layout.value
             stremio.veraSaveLayoutQuiet(back.copy(hidden = back.hidden - key))
+            veraQuiet.arranged(stremio.layout.value)
         }
     }
     fun veraOptions(entry: VeraHomeEntry, name: String): VeraRowOptions {
@@ -351,7 +345,7 @@ fun HomeScreen(
                 )
             }
 
-            if (!veraFailing && filter == HomeFilter.All && airing.isNotEmpty()) item(key = "airing", contentType = "airing") { AiringRow(airing) { onOpen(Title(it.id, "series", it.name)) } }
+            if (!veraFailing && filter == HomeFilter.All && airing.isNotEmpty()) item(key = VeraQuietHome.AIRING, contentType = "airing") { AiringRow(airing) { onOpen(Title(it.id, "series", it.name)) } }
 
             // Vera (REV 84): unified ordered Home rows (Films/Series/New for you, pinned Moods, and addon catalogs)
             if (!veraFailing && orderedHome.isEmpty()) {
@@ -376,17 +370,17 @@ fun HomeScreen(
                 when (entry) {
                     is VeraHomeEntry.ForYouMovie -> {
                         androidx.compose.runtime.CompositionLocalProvider(LocalVeraOnSeen provides veraOnSeen) {
-                            PosterRow("Films for you", entry.items.veraShown(veraGone), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Films for you"), onOpen = onOpen)
+                            PosterRow("Films for you", entry.items.veraShown(veraGone).veraShown(veraHidden), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Films for you"), onOpen = onOpen)
                         }
                     }
                     is VeraHomeEntry.ForYouSeries -> {
                         androidx.compose.runtime.CompositionLocalProvider(LocalVeraOnSeen provides veraOnSeen) {
-                            PosterRow("Series for you", entry.items.veraShown(veraGone), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Series for you"), onOpen = onOpen)
+                            PosterRow("Series for you", entry.items.veraShown(veraGone).veraShown(veraHidden), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Series for you"), onOpen = onOpen)
                         }
                     }
                     is VeraHomeEntry.NewForYou -> {
                         androidx.compose.runtime.CompositionLocalProvider(LocalVeraOnSeen provides veraOnSeen) {
-                            PosterRow(entry.name, entry.items.veraShown(veraGone), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, entry.name), onOpen = onOpen)
+                            PosterRow(entry.name, entry.items.veraShown(veraGone).veraShown(veraHidden), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, entry.name), onOpen = onOpen)
                         }
                     }
                     is VeraHomeEntry.Mood -> {
@@ -394,7 +388,7 @@ fun HomeScreen(
                         androidx.compose.runtime.CompositionLocalProvider(LocalVeraOnSeen provides veraOnSeen) {
                             PosterRow(
                                 mRow.name,
-                                entry.items.veraShown(veraGone),
+                                entry.items.veraShown(veraGone).veraShown(veraHidden),
                                 onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) },
                                 onMore = {
                                     val openType = when (filter) {
@@ -415,7 +409,7 @@ fun HomeScreen(
                         val title = if (filter == HomeFilter.All) row.name + typeSuffix(row.type, row.name in ambiguousCatalogNames) else row.name
                         PosterRow(
                             title = title,
-                            items = row.items.veraShown(veraGone),
+                            items = row.items.veraShown(veraGone).veraShown(veraHidden),
                             loading = row.state != Load.Ready,
                             onMore = row.discover?.let { link -> { onSeeAll(link) } },
                             onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) },
@@ -428,7 +422,7 @@ fun HomeScreen(
             }
 
             // Vera (main quest phase 1, frame 7): the last thing on Home is the way into Customise Home
-            if (!veraFailing && orderedHome.isNotEmpty()) item(key = "editHome", contentType = "editHome") { VeraEditHomeEnd { veraGate(onEditHome) } }
+            if (!veraFailing && orderedHome.isNotEmpty()) item(key = VeraQuietHome.EDIT, contentType = "editHome") { VeraEditHomeEnd { veraGate(onEditHome) } }
         }
         }
         }
@@ -603,6 +597,19 @@ private fun ContinueAction(icon: androidx.compose.ui.graphics.vector.ImageVector
 private fun ContinueRow(items: List<Continue>, onOpen: (Continue) -> Unit, onResume: (Continue) -> Unit, onHold: (Continue) -> Unit = {}) {
     // (Vera: how far down the play circles end in this row: VeraBillboard.fit)
     val veraReach = remember { VeraBillboard.Reach() }
+    // The first title is the likeliest to be played: its streams are searched once Home has settled, on Wi-Fi only,
+    // and when the app comes back after ten minutes or more (VeraStreamsAhead)
+    val veraFirst = items.firstOrNull()
+    val veraContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val veraLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(veraFirst?.title?.id, veraFirst?.videoId, veraLifecycle) {
+        val c = veraFirst ?: return@LaunchedEffect
+        veraLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            kotlinx.coroutines.delay(2_500)
+            while (!com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.ready) kotlinx.coroutines.delay(1_000)
+            com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.search(veraContext, c.title.type, c.title.id, c.videoId, light = false)
+        }
+    }
     Column(Modifier.padding(bottom = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.rowBottom).onGloballyPositioned { veraReach.row = it; veraReach.measure() }) {
         RowHeader("Continue Watching")
         LazyRow(contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap)) {
@@ -610,7 +617,7 @@ private fun ContinueRow(items: List<Continue>, onOpen: (Continue) -> Unit, onRes
                 // Vera: the card is held as a poster is, and its ⋮ opens the same menu (VeraHoldMenu.kt); a tap on it resumes
                 val veraHandle = remember { VeraHoldHandle() }
                 VeraPrefetchOnScreen(c.title)
-                VeraHoldBox(Modifier.width(veraPosterWidth()), RoundedCornerShape(VeraRadius.Poster), onOpen = { onResume(c) }, onHold = { onHold(c) }, openLabel = if (c.progress > 0f) "Resume" else "Play", handle = veraHandle) {
+                VeraHoldBox(Modifier.width(veraPosterWidth()).veraPrefetchPress(c.title, c.videoId), RoundedCornerShape(VeraRadius.Poster), onOpen = { onResume(c) }, onHold = { onHold(c) }, openLabel = if (c.progress > 0f) "Resume" else "Play", handle = veraHandle) {
                 // (the copy lifted over the menu is in the menu's own window: it doesn't measure the play circle)
                 val veraLifted = LocalVeraHoldLifted.current
                 Column {

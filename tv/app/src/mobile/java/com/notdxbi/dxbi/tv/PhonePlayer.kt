@@ -187,7 +187,12 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     override fun http(builder: okhttp3.OkHttpClient.Builder) = veraPlayback.http(builder)
     override fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) = veraPlayback.player(builder, sources)
-    override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit) = veraPlayback.failed(error, close)
+    override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean {
+        val waits = veraPlayback.failed(error, close)
+        // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)
+        if (!waits) com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear()
+        return waits
+    }
     override fun failureStats() = veraPlayback.withFailure()
     override fun bandwidthFailed() = veraPlayback.gaveUpOnBandwidth()
     override fun closing(positionMs: Long, durationMs: Long) = veraPlayback.closing(positionMs, durationMs)

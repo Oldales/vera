@@ -144,6 +144,7 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
             when {
                 r == null -> problem = "Couldn't delete right now. Try again in a moment."
                 r.optBoolean("ok") -> {
+                    stremio.veraForgetPages()
                     if (wasActive) {
                         VeraWelcome.clear()
                         stremio.veraNotifyViewerChanged()
