@@ -1,7 +1,10 @@
 // Talks to the Worker's /diary (API in contract.js). STUB: Stream B writes it; until then it makes no request.
 //
 // createDiarySync(host, parts). Requests go through host.workerTransport().post("/diary", …) with a session snapshot.
-//   run({ why }) -> Promise<boolean>              queued operations, uploads, then a pull until `more` is false
+//   run({ why }) -> Promise<boolean>              queued operations, a pull until `more` is false, then uploads. One request
+//                                                 at a time. Every answer's skew is saved before anything else in it is used.
+//                                                 The pull comes before the lines, so they are made with a skew from this
+//                                                 run, and a new salt is noticed before a line goes out under an old id
 //                                                 why: "start" | "video-end" | "timer" | "page" | "sync-on" | "server"
 //                                                 At most one upload every UPLOAD_EVERY_MS, except on "video-end"
 //   marker(viewer, name, device?) -> Promise<number>
@@ -17,8 +20,8 @@
 //   viewersMerged(aliases) { from: to } when profiles merge
 //   endpointChanged()      migrateForEndpoint: forget the cursor, re-hash, then send all of it again: every row held here
 //                          that wireLine has an answer for, pulled ones and tombstones too, each id's deletedAt (a
-//                          deleteAll for that id alone), the aliases, which viewers are hidden, and the markers. Deletes
-//                          and aliases go before lines
+//                          deleteAll for that id alone, at: deletedAt - skew), the aliases, which viewers are hidden,
+//                          and the markers. Deletes and aliases go before lines
 //   syncToggled(on)        Cloud sync switched
 //   accountReady()         after reconcileAccount(): the sweep and the first run may start
 //   reset()                account switch: synchronous

@@ -28,6 +28,7 @@ const newerOpinion = later((l) => [l.serverOpinionAt, l.opinion === "", l.opinio
 const newerDelete = later((l) => [l.serverDeletedAt]);
 const OPINION_FIELDS = ["opinion", "opinionAt", "opinionBy", "serverOpinionAt"];
 const DELETE_FIELDS = ["deletedAt", "serverDeletedAt"];
+const SERVER_STAMPS = contract.SERVER_FIELDS.filter((key) => key.startsWith("server"));
 const only = (line, keys) => Object.fromEntries(keys.filter((key) => line[key] != null).map((key) => [key, line[key]]));
 const without = (line, keys) => Object.fromEntries(Object.entries(line).filter(([key]) => !keys.includes(key)));
 const hasSession = (line) => line.source !== "opinion" && !contract.isTombstone(line);
@@ -99,7 +100,7 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
       if (!before || !unchanged(before, after)) lines.set(key, { ...after, seq: ++account.seq });
       return lines.get(key).seq;
     };
-    const bytes = (lines) => [...lines.values()].reduce((sum, line) => sum + contract.lineBytes(contract.wireLine(line)), 0);
+    const bytes = (lines) => [...lines.values()].reduce((sum, line) => sum + contract.lineBytes(contract.wireLine(without(line, SERVER_STAMPS))), 0);
 
     const restore = (viewer) => {
       const state = account.viewers.get(viewer)?.state;
@@ -110,7 +111,12 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
     // The Worker's daily job
     for (const [viewer, v] of account.viewers) {
       if (v.state !== "hidden" || time - v.stateAt < NUMBERS.HARD_DELETE_MS) continue;
-      for (const [key, line] of account.lines) if (line.viewer === viewer) account.lines.delete(key);
+      for (const [key, line] of account.lines) {
+        if (line.viewer !== viewer) continue;
+        const left = strip(line, Infinity); // a deleted row leaves its tombstone
+        if (!left) account.lines.delete(key);
+        else if (!unchanged(line, left)) account.lines.set(key, { ...left, seq: ++account.seq });
+      }
       record(viewer, { state: "deleted", stateAt: time, emptiedSeq: account.seq + 1 }); // the seq this record gets
     }
 
@@ -190,8 +196,13 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
           account.lines.delete(key);
           put(account.lines, { ...line, viewer: to, ...(contract.isTombstone(line) ? {} : { madeUnder: madeOf(line) }) });
         }
-        for (const [viewer, alias] of account.aliases) if (alias.to === body.from) account.aliases.set(viewer, { from: viewer, to, seq: ++account.seq });
-        account.aliases.set(body.from, { from: body.from, to, seq: ++account.seq });
+        // A device can still have lines under any of these ids from before `from` was emptied
+        const emptied = account.viewers.get(body.from)?.emptiedSeq || 0;
+        const point = (from) => account.aliases.set(from, {
+          from, to, emptiedSeq: Math.max(account.aliases.get(from)?.emptiedSeq || 0, emptied) || null, seq: ++account.seq,
+        });
+        for (const [viewer, alias] of account.aliases) if (alias.to === body.from) point(viewer);
+        point(body.from);
         // The kept viewer is in use, so a record hiding it is undone
         return restore(to);
       },

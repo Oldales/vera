@@ -308,7 +308,7 @@ CREATE TABLE IF NOT EXISTS share_tries (
 -- accept order, per account (diary_accounts.seq), and only a pull cursor. s_start is the start accepted first.
 -- s_deleted_at: when the row was deleted. Never cleared, also when a newer opinion brings the row back.
 -- made: the id the line was made under, when that viewer was merged into this one since (madeUnder); else NULL.
--- A tombstone has 0 in s_start, s_end and s_edited_at, and stays when a Delete all covers it.
+-- A tombstone has 0 in s_start, s_end and s_edited_at, and stays when a Delete all covers it or its viewer is emptied.
 CREATE TABLE IF NOT EXISTS diary_lines (
   account TEXT NOT NULL,
   viewer TEXT NOT NULL,
@@ -348,11 +348,13 @@ CREATE TABLE IF NOT EXISTS diary_viewers (
   PRIMARY KEY (account, viewer)
 ) WITHOUT ROWID;
 
--- Profiles that were merged: a late upload under the old id goes to the kept one
+-- Profiles that were merged: a late upload under the old id goes to the kept one. emptied_seq: the latest hard delete of any
+-- viewer this one ended at before, for a device that still has lines under it
 CREATE TABLE IF NOT EXISTS diary_alias (
   account TEXT NOT NULL,
   viewer TEXT NOT NULL,
   kept TEXT NOT NULL,
+  emptied_seq INTEGER,
   seq INTEGER NOT NULL,
   PRIMARY KEY (account, viewer)
 ) WITHOUT ROWID;

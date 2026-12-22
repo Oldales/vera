@@ -616,18 +616,23 @@ theorem later_than_sent_means_clock_moved (t sent k1 k2 : Int) (h : t ≤ sent) 
 example : ¬ toServer 1000 200 100 ≤ 500 := by decide
 example : toServer 1000 990 100 ≤ 500 := by decide
 
-/-- Pulled stamps are put on the device's clock once, so a store holds one clock and going back is exact: rows sent
-    again to a new server keep their time (up to the clocks' difference between the two calls). -/
+/-- A device keeps a pulled stamp in server time, and turns it over only when it sends it, with the clocks of its latest
+    answer. Then going back is exact: rows sent again to a new server keep their time, whatever the device's clock says. -/
 theorem round_trip (now sent t skew : Int) (h : t ≤ now) (hs : now ≤ sent) :
     toServer sent (sent + skew) (toDevice now (now + skew) t) = t := by unfold toServer toDevice; omega
 
-/-- Without that, a stamp already in server time (100) is shifted again when it is sent on: from a device an hour
+/-- Turned over at the pull and kept that way, it goes wrong as soon as the clock is corrected: pulled at 5000 by a device
+    an hour fast, sent at 6000 by the same device with a right clock, a stamp of 1000 becomes 4600. -/
+example : toServer 6000 6000 (toDevice 5000 (5000 + 3600) 1000) = 4600 := by decide
+
+/-- Sent as it is, a stamp in server time (100) is shifted again when it is sent on: from a device an hour
     behind it becomes 3700. -/
 example : toServer 5000 (5000 - 3600) 100 = 3700 := by decide
 
 /-- A line's own `start` is the recorder's reading: the id and the day come from it, so it is never rewritten. What puts
     it on the sender's clock is kept beside it (`shift`), and `start + shift` is what is sent. With `srv` the start the
-    server gave the line, a device that pulled it can send it to a new server and it starts at `srv` there too. -/
+    server gave the line, a device that pulled it can send it to a new server and it starts at `srv` there too. It is
+    worked out when the line is sent, never kept: `now` and `here` are the latest answer's. -/
 def shiftFor (srv now here start : Int) : Int := (srv - start) + (here - now)
 
 theorem shifted_start_round_trips (now sent start srv skew : Int) (h : srv ≤ now) (hs : now ≤ sent) :
@@ -655,6 +660,14 @@ theorem accepted_start_stays (wiped f now sentAt start : Int) : placed wiped (so
 
 theorem set_back_clock_is_covered (wiped now sentAt start : Int) (h : sentAt < start) :
     placed wiped none now sentAt start ≤ wiped := by simp only [placed, h, ite_true]; omega
+
+/-- What a device compares with a pulled copy: only the parts the server hasn't accepted yet. `x` is a part it accepted, `s`
+    the server's register right after, `t` whatever came later: the full join is the server's own copy. -/
+theorem settled_takes_theirs [Keyed α] (x s t : Option α) (h : joinReg x s = s) :
+    joinReg x (joinReg s t) = joinReg s t := by rw [← joinReg_assoc, h]
+
+/-- A part it hasn't accepted has to be compared, or a newer write here is lost. -/
+example : joinReg (some 5) (some 3) ≠ some (3 : Nat) := by decide
 
 /-- And merging one server stamp with one device stamp picks the wrong edit: the older edit (server time 1000) beats
     this device's newer one (true time 2000, clock an hour behind). On one clock the newer one wins. -/

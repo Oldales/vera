@@ -92,11 +92,35 @@ describe("the diary's line", () => {
     assert.equal(contract.wireLine({ ...gone, local: true }), null, "the delete of a line no server had");
     assert.deepEqual(contract.wireLine(gone), { id: LINE.id, viewer: "main", deletedAt: T });
     assert.equal(check({ local: true }, {}), REJECT.BAD, "only a tombstone is marked so");
-    const wire = contract.wireLine({ ...LINE, rawId: "r", unsent: ["session"], classPending: true, streamStubs: [{ text: "s" }], rejected: "x", seq: 1, serverStart: 2 });
+    const wire = contract.wireLine({ ...LINE, rawId: "r", unsent: ["session"], classPending: true, streamStubs: [{ text: "s" }], rejected: "x", seq: 1, serverStart: LINE.start });
     assert.deepEqual(wire, LINE);
     assert.equal(check({ madeUnder: "old" }, {}), "ok");
     assert.equal(check({ madeUnder: "a b" }, {}), REJECT.BAD);
     assert.deepEqual(contract.wireLine({ ...LINE, madeUnder: "old" }), { ...LINE, viewer: "old" }, "sent under the id it was made under");
+  });
+
+  test("server times go out on the clock the device has when it sends", () => {
+    const stamps = { serverStart: T - 1000, serverEnd: T, serverEditedAt: T + 5, serverOpinionAt: T + 6 };
+    const row = { ...LINE, opinion: "like", opinionAt: 77, ...stamps };
+    assert.equal(contract.validateLine(row).ok, true);
+    for (const skew of [0, 3600000, -86400000]) {
+      const wire = contract.wireLine(row, skew);
+      assert.deepEqual([wire.start, wire.end, wire.shift], [LINE.start, LINE.end, -1000 - skew], "the recorder's start is never changed");
+      assert.deepEqual([wire.editedAt, wire.opinionAt], [T + 5 - skew, T + 6 - skew]);
+      assert.equal(contract.validateLine(wire, { upload: true }).ok, true);
+    }
+    // Written here since: its own stamps, and only the start is still the server's
+    const { serverEditedAt: _, serverEnd: __, serverOpinionAt: ___, ...written } = row;
+    const wire = contract.wireLine({ ...written, editedAt: T + 9, opinionAt: T + 8 }, 5000);
+    assert.deepEqual([wire.editedAt, wire.opinionAt, wire.shift], [T + 9, T + 8, -6000]);
+    const gone = { id: LINE.id, viewer: "main", deletedAt: 5, serverDeletedAt: T, opinion: "", opinionAt: 6, opinionBy: "tv", serverOpinionAt: T + 1 };
+    assert.deepEqual(contract.wireLine(gone, 1000), { id: LINE.id, viewer: "main", deletedAt: T - 1000, opinion: "", opinionAt: T - 999, opinionBy: "tv" });
+    // No start, no shift; and a clock that is far off still makes a line
+    const opinion = { ...row, source: "opinion", start: 0, end: 0, seconds: 0, day: "", finished: false };
+    assert.equal(contract.wireLine(opinion, 1000).shift, undefined);
+    const far = contract.wireLine(row, 2 * T);
+    assert.deepEqual([far.start + far.shift, far.editedAt, contract.validateLine(far, { upload: true }).ok], [1, 1, true]);
+    assert.equal(check({ shift: 5 }, {}), REJECT.BAD, "a stored row has none");
   });
 
   test("a long line is shortened to fit, extras first and the name last", () => {
@@ -110,12 +134,13 @@ describe("the diary's line", () => {
     const [most, much, by] = [9999999999999, 99999999, "d".repeat(16)];
     const longest = {
       ...LINE, viewer: "v".repeat(40), titleId: "t".repeat(80), videoId: "v".repeat(120), season: much, episode: much, type: "t".repeat(20),
-      name: "🎬".repeat(100), start: most, end: most, shift: -most, seconds: much, duration: much, year: much, runtime: much, finished: false,
+      name: "🎬".repeat(100), start: most, end: most, serverStart: 1, seconds: much, duration: much, year: much, runtime: much, finished: false,
       opinion: "dislike", opinionAt: most, opinionBy: by, editedAt: most, editedBy: by, device: by, source: "estimated",
     };
     for (const one of [longest, { ...longest, source: "opinion", deletedAt: most }]) {
       assert.equal(contract.validateLine(one).ok, true);
       const sent = contract.wireLine(one);
+      if (!one.deletedAt) assert.equal(sent.shift, 1 - most);
       assert.deepEqual(contract.validateLine(sent, { upload: true }), { ok: true });
       assert.ok(sent.name.isWellFormed(), "no character cut in half");
     }

@@ -1791,9 +1791,9 @@ async function keepLogs(request, env, account) {
 //   name        at most 100 characters
 //   day         local date the session started, "YYYY-MM-DD" ("" for an opinion-only line or an undated estimate)
 //   start, end  the recording device's own clock in ms, never changed after the line is made (0 when undated)
-//   shift       what to add to start and end to put them on the sender's clock (may be negative). Every line pulled from a
-//               server has one, this device's own too: its clock may have been put right since, and a new server would read
-//               the start on the wrong one. The Worker uses it, and never stores or returns it
+//   shift       only on the wire: what to add to start and end to put them on the sender's clock (may be negative).
+//               wireLine works it out for every line with a serverStart, this device's own too: its clock may have been
+//               put right since. The Worker uses it, and never stores or returns it
 //   seconds     time really played
 //   duration    the player's length in seconds. Every number on a line is a whole one
 //   year, runtime (minutes), cast (3), directors, genres (3)    each may be missing
@@ -1813,9 +1813,10 @@ async function keepLogs(request, env, account) {
 //   an opinion-only line    source "opinion": a like or dislike newer than the delete brought the row back, without its
 //                           session
 // The Worker adds, on lines it hands out:
-//   seq         its accept order: the pull cursor, and what emptiedSeq is compared with. Never used to merge
+//   seq         its accept order: the pull cursor, and what emptiedSeq is compared with. Never used to merge. Two rows
+//               that become one on a device keep the higher
 //   serverStart, serverEnd, serverOpinionAt, serverEditedAt, serverDeletedAt    the times in server time; merges compare
-//               these. serverStart is the one accepted first
+//               these. serverStart is the one accepted first. A device keeps them as they are (TIMES, below)
 //   madeUnder   the id the line was made under, when that viewer was merged into `viewer` since. The device keeps it (and
 //               sets it when it merges two viewers itself), and sends the line under it again: a Delete all belongs to
 //               the ids it was pressed for. Two rows of one id that meet in a merge keep the one with the older Delete
@@ -1834,10 +1835,18 @@ async function keepLogs(request, env, account) {
 //   rejected    the Worker's reason; the line stays here and is not sent again until something it was refused for can have
 //               changed: a newer write to the line, its viewer restored, or a new salt
 //   unsent      which parts have a write the Worker hasn't accepted yet: "session", "opinion", "delete" (UNSENT)
-//   local       true on a tombstone that is never sent: its line wasn't clean, so no server ever had it
-// A pulled row's opinionAt, editedAt and deletedAt are turned into this device's clock when it is stored, so sending it
-// again (a new server) shifts them right. start and end stay as they are, because the id is made from start; the row gets
-// shift = (serverStart - start) + (this device's now - the answer's now) instead.
+//   local       true on a tombstone that is never sent, because no server can have had its line. It goes, for good, when the
+//               row meets a clean one, a tombstone without it, or a pulled one; "delete" is unsent then
+//
+// TIMES ON A DEVICE. A clock can be put right at any moment, so nothing pulled is ever turned into the device's clock and
+// kept that way. skew is the server's now - this device's now, from the latest answer (0 before the first).
+//   A part's true time is its server… stamp when the row has one, else its own stamp + skew. A session's start: serverStart,
+//   else start + skew. Everything that compares times uses these: merges, Delete all, overlaps.
+//   A write on this device sets the part's own stamp and takes its server… stamp off (editedAt: serverEditedAt and
+//   serverEnd). serverStart stays, whatever is written. An accepted part gets its server… stamp from the answer (store.js,
+//   settle), and the next pull brings the Worker's own.
+//   Sending: wireLine(line, skew) turns the server… stamps back, with the skew of an answer of the same run (sync.js, run).
+//   Still wrong, and accepted: a stamp of this device that no server has seen when the clock is put right.
 //
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
 //   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq? }], quota: "ok" | "full" }
@@ -1847,13 +1856,18 @@ async function keepLogs(request, env, account) {
 //                                           merged away or not: that id's own deletedAt is the one it is checked against.
 //                                           results repeat the viewer as it was sent
 //   pull          { cursor }             -> { lines, viewers: [{ viewer, state, stateAt, deletedAt, emptiedSeq, seq }],
-//                                           aliases: [{ from, to, seq }], markers: [{ viewer, device, name, at, seq }],
+//                                           aliases: [{ from, to, emptiedSeq, seq }],
+//                                           markers: [{ viewer, device, name, at, seq }],
 //                                           cursor, more }. Every changed row has a seq of its own, or a page that ends
 //                                           between two equal ones would skip the second. A page is the next changes of all
-//                                           four lists together, in seq order, and cursor the last one's.
+//                                           four lists together, in seq order, and cursor the last one's. A device applies
+//                                           them in that order too, as one list.
 //                                           emptiedSeq: the seq of the viewer's last hard delete. It stays after a restore,
 //                                           so a device that was away for both still drops what went: that viewer's rows with
-//                                           a seq at or before it, but not tombstones or rows with something unsent
+//                                           a seq at or before it. A row with a deletedAt leaves its tombstone, and one with
+//                                           something unsent stays. On an alias: the same for the rows still held under
+//                                           from, dropped before the others are moved; the latest hard delete of any viewer
+//                                           that from ended at before
 //   deleteAll     { viewers, at? }       -> { deletedAt }  (at: the device's time, for a delete made offline; deletedAt:
 //                                           the same in server time). viewers is the list of ids it was pressed for: the
 //                                           viewer and every id this device knew was merged into it, fixed at the press
@@ -1870,7 +1884,9 @@ async function keepLogs(request, env, account) {
 //                                           devices merge a pair in opposite directions the first one counts: the other
 //                                           device pulls that alias and drops its own
 //   hideViewer    { viewer }             -> {}             (soft; the Worker deletes 30 days after it heard of it, so a new
-//                                           server starts the 30 days over. Hiding a hidden one again keeps the first time)
+//                                           server starts the 30 days over. Hiding a hidden one again keeps the first time.
+//                                           Tombstones stay after that, without a clear: they name nothing, and a line
+//                                           deleted by hand must not come back with a restored viewer)
 //   restoreViewer { viewer }             -> {}             (also after the hard delete: it starts empty then)
 //   mark          { viewer, marker, device?, at? } -> { at, first }  (MARKERS; first: this call wrote it). Belongs to the
 //                                           id it was set for: a kept viewer's import is done when it and every id merged
@@ -1882,7 +1898,8 @@ async function keepLogs(request, env, account) {
 // An operation without a well-formed viewer (or viewers, from and to) is a 400. Any other status is { error } and, like
 // a network error, keeps the lines and retries with backoff.
 // Times: anything later than sentAt counts as sentAt; the Worker shifts start, end, opinionAt, editedAt, deletedAt and at
-// by (its now - sentAt) and caps them at its now. So sentAt is stamped again on every attempt. A line's shift is added to
+// by (its now - sentAt) and caps them at its now. So sentAt is stamped again on every attempt, and the lines are made for
+// it again (wireLine). A line's shift is added to
 // its start and end first. A start still later than its sentAt shows a clock that was set back: for an id with a deletedAt
 // that session is refused (BEFORE_DELETE), unless the line was accepted before: its first start is the one that counts.
 //
@@ -1952,6 +1969,8 @@ const veraDiaryContract = (() => {
   const DEVICE_FIELDS = Object.freeze(["rawId", "classPending", "streamStubs", "rejected", "unsent", "local"]);
   const UNSENT = Object.freeze(["session", "opinion", "delete"]);
   const TOMBSTONE_FIELDS = Object.freeze(["id", "viewer", "deletedAt", "opinion", "opinionAt", "opinionBy"]);
+  // A part's own stamp, and the server's for it
+  const STAMPS = Object.freeze({ opinionAt: "serverOpinionAt", editedAt: "serverEditedAt", deletedAt: "serverDeletedAt" });
 
   // Raw ids. There is no parser: title ids hold colons themselves ("kitsu:1").
   const video = (titleId, season, episode) =>
@@ -1987,13 +2006,20 @@ const veraDiaryContract = (() => {
   // What is sent for a stored line: only wire fields, under the id it was made under, and shortened to fit (cast first,
   // then directors, genres, videoId, name). null: the line may not leave this device. A deleted line is sent as its
   // tombstone, whatever the row still holds, unless an opinion brought it back; a tombstone goes under the row's viewer.
-  const wireLine = (line) => {
+  // skew: the server's clock - this device's (TIMES, above); what has a server… stamp is sent as that time on this clock.
+  const wireLine = (line, skew = 0) => {
     if (line.local) return null;
     const out = {};
     const gone = !missing(line.deletedAt) && !(line.source === "opinion" && line.titleId && line.opinion);
     if (!gone && line.adult !== "clean") return null;
-    for (const key of gone ? TOMBSTONE_FIELDS : WIRE_FIELDS) if (line[key] != null) out[key] = line[key];
-    if (!gone) out.viewer = line.madeUnder || line.viewer;
+    for (const key of gone ? TOMBSTONE_FIELDS : WIRE_FIELDS) if (key !== "shift" && line[key] != null) out[key] = line[key];
+    const here = (serverTime) => Math.max(1, serverTime - skew);
+    for (const [key, stamp] of Object.entries(STAMPS)) if (out[key] != null && line[stamp]) out[key] = here(line[stamp]);
+    if (!gone) {
+      out.viewer = line.madeUnder || line.viewer;
+      const shift = line.start && line.serverStart ? here(line.serverStart) - line.start : 0;
+      if (shift) out.shift = shift;
+    }
     if (gone && out.opinion === "") out.opinionBy = line.opinionBy || line.device;
     else if (gone) for (const key of ["opinion", "opinionAt", "opinionBy"]) delete out[key];
     for (const key of ["cast", "directors", "genres", "videoId"]) {
@@ -2050,12 +2076,13 @@ const veraDiaryContract = (() => {
   };
 
   // { ok: true } or { ok: false, reason } (REJECT). `upload`: the Worker's reading of a line it was sent, which also
-  // refuses fields that must not leave a device, server fields and any class but "clean" (a tombstone has none).
+  // refuses fields that must not leave a device, server fields and any class but "clean" (a tombstone has none). A stored
+  // row has no shift.
   const validateLine = (line, { upload = false } = {}) => {
     const no = (reason) => ({ ok: false, reason });
     if (!line || typeof line !== "object" || Array.isArray(line)) return no(REJECT.BAD);
     const known = upload ? WIRE_FIELDS : [...WIRE_FIELDS, ...SERVER_FIELDS, ...DEVICE_FIELDS];
-    if (!Object.keys(line).every((key) => known.includes(key))) return no(REJECT.BAD);
+    if (!Object.keys(line).every((key) => known.includes(key)) || (!upload && "shift" in line)) return no(REJECT.BAD);
     if (!missing(line.streamStubs) && !stubs(line.streamStubs)) return no(REJECT.BAD);
     if (!missing(line.unsent) && !unsent(line.unsent)) return no(REJECT.BAD);
     if (!shaped(line)) return no(REJECT.BAD);
@@ -2064,7 +2091,8 @@ const veraDiaryContract = (() => {
     return { ok: true };
   };
 
-  // The stamp of an opinion write: always newer than the one it replaces.
+  // The stamp of an opinion write: always newer than the one it replaces. Both on this device's clock: for a row with a
+  // serverOpinionAt, previous is serverOpinionAt - skew.
   const nextOpinionAt = (stamp, previous) => Math.max(stamp, (previous || 0) + 1);
 
   return Object.freeze({
@@ -2080,9 +2108,10 @@ const veraDiaryContract = (() => {
 // plain script (vera/sync/worker/common.js already owns names like `same` and `bytes`).
 // STUB: Stream A writes it, after WatchDiarySpec. Nothing calls it yet, on either side.
 //
-//   mergeLines(mine, theirs, { server, cutOf }) -> line | null
-//     Two copies of one [viewer, id]. First each field group is joined on its own, then what a delete covers goes (null:
-//     nothing is left):
+//   mergeLines(mine, theirs, { pulled, cutOf, skew }) -> line | null
+//     Two copies of one [viewer, id]: on the Worker, on a device with a pulled one (pulled: true), or two of the device's
+//     own rows that meet when it merges two viewers (store.js, rekey). First each field group is joined on its own, then
+//     what a delete covers goes (null: nothing is left):
 //       session fields  the newest editedAt; a tie goes to the higher editedBy || device, then to what was written (end,
 //                       seconds, finished, the rest), so two devices never keep different copies
 //       opinion fields  the newest opinionAt; a tie goes to the clear (""), then to the device, then to "like"
@@ -2092,25 +2121,33 @@ const veraDiaryContract = (() => {
 //                       which keeps a clear newer than the delete
 //     The Delete all of the id the line was made under (madeUnder, else viewer) covers a session when start <= deletedAt,
 //     and an opinion when opinionAt <= deletedAt.
-//     cutOf(id): that id's own Delete all, 0 when it has none, on the clock compared here. Two rows of one id that met in
-//     a viewer merge keep as madeUnder the id with the older one (contract.js).
-//     server: true on the Worker, which compares the server… times (serverStart is the one accepted first). A device
-//     compares its own clock's: editedAt, opinionAt, deletedAt and start + shift, for which store.apply turns the pulled
-//     stamps over first. Two clocks are never compared, nor is seq.
-//     On a device only the parts named in mine.unsent are compared: any other takes the pulled one, as the Worker has
-//     merged it already. The answer's unsent names those where mine won.
+//     cutOf(id): that id's own Delete all in server time, 0 when it has none. Two rows of one id that met in a viewer
+//     merge keep as madeUnder the id with the older one (contract.js).
+//     Times are always compared in server time: a part's server… stamp, else its own + skew (contract.js, TIMES; on the
+//     Worker every row has all its stamps and skew is 0). The winner brings its stamps along, both kinds. serverStart is
+//     the one accepted first: a pulled row's, else the one there is, else the earlier. seq is never compared, the answer
+//     keeps the higher.
+//     pulled: theirs is the Worker's answer, which has merged every part it accepted from here already. So a session or an
+//     opinion is compared only when mine.unsent names it; any other takes theirs, also when theirs has none.
+//     deletedAt is always compared, or a delete the server lost would be lost here too: when mine is the later one,
+//     "delete" is unsent again. The answer's unsent names the parts where mine won.
+//     Two rows of the device: every part is compared, and is unsent when the winner's was. Equal ones are unsent only when
+//     both were: the server has that write then, under one of the two viewers.
+//     local (contract.js) stays only when no server can have either row: neither is pulled, clean or a tombstone without
+//     local. Otherwise the tombstone is sent.
 //     name and type are labels, not merged: the session's, else the opinion's; a device takes the pulled ones. cast,
 //     directors, genres and videoId may have been left out to fit LINE_BYTES (wireLine), so a device keeps its own when
 //     the pulled session has none.
-//   overlaps(a, b) -> boolean
-//     Same viewer, same video, and start..end overlap (two devices, or a retry the join missed).
-//   countOnce(lines) -> lines
+//   overlaps(a, b, skew) -> boolean
+//     Same viewer, same video, and start..end overlap in server time (two devices, or a retry the join missed). A line's
+//     end is its start in server time + end - start.
+//   countOnce(lines, skew) -> lines
 //     The lines to count: overlapping playback of one video by one viewer counts once. Sorted by start, then one sweep
 //     that carries the latest end, because pairs alone miss A-B-C where only the neighbours touch.
 const veraDiaryMerge = Object.freeze({
   mergeLines(mine, _theirs, _how) { return mine; },
-  overlaps(_a, _b) { return false; },
-  countOnce(lines) { return lines; },
+  overlaps(_a, _b, _skew) { return false; },
+  countOnce(lines, _skew) { return lines; },
 });
 
 /* VERA:SUBMODULE vera/sync/worker/diary.js */

@@ -16,8 +16,8 @@
 //     tombstone are left out.
 //   tombsForLine(line, last) -> rawId[]
 //     The estimated ids a deleted line covers, of any source: the import of its video and of its title (their rawAgain too),
-//     and with last (the title's last line) the old total. History deletes them together in one store.remove, or the
-//     estimate would come back, here or on another device.
+//     and with last (the title's last line) the old total. History deletes them together in one store.remove, the line's
+//     own raw id first, or the estimate would come back, here or on another device.
 //     Totals leave out an import once a "vera" line covers its title or video; an old total is never covered by one, as it
 //     holds only days before the cutover.
 //   reset() -> void                                   account switch

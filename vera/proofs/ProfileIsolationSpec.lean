@@ -971,7 +971,9 @@ theorem back_after_gone_records (s : Server) (v start : Nat) (hc : s.cut v < sta
 
 /-! A device that was offline from the hide to the restore only ever pulls "restored", so the state alone never tells it
 that its copies are gone from the server. The record keeps the `seq` of the hard delete (`emptiedSeq`), and the device
-drops the rows of that viewer whose `seq` is at or before it. -/
+drops the rows of that viewer whose `seq` is at or before it. When the emptied viewer is merged into another later, the
+aliases that end there carry the same number: the device may still hold lines under any of those ids. A line it drops that
+had been moved, and not emptied, comes back in the same pull (`moved_lines_are_pulled`). -/
 
 /-- Every line the server had then is at or before it, whatever `seq` a device holds it with... -/
 theorem emptied_covers_what_went (s : Server) (now : Nat) (h : Settled s) (r : Row) (hr : r ∈ s.rows) :

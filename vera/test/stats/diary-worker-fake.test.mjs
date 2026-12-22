@@ -144,13 +144,12 @@ describe("the in-memory /diary", () => {
     // Recorded by a device a day ahead, pulled by one an hour behind, which then sends it to a new server
     const ahead = T + 86400000;
     ask("upload", { sentAt: ahead, lines: [line(1, { start: ahead - 7200000, end: ahead - 3600000, editedAt: ahead })] });
-    const [{ serverStart, serverEnd, seq: _, serverEditedAt, ...held }] = ask("pull").body.lines;
-    const here = T - 3600000;
-    const again = { ...held, shift: (serverStart - held.start) + (here - T), editedAt: serverEditedAt + (here - T) };
+    const [held] = ask("pull").body.lines;
     server.forget("a");
-    assert.deepEqual(statuses(ask("upload", { sentAt: here, lines: [again] })), ["accepted"]);
+    assert.deepEqual(statuses(ask("upload", { sentAt: T - 3600000, lines: [contract.wireLine(held, 3600000)] })), ["accepted"]);
     const [kept] = server.lines("main", "a");
-    assert.deepEqual([kept.start, kept.serverStart, kept.serverEnd, kept.shift], [held.start, serverStart, serverEnd, undefined]);
+    assert.deepEqual([kept.start, kept.shift], [held.start, undefined]);
+    for (const key of ["serverStart", "serverEnd", "serverEditedAt"]) assert.equal(kept[key], held[key], key);
   });
 
   test("so does a device's own line after its clock was put right", () => {
@@ -158,19 +157,34 @@ describe("the in-memory /diary", () => {
     const fast = 3600000;
     const mine = line(1, { start: T - 7200000 + fast, end: T - 5400000 + fast, editedAt: T - 5400000 + fast });
     ask("upload", { sentAt: T + fast, lines: [mine] });
-    const [{ serverStart }] = ask("pull").body.lines;
-    assert.equal(serverStart, T - 7200000);
+    // Pulled while the clock was still fast: what is kept can't depend on it
+    const [held] = ask("pull", { sentAt: T + fast }).body.lines;
+    assert.equal(held.serverStart, T - 7200000);
     // A new server hears of a Delete all from just before the line, then of the line itself, from a clock that is right now
     const send = (at, one) => {
       server.forget("a");
       ask("deleteAll", { viewers: ["main"], at });
       return statuses(ask("upload", { lines: [one] }));
     };
-    const shifted = { ...mine, shift: serverStart - mine.start };
+    const shifted = contract.wireLine(held, 0);
     assert.deepEqual(send(T - 7000000, mine), ["accepted"], "without a shift it seems to have started after the delete");
     assert.deepEqual(send(T - 7000000, shifted), [contract.REJECT.BEFORE_DELETE]);
     assert.deepEqual(send(T - 7300000, shifted), ["accepted"]);
-    assert.equal(server.lines("main", "a")[0].serverStart, serverStart);
+    assert.equal(server.lines("main", "a")[0].serverStart, held.serverStart);
+    // Sent while it was fast, it is the same line
+    server.forget("a");
+    ask("upload", { sentAt: T + fast, lines: [contract.wireLine(held, -fast)] });
+    assert.deepEqual([server.lines("main", "a")[0].serverStart, server.lines("main", "a")[0].serverEditedAt], [held.serverStart, held.serverEditedAt]);
+  });
+
+  test("an opinion and a delete pulled under a wrong clock keep their time on a new server too", () => {
+    const { ask, server } = setup();
+    ask("upload", { lines: [line(1, { opinion: "like", opinionAt: T - 5000 }), deleted(2, T - 4000)] });
+    const held = ask("pull", { sentAt: T + 86400000 }).body.lines;
+    server.forget("a");
+    ask("upload", { sentAt: T - 60000, lines: held.map((l) => contract.wireLine(l, 60000)) });
+    const [gone, liked] = server.lines("main", "a");
+    assert.deepEqual([liked.serverOpinionAt, gone.serverDeletedAt], [T - 5000, T - 4000]);
   });
 
   test("a full diary keeps nothing new, but still deletes", () => {
@@ -347,6 +361,43 @@ describe("the in-memory /diary", () => {
     assert.deepEqual(statuses(ask("upload", next)), [contract.REJECT.VIEWER_DELETED]);
     ask("restoreViewer", { viewer: "main" });
     assert.deepEqual(statuses(ask("upload", next)), ["accepted"], "it starts empty, and takes new lines");
+  });
+
+  test("a line deleted by hand stays deleted when its viewer is emptied and comes back", () => {
+    const { ask, server, at } = setup();
+    ask("upload", { lines: [deleted(1, T - 100), deleted(2, T - 100), line(2, { opinion: "like", opinionAt: T - 50 }), line(3)] });
+    const { cursor } = ask("pull").body;
+    ask("hideViewer", { viewer: "main" });
+    at(T + contract.NUMBERS.HARD_DELETE_MS);
+    ask("restoreViewer", { viewer: "main" });
+    const back = ask("pull", { cursor }).body;
+    assert.deepEqual(back.lines.map((l) => [l.id, contract.isTombstone(l)]), [[id(2), true]], "only what changed is pulled");
+    // A device that was away for all of it sends its copies
+    ask("upload", { lines: [line(1), line(2)] });
+    assert.deepEqual(server.lines("main", "a").map((l) => [l.id, contract.isTombstone(l), l.opinion]).sort(), [[id(1), true, undefined], [id(2), true, undefined]]);
+  });
+
+  test("an id merged into a viewer that was emptied says so once that viewer is merged on", () => {
+    const { ask, server, at } = setup();
+    ask("upload", { lines: [line(1, { viewer: "a" }), line(2, { viewer: "b" })] });
+    const away = ask("pull").body; // holds line 1 under "a"
+    ask("rekeyViewer", { from: "a", to: "b" });
+    ask("hideViewer", { viewer: "b" });
+    at(T + contract.NUMBERS.HARD_DELETE_MS);
+    ask("restoreViewer", { viewer: "b" });
+    ask("upload", { lines: [line(3, { viewer: "a" })] });
+    ask("rekeyViewer", { from: "b", to: "main" });
+    ask("deleteAll", { viewers: ["b"], at: T - 86400000 }); // moves b's record behind the aliases
+    const back = ask("pull", { cursor: away.cursor }).body;
+    for (const from of ["a", "b"]) {
+      const { to, emptiedSeq } = back.aliases.find((alias) => alias.from === from);
+      assert.equal(to, "main");
+      assert.ok(away.lines.filter((l) => l.viewer === from).every((l) => l.seq <= emptiedSeq), from);
+      assert.ok(back.lines.every((l) => l.seq > emptiedSeq), "what is there now is spared");
+    }
+    assert.deepEqual(server.lines("main", "a").map((l) => l.id), [id(3)]);
+    ask("rekeyViewer", { from: "kid", to: "main" });
+    assert.equal(ask("pull").body.aliases.find((alias) => alias.from === "kid").emptiedSeq, null);
   });
 
   test("a device that was away from the hide to the restore can tell which of its lines went", () => {
