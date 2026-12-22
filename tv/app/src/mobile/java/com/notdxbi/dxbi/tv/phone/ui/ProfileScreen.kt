@@ -191,14 +191,15 @@ fun ProfileScreen(
             }
         }
         item(key = "support") {
-            SupportVeraButton()
+            // (it opens the browser: on a kids profile it needs the parental PIN, as it did inside Settings)
+            SupportVeraButton(gate = { veraGate(it) })
         }
     }
 }
 
 /** Centered outlined button at the bottom of Profile with a little Lumi; opens Ko-fi in the browser. */
 @Composable
-private fun SupportVeraButton() {
+private fun SupportVeraButton(gate: (() -> Unit) -> Unit) {
     val context = LocalContext.current
     val view = androidx.compose.ui.platform.LocalView.current
     val shape = RoundedCornerShape(VeraRadius.Control)
@@ -220,10 +221,12 @@ private fun SupportVeraButton() {
                     onClickLabel = "Open Ko-fi in browser",
                 ) {
                     VeraHaptics.tick(view)
-                    try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(VERA_SUPPORT_URL)))
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        VeraNotice.say(context, "No browser found to open Ko-fi.")
+                    gate {
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(VERA_SUPPORT_URL)))
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            VeraNotice.say(context, "No browser found to open Ko-fi.")
+                        }
                     }
                 }
                 .padding(horizontal = VeraSpace.xl, vertical = VeraSpace.md),

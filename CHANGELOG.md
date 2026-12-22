@@ -7,7 +7,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 ## Unreleased
 
 - **Android update reliability & post-update handoff (phone and tablet):** Fixed the automatic update cooldown timestamp bug (and shortened Vera Beta cold-start checks to 2 minutes, warm resumes to 5 minutes, with paginated beta release scanning), added a persistent update indicator dot on the **Profile** tab and **Update** badge on **Check for updates**, prevented the update sheet from colliding with **Who's watching?**, and added post-update notification/relaunch handoff (requesting notification permission once when updating on Android 13+) plus a one-shot `"Updated to Vera …"` confirmation and APK cache cleanup on first launch after updating.
-- **Support Vera (Android phone and tablet, GitHub):** Moved **Support Vera** (`https://ko-fi.com/oldales`) out of **Settings** to a centered outlined button with a mini Lumi at the bottom of **Profile**, alongside `.github/FUNDING.yml` (GitHub's **Sponsor** button) and the README's Ko-fi badge and section.
+- **Support Vera (Android phone and tablet, GitHub):** Moved **Support Vera** (`https://ko-fi.com/oldales`) out of **Settings** to a centered outlined button with a mini Lumi at the bottom of **Profile** (a kids profile still needs the parental PIN), alongside `.github/FUNDING.yml` (GitHub's **Sponsor** button) and the README's Ko-fi badge and section.
 - **Lumi accessories (Android phone and tablet):** Removed the first Sprout, Cat ears, Ribbon, Glasses and Halo. Saved looks
   open with the newer piece instead: Seedling, Catnap, Matinée and Bookworm. Halo has no replacement, so those looks show
   Lumi's star again. The 16 accessories left all match the character guide.
