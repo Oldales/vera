@@ -1992,7 +1992,9 @@ def cutRow (ws : List Wipe) (r : Rated) : Rated := { r with op := r.op.filter fu
 def pullLine (mine theirs : Rated) : Rated := ⟨theirs.made, joinReg mine.op theirs.op⟩
 
 /-- Every Delete all of a pull first, then its lines: what is left is the Worker's, or came after the Delete all of the id
-    that it was given under. So the joined row needs no second look at a Delete all, and gets none next to a tombstone. -/
+    that it was given under. So the joined row needs no second look at a Delete all. Next to a live line `mergeLines` still
+    takes one, which finds nothing more; next to a tombstone it must not (below). This is about the opinion, with every
+    Delete all known. A session follows the same rule with its start (`merge.js`), and isn't proved here. -/
 theorem deletes_before_lines (ws : List Wipe) (mine theirs : Rated) (o : Op)
     (h : (pullLine (cutRow ws mine) theirs).op = some o) :
     theirs.op = some o ∨ (mine.op = some o ∧ cutFor ws mine.made < o.at_) := by

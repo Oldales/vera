@@ -153,7 +153,9 @@
 //   restoreViewer { viewer }             -> {}             (also after the hard delete: it starts empty then)
 //   mark          { viewer, marker, device?, at? | serverAt? } -> { at, first }  (MARKERS; at, serverAt: as above;
 //                                           first: this call wrote it). Belongs to the id it was set for: a kept viewer's
-//                                           import is done when it and every id merged into it are marked
+//                                           import is done when it and every id merged into it are marked. Sent again
+//                                           after a lost answer or to a new server it gets first false, also when this
+//                                           device wrote it: nothing may depend on first being true
 // Every 2xx answer also has { ok: true, v: 1, now, salt }: the server's clock, and the account's salt (made on the first
 // call). A salt that differs from the stored one means another server or a pruned account: re-hash and send everything
 // again, that is every row held here that wireLine has an answer for (pulled ones and tombstones too), each id's deletedAt,

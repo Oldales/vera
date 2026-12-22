@@ -23619,7 +23619,9 @@ function veraLogText(kind, code, details) {
 //   restoreViewer { viewer }             -> {}             (also after the hard delete: it starts empty then)
 //   mark          { viewer, marker, device?, at? | serverAt? } -> { at, first }  (MARKERS; at, serverAt: as above;
 //                                           first: this call wrote it). Belongs to the id it was set for: a kept viewer's
-//                                           import is done when it and every id merged into it are marked
+//                                           import is done when it and every id merged into it are marked. Sent again
+//                                           after a lost answer or to a new server it gets first false, also when this
+//                                           device wrote it: nothing may depend on first being true
 // Every 2xx answer also has { ok: true, v: 1, now, salt }: the server's clock, and the account's salt (made on the first
 // call). A salt that differs from the stored one means another server or a pruned account: re-hash and send everything
 // again, that is every row held here that wireLine has an answer for (pulled ones and tombstones too), each id's deletedAt,
@@ -24273,8 +24275,10 @@ const veraDiaryMerge = Object.freeze({
 //                                           sync.js (run) describes, right after it, and removeBefore with its time
 //   opDone(op, answer) -> Promise<void>     the Worker's 2xx answer to an operation of the outbox, all in one transaction.
 //                                           Nothing changes when the answer's salt isn't the stored one. Else the operation
-//                                           goes off the outbox, and: a Delete all: removeBefore(id, answer.deletedAt) for
-//                                           each of its ids, and the cursor goes back to 0. A hide or restore: the id's
+//                                           goes off the outbox, and: a Delete all: for each of its ids its record gets
+//                                           answer.deletedAt, the later of the two, and removeBefore(id, answer.deletedAt),
+//                                           and the cursor goes back to 0. The record is what rehash tells a new server,
+//                                           which can come before the next pull. A hide or restore: the id's
 //                                           record says hidden or restored, until a pull brings the Worker's. A mark: the
 //                                           marker gets answer.at. An app killed before it sends the operation again
 //   remove(viewer, rawIds) -> Promise<boolean>    raw ids, like the patches: turns rows into tombstones, and writes one
@@ -24311,12 +24315,15 @@ const veraDiaryMerge = Object.freeze({
 //                                           merged already, or when to leads to it: the Worker does nothing then either
 //   rehash(salt) -> Promise<void>           a new server, or a pruned account: all of this in one transaction, so an app
 //                                           killed halfway does it again. Every row under its new opaque id, old keys
-//                                           removed. The new server has nothing yet: rejected and every emptiedSeq go, and
-//                                           seq too, but it is 0 on a live row that isn't clean and had one: another device
-//                                           can send its clean copy there, and found 18+ this one has to delete it. No alias
-//                                           is heard, the cursor goes back to 0, and all parts a row has are unsent (no
-//                                           session on an opinion-only line). The server times and …After stay: they are the
-//                                           true times, on any server. The page that brought the new salt is never applied.
+//                                           removed. With the stored salt (sync.js, endpointChanged) the ids are the same:
+//                                           then no key is removed, and a row without a rawId stays and is sent too. Only a
+//                                           new salt drops that one. The new server has nothing yet: rejected and every
+//                                           emptiedSeq go, and seq too, but it is 0 on a live row that isn't clean and had
+//                                           one: another device can send its clean copy there, and found 18+ this one has to
+//                                           delete it. No alias is heard, the cursor goes back to 0, and all parts a row
+//                                           has are unsent (no session on an opinion-only line). The server times and …After
+//                                           stay: they are the true times, on any server. The page that brought the new salt
+//                                           is never applied.
 //                                           The salt is saved in the same transaction, and it is no new generation: a local
 //                                           write begun under the old one is kept, under its new id (Two guards, above).
 //                                           What else the server has to know goes in front of the outbox, in this order,
