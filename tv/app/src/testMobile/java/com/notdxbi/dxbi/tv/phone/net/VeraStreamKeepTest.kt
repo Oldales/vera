@@ -221,4 +221,39 @@ class VeraStreamKeepTest {
         while (t.state != Thread.State.TIMED_WAITING && System.nanoTime() < end) Thread.sleep(5)
         assertEquals(Thread.State.TIMED_WAITING, t.state)
     }
+
+    @Test
+    fun anEarlySearchIsAskedOnceAndItsAnswerIsUsedByThePage() {
+        val k = keep { ok() }
+        assertTrue(k.mayAhead(film))
+        k.answer(film, emptyMap(), ahead = true)
+        assertFalse(k.mayAhead(film))
+        k.answer(film, emptyMap())
+        assertEquals(1, asked.get())
+    }
+
+    @Test
+    fun anEmptyEarlySearchIsNotRepeatedButThePageMayAsk() {
+        val k = keep { ok("""{"streams":[]}""") }
+        assertTrue(k.mayAhead(film))
+        k.answer(film, emptyMap(), ahead = true)
+        assertFalse(k.mayAhead(film))
+        assertNotNull(k.answer(film, emptyMap()))
+        assertEquals(2, asked.get())
+    }
+
+    @Test
+    fun tooManyRequestsStopsEarlySearchesToThatServerOnly() {
+        val k = keep { Triple(429, "", mapOf("Retry-After" to "1200")) }
+        assertEquals(429, k.answer(film, emptyMap())!!.code)
+        val next = "https://addon.example/key/stream/movie/tt2.json"
+        now += 1_199_000L
+        assertFalse(k.mayAhead(next))
+        assertTrue(k.mayAhead("https://other.example/stream/movie/tt2.json"))
+        // (clearing the answers doesn't make the server forget)
+        k.clear()
+        assertFalse(k.mayAhead(next))
+        now += 1_000L
+        assertTrue(k.mayAhead(next))
+    }
 }

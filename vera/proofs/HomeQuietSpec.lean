@@ -14,8 +14,9 @@ same cases.
 * `pinned`  — something above the rows (the billboard, Continue Watching) is on
   screen too, so nothing may be put between it and the first visible row.
 
-When Home takes the new rows whole (just opened, pulled to refresh, another
-viewer, filter, layout or rules) the caller passes no visible keys.
+When Home takes the new rows whole (just opened, another viewer, filter, layout
+or rules) the caller passes no visible keys. After a pull to refresh it does so
+for every answer until the last one is in (`answers`).
 -/
 
 namespace HomeQuiet
@@ -131,6 +132,21 @@ theorem no_visible_takes_all (shown wanted : List Row) (pinned : Bool) :
     settle shown wanted [] pinned = wanted := by
   apply fresh_takes_all
   simp [held]
+
+/-- One answer after another, each with the rows on screen at that moment. -/
+def answers (pulled : Bool) (shown : List Row) : List (List Row × List Nat × Bool) → List Row
+  | [] => shown
+  | (wanted, visible, pinned) :: t =>
+    answers pulled (settle shown wanted (if pulled then [] else visible) pinned) t
+
+/-- After a pull to refresh Home shows exactly the newest rows, whatever is on screen: nothing waits. -/
+theorem pulled_shows_newest (shown last : List Row) (visible : List Nat) (pinned : Bool) :
+    ∀ earlier : List (List Row × List Nat × Bool),
+      answers true shown (earlier ++ [(last, visible, pinned)]) = last := by
+  intro earlier
+  induction earlier generalizing shown with
+  | nil => simp [answers, no_visible_takes_all]
+  | cons a t ih => simpa [answers] using ih _
 
 /-- The rows on screen stay together, in order: nothing is put between them. -/
 theorem visible_together (shown wanted : List Row) (visible : List Nat) (pinned : Bool)

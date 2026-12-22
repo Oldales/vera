@@ -1887,6 +1887,8 @@ class Stremio(
     @Volatile private var veraBillboardLaterJob: Job? = null
     @Volatile private var veraBillboardUpgradeJob: Job? = null
     val veraRefreshing = MutableStateFlow(false)
+    /** From a pull to refresh until all of its answers are in: Home takes each one at once (the spinner stops sooner) */
+    val veraPulled = MutableStateFlow(false)
     @Volatile private var veraCacheViewer: String? = cache.getString("x.cacheViewer", null)
     private val veraPullGen = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var veraPullRefreshJob: Job? = null
@@ -1907,6 +1909,7 @@ class Stremio(
         veraPullRefreshJob?.cancel()
         veraPullRefreshJob = null
         veraRefreshing.value = false
+        veraPulled.value = false
     }
 
     private fun registerDefaultSessionCleanups() {
@@ -2111,6 +2114,7 @@ class Stremio(
         if (veraRefreshing.value) return
         val myPullGen = veraPullGen.incrementAndGet()
         veraRefreshing.value = true
+        veraPulled.value = true
         extrasJob?.cancel()
         veraBillboardFetchGen.incrementAndGet()
         veraBillboardFetching = false
@@ -2131,8 +2135,17 @@ class Stremio(
                 loadHome(forceNetwork = true)
                 refreshExtras()
                 withTimeoutOrNull(4500) { veraBillboardSeq.first { it > startSeq } }
-            } finally {
                 if (veraPullGen.get() == myPullGen) veraRefreshing.value = false
+                // (the slower rows: For you starts New for you and the moods, so what runs is looked at again each time)
+                withTimeoutOrNull(60_000) {
+                    while (true) (listOfNotNull(boardJob, extrasJob, moodRowsJob).firstOrNull { it.isActive } ?: break).join()
+                    delay(500) // (the last answer on its way to the screen)
+                }
+            } finally {
+                if (veraPullGen.get() == myPullGen) {
+                    veraRefreshing.value = false
+                    veraPulled.value = false
+                }
             }
         }
     }

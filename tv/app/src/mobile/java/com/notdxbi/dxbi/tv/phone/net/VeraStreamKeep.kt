@@ -42,9 +42,23 @@ internal class VeraStreamKeep(
     private var turn = 0
     /** Addons that turn away this client but may answer the page's own (a bot check): left to the page */
     private val refused = HashSet<String>()
+    /** How often each addon's server was asked: early searches stay well below its limits (kept over [clear]: the server counts on) */
+    private val budget = VeraAheadBudget()
+
+    /**
+     * True when [url] may be searched before anyone opens it: it isn't here yet and its server has been asked rarely
+     * ([VeraAheadBudget]). It counts as asked from here on, so [answer] follows with ahead = true.
+     */
+    fun mayAhead(url: String): Boolean {
+        val address = streamAddress(url) ?: return false
+        val key = keyOf(address)
+        return synchronized(lock) {
+            address.host !in refused && live(key) == null && !asking.containsKey(key) && budget.take(address.host, key, clock())
+        }
+    }
 
     /** The answer for [url], kept or asked for now; null when the page should ask itself */
-    fun answer(url: String, headers: Map<String, String>): Answer? {
+    fun answer(url: String, headers: Map<String, String>, ahead: Boolean = false): Answer? {
         val address = streamAddress(url) ?: return null
         val key = keyOf(address)
         val fresh = wantsFresh(headers)
@@ -55,7 +69,12 @@ internal class VeraStreamKeep(
             if (!fresh) live(key)?.let { return it }
             // (two requests at once for the same answer: the second one waits for the first)
             val running = asking[key]
-            if (running == null || fresh) { asking[key] = mine; turnAtStart = turn; null } else running
+            if (running == null || fresh) {
+                asking[key] = mine
+                turnAtStart = turn
+                if (!ahead) budget.asked(address.host, clock())
+                null
+            } else running
         }
         if (other != null) return runCatching { other.get(WAIT_S, TimeUnit.SECONDS) }.getOrNull()
         var got: Answer? = null
@@ -127,6 +146,7 @@ internal class VeraStreamKeep(
         }
         return try {
             http.newCall(req).execute().use { r ->
+                if (r.code == 429) synchronized(lock) { budget.busy(address.host, r.header("Retry-After")?.trim()?.toLongOrNull(), clock()) }
                 when {
                     r.code == 403 -> {
                         synchronized(lock) { refused.add(address.host) }

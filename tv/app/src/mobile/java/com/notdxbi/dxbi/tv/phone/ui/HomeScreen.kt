@@ -191,8 +191,9 @@ fun HomeScreen(
     val veraResting by remember(list) {
         derivedStateOf { if (!veraQuiet.waiting.value || list.isScrollInProgress) null else list.layoutInfo.visibleItemsInfo.map { it.key } }
     }
-    val orderedHome = remember(veraWanted, veraResting, veraRules, viewer?.kids, veraRefreshing) {
-        veraQuiet.rows(veraWanted, Triple(who, filter, veraRefreshing), viewer?.kids == true, veraRules?.takeIf { it.viewerId == who }, homeLayout, list)
+    val veraPulled by stremio.veraPulled.collectAsState()
+    val orderedHome = remember(veraWanted, veraResting, veraRules, viewer?.kids, veraPulled) {
+        veraQuiet.rows(veraWanted, who to filter, veraPulled, viewer?.kids == true, veraRules?.takeIf { it.viewerId == who }, homeLayout, list)
     }
     androidx.compose.runtime.SideEffect { veraQuiet.note() }
     val veraResume = resume.isNotEmpty()
@@ -611,7 +612,7 @@ private fun ContinueRow(items: List<Continue>, onOpen: (Continue) -> Unit, onRes
     // (Vera: how far down the play circles end in this row: VeraBillboard.fit)
     val veraReach = remember { VeraBillboard.Reach() }
     // The first title is the likeliest to be played: its streams are searched once Home has settled, on Wi-Fi only,
-    // and again when the app comes back (VeraStreamsAhead)
+    // and when the app comes back after ten minutes or more (VeraStreamsAhead)
     val veraFirst = items.firstOrNull()
     val veraContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val veraLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle

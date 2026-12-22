@@ -42,7 +42,8 @@ internal enum class VeraPreload {
 /**
  * The phone's kept stream answers ([VeraStreamKeep]) and the searches made ahead: the first title of Continue
  * Watching once Home is up, and a title a finger rests on. A search ahead only reads the addons' lists, as opening
- * the title does: nothing is played, resolved or downloaded.
+ * the title does: nothing is played, resolved or downloaded, and each addon's server gets only a few of them
+ * ([VeraAheadBudget]).
  */
 internal object VeraStreamsAhead {
     private val keep by lazy { VeraStreamKeep(VeraHttp.client) }
@@ -75,7 +76,7 @@ internal object VeraStreamsAhead {
         val video = videoId ?: id.takeIf { isCanonicalMovieId(type, id) } ?: return
         val name = agent ?: return
         val headers = mapOf("User-Agent" to name, "Accept" to "application/json", "Origin" to PAGE, "Referer" to "$PAGE/")
-        for (url in streamUrls(addons, type, video)) if (!keep.has(url)) scope.launch { keep.answer(url, headers) }
+        for (url in streamUrls(addons, type, video)) if (keep.mayAhead(url)) scope.launch { keep.answer(url, headers, ahead = true) }
     }
 
     /** Try again on a title: its addons are asked anew */
