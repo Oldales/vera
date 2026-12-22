@@ -103,7 +103,7 @@ internal object VeraLogoPick {
     private fun lum(c: Int): Float = .2126f * LIN_LUT[(c shr 16) and 255] + .7152f * LIN_LUT[(c shr 8) and 255] + .0722f * LIN_LUT[c and 255]
     private fun contrast(a: Float, b: Float) = (maxOf(a, b) + .05f) / (minOf(a, b) + .05f)
 
-    /** Sample the decoded logo so the detail page can add contrast without re-fetching or recoloring it. */
+    /** Whether a logo is too dark for a title's page, which then shows a white one (VeraTitleInk.kt) */
     fun hasDarkInk(bitmap: android.graphics.Bitmap): Boolean {
         if (bitmap.config == android.graphics.Bitmap.Config.HARDWARE) return false
         var brightness = 0f
@@ -121,7 +121,8 @@ internal object VeraLogoPick {
         return samples > 0 && brightness / samples < .10f
     }
 
-    private suspend fun bitmap(context: android.content.Context, url: String, size: Int): android.graphics.Bitmap? = try {
+    /** [url]'s picture about [size] big, for measuring; null when it doesn't load */
+    internal suspend fun bitmap(context: android.content.Context, url: String, size: Int): android.graphics.Bitmap? = try {
         val r = SingletonImageLoader.get(context).execute(
             ImageRequest.Builder(context)
                 .data(url)

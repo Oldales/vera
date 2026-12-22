@@ -58,6 +58,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Auto subtitles` — subtitles in your language start on their own when the audio is in another one, full tracks ahead of signs-only ones. Or have them always on, or always off.
 - `Play Next & skip segments` — preloads the next episode before you get there and skips intros and credits.
 - `Quick title pages` — trailers appear first on the phone, and More Like This and the Collection shelf are saved on your device, so a title you open again is usually ready at once.
+- `Titles you can read` — on the phone and tablet, a title page swaps a dark logo for a white one, so it stands out from the artwork.
 - `Search, Moods & For you` — typo-tolerant search, built-in and custom Moods, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
 - `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device.
 - `Watch party` — watch in sync with friends on any Vera device.
