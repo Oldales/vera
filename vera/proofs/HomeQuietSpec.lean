@@ -153,23 +153,18 @@ theorem pulled_shows_newest (shown last : List Row) (visible : List Nat) (pinned
 It has a place of its own between Continue Watching and the rows. `between`: something above that place and a row with
 titles below it are both on screen, so putting it in would push that row down. `veraAiringPlace` mirrors `place`. -/
 
-/-- Airing coming or going waits while that would move what is on screen; its own titles are always the newest. -/
+/-- On screen it stays as it is, and it isn't put in where that would move what is on screen; else it's the newest. -/
 def place {α : Type} (shown wanted : List α) (onScreen between : Bool) : List α :=
-  if (shown.isEmpty && between) || (wanted.isEmpty && onScreen) then shown else wanted
+  if (shown.isEmpty && between) || (!shown.isEmpty && onScreen) then shown else wanted
 
 /-- It isn't put in above a row being looked at. -/
 theorem place_not_put_in {α : Type} (wanted : List α) (o : Bool) : place [] wanted o true = [] := by
   simp [place]
 
-/-- It isn't taken away while it's on screen. -/
-theorem place_not_taken {α : Type} (shown wanted : List α) (b : Bool) (h : shown ≠ []) :
-    place shown wanted true b ≠ [] := by
-  unfold place
-  split
-  · exact h
-  · rename_i hc
-    intro hw
-    simp [hw] at hc
+/-- While it's on screen neither it nor its titles change. -/
+theorem place_stays {α : Type} (shown wanted : List α) (b : Bool) (h : shown ≠ []) :
+    place shown wanted true b = shown := by
+  simp [place, h]
 
 /-- With neither on screen (also: Home takes everything whole) it's exactly the new answer. -/
 theorem place_takes_new {α : Type} (shown wanted : List α) : place shown wanted false false = wanted := by

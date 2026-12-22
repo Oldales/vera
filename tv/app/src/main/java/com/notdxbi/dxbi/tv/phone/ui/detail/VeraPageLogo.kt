@@ -76,7 +76,7 @@ internal class VeraPageLogo(
         val choice = ink?.takeIf { it.url != null } ?: return false
         val instead = choice.withoutWhite()
         // (offline it may well load next time)
-        if (logo != null && error is HttpException && error.response.code in GONE) desk.gone(context, title, logo, instead)
+        if (logo != null && gone(error)) desk.gone(context, title, logo, instead)
         ink = instead
         return true
     }
@@ -92,8 +92,11 @@ internal class VeraPageLogo(
         undecided = null
     }
 
-    private companion object {
-        val GONE = setOf(404, 410)
+    companion object {
+        private val GONE = setOf(404, 410)
+
+        /** The picture is no longer there, rather than not reached just now */
+        fun gone(error: Throwable): Boolean = error is HttpException && error.response.code in GONE
     }
 }
 
@@ -108,6 +111,16 @@ internal class VeraPageLogos(
 ) {
     /** The addons' logos that didn't load */
     var failed by mutableStateOf(emptySet<String>())
+    private val passing = HashSet<String>()
+
+    /** [url] didn't load; offline or a busy server is no reason to give the title another logo for good */
+    fun fail(url: String, error: Throwable) {
+        if (VeraPageLogo.gone(error)) passing -= url else passing += url
+        failed += url
+    }
+
+    /** What this page settles on is the title's logo from now on: not one standing in for a logo that may load again */
+    val lasting: Boolean get() = failed.none { it in passing }
     private var shown: VeraPageLogo? = null
 
     /**
@@ -140,6 +153,6 @@ internal fun rememberVeraPageLogo(logos: VeraPageLogos, title: Title, offered: L
     }
     SideEffect { logos.show(page) }
     LaunchedEffect(page, page.undecided) { page.decide(context) }
-    LaunchedEffect(page, page.settled) { if (page.settled && logo != null) VeraTitleInk.settled(context, title, logo) }
+    LaunchedEffect(page, page.settled) { if (page.settled && logo != null && logos.lasting) VeraTitleInk.settled(context, title, logo) }
     return page
 }

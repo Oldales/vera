@@ -40,6 +40,12 @@ object DetailAnswer {
     fun failLayout(core: Src, own: Src, retrying: Boolean, fresh: Boolean, waited: Boolean): Boolean =
         shows(core, own, waited) || (retrying && retryHolds(core, own, fresh, waited))
 
+    /**
+     * Opening a title asks for its details unless they're in place: the [same] title's, answered, and not [stale]
+     * (saved on an earlier visit, when the newer answer never came)
+     */
+    fun asks(same: Boolean, stale: Boolean, own: Src): Boolean = !same || stale || own != Src.Ready
+
     /** The second button under Try again: the saved copy when this title is on the phone, else Downloads */
     fun second(savedHere: Boolean): Second = if (savedHere) Second.PlayDownloaded else Second.Downloads
 }

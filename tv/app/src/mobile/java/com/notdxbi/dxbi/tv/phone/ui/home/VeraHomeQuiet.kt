@@ -36,10 +36,10 @@ internal fun <T> veraSettleHome(
 
 /**
  * Airing This Week's titles: it isn't put in above a row being looked at ([between]: something above its place and a row
- * with titles are both on screen), nor taken away while it's [onScreen]. `place` in vera/proofs/HomeQuietSpec.lean.
+ * with titles are both on screen), and stays as it is while it's [onScreen]. `place` in vera/proofs/HomeQuietSpec.lean.
  */
 internal fun <T> veraAiringPlace(shown: List<T>, wanted: List<T>, onScreen: Boolean, between: Boolean): List<T> =
-    if ((shown.isEmpty() && between) || (wanted.isEmpty() && onScreen)) shown else wanted
+    if ((shown.isEmpty() && between) || (shown.isNotEmpty() && onScreen)) shown else wanted
 
 /** The order the viewer just asked for (a row moved or hidden), with the rows on screen keeping their titles */
 internal fun <T> veraReorderHome(shown: List<T>, wanted: List<T>, visible: Set<Any>, keyOf: (T) -> Any, filled: (T) -> Boolean): List<T> {

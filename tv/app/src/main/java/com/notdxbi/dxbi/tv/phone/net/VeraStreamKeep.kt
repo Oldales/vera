@@ -46,9 +46,8 @@ internal class VeraStreamKeep(
     private val lock = Any()
     private val kept = LinkedHashMap<String, Kept>(32, 0.75f, true)
     private var bytes = 0L
+    /** What is being asked. Only the one in here is kept: an answer forgotten, or asked for anew, on its way isn't */
     private val asking = HashMap<String, CompletableFuture<Answer?>>()
-    /** Goes up at every [clear]: an answer asked for before it isn't kept after it */
-    private var turn = 0
     /** Addons that turn away this client but may answer the page's own (a bot check): left to the page */
     private val refused = HashSet<String>()
     /** How often each addon's server was asked: early searches stay well below its limits (kept over [clear]: the server counts on) */
@@ -72,7 +71,6 @@ internal class VeraStreamKeep(
         val key = keyOf(address)
         val fresh = wantsFresh(headers)
         val mine = CompletableFuture<Answer?>()
-        var turnAtStart = 0
         val other = synchronized(lock) {
             if (address.host in refused) return null
             if (!fresh) live(key)?.let { return it }
@@ -80,7 +78,6 @@ internal class VeraStreamKeep(
             val running = asking[key]
             if (running == null || fresh) {
                 asking[key] = mine
-                turnAtStart = turn
                 if (!ahead) budget.asked(address.host, clock())
                 null
             } else running
@@ -89,7 +86,7 @@ internal class VeraStreamKeep(
         var got: Answer? = null
         try {
             got = ask(address, headers)
-            if (got != null && keepable(got)) synchronized(lock) { if (turn == turnAtStart) keep(key, got) }
+            if (got != null && keepable(got)) synchronized(lock) { if (asking[key] === mine) keep(key, got) }
             if (got == null && !ahead) pageAsks(address)
             return got
         } finally {
@@ -109,20 +106,13 @@ internal class VeraStreamKeep(
 
     /** Drops what is kept of one title: [id] is a film's id or a show's (its episodes go too) */
     fun forget(id: String) = synchronized(lock) {
-        turn++
-        val it = kept.entries.iterator()
-        while (it.hasNext()) {
-            val e = it.next()
-            val video = e.key.substringAfterLast('/').removeSuffix(".json")
-            if (video == id || video.startsWith("$id:")) {
-                bytes -= e.value.answer.body.size
-                it.remove()
-            }
-        }
+        fun its(key: String) = key.substringAfterLast('/').removeSuffix(".json").let { it == id || it.startsWith("$id:") }
+        asking.keys.removeAll(::its)
+        for (key in kept.keys.filter(::its)) kept.remove(key)?.let { bytes -= it.answer.body.size }
     }
 
     fun clear() = synchronized(lock) {
-        turn++
+        asking.clear()
         kept.clear()
         bytes = 0
         refused.clear()

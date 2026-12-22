@@ -17,6 +17,16 @@ import org.junit.Test
 /** Main quest phase 3: the title page's failure rule (the theorems of vera/proofs/DetailAnswerSpec.lean), its
  *  second button, the four circles, the More sheet's rows and the ratings reveal */
 class VeraDetailAnswerTest {
+    @Test fun aSavedPageWhoseNewerAnswerFailedIsAskedForAgain() {
+        for (own in DetailAnswer.Src.values()) {
+            assertTrue(DetailAnswer.asks(same = true, stale = true, own = own))
+            assertTrue(DetailAnswer.asks(same = false, stale = false, own = own))
+            assertEquals(own != DetailAnswer.Src.Ready, DetailAnswer.asks(same = true, stale = false, own = own))
+            // (and it stays up meanwhile)
+            for (b in listOf(true, false)) assertFalse(DetailAnswer.failLayout(own, DetailAnswer.Src.Ready, retrying = true, fresh = b, waited = !b))
+        }
+    }
+
     private val srcs = Src.values().toList()
     private val bools = listOf(false, true)
 

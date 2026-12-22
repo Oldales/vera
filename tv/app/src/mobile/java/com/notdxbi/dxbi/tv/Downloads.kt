@@ -330,6 +330,8 @@ object Downloads {
                 if (download.state == Download.STATE_COMPLETED) download.request.uri.toString().let { url ->
                     TorrentEngine.hashOf(url)?.let { TorrentEngine.drop(app, url, torrentDir(app), torrentInUse(it, download.request.id, manager.currentDownloads)) }
                 }
+                // (its link may have run out: the next pick asks for streams afresh)
+                if (download.state == Download.STATE_FAILED) com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear()
                 refresh()
             }
             override fun onDownloadRemoved(manager: DownloadManager, download: Download) = refresh()

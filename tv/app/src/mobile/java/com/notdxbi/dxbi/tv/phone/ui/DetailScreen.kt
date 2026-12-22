@@ -649,17 +649,18 @@ private fun VeraNoteDwell(stremio: Stremio, type: String, id: String, name: Stri
     }
 }
 
-/** Details that couldn't be fetched while offline: [onRetry] once, when the network comes back */
+/** Details that couldn't be fetched while offline (also with a saved page up): [onRetry] once, when the network comes back */
 @Composable
 private fun VeraRetryOnline(stremio: Stremio, failed: Boolean, type: String, id: String, onRetry: () -> Unit) {
     val context = LocalContext.current
     val retryNow by androidx.compose.runtime.rememberUpdatedState(onRetry)
     val detailsViewerId = stremio.viewer.collectAsState().value?.id
-    androidx.compose.runtime.DisposableEffect(failed, type, id, detailsViewerId) {
+    val again = stremio.veraStale.collectAsState().value == type to id || failed
+    androidx.compose.runtime.DisposableEffect(again, type, id, detailsViewerId) {
         val cm = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java)
         val online = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
             ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        if (!failed || cm == null || online) return@DisposableEffect onDispose {}
+        if (!again || cm == null || online) return@DisposableEffect onDispose {}
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         val disposed = java.util.concurrent.atomic.AtomicBoolean(false)
         val fired = java.util.concurrent.atomic.AtomicBoolean(false)

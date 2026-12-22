@@ -89,8 +89,9 @@ class VeraHomeQuietTest {
         // not taken away on screen; off it, it is
         assertEquals(new, veraAiringPlace(new, emptyList(), onScreen = true, between = true))
         assertEquals(emptyList<String>(), veraAiringPlace(new, emptyList(), onScreen = false, between = true))
-        // its own titles are the newest
-        assertEquals(listOf("b"), veraAiringPlace(new, listOf("b"), onScreen = true, between = true))
+        // its titles stay while it's on screen, and are the newest once it isn't
+        assertEquals(new, veraAiringPlace(new, listOf("b"), onScreen = true, between = true))
+        assertEquals(listOf("b"), veraAiringPlace(new, listOf("b"), onScreen = false, between = true))
     }
 
     @Test fun aRowMovedByTheViewerMovesAtOnceWithItsTitles() {

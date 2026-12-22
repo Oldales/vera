@@ -99,7 +99,7 @@ internal fun VeraDetailHeroSection(
     onHeroBaseError: (String) -> Unit,
     onHeroTopSuccess: (String, Float?) -> Unit,
     onHeroTopError: (String) -> Unit,
-    onLogoError: (String) -> Unit,
+    onLogoError: (String, Throwable) -> Unit,
     ratingsRevealed: Boolean = true,
     detailsAlpha: () -> Float = { 1f },
 ) {
@@ -212,7 +212,7 @@ internal fun VeraDetailHeroSection(
                     colorFilter = if (logo.painted) paintWhite else null,
                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (logoReady) 1f else 0f },
                     onSuccess = { state -> drawn = true; logo.onLoaded(logoUrl, (state.result.image as? BitmapImage)?.bitmap) },
-                    onError = { state -> if (!logo.onFailed(context, state.result.throwable)) onLogoError(logoUrl) },
+                    onError = { state -> if (!logo.onFailed(context, state.result.throwable)) onLogoError(logoUrl, state.result.throwable) },
                 )
             }
             Spacer(Modifier.height(if (centered) VeraSpace.md else VeraSpace.sm))

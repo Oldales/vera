@@ -239,9 +239,12 @@ class Stremio(
     private val homeLimits = VeraHomeLimits()
     /** Goes up when the profile's limits changed: Home takes its rows whole, whatever is on screen */
     val veraHomeTurn = MutableStateFlow(0)
+    /** Rows were made before the profile's limits were known, so they couldn't be saved: asked again once they are */
+    private var homeRowsUnsaved = false
     private fun saveHomeRow(key: String, who: String, row: Any?) {
         if (viewer.value?.id != who) return
         val limits = homeLimits.now(who)
+        homeRowsUnsaved = homeRowsUnsaved || limits == null
         if (row == null || limits == null || limits == VeraHomeLimits.KIDS || viewer.value?.kids == true) cache.edit().remove(key).apply()
         else cache.edit().putString(key, JSONObject().put("who", who).put("limits", limits).put("row", row).toString()).apply()
     }
@@ -260,7 +263,14 @@ class Stremio(
     /** [v]'s limits as known now: rows made under others leave Home and the phone. True when they did. */
     private fun veraSeeHomeLimits(v: Viewer?): Boolean {
         val now = VeraHomeLimits.of(v?.kids == true, rulesSnapshot.value?.takeIf { it.viewerId == v?.id })
-        if (v == null || now == null || !homeLimits.seen(v.id, now)) return false
+        if (v == null || now == null) return false
+        if (!homeLimits.seen(v.id, now)) {
+            if (!homeRowsUnsaved || viewer.value?.id != v.id) return false
+            homeRowsUnsaved = false
+            if (now != VeraHomeLimits.KIDS) veraAskHomeRows()
+            return false
+        }
+        homeRowsUnsaved = false
         forYou.value = null
         veraFresh.value = null
         veraMoodRows.value = null
@@ -441,6 +451,8 @@ class Stremio(
 
     private val nativeMetaState = MutableStateFlow<NativeMetaState?>(null)
     private val openTarget = MutableStateFlow<OpenTarget?>(null)
+    /** The open title (type to id) when its page is the one saved last time and the newer answer failed: asked again */
+    val veraStale = MutableStateFlow<Pair<String, String>?>(null)
     private val metaAgeTick = MutableStateFlow(0)
     @Volatile private var metaJob: Job? = null
     private val detailsAgeRetry = DetailsAgeRetryController()
@@ -1169,11 +1181,15 @@ class Stremio(
         val prevTarget = openTarget.value
         val sameTitle = prevTarget != null && prevTarget.type == type && prevTarget.id == id
         openTarget.value = OpenTarget(type, id, streamsFor, streamAlias)
-        if (!sameTitle || nativeMetaState.value?.let { it.type == type && it.id == id && it.result.state == Load.Ready } != true) {
+        val stale = sameTitle && veraStale.value == type to id
+        val own = nativeMetaState.value?.takeIf { it.type == type && it.id == id }?.result?.state
+        if (com.notdxbi.dxbi.tv.phone.ui.detail.DetailAnswer.run { asks(sameTitle, stale, src(own)) }) {
             metaJob?.cancel()
             detailsAgeRetry.cancelActive()
-            // (asked again: a failed answer for this title is dropped, so Try again on #24 reads as asking)
-            nativeMetaState.value = null
+            // (asked again: a failed answer for this title is dropped, so Try again on #24 reads as asking; a saved
+            // page stays up)
+            if (!stale) nativeMetaState.value = null
+            veraStale.value = null
             metaJob = session.launchForViewer {
                 val began = veraNow()
                 // (seen before: the page opens with what it showed last time, and changes only if the new answer differs)
@@ -1242,6 +1258,7 @@ class Stremio(
                     if (!repairedIn) show(res)
                     keepNew(res, repaired = false)
                 } else if (keepNew(res, repaired = false)) show(res)
+                if (saved != null && !repairedIn && res.state != Load.Ready && current()) veraStale.value = type to id
             }
         }
         val args = JSONObject()
@@ -1254,6 +1271,8 @@ class Stremio(
             // leaving only the preview, or "Finding streams…" for good; a newer open meanwhile takes over)
             val up = engine.ready.value || withTimeoutOrNull(30_000) { engine.ready.first { it } } != null
             if (up && turn != veraOpenSeq.get()) return@launchForViewer
+            // (the core keeps an addon's failed answer for the same request: see retryDetails)
+            if (up && stale && details.value?.let { it.metaId == id && it.state == Load.Err } == true) ask("unload", JSONObject().put("field", "meta_details"))
             val ok = up && ask("load", JSONObject().put("field", "meta_details").put("model", "MetaDetails").put("args", args)) != null
             if (!ok) synchronized(this@Stremio) {
                 if (lastOpenKey == key) {
@@ -1987,6 +2006,7 @@ class Stremio(
             detailsAgeRetry.cancelActive()
             openTarget.value = null
             nativeMetaState.value = null
+            veraStale.value = null
             boardLive.set(true)
             continueLive.set(true)
             billboardLive.set(true)
@@ -2029,6 +2049,7 @@ class Stremio(
             viewers.value = emptyList()
             viewer.value = null
             homeLimits.clear()
+            homeRowsUnsaved = false
             veraResumed = null
             resumeRoutes.clear()
             veraBillboardFor = null

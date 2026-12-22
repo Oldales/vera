@@ -571,7 +571,7 @@ internal fun VeraFilmPage(
                 loadedArt = loadedArt + url
             },
             onHeroTopError = { failedArt = failedArt + it },
-            onLogoError = { logos.failed += it },
+            onLogoError = { url, error -> logos.fail(url, error) },
             ratingsRevealed = ratingsShown,
             detailsAlpha = { detailsAlpha },
         )

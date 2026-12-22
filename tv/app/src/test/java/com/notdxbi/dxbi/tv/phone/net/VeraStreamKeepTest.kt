@@ -199,6 +199,40 @@ class VeraStreamKeepTest {
     }
 
     @Test
+    fun anAnswerOnItsWayWhenItsTitleIsForgottenIsNotKept() {
+        val started = CountDownLatch(2)
+        val go = CountDownLatch(1)
+        val other = "https://addon.example/key/stream/movie/tt2.json"
+        val k = keep { started.countDown(); go.await(5, TimeUnit.SECONDS); ok() }
+        val a = thread { k.answer(film, emptyMap()) }
+        val b = thread { k.answer(other, emptyMap()) }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        k.forget("tt1")
+        assertFalse(k.has(film))
+        go.countDown()
+        a.join(5_000); b.join(5_000)
+        assertFalse(k.has(film))
+        assertTrue(k.has(other))
+    }
+
+    @Test
+    fun aSlowOldAnswerDoesNotReplaceTheOneAskedForAnew() {
+        val started = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val old = """{"streams":[{"url":"https://x.example/old"}]}"""
+        val k = keep {
+            if (asked.get() == 1) { started.countDown(); go.await(5, TimeUnit.SECONDS); ok(old) } else ok()
+        }
+        val a = thread { k.answer(film, emptyMap()) }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        k.answer(film, mapOf("Cache-Control" to "no-cache"))
+        go.countDown()
+        a.join(5_000)
+        assertEquals(listed, String(k.answer(film, emptyMap())!!.body))
+        assertEquals(2, asked.get())
+    }
+
+    @Test
     fun theLeastRecentlyUsedGoesWhenItIsFull() {
         val k = keep(maxBytes = listed.length * 2L) { ok() }
         fun url(n: Int) = "https://addon.example/stream/movie/tt$n.json"

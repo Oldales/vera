@@ -229,6 +229,21 @@ class VeraPageLogoTest {
     }
 
     @Test
+    fun aLogoNotReachedJustNowIsNotReplacedForGood() {
+        fun http(code: Int) = HttpException(NetworkResponse(code = code))
+        for ((error, lasting) in listOf(http(404) to true, http(410) to true, http(503) to false, java.io.IOException("offline") to false)) {
+            val logos = VeraPageLogos()
+            assertTrue(logos.lasting)
+            logos.fail(own, error)
+            assertEquals(white, logos.next(listOf(own, white)))
+            assertEquals(lasting, logos.lasting)
+            // (Try again: they all get their turn)
+            logos.failed = emptySet()
+            assertTrue(logos.lasting)
+        }
+    }
+
+    @Test
     fun aPageBuiltAnewKeepsTheLogoOnScreen() {
         val held = VeraPageLogos()
         val other = "https://x/other.png"
