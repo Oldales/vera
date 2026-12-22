@@ -46,7 +46,7 @@ export function createVeraStats(host) {
     async statsDeleteLine(_line) { return off(); },
     async statsSetOpinion(_change) { return off(); },
     async statsHide(_change) { return off(); },
-    async statsDeleteAll() { return off(); },
+    async statsDeleteAll() { return off(); }, // store.deleteAll, then the old stats (PLAN, item 15)
     async statsRemoveImport() { return off(); },
     // The recorder's input (window.__dxbi.diaryStart …), and the save stats.flush() starts with
     diaryStart(session) { parts.recorder.diaryStart(session); },

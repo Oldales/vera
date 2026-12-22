@@ -9,8 +9,10 @@
 //                                                 { op: "rekeyViewer", from, to },
 //                                                 { op: "hideViewer" | "restoreViewer", viewer },
 //                                                 { op: "mark", viewer, marker, device?, at }. Idempotent, and it never
-//                                                 changes once it is queued: a Delete all keeps the ids it was pressed for,
-//                                                 which are the viewer, every id merged into it and the madeUnder of its rows
+//                                                 changes once it is queued: a Delete all keeps the ids it was pressed for.
+//                                                 The press itself and a merge made here don't come through addOp: the store
+//                                                 queues them in one transaction with what they change on the device
+//                                                 (store.js, deleteAll and merged)
 //   next() -> Promise<{ ops, sent } | null>       operations first, then at most UPLOAD_LINES of store.waiting()'s rows, as
 //                                                 [{ viewer, line }]: the row's own viewer, and its line under the id it
 //                                                 was made for: the Worker applies the alias, after checking that id's

@@ -52,7 +52,8 @@
 //                    (at most 10, 300 characters each). All of them are checked. cut: it didn't fit, so without a marker
 //                    in any of them the line stays "legacy" for good
 //   rejected    the Worker's reason; the line stays here and is not sent again until something it was refused for can have
-//               changed: a newer write to the line, its viewer restored, or a new salt
+//               changed: a newer write to the line, a new salt, or for VIEWER_DELETED its viewer restored or merged into one
+//               that isn't deleted
 //   unsent      which parts have a write the Worker hasn't accepted yet: "session", "opinion", "delete" (UNSENT). A row is
 //               sent when one of the parts in wireLine's line is among them: the opinion of a deleted 18+ line stays
 //               unsent for good. Never "session" on a row that has none: a tombstone or an opinion-only line
@@ -94,10 +95,13 @@
 //     a Delete all pressed where a merge isn't known yet, or that only an earlier server heard of, can leave the other id's
 //     lines, on one device or on all. On a new server one that arrives after two lines became one there takes that line, and
 //     the rating can be left on one device only
+//     two devices merged one viewer into two different ones, and a new server hears the merge first that the one before
+//     refused: what was rated on a line that the first server had made of theirs goes with it to the other viewer
 //     a request that the device gave up on, and that arrives after its next pull
-//     a line that the Worker refuses for a Delete all (BEFORE_DELETE) stays on the device that made it, and only there: its
-//     clock can have been set back, and then the watch is a real one
-//     a rating stays on the device when one of the rows it is read with is 18+ or not known to be clean: it goes to that one
+//     a line that the Worker refuses for a Delete all (BEFORE_DELETE), and that this device takes for a later one, stays here
+//     and only here: its clock can have been set back, and then the watch is a real one
+//     a rating stays on the device when one of the rows it is read with is 18+ or not known to be clean: it goes to that one.
+//     When that one is clean after all, and was merged elsewhere by another device first, the rating goes there with it
 //     a clear on a tombstone outlives a Delete all: it names nothing, and which id it was made under isn't known
 //
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
