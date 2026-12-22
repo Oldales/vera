@@ -32,10 +32,15 @@ describe("the diary's line", () => {
     assert.equal(check({ source: "estimated", start: 0, end: 0, day: "" }), "ok");
     const gone = contract.wireLine({ ...LINE, deletedAt: T, opinion: "like", opinionAt: T - 1, rawId: "secret" });
     assert.deepEqual(contract.validateLine(gone, { upload: true }), { ok: true });
-    assert.deepEqual(Object.keys(gone).sort(), ["adult", "deletedAt", "device", "id", "source", "viewer"]);
+    assert.deepEqual(Object.keys(gone).sort(), ["deletedAt", "id", "viewer"]);
     assert.equal(contract.isTombstone(gone), true);
     const cleared = contract.wireLine({ ...LINE, deletedAt: T, opinion: "", opinionAt: T + 1 });
-    assert.deepEqual([contract.validateLine(cleared, { upload: true }).ok, cleared.opinion, cleared.titleId], [true, "", undefined]);
+    assert.deepEqual([contract.validateLine(cleared, { upload: true }).ok, cleared.opinion, cleared.opinionBy, cleared.titleId], [true, "", "ab12", undefined]);
+    const { opinionBy: _, ...nameless } = cleared;
+    assert.equal(contract.validateLine(nameless, { upload: true }).reason, REJECT.BAD, "a clear on a tombstone names its device");
+    for (const extra of [{ device: "ab12" }, { source: "vera" }, { adult: "clean" }]) {
+      assert.equal(contract.validateLine({ ...gone, ...extra }, { upload: true }).reason, REJECT.BAD, "and it says nothing else");
+    }
   });
 
   test("an opinion that brought a deleted line back keeps the delete's time", () => {
@@ -56,7 +61,13 @@ describe("the diary's line", () => {
       { seconds: -1 }, { seconds: NaN }, { duration: "1320" }, { cast: ["A", "B", "C", "D"] }, { genres: "Comedy" }, { finished: 1 },
       { opinion: "love", opinionAt: T }, { opinion: "like" }, { opinionAt: T }, { source: "opinion" }, { source: "trakt" },
       { device: "" }, { device: "ab:12" }, { adult: "maybe" }, { deletedAt: -1 }, { deleted: true }, { editedAt: undefined }, { extra: 1 },
+      { editedBy: "" }, { editedBy: "ab:12" }, { editedBy: "x".repeat(17) }, { opinion: "like", opinionAt: T, opinionBy: "ab:12" }, { opinionBy: "" },
+      { titleId: "t".repeat(81) }, { videoId: "v".repeat(121) }, { videoId: "" }, { titleId: "名".repeat(27) }, { seconds: 1.5 }, { start: 1e13, end: 1e13 },
+      { shift: 1.5 }, { shift: "1" }, { shift: -T - 1 },
     ]) assert.equal(check(change), REJECT.BAD, JSON.stringify(change));
+    for (const change of [{ editedBy: "tv" }, { opinion: "like", opinionAt: T, opinionBy: "tv" }, { titleId: "t".repeat(80) }, { videoId: "v".repeat(120) }, { shift: -5000 }]) {
+      assert.equal(check(change), "ok", JSON.stringify(change));
+    }
     for (const line of [null, undefined, "line", 3, [LINE]]) assert.equal(contract.validateLine(line).ok, false);
   });
 
@@ -64,12 +75,19 @@ describe("the diary's line", () => {
     for (const adult of ["adult", "legacy"]) {
       assert.equal(check({ adult }), REJECT.NOT_CLEAN);
       assert.equal(check({ adult }, {}), "ok", "but the device may keep it");
+      assert.equal(contract.wireLine({ ...LINE, adult }), null, "and has nothing to send");
+      assert.deepEqual(Object.keys(contract.wireLine({ ...LINE, adult, deletedAt: T })).sort(), ["deletedAt", "id", "viewer"]);
     }
     for (const key of [...contract.DEVICE_FIELDS, ...contract.SERVER_FIELDS]) assert.equal(check({ [key]: 1 }), REJECT.BAD, key);
-    assert.equal(check({ rawId: "ab12:1:tt1", classPending: true, streamStub: "x".repeat(300), streamStubCut: true, seq: 4 }, {}), "ok");
-    assert.equal(check({ streamStub: "x".repeat(301) }, {}), REJECT.BAD);
-    const wire = contract.wireLine({ ...LINE, rawId: "r", classPending: true, streamStub: "s", rejected: "x", seq: 1, serverStart: 2 });
+    assert.equal(check({ rawId: "ab12:1:tt1", classPending: true, streamStubs: [{ text: "x".repeat(300), cut: true }, { text: "" }], seq: 4 }, {}), "ok");
+    for (const streamStubs of ["x", ["x"], [null], [{ text: "x".repeat(301) }], [{ text: "x", cut: 1 }], Array.from({ length: 11 }, () => ({ text: "x" }))]) {
+      assert.equal(check({ streamStubs }, {}), REJECT.BAD, JSON.stringify(streamStubs));
+    }
+    const wire = contract.wireLine({ ...LINE, rawId: "r", classPending: true, streamStubs: [{ text: "s" }], rejected: "x", seq: 1, serverStart: 2 });
     assert.deepEqual(wire, LINE);
+    assert.equal(check({ madeUnder: "old" }, {}), "ok");
+    assert.equal(check({ madeUnder: "a b" }, {}), REJECT.BAD);
+    assert.deepEqual(contract.wireLine({ ...LINE, madeUnder: "old" }), { ...LINE, viewer: "old" }, "sent under the id it was made under");
   });
 
   test("a long line is shortened to fit, extras first and the name last", () => {
@@ -79,9 +97,19 @@ describe("the diary's line", () => {
     assert.ok(contract.lineBytes(wire) <= contract.NUMBERS.LINE_BYTES);
     assert.equal(contract.validateLine(wire, { upload: true }).ok, true);
     assert.deepEqual([wire.cast, wire.name], [undefined, big.name]);
-    const emoji = contract.wireLine({ ...LINE, titleId: "t".repeat(120), videoId: "v".repeat(160), name: "🎬".repeat(50) });
-    assert.ok(contract.lineBytes(emoji) <= contract.NUMBERS.LINE_BYTES);
-    assert.ok(emoji.name.isWellFormed(), "no character cut in half");
+    // Every field as long as it may be: still a line that is taken
+    const [most, much, by] = [9999999999999, 99999999, "d".repeat(16)];
+    const longest = {
+      ...LINE, viewer: "v".repeat(40), titleId: "t".repeat(80), videoId: "v".repeat(120), season: much, episode: much, type: "t".repeat(20),
+      name: "🎬".repeat(100), start: most, end: most, shift: -most, seconds: much, duration: much, year: much, runtime: much, finished: false,
+      opinion: "dislike", opinionAt: most, opinionBy: by, editedAt: most, editedBy: by, device: by, source: "estimated",
+    };
+    for (const one of [longest, { ...longest, source: "opinion", deletedAt: most }]) {
+      assert.equal(contract.validateLine(one).ok, true);
+      const sent = contract.wireLine(one);
+      assert.deepEqual(contract.validateLine(sent, { upload: true }), { ok: true });
+      assert.ok(sent.name.isWellFormed(), "no character cut in half");
+    }
   });
 
   test("a line's id says nothing about its title without the salt, and its raw id can be rebuilt", async () => {
@@ -115,6 +143,9 @@ describe("the diary's line", () => {
     );
     assert.deepEqual([n.QUOTA_BYTES, n.PUBLIC_QUOTA_BYTES], [20 * 1024 * 1024, 5 * 1024 * 1024]);
     assert.deepEqual([n.META_AT_ONCE, n.META_PER_MINUTE, n.RECLASSIFY_PER_LAUNCH], [2, 30, 20]);
+    assert.deepEqual([n.MIN_WATCH_SECONDS, n.JOIN_MS, n.UPLOAD_EVERY_MS], [300, 600000, 120000]);
+    assert.deepEqual([n.GAVE_UP_MS, n.DROPPED_MS, n.HARD_DELETE_MS].map((ms) => ms / 86400000), [7, 30, 30]);
+    assert.deepEqual([n.STORY_FROM, n.STORY_TO, n.STORY_MIN_WATCHES], ["12-01", "01-15", 10]);
   });
 });
 

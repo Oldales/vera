@@ -25,7 +25,7 @@
          clients omitting `e.b` keep LWW compatibility instead of dropping edits or getting 426.
        - Exact equivalence between the JS pre-check and the SQLite atomic CAS guard.
     5. Titles hidden from stats (`statsHidden:<viewer>`): the same handling as `hidden:<viewer>` in every place that
-       names it, rekey included; the whole-list merge with its cap of 2000 after every union, and what that cap loses.
+       names it, rekey included; the whole-list merge, which cuts nothing; only a new hide is refused at 2000, and what a cut would lose.
 
   Check with:
     lean vera/proofs/ViewerSyncSpec.lean
@@ -675,11 +675,23 @@ def mergeTitles (base mine theirs : List Nat) (tNewer : Bool) : List Nat :=
     three (base.contains x) (mine.contains x) (theirs.contains x) tNewer
 
 def hiddenMax : Nat := 2000
-def capTo (n : Nat) (l : List Nat) : List Nat := l.take n
 
-/-- The merge with the cap, applied after every union (`rekey`, with a base, without one). -/
-def mergeHidden (n : Nat) (base mine theirs : List Nat) (tNewer : Bool) : List Nat :=
-  capTo n (mergeTitles base mine theirs tNewer)
+/-- "Hide from stats" on one title. At the cap a new one is refused, with a message; a merge is never cut. -/
+def hideOne (l : List Nat) (x : Nat) : Option (List Nat) :=
+  if x ∈ l then some l else if l.length < hiddenMax then some (x :: l) else none
+
+theorem full_list_refuses (l : List Nat) (x : Nat) (hx : x ∉ l) (hl : hiddenMax ≤ l.length) : hideOne l x = none := by
+  have : ¬ l.length < hiddenMax := by omega
+  simp only [hideOne, hx, this, ite_false]
+
+/-- A refusal or a hide loses no title that was hidden before. -/
+theorem hiding_keeps_the_rest (l l' : List Nat) (x : Nat) (h : hideOne l x = some l') : x ∈ l' ∧ ∀ y ∈ l, y ∈ l' := by
+  unfold hideOne at h
+  split at h
+  · obtain rfl := Option.some.inj h; exact ⟨by assumption, fun _ h => h⟩
+  · split at h
+    · obtain rfl := Option.some.inj h; exact ⟨List.mem_cons_self, fun _ h => List.mem_cons_of_mem _ h⟩
+    · simp at h
 
 theorem mem_firsts (x : Nat) : ∀ l : List Nat, x ∈ firsts l ↔ x ∈ l
   | [] => by simp [firsts]
@@ -748,34 +760,25 @@ theorem newly_hidden_sticks (b m t : List Nat) (n : Bool) (x : Nat) (hb : x ∉ 
   rw [mem_mergeTitles]
   cases hm : m.contains x <;> cases ht : t.contains x <;> cases n <;> simp_all [three]
 
-/-- Both devices work out the same list in the same order, so the cap cuts the same titles on both. -/
-theorem both_devices_agree (k : Nat) (b m t : List Nat) (n : Bool) : mergeHidden k b m t n = mergeHidden k b t m (!n) := by
-  unfold mergeHidden mergeTitles
-  congr 1
+/-- Both devices work out the same list in the same order. -/
+theorem both_devices_agree (b m t : List Nat) (n : Bool) : mergeTitles b m t n = mergeTitles b t m (!n) := by
+  unfold mergeTitles
   have hl : (if n then t ++ m else m ++ t) = (if !n then m ++ t else t ++ m) := by cases n <;> rfl
   rw [hl]
   congr 1
   funext x
   cases b.contains x <;> cases m.contains x <;> cases t.contains x <;> cases n <;> rfl
 
-/-- Never more than the cap, after any union. -/
-theorem never_over_the_cap (k : Nat) (b m t : List Nat) (n : Bool) : (mergeHidden k b m t n).length ≤ k := by
-  simp only [mergeHidden, capTo, List.length_take]
-  exact Nat.min_le_left _ _
-
-/-- Up to 2000 together the cap changes nothing. -/
-theorem no_cut_when_it_fits (k : Nat) (b m t : List Nat) (n : Bool) (h : m.length + t.length ≤ k) :
-    mergeHidden k b m t n = mergeTitles b m t n := by
-  apply List.take_of_length_le
+/-- A union holds at most both lists: two full ones are 4000 ids, about 52 KB of the 100 KB a value may hold. -/
+theorem union_at_most_both (b m t : List Nat) (n : Bool) : (mergeTitles b m t n).length ≤ m.length + t.length := by
   have h1 : (mergeTitles b m t n).length ≤ _ := List.length_filter_le _ _
   have h2 := firsts_length (if n then t ++ m else m ++ t)
   have h3 : (if n then t ++ m else m ++ t).length = m.length + t.length := by
     cases n <;> simp [Nat.add_comm]
   omega
 
-/-- A device that changed nothing takes the capped list exactly as it came... -/
-theorem unchanged_device_takes_it (k : Nat) (m t : List Nat) (hd : t.Nodup) (hk : t.length ≤ k) :
-    mergeHidden k m m t true = t := by
+/-- A device that changed nothing takes the list exactly as it came, over the cap or not... -/
+theorem unchanged_device_takes_it (m t : List Nat) (hd : t.Nodup) : mergeTitles m m t true = t := by
   have h1 : ∀ (a : List Nat), a.Nodup → (∀ x ∈ a, x ∈ t) →
       (firsts (a ++ m)).filter (fun x => decide (x ∈ t)) = a ++ ((firsts m).filter fun x => decide (x ∈ t) && decide (x ∉ a)) := by
     intro a
@@ -802,46 +805,37 @@ theorem unchanged_device_takes_it (k : Nat) (m t : List Nat) (hd : t.Nodup) (hk 
         exact hy.1 hx
       · congr 1; funext x
         by_cases h1 : x = y <;> by_cases h2 : x ∈ t <;> by_cases h3 : x ∈ ys <;> simp [h1, h2, h3]
-  have h2 : mergeTitles m m t true = t := by
-    have hp : (fun x => three (m.contains x) (m.contains x) (t.contains x) true) = fun x => decide (x ∈ t) := by
-      funext x; simp [three]
-    unfold mergeTitles
-    rw [hp]
-    simp only [ite_true]
-    rw [h1 t hd fun _ h => h]
-    have : (firsts m).filter (fun x => decide (x ∈ t) && decide (x ∉ t)) = [] := by
-      rw [List.filter_eq_nil_iff]; intro x _; simp
-    rw [this, List.append_nil]
-  rw [mergeHidden, h2]
-  exact List.take_of_length_le hk
+  have hp : (fun x => three (m.contains x) (m.contains x) (t.contains x) true) = fun x => decide (x ∈ t) := by
+    funext x; simp [three]
+  unfold mergeTitles
+  rw [hp]
+  simp only [ite_true]
+  rw [h1 t hd fun _ h => h]
+  have : (firsts m).filter (fun x => decide (x ∈ t) && decide (x ∉ t)) = [] := by
+    rw [List.filter_eq_nil_iff]; intro x _; simp
+  rw [this, List.append_nil]
 
 /-- ...and what both hold comes out as it is, so nothing is queued again: no endless exchange. -/
-theorem settled_list_stays (k : Nat) (b l : List Nat) (n : Bool) (hd : l.Nodup) (hk : l.length ≤ k) :
-    mergeHidden k b l l n = l := by
+theorem settled_list_stays (b l : List Nat) (n : Bool) (hd : l.Nodup) : mergeTitles b l l n = l := by
   have h : mergeTitles b l l n = mergeTitles l l l true := by
     unfold mergeTitles
     have : (if n then l ++ l else l ++ l) = (if true then l ++ l else l ++ l) := by cases n <;> rfl
     rw [this]
     congr 1; funext x
     cases b.contains x <;> cases l.contains x <;> cases n <;> rfl
-  rw [mergeHidden, h]
-  exact unchanged_device_takes_it k l l hd hk
+  rw [h]
+  exact unchanged_device_takes_it l l hd
 
-/-- What the cap costs (shown with a cap of 2): two devices, each with a full list, meet. The older list's titles are
-    dropped, and its own device then drops them too, so titles the person hid count again and nobody is told. Refuse a
-    new title at the cap (with a message) and let a union run over it: two full lists of ids are about 52 KB of the 100 KB
-    a value may hold. -/
-example : mergeHidden 2 [] [1, 2] [3, 4] false = [1, 2] ∧ mergeHidden 2 [3, 4] [3, 4] [1, 2] true = [1, 2] ∧
+/-- Why a merge is never cut (shown with a cap of 2): two devices, each with a full list, meet. The older list's titles
+    would be dropped, and its own device would then drop them too, so titles the person hid count again and nobody is
+    told. -/
+def mergeCut (k : Nat) (b m t : List Nat) (n : Bool) : List Nat := (mergeTitles b m t n).take k
+
+example : mergeCut 2 [] [1, 2] [3, 4] false = [1, 2] ∧ mergeCut 2 [3, 4] [3, 4] [1, 2] true = [1, 2] ∧
     mergeTitles [] [1, 2] [3, 4] false = [1, 2, 3, 4] := by decide
 
-/-- With three devices it also depends on who meets first. -/
-example : mergeHidden 2 [] (mergeHidden 2 [] [1] [2] false) [3] true = [3, 1] ∧
-    mergeHidden 2 [] (mergeHidden 2 [] [1] [3] true) [2] true = [2, 3] := by decide
-
-/-- Without the cap a union holds at most both lists. -/
-theorem union_at_most_both (b m t : List Nat) (n : Bool) : (mergeTitles b m t n).length ≤ m.length + t.length := by
-  have h := no_cut_when_it_fits (m.length + t.length) b m t n (Nat.le_refl _)
-  rw [← h]
-  exact never_over_the_cap _ b m t n
+/-- With three devices it would also depend on who meets first. -/
+example : mergeCut 2 [] (mergeCut 2 [] [1] [2] false) [3] true = [3, 1] ∧
+    mergeCut 2 [] (mergeCut 2 [] [1] [3] true) [2] true = [2, 3] := by decide
 
 end Vera.ViewerSync

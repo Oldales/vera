@@ -307,6 +307,8 @@ CREATE TABLE IF NOT EXISTS share_tries (
 -- line: the wire line as JSON. The s… columns are server time, which is what merges and deletes compare. seq is the
 -- accept order, per account (diary_accounts.seq), and only a pull cursor. s_start is the start accepted first.
 -- s_deleted_at: when the row was deleted. Never cleared, also when a newer opinion brings the row back.
+-- made: the id the line was made under, when that viewer was merged into this one since (madeUnder); else NULL.
+-- A tombstone has 0 in s_start, s_end and s_edited_at, and stays when a Delete all covers it.
 CREATE TABLE IF NOT EXISTS diary_lines (
   account TEXT NOT NULL,
   viewer TEXT NOT NULL,
@@ -317,6 +319,7 @@ CREATE TABLE IF NOT EXISTS diary_lines (
   s_opinion_at INTEGER,
   s_edited_at INTEGER NOT NULL,
   s_deleted_at INTEGER,
+  made TEXT,
   line TEXT NOT NULL,
   PRIMARY KEY (account, viewer, id)
 ) WITHOUT ROWID;
@@ -331,7 +334,8 @@ CREATE TABLE IF NOT EXISTS diary_accounts (
 ) WITHOUT ROWID;
 
 -- state: 'hidden', 'restored' or 'deleted'. deleted_at: Delete all, lines started at or before it are
--- refused. Merged ids keep their own row here: a late upload is checked against the id it was made under
+-- refused. Merged ids keep their own row here: a line is checked against the id it was made under, and Delete all
+-- names every id it is for
 CREATE TABLE IF NOT EXISTS diary_viewers (
   account TEXT NOT NULL,
   viewer TEXT NOT NULL,

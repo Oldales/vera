@@ -11,7 +11,8 @@
 // why: "record" | "reclassify" | "import" | "series" | "facts" | "poster"
 // Limits (veraDiaryContract.NUMBERS): META_AT_ONCE, META_PER_MINUTE, waits while Home or Search is loading,
 // RECLASSIFY_PER_LAUNCH, POSTER_LOOKUPS per page open. Two callers asking for one title share it. The start times of the
-// last minute are saved (store meta "recent-fetches"), or a reload would allow another full minute's worth.
+// last minute are saved (store meta "recent-fetches"), or a reload would allow another full minute's worth. A saved start
+// later than now (the clock was set back) is dropped, or it would hold every lookup until the clock got there.
 export function createStatsMetaFetch(_host, _parts) {
   return {
     async meta(_type, _id, _options) { return null; },

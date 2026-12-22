@@ -625,6 +625,36 @@ theorem round_trip (now sent t skew : Int) (h : t ≤ now) (hs : now ≤ sent) :
     behind it becomes 3700. -/
 example : toServer 5000 (5000 - 3600) 100 = 3700 := by decide
 
+/-- A line's own `start` is the recorder's reading: the id and the day come from it, so it is never rewritten. What puts
+    it on another device's clock is kept beside it (`shift`), and `start + shift` is what is sent. With `srv` the start
+    the server gave the line, a device that pulled it can send it to a new server and it starts at `srv` there too. -/
+def shiftFor (srv now here start : Int) : Int := (srv - start) + (here - now)
+
+theorem shifted_start_round_trips (now sent start srv skew : Int) (h : srv ≤ now) (hs : now ≤ sent) :
+    toServer sent (sent + skew) (start + shiftFor srv now (now + skew) start) = srv := by
+  unfold toServer shiftFor; omega
+
+/-- The same shift keeps the length, so the end lands where it was too. -/
+theorem shift_keeps_length (start fin sh : Int) : (fin + sh) - (start + sh) = fin - start := by omega
+
+/-- Sending the recorder's reading as it is: a phone whose clock is an hour fast starts a line at 1000 (it reads 4600,
+    the server says 1000). A tablet with a right clock sends that 4600 to a new server at 9000, so the line starts an
+    hour late, after a Delete all of 2000 that covered it. With the shift it is 1000 again. -/
+example : toServer 9000 9000 4600 = 4600 ∧ ¬ toServer 9000 9000 4600 ≤ 2000 ∧
+    toServer 9000 9000 (4600 + shiftFor 1000 5000 5000 4600) = 1000 := by decide
+
+/-- The first accepted start stays. A line sent again from a clock put back in between has `start > sentAt`, which proves
+    nothing about a line the server already placed: only a line with no accepted start is taken as covered then. -/
+def placed (wiped : Int) (first : Option Int) (now sentAt start : Int) : Int :=
+  match first with
+  | some f => f
+  | none => if sentAt < start then min wiped (toServer now sentAt start) else toServer now sentAt start
+
+theorem accepted_start_stays (wiped f now sentAt start : Int) : placed wiped (some f) now sentAt start = f := rfl
+
+theorem set_back_clock_is_covered (wiped now sentAt start : Int) (h : sentAt < start) :
+    placed wiped none now sentAt start ≤ wiped := by simp only [placed, h, ite_true]; omega
+
 /-- And merging one server stamp with one device stamp picks the wrong edit: the older edit (server time 1000) beats
     this device's newer one (true time 2000, clock an hour behind). On one clock the newer one wins. -/
 example : ¬ (1000 : Int) < 2000 - 3600 := by decide
@@ -1426,9 +1456,10 @@ structure Est where
   video : Option Nat
   deriving DecidableEq, Repr
 
-/-- A real line of the same title, and of the same video when the estimate names one. -/
+/-- A real line of an import's title, and of the same video when it names one. Never asked for a `legacy:` title: its
+    days are before the cutover and the lines after, so the two never count the same time. -/
 def coveredBy (ls : List Line) (e : Est) : Bool :=
-  ls.any fun l => l.title == e.title && (e.video.isNone || e.video == some l.video)
+  e.imported && ls.any fun l => l.title == e.title && (e.video.isNone || e.video == some l.video)
 
 def estCounts (tombs : List Est) (wiped : Option Nat) (ls : List Line) (day : Nat) (e : Est) : Bool :=
   !tombs.contains e && after wiped day && !coveredBy ls e
@@ -1442,11 +1473,12 @@ theorem estimated_before_delete_gone (tombs : List Est) (wiped day : Nat) (ls : 
   have : ¬ wiped < day := by omega
   simp [estCounts, after, this]
 
-/-- An estimate and a real line of the same video never both count. -/
+/-- An imported title and a real line of the same video never both count. -/
 theorem estimated_never_doubles (tombs : List Est) (w : Option Nat) (ls : List Line) (day : Nat) (e : Est) (l : Line)
-    (hl : l ∈ ls) (ht : l.title = e.title) (hv : e.video = none ∨ e.video = some l.video) :
+    (hi : e.imported = true) (hl : l ∈ ls) (ht : l.title = e.title) (hv : e.video = none ∨ e.video = some l.video) :
     estCounts tombs w ls day e = false := by
   have : coveredBy ls e = true := by
+    simp only [coveredBy, hi, Bool.true_and]
     apply List.any_eq_true.mpr
     refine ⟨l, hl, ?_⟩
     rcases hv with hv | hv <;> simp [ht, hv]
@@ -1466,9 +1498,9 @@ theorem deleted_line_stays_gone (tombs : List Est) (w : Option Nat) (ls : List L
     estCounts (tombsForLine l ++ tombs) w ls day ⟨true, l.title, some l.video⟩ = false :=
   estimated_tombstone_final _ w ls day _ (by simp [tombsForLine])
 
-/-- `legacy:title` has no video, so one new episode takes a show's whole old total away. Its days are before the
-    cutover and the lines after, so the two never count the same time: only an import needs this check. -/
-example : estCounts [] none [oneLine] 1 ⟨false, 7, none⟩ = false := by decide
+/-- `legacy:title` has no video: asked the same question, one new episode would take a show's whole old total away. -/
+example : estCounts [] none [oneLine] 1 ⟨false, 7, none⟩ = true ∧ estCounts [] none [oneLine] 1 ⟨true, 7, none⟩ = false := by
+  decide
 
 -- ---------------------------------------------------------------------------
 -- 12. Filters come before counting

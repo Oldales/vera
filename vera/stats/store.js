@@ -12,12 +12,15 @@
 //                                has never been on: rows are keyed with it, and rehash() gives them their real ids later
 //             cursor             the change cursor of the last pull
 //             viewer:<id>        { state, stateAt, deletedAt }: the Worker's record, and this device's own copy of
-//                                deletedAt, so a device offline past the prune can't send old lines again
+//                                deletedAt, so a device offline past the prune can't send old lines again. One for each
+//                                id, merged ones too
 //             marker:<viewer>:<name>[:<device>]    import, opinion-copy and cutover markers
 //             open:<playbackId>  a session still playing, so a WebView restart can finish it
 //             alias:<from>       the viewer it was merged into
-//             rekey              { from, to } written before the lines are, so a kill halfway is finished at start
-//             outbox             queued operations: Delete all with its device time, hide, restore
+//             rekey              [{ from, to }] written before the lines are, so a kill halfway is finished at start.
+//                                A list: one pull can bring several merges
+//             outbox             queued operations: Delete all with its ids and device time, rekeyViewer, hide, restore
+//                                and mark
 //             recent-fetches     when meta-fetch.js made its last lookups, so a reload can't start the minute over
 //             poster:<titleId>   the poster cache
 //
@@ -62,11 +65,16 @@
 //   patchSession(viewer, rawId, fields) -> Promise<boolean>    false: refused by a guard, or the row is a tombstone
 //   patchOpinion(viewer, rawId, fields) -> Promise<boolean>
 //   apply(lines, now) -> Promise<number>    pulled lines, through veraDiaryMerge.mergeLines. opinionAt, editedAt and
-//                                           deletedAt are first turned into this device's clock (now: the answer's)
-//   remove(viewer, ids) -> Promise<boolean> turns rows into tombstones, and writes one for an id with no row yet (the
-//                                           estimated ids a deleted line covers: import.js, tombsForLine)
-//   removeBefore(viewer, deletedAt) -> Promise<number>    sessions started at or before it, and opinions given until then
-//   rekey(from, to) -> Promise<void>        rows only: each viewer keeps its own markers and deletedAt
+//                                           deletedAt are first turned into this device's clock (now: the answer's), and
+//                                           a line this device didn't record gets its shift (contract.js)
+//   remove(viewer, rawIds) -> Promise<boolean>    raw ids, like the patches: turns rows into tombstones, and writes one
+//                                           for an id with no row yet (the estimated ids a deleted line covers:
+//                                           import.js, tombsForLine)
+//   removeBefore(id, deletedAt) -> Promise<number>    the lines made under that id (madeUnder, else viewer), wherever they
+//                                           are now: sessions started at or before it (start + shift) and opinions given
+//                                           until then. Tombstones stay
+//   rekey(from, to) -> Promise<void>        rows only, and each gets madeUnder = from unless it has one: every id keeps its
+//                                           own markers and deletedAt
 //   rehash(salt) -> Promise<void>           every row under its new opaque id, old keys removed. Also a new generation, so
 //                                           a write begun under the old salt can't leave a row with an old id
 //   meta(key) -> Promise<any>, setMeta(key, value) -> Promise<boolean>
@@ -80,8 +88,8 @@ export function createDiaryStore(_host, _parts) {
     async patchSession(_viewer, _rawId, _fields) { return false; },
     async patchOpinion(_viewer, _rawId, _fields) { return false; },
     async apply(_lines, _now) { return 0; },
-    async remove(_viewer, _ids) { return false; },
-    async removeBefore(_viewer, _deletedAt) { return 0; },
+    async remove(_viewer, _rawIds) { return false; },
+    async removeBefore(_id, _deletedAt) { return 0; },
     async rekey(_from, _to) {},
     async rehash(_salt) {},
     async meta(_key) { return null; },

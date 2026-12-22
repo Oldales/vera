@@ -11,9 +11,13 @@
 //       then            a row with a deletedAt has no session, however late one arrives. A like or dislike strictly newer
 //                       than the delete makes it an opinion-only line; else it is a tombstone (contract.js, isTombstone),
 //                       which keeps a clear newer than the delete
-//     The Worker does the same with the viewer's own deletedAt: a session goes when start <= deletedAt, an opinion when
-//     opinionAt <= deletedAt. start is the one accepted first.
-//     Compares the server times when both copies have them, else the device times. Never seq.
+//     The Worker does the same with the deletedAt of the id the line was made under (madeUnder): a session goes when
+//     start <= deletedAt, an opinion when opinionAt <= deletedAt. start is the one accepted first.
+//     Two rows of one id that met in a viewer merge: madeUnder is the id with the older deletedAt (contract.js).
+//     The Worker compares server times. A device compares its own clock's, for which store.apply turns the pulled stamps
+//     over first, and only for a register with a write that hasn't been sent: any other takes the pulled one, as the
+//     Worker has merged it already. Two clocks are never compared, nor is seq.
+//     name and type are labels, not merged: the session's, else the opinion's; a device takes the pulled ones.
 //   overlaps(a, b) -> boolean
 //     Same viewer, same video, and start..end overlap (two devices, or a retry the join missed).
 //   countOnce(lines) -> lines

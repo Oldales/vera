@@ -804,17 +804,19 @@ theorem stored_per_viewer_goes_stale :
 def withAge (gotAge : Age) (f : Facts) : Facts := if f.age = .unasked then { f with age := gotAge } else f
 
 /-- restrict.decide: nothing when the viewer already has an answer; else the age, then the genres if that wasn't
-enough. `gotGenres` none is a failed details lookup, stored like "no genres". -/
+enough. `gotGenres` none is a failed details lookup: nothing is stored, the genres stay unknown. (`restrict.decide`
+stores a failure as "no genres" until the stats service lands; `failed_details_as_no_genres` is why that changes.) -/
 def warm (allowed : List Title) (v : Looker) (t : Title) (gotAge : Age) (gotGenres : Option (List Genre))
     (f : Facts) : Facts :=
   if (verdict allowed f v t).isSome then f
   else
     if (verdict allowed (withAge gotAge f) v t).isSome then withAge gotAge f
-    else { withAge gotAge f with asked := some (gotGenres.getD []) }
+    else { withAge gotAge f with asked := gotGenres }
 
-/-- After it a title is a yes or a no, so nothing stays excluded for being unknown. -/
+/-- After it, with the details in, a title is a yes or a no: nothing stays excluded for being unknown. -/
 theorem warm_answers (allowed : List Title) (v : Looker) (t : Title) (a : Age) (g : Option (List Genre)) (f : Facts)
-    (ha : a ≠ .unasked) : (verdict allowed (warm allowed v t a g f) v t).isSome = true := by
+    (ha : a ≠ .unasked) (hg : g ≠ none) : (verdict allowed (warm allowed v t a g f) v t).isSome = true := by
+  obtain ⟨g, rfl⟩ := Option.ne_none_iff_exists'.mp hg
   unfold warm
   split
   · assumption
@@ -845,10 +847,17 @@ theorem warming_spares_other_viewers (allowed : List Title) (v w : Looker) (t : 
       cases (v.limit == 0) <;> cases (w.limit == 0) <;> cases hf : f.age <;> cases hc : f.core.isEmpty <;>
       cases ho : f.asked <;> simp_all
 
-/-- A details lookup that failed is stored as "no genres", and that is an answer: `decide` never asks again, so a
-children's film without a rating stays out of Kids stats until the app restarts. Safe, but the totals stay short. -/
-theorem failed_details_stick (g : Option (List Genre)) :
+/-- A failed details lookup leaves a children's film without a rating unknown: out of Kids stats for now (`statsShow` is
+no), asked again next time, and in as soon as a lookup works. -/
+theorem failed_details_are_asked_again :
     let f := warm [] child film .unrated none {}
+    verdict [] f child film = none ∧ statsShow [] f child film = false ∧
+    ∃ g, verdict [] (warm [] child film .unrated (some g) f) child film = some true := by
+  exact ⟨rfl, rfl, [.kid], rfl⟩
+
+/-- Stored as "no genres" it is an answer, and `decide` never asks again: out until the app restarts. -/
+theorem failed_details_as_no_genres (g : Option (List Genre)) :
+    let f := warm [] child film .unrated (some []) {}
     verdict [] f child film = some false ∧ warm [] child film .unrated g f = f := by
   exact ⟨rfl, rfl⟩
 

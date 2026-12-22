@@ -17,6 +17,8 @@
 //   tombsForLine(line, last) -> rawId[]
 //     The estimated ids a deleted line covers, of any source: the import of its video and of its title, and with last
 //     (the title's last line) the old total too. History deletes them together, or the estimate would come back.
+//     Totals leave out an import once a "vera" line covers its title or video; an old total is never covered by one, as it
+//     holds only days before the cutover.
 //   reset() -> void                                   account switch
 export function createStatsImport(_host, _parts) {
   return {

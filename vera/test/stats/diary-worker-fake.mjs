@@ -32,38 +32,47 @@ const only = (line, keys) => Object.fromEntries(keys.filter((key) => line[key] !
 const without = (line, keys) => Object.fromEntries(Object.entries(line).filter(([key]) => !keys.includes(key)));
 const hasSession = (line) => line.source !== "opinion" && !contract.isTombstone(line);
 const pick = (rows, newer) => (rows.length ? rows.reduce(newer) : null);
+const madeOf = (line) => line.madeUnder || line.viewer;
 
-// Register by register: the session, the opinion and the row's delete
-function join(a, b) {
+// Register by register: the session, the opinion and the row's delete. cutOf: a viewer id's own Delete all
+function join(a, b, cutOf) {
   const session = pick([a, b].filter(hasSession), newerSession);
   const opinion = pick([a, b].filter((line) => line.opinion != null), newerOpinion);
   const gone = pick([a, b].filter((line) => line.deletedAt != null), newerDelete);
   const base = session || opinion || gone;
   const out = { ...without(base, [...OPINION_FIELDS, ...DELETE_FIELDS]), ...only(opinion || {}, OPINION_FIELDS), ...only(gone || {}, DELETE_FIELDS) };
   if (opinion && !out.opinionBy && opinion.device !== out.device) out.opinionBy = opinion.device;
-  return out;
+  // The id with the older Delete all, so no id's Delete all covers more than it was pressed for; then the kept viewer
+  const order = (id) => [cutOf(id), id === out.viewer ? 0 : 1, id];
+  const [made] = [a, b].filter((line) => !contract.isTombstone(line)).map(madeOf).sort((x, y) => {
+    const [p, q] = [order(x), order(y)];
+    return p[0] - q[0] || p[1] - q[1] || (p[2] < q[2] ? -1 : 1);
+  });
+  return { ...without(out, ["madeUnder"]), ...(made && made !== out.viewer ? { madeUnder: made } : {}) };
 }
 
 // What a delete covers is taken off. The session: the row's own delete, or a Delete all at or after its start. The
-// opinion: unless it is newer than both. null: nothing is left to keep.
+// opinion: unless it is newer than both. null: nothing is left to keep. A deleted row always leaves its tombstone.
 function strip(line, wiped = 0) {
   const dead = line.serverDeletedAt || 0;
   const opinion = line.opinion != null && line.serverOpinionAt > Math.max(dead, wiped);
   if (hasSession(line) && !dead && (!wiped || line.serverStart > wiped)) return opinion ? line : without(line, OPINION_FIELDS);
   if (opinion && (line.opinion || !dead)) {
     return {
-      ...only(line, ["id", "viewer", "titleId", "type", "name", "adult", "opinion", "opinionAt", "serverOpinionAt", ...DELETE_FIELDS]),
+      ...only(line, ["id", "viewer", "madeUnder", "titleId", "type", "name", "adult", "opinion", "opinionAt", "serverOpinionAt", ...DELETE_FIELDS]),
       device: line.opinionBy || line.device, source: "opinion", day: "", start: 0, end: 0, seconds: 0, finished: false,
       editedAt: line.opinionAt, serverEditedAt: line.serverOpinionAt, serverStart: line.serverStart || 0, serverEnd: 0,
     };
   }
-  if (!opinion && dead <= wiped) return null;
-  return only(opinion ? line : without(line, OPINION_FIELDS), [...contract.TOMBSTONE_FIELDS, "serverDeletedAt", "serverOpinionAt", "serverStart"]);
+  if (!dead) return null;
+  const tombstone = only(opinion ? line : without(line, OPINION_FIELDS), [...contract.TOMBSTONE_FIELDS, "serverDeletedAt", "serverOpinionAt"]);
+  return opinion ? { ...tombstone, opinionBy: line.opinionBy || line.device } : tombstone;
 }
 const unchanged = (a, b) => {
   const text = (line) => JSON.stringify(Object.entries({ ...line, seq: 0 }).sort());
   return text(a) === text(b);
 };
+const isViewer = (id) => typeof id === "string" && /^[\w-]{1,40}$/.test(id);
 
 export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYTES, pullLines = NUMBERS.PULL_LINES, salt = "salt" } = {}) {
   const accounts = new Map();
@@ -82,16 +91,21 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
     const shifted = (t) => (t ? Math.max(0, Math.min(t, body.sentAt) + time - body.sentAt) : 0);
     const kept = (viewer) => account.aliases.get(viewer)?.to ?? viewer;
     const record = (viewer, change) => account.viewers.set(viewer, { ...account.viewers.get(viewer), viewer, ...change, seq: ++account.seq });
+    const cutOf = (viewer) => account.viewers.get(viewer)?.deletedAt || 0;
     const put = (lines, line) => {
       const key = `${line.viewer} ${line.id}`;
       const before = lines.get(key);
-      const after = strip(before ? join(before, line) : line);
+      const after = strip(before ? join(before, line, cutOf) : line);
       if (!before || !unchanged(before, after)) lines.set(key, { ...after, seq: ++account.seq });
       return lines.get(key).seq;
     };
-    // Every id kept as this viewer, itself included
-    const idsOf = (viewer) => [viewer, ...[...account.aliases.values()].filter((alias) => alias.to === viewer).map((alias) => alias.from)];
     const bytes = (lines) => [...lines.values()].reduce((sum, line) => sum + contract.lineBytes(contract.wireLine(line)), 0);
+
+    const restore = (viewer) => {
+      const state = account.viewers.get(viewer)?.state;
+      if (state === "hidden" || state === "deleted") record(viewer, { state: "restored", stateAt: time });
+      return {};
+    };
 
     // The Worker's daily job
     for (const [viewer, v] of account.viewers) {
@@ -111,26 +125,27 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
           if (!checked.ok) return refuse(checked.reason);
           const viewer = kept(sent.viewer);
           if (account.viewers.get(viewer)?.state === "deleted") return refuse(REJECT.VIEWER_DELETED);
-          const line = { ...sent, viewer };
+          const line = without({ ...sent, viewer }, ["shift"]);
+          if (viewer !== sent.viewer && !contract.isTombstone(sent)) line.madeUnder = sent.viewer;
           if (sent.deletedAt != null) line.serverDeletedAt = shifted(sent.deletedAt);
           if (sent.opinion != null) line.serverOpinionAt = shifted(sent.opinionAt);
+          const wiped = cutOf(sent.viewer); // the Delete all of the id the line was made under
           if (!contract.isTombstone(sent)) {
             const first = account.lines.get(`${viewer} ${sent.id}`)?.serverStart;
-            Object.assign(line, { serverEditedAt: shifted(sent.editedAt), serverStart: first || shifted(sent.start), serverEnd: shifted(sent.end) });
+            const [start, end] = [sent.start, sent.end].map((t) => (sent.start ? t + (sent.shift || 0) : t));
+            Object.assign(line, { serverEditedAt: shifted(sent.editedAt), serverStart: first || shifted(start), serverEnd: shifted(end) });
+            // A start its own clock hadn't reached can't be trusted, unless it was accepted before
+            if (wiped && !first && start > body.sentAt) line.serverStart = wiped;
           }
-          // The Delete all of the id the line was made under. A start its own clock hadn't reached can't be trusted
-          const wiped = account.viewers.get(sent.viewer)?.deletedAt || 0;
-          if (wiped && sent.start > body.sentAt) line.serverStart = wiped;
           const left = strip(line, wiped);
-          if (!left && !contract.isTombstone(sent)) return refuse(REJECT.BEFORE_DELETE);
+          if (!left) return refuse(REJECT.BEFORE_DELETE);
           good.push([left, results[i]]);
         });
         // Deletes first, and never held back by the quota; the rest is one batch, all or nothing
         for (const [line, result] of good) {
-          if (!line) result.status = "accepted"; // a delete that a Delete all already covers
-          else if (contract.isTombstone(line)) Object.assign(result, { status: "accepted", seq: put(account.lines, line) });
+          if (contract.isTombstone(line)) Object.assign(result, { status: "accepted", seq: put(account.lines, line) });
         }
-        const rest = good.filter(([line]) => line && !contract.isTombstone(line));
+        const rest = good.filter(([line]) => !contract.isTombstone(line));
         const lines = new Map(account.lines);
         const seq = account.seq;
         const seqs = rest.map(([line]) => put(lines, line));
@@ -154,46 +169,43 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
         return answer;
       },
       deleteAll() {
-        const viewer = kept(body.viewer);
+        const { viewers } = body;
+        if (!Array.isArray(viewers) || !viewers.length || !viewers.every(isViewer)) return null;
         const at = body.at ? shifted(body.at) : time;
-        for (const id of idsOf(viewer)) record(id, { deletedAt: Math.max(account.viewers.get(id)?.deletedAt || 0, at) });
+        for (const id of new Set(viewers)) if (cutOf(id) < at) record(id, { deletedAt: at });
         for (const [key, line] of account.lines) {
-          if (line.viewer !== viewer) continue;
+          if (!viewers.includes(madeOf(line))) continue;
           const left = strip(line, at);
           if (!left) account.lines.delete(key);
           else if (!unchanged(line, left)) account.lines.set(key, { ...left, seq: ++account.seq });
         }
-        const { deletedAt } = account.viewers.get(viewer);
-        return { deletedAt };
+        return { deletedAt: at };
       },
       rekeyViewer() {
-        if (!body.from || !body.to) return null;
+        if (!isViewer(body.from) || !isViewer(body.to)) return null;
         const to = kept(body.to);
         if (kept(body.from) !== body.from || body.from === to) return {};
         for (const [key, line] of [...account.lines]) {
           if (line.viewer !== body.from) continue;
           account.lines.delete(key);
-          put(account.lines, { ...line, viewer: to });
+          put(account.lines, { ...line, viewer: to, ...(contract.isTombstone(line) ? {} : { madeUnder: madeOf(line) }) });
         }
         for (const [viewer, alias] of account.aliases) if (alias.to === body.from) account.aliases.set(viewer, { from: viewer, to, seq: ++account.seq });
         account.aliases.set(body.from, { from: body.from, to, seq: ++account.seq });
         // The kept viewer is in use, so a record hiding it is undone
-        return ops.restoreViewer(to);
+        return restore(to);
       },
       hideViewer() {
+        if (!isViewer(body.viewer)) return null;
         const state = account.viewers.get(body.viewer)?.state;
         if (kept(body.viewer) === body.viewer && state !== "hidden" && state !== "deleted") {
-          record(body.viewer, { state: "hidden", stateAt: body.at ? shifted(body.at) : time });
+          record(body.viewer, { state: "hidden", stateAt: time });
         }
         return {};
       },
-      restoreViewer(viewer = kept(body.viewer)) {
-        const state = account.viewers.get(viewer)?.state;
-        if (state === "hidden" || state === "deleted") record(viewer, { state: "restored", stateAt: time });
-        return {};
-      },
+      restoreViewer: () => (isViewer(body.viewer) ? restore(kept(body.viewer)) : null),
       mark() {
-        if (!Object.values(MARKERS).includes(body.marker)) return null;
+        if (!isViewer(body.viewer) || !Object.values(MARKERS).includes(body.marker)) return null;
         const { viewer } = body;
         const device = body.marker === MARKERS.CUTOVER ? body.device || "" : "";
         const key = `${viewer} ${body.marker} ${device}`;

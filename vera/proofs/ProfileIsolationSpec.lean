@@ -19,9 +19,10 @@
 
   4. Per viewer: a line answers only for the viewer it was made for, or the one that viewer was merged into.
   5. Merged viewers: `rekeyViewer` can be repeated, moves lines so that every device pulls them, and a late upload under
-     the old id ends where an early one would have.
-  6. Deleted viewers: hidden first and brought back whole if the deletion is overruled; gone after 30 days hidden,
-     never through an alias; lines for a gone viewer are refused.
+     the old id ends where an early one would have. Every line keeps the id it was made under, so it can be sent again,
+     to a new server too; Delete all covers the ids it is sent with and no others.
+  6. Deleted viewers: hidden first and brought back whole if the deletion is overruled; gone after 30 days hidden on that
+     server, never through an alias; lines for a gone viewer are refused.
   7. Viewer records and aliases reach every device; a hide for a viewer still in the list ends in a restore.
   8. Import: only this viewer's titles, from this account's (or this Stremio profile's) library copy.
   9. Account switch: one database per account; what was queued or being written is dropped.
@@ -357,9 +358,11 @@ inductive VState
   deriving DecidableEq, Repr
 
 /-- One accepted write. The stored line of `[viewer, key]` is the join of its writes (WatchDiarySpec, 2), so writes that
-    meet under one key after a merge are one line. `key` holds no viewer. `start` is in server time. -/
+    meet under one key after a merge are one line. `key` holds no viewer. `start` is in server time. `made` is the id the
+    line was made under (`madeUnder`): a merge changes `viewer`, never `made`. -/
 structure Row where
   viewer : Nat
+  made : Nat
   key : Nat
   start : Nat
   edit : Nat
@@ -386,12 +389,12 @@ def accepts (s : Server) (v start : Nat) : Bool :=
 
 def upload (s : Server) (v key start edit : Nat) : Server :=
   if accepts s v start then
-    { s with rows := { viewer := s.alias_ v, key, start, edit, seq := s.seq + 1 } :: s.rows, seq := s.seq + 1 }
+    { s with rows := { viewer := s.alias_ v, made := v, key, start, edit, seq := s.seq + 1 } :: s.rows, seq := s.seq + 1 }
   else s
 
 /-- `rekeyViewer(from, to)`. Does nothing when `from` was merged before, or when `to` already lives under `from` (two
     devices merged the pair in opposite directions). The kept viewer is in use, so a record hiding it is undone. The
-    moved lines get a new `seq`. The import counts as done only when it was done for both. -/
+    moved lines get a new `seq` (here one for all; the Worker needs one each, see `next_page_goes_on`). The import counts as done only when it was done for both. -/
 def rekey (s : Server) (f t : Nat) : Server :=
   if s.alias_ f ≠ f ∨ s.alias_ t = f then s
   else
@@ -419,10 +422,11 @@ def restoreViewer (s : Server) (v : Nat) : Server :=
              stateSeq := fun w => if w = s.alias_ v then s.seq + 1 else s.stateSeq w
              seq := s.seq + 1 }
 
-/-- Delete all: for the viewer and everyone merged into it, so a late upload under an old id is covered too. -/
-def deleteAll (s : Server) (v t : Nat) : Server :=
-  { s with cut := fun w => if s.alias_ w = s.alias_ v then max (s.cut w) t else s.cut w
-           rows := s.rows.filter fun r => !(r.viewer == s.alias_ v && decide (r.start ≤ t)) }
+/-- Delete all, for the ids it is sent with: the viewer's own and those the device knew as merged into it when it was
+    pressed, so a late upload under an old id is covered too. The server adds no id by itself. -/
+def deleteAll (s : Server) (vs : List Nat) (t : Nat) : Server :=
+  { s with cut := fun w => if w ∈ vs then max (s.cut w) t else s.cut w
+           rows := s.rows.filter fun r => !(decide (r.made ∈ vs) && decide (r.start ≤ t)) }
 
 /-- 30 days, in milliseconds. -/
 def keepHidden : Nat := 30 * 24 * 60 * 60 * 1000
@@ -448,7 +452,7 @@ inductive Op
   | rekey (f t : Nat)
   | hide (v now : Nat)
   | restore (v : Nat)
-  | deleteAll (v t : Nat)
+  | deleteAll (vs : List Nat) (t : Nat)
   | prune (now : Nat)
 
 def step (s : Server) : Op → Server
@@ -456,7 +460,7 @@ def step (s : Server) : Op → Server
   | .rekey f t => rekey s f t
   | .hide v now => hideViewer s v now
   | .restore v => restoreViewer s v
-  | .deleteAll v t => deleteAll s v t
+  | .deleteAll vs t => deleteAll s vs t
   | .prune now => prune s now
 
 /-- Aliases point straight at the kept viewer, no line is left under a merged id, and `seq` is the newest cursor. -/
@@ -535,7 +539,7 @@ theorem restore_settled (s : Server) (h : Settled s) (v : Nat) : Settled (restor
     · exact Nat.le_refl _
     · exact Nat.le_succ_of_le (h.recSeq w)
 
-theorem deleteAll_settled (s : Server) (h : Settled s) (v t : Nat) : Settled (deleteAll s v t) :=
+theorem deleteAll_settled (s : Server) (h : Settled s) (vs : List Nat) (t : Nat) : Settled (deleteAll s vs t) :=
   ⟨h.flat, fun r hr => h.placed r (List.mem_filter.mp hr).1, fun r hr => h.rowSeq r (List.mem_filter.mp hr).1, h.recSeq⟩
 
 theorem prune_settled (s : Server) (h : Settled s) (now : Nat) : Settled (prune s now) := by
@@ -559,8 +563,55 @@ theorem no_line_stranded (ops : List Op) : Settled (ops.foldl step empty) := by
     | rekey f t => exact rekey_settled s h f t
     | hide v now => exact hide_settled s h v now
     | restore v => exact restore_settled s h v
-    | deleteAll v t => exact deleteAll_settled s h v t
+    | deleteAll vs t => exact deleteAll_settled s h vs t
     | prune now => exact prune_settled s h now
+
+/-- Every line is under the viewer the id it was made under is kept as, and is newer than that id's own Delete all. -/
+def Filed (s : Server) : Prop := ∀ r ∈ s.rows, s.alias_ r.made = r.viewer ∧ s.cut r.made < r.start
+
+theorem step_filed (s : Server) (h : Filed s) (o : Op) : Filed (step s o) := by
+  cases o with
+  | upload v k st e =>
+    unfold step upload
+    dsimp only
+    split
+    · rename_i ha
+      intro r hr
+      rcases List.mem_cons.mp hr with rfl | hr
+      · simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at ha
+        exact ⟨rfl, ha.2⟩
+      · exact h r hr
+    · exact h
+  | rekey f t =>
+    unfold step rekey
+    dsimp only
+    split
+    · exact h
+    · intro r hr
+      obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hr
+      obtain ⟨h1, h2⟩ := h q hq
+      by_cases hv : q.viewer = f
+      · simp only [hv, ite_true, h1]; exact ⟨trivial, h2⟩
+      · simp only [hv, ite_false, h1]; exact ⟨trivial, h2⟩
+  | hide v now => unfold step hideViewer; dsimp only; split <;> exact h
+  | restore v => unfold step restoreViewer; dsimp only; split <;> exact h
+  | deleteAll vs t =>
+    intro r hr
+    obtain ⟨hr, hk⟩ := List.mem_filter.mp hr
+    obtain ⟨h1, h2⟩ := h r hr
+    refine ⟨h1, ?_⟩
+    show (if r.made ∈ vs then max (s.cut r.made) t else s.cut r.made) < r.start
+    by_cases hm : r.made ∈ vs
+    · simp [hm] at hk
+      simp only [hm, ite_true]; omega
+    · simpa only [hm, ite_false] using h2
+  | prune now => exact fun r hr => h r (List.mem_filter.mp hr).1
+
+theorem always_filed (ops : List Op) : Filed (ops.foldl step empty) := by
+  suffices ∀ s, Filed s → Filed (ops.foldl step s) from this _ (by simp [Filed, empty])
+  induction ops with
+  | nil => exact fun _ h => h
+  | cons o os ih => exact fun s h => ih _ (step_filed s h o)
 
 /-- An upload for `v` changes no diary but that of the viewer `v` is kept as. -/
 theorem upload_stays_in_its_diary (s : Server) (v k st e u : Nat) (h : s.alias_ u ≠ s.alias_ v) :
@@ -585,16 +636,29 @@ theorem diaries_apart (s : Server) (u v : Nat) (h : s.alias_ u ≠ s.alias_ v) (
   · simp at hu
 
 /-- Delete all for one viewer leaves everyone else's diary as it was. -/
-theorem delete_all_is_per_viewer (s : Server) (v t u : Nat) (h : s.alias_ u ≠ s.alias_ v) :
-    linesOf (deleteAll s v t) u = linesOf s u := by
+theorem delete_all_is_per_viewer (s : Server) (hs : Filed s) (vs : List Nat) (v t u : Nat)
+    (hv : ∀ w ∈ vs, s.alias_ w = s.alias_ v) (h : s.alias_ u ≠ s.alias_ v) :
+    linesOf (deleteAll s vs t) u = linesOf s u := by
   simp only [linesOf, deleteAll, List.filter_filter]
   split
   · apply List.filter_congr
-    intro r _
-    by_cases hr : r.viewer = s.alias_ u
-    · simp [hr, h]
-    · simp [hr]
+    intro r hr
+    by_cases hr' : r.viewer = s.alias_ u
+    · have : r.made ∉ vs := fun hm => h (by rw [← hr', ← (hs r hr).1, hv _ hm])
+      simp [this]
+    · simp [hr']
   · rfl
+
+/-- Sent with every id merged into the viewer, it leaves only what started after it. -/
+theorem delete_all_empties (s : Server) (hs : Filed s) (vs : List Nat) (v t : Nat)
+    (hv : ∀ w, s.alias_ w = s.alias_ v → w ∈ vs) (r : Row) (hr : r ∈ linesOf (deleteAll s vs t) v) : t < r.start := by
+  unfold linesOf at hr
+  split at hr
+  · obtain ⟨h1, h2⟩ := List.mem_filter.mp hr
+    obtain ⟨h1, h3⟩ := List.mem_filter.mp h1
+    have : r.made ∈ vs := hv _ ((hs r h1).1.trans (by simpa [deleteAll] using h2))
+    simpa [this] using h3
+  · simp at hr
 
 -- ---------------------------------------------------------------------------
 -- 5. Merged viewers (`rekeyViewer`)
@@ -657,7 +721,7 @@ theorem merge_spares_others (s : Server) (f t u : Nat) (h1 : s.alias_ u ≠ f) (
     · rfl
 
 /-- A line without its accept order. -/
-def content (r : Row) : Nat × Nat × Nat × Nat := (r.viewer, r.key, r.start, r.edit)
+def content (r : Row) : Nat × Nat × Nat × Nat × Nat := (r.viewer, r.made, r.key, r.start, r.edit)
 
 /-- A device that was offline during the merge: its upload under the old id ends exactly where it would have, had it
     come before the merge. The Worker needs the id the line was made under, so that id's own Delete all is the one
@@ -688,7 +752,7 @@ theorem late_upload_as_if_early (s : Server) (f t v k st e : Nat)
 theorem late_upload_lands (s : Server) (v k st e : Nat) (h : accepts s v st = true)
     (hs : s.state (s.alias_ v) = .shown) :
     ∃ r ∈ linesOf (upload s v k st e) v, r.key = k ∧ r.edit = e := by
-  refine ⟨{ viewer := s.alias_ v, key := k, start := st, edit := e, seq := s.seq + 1 }, ?_, rfl, rfl⟩
+  refine ⟨{ viewer := s.alias_ v, made := v, key := k, start := st, edit := e, seq := s.seq + 1 }, ?_, rfl, rfl⟩
   simp [linesOf, upload, h, hs]
 
 /-- Every moved line has a new `seq`, so every other device pulls it, whatever its cursor. -/
@@ -702,15 +766,73 @@ theorem moved_lines_are_pulled (s : Server) (f t cursor : Nat) (hc : cursor ≤ 
 
 /-- Changing only the viewer column (as item 17 has it) leaves the lines behind a device's cursor. -/
 theorem viewer_column_alone_is_never_pulled :
-    let rows : List Row := [{ viewer := 1, key := 7, start := 10, edit := 10, seq := 3 }]
+    let rows : List Row := [{ viewer := 1, made := 1, key := 7, start := 10, edit := 10, seq := 3 }]
     let moved := rows.map fun r => if r.viewer = 1 then { r with viewer := 2 } else r
     (moved.filter fun r => decide (3 < r.seq)) = [] := by decide
 
-/-- After a merge, Delete all covers late uploads under either id. -/
-theorem delete_all_covers_old_ids (s : Server) (v w t start : Nat) (h : s.alias_ w = s.alias_ v) (hs : start ≤ t) :
-    accepts (deleteAll s v t) w start = false := by
+/-- What a device still has to pull, in `seq` order, is paged: `n` lines, then everything after the last one's `seq`.
+    With a different `seq` on every line the next page starts exactly where this one ended. -/
+theorem next_page_goes_on (todo : List Nat) (n : Nat) (hs : todo.Pairwise (· < ·)) (hn : todo.take n ≠ []) :
+    todo.filter (fun q => decide ((todo.take n).getLast hn < q)) = todo.drop n := by
+  have hp := hs
+  rw [← List.take_append_drop n todo, List.pairwise_append] at hp
+  obtain ⟨h1, _, h3⟩ := hp
+  have hl : (todo.take n).getLast hn ∈ todo.take n := List.getLast_mem hn
+  have ha : ∀ q ∈ todo.take n, ¬ (todo.take n).getLast hn < q := by
+    intro q hq hlt
+    have hd := List.dropLast_concat_getLast hn
+    rw [← hd, List.pairwise_append] at h1
+    rw [← hd] at hq
+    rcases List.mem_append.mp hq with hq | hq
+    · have := h1.2.2 q hq _ (List.mem_singleton.mpr rfl); omega
+    · rw [List.mem_singleton.mp hq] at hlt; omega
+  generalize (todo.take n).getLast hn = c at *
+  conv => lhs; rw [← List.take_append_drop n todo]
+  rw [List.filter_append, List.filter_eq_nil_iff.mpr (by simpa using ha), List.nil_append, List.filter_eq_self]
+  intro q hq
+  simpa using h3 c hl q hq
+
+/-- Three lines moved by one merge under one shared `seq`, pages of two: the third is never pulled. -/
+example : ([5, 5, 5] : List Nat).filter (fun q => decide (5 < q)) = [] ∧ ([5, 5, 5] : List Nat).drop 2 = [5] := by decide
+
+/-- Delete all covers late uploads under every id it was sent with. -/
+theorem delete_all_covers_old_ids (s : Server) (vs : List Nat) (w t start : Nat) (h : w ∈ vs) (hs : start ≤ t) :
+    accepts (deleteAll s vs t) w start = false := by
   have : ¬ max (s.cut w) t < start := by omega
   simp [accepts, deleteAll, h, this]
+
+/-- Any line a device can hold is accepted when it is sent again under the id it was made under. -/
+theorem line_sent_again_is_taken (s : Server) (hs : Filed s) (v : Nat) (r : Row) (hr : r ∈ linesOf s v) :
+    accepts s r.made r.start = true := by
+  unfold linesOf at hr
+  split at hr
+  · rename_i hst
+    obtain ⟨h1, h2⟩ := List.mem_filter.mp hr
+    obtain ⟨h3, h4⟩ := hs r h1
+    have : s.alias_ r.made = s.alias_ v := h3.trans (by simpa using h2)
+    simp [accepts, this, hst, h4]
+  · simp at hr
+
+/-- ...by a new server too, once it holds the same Delete alls. -/
+theorem new_server_takes_the_line (s s' : Server) (hs : Filed s) (r : Row) (hr : r ∈ s.rows)
+    (hc : s'.cut r.made ≤ s.cut r.made) (hg : s'.state (s'.alias_ r.made) ≠ .gone) :
+    accepts s' r.made r.start = true := by
+  have := (hs r hr).2
+  simp only [accepts, Bool.and_eq_true, decide_eq_true_eq]
+  exact ⟨hg, by omega⟩
+
+/-- Sent again under the kept id instead: viewer 2 deleted everything at 100, viewer 1's line of 50 came in by the merge
+    and is refused by viewer 2's Delete all. -/
+theorem kept_id_on_a_resend_loses_the_line :
+    let s := rekey (upload (deleteAll empty [2] 100) 1 7 50 50) 1 2
+    s.rows.map (fun r => (r.viewer, r.made)) = [(2, 1)] ∧ accepts s 2 50 = false ∧ accepts s 1 50 = true := by decide
+
+/-- A new server gets the merge and viewer 2's Delete all of 100 again. A server that spread it over everyone merged
+    into 2 would take away viewer 1's line of 50, which that Delete all never covered; the list it was sent with (each
+    id with its own time) doesn't. -/
+theorem spreading_on_a_resend_wipes_a_line :
+    let s := rekey (upload empty 1 7 50 50) 1 2
+    (deleteAll s [1, 2] 100).rows.length = 0 ∧ (deleteAll s [2] 100).rows.length = 1 := by decide
 
 /-- Each id keeps its own Delete all through a merge: neither is lowered, and neither covers the other's lines. -/
 theorem merge_keeps_each_cut (s : Server) (f t : Nat) : (rekey s f t).cut = s.cut := by
@@ -767,7 +889,7 @@ theorem upload_while_hidden (s : Server) (v k st e since : Nat) (h : s.alias_ v 
   have a : accepts s v st = true := by simp [accepts, h, hs, hc]
   constructor
   · simp [linesOf, upload, a, h, hs]
-  · refine ⟨{ viewer := v, key := k, start := st, edit := e, seq := s.seq + 1 }, ?_, rfl, rfl⟩
+  · refine ⟨{ viewer := v, made := v, key := k, start := st, edit := e, seq := s.seq + 1 }, ?_, rfl, rfl⟩
     simp [linesOf, restoreViewer, upload, a, h, hs]
 
 /-- A late `hideViewer` for an id that was merged away hides nothing: the kept viewer is in use. -/
@@ -791,6 +913,16 @@ theorem restore_twice (s : Server) (v : Nat) : restoreViewer (restoreViewer s v)
     · simp
   generalize restoreViewer s v = s' at hs
   simp [restoreViewer, hs]
+
+/-- The 30 days start when the hide reaches the server, so no line goes sooner after that... -/
+theorem hidden_keeps_thirty_days (s : Server) (v now later : Nat) (h : s.alias_ v = v) (hs : s.state v = .shown)
+    (hl : later < now + keepHidden) : due (hideViewer s v now) later v = false := by
+  have : ¬ now + keepHidden ≤ later := by omega
+  simp [due, hideViewer, h, hs, this]
+
+/-- ...while a time sent along by a device that was offline for 40 days would leave none: hidden and gone the same day,
+    before the device that still has the viewer in its list could ask for it back. -/
+example : due (hideViewer empty 1 0) (40 * 24 * 60 * 60 * 1000) 1 = true := by decide
 
 /-- A line is only ever pruned when its viewer was hidden 30 days ago or more and isn't an id merged into another. -/
 theorem hard_delete_after_thirty_days (s : Server) (now : Nat) (r : Row) (hr : r ∈ s.rows) (hg : r ∉ (prune s now).rows) :
@@ -902,7 +1034,7 @@ theorem step_moves (s : Server) (o : Op) : Moves s (step s o) := by
       by_cases h : w = s.alias_ v
       · left; simp only [h, ite_true]; exact Nat.lt_succ_self _
       · right; simp only [h, ite_false, and_self]
-  | deleteAll v t => exact ⟨Nat.le_refl _, fun _ => Or.inr ⟨rfl, rfl, rfl⟩⟩
+  | deleteAll vs t => exact ⟨Nat.le_refl _, fun _ => Or.inr ⟨rfl, rfl, rfl⟩⟩
   | prune now =>
     refine ⟨Nat.le_succ _, fun w => ?_⟩
     show s.seq < (if due s now w = true then s.seq + 1 else s.stateSeq w) ∨ _

@@ -10,7 +10,7 @@ const line = (n, more = {}) => ({
   id: id(n), viewer: "main", titleId: `tt${n}`, type: "movie", name: `Film ${n}`, day: "2026-12-20", start: T - 7200000,
   end: T - 3600000, seconds: 3600, finished: true, editedAt: T - 3600000, device: "phone", source: "vera", adult: "clean", ...more,
 });
-const deleted = (n, deletedAt, more = {}) => ({ id: id(n), viewer: "main", deletedAt, device: "phone", source: "vera", adult: "clean", ...more });
+const deleted = (n, deletedAt, more = {}) => ({ id: id(n), viewer: "main", deletedAt, ...more });
 // Every order the uploads can arrive in
 const orders = (list) => (list.length < 2 ? [list] : list.flatMap((one, i) => orders(list.toSpliced(i, 1)).map((rest) => [one, ...rest])));
 const setup = (options = {}) => {
@@ -89,12 +89,13 @@ describe("the in-memory /diary", () => {
 
   test("a delete, a newer like, a clear and late sessions end the same in every order", () => {
     const like = line(1, { opinion: "like", opinionAt: T - 50, opinionBy: "tv" });
-    const session = line(1, { seconds: 99, editedAt: T - 10 });
+    const session = line(1, { seconds: 99, editedAt: T - 10, name: "Film, the" });
+    // Another device's name for the title: only the label of an opinion-only row, so it isn't compared below
     const clear = line(1, { opinion: "", opinionAt: T - 20 });
     const play = (list) => {
       const { ask, server } = setup();
       for (const one of list) ask("upload", { lines: [one] });
-      const [{ seq: _, ...kept }] = server.lines("main", "a");
+      const [{ seq: _, name: __, ...kept }] = server.lines("main", "a");
       return kept;
     };
     for (const list of orders([deleted(1, T - 100), like, session])) {
@@ -128,12 +129,37 @@ describe("the in-memory /diary", () => {
     assert.deepEqual([kept[0][0].seconds, kept[2][0].opinion, kept[3][0].opinion], [20, "like", ""]);
   });
 
+  test("the first start a line was accepted with is never replaced", () => {
+    const { ask, server, at } = setup();
+    ask("upload", { lines: [line(1)] });
+    at(T + 5000);
+    // Sent again after the device's clock was corrected by an hour: its sentAt, and so the shift, is another
+    ask("upload", { sentAt: T + 5000 + 3600000, lines: [line(1, { seconds: 99, editedAt: T + 3600000 })] });
+    const [kept] = server.lines("main", "a");
+    assert.deepEqual([kept.seconds, kept.serverStart], [99, T - 7200000]);
+  });
+
+  test("another device's line reaches a new server with its start on the right clock", () => {
+    const { ask, server } = setup();
+    // Recorded by a device a day ahead, pulled by one an hour behind, which then sends it to a new server
+    const ahead = T + 86400000;
+    ask("upload", { sentAt: ahead, lines: [line(1, { start: ahead - 7200000, end: ahead - 3600000, editedAt: ahead })] });
+    const [{ serverStart, serverEnd, seq: _, serverEditedAt, ...held }] = ask("pull").body.lines;
+    const here = T - 3600000;
+    const again = { ...held, shift: (serverStart - held.start) + (here - T), editedAt: serverEditedAt + (here - T) };
+    server.forget("a");
+    assert.deepEqual(statuses(ask("upload", { sentAt: here, lines: [again] })), ["accepted"]);
+    const [kept] = server.lines("main", "a");
+    assert.deepEqual([kept.start, kept.serverStart, kept.serverEnd, kept.shift], [held.start, serverStart, serverEnd, undefined]);
+  });
+
   test("a full diary keeps nothing new, but still deletes", () => {
     const { ask, server } = setup({ quotaBytes: 700 });
     assert.equal(ask("upload", { lines: [line(1)] }).body.quota, "ok");
     const answer = ask("upload", { lines: [line(2), line(3), line(4), deleted(1, T)] });
     assert.deepEqual([statuses(answer), answer.body.quota], [["full", "full", "full", "accepted"], "full"]);
     assert.deepEqual(server.lines("main", "a").map((l) => [l.id, contract.isTombstone(l)]), [[id(1), true]]);
+    assert.equal(ask("upload", { lines: [deleted(2, T)] }).body.quota, "ok", "deletes alone never report it full");
   });
 
   test("Delete all takes what started before it, on the server's clock, and refuses it later", () => {
@@ -141,7 +167,7 @@ describe("the in-memory /diary", () => {
     ask("upload", { lines: [line(1), line(2, { start: T - 100, end: T - 50 }), line(3, { viewer: "kid" })] });
     // Made offline an hour ago, by a device whose clock is a day behind
     const behind = T - 86400000;
-    assert.equal(ask("deleteAll", { viewer: "main", sentAt: behind, at: behind - 3600000 }).body.deletedAt, T - 3600000);
+    assert.equal(ask("deleteAll", { viewers: ["main"], sentAt: behind, at: behind - 3600000 }).body.deletedAt, T - 3600000);
     assert.deepEqual(server.lines("main", "a").map((l) => l.id), [id(2)]);
     assert.equal(server.lines("kid", "a").length, 1);
     assert.deepEqual(statuses(ask("upload", { lines: [line(1)] })), [contract.REJECT.BEFORE_DELETE]);
@@ -153,21 +179,39 @@ describe("the in-memory /diary", () => {
     const at = T - 1000;
     const liked = { opinion: "like", opinionAt: T - 500 };
     ask("upload", { lines: [line(1, { start: at, end: at }), line(2, liked), line(3, { opinion: "like", opinionAt: at })] });
-    ask("deleteAll", { viewer: "main", at });
+    ask("deleteAll", { viewers: ["main"], at });
     const rows = () => server.lines("main", "a").map((l) => [l.id, l.source, l.opinion, l.seconds]);
     assert.deepEqual(rows(), [[id(2), "opinion", "like", 0]]);
     const late = [line(1, { start: at, end: at }), line(2, { editedAt: T }), line(4, liked), line(5, { start: T - 10, end: T - 5 }), deleted(6, T - 2000)];
     const { BEFORE_DELETE } = contract.REJECT;
     assert.deepEqual(statuses(ask("upload", { lines: late })), [BEFORE_DELETE, BEFORE_DELETE, "accepted", "accepted", "accepted"]);
-    assert.deepEqual(rows(), [[id(2), "opinion", "like", 0], [id(4), "opinion", "like", 0], [id(5), "vera", undefined, 3600]]);
+    assert.deepEqual(rows(), [
+      [id(2), "opinion", "like", 0], [id(6), undefined, undefined, undefined], [id(4), "opinion", "like", 0], [id(5), "vera", undefined, 3600],
+    ], "a delete stays, whatever else covers the line");
+  });
+
+  test("a deleted line stays deleted through a Delete all and a new server", () => {
+    const { ask, server } = setup();
+    ask("upload", { lines: [deleted(1, T - 5000)] });
+    ask("deleteAll", { viewers: ["main"], at: T - 1000 });
+    assert.equal(contract.isTombstone(server.lines("main", "a")[0]), true);
+    // The device that heard only of the delete sends it to a server that never heard of the Delete all
+    const held = contract.wireLine(server.lines("main", "a")[0]);
+    server.forget("a");
+    ask("upload", { lines: [line(1)] });
+    ask("upload", { lines: [held] });
+    assert.equal(contract.isTombstone(server.lines("main", "a")[0]), true);
   });
 
   test("a start its own clock hadn't reached is refused only after a Delete all", () => {
-    const { ask } = setup();
+    const { ask, server } = setup();
     const ahead = (n) => line(n, { start: T + 60000, end: T + 60000 });
     assert.deepEqual(statuses(ask("upload", { lines: [ahead(1)] })), ["accepted"]);
-    ask("deleteAll", { viewer: "main", at: T - 1000 });
+    ask("deleteAll", { viewers: ["main"], at: T - 1000 });
     assert.deepEqual(statuses(ask("upload", { lines: [ahead(2)] })), [contract.REJECT.BEFORE_DELETE]);
+    // Accepted before the clock was set back: the start accepted then still counts
+    assert.deepEqual(statuses(ask("upload", { lines: [{ ...ahead(1), seconds: 9, editedAt: T }] })), ["accepted"]);
+    assert.equal(server.lines("main", "a")[0].seconds, 9);
   });
 
   test("a merged viewer's lines move and late uploads follow, but not its import marker", () => {
@@ -191,12 +235,77 @@ describe("the in-memory /diary", () => {
 
   test("a late upload is checked against the Delete all of the id it was made under", () => {
     const { ask, server } = setup();
-    ask("deleteAll", { viewer: "main" });
+    ask("deleteAll", { viewers: ["main"] });
     ask("rekeyViewer", { from: "old", to: "main" });
     assert.deepEqual(statuses(ask("upload", { lines: [line(1, { viewer: "old" }), line(2)] })), ["accepted", contract.REJECT.BEFORE_DELETE]);
-    ask("deleteAll", { viewer: "main" });
+    ask("deleteAll", { viewers: ["main"] });
+    assert.deepEqual(server.lines("main", "a").map((l) => l.madeUnder), ["old"], "pressed by a device that hadn't heard of the merge");
+    ask("deleteAll", { viewers: ["main", "old"] });
     assert.deepEqual(server.lines("main", "a"), []);
     assert.deepEqual(statuses(ask("upload", { lines: [line(1, { viewer: "old" })] })), [contract.REJECT.BEFORE_DELETE], "now both ids are covered");
+  });
+
+  test("a merged line keeps the id it was made under, so a new server takes it whatever the kept viewer deleted", () => {
+    const { ask, server } = setup();
+    ask("upload", { lines: [line(1, { viewer: "old" }), deleted(2, T, { viewer: "old" }), line(3)] });
+    ask("deleteAll", { viewers: ["main"] });
+    ask("rekeyViewer", { from: "old", to: "main" });
+    const pulled = ask("pull").body.lines;
+    assert.deepEqual(pulled.map((l) => [l.id, l.viewer, l.madeUnder]), [[id(2), "main", undefined], [id(1), "main", "old"]]);
+    assert.equal(contract.validateLine(pulled[1]).ok, true);
+    const wire = contract.wireLine(pulled[1]);
+    assert.deepEqual([wire.viewer, wire.madeUnder], ["old", undefined]);
+    server.forget("a");
+    ask("deleteAll", { viewers: ["main"] });
+    ask("rekeyViewer", { from: "old", to: "main" });
+    assert.deepEqual(statuses(ask("upload", { lines: [wire] })), ["accepted"]);
+    assert.deepEqual(server.lines("main", "a").map((l) => [l.viewer, l.madeUnder]), [["main", "old"]]);
+  });
+
+  test("two rows of one id that meet in a merge keep the id with the older Delete all", () => {
+    const both = ["old", "main"].map((viewer) => line(1, { viewer, source: "estimated", start: 0, end: 0, day: "" }));
+    for (const [wiped, made] of [["main", "old"], ["old", undefined], [null, undefined]]) {
+      const { ask, server } = setup();
+      // An opinion newer than the Delete all keeps the row; an undated estimate alone would go
+      if (wiped) ask("deleteAll", { viewers: [wiped], at: T - 1000 });
+      ask("upload", { lines: both.map((l) => ({ ...l, opinion: "like", opinionAt: T - 10 })) });
+      ask("rekeyViewer", { from: "old", to: "main" });
+      assert.deepEqual(server.lines("main", "a").map((l) => l.madeUnder), [made], `${wiped}`);
+    }
+  });
+
+  test("a merge into a viewer that was merged itself follows it, and brings a hidden one back", () => {
+    const { ask, server } = setup();
+    ask("upload", { lines: [line(1, { viewer: "a" }), line(2, { viewer: "b" })] });
+    ask("rekeyViewer", { from: "a", to: "b" });
+    ask("hideViewer", { viewer: "main" });
+    ask("rekeyViewer", { from: "b", to: "main" });
+    const { aliases, viewers, lines } = ask("pull").body;
+    assert.deepEqual(aliases.map(({ from, to }) => [from, to]).sort(), [["a", "main"], ["b", "main"]]);
+    assert.equal(viewers.find((v) => v.viewer === "main").state, "restored");
+    assert.deepEqual(lines.map((l) => [l.viewer, l.madeUnder]).sort(), [["main", "a"], ["main", "b"]]);
+    assert.equal(new Set(lines.map((l) => l.seq)).size, 2, "each moved line has a seq of its own");
+    ask("upload", { lines: [line(3, { viewer: "a" })] });
+    assert.equal(server.lines("main", "a").length, 3);
+  });
+
+  test("a marker keeps its first time, and the cutover is one per device", () => {
+    const { ask, at } = setup();
+    const { CUTOVER, IMPORT } = contract.MARKERS;
+    const mark = (marker, device) => { const { at: when, first } = ask("mark", { viewer: "main", marker, device }).body; return [when, first]; };
+    assert.deepEqual([mark(CUTOVER, "phone"), mark(IMPORT)], [[T, true], [T, true]]);
+    at(T + 5000);
+    assert.deepEqual([mark(CUTOVER, "phone"), mark(CUTOVER, "tv"), mark(IMPORT, "tv")], [[T, false], [T + 5000, true], [T, false]]);
+  });
+
+  test("an operation without a proper viewer is refused whole", () => {
+    const { ask } = setup();
+    for (const viewer of [undefined, "", "a b", 3]) {
+      for (const op of ["hideViewer", "restoreViewer", "mark"]) assert.equal(ask(op, { viewer, marker: "import" }).status, 400, op);
+      assert.equal(ask("deleteAll", { viewers: [viewer] }).status, 400);
+      assert.equal(ask("rekeyViewer", { from: "a", to: viewer }).status, 400);
+    }
+    for (const viewers of [undefined, [], "main"]) assert.equal(ask("deleteAll", { viewers, viewer: "main" }).status, 400);
   });
 
   test("a hidden viewer can come back for 30 days, then the lines are gone", () => {
@@ -207,9 +316,9 @@ describe("the in-memory /diary", () => {
     at(T + contract.NUMBERS.HARD_DELETE_MS);
     assert.equal(ask("pull").body.viewers[0].state, "restored");
     assert.equal(server.lines("main", "a").length, 1);
-    ask("hideViewer", { viewer: "main" });
+    ask("hideViewer", { viewer: "main", at: T }); // a device's own time isn't used: 30 days from when it was heard of
     at(T + 2 * contract.NUMBERS.HARD_DELETE_MS - 1);
-    ask("hideViewer", { viewer: "main" });
+    ask("hideViewer", { viewer: "main", at: T });
     assert.equal(server.lines("main", "a").length, 1);
     at(T + 2 * contract.NUMBERS.HARD_DELETE_MS);
     assert.equal(ask("pull").body.viewers[0].state, "deleted", "hiding it again doesn't start the 30 days over");

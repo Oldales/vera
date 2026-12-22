@@ -1784,71 +1784,93 @@ async function keepLogs(request, env, account) {
 // THE LINE (on the wire, and in the local store)
 //   id          opaque id: hex SHA-256 of the account's salt + the raw id
 //   viewer      the viewer the playback started for. The key is [viewer, id]; raw ids hold no viewer
-//   titleId     raw title id ("tt1160419", "kitsu:1")
-//   videoId     raw video id, series only
+//   titleId     raw title id ("tt1160419", "kitsu:1"), at most 80 bytes
+//   videoId     raw video id, series only, at most 120 bytes
 //   season, episode
 //   type        "movie", "series", …
 //   name        at most 100 characters
 //   day         local date the session started, "YYYY-MM-DD" ("" for an opinion-only line or an undated estimate)
-//   start, end  the device's own clock in ms, never changed after the line is made (0 when undated)
+//   start, end  the recording device's own clock in ms, never changed after the line is made (0 when undated)
+//   shift       what to add to start and end to put them on the sender's clock (may be negative). Missing on a line this
+//               device recorded; without it a new server would read another device's start on the wrong clock
 //   seconds     time really played
-//   duration    the player's length in seconds
+//   duration    the player's length in seconds. Every number on a line is a whole one
 //   year, runtime (minutes), cast (3), directors, genres (3)    each may be missing
 //   finished    veraFinished's answer (vera/bridge/playback-session.js)
 //   opinion, opinionAt    "like", "dislike" or "" (cleared), and when
-//   opinionBy, editedBy   the device that wrote that field group, when it isn't `device` (the tie rule needs it)
+//   opinionBy, editedBy   the device that wrote that field group, when it isn't `device` (the tie rule needs it). A
+//               tombstone has no `device`, so a clear on one always names its own
 //   editedAt    when the session fields were last written
 //   deletedAt   when the row was deleted. Never removed again, or a late session write would bring the line back
 //   device      stats.device() of the device that recorded it
 //   source      "vera", "estimated" or "opinion"
 //   adult       "clean", "adult" or "legacy" (veraAdultStored); only "clean" lines ever leave the device
 // Two rows carry a deletedAt:
-//   a tombstone             no titleId and only TOMBSTONE_FIELDS (isTombstone). Its opinion can only be a clear newer than
-//                           the delete, kept so that an older like can't win later
+//   a tombstone             no titleId and only TOMBSTONE_FIELDS (isTombstone): nothing about what the line was, its class
+//                           included. Its opinion can only be a clear newer than the delete, kept so that an older like
+//                           can't win later. It stays whatever a Delete all covers, or the line could come back
 //   an opinion-only line    source "opinion": a like or dislike newer than the delete brought the row back, without its
 //                           session
 // The Worker adds, on lines it hands out:
 //   seq         its accept order. Only a pull cursor, never used to merge
 //   serverStart, serverEnd, serverOpinionAt, serverEditedAt, serverDeletedAt    the times in server time; merges compare
 //               these. serverStart is the one accepted first
+//   madeUnder   the id the line was made under, when that viewer was merged into `viewer` since. The device keeps it (and
+//               sets it when it merges two viewers itself), and sends the line under it again: a Delete all belongs to
+//               the ids it was pressed for. Two rows of one id that meet in a merge keep the one with the older Delete
+//               all, and with equal ones the kept viewer. Not on a tombstone
+// `name` and `type` are labels of the title, not part of the merge: from the session when the row has one, else from the
+// opinion. Two devices may name one title differently, so a device takes the Worker's.
 // Kept on the device, never sent:
 //   rawId       so a new salt can re-hash the row. null for a pulled row whose id no candidate matches: a tombstone of a
 //               line this device never had, or an opinion that came back on one
-//   classPending, streamStub    waiting for a title lookup; the stub is at most 300 characters
-//   streamStubCut    the stub didn't fit: without a marker in it the line stays "legacy" for good
+//   classPending     waiting for a title lookup
+//   streamStubs      [{ text, cut? }], one for each stream the line was played from before the title's class was known
+//                    (at most 10, 300 characters each). All of them are checked. cut: it didn't fit, so without a marker
+//                    in any of them the line stays "legacy" for good
 //   rejected    the Worker's reason; the line stays here and is not sent again
 // A pulled row's opinionAt, editedAt and deletedAt are turned into this device's clock when it is stored, so sending it
-// again (a new server) shifts them right. start and end stay as they are: the id is made from start.
+// again (a new server) shifts them right. start and end stay as they are, because the id is made from start; the row gets
+// shift = (serverStart - start) + (this device's now - the answer's now) instead, unless this device recorded it.
 //
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
 //   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq? }], quota: "ok" | "full" }
 //                                           status "accepted" | "rejected" (reason: REJECT) | "full". Tombstones are
 //                                           applied even over the quota. A session write to a deleted line is
 //                                           "accepted" and changes nothing. viewer is the id the line was made under,
-//                                           merged away or not: that id's own deletedAt is the one it is checked against
+//                                           merged away or not: that id's own deletedAt is the one it is checked against.
+//                                           results repeat the viewer as it was sent
 //   pull          { cursor }             -> { lines, viewers: [{ viewer, state, stateAt, deletedAt, seq }],
 //                                           aliases: [{ from, to, seq }], markers: [{ viewer, device, name, at, seq }],
-//                                           cursor, more }
-//   deleteAll     { viewer, at }         -> { deletedAt }  (at: the device's time, for a delete made offline). Takes the
-//                                           sessions that started at or before it and the opinions given until then, for
-//                                           the viewer and everyone merged into it. A newer opinion on an older line stays,
-//                                           as an opinion-only line
-//   rekeyViewer   { from, to }           -> {}             (idempotent; the alias is kept for later uploads). Moved lines
-//                                           get a new seq. Each id keeps its own deletedAt and markers
-//   hideViewer    { viewer, at? }        -> {}             (soft; the Worker deletes 30 days later. Hiding a hidden one
-//                                           again keeps the first time)
+//                                           cursor, more }. Every changed row has a seq of its own, or a page that ends
+//                                           between two equal ones would skip the second
+//   deleteAll     { viewers, at? }       -> { deletedAt }  (at: the device's time, for a delete made offline; deletedAt:
+//                                           the same in server time). viewers is the list of ids it was pressed for: the
+//                                           viewer and every id this device knew was merged into it, fixed at the press
+//                                           and the same on every retry. The Worker adds none: an id merged in later, or
+//                                           unknown here, keeps its lines. Each listed id's own deletedAt becomes the
+//                                           later of the two, and the lines made under it lose the sessions that started
+//                                           at or before `at` and the opinions given until then. A newer opinion on an
+//                                           older line stays, as an opinion-only line. To a new server each id goes alone,
+//                                           with its own time
+//   rekeyViewer   { from, to }           -> {}             (idempotent; the alias is kept for later uploads). Each moved
+//                                           line gets a new seq. Each id keeps its own deletedAt and markers
+//   hideViewer    { viewer }             -> {}             (soft; the Worker deletes 30 days after it heard of it, so a new
+//                                           server starts the 30 days over. Hiding a hidden one again keeps the first time)
 //   restoreViewer { viewer }             -> {}             (also after the hard delete: it starts empty then)
 //   mark          { viewer, marker, device?, at? } -> { at, first }  (MARKERS; first: this call wrote it). Belongs to the
 //                                           id it was set for: a kept viewer's import is done when it and every id merged
 //                                           into it are marked
 // Every 2xx answer also has { ok: true, v: 1, now, salt }: the server's clock, and the account's salt (made on the first
 // call). A salt that differs from the stored one means another server or a pruned account: re-hash and send everything
-// again, that is every clean row held here (pulled ones too), each viewer's deletedAt, the aliases, the hidden viewers with
-// their times, and the markers.
-// Any other status is { error } and, like a network error, keeps the lines and retries with backoff.
+// again, that is every clean row and tombstone held here (pulled ones too), each id's deletedAt, the aliases, which viewers
+// are hidden, and the markers.
+// An operation without a well-formed viewer (or viewers, from and to) is a 400. Any other status is { error } and, like
+// a network error, keeps the lines and retries with backoff.
 // Times: anything later than sentAt counts as sentAt; the Worker shifts start, end, opinionAt, editedAt, deletedAt and at
-// by (its now - sentAt) and caps them at its now. So sentAt is stamped again on every attempt. A start later than its
-// sentAt shows a clock that was set back: for a viewer with a deletedAt that session is refused (BEFORE_DELETE).
+// by (its now - sentAt) and caps them at its now. So sentAt is stamped again on every attempt. A line's shift is added to
+// its start and end first. A start still later than its sentAt shows a clock that was set back: for an id with a deletedAt
+// that session is refused (BEFORE_DELETE), unless the line was accepted before: its first start is the one that counts.
 //
 // BRIDGE ANSWERS (vera/stats/api.js, the same names on window.__dxbi.phone): DRAFTS until the mockups are approved.
 //   statsV3({ v: 3, year?, weekStart })   { v: 3, off?, year, years, watching, totals, chart, topTitles, liked, people,
@@ -1884,7 +1906,10 @@ const veraDiaryContract = (() => {
     STORY_FROM: "12-01",
     STORY_TO: "01-15",
     NAME_CHARS: 100,
+    TITLE_ID_BYTES: 80,                   // (as JSON) a line with ids this long still fits LINE_BYTES
+    VIDEO_ID_BYTES: 120,
     STUB_CHARS: 300,
+    STUBS: 10,
     CAST: 3,
     DIRECTORS: 3,
     GENRES: 3,
@@ -1903,17 +1928,15 @@ const veraDiaryContract = (() => {
     VIEWER_DELETED: "viewer-deleted",
   });
   const WIRE_FIELDS = Object.freeze([
-    "id", "viewer", "titleId", "videoId", "season", "episode", "type", "name", "day", "start", "end", "seconds",
+    "id", "viewer", "titleId", "videoId", "season", "episode", "type", "name", "day", "start", "end", "shift", "seconds",
     "duration", "year", "runtime", "cast", "directors", "genres", "finished", "opinion", "opinionAt", "opinionBy",
     "editedAt", "editedBy", "deletedAt", "device", "source", "adult",
   ]);
   const SERVER_FIELDS = Object.freeze([
-    "seq", "serverStart", "serverEnd", "serverOpinionAt", "serverEditedAt", "serverDeletedAt",
+    "seq", "serverStart", "serverEnd", "serverOpinionAt", "serverEditedAt", "serverDeletedAt", "madeUnder",
   ]);
-  const DEVICE_FIELDS = Object.freeze(["rawId", "classPending", "streamStub", "streamStubCut", "rejected"]);
-  const TOMBSTONE_FIELDS = Object.freeze([
-    "id", "viewer", "deletedAt", "opinion", "opinionAt", "opinionBy", "device", "source", "adult",
-  ]);
+  const DEVICE_FIELDS = Object.freeze(["rawId", "classPending", "streamStubs", "rejected"]);
+  const TOMBSTONE_FIELDS = Object.freeze(["id", "viewer", "deletedAt", "opinion", "opinionAt", "opinionBy"]);
 
   // Raw ids. There is no parser: title ids hold colons themselves ("kitsu:1").
   const video = (titleId, season, episode) =>
@@ -1942,14 +1965,18 @@ const veraDiaryContract = (() => {
 
   const lineBytes = (line) => new TextEncoder().encode(JSON.stringify(line)).length;
 
-  // What is sent for a stored line: only wire fields, and shortened to fit (cast first, then directors, genres, name).
-  // A deleted line is sent as its tombstone, whatever the row still holds, unless an opinion brought it back.
+  // What is sent for a stored line: only wire fields, under the id it was made under, and shortened to fit (cast first,
+  // then directors, genres, videoId, name). null: the line may not leave this device. A deleted line is sent as its
+  // tombstone, whatever the row still holds, unless an opinion brought it back.
   const wireLine = (line) => {
     const out = {};
     const gone = !missing(line.deletedAt) && !(line.source === "opinion" && line.titleId && line.opinion);
+    if (!gone && line.adult !== "clean") return null;
     for (const key of gone ? TOMBSTONE_FIELDS : WIRE_FIELDS) if (line[key] != null) out[key] = line[key];
-    if (gone && out.opinion !== "") for (const key of ["opinion", "opinionAt", "opinionBy"]) delete out[key];
-    for (const key of ["cast", "directors", "genres"]) {
+    out.viewer = line.madeUnder || line.viewer;
+    if (gone && out.opinion === "") out.opinionBy = line.opinionBy || line.device;
+    else if (gone) for (const key of ["opinion", "opinionAt", "opinionBy"]) delete out[key];
+    for (const key of ["cast", "directors", "genres", "videoId"]) {
       if (lineBytes(out) <= NUMBERS.LINE_BYTES) return out;
       delete out[key];
     }
@@ -1957,30 +1984,39 @@ const veraDiaryContract = (() => {
     return out;
   };
 
-  const whole = (n) => Number.isSafeInteger(n) && n >= 0;
-  const amount = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  // Numbers and ids have a longest form, so the longest line there can be is known to fit
+  const whole = (n, max = 9999999999999) => Number.isSafeInteger(n) && n >= 0 && n <= max;
+  const amount = (n) => whole(n, 99999999);
   const text = (s, max) => typeof s === "string" && s.length <= max;
+  const fits = (s, max) => typeof s === "string" && s !== "" && lineBytes(s) - 2 <= max;
   const names = (list, max) => Array.isArray(list) && list.length <= max && list.every((s) => text(s, 100) && s !== "");
   const deviceId = (s) => typeof s === "string" && /^[a-z0-9]{1,16}$/.test(s);
+  const viewerId = (s) => typeof s === "string" && /^[\w-]{1,40}$/.test(s);
+  const stubs = (list) => Array.isArray(list) && list.length <= NUMBERS.STUBS && list.every((stub) =>
+    stub && text(stub.text, NUMBERS.STUB_CHARS) && (missing(stub.cut) || typeof stub.cut === "boolean"));
   const day = (s) => s === "" || (typeof s === "string" && /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(s));
 
   const shaped = (l) => {
-    if (typeof l.id !== "string" || !/^[0-9a-f]{64}$/.test(l.id) || typeof l.viewer !== "string" || !/^[\w-]{1,40}$/.test(l.viewer)) return false;
-    if (!CLASSES.includes(l.adult) || (!missing(l.deletedAt) && !whole(l.deletedAt))) return false;
-    if (!missing(l.editedBy) && !deviceId(l.editedBy)) return false;
+    if (typeof l.id !== "string" || !/^[0-9a-f]{64}$/.test(l.id) || !viewerId(l.viewer)) return false;
+    if ((!missing(l.madeUnder) && !viewerId(l.madeUnder)) || (!missing(l.deletedAt) && !whole(l.deletedAt))) return false;
     if (!missing(l.opinionBy) && !deviceId(l.opinionBy)) return false;
     if (missing(l.opinion) !== missing(l.opinionAt)) return false;
     if (!missing(l.opinion) && (!OPINIONS.includes(l.opinion) || !whole(l.opinionAt))) return false;
-    if (!deviceId(l.device) || !SOURCES.includes(l.source)) return false;
-    if (isTombstone(l)) return !l.opinion && WIRE_FIELDS.every((key) => missing(l[key]) || TOMBSTONE_FIELDS.includes(key));
+    if (isTombstone(l)) {
+      return !l.opinion && missing(l.opinion) === missing(l.opinionBy)
+        && WIRE_FIELDS.every((key) => missing(l[key]) || TOMBSTONE_FIELDS.includes(key));
+    }
+    if (!CLASSES.includes(l.adult) || !deviceId(l.device) || !SOURCES.includes(l.source)) return false;
+    if (!missing(l.editedBy) && !deviceId(l.editedBy)) return false;
     if (!missing(l.deletedAt) && !(l.source === "opinion" && l.opinion)) return false;
     if (!whole(l.editedAt)) return false;
-    if (!text(l.titleId, 120) || !l.titleId || !text(l.type, 20) || !l.type) return false;
+    if (!fits(l.titleId, NUMBERS.TITLE_ID_BYTES) || !fits(l.type, 20)) return false;
     if (Array.from(typeof l.name === "string" ? l.name : "").length > NUMBERS.NAME_CHARS || typeof l.name !== "string") return false;
-    if (!missing(l.videoId) && !text(l.videoId, 160)) return false;
+    if (!missing(l.videoId) && !fits(l.videoId, NUMBERS.VIDEO_ID_BYTES)) return false;
     if (missing(l.season) !== missing(l.episode)) return false;
-    if (!missing(l.season) && !(whole(l.season) && whole(l.episode))) return false;
+    if (!missing(l.season) && !(amount(l.season) && amount(l.episode))) return false;
     if (!day(l.day) || !whole(l.start) || !whole(l.end) || l.end < l.start || !amount(l.seconds)) return false;
+    if (!missing(l.shift) && !(Number.isSafeInteger(l.shift) && (!l.start || (whole(l.start + l.shift) && whole(l.end + l.shift))))) return false;
     if (typeof l.finished !== "boolean") return false;
     for (const key of ["duration", "year", "runtime"]) if (!missing(l[key]) && !amount(l[key])) return false;
     if (!missing(l.cast) && !names(l.cast, NUMBERS.CAST)) return false;
@@ -1992,15 +2028,15 @@ const veraDiaryContract = (() => {
   };
 
   // { ok: true } or { ok: false, reason } (REJECT). `upload`: the Worker's reading of a line it was sent, which also
-  // refuses fields that must not leave a device, server fields and any class but "clean".
+  // refuses fields that must not leave a device, server fields and any class but "clean" (a tombstone has none).
   const validateLine = (line, { upload = false } = {}) => {
     const no = (reason) => ({ ok: false, reason });
     if (!line || typeof line !== "object" || Array.isArray(line)) return no(REJECT.BAD);
     const known = upload ? WIRE_FIELDS : [...WIRE_FIELDS, ...SERVER_FIELDS, ...DEVICE_FIELDS];
     if (!Object.keys(line).every((key) => known.includes(key))) return no(REJECT.BAD);
-    if (!missing(line.streamStub) && !text(line.streamStub, NUMBERS.STUB_CHARS)) return no(REJECT.BAD);
+    if (!missing(line.streamStubs) && !stubs(line.streamStubs)) return no(REJECT.BAD);
     if (!shaped(line)) return no(REJECT.BAD);
-    if (upload && line.adult !== "clean") return no(REJECT.NOT_CLEAN);
+    if (upload && !isTombstone(line) && line.adult !== "clean") return no(REJECT.NOT_CLEAN);
     if (upload && lineBytes(line) > NUMBERS.LINE_BYTES) return no(REJECT.BIG);
     return { ok: true };
   };
@@ -2030,9 +2066,13 @@ const veraDiaryContract = (() => {
 //       then            a row with a deletedAt has no session, however late one arrives. A like or dislike strictly newer
 //                       than the delete makes it an opinion-only line; else it is a tombstone (contract.js, isTombstone),
 //                       which keeps a clear newer than the delete
-//     The Worker does the same with the viewer's own deletedAt: a session goes when start <= deletedAt, an opinion when
-//     opinionAt <= deletedAt. start is the one accepted first.
-//     Compares the server times when both copies have them, else the device times. Never seq.
+//     The Worker does the same with the deletedAt of the id the line was made under (madeUnder): a session goes when
+//     start <= deletedAt, an opinion when opinionAt <= deletedAt. start is the one accepted first.
+//     Two rows of one id that met in a viewer merge: madeUnder is the id with the older deletedAt (contract.js).
+//     The Worker compares server times. A device compares its own clock's, for which store.apply turns the pulled stamps
+//     over first, and only for a register with a write that hasn't been sent: any other takes the pulled one, as the
+//     Worker has merged it already. Two clocks are never compared, nor is seq.
+//     name and type are labels, not merged: the session's, else the opinion's; a device takes the pulled ones.
 //   overlaps(a, b) -> boolean
 //     Same viewer, same video, and start..end overlap (two devices, or a retry the join missed).
 //   countOnce(lines) -> lines

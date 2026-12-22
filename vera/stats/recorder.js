@@ -1,13 +1,15 @@
 // Turns playback into diary lines. STUB: Stream B writes it, Stream B2 feeds it; until then it keeps nothing.
 //
 // createDiaryRecorder(host, parts). The first three are window.__dxbi methods too (PLUGIN_PLAYBACK_API.diagnostics).
-//   diaryStart({ playbackId, metaId, type, name, videoId, season, episode, viewer, veraAdult, streamMarked, streamStub })
+//   diaryStart({ playbackId, metaId, type, name, videoId, season, episode, viewer, veraAdult, streamMarked, streamStub,
+//               streamStubCut })
 //     Playback was handed to a player. Saves the open session, so a WebView restart before the first tick can still
 //     build the line. viewer is the one it started for, never the current one later on. streamMarked is
 //     veraStreamAdultMarked's answer when the title's meta was ready; when it wasn't, streamStub is the stream's name,
 //     title and file name (STUB_CHARS) and the line waits as classPending. A name that didn't fit sets streamStubCut: if
-//     what was kept has no marker in it, the line stays "legacy". Each stream a line was played from is checked, and one
-//     marked stream marks the line.
+//     what was kept has no marker in it, the line stays "legacy". The stub is added to the line's streamStubs, never put
+//     over an earlier one: each stream a line was played from is checked, and one marked stream marks the line. More than
+//     STUBS of them: the last one kept is marked cut.
 //   diaryProgress({ playbackId, timeMs, durationMs, playedMs })
 //     Ignored after that playbackId was closed.
 //   diaryClose({ playbackId, timeMs, durationMs, playedMs, ended, creditsAt, finished, resumed, streamMarked, retry })
@@ -17,7 +19,7 @@
 //     Saves the open session on this device. Never uploads, never throws, and returns before it is saved.
 //   closeStale() -> Promise<void>
 //     At startup: closes open sessions older than JOIN_MS, by their last saved tick.
-// A line exists from MIN_WATCH_SECONDS on, joined time included. Nothing is recorded while Watch stats is off.
+// A line exists from MIN_WATCH_SECONDS on, joined time included. Its numbers are rounded to whole ones. Nothing is recorded while Watch stats is off.
 // Answers are always undefined: nothing in playback may wait for the diary.
 export function createDiaryRecorder(_host, _parts) {
   return {
