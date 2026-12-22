@@ -186,7 +186,6 @@ const VERA_FILTERED_DX_METHODS = Object.freeze([
   "phone.veraMoodSeeds",
   "phone.statsV3",
   "phone.statsHistory",
-  "phone.statsActorTitles",
   "phone.statsDecadeTitles",
 ]);
 
@@ -200,7 +199,6 @@ const STATS_DX_METHODS = Object.freeze({
     "phone.statsV3",
     "phone.statsHistory",
     "phone.statsStory",
-    "phone.statsActorTitles",
     "phone.statsDecadeTitles",
   ]),
   edits: Object.freeze([
@@ -808,7 +806,6 @@ function createAddonRetry({ core, barrier, settledOf, recheck, onEmpty, setTimeo
       return out;
     },
     "phone.statsHistory": async (r, keep) => (r && Array.isArray(r.rows) ? Object.assign({}, r, { rows: await keep(r.rows) }) : r),
-    "phone.statsActorTitles": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
     "phone.statsDecadeTitles": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
   };
 

@@ -182,7 +182,6 @@ export const VERA_FILTERED_DX_METHODS = Object.freeze([
   "phone.veraMoodSeeds",
   "phone.statsV3",
   "phone.statsHistory",
-  "phone.statsActorTitles",
   "phone.statsDecadeTitles",
 ]);
 
@@ -196,7 +195,6 @@ export const STATS_DX_METHODS = Object.freeze({
     "phone.statsV3",
     "phone.statsHistory",
     "phone.statsStory",
-    "phone.statsActorTitles",
     "phone.statsDecadeTitles",
   ]),
   edits: Object.freeze([

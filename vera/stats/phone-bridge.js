@@ -26,7 +26,6 @@
       statsV3: (opts) => veraStats.statsV3(opts),
       statsHistory: (opts) => veraStats.statsHistory(opts),
       statsStory: (opts) => veraStats.statsStory(opts),
-      statsActorTitles: (opts) => veraStats.statsActorTitles(opts),
       statsDecadeTitles: (opts) => veraStats.statsDecadeTitles(opts),
       statsDeleteLine: (opts) => veraStats.statsDeleteLine(opts),
       statsSetOpinion: (opts) => veraStats.statsSetOpinion(opts),

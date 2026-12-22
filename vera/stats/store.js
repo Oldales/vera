@@ -8,7 +8,8 @@
 // Object stores (version 1, and no upgrade per viewer):
 //   lines   keyPath ["viewer", "id"], index "viewer". Rows are contract lines plus the device-only fields
 //   meta    key -> value:
-//             salt               the account's salt from the last answer ("" before the first one)
+//             salt               the account's salt from the last answer. "" before the first one and while Cloud sync
+//                                has never been on: rows are keyed with it, and rehash() gives them their real ids later
 //             cursor             the change cursor of the last pull
 //             viewer:<id>        { state, stateAt, deletedAt }: the Worker's record, and this device's own copy of
 //                                deletedAt, so a device offline past the prune can't send old lines again
@@ -17,6 +18,7 @@
 //             alias:<from>       the viewer it was merged into
 //             rekey              { from, to } written before the lines are, so a kill halfway is finished at start
 //             outbox             queued operations: Delete all with its device time, hide, restore
+//             recent-fetches     when meta-fetch.js made its last lookups, so a reload can't start the minute over
 //             poster:<titleId>   the poster cache
 //
 // Two guards, not one:
@@ -36,7 +38,10 @@
 //   a name goes on the list before the database is opened and off it after the delete succeeds.
 // Field groups: patchSession writes only session fields and patchOpinion only opinion fields, each in one read-write
 //   transaction, so a late recorder flush can't erase an opinion given at the end of a video.
-// Deletes: a deleted row stays as a tombstone with its rawId, so a new server can be told about it.
+// Deletes: a deleted row stays as a tombstone with its rawId, so a new server can be told about it. A pulled tombstone
+//   for a line this device never held has no rawId: a new salt drops it, and the device that deleted it sends its own.
+// A line whose copy on the server was removed (found adult later) and is clean after all is sent under a new id: the old
+//   one is a tombstone there, and stays one.
 //
 // Eviction: this store is a cache that sync can refill, and must survive being emptied. Browsers document that storage
 //   is "best effort" (the least recently used origin goes first when the disk is short) and WebKit's 7-day rule; how each
@@ -56,11 +61,14 @@
 //   lines(viewer) -> Promise<line[]>        tombstones included
 //   patchSession(viewer, rawId, fields) -> Promise<boolean>    false: refused by a guard, or the row is a tombstone
 //   patchOpinion(viewer, rawId, fields) -> Promise<boolean>
-//   apply(lines) -> Promise<number>         pulled lines, through veraDiaryMerge.mergeLines
-//   remove(viewer, ids) -> Promise<boolean> turns rows into tombstones
-//   removeBefore(viewer, deletedAt) -> Promise<number>
-//   rekey(from, to) -> Promise<void>
-//   rehash(salt) -> Promise<void>           every row under its new opaque id, old keys removed
+//   apply(lines, now) -> Promise<number>    pulled lines, through veraDiaryMerge.mergeLines. opinionAt, editedAt and
+//                                           deletedAt are first turned into this device's clock (now: the answer's)
+//   remove(viewer, ids) -> Promise<boolean> turns rows into tombstones, and writes one for an id with no row yet (the
+//                                           estimated ids a deleted line covers: import.js, tombsForLine)
+//   removeBefore(viewer, deletedAt) -> Promise<number>    sessions started at or before it, and opinions given until then
+//   rekey(from, to) -> Promise<void>        rows only: each viewer keeps its own markers and deletedAt
+//   rehash(salt) -> Promise<void>           every row under its new opaque id, old keys removed. Also a new generation, so
+//                                           a write begun under the old salt can't leave a row with an old id
 //   meta(key) -> Promise<any>, setMeta(key, value) -> Promise<boolean>
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
@@ -71,7 +79,7 @@ export function createDiaryStore(_host, _parts) {
     async lines(_viewer) { return []; },
     async patchSession(_viewer, _rawId, _fields) { return false; },
     async patchOpinion(_viewer, _rawId, _fields) { return false; },
-    async apply(_lines) { return 0; },
+    async apply(_lines, _now) { return 0; },
     async remove(_viewer, _ids) { return false; },
     async removeBefore(_viewer, _deletedAt) { return 0; },
     async rekey(_from, _to) {},

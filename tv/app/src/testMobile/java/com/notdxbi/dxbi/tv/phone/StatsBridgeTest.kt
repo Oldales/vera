@@ -16,13 +16,13 @@ class StatsBridgeTest {
         val story = StoryBridge(ask)
         answer = JSONObject().put("ok", true)
         val calls: List<suspend (String, String?) -> String?> = listOf(
-            stats::stats, stats::history, stats::actorTitles, stats::decadeTitles, stats::deleteLine, stats::setOpinion,
+            stats::stats, stats::history, stats::decadeTitles, stats::deleteLine, stats::setOpinion,
             stats::hide, stats::deleteAll, stats::removeImport, story::story,
         )
         for (call in calls) assertEquals("""{"ok":true}""", call("""{"v":3}""", "main"))
         assertEquals(
             listOf(
-                "V3", "History", "ActorTitles", "DecadeTitles", "DeleteLine", "SetOpinion", "Hide", "DeleteAll",
+                "V3", "History", "DecadeTitles", "DeleteLine", "SetOpinion", "Hide", "DeleteAll",
                 "RemoveImport", "Story",
             ).map { Triple("phone.stats$it", """{"v":3}""", "main") },
             asked,

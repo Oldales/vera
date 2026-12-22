@@ -5,7 +5,9 @@
 //     Playback was handed to a player. Saves the open session, so a WebView restart before the first tick can still
 //     build the line. viewer is the one it started for, never the current one later on. streamMarked is
 //     veraStreamAdultMarked's answer when the title's meta was ready; when it wasn't, streamStub is the stream's name,
-//     title and file name (STUB_CHARS) and the line waits as classPending.
+//     title and file name (STUB_CHARS) and the line waits as classPending. A name that didn't fit sets streamStubCut: if
+//     what was kept has no marker in it, the line stays "legacy". Each stream a line was played from is checked, and one
+//     marked stream marks the line.
 //   diaryProgress({ playbackId, timeMs, durationMs, playedMs })
 //     Ignored after that playbackId was closed.
 //   diaryClose({ playbackId, timeMs, durationMs, playedMs, ended, creditsAt, finished, resumed, streamMarked, retry })

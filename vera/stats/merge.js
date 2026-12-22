@@ -3,16 +3,22 @@
 // STUB: Stream A writes it, after WatchDiarySpec. Nothing calls it yet, on either side.
 //
 //   mergeLines(mine, theirs) -> line
-//     Two copies of one [viewer, id], joined per field group:
-//       session fields  the newest editedAt; a tie goes to the higher editedBy || device
-//       opinion fields  the newest opinionAt; a tie goes to the clear (""), then to the device
-//       deleted         final for the session fields. Only a strictly newer opinion brings the row back, as an
-//                       opinion-only line
-//     Compares serverEditedAt / serverOpinionAt when both copies have them, else the device times. Never seq.
+//     Two copies of one [viewer, id]. First each field group is joined on its own, then what a delete covers goes:
+//       session fields  the newest editedAt; a tie goes to the higher editedBy || device, then to what was written (end,
+//                       seconds, finished, the rest), so two devices never keep different copies
+//       opinion fields  the newest opinionAt; a tie goes to the clear (""), then to the device, then to "like"
+//       deletedAt       the latest, and it is never taken off again
+//       then            a row with a deletedAt has no session, however late one arrives. A like or dislike strictly newer
+//                       than the delete makes it an opinion-only line; else it is a tombstone (contract.js, isTombstone),
+//                       which keeps a clear newer than the delete
+//     The Worker does the same with the viewer's own deletedAt: a session goes when start <= deletedAt, an opinion when
+//     opinionAt <= deletedAt. start is the one accepted first.
+//     Compares the server times when both copies have them, else the device times. Never seq.
 //   overlaps(a, b) -> boolean
 //     Same viewer, same video, and start..end overlap (two devices, or a retry the join missed).
 //   countOnce(lines) -> lines
-//     The lines to count: overlapping playback of one video by one viewer counts once.
+//     The lines to count: overlapping playback of one video by one viewer counts once. Sorted by start, then one sweep
+//     that carries the latest end, because pairs alone miss A-B-C where only the neighbours touch.
 export const veraDiaryMerge = Object.freeze({
   mergeLines(mine, _theirs) { return mine; },
   overlaps(_a, _b) { return false; },

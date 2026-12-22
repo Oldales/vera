@@ -21770,7 +21770,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "native web request", "native image load",
   "phone.airing", "phone.billboard", "phone.download", "phone.downloadOption", "phone.forYou", "phone.layout",
   "phone.party.join", "phone.party.leave", "phone.party.rejoin", "phone.party.say", "phone.party.start",
-  "phone.party.state", "phone.play", "phone.stats", "phone.statsActorTitles", "phone.statsDecadeTitles", "phone.statsDeleteAll",
+  "phone.party.state", "phone.play", "phone.stats", "phone.statsDecadeTitles", "phone.statsDeleteAll",
   "phone.statsDeleteLine", "phone.statsHide", "phone.statsHistory", "phone.statsRemoveImport", "phone.statsSetOpinion",
   "phone.statsStory", "phone.statsV3", "phone.streams", "phone.veraAddViewer",
   "phone.veraAiringLater", "phone.veraAllow", "phone.veraAvatarShows", "phone.veraBillboardEnabled",
@@ -23485,44 +23485,63 @@ function veraLogText(kind, code, details) {
 //   opinion, opinionAt    "like", "dislike" or "" (cleared), and when
 //   opinionBy, editedBy   the device that wrote that field group, when it isn't `device` (the tie rule needs it)
 //   editedAt    when the session fields were last written
-//   deleted     true: a row tombstone, with only TOMBSTONE_FIELDS left (no title, no times but the edit's)
+//   deletedAt   when the row was deleted. Never removed again, or a late session write would bring the line back
 //   device      stats.device() of the device that recorded it
 //   source      "vera", "estimated" or "opinion"
 //   adult       "clean", "adult" or "legacy" (veraAdultStored); only "clean" lines ever leave the device
+// Two rows carry a deletedAt:
+//   a tombstone             no titleId and only TOMBSTONE_FIELDS (isTombstone). Its opinion can only be a clear newer than
+//                           the delete, kept so that an older like can't win later
+//   an opinion-only line    source "opinion": a like or dislike newer than the delete brought the row back, without its
+//                           session
 // The Worker adds, on lines it hands out:
 //   seq         its accept order. Only a pull cursor, never used to merge
-//   serverStart, serverEnd, serverOpinionAt, serverEditedAt    the times in server time; merges compare these
+//   serverStart, serverEnd, serverOpinionAt, serverEditedAt, serverDeletedAt    the times in server time; merges compare
+//               these. serverStart is the one accepted first
 // Kept on the device, never sent:
 //   rawId       so a new salt can re-hash the row. null for a pulled row whose id no candidate matches: a tombstone of a
 //               line this device never had, or an opinion that came back on one
 //   classPending, streamStub    waiting for a title lookup; the stub is at most 300 characters
+//   streamStubCut    the stub didn't fit: without a marker in it the line stays "legacy" for good
 //   rejected    the Worker's reason; the line stays here and is not sent again
+// A pulled row's opinionAt, editedAt and deletedAt are turned into this device's clock when it is stored, so sending it
+// again (a new server) shifts them right. start and end stay as they are: the id is made from start.
 //
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
 //   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq? }], quota: "ok" | "full" }
 //                                           status "accepted" | "rejected" (reason: REJECT) | "full". Tombstones are
 //                                           applied even over the quota. A session write to a deleted line is
-//                                           "accepted" and changes nothing
+//                                           "accepted" and changes nothing. viewer is the id the line was made under,
+//                                           merged away or not: that id's own deletedAt is the one it is checked against
 //   pull          { cursor }             -> { lines, viewers: [{ viewer, state, stateAt, deletedAt, seq }],
 //                                           aliases: [{ from, to, seq }], markers: [{ viewer, device, name, at, seq }],
 //                                           cursor, more }
-//   deleteAll     { viewer, at }         -> { deletedAt }  (at: the device's time, for a delete made offline)
-//   rekeyViewer   { from, to }           -> {}             (idempotent; the alias is kept for later uploads)
-//   hideViewer    { viewer }             -> {}             (soft; the Worker deletes 30 days later)
-//   restoreViewer { viewer }             -> {}
-//   mark          { viewer, marker, device?, at? } -> { at, first }  (MARKERS; first: this call wrote it)
+//   deleteAll     { viewer, at }         -> { deletedAt }  (at: the device's time, for a delete made offline). Takes the
+//                                           sessions that started at or before it and the opinions given until then, for
+//                                           the viewer and everyone merged into it. A newer opinion on an older line stays,
+//                                           as an opinion-only line
+//   rekeyViewer   { from, to }           -> {}             (idempotent; the alias is kept for later uploads). Moved lines
+//                                           get a new seq. Each id keeps its own deletedAt and markers
+//   hideViewer    { viewer, at? }        -> {}             (soft; the Worker deletes 30 days later. Hiding a hidden one
+//                                           again keeps the first time)
+//   restoreViewer { viewer }             -> {}             (also after the hard delete: it starts empty then)
+//   mark          { viewer, marker, device?, at? } -> { at, first }  (MARKERS; first: this call wrote it). Belongs to the
+//                                           id it was set for: a kept viewer's import is done when it and every id merged
+//                                           into it are marked
 // Every 2xx answer also has { ok: true, v: 1, now, salt }: the server's clock, and the account's salt (made on the first
-// call). A salt that differs from the stored one means another server or a pruned account: re-hash and send again.
+// call). A salt that differs from the stored one means another server or a pruned account: re-hash and send everything
+// again, that is every clean row held here (pulled ones too), each viewer's deletedAt, the aliases, the hidden viewers with
+// their times, and the markers.
 // Any other status is { error } and, like a network error, keeps the lines and retries with backoff.
-// Times: anything later than sentAt counts as sentAt; the Worker shifts start, end, opinionAt, editedAt and at by
-// (its now - sentAt) and caps them at its now.
+// Times: anything later than sentAt counts as sentAt; the Worker shifts start, end, opinionAt, editedAt, deletedAt and at
+// by (its now - sentAt) and caps them at its now. So sentAt is stamped again on every attempt. A start later than its
+// sentAt shows a clock that was set back: for a viewer with a deletedAt that session is refused (BEFORE_DELETE).
 //
 // BRIDGE ANSWERS (vera/stats/api.js, the same names on window.__dxbi.phone): DRAFTS until the mockups are approved.
 //   statsV3({ v: 3, year?, weekStart })   { v: 3, off?, year, years, watching, totals, chart, topTitles, liked, people,
 //                                           genres, decades, habits, dropped, imported?, quota }
 //   statsHistory({ page })                { off?, rows: [{ id, type, name, day, lines: [line] }], more }
 //   statsStory({ year })                  { year, ready, slides }
-//   statsActorTitles({ id, name })        { items: [{ id, type, name, year }], noKey? }
 //   statsDecadeTitles({ decade })         { items: [{ id, type, name, year }] }
 //   statsDeleteLine({ id }), statsSetOpinion({ id, type, kind }), statsHide({ id, hidden }), statsDeleteAll(),
 //   statsRemoveImport()                   { ok, reason? }
@@ -23538,11 +23557,10 @@ const veraDiaryContract = (() => {
     SIDE_ROWS: 1000,                      // aliases, viewer records and markers, each, per account
     UPLOAD_EVERY_MS: 2 * 60 * 1000,
     IMPORT_TITLES: 300,                   // per run
-    HIDDEN_TITLES: 2000,                  // statsHidden:<viewer>
+    HIDDEN_TITLES: 2000,                  // statsHidden:<viewer>: refuses a new hide; merging two lists may go over it
     POSTER_LOOKUPS: 20,                   // per page open
     META_AT_ONCE: 2,
     META_PER_MINUTE: 30,
-    TMDB_IDS_PER_LIST: 50,
     RECLASSIFY_PER_LAUNCH: 20,
     MIN_WATCH_SECONDS: 5 * 60,
     JOIN_MS: 10 * 60 * 1000,              // a retry or restart of the same video continues its line
@@ -23574,12 +23592,14 @@ const veraDiaryContract = (() => {
   const WIRE_FIELDS = Object.freeze([
     "id", "viewer", "titleId", "videoId", "season", "episode", "type", "name", "day", "start", "end", "seconds",
     "duration", "year", "runtime", "cast", "directors", "genres", "finished", "opinion", "opinionAt", "opinionBy",
-    "editedAt", "editedBy", "deleted", "device", "source", "adult",
+    "editedAt", "editedBy", "deletedAt", "device", "source", "adult",
   ]);
-  const SERVER_FIELDS = Object.freeze(["seq", "serverStart", "serverEnd", "serverOpinionAt", "serverEditedAt"]);
-  const DEVICE_FIELDS = Object.freeze(["rawId", "classPending", "streamStub", "rejected"]);
+  const SERVER_FIELDS = Object.freeze([
+    "seq", "serverStart", "serverEnd", "serverOpinionAt", "serverEditedAt", "serverDeletedAt",
+  ]);
+  const DEVICE_FIELDS = Object.freeze(["rawId", "classPending", "streamStub", "streamStubCut", "rejected"]);
   const TOMBSTONE_FIELDS = Object.freeze([
-    "id", "viewer", "deleted", "editedAt", "editedBy", "opinion", "opinionAt", "opinionBy", "device", "source", "adult",
+    "id", "viewer", "deletedAt", "opinion", "opinionAt", "opinionBy", "device", "source", "adult",
   ]);
 
   // Raw ids. There is no parser: title ids hold colons themselves ("kitsu:1").
@@ -23604,12 +23624,18 @@ const veraDiaryContract = (() => {
     return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
   };
 
+  const missing = (v) => v == null;
+  const isTombstone = (line) => !missing(line.deletedAt) && missing(line.titleId);
+
   const lineBytes = (line) => new TextEncoder().encode(JSON.stringify(line)).length;
 
   // What is sent for a stored line: only wire fields, and shortened to fit (cast first, then directors, genres, name).
+  // A deleted line is sent as its tombstone, whatever the row still holds, unless an opinion brought it back.
   const wireLine = (line) => {
     const out = {};
-    for (const key of line.deleted ? TOMBSTONE_FIELDS : WIRE_FIELDS) if (line[key] != null) out[key] = line[key];
+    const gone = !missing(line.deletedAt) && !(line.source === "opinion" && line.titleId && line.opinion);
+    for (const key of gone ? TOMBSTONE_FIELDS : WIRE_FIELDS) if (line[key] != null) out[key] = line[key];
+    if (gone && out.opinion !== "") for (const key of ["opinion", "opinionAt", "opinionBy"]) delete out[key];
     for (const key of ["cast", "directors", "genres"]) {
       if (lineBytes(out) <= NUMBERS.LINE_BYTES) return out;
       delete out[key];
@@ -23622,20 +23648,20 @@ const veraDiaryContract = (() => {
   const amount = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0;
   const text = (s, max) => typeof s === "string" && s.length <= max;
   const names = (list, max) => Array.isArray(list) && list.length <= max && list.every((s) => text(s, 100) && s !== "");
-  const missing = (v) => v == null;
   const deviceId = (s) => typeof s === "string" && /^[a-z0-9]{1,16}$/.test(s);
   const day = (s) => s === "" || (typeof s === "string" && /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(s));
 
   const shaped = (l) => {
     if (typeof l.id !== "string" || !/^[0-9a-f]{64}$/.test(l.id) || typeof l.viewer !== "string" || !/^[\w-]{1,40}$/.test(l.viewer)) return false;
-    if (!whole(l.editedAt) || !CLASSES.includes(l.adult)) return false;
-    if (!missing(l.deleted) && typeof l.deleted !== "boolean") return false;
+    if (!CLASSES.includes(l.adult) || (!missing(l.deletedAt) && !whole(l.deletedAt))) return false;
     if (!missing(l.editedBy) && !deviceId(l.editedBy)) return false;
     if (!missing(l.opinionBy) && !deviceId(l.opinionBy)) return false;
     if (missing(l.opinion) !== missing(l.opinionAt)) return false;
     if (!missing(l.opinion) && (!OPINIONS.includes(l.opinion) || !whole(l.opinionAt))) return false;
     if (!deviceId(l.device) || !SOURCES.includes(l.source)) return false;
-    if (l.deleted) return true;
+    if (isTombstone(l)) return !l.opinion && WIRE_FIELDS.every((key) => missing(l[key]) || TOMBSTONE_FIELDS.includes(key));
+    if (!missing(l.deletedAt) && !(l.source === "opinion" && l.opinion)) return false;
+    if (!whole(l.editedAt)) return false;
     if (!text(l.titleId, 120) || !l.titleId || !text(l.type, 20) || !l.type) return false;
     if (Array.from(typeof l.name === "string" ? l.name : "").length > NUMBERS.NAME_CHARS || typeof l.name !== "string") return false;
     if (!missing(l.videoId) && !text(l.videoId, 160)) return false;
@@ -23673,7 +23699,7 @@ const veraDiaryContract = (() => {
     VERSION: 1, PATH: "/diary", NUMBERS, SOURCES, OPINIONS, CLASSES, MARKERS, VIEWER_STATES, OPS, REJECT,
     WIRE_FIELDS, SERVER_FIELDS, DEVICE_FIELDS, TOMBSTONE_FIELDS,
     rawSession, rawImport, rawLegacy, rawOpinion, rawIdCandidates, opaqueId,
-    lineBytes, wireLine, validateLine, nextOpinionAt,
+    isTombstone, lineBytes, wireLine, validateLine, nextOpinionAt,
   });
 })();
 
@@ -23683,16 +23709,22 @@ const veraDiaryContract = (() => {
 // STUB: Stream A writes it, after WatchDiarySpec. Nothing calls it yet, on either side.
 //
 //   mergeLines(mine, theirs) -> line
-//     Two copies of one [viewer, id], joined per field group:
-//       session fields  the newest editedAt; a tie goes to the higher editedBy || device
-//       opinion fields  the newest opinionAt; a tie goes to the clear (""), then to the device
-//       deleted         final for the session fields. Only a strictly newer opinion brings the row back, as an
-//                       opinion-only line
-//     Compares serverEditedAt / serverOpinionAt when both copies have them, else the device times. Never seq.
+//     Two copies of one [viewer, id]. First each field group is joined on its own, then what a delete covers goes:
+//       session fields  the newest editedAt; a tie goes to the higher editedBy || device, then to what was written (end,
+//                       seconds, finished, the rest), so two devices never keep different copies
+//       opinion fields  the newest opinionAt; a tie goes to the clear (""), then to the device, then to "like"
+//       deletedAt       the latest, and it is never taken off again
+//       then            a row with a deletedAt has no session, however late one arrives. A like or dislike strictly newer
+//                       than the delete makes it an opinion-only line; else it is a tombstone (contract.js, isTombstone),
+//                       which keeps a clear newer than the delete
+//     The Worker does the same with the viewer's own deletedAt: a session goes when start <= deletedAt, an opinion when
+//     opinionAt <= deletedAt. start is the one accepted first.
+//     Compares the server times when both copies have them, else the device times. Never seq.
 //   overlaps(a, b) -> boolean
 //     Same viewer, same video, and start..end overlap (two devices, or a retry the join missed).
 //   countOnce(lines) -> lines
-//     The lines to count: overlapping playback of one video by one viewer counts once.
+//     The lines to count: overlapping playback of one video by one viewer counts once. Sorted by start, then one sweep
+//     that carries the latest end, because pairs alone miss A-B-C where only the neighbours touch.
 const veraDiaryMerge = Object.freeze({
   mergeLines(mine, _theirs) { return mine; },
   overlaps(_a, _b) { return false; },
@@ -23710,7 +23742,8 @@ const veraDiaryMerge = Object.freeze({
 // Object stores (version 1, and no upgrade per viewer):
 //   lines   keyPath ["viewer", "id"], index "viewer". Rows are contract lines plus the device-only fields
 //   meta    key -> value:
-//             salt               the account's salt from the last answer ("" before the first one)
+//             salt               the account's salt from the last answer. "" before the first one and while Cloud sync
+//                                has never been on: rows are keyed with it, and rehash() gives them their real ids later
 //             cursor             the change cursor of the last pull
 //             viewer:<id>        { state, stateAt, deletedAt }: the Worker's record, and this device's own copy of
 //                                deletedAt, so a device offline past the prune can't send old lines again
@@ -23719,6 +23752,7 @@ const veraDiaryMerge = Object.freeze({
 //             alias:<from>       the viewer it was merged into
 //             rekey              { from, to } written before the lines are, so a kill halfway is finished at start
 //             outbox             queued operations: Delete all with its device time, hide, restore
+//             recent-fetches     when meta-fetch.js made its last lookups, so a reload can't start the minute over
 //             poster:<titleId>   the poster cache
 //
 // Two guards, not one:
@@ -23738,7 +23772,10 @@ const veraDiaryMerge = Object.freeze({
 //   a name goes on the list before the database is opened and off it after the delete succeeds.
 // Field groups: patchSession writes only session fields and patchOpinion only opinion fields, each in one read-write
 //   transaction, so a late recorder flush can't erase an opinion given at the end of a video.
-// Deletes: a deleted row stays as a tombstone with its rawId, so a new server can be told about it.
+// Deletes: a deleted row stays as a tombstone with its rawId, so a new server can be told about it. A pulled tombstone
+//   for a line this device never held has no rawId: a new salt drops it, and the device that deleted it sends its own.
+// A line whose copy on the server was removed (found adult later) and is clean after all is sent under a new id: the old
+//   one is a tombstone there, and stays one.
 //
 // Eviction: this store is a cache that sync can refill, and must survive being emptied. Browsers document that storage
 //   is "best effort" (the least recently used origin goes first when the disk is short) and WebKit's 7-day rule; how each
@@ -23758,11 +23795,14 @@ const veraDiaryMerge = Object.freeze({
 //   lines(viewer) -> Promise<line[]>        tombstones included
 //   patchSession(viewer, rawId, fields) -> Promise<boolean>    false: refused by a guard, or the row is a tombstone
 //   patchOpinion(viewer, rawId, fields) -> Promise<boolean>
-//   apply(lines) -> Promise<number>         pulled lines, through veraDiaryMerge.mergeLines
-//   remove(viewer, ids) -> Promise<boolean> turns rows into tombstones
-//   removeBefore(viewer, deletedAt) -> Promise<number>
-//   rekey(from, to) -> Promise<void>
-//   rehash(salt) -> Promise<void>           every row under its new opaque id, old keys removed
+//   apply(lines, now) -> Promise<number>    pulled lines, through veraDiaryMerge.mergeLines. opinionAt, editedAt and
+//                                           deletedAt are first turned into this device's clock (now: the answer's)
+//   remove(viewer, ids) -> Promise<boolean> turns rows into tombstones, and writes one for an id with no row yet (the
+//                                           estimated ids a deleted line covers: import.js, tombsForLine)
+//   removeBefore(viewer, deletedAt) -> Promise<number>    sessions started at or before it, and opinions given until then
+//   rekey(from, to) -> Promise<void>        rows only: each viewer keeps its own markers and deletedAt
+//   rehash(salt) -> Promise<void>           every row under its new opaque id, old keys removed. Also a new generation, so
+//                                           a write begun under the old salt can't leave a row with an old id
 //   meta(key) -> Promise<any>, setMeta(key, value) -> Promise<boolean>
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
@@ -23773,7 +23813,7 @@ function createDiaryStore(_host, _parts) {
     async lines(_viewer) { return []; },
     async patchSession(_viewer, _rawId, _fields) { return false; },
     async patchOpinion(_viewer, _rawId, _fields) { return false; },
-    async apply(_lines) { return 0; },
+    async apply(_lines, _now) { return 0; },
     async remove(_viewer, _ids) { return false; },
     async removeBefore(_viewer, _deletedAt) { return 0; },
     async rekey(_from, _to) {},
@@ -23802,18 +23842,19 @@ function createDiaryStore(_host, _parts) {
 /* VERA:BEGIN vera/stats/recorder */
 /* VERA:SUBMODULE vera/stats/meta-fetch.js */
 // The one queue every stats lookup goes through: the recorder's cast and year, re-classification, the import, series
-// merge, title facts, posters and TMDB ids. STUB: Stream B writes it; until then every lookup answers null at once.
+// merge, title facts and posters. STUB: Stream B writes it; until then every lookup answers null at once.
 //
 // createStatsMetaFetch(host, parts)
 //   meta(type, id, { why, signal }) -> Promise<object | null>
 //     The title's full meta, or null (not found, failed, or refused by a limit). Never a library item or a player stub.
 //   json(url, { why, signal, headers }) -> Promise<object | null>
-//     Any other JSON the stats need (TMDB external_ids), under the same limits.
+//     Any other JSON the stats need (the series merge's lists, TMDB credits), under the same limits.
 //   budget(why) -> number      lookups `why` may still make now
 //   clear() -> void            account switch: drops what is waiting
-// why: "record" | "reclassify" | "import" | "series" | "facts" | "poster" | "tmdb"
+// why: "record" | "reclassify" | "import" | "series" | "facts" | "poster"
 // Limits (veraDiaryContract.NUMBERS): META_AT_ONCE, META_PER_MINUTE, waits while Home or Search is loading,
-// RECLASSIFY_PER_LAUNCH, POSTER_LOOKUPS per page open, TMDB_IDS_PER_LIST. Two callers asking for one title share it.
+// RECLASSIFY_PER_LAUNCH, POSTER_LOOKUPS per page open. Two callers asking for one title share it. The start times of the
+// last minute are saved (store meta "recent-fetches"), or a reload would allow another full minute's worth.
 function createStatsMetaFetch(_host, _parts) {
   return {
     async meta(_type, _id, _options) { return null; },
@@ -23831,7 +23872,9 @@ function createStatsMetaFetch(_host, _parts) {
 //     Playback was handed to a player. Saves the open session, so a WebView restart before the first tick can still
 //     build the line. viewer is the one it started for, never the current one later on. streamMarked is
 //     veraStreamAdultMarked's answer when the title's meta was ready; when it wasn't, streamStub is the stream's name,
-//     title and file name (STUB_CHARS) and the line waits as classPending.
+//     title and file name (STUB_CHARS) and the line waits as classPending. A name that didn't fit sets streamStubCut: if
+//     what was kept has no marker in it, the line stays "legacy". Each stream a line was played from is checked, and one
+//     marked stream marks the line.
 //   diaryProgress({ playbackId, timeMs, durationMs, playedMs })
 //     Ignored after that playbackId was closed.
 //   diaryClose({ playbackId, timeMs, durationMs, playedMs, ended, creditsAt, finished, resumed, streamMarked, retry })
@@ -24063,8 +24106,10 @@ function createDiaryRecorder(_host, _parts) {
 //
 // createDiaryQueue(host, parts). Backed by the store, so it survives a restart.
 //   add(viewer, ids) -> void                      lines to send; only "clean" ones are ever handed out
-//   addOp({ op, viewer, at?, to? }) -> void       deleteAll, hideViewer, restoreViewer or rekeyViewer; idempotent
-//   next() -> Promise<{ ops, lines } | null>      operations first, then at most UPLOAD_LINES lines, aliases applied
+//   addOp({ op, viewer, at?, to? }) -> void       deleteAll, hideViewer, restoreViewer, rekeyViewer or mark; idempotent
+//   next() -> Promise<{ ops, lines } | null>      operations first, then at most UPLOAD_LINES lines, each under the viewer
+//                                                 it was made for: the Worker applies the alias, after checking that id's
+//                                                 own Delete all. sentAt is stamped by sync.js, again on every attempt
 //   settle(results) -> Promise<void>              the Worker's per-line answer: accepted leaves, rejected is not sent
 //                                                 again, full stays
 //   quotaFull() -> boolean
@@ -24089,14 +24134,17 @@ function createDiaryQueue(_host, _parts) {
 //   run({ why }) -> Promise<boolean>              queued operations, uploads, then a pull until `more` is false
 //                                                 why: "start" | "video-end" | "timer" | "page" | "sync-on" | "server"
 //                                                 At most one upload every UPLOAD_EVERY_MS, except on "video-end"
-//   marker(viewer, name) -> Promise<number>       when it was set, 0 when it wasn't (server's, else this device's copy)
+//   marker(viewer, name) -> Promise<number>       when it was set, 0 when it wasn't (server's, else this device's copy).
+//                                                 A viewer others were merged into: 0 until all of those ids have it
 //   mark(viewer, name) -> Promise<{ at, first }>  only this device's copy while Cloud sync is off
 //   state() -> { on, quotaFull, lastAt }          for the page
 // Called by vera/sync/cloud-sync.js through veraStats:
 //   viewersSeen(ids)       every viewer id present after each `viewers` merge, the first pull included
 //   viewersPurged(ids)     purgeDeleted's `sure` ids, after its early returns
 //   viewersMerged(aliases) { from: to } when profiles merge
-//   endpointChanged()      migrateForEndpoint: forget the cursor, re-hash, send again
+//   endpointChanged()      migrateForEndpoint: forget the cursor, re-hash, then send all of it again: every clean row held
+//                          here, pulled ones too, and each viewer's deletedAt, the aliases, the hidden viewers with their
+//                          times, and the markers. Deletes and aliases go before lines
 //   syncToggled(on)        Cloud sync switched
 //   accountReady()         after reconcileAccount(): the sweep and the first run may start
 //   reset()                account switch: synchronous
@@ -24171,12 +24219,16 @@ function createSeriesMergeClient(_host, _parts) {
 //     with Stremio profiles on, only with a stremioId; without, raw() narrowed by viewerLibrary.mine(id). It starts
 //     only once Stremio's library has finished loading (veraSearch's librarySince / libraryOnItsWay), so an empty cold
 //     start never writes the marker. A bare library item has no class: "legacy" and classPending until a full meta says.
-//     It never writes over a row tombstone.
+//     It never writes over a row tombstone. The marker belongs to the viewer it ran for and doesn't move in a merge, so
+//     the kept viewer's own library is still imported.
 //   banner(viewer) -> Promise<{ titles } | null>      null: nothing imported, or removed
 //   remove(viewer) -> Promise<boolean>                the estimated lines go; the marker stays
 //   legacyLines(viewer, days) -> line[]
 //     The old per-title totals (statsShare) as estimated lines, made while reading and never stored. Ids with a row
 //     tombstone are left out.
+//   tombsForLine(line, last) -> rawId[]
+//     The estimated ids a deleted line covers, of any source: the import of its video and of its title, and with last
+//     (the title's last line) the old total too. History deletes them together, or the estimate would come back.
 //   reset() -> void                                   account switch
 function createStatsImport(_host, _parts) {
   return {
@@ -24184,23 +24236,21 @@ function createStatsImport(_host, _parts) {
     async banner(_viewer) { return null; },
     async remove(_viewer) { return false; },
     legacyLines(_viewer, _days) { return []; },
+    tombsForLine(_line, _last) { return []; },
     reset() {},
   };
 }
 
 /* VERA:SUBMODULE vera/stats/lists.js */
-// The lists behind a tap: an actor's titles you haven't seen, a decade's best films. STUB: Stream L writes it.
+// The lists behind a tap: a decade's best films, a genre in Browse. An actor or director opens the app's own person
+// screen instead. STUB: Stream L writes it.
 //
 // createStatsLists(host, parts)
-//   actorTitles({ id, name }, seen: Set<titleId>) -> Promise<{ items, noKey? }>
-//     TMDB person credits as IMDb titles, at most TMDB_IDS_PER_LIST looked up. noKey: there is no TMDB key, so the page
-//     hides the link. TMDB's adult: true credits are dropped while 18+ is off.
 //   decadeTitles(decade, seen: Set<titleId>) -> Promise<{ items }>       from the catalog Worker
 //   genreLink(genre) -> { type, genre } | null                           what Browse opens with
 // items: [{ id, type, name, year }], not yet filtered for the viewer: vera/stats/api.js does that on every target.
 function createStatsLists(_host, _parts) {
   return {
-    async actorTitles(_person, _seen) { return { items: [] }; },
     async decadeTitles(_decade, _seen) { return { items: [] }; },
     genreLink(_genre) { return null; },
   };
@@ -24212,13 +24262,13 @@ function createStatsLists(_host, _parts) {
 // createStatsSummary(host, parts)
 //   build(input) -> model | null        null until it is written
 //   dropped(input) -> [{ id, type, name, last }]
-//     Films whose latest line gave up (unfinished, not resumed in GAVE_UP_MS), and shows with aired episodes left and
-//     no line for DROPPED_MS.
+//     Films whose latest line gave up (unfinished, not resumed in GAVE_UP_MS) and that no line finished, and shows with
+//     no line for DROPPED_MS and an unwatched episode that has been out that long too.
 // input, shared with history.js and story.js:
 //   lines        this viewer's lines, tombstones out, already filtered (Kids, hidden titles, statsHidden, 18+ off):
 //                filtering happens before anything is counted
 //   legacyDays   { "YYYY-MM-DD": seconds } per device, for days before that device's cutover only
-//   aired        { showId: aired episode count }
+//   aired        { showId: episodes that came out at least DROPPED_MS ago }
 //   series       (titleId) -> verdict | null, vera/stats/series-merge-client.js
 //   deletedAt    nothing dated before it counts
 //   now, year, weekStart
@@ -24269,22 +24319,21 @@ function createStatsStory(_host, _parts) {
 // createStatsOpinions(host, parts)
 //   rated({ viewer, title: { id, type, name }, kind, rating, stamp }) -> void
 //     veraSearch.setRatingListener's listener: called after vera/reco/signals.js saved a change. rating is what the title
-//     has now ("like", "dislike" or "") and is what the diary gets; kind is only what was pressed. Goes on the title's
-//     latest line, or on an opinion-only line. Nothing is written when the diary already says so, or while Watch stats
-//     is off. The stamp is veraDiaryContract.nextOpinionAt's.
+//     has now ("like", "dislike" or "") and is what the diary gets; kind is only what was pressed, and anything but like,
+//     dislike, clearLike and clearDislike is ignored ("Not interested" reports a change too).
+//     Written twice with one stamp (veraDiaryContract.nextOpinionAt's): on the title's own row (rawOpinion), which is the
+//     rating that lasts, and on the title's latest line, if there is one, as history. The title's opinion is the newest
+//     over both. Deleting a line never moves its opinion anywhere: the title's row already has it.
+//     Nothing is written when the diary already says so, or while Watch stats is off.
 //   set({ viewer, id, type, kind }) -> Promise<{ ok, reason? }>
 //     A change made in History: through veraSearch.noteForYouSignal, and straight to the diary for an opinion the 60-day
 //     signal has forgotten. Only "tt…" ids can have one.
-//   moveFrom(viewer, line) -> Promise<void>
-//     The line carrying a title's opinion is being deleted: it moves to the line before, or to an opinion-only line that
-//     keeps the title's class.
 //   copyOnce(viewer) -> Promise<void>
-//     The first launch: opinions still in the signal become opinion-only lines, once per viewer (MARKERS.OPINIONS).
+//     The first launch: opinions still in the signal go on the titles' own rows, once per viewer (MARKERS.OPINIONS).
 function createStatsOpinions(_host, _parts) {
   return {
     rated(_change) {},
     async set(_change) { return { ok: false, reason: "off" }; },
-    async moveFrom(_viewer, _line) {},
     async copyOnce(_viewer) {},
   };
 }
@@ -24320,7 +24369,6 @@ function createVeraStats(host) {
     async statsV3(_options) { return null; },
     async statsHistory(_options) { return null; },
     async statsStory(_options) { return null; },
-    async statsActorTitles(_person) { return null; },
     async statsDecadeTitles(_options) { return null; },
     // Edits, all for the current viewer: { ok, reason? }
     async statsDeleteLine(_line) { return off(); },
@@ -68116,7 +68164,6 @@ function createMoods(deps = {}) {
       statsV3: (opts) => veraStats.statsV3(opts),
       statsHistory: (opts) => veraStats.statsHistory(opts),
       statsStory: (opts) => veraStats.statsStory(opts),
-      statsActorTitles: (opts) => veraStats.statsActorTitles(opts),
       statsDecadeTitles: (opts) => veraStats.statsDecadeTitles(opts),
       statsDeleteLine: (opts) => veraStats.statsDeleteLine(opts),
       statsSetOpinion: (opts) => veraStats.statsSetOpinion(opts),

@@ -2085,7 +2085,6 @@ class Stremio(
 
     suspend fun veraStatsV3(json: String, viewer: String? = null): String? = veraStatsBridge.stats(json, viewer)
     suspend fun veraStatsHistory(json: String, viewer: String? = null): String? = veraStatsBridge.history(json, viewer)
-    suspend fun veraStatsActorTitles(json: String, viewer: String? = null): String? = veraStatsBridge.actorTitles(json, viewer)
     suspend fun veraStatsDecadeTitles(json: String, viewer: String? = null): String? = veraStatsBridge.decadeTitles(json, viewer)
     suspend fun veraStatsDeleteLine(json: String, viewer: String? = null): String? = veraStatsBridge.deleteLine(json, viewer)
     suspend fun veraStatsSetOpinion(json: String, viewer: String? = null): String? = veraStatsBridge.setOpinion(json, viewer)

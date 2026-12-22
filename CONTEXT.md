@@ -141,7 +141,7 @@ One entry of the Diary: a single viewing session of a movie or episode, or an en
 _Avoid_: Row, Record, Event
 
 **Opinion**:
-The like or dislike a Viewer had for a Title at one watch, stored on that Line; the Title's current rating is the newest one.
+The like or dislike a Viewer had for a Title at one watch, kept on that Line and on the Title's own entry, which stays when the Line is deleted; the Title's current rating is the newest one.
 _Avoid_: Rating, Score, Vote
 
 **Estimated**:
@@ -149,7 +149,7 @@ A Line made from the library or from old watch stats instead of a recorded sessi
 _Avoid_: Imported, Guessed
 
 **Dropped**:
-A movie left unfinished and not resumed within a week, or a show with aired episodes left to watch and no Line for 30 days.
+A movie never finished and not resumed within a week, or a show with no Line for 30 days and an unwatched episode that has been out for at least 30 days.
 _Avoid_: Abandoned, Unwatched
 
 **Hide from stats**:

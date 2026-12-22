@@ -2,8 +2,10 @@
 //
 // createDiaryQueue(host, parts). Backed by the store, so it survives a restart.
 //   add(viewer, ids) -> void                      lines to send; only "clean" ones are ever handed out
-//   addOp({ op, viewer, at?, to? }) -> void       deleteAll, hideViewer, restoreViewer or rekeyViewer; idempotent
-//   next() -> Promise<{ ops, lines } | null>      operations first, then at most UPLOAD_LINES lines, aliases applied
+//   addOp({ op, viewer, at?, to? }) -> void       deleteAll, hideViewer, restoreViewer, rekeyViewer or mark; idempotent
+//   next() -> Promise<{ ops, lines } | null>      operations first, then at most UPLOAD_LINES lines, each under the viewer
+//                                                 it was made for: the Worker applies the alias, after checking that id's
+//                                                 own Delete all. sentAt is stamped by sync.js, again on every attempt
 //   settle(results) -> Promise<void>              the Worker's per-line answer: accepted leaves, rejected is not sent
 //                                                 again, full stays
 //   quotaFull() -> boolean

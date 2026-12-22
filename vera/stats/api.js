@@ -41,7 +41,6 @@ export function createVeraStats(host) {
     async statsV3(_options) { return null; },
     async statsHistory(_options) { return null; },
     async statsStory(_options) { return null; },
-    async statsActorTitles(_person) { return null; },
     async statsDecadeTitles(_options) { return null; },
     // Edits, all for the current viewer: { ok, reason? }
     async statsDeleteLine(_line) { return off(); },

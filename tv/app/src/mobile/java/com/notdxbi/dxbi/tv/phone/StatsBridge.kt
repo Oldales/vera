@@ -24,7 +24,6 @@ internal suspend fun StatsAsk.text(method: String, json: String, viewer: String?
 internal class StatsBridge(private val ask: StatsAsk) {
     suspend fun stats(json: String, viewer: String?) = ask.text("phone.statsV3", json, viewer)
     suspend fun history(json: String, viewer: String?) = ask.text("phone.statsHistory", json, viewer)
-    suspend fun actorTitles(json: String, viewer: String?) = ask.text("phone.statsActorTitles", json, viewer)
     suspend fun decadeTitles(json: String, viewer: String?) = ask.text("phone.statsDecadeTitles", json, viewer)
 
     // Edits: { ok, reason? }

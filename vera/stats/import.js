@@ -7,12 +7,16 @@
 //     with Stremio profiles on, only with a stremioId; without, raw() narrowed by viewerLibrary.mine(id). It starts
 //     only once Stremio's library has finished loading (veraSearch's librarySince / libraryOnItsWay), so an empty cold
 //     start never writes the marker. A bare library item has no class: "legacy" and classPending until a full meta says.
-//     It never writes over a row tombstone.
+//     It never writes over a row tombstone. The marker belongs to the viewer it ran for and doesn't move in a merge, so
+//     the kept viewer's own library is still imported.
 //   banner(viewer) -> Promise<{ titles } | null>      null: nothing imported, or removed
 //   remove(viewer) -> Promise<boolean>                the estimated lines go; the marker stays
 //   legacyLines(viewer, days) -> line[]
 //     The old per-title totals (statsShare) as estimated lines, made while reading and never stored. Ids with a row
 //     tombstone are left out.
+//   tombsForLine(line, last) -> rawId[]
+//     The estimated ids a deleted line covers, of any source: the import of its video and of its title, and with last
+//     (the title's last line) the old total too. History deletes them together, or the estimate would come back.
 //   reset() -> void                                   account switch
 export function createStatsImport(_host, _parts) {
   return {
@@ -20,6 +24,7 @@ export function createStatsImport(_host, _parts) {
     async banner(_viewer) { return null; },
     async remove(_viewer) { return false; },
     legacyLines(_viewer, _days) { return []; },
+    tombsForLine(_line, _last) { return []; },
     reset() {},
   };
 }

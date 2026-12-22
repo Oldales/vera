@@ -392,7 +392,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "native web request", "native image load",
   "phone.airing", "phone.billboard", "phone.download", "phone.downloadOption", "phone.forYou", "phone.layout",
   "phone.party.join", "phone.party.leave", "phone.party.rejoin", "phone.party.say", "phone.party.start",
-  "phone.party.state", "phone.play", "phone.stats", "phone.statsActorTitles", "phone.statsDecadeTitles", "phone.statsDeleteAll",
+  "phone.party.state", "phone.play", "phone.stats", "phone.statsDecadeTitles", "phone.statsDeleteAll",
   "phone.statsDeleteLine", "phone.statsHide", "phone.statsHistory", "phone.statsRemoveImport", "phone.statsSetOpinion",
   "phone.statsStory", "phone.statsV3", "phone.streams", "phone.veraAddViewer",
   "phone.veraAiringLater", "phone.veraAllow", "phone.veraAvatarShows", "phone.veraBillboardEnabled",

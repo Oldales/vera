@@ -30,9 +30,23 @@ describe("the diary's line", () => {
     assert.equal(check({}), "ok");
     assert.equal(check({ source: "opinion", start: 0, end: 0, seconds: 0, day: "", finished: false, opinion: "like", opinionAt: T }), "ok");
     assert.equal(check({ source: "estimated", start: 0, end: 0, day: "" }), "ok");
-    const gone = contract.wireLine({ ...LINE, deleted: true, rawId: "secret" });
+    const gone = contract.wireLine({ ...LINE, deletedAt: T, opinion: "like", opinionAt: T - 1, rawId: "secret" });
     assert.deepEqual(contract.validateLine(gone, { upload: true }), { ok: true });
-    assert.deepEqual(Object.keys(gone).sort(), ["adult", "deleted", "device", "editedAt", "id", "source", "viewer"]);
+    assert.deepEqual(Object.keys(gone).sort(), ["adult", "deletedAt", "device", "id", "source", "viewer"]);
+    assert.equal(contract.isTombstone(gone), true);
+    const cleared = contract.wireLine({ ...LINE, deletedAt: T, opinion: "", opinionAt: T + 1 });
+    assert.deepEqual([contract.validateLine(cleared, { upload: true }).ok, cleared.opinion, cleared.titleId], [true, "", undefined]);
+  });
+
+  test("an opinion that brought a deleted line back keeps the delete's time", () => {
+    const back = { source: "opinion", start: 0, end: 0, seconds: 0, day: "", finished: false, deletedAt: T, opinion: "like", opinionAt: T + 1 };
+    assert.equal(check(back), "ok");
+    const wire = contract.wireLine({ ...LINE, ...back });
+    assert.deepEqual([wire.deletedAt, wire.opinion, wire.titleId, contract.isTombstone(wire)], [T, "like", LINE.titleId, false]);
+    assert.equal(check({ ...back, opinion: "" }), REJECT.BAD, "a clear brings nothing back");
+    assert.equal(check({ deletedAt: T }), REJECT.BAD, "a deleted session keeps no title");
+    const { titleId: _, ...named } = LINE;
+    assert.equal(contract.validateLine({ ...named, deletedAt: T }).ok, false, "nor anything that names it");
   });
 
   test("anything else isn't", () => {
@@ -41,7 +55,7 @@ describe("the diary's line", () => {
       { episode: null }, { season: -1 }, { day: "2026-13-01" }, { day: "20-12-2026" }, { day: "" }, { start: 0, end: 0 }, { end: T - 1 },
       { seconds: -1 }, { seconds: NaN }, { duration: "1320" }, { cast: ["A", "B", "C", "D"] }, { genres: "Comedy" }, { finished: 1 },
       { opinion: "love", opinionAt: T }, { opinion: "like" }, { opinionAt: T }, { source: "opinion" }, { source: "trakt" },
-      { device: "" }, { device: "ab:12" }, { adult: "maybe" }, { deleted: 1 }, { editedAt: undefined }, { extra: 1 },
+      { device: "" }, { device: "ab:12" }, { adult: "maybe" }, { deletedAt: -1 }, { deleted: true }, { editedAt: undefined }, { extra: 1 },
     ]) assert.equal(check(change), REJECT.BAD, JSON.stringify(change));
     for (const line of [null, undefined, "line", 3, [LINE]]) assert.equal(contract.validateLine(line).ok, false);
   });
@@ -52,7 +66,7 @@ describe("the diary's line", () => {
       assert.equal(check({ adult }, {}), "ok", "but the device may keep it");
     }
     for (const key of [...contract.DEVICE_FIELDS, ...contract.SERVER_FIELDS]) assert.equal(check({ [key]: 1 }), REJECT.BAD, key);
-    assert.equal(check({ rawId: "ab12:1:tt1", classPending: true, streamStub: "x".repeat(300), seq: 4 }, {}), "ok");
+    assert.equal(check({ rawId: "ab12:1:tt1", classPending: true, streamStub: "x".repeat(300), streamStubCut: true, seq: 4 }, {}), "ok");
     assert.equal(check({ streamStub: "x".repeat(301) }, {}), REJECT.BAD);
     const wire = contract.wireLine({ ...LINE, rawId: "r", classPending: true, streamStub: "s", rejected: "x", seq: 1, serverStart: 2 });
     assert.deepEqual(wire, LINE);
@@ -84,7 +98,7 @@ describe("the diary's line", () => {
     assert.deepEqual(contract.rawIdCandidates({ ...LINE, id }), [raws.vera]);
     assert.deepEqual(contract.rawIdCandidates({ source: "estimated", titleId: "kitsu:1" }), [raws.estimated, "legacy:kitsu:1"]);
     assert.deepEqual(contract.rawIdCandidates({ source: "opinion", titleId: "tt0386676" }), [raws.opinion]);
-    assert.deepEqual(contract.rawIdCandidates({ deleted: true, source: "vera" }), []);
+    assert.deepEqual(contract.rawIdCandidates({ deletedAt: T, source: "vera" }), []);
   });
 
   test("a new opinion is always stamped later than the one it replaces", () => {
@@ -100,7 +114,7 @@ describe("the diary's line", () => {
       [700, 200, 2000, 200, 300, 2000, 20, 1000],
     );
     assert.deepEqual([n.QUOTA_BYTES, n.PUBLIC_QUOTA_BYTES], [20 * 1024 * 1024, 5 * 1024 * 1024]);
-    assert.deepEqual([n.META_AT_ONCE, n.META_PER_MINUTE, n.RECLASSIFY_PER_LAUNCH, n.TMDB_IDS_PER_LIST], [2, 30, 20, 50]);
+    assert.deepEqual([n.META_AT_ONCE, n.META_PER_MINUTE, n.RECLASSIFY_PER_LAUNCH], [2, 30, 20]);
   });
 });
 

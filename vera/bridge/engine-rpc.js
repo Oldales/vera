@@ -28,7 +28,6 @@ import { createEngineViews, loadable, projectAddonsSnapshot } from "./views.js";
       return out;
     },
     "phone.statsHistory": async (r, keep) => (r && Array.isArray(r.rows) ? Object.assign({}, r, { rows: await keep(r.rows) }) : r),
-    "phone.statsActorTitles": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
     "phone.statsDecadeTitles": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
   };
 
