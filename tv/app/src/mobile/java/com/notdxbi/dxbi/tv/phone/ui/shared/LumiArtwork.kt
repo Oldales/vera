@@ -12,6 +12,9 @@ import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.vector.PathParser
 import kotlin.math.roundToInt
 
+/** Stroke of the edge around a dark body and its ears, in artwork units. */
+internal const val LUMI_RIM = 1.4f
+
 /** Resting dome width, in dp. Ignore squash and stretch so the shadow stays steady during a hop. */
 internal fun lumiShadowAlpha(widthDp: Float): Int = when {
     widthDp < 96f -> 37   // 14.5%
@@ -28,21 +31,22 @@ internal class LumiArtwork(
     ivory: Int = VeraTokens.Ivory.toArgb(),
     amber: Int = VeraTokens.BrandAmber.toArgb(),
     ink: Int = VeraTokens.LumiEye.toArgb(),
-    outline: Int? = null,
     widthDp: Float = 136f,
     shadow: Int = 0x7B654F,
-    starCore: Int? = null,
+    rim: Int? = null,
     private val showWick: Boolean = true,
     closeUp: Boolean = false,
     bodySize: LumiBodySize = LumiBodySize.DEFAULT,
+    private val eyes: String = LumiCatalog.DEFAULT_EYE,
+    smile: String = LumiCatalog.DEFAULT_SMILE,
+    glasses: Boolean = false,
 ) {
     private val size = bodySize.cheeks
     private fun paint(argb: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = argb }
 
     private val body = paint(ivory)
-    private val rim = outline?.let { paint(it).apply { style = Paint.Style.STROKE; strokeWidth = 1.4f } }
     private val light = paint(amber)
-    private val core = starCore?.let { paint(it) }
+    private val edge = rim?.let { paint(it).apply { style = Paint.Style.STROKE; strokeWidth = LUMI_RIM } }
     private val dot = paint(ink)
     private val line = paint(ink).apply {
         style = Paint.Style.STROKE
@@ -58,37 +62,68 @@ internal class LumiArtwork(
             floatArrayOf(0f, 0.72f, 1f), Shader.TileMode.CLAMP,
         )
     }
-    private val warmth = RadialGradient(0f, 0f, 16f, 0x29E5A93C, 0x00E5A93C, Shader.TileMode.CLAMP)
+    private val warmth = RadialGradient(0f, 0f, 16f, (amber and 0xFFFFFF) or (0x29 shl 24), amber and 0xFFFFFF, Shader.TileMode.CLAMP)
     private val tip = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = warmth }
     private val tipPosition = Matrix()
     private val basePosition = Matrix()
     private val dome = Path()
     private val expression = Path()
+    private val mouth = when (smile) {
+        "cat" -> Mouth.Cat
+        "bean" -> Mouth.Bean
+        "tiny" -> Mouth.Tiny
+        else -> Mouth.Simple
+    }
+    // The cat curls stay between the lenses.
+    private val mouthWidth = if (mouth == Mouth.Cat && glasses) 0.88f else 1f
     private val star = PathParser().parsePathString(
         "M-1.9 -34 Q0 -40 1.9 -34 C7 -12 11 -8 31 -2 Q37 0 31 2 C11 8 7 12 1.9 34 " +
             "Q0 40 -1.9 34 C-7 12 -11 8 -31 2 Q-37 0 -31 -2 C-11 -8 -7 -12 -1.9 -34Z"
     ).toPath().asAndroidPath()
 
-    fun drawStar(canvas: Canvas) {
-        canvas.drawPath(star, light)
-        if (core != null) {
-            val save = canvas.save()
-            canvas.scale(0.46f, 0.56f)
-            canvas.drawPath(star, core)
-            canvas.restoreToCount(save)
-        }
+    /** Lines on the face, relative to the eyes: half width, inner handle, start, first handle, second handle, end, stroke. */
+    private enum class Mouth(
+        val rest: FloatArray, val happy: FloatArray, val settled: FloatArray, val worried: FloatArray, val frown: FloatArray,
+    ) {
+        Simple(
+            rest = floatArrayOf(8.2f, 4.428f, 6.4f, 14.3f, 14.4f, 5.65f, 4.25f),
+            happy = floatArrayOf(8.2f, 4.428f, 6.4f, 16.3f, 16.4f, 5.65f, 4.25f),
+            settled = floatArrayOf(6.5f, 3.1f, 7f, 12.3f, 12.3f, 7f, 4.25f),
+            worried = floatArrayOf(6.7f, 3.5f, 10.6f, 5.6f, 5.6f, 10.6f, 4.25f),
+            frown = floatArrayOf(8.2f, 2.733f, 11f, 5.667f, 5.667f, 11f, 4.25f),
+        ),
+        /** The guide's Catnap mouth: two curls that meet in the middle. Both handles share one height. */
+        Cat(
+            rest = floatArrayOf(10f, 6f, 6f, 12f, 12f, 6f, 3.7f),
+            happy = floatArrayOf(10f, 6f, 6f, 13.6f, 13.6f, 6f, 3.7f),
+            settled = floatArrayOf(9f, 5.4f, 6.6f, 10.8f, 10.8f, 6.6f, 3.7f),
+            worried = floatArrayOf(9f, 5.4f, 8.5f, 5f, 5f, 8.5f, 3.7f),
+            frown = floatArrayOf(9f, 5.4f, 8.5f, 4f, 4f, 8.5f, 3.7f),
+        ),
+        Bean(
+            rest = floatArrayOf(5f, 2.6f, 7f, 10f, 10f, 7f, 6.6f),
+            happy = floatArrayOf(5.5f, 3f, 6f, 10.8f, 10.8f, 6f, 9f),
+            settled = floatArrayOf(4.4f, 2.2f, 7.2f, 9.4f, 9.4f, 7.2f, 6.2f),
+            worried = floatArrayOf(4.6f, 2.4f, 10f, 7.2f, 7.2f, 10f, 6f),
+            frown = floatArrayOf(5f, 1.67f, 10.4f, 6.6f, 6.6f, 10.4f, 5.6f),
+        ),
+        Tiny(
+            rest = floatArrayOf(4.2f, 2.2f, 7.2f, 12.2f, 12.3f, 6.8f, 3.7f),
+            happy = floatArrayOf(5.5f, 2.9f, 6.8f, 14.2f, 14.3f, 6.4f, 3.7f),
+            settled = floatArrayOf(4.2f, 2f, 7.4f, 11f, 11f, 7.4f, 3.7f),
+            worried = floatArrayOf(4.2f, 2.2f, 10.2f, 6.6f, 6.6f, 10.2f, 3.7f),
+            frown = floatArrayOf(5f, 1.67f, 10.6f, 6f, 6f, 10.6f, 3.7f),
+        ),
     }
+
+    fun drawStar(canvas: Canvas) = canvas.drawPath(star, light)
 
     fun drawStar(canvas: Canvas, color: Int, alpha: Float) {
         val original = light.color
-        val coreAlpha = core?.alpha ?: 0
-        val opacity = alpha.coerceIn(0f, 1f)
         light.color = color
-        light.alpha = (light.alpha * opacity).roundToInt()
-        core?.alpha = (coreAlpha * opacity).roundToInt()
+        light.alpha = (light.alpha * alpha.coerceIn(0f, 1f)).roundToInt()
         drawStar(canvas)
         light.color = original
-        core?.alpha = coreAlpha
     }
 
     private fun Path.crown(x: Float, y: Float, flick: Float, visible: Boolean) {
@@ -128,7 +163,7 @@ internal class LumiArtwork(
             tip.alpha = (255f * tipAlpha.coerceAtMost(1f)).roundToInt()
             canvas.drawPath(dome, tip)
         }
-        rim?.let { canvas.drawPath(dome, it) }
+        edge?.let { canvas.drawPath(dome, it) }
     }
 
     /** Model sheet 11. Only launch blends from the system splash silhouette. */
@@ -195,17 +230,17 @@ internal class LumiArtwork(
         paintDome(canvas, x, y, tipAlpha)
     }
 
-    /** A dot compresses first, then its centre line bends into the rounded Delight lid. */
-    fun drawFlareFace(canvas: Canvas, pose: LumiFlarePose, drawEyes: Boolean, drawMouth: Boolean) {
-        drawSoftFace(canvas, pose.lids, pose.joy, pose.wonder, pose.cheeks, 0f, false, drawEyes, drawMouth)
-    }
-
+    /**
+     * The face, with its origin between the eyes. A dot compresses first, then its centre line bends into the
+     * rounded Delight lid. Cozy rests under an arched lid, lower on the outside: a flat or sagging edge looks bored.
+     * Smug wants that look: a flat, heavy lid that reaches past the eye. Both lids lift in wonder and hand over
+     * to the same arc.
+     */
     fun drawSoftFace(
         canvas: Canvas, lids: Float, joy: Float, wonder: Float, cheeks: Float, gazeX: Float,
-        frown: Boolean, drawEyes: Boolean, drawMouth: Boolean,
-        settled: Float = 0f, concern: Float = 0f, curious: Boolean = false,
+        frown: Boolean, settled: Float = 0f, concern: Float = 0f, curious: Boolean = false, showEyes: Boolean = true,
     ) {
-        if (drawEyes) for (side in -1..1 step 2) {
+        if (showEyes) for (side in -1..1 step 2) {
             val save = canvas.save()
             canvas.translate(25f * side, 0f)
             if (gazeX != 0f) canvas.scale(1f - gazeX * side * 0.055f, 1f)
@@ -224,6 +259,31 @@ internal class LumiArtwork(
             }
             if (lids <= 0.62f) {
                 val ry = 8.35f * (1f - lids) * (1f + 0.06f * wonder)
+                val closing = lids / 0.62f
+                if (eyes == "cozy") {
+                    val resting = (1f - maxOf(closing, wonder)).coerceAtLeast(0f)
+                    val y = -3f - 2f * closing - 12f * wonder
+                    val droop = 3f * resting
+                    val edge = 12f * side
+                    expression.apply {
+                        rewind()
+                        moveTo(-edge, y)
+                        quadTo(0f, y + droop / 2f - 4f * resting, edge, y + droop)
+                        lineTo(edge, 12f)
+                        lineTo(-edge, 12f)
+                        close()
+                    }
+                    canvas.clipPath(expression)
+                } else if (eyes == "smug") {
+                    // The lid shrinks into the dot as it lifts or closes, so both ends are the plain dot.
+                    // Flare holds its surprise at 0.76, so the lid is gone by 0.7.
+                    val lifted = maxOf(closing, wonder / 0.7f).coerceAtMost(1f)
+                    val y = lerpF(-1.6f, -5.5f * (1f - closing), lifted)
+                    val reach = lerpF(9.2f, 2.5f, lifted)
+                    line.strokeWidth = 4f
+                    canvas.drawLine(-reach, y, reach, y, line)
+                    canvas.clipRect(-13f, y - 4f * lifted, 13f, 13f)
+                }
                 canvas.drawOval(-8.35f, -ry, 8.35f, ry, dot)
             } else {
                 val u = (lids - 0.62f) / 0.38f
@@ -241,96 +301,30 @@ internal class LumiArtwork(
             }
             canvas.restoreToCount(save)
         }
-        if (!drawMouth) return
-        if (frown) {
-            expression.rewind()
-            expression.moveTo(-8.2f, 11f)
-            expression.quadTo(0f, 3f, 8.2f, 11f)
-            line.strokeWidth = 4.25f
-            canvas.drawPath(expression, line)
-            return
-        }
-        if (concern > 0f || settled > 0f) {
-            // Keep a single smile stroke as the cheeks relax or the corners turn down.
-            fun point(start: Float, rest: Float, worried: Float) =
-                lerpF(lerpF(start, rest, settled), worried, concern)
-            val rx = point(8.2f, 6.5f, 6.7f)
-            val cx = point(4.428f, 3.1f, 3.5f)
-            expression.rewind()
-            expression.moveTo(-rx, point(6.4f, 7f, 10.6f))
-            expression.cubicTo(
-                -cx, point(14.3f + 2f * joy, 12.3f, 5.6f),
-                cx, point(14.4f + 2f * joy, 12.3f, 5.6f),
-                rx, point(5.65f, 7f, 10.6f),
-            )
-            line.strokeWidth = 4.25f
-            canvas.drawPath(expression, line)
-            return
-        }
-        // Uncurl the smile into one round cap, keeping a single opaque stroke throughout.
-        val curl = (1f - wonder / 0.68f).coerceAtLeast(0f)
+        // Keep a single stroke as the cheeks relax or the corners turn down.
+        fun point(i: Int): Float = if (frown) mouth.frown[i] else
+            lerpF(lerpF(lerpF(mouth.rest[i], mouth.happy[i], joy), mouth.settled[i], settled), mouth.worried[i], concern)
+        // Wonder uncurls the mouth into one round cap. A settled or worried mouth stays a line.
+        val gasp = if (frown || settled > 0f || concern > 0f) 0f else wonder
+        val curl = (1f - gasp / 0.68f).coerceAtLeast(0f)
         val flat = 1f - curl * curl
-        val open = smoothstep((wonder - 0.17f) / 0.83f)
-        val rx = lerpF(8.2f, 0.005f, wonder)
-        val cx = lerpF(4.428f, 0.005f, wonder)
-        val smile = 2f * joy
+        val open = smoothstep((gasp - 0.17f) / 0.83f)
+        val rx = lerpF(point(0) * mouthWidth, 0.005f, gasp)
+        val cx = lerpF(point(1) * mouthWidth, 0.005f, gasp)
+        val start = lerpF(point(2), 7.8f, flat)
+        val first = lerpF(point(3), 7.8f, flat)
         expression.rewind()
-        expression.moveTo(-rx, lerpF(6.4f, 7.8f, flat))
-        expression.cubicTo(
-            -cx, lerpF(14.3f + smile, 7.8f, flat),
-            cx, lerpF(14.4f + smile, 7.8f, flat),
-            rx, lerpF(5.65f, 7.8f, flat),
-        )
+        expression.moveTo(-rx, start)
+        if (mouth == Mouth.Cat) {
+            expression.quadTo(-cx, first, 0f, start)
+            expression.quadTo(cx, first, rx, start)
+        } else {
+            expression.cubicTo(-cx, first, cx, lerpF(point(4), 7.8f, flat), rx, lerpF(point(5), 7.8f, flat))
+        }
         val save = canvas.save()
         canvas.scale(1f, lerpF(1f, if (curious) 3.15f / 2.95f else 5.15f / 3.9f, open), 0f, 7.8f)
-        line.strokeWidth = lerpF(4.25f, if (curious) 5.9f else 7.8f, open)
+        line.strokeWidth = lerpF(point(6), if (curious) 5.9f else 7.8f, open)
         canvas.drawPath(expression, line)
         canvas.restoreToCount(save)
-    }
-
-    /** Origin halfway between the eyes. Callers translate the whole face to follow the star. */
-    fun drawFace(
-        canvas: Canvas, lids: Float = 0f, joy: Float = 0f, wonder: Float = 0f, gazeX: Float = 0f,
-        frown: Boolean = false, drawEyes: Boolean = true, drawMouth: Boolean = true,
-    ) {
-        val open = 1f - lids
-        if (drawEyes) for (side in -1..1 step 2) {
-            val x = side * 25f
-            val width = 1f - gazeX * side * 0.055f
-            if (open > 0.17f) {
-                val rx = 8.35f * width
-                val ry = 8.35f * open * (1f + 0.06f * wonder)
-                canvas.drawOval(x - rx, -ry, x + rx, ry, dot)
-            } else {
-                expression.rewind()
-                expression.moveTo(x - 7.6f * width, 1f)
-                expression.quadTo(x, -2.5f - joy * 5f, x + 7.6f * width, 1f)
-                line.strokeWidth = 3.9f
-                canvas.drawPath(expression, line)
-            }
-        }
-        if (!drawMouth) return
-        val rx = 8.2f - 6.5f * wonder
-        expression.rewind()
-        if (frown) {
-            expression.moveTo(-rx, 11f)
-            expression.quadTo(0f, 3f, rx, 11f)
-        } else {
-            expression.moveTo(-rx, 6.4f)
-            expression.cubicTo(
-                -rx * 0.54f, 14.3f - 5.5f * wonder + 2f * joy,
-                rx * 0.54f, 14.4f - 5.6f * wonder + 2f * joy,
-                rx, 6.4f - 0.75f * (1f - wonder),
-            )
-        }
-        line.strokeWidth = 4.25f
-        canvas.drawPath(expression, line)
-        if (wonder > 0.65f) {
-            val q = ((wonder - 0.65f) / 0.3f).coerceAtMost(1f)
-            val alpha = dot.alpha
-            dot.alpha = (alpha * q * q * (3f - 2f * q)).roundToInt()
-            canvas.drawOval(-3.45f, 3.25f, 3.45f, 12.25f, dot)
-            dot.alpha = alpha
-        }
     }
 }

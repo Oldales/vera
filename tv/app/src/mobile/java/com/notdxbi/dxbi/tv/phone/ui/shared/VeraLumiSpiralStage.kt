@@ -14,13 +14,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -430,33 +427,7 @@ fun VeraLumiSpiralStage(
                         val eyeR = art.eyeRadius
                         val leftEyeC = Offset(cx - art.eyeOffset, art.eyeY)
                         val rightEyeC = Offset(cx + art.eyeOffset, art.eyeY)
-                        val leftEyeClip = Path().apply { addOval(Rect(leftEyeC, eyeR)) }
-                        val rightEyeClip = Path().apply { addOval(Rect(rightEyeC, eyeR)) }
-                        val happyLeftArc = Path().apply {
-                            val r = 23f * u
-                            moveTo(leftEyeC.x - r, leftEyeC.y + r * 0.24f)
-                            cubicTo(leftEyeC.x - r * 0.45f, leftEyeC.y - r * 0.62f, leftEyeC.x + r * 0.45f, leftEyeC.y - r * 0.62f, leftEyeC.x + r, leftEyeC.y + r * 0.24f)
-                        }
-                        val happyRightArc = Path().apply {
-                            val r = 23f * u
-                            moveTo(rightEyeC.x - r, rightEyeC.y + r * 0.24f)
-                            cubicTo(rightEyeC.x - r * 0.45f, rightEyeC.y - r * 0.62f, rightEyeC.x + r * 0.45f, rightEyeC.y - r * 0.62f, rightEyeC.x + r, rightEyeC.y + r * 0.24f)
-                        }
-                        val mCx = cx
-                        val mCy = art.mouthY
-                        val mouthIrritated = Path().apply {
-                            moveTo(mCx - 20f * u, mCy + 6f * u)
-                            cubicTo(mCx - 10f * u, mCy - 4f * u, mCx - 4f * u, mCy + 6f * u, mCx, mCy + 2f * u)
-                            cubicTo(mCx + 4f * u, mCy + 6f * u, mCx + 10f * u, mCy - 4f * u, mCx + 20f * u, mCy + 6f * u)
-                        }
-                        val mouthSad = Path().apply {
-                            moveTo(mCx - 17f * u, mCy + 11f * u)
-                            quadraticTo(mCx, mCy - 2f * u, mCx + 17f * u, mCy + 11f * u)
-                        }
-
                         val scratchPath = Path()
-                        val happyStroke = Stroke(width = (9.0f * u).coerceAtLeast(2.6f), cap = StrokeCap.Round)
-                        val mouthStroke = Stroke(width = (6.0f * u).coerceAtLeast(2.0f), cap = StrokeCap.Round, join = StrokeJoin.Round)
                         val lidStrokeW = (6.8f * u).coerceAtLeast(2.2f)
                         val angerStrokeW = (4.2f * u).coerceAtLeast(1.6f)
                         val gloomStrokeW = (4.4f * u).coerceAtLeast(1.7f)
@@ -570,27 +541,6 @@ fun VeraLumiSpiralStage(
                                                     drawContext.canvas.nativeCanvas, pose.cheeks, lids, joy, pose.wonder * (1f - joy),
                                                     gazeX, frown = moody,
                                                 )
-                                                if (!art.dotEyes) {
-                                                    if (happy || lids > 0.95f) {
-                                                        drawPath(happyLeftArc, color = bodyPreset.eyeInk, style = happyStroke)
-                                                        drawPath(happyRightArc, color = bodyPreset.eyeInk, style = happyStroke)
-                                                    } else {
-                                                        val lookX = gazeX * 11f * u
-                                                        val lookY = gazeY * 8.5f * u
-                                                        drawLumiModularEye(
-                                                            eyeId = appearance.eyeId, body = bodyPreset, center = leftEyeC, radius = eyeR,
-                                                            eyeClip = leftEyeClip, moodClip = null, lookX = lookX, lookY = lookY,
-                                                            lidProgress = lids, glisten = react == LumiStageReaction.Sad, beamAlpha = beamAlpha, u = u,
-                                                            lidStrokeW = lidStrokeW, scratch = scratchPath, overheadRim = false,
-                                                        )
-                                                        drawLumiModularEye(
-                                                            eyeId = appearance.eyeId, body = bodyPreset, center = rightEyeC, radius = eyeR,
-                                                            eyeClip = rightEyeClip, moodClip = null, lookX = lookX, lookY = lookY,
-                                                            lidProgress = lids, glisten = react == LumiStageReaction.Sad, beamAlpha = beamAlpha, u = u,
-                                                            lidStrokeW = lidStrokeW, scratch = scratchPath, overheadRim = false,
-                                                        )
-                                                    }
-                                                }
                                                 if (moody) {
                                                     // Brows: \ / when irritated, / \ when sad.
                                                     val r = eyeR.coerceAtLeast(12f * u)
@@ -612,13 +562,6 @@ fun VeraLumiSpiralStage(
                                                 }
                                                 if (appearance.hasGlasses) {
                                                     art.drawGlasses(drawContext.canvas.nativeCanvas)
-                                                }
-                                                if (!art.simpleSmile) {
-                                                    when (react) {
-                                                        LumiStageReaction.Irritated -> drawPath(mouthIrritated, color = bodyPreset.mouthInk, style = mouthStroke)
-                                                        LumiStageReaction.Sad -> drawPath(mouthSad, color = bodyPreset.mouthInk, style = mouthStroke)
-                                                        else -> art.drawSmile(drawContext.canvas.nativeCanvas, happy || joy > 0.5f)
-                                                    }
                                                 }
                                                 if (propReact == LumiStageReaction.Sad && propAlpha > 0.02f) {
                                                     val re = physics.reactionElapsed

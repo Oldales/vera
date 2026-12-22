@@ -39,10 +39,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 enum class LumiMood { Idle, Welcome, Empty, Loading, Error, Party, Kids }
 
 // Connection failures use a muted dome and dim glint, even on a saved look.
-// Elsewhere, a chosen flame replaces the app accent until the Error mood takes over.
+// Elsewhere, a chosen star replaces the app accent until the Error mood takes over.
 internal fun LumiAppearance.markBody(tint: Color, ink: Color): LumiBodyPreset = when {
-    tint != VeraTokens.Ivory -> LumiCatalog.BODIES.first().copy(swatch = tint, crown = tint, eyeInk = ink, mouthInk = ink)
-    ink != VeraTokens.LumiEye -> body.copy(eyeInk = ink, mouthInk = ink)
+    tint != VeraTokens.Ivory -> LumiCatalog.BODIES.first().copy(swatch = tint, eyeInk = ink)
+    ink != VeraTokens.LumiEye -> body.copy(eyeInk = ink)
     else -> body
 }
 
@@ -230,7 +230,7 @@ fun LumiMark(
                 val glint = look.markGlint(mood, tint, glintTint)
                 val art = LumiPortrait(look, 136f * unit / density, body, glint)
                 val ink = body.eyeInk
-                val sparks = glint ?: look.flame.outer
+                val sparks = glint ?: look.flame.swatch
                 val scratchStar = Path()
                 val comboMouth = Path().apply {
                     moveTo(-12f, 3f)

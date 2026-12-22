@@ -4,6 +4,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
+## Unreleased
+
+- **Lumi colours, eyes and smiles (Android phone and tablet):** Replaced the first Lumi options with the character guide's.
+  Bodies are now Porcelain, Pink, Peach, Honey, Sage, Mint, Sky, Periwinkle and Charcoal; star colours are Tungsten,
+  Coral, Rose, Tangerine, Lemon and Blue. The Cat smile uses the Catnap mouth, and Cozy eyes, Soft bean and Tiny were redrawn to match.
+  New Smug eyes bring back the flat, heavy lid of the first Cozy. The Flame tab is now called Star. Starry, Button and
+  Sparkle eyes and the Adventure smile are gone. Saved looks open with the closest option left.
+
 ## 2.38.623
 
 - **Android update reliability & post-update handoff (phone and tablet):** Fixed the automatic update cooldown timestamp bug (and shortened Vera Beta cold-start checks to 2 minutes, warm resumes to 5 minutes, with paginated beta release scanning), added a persistent update indicator dot on the **Profile** tab and **Update** badge on **Check for updates**, prevented the update sheet from colliding with **Who's watching?**, and added post-update notification/relaunch handoff (requesting notification permission once when updating on Android 13+) plus a one-shot `"Updated to Vera …"` confirmation and APK cache cleanup on first launch after updating.

@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.phone.ui.shared
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import kotlin.math.PI
 import kotlin.math.cos
@@ -82,9 +83,8 @@ internal class LumiPeek(
 internal class LumiPeekSpark(look: LumiAppearance) {
     private val shape = Path()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val amber = look.flameId == LumiCatalog.DEFAULT_FLAME
-    private val outer = look.flame.outer.toArgb()
-    private val core = look.flame.core.toArgb()
+    private val star = look.flame.swatch.toArgb()
+    private val glow = if (look.flameId == LumiCatalog.DEFAULT_FLAME) Color(0xFFFFD881).toArgb() else look.flame.pale.toArgb()
 
     fun draw(canvas: Canvas, open: Float, alpha: Float) {
         fun mix(a: Float, b: Float) = lerpF(a, b, open)
@@ -111,18 +111,9 @@ internal class LumiPeekSpark(look: LumiAppearance) {
             cubicTo(-x2, -y2, -x1, -y1, -dx, -a)
             close()
         }
-        paint.color = if (amber) android.graphics.Color.rgb(
-            mix(255f, 229f).toInt(), mix(216f, 169f).toInt(), mix(129f, 60f).toInt(),
-        ) else outer
+        fun tone(shift: Int) = mix((glow shr shift and 0xFF).toFloat(), (star shr shift and 0xFF).toFloat()).toInt()
+        paint.color = android.graphics.Color.rgb(tone(16), tone(8), tone(0))
         paint.alpha = (255f * alpha).toInt()
         canvas.drawPath(shape, paint)
-        if (!amber) {
-            val save = canvas.save()
-            canvas.scale(0.46f, 0.56f)
-            paint.color = core
-            paint.alpha = (255f * alpha).toInt()
-            canvas.drawPath(shape, paint)
-            canvas.restoreToCount(save)
-        }
     }
 }
