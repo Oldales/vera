@@ -1,8 +1,9 @@
 package com.notdxbi.dxbi.tv.phone
 
 import android.content.Context
-import com.notdxbi.dxbi.tv.Cast
-import com.notdxbi.dxbi.tv.Phone
+import com.notdxbi.dxbi.tv.DevicePlatform
+import com.notdxbi.dxbi.tv.PlayTarget
+import com.notdxbi.dxbi.tv.PlaybackBus
 import com.notdxbi.dxbi.tv.diagnostics.VeraHostMoveNotice
 import com.notdxbi.dxbi.tv.phone.net.AddonBundle
 import com.notdxbi.dxbi.tv.phone.net.RulesSnapshot
@@ -14,7 +15,6 @@ import com.notdxbi.dxbi.tv.phone.net.VeraTmdbClient
 import com.notdxbi.dxbi.tv.phone.net.parseAddonBundle
 import com.notdxbi.dxbi.tv.phone.net.sanitizeAddonName
 import com.notdxbi.dxbi.tv.phone.net.titleState
-import com.notdxbi.dxbi.tv.phone.ui.home.veraMoodRowsSoFar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -210,18 +210,18 @@ class Stremio(
          * back to built-in) and refuse download targets (`null`).
          */
         internal fun resolvePlaybackDestination(
-            target: Phone.Target,
+            target: PlayTarget,
             isKids: Boolean,
             torrent: Boolean,
             castConnected: Boolean,
             playInOtherApp: Boolean,
-        ): Phone.Target? {
-            if (isKids && target == Phone.Target.Download) return null
-            if (isKids && target == Phone.Target.External) return Phone.Target.Player
+        ): PlayTarget? {
+            if (isKids && target == PlayTarget.Download) return null
+            if (isKids && target == PlayTarget.External) return PlayTarget.Player
             return when {
-                target != Phone.Target.Player -> target
-                !torrent && castConnected -> Phone.Target.Cast
-                playInOtherApp && !isKids -> Phone.Target.External
+                target != PlayTarget.Player -> target
+                !torrent && castConnected -> PlayTarget.Cast
+                playInOtherApp && !isKids -> PlayTarget.External
                 else -> target
             }
         }
@@ -346,7 +346,7 @@ class Stremio(
                 }
                 AccountTransition.UpgradeKey -> {
                     veraLastAccount = next
-                    com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.noteAccount(app, next.key)
+                    DevicePlatform.noteAccount(app, next.key)
                 }
                 AccountTransition.SignedOut -> {
                     veraClearAccountState(signingOut = true)
@@ -365,7 +365,7 @@ class Stremio(
                     veraLastAccount = next
                     if (switchingAccounts) {
                         veraClearAccountState(signingOut = false)
-                        com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.noteAccount(app, next.key)
+                        DevicePlatform.noteAccount(app, next.key)
                         ctxState.value?.takeIf { it.optBoolean("signedIn") }?.let { c ->
                             val s = c.optJSONObject("settings")
                             com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.fromStremio(
@@ -1359,7 +1359,7 @@ class Stremio(
      * player, another app, on a Chromecast (where Play goes anyway while one is connected) or as a download
      */
     // ([veraEarly], REV 143: Just press Play started this one without waiting for slower addons, for the problem log)
-    fun play(option: StreamOption, target: Phone.Target = Phone.Target.Player, veraManual: Boolean = false, fromStart: Boolean = false,
+    fun play(option: StreamOption, target: PlayTarget = PlayTarget.Player, veraManual: Boolean = false, fromStart: Boolean = false,
              veraEarly: Boolean = false) = scope.launch(Dispatchers.Main.immediate) {
         val requestViewer = viewer.value?.id
         val isKids = viewer.value?.kids == true
@@ -1367,7 +1367,7 @@ class Stremio(
             target = target,
             isKids = isKids,
             torrent = option.torrent,
-            castConnected = Cast.connected(app),
+            castConnected = DevicePlatform.castConnected(app),
             playInOtherApp = playInOtherApp.value,
         )
         if (destination == null) {
@@ -1379,7 +1379,7 @@ class Stremio(
         val veraOpen = com.notdxbi.dxbi.tv.PlaybackBus.player?.takeIf { !it.isClosing }
         // a torrent to download: dx.bi's torrent engine fetches it, no player (or streaming server) needed
         // (Vera: and any download while a player is open, picked from the addons the same way)
-        if (destination == Phone.Target.Download && (option.torrent || veraOpen != null)) {
+        if (destination == PlayTarget.Download && (option.torrent || veraOpen != null)) {
             val answer = runCatching {
                 engine.call("dx", JSONObject().put("method", "phone.downloadOption").put("viewer", requestViewer)
                     .put("args", JSONArray().put(option.index).put(option.veraWant())), 60_000) as? JSONObject
@@ -1387,16 +1387,16 @@ class Stremio(
             currentCoroutineContext().ensureActive()
             if (requestViewer != viewer.value?.id) return@launch
             val stream = answer?.optJSONObject("stream")
-            if (stream != null) com.notdxbi.dxbi.tv.Downloads.add(app, stream.toString())
-            else com.notdxbi.dxbi.tv.Downloads.toast(app, answer?.optString("error")?.ifEmpty { null } ?: "Couldn't download that one. Try again.", long = true)
+            if (stream != null) DevicePlatform.addDownload(app, stream.toString())
+            else DevicePlatform.downloadFailed(app, answer?.optString("error")?.ifEmpty { null } ?: "Couldn't download that one. Try again.")
             return@launch
         }
         val request = playbackRequest.incrementAndGet()
         // Save progress while the page still owns the old player route. The bridge retires it when the replacement arrives.
-        if (destination == Phone.Target.Cast || destination == Phone.Target.External) veraOpen?.reportBeforeHandoff()
+        if (destination == PlayTarget.Cast || destination == PlayTarget.External) veraOpen?.reportBeforeHandoff()
         // Vera: the screen between Play and the player says what's starting while its link is checked;
         // Back there calls it off
-        val veraToPlayer = destination == Phone.Target.Player
+        val veraToPlayer = destination == PlayTarget.Player
         val veraToken = if (veraToPlayer) {
             val activeTitle = details.value?.title
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.begin(
@@ -1412,7 +1412,7 @@ class Stremio(
         // plays it only for a viewer with 18+ on now. AdultSafetySpec.lean nativeLink)
         val answer = VeraPlayAnswer.read(dx("phone.play", option.index, veraManual, option.veraWant(), veraToken, veraEarly, veraViewer = requestViewer))
         if (request != playbackRequest.get() || viewer.value?.id != requestViewer) {
-            Phone.clearStartingNext(veraToken)
+            PlaybackBus.dismissCover(veraToken)
             return@launch
         }
         if (veraToPlayer && !com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.isCurrent(veraToken)) {
@@ -1422,7 +1422,7 @@ class Stremio(
         }
         val link = VeraPlayAnswer.nativeLink(veraAdultOn(requestViewer), option.play, answer)
         if (link == null) {
-            Phone.clearStartingNext(veraToken)
+            PlaybackBus.dismissCover(veraToken)
             if (veraToPlayer && com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.isCurrent(veraToken)) com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.end()
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(app, VeraPlayAnswer.messageOf(answer))
             return@launch
@@ -1430,7 +1430,7 @@ class Stremio(
         if (veraToPlayer) com.notdxbi.dxbi.tv.playback.VeraPlayTiming.linked() // (REV 104)
         if (ask("play", JSONObject().put("link", link).put("fromStart", fromStart)
                 .put("nextToken", veraToken).put("target", destination.name).put("viewer", requestViewer)) != true && veraToPlayer) {
-            Phone.clearStartingNext(veraToken)
+            PlaybackBus.dismissCover(veraToken)
         }
     }
 
@@ -1443,7 +1443,7 @@ class Stremio(
     /**
      * The stream to download for one film or episode in a quality ("best", "2160", "1080", "720",
      * "small"): dx.bi picks it from the addons (checking its link is really ready), with subtitles.
-     * The details for [com.notdxbi.dxbi.tv.Downloads.add], or why there's none.
+     * The details for [DevicePlatform.addDownload], or why there's none.
      */
     suspend fun downloadStream(type: String, metaId: String, videoId: String, quality: String): Result<JSONObject> = runCatching {
         if (viewer.value?.kids == true) error("Downloads aren't available on a kids profile.")
@@ -1457,10 +1457,7 @@ class Stremio(
     private val localResumeFallback = kotlinx.coroutines.flow.MutableSharedFlow<ResumeFallback>(extraBufferCapacity = 4)
 
     fun veraResume(c: Continue): Boolean {
-        if (!Cast.connected(app)) com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.of(c.title.id, c.videoId)?.let {
-            com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.play(app, it)
-            return true
-        }
+        if (!DevicePlatform.castConnected(app) && DevicePlatform.playSaved(app, c.title.id, c.videoId)) return true
         if (!canResumeDirectly() || !(c.progress > 0f && c.progress < 0.9f)) return false
         val link = c.veraPlay?.takeIf { it.startsWith("#/player/") }
         if (link == null && c.videoId == null) return false
@@ -1477,7 +1474,7 @@ class Stremio(
     }
 
     fun canResumeDirectly(): Boolean =
-        viewer.value?.id != null && !Cast.connected(app) && !playInOtherApp.value &&
+        viewer.value?.id != null && !DevicePlatform.castConnected(app) && !playInOtherApp.value &&
             com.notdxbi.dxbi.tv.playback.VeraGestures.on(app, "resumeSame")
 
     fun justPressPlay(): Boolean {
@@ -1513,7 +1510,7 @@ class Stremio(
             )
         } finally {
             detailResumes.decrementAndGet()
-            if (token != 0 && !launched && starting.isCurrent(token)) Phone.clearStartingNext(token)
+            if (token != 0 && !launched && starting.isCurrent(token)) PlaybackBus.dismissCover(token)
         }
     }
 
@@ -1529,7 +1526,7 @@ class Stremio(
     }
 
     private fun resumeDirectly(title: Title, videoId: String?, token: Int, playerLink: String? = null) {
-        val requestViewer = viewer.value?.id ?: run { Phone.clearStartingNext(token); return }
+        val requestViewer = viewer.value?.id ?: run { PlaybackBus.dismissCover(token); return }
         val request = playbackRequest.incrementAndGet()
         val starting = com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting
         fun current(): Boolean = request == playbackRequest.get() && requestViewer == viewer.value?.id &&
@@ -1537,14 +1534,14 @@ class Stremio(
 
         scope.launch(Dispatchers.Main.immediate) {
             if (!current()) {
-                if (starting.isCurrent(token)) Phone.clearStartingNext(token)
+                if (starting.isCurrent(token)) PlaybackBus.dismissCover(token)
                 return@launch
             }
             // (given up after VERA_DETAIL_LOOKUP_MS, as on the title page: the page can hold a call ~15 s while a
             // profile switch settles; no answer isn't "no record", so Stremio's own link doesn't stand in for it)
             val saved = videoId?.let { veraHomeSavedRoute { dx("phone.veraLastLink", it, veraViewer = requestViewer) } } ?: VeraSavedRoute.NONE
             if (!current()) {
-                if (starting.isCurrent(token)) Phone.clearStartingNext(token)
+                if (starting.isCurrent(token)) PlaybackBus.dismissCover(token)
                 return@launch
             }
             // (a route Vera held back on purpose, failed or too old, or a lookup that never answered: never Stremio's
@@ -1564,12 +1561,12 @@ class Stremio(
                 else -> "refused"
             }}")
             if (!current()) {
-                if (starting.isCurrent(token)) Phone.clearStartingNext(token)
+                if (starting.isCurrent(token)) PlaybackBus.dismissCover(token)
             } else if (veraResumeFallsBack(resumeRoutes, requestViewer, videoId ?: title.id, link, answer)) {
                 localResumeFallback.emit(ResumeFallback(title, token, videoId, requestViewer))
             } else if (answer?.superseded == true && starting.isCurrent(token)) {
                 // (the page moved on first: nothing will take this cover down, and the route stays usable)
-                Phone.clearStartingNext(token)
+                PlaybackBus.dismissCover(token)
             }
         }
     }
@@ -2371,7 +2368,7 @@ class Stremio(
             veraStartupProfiles.value = profiles
             veraStartupFresh.value = true
         }
-        com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.noteProfiles(app, profiles, fresh = true)
+        DevicePlatform.noteProfiles(app, profiles)
         // (kept for the next start, with the account they're for: the picker opens with them while the
         // engine starts. Not when no one is signed in, or the account changed while they were asked for.)
         val cur = AccountWatchState.from(account.value)
@@ -2817,4 +2814,11 @@ class Stremio(
             }
         }
     }
+}
+
+/** The mood rows while the page is still building them: each one's new titles, and the ones not built yet as they were */
+internal fun veraMoodRowsSoFar(shown: List<Stremio.VeraMoodRow>, built: List<Stremio.VeraMoodRow>): List<Stremio.VeraMoodRow> {
+    val new = built.associateBy { it.id }
+    val old = shown.mapTo(HashSet()) { it.id }
+    return shown.map { new[it.id] ?: it } + built.filter { it.id !in old }
 }

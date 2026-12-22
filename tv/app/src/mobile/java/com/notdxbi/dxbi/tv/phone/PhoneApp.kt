@@ -191,10 +191,6 @@ fun PhoneApp(engine: Engine) {
     }
 }
 
-/** Titles handed from one screen to the next, so details can show the art while it loads */
-private val previews = mutableMapOf<String, Title>()
-internal fun veraClearPreviews() { previews.clear() }
-
 /**
  * Opens a title's page. Vera: a double tap, or a tap while the page slides in, opens it once (the page
  * on top is already that title's); [replaceSame] replaces it instead, so a play=true page takes over.

@@ -82,6 +82,14 @@ object VeraAppIcon {
         return resolveActiveId(states)
     }
 
+    /** Settings' App logo: switches to [id] and shows it as chosen; false when the phone refused */
+    fun choose(context: Context, id: String): Boolean {
+        val resolved = resolveId(id)
+        if (!apply(context, resolved)) return false
+        VeraLook.appIcon.value = resolved
+        return true
+    }
+
     /**
      * Applies [transitionPlan] through [getState]/[setState]. If any update fails, logs via
      * [onError] and restores every component changed so far in reverse order.

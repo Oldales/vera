@@ -36,8 +36,8 @@ test("dxbi.plugin.js veraOnAccent chooses dark ink for Mono/Amber/Lime and white
 });
 
 test("Android phone UI uses VeraTokens.OnAccent / onColour on all Dx.Accent text and icon surfaces", () => {
-  const theme = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/Theme.kt");
-  const look = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraLook.kt");
+  const theme = read("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/Theme.kt");
+  const look = read("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraLook.kt");
   const home = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/HomeScreen.kt");
   const profile = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/ProfileScreen.kt");
   const picker = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/StreamPicker.kt");
@@ -61,14 +61,14 @@ test("Android phone UI uses VeraTokens.OnAccent / onColour on all Dx.Accent text
 });
 
 test("Dynamic Home poster accent and Accent billboard glow are wired cleanly and cycle-free", () => {
-  const theme = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/Theme.kt");
-  const look = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraLook.kt");
+  const theme = read("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/Theme.kt");
+  const look = read("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraLook.kt");
   const billboard = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraBillboard.kt");
   const settings = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettings.kt") + "\n" + read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt");
   const settingsSheets = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsSheets.kt");
   const settingsComponents = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsComponents.kt");
   const who = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraProfileEditor.kt");
-  const stremio = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt");
+  const stremio = read("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt");
   const plugin = read("../../../dxbi.plugin.js");
 
   // Non-circular BaseAccent vs Accent (AccentThemeSpec.lean)
@@ -160,8 +160,8 @@ test("amberAccentReset preserves deliberate crimson as red (Warm Vermilion) whil
   assert.deepEqual(fromBlue.savedCalls, []);
 });
 
-test("Android mobile source uses VeraUiIcons exclusively with zero Material icon definitions or references", () => {
-  const mobileRoot = fileURLToPath(new URL("../../../tv/app/src/mobile/java", import.meta.url));
+test("Android source uses VeraUiIcons exclusively with zero Material icon definitions or references", () => {
+  const sources = fileURLToPath(new URL("../../../tv/app/src", import.meta.url));
   const hits = [];
   function walk(dir) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -170,12 +170,12 @@ test("Android mobile source uses VeraUiIcons exclusively with zero Material icon
       else if (entry.name.endsWith(".kt")) {
         const src = fs.readFileSync(full, "utf8");
         if (/\bandroidx\.compose\.material\.icons\b|\bIcons\.(Filled|Outlined|Rounded|Sharp|TwoTone|AutoMirrored)\b/.test(src)) {
-          hits.push(path.relative(mobileRoot, full));
+          hits.push(path.relative(sources, full));
         }
       }
     }
   }
-  walk(mobileRoot);
+  for (const flavor of ["main", "mobile", "tv"]) walk(path.join(sources, flavor, "java"));
   assert.deepEqual(hits, [], `unexpected Material icon references in: ${hits.join(", ")}`);
   const gradle = read("../../../tv/app/build.gradle.kts");
   assert.doesNotMatch(gradle, /material-icons-core/);

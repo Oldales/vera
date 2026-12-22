@@ -2,7 +2,7 @@ package com.notdxbi.dxbi.tv.phone.ui
 
 import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.Title
-import com.notdxbi.dxbi.tv.phone.ui.home.veraMoodRowsSoFar
+import com.notdxbi.dxbi.tv.phone.veraMoodRowsSoFar
 import com.notdxbi.dxbi.tv.phone.ui.home.veraReorderHome
 import com.notdxbi.dxbi.tv.phone.ui.home.veraSettleHome
 import org.json.JSONObject

@@ -8,7 +8,7 @@ import { veraIsMultiEp, veraOnlyThisEpisode, veraStreamMatchesVideo } from "../.
 import { createStreamPipeline } from "../../picker/index.js";
 import { AI_MODULES, moduleScript } from "../../module-script.mjs";
 import { createAccountSession } from "../../sync/session.js";
-import { withAccountGlobals } from "../repo.mjs";
+import { androidKtPath, withAccountGlobals } from "../repo.mjs";
 import { adultCtx, readyMeta } from "../adult-globals.mjs";
 
 const plugin = readFileSync(new URL("../../../dxbi.plugin.js", import.meta.url), "utf8");
@@ -17,7 +17,7 @@ const routeHealthSrc = () => between(plugin, "/* VERA:BEGIN vera/picker/route-he
 const streamCheckSrc = () => between(plugin, "/* VERA:BEGIN vera/picker/stream-check.js */", "/* VERA:END vera/picker/stream-check.js */");
 const pickerBundleSrc = () => `${episodesSrc()}\n${between(plugin, "  const FLAG_LANG =", "  const streamTools =")}`;
 const warmPipeline = (deps) => createStreamPipeline(deps).warmStreamChecks;
-const engine = readFileSync(new URL("../../../tv/app/src/mobile/assets/dxbi-engine.js", import.meta.url), "utf8");
+const engine = readFileSync(new URL("../../../tv/app/src/main/assets/dxbi-engine.js", import.meta.url), "utf8");
 const player = readFileSync(new URL("../../../tv/app/src/main/assets/dxbi-tv.js", import.meta.url), "utf8");
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const request = { link: "#/player/saved", type: "series", id: "tt1", videoId: "tt1:2:3", nextToken: 42, viewer: "B" };
@@ -1147,7 +1147,7 @@ test("veraLastLink says whether Vera holds a route back on purpose or has none (
 // (what Home does with the page's answer, or with none, is VeraResumeRoutesTest.kt's: veraHomeSavedRoute and
 // VeraResumeRoutes.choose run there. Only the wiring of the Android-bound resumeDirectly is read here)
 test("Home's Continue Watching asks through the timed lookup and chooses with its answer (M1, L4)", () => {
-  const stremio = readFileSync(new URL("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt", import.meta.url), "utf8");
+  const stremio = readFileSync(new URL("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt", import.meta.url), "utf8");
   const direct = between(stremio, "    private fun resumeDirectly(", "    private suspend fun savedResumeLink(");
   // (L13: which calls it makes, not how they're spelled; what they do runs in VeraResumeRoutesTest.kt)
   for (const call of ["veraHomeSavedRoute", "phone.veraLastLink", "resumeRoutes.choose("]) assert.ok(direct.includes(call), call);
@@ -1316,7 +1316,7 @@ test("the page's transient fallback reaches Kotlin, which then doesn't fail the 
   assert.equal("transient" in events[1].args, false);
   // (L13: what Kotlin does with it, forget for a transient one and fail otherwise, runs in VeraResumeRoutesTest.kt
   // (veraResumeFallbackSeen); only that the flag is read on both paths is checked here)
-  const stremio = readFileSync(new URL("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt", import.meta.url), "utf8");
+  const stremio = readFileSync(new URL("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt", import.meta.url), "utf8");
   assert.ok(stremio.includes('optBoolean("transient"') && stremio.includes("veraResumeFallbackSeen("));
   const bridge = readFileSync(new URL("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/Bridge.kt", import.meta.url), "utf8");
   assert.ok(/resumeFallbackEvent\([^)]*\btransient\b/.test(bridge), "the TV bridge passes the flag on");
@@ -1324,7 +1324,7 @@ test("the page's transient fallback reaches Kotlin, which then doesn't fail the 
 
 test("the title page's Play shows it's working while its saved route is looked up (L3)", () => {
   // (L13: which pieces are wired, not how each line is spelled; veraDetailResume's outcomes run in VeraResumeRoutesTest.kt)
-  const ui = (f) => readFileSync(new URL(`../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/${f}`, import.meta.url), "utf8");
+  const ui = (f) => readFileSync(androidKtPath(f), "utf8");
   const detail = ui("DetailScreen.kt");
   assert.ok((detail.match(/playBusy = resumeLookup\b/g) || []).length >= 4, "every film and series layout");
   const lookup = between(detail, "            resumeLookup = true", "            return\n");
@@ -1335,7 +1335,7 @@ test("the title page's Play shows it's working while its saved route is looked u
 });
 
 test("Back on the title page calls off a Play still looking up its saved route (M5)", () => {
-  const kt = (f) => readFileSync(new URL(`../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/${f}`, import.meta.url), "utf8");
+  const kt = (f) => readFileSync(androidKtPath(f), "utf8");
   const detail = kt("ui/DetailScreen.kt");
   // (the screen check goes to the resume; what it does with it runs in VeraResumeRoutesTest.kt)
   assert.ok(between(detail, "            resumeLookup = true", "            return\n").includes("tryVeraResumeFromDetail(title, target, isCurrent)"));
@@ -1926,7 +1926,7 @@ test("a cached AI \"bad\" verdict keeps a resumed stream from playing directly; 
 });
 
 test("the title page's direct resume uses Home's 90% rule, and the page's fallback is marked once, outside the flow's filter (M2, L10)", () => {
-  const kt = (f) => readFileSync(new URL(`../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/${f}`, import.meta.url), "utf8");
+  const kt = (f) => readFileSync(androidKtPath(f), "utf8");
   const detail = kt("ui/DetailScreen.kt");
   // (L13: the 90% rule itself runs in VeraResumeRoutesTest.kt; here only that the title page asks it)
   assert.ok(between(detail, "    fun start(videoId: String?", "    // the stream list for one episode").includes("veraCanDirectResume("));

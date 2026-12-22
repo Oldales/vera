@@ -5,11 +5,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { repoRoot } from "../repo.mjs";
+import { androidKtPath } from "../repo.mjs";
 
-const ui = join(repoRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui");
-const text = (file) => readFileSync(join(ui, file), "utf8").replace(/\r\n/g, "\n");
+const text = (file) => readFileSync(androidKtPath(file), "utf8").replace(/\r\n/g, "\n");
 
 test("Downloads' notices go through VeraNotice, wording kept", () => {
   const dl = text("DownloadUi.kt");

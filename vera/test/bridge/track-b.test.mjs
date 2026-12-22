@@ -56,7 +56,7 @@ test("Wave B2b: all 4 Vera hosts and smoke-test point at vera-web-cxg.pages.dev"
 test("Track B F-3 & W-3: dxbi-engine.js respects ctx.profile.addonsLoading and dxbi-tv.js sets __veraNativePlayer", () => {
   const tv = read("tv/app/src/main/assets/dxbi-tv.js");
   assert.match(tv, /window\.__veraNativePlayer = true;/);
-  const engine = read("tv/app/src/mobile/assets/dxbi-engine.js");
+  const engine = read("tv/app/src/main/assets/dxbi-engine.js");
   assert.ok(engine.includes('=== want) && !ctxState.profile?.addonsLoading;'));
   assert.ok(engine.includes('const settled = addonsSettled(ctxState, want);'));
 });

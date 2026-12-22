@@ -297,7 +297,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             s.key == "look.rating" -> VeraLook.setCombinedRating(v == true)
             s.key == "look.startScreen" -> (v as? String)?.let { VeraLook.setStartScreenStyle(it) }
             s.key == "look.appIcon" -> (v as? String)?.let { id ->
-                if (id != appIcon && !VeraLook.setAppIcon(context, id)) {
+                if (id != appIcon && !VeraAppIcon.choose(context, id)) {
                     VeraNotice.say(context, "Couldn't change the app logo.")
                 }
             }

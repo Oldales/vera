@@ -28,7 +28,7 @@ test("REV 180 (REV 155 review note #2): iOS HomeView Billboard respects accessib
 });
 
 test("REV 180 (Group 6 motion polish): Android VeraBillboard, VeraRatingBar, and VeraHoldMenu respect VeraCalm", () => {
-  const bb = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraLogoPick.kt");
+  const bb = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraLogoPick.kt");
   const bbIdx = bb.indexOf("label = \"logo\"");
   assert.ok(bbIdx > 0);
   assert.match(bb.slice(bbIdx - 220, bbIdx + 40), /val calm = VeraCalm\.current\(\)[\s\S]*?if \(calm\) .*snap\(\)/);

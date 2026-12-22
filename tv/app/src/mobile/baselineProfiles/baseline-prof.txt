@@ -3,6 +3,8 @@ HSPLcom/notdxbi/dxbi/tv/VeraApplication**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/diagnostics/VeraHttp**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/MainActivity**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/Phone**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/PlayTarget**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/DevicePlatform**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/phone/Engine**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/Downloads**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/PlayerActivity**;->**(**)**
@@ -12,8 +14,11 @@ HSPLcom/notdxbi/dxbi/tv/phone/ModelsKt**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/phone/Title**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/phone/Continue**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/phone/PhoneAppKt**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/VeraPreviewsKt**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/phone/ui/HomeScreenKt**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/phone/ui/ComponentsKt**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/TitleArtKt**;->**(**)**
+HSPLcom/notdxbi/dxbi/tv/phone/ui/VeraGridPosterKt**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/phone/ui/home/VeraBillboard**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/phone/ui/home/VeraLogoPick**;->**(**)**
 HSPLcom/notdxbi/dxbi/tv/phone/ui/shared/VeraBar**;->**(**)**

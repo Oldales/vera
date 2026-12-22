@@ -617,20 +617,6 @@ fun VeraSearch(
     }
 }
 
-/** Clears or patches in-memory Search grid and typed-filter caches on account switch or title mutations. */
-object VeraSearchMemory {
-    fun onTitleHidden(viewerId: String?, titleType: String, titleId: String, hidden: Boolean) {
-        SearchGridKept.onTitleHidden(viewerId, titleType, titleId, hidden)
-    }
-    fun onTitleWatched(viewerId: String?, titleType: String, titleId: String, watched: Boolean) {
-        SearchGridKept.onTitleWatched(viewerId, titleType, titleId, watched)
-    }
-    fun clear() {
-        SearchGridKept.clear()
-        SearchTypedKept.clear()
-    }
-}
-
 private val searchJsonSaver = Saver<JSONObject?, String>(
     save = { it?.toString() ?: "" },
     restore = { s -> if (s.isEmpty()) null else JSONObject(s) },

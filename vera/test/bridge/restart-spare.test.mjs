@@ -9,7 +9,7 @@ import { createPlaybackSession } from "../../bridge/playback-session.js";
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 const tvJs = read("tv/app/src/main/assets/dxbi-tv.js");
-const engineJs = read("tv/app/src/mobile/assets/dxbi-engine.js");
+const engineJs = read("tv/app/src/main/assets/dxbi-engine.js");
 
 function slice(src, start, end) {
   const s = src.indexOf(start);

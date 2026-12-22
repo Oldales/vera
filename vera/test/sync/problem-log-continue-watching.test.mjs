@@ -18,7 +18,7 @@ const root = (process.env.VERA_ANDROID_BUILD || _veraRepoRoot);
 describe("REV 67: the phone's problem log and Continue Watching", { skip: !root && "VERA_ANDROID_BUILD not set" }, () => {
   const read = path => readFileSync(resolve(root, "tv/app/src", path), "utf8");
   const page = () => read("main/assets/dxbi-tv.js");
-  const engine = () => read("mobile/assets/dxbi-engine.js");
+  const engine = () => read("main/assets/dxbi-engine.js");
   const crashLog = () => read("main/java/com/notdxbi/dxbi/tv/diagnostics/VeraCrashLog.kt");
   const plugin = () => readFileSync(resolve(root, "dxbi.plugin.js"), "utf8");
   const between = (text, from, to) => {

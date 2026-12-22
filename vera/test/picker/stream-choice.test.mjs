@@ -11,8 +11,8 @@ import { repoRoot } from "../repo.mjs";
 
 const source = readFileSync(join(repoRoot, "dxbi.plugin.js"), "utf8").replaceAll("\r\n", "\n");
 const tvPage = readFileSync(join(repoRoot, "tv/app/src/main/assets/dxbi-tv.js"), "utf8").replaceAll("\r\n", "\n");
-const engine = readFileSync(join(repoRoot, "tv/app/src/mobile/assets/dxbi-engine.js"), "utf8").replaceAll("\r\n", "\n");
-const stremioKt = readFileSync(join(repoRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), "utf8");
+const engine = readFileSync(join(repoRoot, "tv/app/src/main/assets/dxbi-engine.js"), "utf8").replaceAll("\r\n", "\n");
+const stremioKt = readFileSync(join(repoRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), "utf8");
 const detailKt = readFileSync(join(repoRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/DetailScreen.kt"), "utf8");
 
 // one method of api.phone, as text ("      name(args) {" to its closing "      },")

@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createCoreHub } from "../../bridge/core-hub.js";
 import { createEngineRpc } from "../../bridge/engine-rpc.js";
-import { androidRoot, repoRoot } from "../repo.mjs";
+import { androidKtPath, androidRoot, repoRoot } from "../repo.mjs";
 
 const src = (path) => readFileSync(resolve(androidRoot, "tv/app/src", path), "utf8");
 const plugin = () => readFileSync(resolve(repoRoot, "dxbi.plugin.js"), "utf8");
@@ -16,7 +16,7 @@ const between = (text, from, to) => {
   assert.ok(a >= 0 && b > a, `${from.trim()} … ${to.trim()}`);
   return text.slice(a, b);
 };
-const PHONE = "mobile/java/com/notdxbi/dxbi/tv/phone";
+const phone = (file) => readFileSync(androidKtPath(file), "utf8").replaceAll("\r\n", "\n");
 
 /** One of the plugin's phone API methods, as a function of (cloudSync, veraSearch) */
 function phoneMethod(name) {
@@ -96,7 +96,7 @@ describe("Stremio's account changes reach the plugin at once (C)", () => {
 });
 
 describe("Profile: kids sign-out and a guest's sign-in (B4, B5)", () => {
-  const profile = () => src(`${PHONE}/ui/ProfileScreen.kt`);
+  const profile = () => phone("ui/ProfileScreen.kt");
   test("Sign out goes through the parental PIN gate", () => {
     assert.match(profile(), /"Sign out", "The whole Stremio account, every profile"\) \{ veraGate \{ veraSignOut = true \} \}/);
   });
@@ -104,26 +104,26 @@ describe("Profile: kids sign-out and a guest's sign-in (B4, B5)", () => {
     const line = profile().split("\n").find((l) => l.includes('"Sign in", "Your library'));
     assert.ok(line.includes("stremio.guestSignIn()"), line);
     assert.ok(!line.includes("signOut"), line);
-    const stremio = src(`${PHONE}/Stremio.kt`);
+    const stremio = phone("Stremio.kt");
     const guestSignIn = between(stremio, "    fun guestSignIn() {", "\n    }");
     assert.ok(!/signOut|veraClearAccountState|ask\(/.test(guestSignIn), guestSignIn);
     // (cleared as another account's would be, once one signs in)
     assert.match(stremio, /classifyAccountTransition\(prev, a, fromGuest = veraFromGuest\)/);
     assert.match(stremio, /val switchingAccounts = transition == AccountTransition\.SwitchedAccount/);
-    assert.match(src(`${PHONE}/Models.kt`), /val action = if \(prev\.key\.isNotEmpty\(\) \|\| fromGuest\) AccountTransition\.SwitchedAccount else AccountTransition\.SignedIn/);
+    assert.match(phone("Models.kt"), /val action = if \(prev\.key\.isNotEmpty\(\) \|\| fromGuest\) AccountTransition\.SwitchedAccount else AccountTransition\.SignedIn/);
   });
   test("sign-out keeps whether the last profile was a kids one", () => {
-    const saved = src(`${PHONE}/ui/library/VeraSaved.kt`);
+    const saved = phone("ui/library/VeraSaved.kt");
     const onSignOut = between(saved, "    fun onSignOut(context: Context) {", "\n    }\n");
     assert.match(onSignOut, /if \(kids\) edit\.putBoolean\("lastKids", true\)/);
-    const ui = src(`${PHONE}/ui/DownloadUi.kt`);
+    const ui = phone("ui/DownloadUi.kt");
     assert.match(ui, /if \(offline && VeraSaved\.offlineDownloadsBlocked\(context\)\) \{/);
   });
 });
 
 describe("Downloads (B7, B8, C)", () => {
   test("Download season runs on an app-wide scope, not the page's", () => {
-    const ui = src(`${PHONE}/ui/DownloadUi.kt`);
+    const ui = phone("ui/DownloadUi.kt");
     const remember = between(ui, "fun rememberDownloader(stremio: Stremio): Downloader {", "\n}\n");
     assert.ok(!remember.includes("rememberCoroutineScope"), remember);
     assert.match(remember, /downloadScope\.launch/);
@@ -168,7 +168,7 @@ describe("The phone's main screen (B9, C, D)", () => {
     const link = src("mobile/java/com/notdxbi/dxbi/tv/VeraLink.kt");
     const kept = between(link, "if (PlaybackBus.player != null", "return\n");
     assert.ok(!kept.includes("CLEAR_TOP"), kept);
-    assert.match(src(`${PHONE}/PhoneApp.kt`), /VeraAddonLink\.pending\.collect \{[\s\S]{0,450}veraGate\([\s\S]{0,350}nav\.navigate\(Tab\.Addons\.route\)/);
+    assert.match(phone("PhoneApp.kt"), /VeraAddonLink\.pending\.collect \{[\s\S]{0,450}veraGate\([\s\S]{0,350}nav\.navigate\(Tab\.Addons\.route\)/);
     assert.match(src("tv/java/com/notdxbi/dxbi/tv/Phone.kt"), /fun addonLink\(link: android\.net\.Uri\) = false/);
   });
   test("a page crash on a phone says phone, and waits for an open player to close", () => {
@@ -179,7 +179,7 @@ describe("The phone's main screen (B9, C, D)", () => {
 });
 
 describe("The addon list and rules come back after an account change (REV 106 review, F2)", () => {
-  const engine = () => src("mobile/assets/dxbi-engine.js");
+  const engine = () => src("main/assets/dxbi-engine.js");
   function sideChannels() {
     const sent = [];
     const ctx = { profile: { addons: [{ transportUrl: "https://a/manifest.json", manifest: { id: "a" } }] }, userProfiles: [] };
@@ -213,7 +213,7 @@ describe("The addon list and rules come back after an account change (REV 106 re
   });
 
   test("the app asks for them on clearing its copies, and every account event resets the duplicate check", () => {
-    const kotlin = src(`${PHONE}/Engine.kt`);
+    const kotlin = phone("Engine.kt");
     const clear = between(kotlin, "    fun clearSideChannels() {", "\n    }\n");
     assert.match(clear, /resendSideChannels\(\)/);
     assert.match(kotlin, /window\.__dxbiEngine\.veraResendSideChannels\(\)/);
@@ -222,7 +222,7 @@ describe("The addon list and rules come back after an account change (REV 106 re
   });
 
   test("Home and Search ask again while they wait", () => {
-    const stremio = src(`${PHONE}/Stremio.kt`);
+    const stremio = phone("Stremio.kt");
     assert.equal(stremio.match(/= veraAwaitSideChannels \{|\n\s+veraAwaitSideChannels \{/g)?.length, 2);
     assert.match(between(stremio, "private suspend fun <T> veraAwaitSideChannels", "\n    }\n"), /engine\.resendSideChannels\(\)/);
   });

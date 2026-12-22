@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import com.notdxbi.dxbi.tv.phone.HomeLayout
 import com.notdxbi.dxbi.tv.phone.Load
-import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.net.RulesSnapshot
 
@@ -38,13 +37,6 @@ internal fun <T> veraSettleHome(
 internal fun <T> veraReorderHome(shown: List<T>, wanted: List<T>, visible: Set<Any>, keyOf: (T) -> Any, filled: (T) -> Boolean): List<T> {
     val held = shown.filter { keyOf(it) in visible && filled(it) }.associateBy(keyOf)
     return wanted.map { held[keyOf(it)] ?: it }
-}
-
-/** The mood rows while the page is still building them: each one's new titles, and the ones not built yet as they were */
-internal fun veraMoodRowsSoFar(shown: List<Stremio.VeraMoodRow>, built: List<Stremio.VeraMoodRow>): List<Stremio.VeraMoodRow> {
-    val new = built.associateBy { it.id }
-    val old = shown.mapTo(HashSet()) { it.id }
-    return shown.map { new[it.id] ?: it } + built.filter { it.id !in old }
 }
 
 /**

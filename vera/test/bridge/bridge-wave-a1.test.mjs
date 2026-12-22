@@ -19,7 +19,7 @@ import { repoRoot } from "../repo.mjs";
 
 const read = (rel) => readFileSync(join(repoRoot, rel), "utf8").replace(/\r\n/g, "\n");
 const tvSrc = read("tv/app/src/main/assets/dxbi-tv.js");
-const engineSrc = read("tv/app/src/mobile/assets/dxbi-engine.js");
+const engineSrc = read("tv/app/src/main/assets/dxbi-engine.js");
 const preloadSrc = read("app/src/preload/index.ts");
 const extTrackerSrc = read("app/src/preload/ui/externalPlayerTracker.ts");
 const playbackBusKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/PlaybackBus.kt");

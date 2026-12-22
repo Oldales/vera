@@ -45,11 +45,6 @@ import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
  */
 object Phone {
 
-    /**
-     * Where a stream the page hands over goes. The phone screens set this on their own request.
-     */
-    enum class Target { Player, External, Cast, Download }
-
     /** The screens' way into the page (null on a TV) */
     private var engine: Engine? = null
     private var screenRoot: java.lang.ref.WeakReference<FrameLayout>? = null
@@ -383,7 +378,7 @@ object Phone {
     fun preparePlayback(json: String) {
         val stream = JSONObject(json)
         val target = stream.optString("veraTarget")
-        if (target == Target.Cast.name || target == Target.External.name) {
+        if (target == PlayTarget.Cast.name || target == PlayTarget.External.name) {
             PlaybackBus.player?.veraHandOver(stream.optBoolean("torrent"))
         }
     }
@@ -391,14 +386,14 @@ object Phone {
     internal enum class PlayDecision { BuiltIn, External, Cast, Download, BlockedDownload }
 
     internal fun resolvePlayDecision(requested: String?, isKids: Boolean): PlayDecision {
-        val target = Target.entries.firstOrNull { it.name == requested } ?: Target.Player
-        if (isKids && target == Target.External) return PlayDecision.BuiltIn
-        if (isKids && target == Target.Download) return PlayDecision.BlockedDownload
+        val target = PlayTarget.entries.firstOrNull { it.name == requested } ?: PlayTarget.Player
+        if (isKids && target == PlayTarget.External) return PlayDecision.BuiltIn
+        if (isKids && target == PlayTarget.Download) return PlayDecision.BlockedDownload
         return when (target) {
-            Target.Player -> PlayDecision.BuiltIn
-            Target.External -> PlayDecision.External
-            Target.Cast -> PlayDecision.Cast
-            Target.Download -> PlayDecision.Download
+            PlayTarget.Player -> PlayDecision.BuiltIn
+            PlayTarget.External -> PlayDecision.External
+            PlayTarget.Cast -> PlayDecision.Cast
+            PlayTarget.Download -> PlayDecision.Download
         }
     }
 

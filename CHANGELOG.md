@@ -11,7 +11,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     or changes under your finger: new rows and a new order wait until that part is off screen (`HomeQuietSpec.lean`).
     Pull to refresh doesn't wait: everything new shows as soon as it arrives.
   - A title you opened before shows its saved details at once while newer ones load, and its name no longer flashes in
-    plain words before the logo.
+    plain words before the logo. It keeps the same logo on every visit.
   - Streams you just looked up are kept for 10 minutes (up to an hour when the addon allows it). The first title in Continue Watching, and one you press, are
     looked up a moment early. Nothing is downloaded or played early, and early lookups stay far below the addons'
     limits: at most 4 a minute and 20 an hour per addon server, none for a while after it says "too many requests"
@@ -24,6 +24,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   behind it. Vera shows the title's own white logo when TMDB has one (needs a TMDB key). Otherwise a plain dark logo is
   painted white, one with letters in a second colour stays as it is (the red **Into the Spider-Verse**), and a solid dark
   box gives way to the title in white words. Logos you can already read keep their colours (`TitleLogoSpec.lean`).
+- **Native TV app, step 0 (TV, nothing visible yet):** The phone's engine, networking, models and theme now sit in shared
+  code that the TV app builds too, behind `BuildConfig.NATIVE_TV`: on in Vera TV Beta, off in released TV apps. With it on,
+  the TV shows one native test screen. The phone app and the released TV app work as before.
 - **Accent colour in Settings (Android phone and tablet):** Consolidated accent colour selection into **Settings → Look & sound → Accent colour** (removing the duplicate picker from **Edit profile**), fixed the save call that reverted Settings' pick back to the profile's previous colour, and added a matching colour swatch next to each accent option.
 
 ## 2.38.625

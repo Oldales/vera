@@ -47,7 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.notdxbi.dxbi.tv.Phone
+import com.notdxbi.dxbi.tv.PlayTarget
 import com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata
 import com.notdxbi.dxbi.tv.phone.StreamChoices
 import com.notdxbi.dxbi.tv.phone.StreamOption
@@ -80,7 +80,7 @@ fun StreamPicker(
     modifier: Modifier = Modifier,
     bottom: Dp = 24.dp,
     /** The ⋮ menu: another app, a Chromecast, or a download */
-    onPlayIn: (StreamOption, Phone.Target) -> Unit = { s, _ -> onPlay(s) },
+    onPlayIn: (StreamOption, PlayTarget) -> Unit = { s, _ -> onPlay(s) },
     /** a tap downloads the stream rather than playing it ("Choose the source myself") */
     downloading: Boolean = false,
     /** Movie online-release status badge when the film isn't out digitally yet */
@@ -258,7 +258,7 @@ private fun <T> Menu(label: String, options: List<Pair<T, String>>, onPick: (T) 
 }
 
 @Composable
-private fun StreamRow(s: StreamOption, picked: Boolean, onPlayIn: (Phone.Target) -> Unit, onWrong: (() -> Unit)? = null, onPlay: () -> Unit) {
+private fun StreamRow(s: StreamOption, picked: Boolean, onPlayIn: (PlayTarget) -> Unit, onWrong: (() -> Unit)? = null, onPlay: () -> Unit) {
     val view = LocalView.current
     var menu by remember { mutableStateOf(false) }
     Box(
@@ -314,10 +314,10 @@ private fun StreamRow(s: StreamOption, picked: Boolean, onPlayIn: (Phone.Target)
                 Icon(VeraUiIcons.MoreVert, contentDescription = "More ways to play", tint = Dx.Muted, modifier = Modifier.size(22.dp))
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Play with external player") }, onClick = { menu = false; onPlayIn(Phone.Target.External) })
+                DropdownMenuItem(text = { Text("Play with external player") }, onClick = { menu = false; onPlayIn(PlayTarget.External) })
                 // (a torrent plays from the phone itself: a TV can't reach it)
-                if (!s.torrent) DropdownMenuItem(text = { Text("Cast to a TV") }, onClick = { menu = false; onPlayIn(Phone.Target.Cast) })
-                DropdownMenuItem(text = { Text("Download") }, onClick = { menu = false; onPlayIn(Phone.Target.Download) })
+                if (!s.torrent) DropdownMenuItem(text = { Text("Cast to a TV") }, onClick = { menu = false; onPlayIn(PlayTarget.Cast) })
+                DropdownMenuItem(text = { Text("Download") }, onClick = { menu = false; onPlayIn(PlayTarget.Download) })
                 // (a copy that isn't what its name says, such as porn under a film's name: hidden by file name,
                 // undone in Settings → Streams → Hide streams with)
                 if (onWrong != null) DropdownMenuItem(

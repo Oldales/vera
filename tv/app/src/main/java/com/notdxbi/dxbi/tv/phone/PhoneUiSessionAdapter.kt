@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.phone
 
 import android.content.Context
+import com.notdxbi.dxbi.tv.DevicePlatform
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraAboutCache
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraHeroPick
@@ -8,7 +9,6 @@ import com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitleInk
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraBillboard
 import com.notdxbi.dxbi.tv.phone.ui.library.VeraLibraryPrefs
-import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
 import com.notdxbi.dxbi.tv.phone.ui.search.SearchLaunchHint
 import com.notdxbi.dxbi.tv.phone.ui.search.VeraRecent
 import com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus
@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Registers the 16 `phone.ui` singleton session cleanups with [SessionCleanupRegistry] so
- * [Stremio] does not import UI caches/stores directly. Registered from [PhoneApp].
+ * [Stremio] does not import UI caches/stores directly. Registered by the app's first screen (`PhoneApp`, `TvApp`).
  */
 internal object PhoneUiSessionAdapter {
     fun register(context: Context, scope: CoroutineScope, registry: SessionCleanupRegistry) {
@@ -57,7 +57,7 @@ internal object PhoneUiSessionAdapter {
         registry.registerAccountCleanup("VeraSettingsMemory") { VeraSettingsMemory.clear() }
         registry.registerAccountCleanup("VeraLook") { VeraLook.onSignOut() }
         registry.registerAccountCleanup("Dx") { Dx.veraAccent("#E5A93C", true, "") }
-        registry.registerAccountCleanup("VeraSaved") { VeraSaved.onSignOut(app) }
+        registry.registerAccountCleanup("VeraSaved") { DevicePlatform.signedOut(app) }
         registry.registerAccountCleanup("VeraSearchMemory") { VeraSearchMemory.clear() }
         registry.registerAccountCleanup("VeraRecent") { VeraRecent.clearAll(app) }
         registry.registerAccountCleanup("SearchLaunchHint") { SearchLaunchHint.clearAll(app) }

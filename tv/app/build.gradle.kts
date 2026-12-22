@@ -47,6 +47,9 @@ val betaCode = betaBuild?.let { b ->
 }
 val betaAppName = providers.gradleProperty("veraBetaName").orNull?.trim()?.takeIf { it.isNotEmpty() } ?: "Vera Beta"
 val betaTvAppName = providers.gradleProperty("veraBetaTvName").orNull?.trim()?.takeIf { it.isNotEmpty() } ?: "Vera TV Beta"
+// The TV app's own native screens instead of Stremio's page: on in Vera TV Beta, off in released TV apps until they're
+// finished. -PveraNativeTv=true|false chooses it for any other TV build (a debug build on an emulator).
+val nativeTv = providers.gradleProperty("veraNativeTv").orNull?.trim()?.lowercase()?.let { it in setOf("1", "true", "yes") } ?: (betaBuild != null)
 val previewAppName = providers.gradleProperty("veraPreviewName").orNull?.trim()?.takeIf { it.isNotEmpty() }
 val previewAppId = providers.gradleProperty("veraPreviewAppId").orNull?.trim()?.takeIf { it.isNotEmpty() }
 // Main releases always use full R8 optimization (proguard-android-optimize.txt). Local preview and beta CI
@@ -75,17 +78,19 @@ android {
         buildConfigField("boolean", "SELF_UPDATE", "true")
         buildConfigField("boolean", "IS_BETA", "false")
         buildConfigField("boolean", "DEV_GALLERY", "false")
+        buildConfigField("boolean", "NATIVE_TV", "false")
         resValue("string", "app_name", "Vera")
     }
 
     // Two apps from this code, each released and updated on its own:
-    //  - tv: dx.bi TV for Android TV, Google TV and Fire TV (Stremio's page, worked by remote)
+    //  - tv: dx.bi TV for Android TV, Google TV and Fire TV (Stremio's page, worked by remote; native screens behind NATIVE_TV)
     //  - mobile: dx.bi for Android phones and tablets (native screens over Stremio's page)
     flavorDimensions += "device"
     productFlavors {
         create("tv") {
             dimension = "device"
             buildConfigField("boolean", "PHONE_UI", "false")
+            buildConfigField("boolean", "NATIVE_TV", "$nativeTv")
             buildConfigField("String", "APK_NAME", "\"Vera-TV.apk\"")
         }
         create("mobile") {
@@ -99,7 +104,7 @@ android {
 
     buildFeatures {
         buildConfig = true
-        // The phone app's screens (TVs keep Stremio's page)
+        // The native screens: the phone app's, and the TV's behind NATIVE_TV
         compose = true
     }
 
@@ -270,12 +275,15 @@ androidComponents {
         val flavor = variant.flavorName ?: error("Expected product flavor on variant ${variant.name}")
         val capName = variant.name.replaceFirstChar { it.uppercase() }
         val bundleTask = tasks.register("bundle${capName}VeraAssets", BundleVeraAssetsTask::class.java) {
-            targetName.set(flavor)
+            // (native screens keep the page out of sight as the phone does, so the TV then carries the phone's build of
+            // it: the engine they talk to, and none of the page's own TV screens, intro or sounds under them)
+            targetName.set(if (flavor == "tv" && nativeTv) "mobile" else flavor)
             workingDir.set(repoDir)
             scriptFile.set(repoDir.file("vera/build-bundles.mjs"))
             sourceInputs.from(
                 repoDir.file("dxbi.plugin.js"),
                 layout.projectDirectory.file("src/main/assets/dxbi-tv.js"),
+                layout.projectDirectory.file("src/main/assets/dxbi-engine.js"),
                 repoDir.dir("vera/bridge"),
                 repoDir.dir("vera/core"),
                 repoDir.dir("vera/party"),
@@ -287,6 +295,8 @@ androidComponents {
             )
         }
         variant.sources.assets?.addGeneratedSourceDirectory(bundleTask, BundleVeraAssetsTask::outputDir)
+        // (the native screens' engine, in the shared folder: a TV app that shows Stremio's page has no use for it)
+        if (flavor == "tv" && !nativeTv) variant.androidResources.ignoreAssetsPatterns.add("!dxbi-engine.js")
     }
     // The phone app's test builds install next to its released copy (a different key can't replace it),
     // with their own data, and run the plugin they were built with (a released one fetched over it would
@@ -377,39 +387,27 @@ dependencies {
     "debugImplementation"("org.libtorrent4j:libtorrent4j-android-x86:2.1.0-39")
     "debugImplementation"("org.libtorrent4j:libtorrent4j-android-x86_64:2.1.0-39")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
-    // dx.bi for phones only (the mobile flavor): dx.bi TV has none of these
+    // native screens drawn with Compose, over the page that does Stremio's work (on the TV behind NATIVE_TV)
+    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.navigation:navigation-compose:2.8.5")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("io.coil-kt.coil3:coil-compose:3.0.4")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
+    // Vera (REV 123): QR codes (ZXing's encoder, drawn by Compose)
+    implementation("com.google.zxing:core:3.5.4")
+    // for phones only (the mobile flavor): the TV app has none of these
     // casting to a Chromecast or Google TV (only started when something is cast)
     "mobileImplementation"("com.google.android.gms:play-services-cast-framework:22.0.0")
     "mobileImplementation"("androidx.mediarouter:mediarouter:1.7.0")
-    // native screens drawn with Compose, over the page that does Stremio's work
-    "mobileImplementation"(platform("androidx.compose:compose-bom:2024.12.01"))
-    "mobileImplementation"("androidx.compose.ui:ui")
-    "mobileImplementation"("androidx.compose.foundation:foundation")
-    "mobileImplementation"("androidx.compose.material3:material3")
-    "mobileImplementation"("androidx.navigation:navigation-compose:2.8.5")
-    // Vera (REV 123): Share your setup's QR code (ZXing's encoder, drawn by Compose) and scanning someone's (Google
-    // Play services' code scanner: its own camera screen, so Vera asks for no camera permission)
-    "mobileImplementation"("com.google.zxing:core:3.5.4")
+    // scanning someone's Share your setup code (Google Play services' code scanner: its own camera screen, so Vera
+    // asks for no camera permission)
     "mobileImplementation"("com.google.android.gms:play-services-code-scanner:16.1.0")
     // the frosted tab bar: what's behind it, blurred (Android 12 and later; a tint before that)
     "mobileImplementation"("dev.chrisbanes.haze:haze:1.1.1")
-    "mobileImplementation"("androidx.activity:activity-compose:1.9.3")
-    "mobileImplementation"("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    "mobileImplementation"("io.coil-kt.coil3:coil-compose:3.0.4")
-    "mobileImplementation"("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
-}
-
-// TV uses no Compose: exclude the Compose compiler plugin & clear its options on TV Kotlin tasks
-configurations.matching { it.name.startsWith("kotlinCompilerPluginClasspathTv") }.configureEach {
-    exclude(group = "org.jetbrains.kotlin", module = "kotlin-compose-compiler-plugin-embeddable")
-}
-gradle.projectsEvaluated {
-    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-        if (name.startsWith("compileTv")) {
-            pluginClasspath.setFrom(emptyList<Any>())
-            pluginOptions.set(emptyList())
-        }
-    }
 }
 
 // Local preview skips vital lint for faster iteration; release builds keep full vital lint enabled.

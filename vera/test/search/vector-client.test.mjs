@@ -387,7 +387,7 @@ test("the three switches are on by default, separate, stay on the device, and wi
   assert.deepEqual(used("vera/reco/more-like.js"), ["veraVectorMoreLike"]);
   assert.deepEqual(used("vera/reco/for-you.js"), ["veraVectorForYou"]);
   // Cross-platform rollout checks: Android native default, iOS Settings filtering, prod Worker bindings
-  const pluginSettingsKt = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/net/VeraPluginSettings.kt");
+  const pluginSettingsKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/net/VeraPluginSettings.kt");
   assert.match(pluginSettingsKt, /val veraVectorMoreLike: Boolean = true/);
   assert.match(pluginSettingsKt, /optStrictBoolean\(obj, "veraVectorMoreLike", true\)/);
   const iosAccount = read("ios/Dxbi/UI/AccountView.swift");
@@ -525,7 +525,7 @@ test("REV 181: AI reranking toggle disables reranking cleanly and same-creator T
 
   // 4. Stremio.kt routes mobile veraMore through JS for AI reranking, and uses a bounded single
   //    ready-engine attempt for veraVectorMoreLike when AI is off so a cold/stuck engine never stalls.
-  const stremioKt = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt");
+  const stremioKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt");
   assert.match(stremioKt, /val aiMore = s\.veraOpenRouterKey\.isNotEmpty\(\) && s\.veraAiRerank\s+if \(aiMore\)/);
   assert.match(stremioKt, /else if \(s\.veraVectorMoreLike && engine\.ready\.value\)[\s\S]*?withTimeoutOrNull\(6_500\)/);
   assert.match(plugin, /veraAiRerank: true/);

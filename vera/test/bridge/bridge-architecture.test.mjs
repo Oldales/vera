@@ -352,7 +352,7 @@ describe("Cross-platform Bridge Contract & Extracted Core/Party ES Modules", () 
     const nativeSources = [
       read(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/MainActivity.kt"),
       read(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/Bridge.kt"),
-      read(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Engine.kt"),
+      read(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Engine.kt"),
       read(iosRoot, "ios/Dxbi/Engine/Page.swift"),
       read(iosRoot, "ios/Dxbi/Engine/Stremio.swift"),
     ].join("\n");

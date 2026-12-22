@@ -29,7 +29,7 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
   });
 
   test("the Home deadline starts before the board dispatch can hang", () => {
-    const engine = read("mobile/assets/dxbi-engine.js");
+    const engine = read("main/assets/dxbi-engine.js");
     const load = engine.slice(engine.indexOf("    async load("), engine.indexOf("    async unload("));
     const deadline = load.indexOf('if (field === "board") veraStartHomeLog();');
     assert.ok(deadline >= 0 && deadline < load.indexOf("await core().dispatch"));
@@ -145,7 +145,7 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
     assert.match(main("diagnostics/VeraCrashLog.kt"), /val traits = release\?\.let\(::veraNativeTraits\)\?\.ifEmpty \{ null \}/);
     assert.doesNotMatch(main("diagnostics/VeraCrashLog.kt"), /\.put\("release"/);
     // (round 4: at sign-out the app is told at once; a WebView too old to start is kept)
-    assert.match(read("mobile/assets/dxbi-engine.js"), /async signOut\(\) \{\n\s+\/\/[^\n]*\n\s+try \{ window\.__veraProblemAccount\?\.\(""\); \}/);
+    assert.match(read("main/assets/dxbi-engine.js"), /async signOut\(\) \{\n\s+\/\/[^\n]*\n\s+try \{ window\.__veraProblemAccount\?\.\(""\); \}/);
     assert.match(main("MainActivity.kt"), /if \(major >= MIN_WEBVIEW\) return true\n[^\n]*\n\s+VeraCrashLog\.record\(this, "crash", "webview", null, major\)/);
     // (round 4: each retry's id)
     assert.match(page(), /playback\.veraLogAttempt = nextHandoff\.veraLogAttempt = api\.diagnostics\.logAttemptId\(\);/);
@@ -160,14 +160,14 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
 
   // (round 3: the deadline waited on the core with no limit of its own)
   test("the search deadline doesn't wait on a core that stopped answering", () => {
-    const engine = read("mobile/assets/dxbi-engine.js");
+    const engine = read("main/assets/dxbi-engine.js");
     assert.match(engine, /await Promise\.race\(\[core\(\)\.getState\("search"\)\.catch\(\(\) => null\), new Promise\(\(ok\) => setTimeout\(\(\) => ok\(null\), 2000\)\)\]\)/);
     assert.match(engine, /veraSearchProblems\(request, asked \|\| request\.lastState \|\| null, true\);/);
     assert.match(engine, /if \(!timedOut && state\) request\.lastState = state;/);
   });
 
   test("Home counts stuck rows even with one ready, and logs a hung first read once per load", () => {
-    const engine = read("mobile/assets/dxbi-engine.js");
+    const engine = read("main/assets/dxbi-engine.js");
     const block = engine.match(/  let veraHomeLog;[\s\S]*?(?=  function veraSearchProblems)/)?.[0];
     assert.ok(block);
     const logs = [], timers = new Map(), window = { veraLog: { add: (...args) => logs.push(args) } };
@@ -214,7 +214,7 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
   // (REV 85: Stremio's core gives a list that found nothing as an error, EmptyContent: on 2026-11-26 AIOMetadata's
   // empty lists were logged as "Addon error", with no code since the code was read from the wrong place)
   test("a search list that found nothing isn't an addon error", () => {
-    const engine = read("mobile/assets/dxbi-engine.js");
+    const engine = read("main/assets/dxbi-engine.js");
     const fn = engine.slice(engine.indexOf("  function veraSearchProblems(request, state, timedOut) {"), engine.indexOf("  async function veraReadSearch() {"));
     const logs = [];
     const window = { veraLog: { enabled: () => true, add: (...args) => { logs.push(args); return true; } }, __dxbi: { veraViewer: () => "v1" } };
@@ -240,7 +240,7 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
   });
 
   test("the search deadline says only what happened", () => {
-    const engine = read("mobile/assets/dxbi-engine.js");
+    const engine = read("main/assets/dxbi-engine.js");
     const fn = engine.slice(engine.indexOf("  function veraSearchProblems(request, state, timedOut) {"), engine.indexOf("  async function veraReadSearch() {"));
     const logs = [], cleared = [];
     const window = { veraLog: { enabled: () => true, add: (...args) => { logs.push(args); return true; } }, __dxbi: { veraViewer: () => "v1" } };
@@ -269,9 +269,9 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
     assert.equal(logs.find(l => l[1] === "addon")[2].errorCode, 3);
     // (the same search run again keeps what it logged)
     // (round 6: its clock starts again, what it logged is kept)
-    assert.match(read("mobile/assets/dxbi-engine.js"), /request\.started = Date\.now\(\);[\s\S]*?request\.problems \|\|= new Set\(\);/);
+    assert.match(read("main/assets/dxbi-engine.js"), /request\.started = Date\.now\(\);[\s\S]*?request\.problems \|\|= new Set\(\);/);
     // (round 6: a profile switch lets Home's failure count again; only a plain addon name goes in)
-    assert.match(read("mobile/assets/dxbi-engine.js"), /event\.args\.event === "ProfileSwitched" \|\| event\.args\.event === "UserAuthenticated"\) \{\n(?:\s*\/\/[^\n]*\n)?\s+veraResetHomeLog\(\);[\s\S]*?window\.veraLog\?\.tellNative\?\.\(\);/);
+    assert.match(read("main/assets/dxbi-engine.js"), /event\.args\.event === "ProfileSwitched" \|\| event\.args\.event === "UserAuthenticated"\) \{\n(?:\s*\/\/[^\n]*\n)?\s+veraResetHomeLog\(\);[\s\S]*?window\.veraLog\?\.tellNative\?\.\(\);/);
     const odd = { catalogs: [{ addon: { manifest: { name: "https://secret.example/key=abc" } }, type: "movie", content: { type: "Err", content: {} } }] };
     logs.length = 0;
     run(request({ start: 0, end: 20 }), odd, true);
@@ -304,7 +304,7 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
   });
 
   test("search only reports errors and timeouts for catalogs in its requested range", () => {
-    const engine = read("mobile/assets/dxbi-engine.js");
+    const engine = read("main/assets/dxbi-engine.js");
     const hook = engine.match(/  function veraSearchProblems\(request, state, timedOut\) \{[\s\S]*?\n  \}/)?.[0];
     assert.ok(hook);
     const logs = [], request = { viewer: "one", range: { start: 0, end: 20 }, problems: new Set(), started: Date.now() - 11000 };
@@ -331,7 +331,7 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
     const phone = read("mobile/java/com/notdxbi/dxbi/tv/phone/ui/ProfileScreen.kt");
     assert.match(phone, /OutlinedTextField\(value = text,[\s\S]*?\n\s*Text\("Don't include passwords or keys\. Sent to your configured sync server if remote logging is enabled\."/);
     assert.match(phone, /veraReportPreview\(text, veraDraftId\)[\s\S]*stremio\.report\(text, draft\.optString\("draftId"\)\)/);
-    assert.match(read("mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), /suspend fun report\(description: String, draftId: String = ""\)[\s\S]*?JSONArray\(\)\.put\(description\)\.put\(draftId\)/);
+    assert.match(read("main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), /suspend fun report\(description: String, draftId: String = ""\)[\s\S]*?JSONArray\(\)\.put\(description\)\.put\(draftId\)/);
     // (round 6: the TV goes back to the note, kept, and the dialog keeps one draft)
     assert.match(page(), /const preview = await dx\.report\.preview\(note, draftId\)[\s\S]*if \(preview\.failed\) \{ toast\(preview\.failed, 6000\); return; \}[\s\S]*buttons: \["Send report", "Edit note", "Cancel"\][\s\S]*if \(choice === 1\) \{[\s\S]*input: note,[\s\S]*continue;[\s\S]*dx\.report\.send\(note, draftId\)/);
     assert.match(page(), /inputHint: "Don't include passwords or keys\. Sent to your configured sync server if remote logging is enabled\."/);

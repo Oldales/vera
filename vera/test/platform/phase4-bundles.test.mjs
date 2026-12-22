@@ -614,7 +614,7 @@ describe("Phase 4: JUnit 4 migration invariants", () => {
     test("new Gradle JUnit 4 test suites exist", () => {
         const suites = [
             "tv/app/src/test/java/com/notdxbi/dxbi/tv/VeraCrashLogTest.kt",
-            "tv/app/src/testMobile/java/com/notdxbi/dxbi/tv/phone/ui/VeraSearchRankingTest.kt",
+            "tv/app/src/test/java/com/notdxbi/dxbi/tv/phone/ui/VeraSearchRankingTest.kt",
             "tv/app/src/test/java/com/notdxbi/dxbi/tv/VeraNetSpeedTest.kt",
             "tv/app/src/test/java/com/notdxbi/dxbi/tv/VeraThroughputTest.kt",
         ];

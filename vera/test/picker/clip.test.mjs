@@ -102,7 +102,7 @@ describe("REV 146: a film's clips (PickerSpec.lean Section 6)", () => {
   });
 
   test("the phone's list marks a clip, and the problem log keeps \"why clip\"", () => {
-    const models = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Models.kt");
+    const models = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Models.kt");
     const pickerUi = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/StreamPicker.kt");
     assert.match(models, /clip = o\.optBoolean\("clip"\)/);
     assert.match(pickerUi, /if \(s\.clip\) Tag\("CLIP"/);

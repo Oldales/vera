@@ -228,11 +228,11 @@ class MainActivity : AppCompatActivity() {
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         val root = FrameLayout(this)
         setContentView(root)
-        // dx.bi for phones: its own screens over the page (nothing in dx.bi TV: see PhoneHooks.kt)
-        // Attach Compose first on phones so frame 1 draws cached Home/Who's Watching immediately
+        // dx.bi for phones, and the TV with NATIVE_TV: native screens over the page (none on a TV without it: see PhoneHooks.kt)
+        // Attach Compose first there so frame 1 draws cached Home/Who's Watching immediately
         // before Chromium WebView initialization runs on the next frame.
-        val usePhoneUi = BuildConfig.PHONE_UI && bridge.isPhone()
-        if (usePhoneUi) Phone.attach(this, root, ::js)
+        val nativeUi = if (BuildConfig.PHONE_UI) bridge.isPhone() else BuildConfig.NATIVE_TV
+        if (nativeUi) Phone.attach(this, root, ::js)
 
         playbackListener = object : PlaybackBus.Listener {
             override fun onProgress(positionMs: Long, durationMs: Long, paused: Boolean, playbackId: String, creditsAtSec: Double, seek: Boolean) {
@@ -325,7 +325,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        if (usePhoneUi) {
+        if (nativeUi) {
             // Read APK bridge assets off-main while Compose draws frame 1, then attach hidden WebView underneath.
             val scriptFuture = java.util.concurrent.CompletableFuture.supplyAsync { readStartScript() }
             root.post {
@@ -343,13 +343,13 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         if (resolved.isNotEmpty()) {
-                            initWebView(root, usePhoneUi = true, initialLink = link, startScripts = resolved)
+                            initWebView(root, nativeUi = true, initialLink = link, startScripts = resolved)
                         }
                     }
                 }
             }
         } else {
-            initWebView(root, usePhoneUi = false, initialLink = link, startScripts = readStartScript())
+            initWebView(root, nativeUi = false, initialLink = link, startScripts = readStartScript())
             Phone.attach(this, root, ::js)
         }
 
@@ -359,7 +359,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun initWebView(root: FrameLayout, usePhoneUi: Boolean, initialLink: Uri?, startScripts: List<String>) {
+    private fun initWebView(root: FrameLayout, nativeUi: Boolean, initialLink: Uri?, startScripts: List<String>) {
         web = VeraWebView(this)
         web.onOriginDrifted = {
             if (pageAlive) {
@@ -370,7 +370,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        if (usePhoneUi) {
+        if (nativeUi) {
             // Keep WebView underneath ComposeView and invisible to TalkBack.
             web.coveredForAccessibility = true
             root.addView(web, 0, webSize())
@@ -378,8 +378,8 @@ class MainActivity : AppCompatActivity() {
             root.addView(web, webSize())
         }
         web.setBackgroundColor(getColor(R.color.background))
-        web.isFocusable = !usePhoneUi
-        web.isFocusableInTouchMode = !usePhoneUi
+        web.isFocusable = !nativeUi
+        web.isFocusableInTouchMode = !nativeUi
 
         web.settings.apply {
             javaScriptEnabled = true
@@ -478,10 +478,10 @@ class MainActivity : AppCompatActivity() {
         val link = pendingStremioLink.also { pendingStremioLink = null } ?: initialLink
         // (on a phone the link goes to the native Addons screen, and the hidden page boots directly at #/dxbi
         // so Stremio Web never mounts Board or fetches duplicate catalogs/posters out of sight)
-        val initialUrl = if (usePhoneUi) "$STREMIO_URL#/dxbi" else STREMIO_URL
+        val initialUrl = if (nativeUi) "$STREMIO_URL#/dxbi" else STREMIO_URL
         stremioEntryUrl = initialUrl
         if (link?.scheme == "stremio" && !Phone.addonLink(link)) openStremioLink(link) else web.loadUrl(initialUrl)
-        if (!usePhoneUi) web.requestFocus()
+        if (!nativeUi) web.requestFocus()
 
         // Mark ready and flush queued js() calls atomically so later callers cannot overtake queued ones.
         synchronized(pendingJsLock) {
@@ -497,9 +497,9 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         val uri = (intent.data ?: intent.getStringExtra("vera.link")?.let(android.net.Uri::parse))?.takeIf { it.scheme == "stremio" } ?: return
         if (Phone.addonLink(uri)) return
-        // The "update your web engine" message is showing, or phone WebView hasn't mounted yet
+        // The "update your web engine" message is showing, or the WebView under native screens hasn't mounted yet
         if (!::web.isInitialized) {
-            if (BuildConfig.PHONE_UI && pageAlive) pendingStremioLink = uri
+            if ((BuildConfig.PHONE_UI || BuildConfig.NATIVE_TV) && pageAlive) pendingStremioLink = uri
             return
         }
         openStremioLink(uri)
