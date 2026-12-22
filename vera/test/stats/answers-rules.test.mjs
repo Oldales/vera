@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { veraDiaryContract as contract } from "../../stats/contract.js";
 import { createStatsHistory } from "../../stats/history.js";
+import { veraSeriesMerge } from "../../stats/series-merge.js";
 import { createStatsStory } from "../../stats/story.js";
 import { createStatsSummary } from "../../stats/summary.js";
 import { STUBS } from "./answers-input.mjs";
@@ -36,7 +37,7 @@ const opinions = (title, ...given) => given.flatMap(([opinion, at]) => {
   return [one, { ...one }];
 });
 const input = (more) => ({
-  lines: [], imports: [], legacyDays: {}, legacy: [], opinions: [], aired: {}, series: () => null,
+  lines: [], imports: [], covered: [], legacyDays: {}, legacy: [], opinions: [], aired: {},
   now: ms("2026-12-21T12:00"), year: 2026, weekStart: 0, ...more,
 });
 const only = (list, ...keys) => list.map((x) => keys.map((key) => x[key]));
@@ -45,18 +46,18 @@ const stats = (more) => createStatsSummary({}, {}).build(input(more));
 
 describe("the stats' rules", () => {
   rule("summary", "old days are in the totals, and an old title or an import only adds what they don't have", () => {
-    const [a, b, c] = [film("tt1", "A"), film("tt2", "B"), film("tt3", "C")];
+    const [a, b, c] = [show("tt1", "A"), film("tt2", "B"), film("tt3", "C")];
     const diary = {
-      lines: [line(a, "2026-12-10T20:00", 3600)],
+      lines: [line(a, "2026-12-10T20:00", 3600, episode(2))],
       legacyDays: { "2024-05-01": 1000, "2026-12-10": 200 },
-      imports: [undated(a, 500), undated(b, 4000)],
+      imports: [undated(a, 500, episode(1)), undated(b, 4000)],
       legacy: [undated(a, 300, { finished: false }), undated(b, 1000, { finished: false }), undated(c, 700, { finished: false })],
     };
     const all = stats({ ...diary, year: "all" }), now = stats(diary), then = stats({ ...diary, year: 2024 });
     // A: 500 - 300, B: 4000 - 1000
-    assert.deepEqual([all.totals.seconds, all.totals.estimatedSeconds, all.totals.films], [3600 + 1200 + 3200, 3200, 3]);
+    assert.deepEqual([all.totals.seconds, all.totals.estimatedSeconds, all.totals.films, all.totals.episodes], [3600 + 1200 + 3200, 3200, 1, 2]);
     assert.deepEqual(only(all.topTitles, "name", "seconds", "count", "estimated"), [["A", 4100, 2, true], ["B", 4000, 1, true], ["C", 700, 0, true]]);
-    assert.deepEqual([now.totals.seconds, now.totals.films, "estimatedSeconds" in now.totals], [3800, 1, false]);
+    assert.deepEqual([now.totals.seconds, now.totals.episodes, "estimatedSeconds" in now.totals], [3800, 1, false]);
     assert.deepEqual(only(now.topTitles, "name", "seconds", "estimated"), [["A", 3600, undefined]]);
     assert.deepEqual([then.totals.seconds, then.topTitles, then.chart.months[4]], [1000, [], 1000]);
     assert.deepEqual([all.years, all.since], [[2026, 2024], "2024-05-01"]);
@@ -150,6 +151,39 @@ describe("the stats' rules", () => {
     assert.deepEqual(only(createStatsSummary({}, {}).dropped(input(diary)), "id"), [["tt2"], ["tt1"]], "every year together");
   });
 
+  rule("summary", "nothing is dropped that was watched to the end before Vera, also when a line covers that import", () => {
+    const [a, b, c] = [film("tt1", "A"), show("tt2", "B"), show("tt3", "C")], left = { finished: false };
+    const diary = {
+      lines: [line(a, "2026-06-01T20:00", 600, left), line(b, "2026-06-02T20:00", 600, { ...episode(1), ...left }), line(c, "2026-06-03T20:00", 600, { ...episode(1), ...left })],
+      imports: [undated(b, 1800, episode(2)), undated(c, 1800, episode(2))], aired: { tt2: 2, tt3: 3 },
+    };
+    const covered = [undated(a, 6000), undated(b, 1800, episode(1)), undated(c, 1800, episode(1))];
+    assert.deepEqual(only(stats(diary).dropped, "id", "watched"), [["tt3", 1], ["tt2", 1], ["tt1", undefined]]);
+    assert.deepEqual(only(stats({ ...diary, covered }).dropped, "id", "watched"), [["tt3", 2]]);
+    const [without, all] = [{}, { covered }].map((more) => stats({ ...diary, ...more, year: "all" }));
+    assert.deepEqual([all.totals, all.topTitles], [without.totals, without.topTitles], "they count nowhere else");
+  });
+
+  rule("summary", "each label is from the newest row of the title that has it", () => {
+    const rows = {
+      lines: [
+        line(film("tt1", "Old", { year: 1999, genres: ["Drama"], cast: ["One"] }), "2025-01-01T20:00", 60),
+        line(film("tt1", "New", { genres: [], cast: ["Two"] }), "2026-01-01T20:00", 60),
+      ],
+      covered: [undated(film("tt1", "Import", { year: 1980, genres: ["Horror"], directors: ["Three"] }), 60)],
+      legacy: [undated(film("tt1", "Total", { directors: ["Four"] }), 60, { finished: false }), undated(film("tt2", "Only", { genres: ["War"] }), 30, { finished: false })],
+      opinions: opinions(film("tt1", "Said"), ["like", "2026-02-01T10:00"]),
+    };
+    for (const lines of [rows.lines, [...rows.lines].reverse()]) for (const year of [2025, 2026]) {
+      const s = stats({ ...rows, lines, year });
+      assert.deepEqual([s.topTitles[0].name, only(s.genres, "name"), s.decades], ["New", [["Drama"]], [{ decade: 1990, films: 1 }]]);
+      assert.deepEqual([only(s.people.actors, "name", "estimated"), only(s.people.directors, "name")], [[["Two", undefined]], [["Three"]]]);
+      assert.deepEqual(only(s.liked, "name"), year === 2026 ? [["New"]] : []);
+    }
+    const all = stats({ ...rows, year: "all" });
+    assert.deepEqual([only(all.genres, "name"), only(all.people.directors, "name", "estimated")], [[["Drama"], ["War"]], [["Three", true]]]);
+  });
+
   rule("summary", "liked is the last opinion given that year", () => {
     const [a, b, c] = [film("tt1", "A"), film("tt2", "B"), film("tt3", "C")];
     const diary = {
@@ -194,6 +228,11 @@ describe("History's rules", () => {
     assert.deepEqual(only(history({ ...diary, ratings: false }).rows, "opinion", "rating"), Array(3).fill([undefined, null]));
   });
 
+  rule("history", "a row's name is the title's newest, on every day", () => {
+    const lines = [line(film("tt1", "Old"), "2026-12-10T10:00", 60), line(film("tt1", "New"), "2026-12-11T10:00", 60)];
+    assert.deepEqual(only(history({ lines }).rows, "day", "name"), [["2026-12-11", "New"], ["2026-12-10", "New"]]);
+  });
+
   rule("history", "the next answer goes on where the last one stopped, also when a row came in above it", () => {
     const at = (day, minute) => `${day}T${String(8 + Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
     const lines = Array.from({ length: 205 }, (_, i) => line(film(`tt${1000 + i}`, `F${i}`), i < 150 ? at("2026-12-10", i) : at("2026-12-09", i - 150), 60));
@@ -228,6 +267,12 @@ describe("the story's rules", () => {
       { kind: "closing", seconds: 300, titles: ["tt99"] },
     ]);
     assert.deepEqual(titles, [{ id: "tt99", type: "movie", name: "Plain" }]);
+  });
+
+  rule("story", "its days have the old ones too, and add up to its seconds", () => {
+    const total = slide({ lines: ten, legacyDays: { "2026-01-15": 5, "2026-02-01": 40, "2025-12-31": 9 } }, "total");
+    assert.deepEqual([total.seconds, total.days["2026-01-15"], total.days["2026-02-01"], "2025-12-31" in total.days], [345, 35, 40, false]);
+    assert.equal(Object.values(total.days).reduce((x, y) => x + y), total.seconds);
   });
 
   rule("story", "of equal decades it shows the newest", () => {
@@ -270,5 +315,52 @@ describe("the story's rules", () => {
     assert.equal(changed(["dislike", "2025-03-01T10:00"], ["like", "2025-05-01T10:00"]), undefined, "not this year");
     const two = [...opinions(film("tt1", "A"), ["like", "2026-01-01T10:00"], ["dislike", "2026-06-01T10:00"]), ...opinions(film("tt2", "B"), ["like", "2026-02-01T10:00"], ["dislike", "2026-05-01T10:00"])];
     assert.equal(slide({ lines: ten, opinions: two }, "changed").id, "tt1", "the latest change");
+  });
+});
+
+// tt7 is season 7 of tt1. Its third episode is one that tt1 doesn't have
+describe("a split series", () => {
+  const split = show("tt7", "Lost Galaxy"), whole = show("tt1", "Power Rangers");
+  const verdict = { splitId: "tt7", parentId: "tt1", parentName: "Power Rangers", season: 7, videoId: "tt1:7:1", map: { "tt7:1:1": "tt1:7:1", "tt7:1:2": "tt1:7:2" } };
+  const known = (id) => (id === "tt7" ? verdict : id === "tt1" ? null : undefined);
+  const shown = (rows, refused = () => false) => veraSeriesMerge.shown(rows, known, refused);
+  const seventh = (n) => ({ season: 7, episode: n });
+  const lines = [
+    line(split, "2026-03-01T20:00", 1200, episode(1)), line(whole, "2026-03-01T20:25", 1200, seventh(1)),
+    line(split, "2026-03-01T20:50", 1200, episode(2)), line(split, "2026-03-01T21:15", 1200, episode(3)),
+  ];
+
+  test("its rows are the merged show's, with its episodes, and stay in the diary as they were", () => {
+    const before = structuredClone(lines), merged = shown(lines);
+    assert.deepEqual(only(merged, "titleId", "name", "videoId", "season", "episode"), [
+      ["tt1", "Power Rangers", "tt1:7:1", 7, 1], ["tt1", "Power Rangers", "tt1:7:1", 7, 1], ["tt1", "Power Rangers", "tt1:7:2", 7, 2], ["tt1", "Power Rangers", "tt7:1:3", 1, 3],
+    ]);
+    assert.deepEqual([only(merged, "id", "start"), lines], [only(lines, "id", "start"), before]);
+    const other = [line(film("tt5", "Film"), "2026-03-02T20:00", 60), ...opinions(film("tt6", "Other"), ["like", "2026-03-02T21:00"])];
+    assert.deepEqual(shown(other), other, "not a split, or not looked at yet");
+    assert.deepEqual(shown(opinions(split, ["like", "2026-03-02T10:00"])), opinions(whole, ["like", "2026-03-02T10:00"]));
+    assert.deepEqual(only(shown([undated(split, 90)]), "titleId", "name", "videoId"), [["tt1", "Power Rangers", undefined]], "an old title has no video");
+  });
+
+  test("it is out when its own id is refused, or the merged show's", () => {
+    const refuse = (...ids) => shown([...lines, ...opinions(split, ["like", "2026-03-02T10:00"])], (id) => ids.includes(id)).length;
+    assert.deepEqual([refuse(), refuse("tt1"), refuse("tt7"), refuse("tt5")], [6, 0, 1, 6]);
+    assert.deepEqual(only(shown(lines, (_id, _type, row) => row.episode === 2), "episode"), [[1], [1], [3]], "a row by its class");
+  });
+
+  rule("summary", "it is one show in every list, and an episode seen under both ids is one", () => {
+    const [imports, covered] = [[undated(whole, 900, seventh(4))], [undated(split, 900, episode(2))]].map((rows) => shown(rows));
+    const given = shown([...opinions(split, ["dislike", "2026-03-02T10:00"]), ...opinions(whole, ["like", "2026-03-03T10:00"])]);
+    const s = stats({ lines: shown(lines), imports, covered, opinions: given, aired: { tt1: 9 }, year: "all" });
+    assert.deepEqual(only(s.topTitles, "id", "name", "count", "seconds"), [["tt1", "Power Rangers", 5, 5700]]);
+    assert.deepEqual(s.habits.binge, { id: "tt1", day: "2026-03-01", episodes: 3, seconds: 4800 });
+    assert.deepEqual(only(s.dropped, "id", "watched", "aired"), [["tt1", 4, 9]]);
+    assert.deepEqual(only(s.liked, "id", "name"), [["tt1", "Power Rangers"]]);
+  });
+
+  rule("history", "it is one row a day, with the merged show's seasons and episodes", () => {
+    const { rows } = createStatsHistory({}, {}).build(input({ lines: shown(lines) }), {});
+    assert.deepEqual(only(rows, "id", "name", "seconds"), [["tt1", "Power Rangers", 4800]]);
+    assert.deepEqual(only(rows[0].lines, "id", "season", "episode"), lines.map((l, i) => [l.id, ...[[7, 1], [7, 1], [7, 2], [1, 3]][i]]));
   });
 });

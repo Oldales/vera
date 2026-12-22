@@ -20,6 +20,13 @@ import { createDiarySync } from "./sync.js";
 // Answers are null until they are written, which the pages read as "didn't load". Their shapes are in contract.js.
 // Every method that answers titles filters them for the current viewer itself (restrict.verdict; null is "no" for a
 // Kids viewer), because TV2 and Windows never pass through VERA_LISTS.
+//
+// What the builds get: lines, imports, covered imports, old titles and opinions each go through
+// veraSeriesMerge.shown(rows, parts.series.known, refused) first, once parts.series.load() is done. refused(id, type, row) is
+// true for an id in statsHidden, for one that restrict.verdict refuses, and with 18+ off for a row whose class isn't "clean".
+// A show that known() says undefined about is its own show in this answer; resolve() looks it up for a later one.
+// statsHistory's hidden goes through the same filter, only without statsHidden. It has names, and phone.veraKeep can't tell an
+// 18+ one: with 18+ off a title is left out when any row of it has another class than "clean".
 export function createVeraStats(host) {
   const parts = {};
   parts.store = createDiaryStore(host, parts);

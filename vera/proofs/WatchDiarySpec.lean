@@ -1071,9 +1071,10 @@ def filmDroppedByLatest (now : Nat) (ls : List Line) : Bool :=
   | some l => gaveUp now ls l
   | none => false
 
-/-- And never one that was watched to the end before. -/
-def filmDropped (now : Nat) (ls : List Line) : Bool :=
-  filmDroppedByLatest now ls && !ls.any (·.finished)
+/-- And never one that was watched to the end before, here or before the diary. `seen`: the videos of its finished
+    imports, also of those that a real line covers and that count nowhere else. -/
+def filmDropped (now : Nat) (seen : List Nat) (ls : List Line) : Bool :=
+  filmDroppedByLatest now ls && !ls.any (·.finished) && !ls.any fun l => seen.contains l.video
 
 def seenFilm : Line := ⟨1, 5, 5, 1000, 8000, 7000, true⟩
 def sampledAgain : Line := ⟨1, 5, 5, 900000, 900400, 400, false⟩
@@ -1081,40 +1082,54 @@ def sampledAgain : Line := ⟨1, 5, 5, 900000, 900400, 400, false⟩
 /-- As written, a film watched to the end and later sampled again for 6 minutes is listed as dropped. -/
 example : filmDroppedByLatest 9000000 [seenFilm, sampledAgain] = true := by decide
 
-theorem finished_film_never_dropped (now : Nat) (ls : List Line) (l : Line) (hl : l ∈ ls) (h : l.finished = true) :
-    filmDropped now ls = false := by
+theorem finished_film_never_dropped (now : Nat) (seen : List Nat) (ls : List Line) (l : Line) (hl : l ∈ ls)
+    (h : l.finished = true) : filmDropped now seen ls = false := by
   have : ls.any (·.finished) = true := List.any_eq_true.mpr ⟨l, hl, h⟩
   simp [filmDropped, this]
+
+/-- Finished before the diary and only sampled in it: the sample covers the import, and still it isn't dropped. -/
+theorem imported_film_never_dropped (now : Nat) (seen : List Nat) (ls : List Line) (l : Line) (hl : l ∈ ls)
+    (h : l.video ∈ seen) : filmDropped now seen ls = false := by
+  have : (ls.any fun l => seen.contains l.video) = true := List.any_eq_true.mpr ⟨l, hl, by simpa using h⟩
+  simp only [filmDropped, this, Bool.not_true, Bool.and_false]
+
+example : filmDropped 9000000 [] [sampledAgain] = true ∧ filmDropped 9000000 [5] [sampledAgain] = false := by decide
 
 /-- An episode and when it aired. -/
 abbrev Ep := Nat × Nat
 
-def unwatched (ls : List Line) (e : Ep) : Bool := !ls.any fun l => l.video == e.1 && l.finished
+def unwatched (seen : List Nat) (ls : List Line) (e : Ep) : Bool :=
+  !seen.contains e.1 && !ls.any fun l => l.video == e.1 && l.finished
 
 /-- Shows as written: an aired episode not watched, and no line for 30 days. `ls`: one viewer's lines of one show. -/
-def showDroppedByAired (now : Nat) (eps : List Ep) (ls : List Line) : Bool :=
+def showDroppedByAired (now : Nat) (eps : List Ep) (seen : List Nat) (ls : List Line) : Bool :=
   !ls.isEmpty && ls.all (fun l => decide (l.stop + month ≤ now)) &&
-    eps.any fun e => decide (e.2 ≤ now) && unwatched ls e
+    eps.any fun e => decide (e.2 ≤ now) && unwatched seen ls e
 
 /-- Only an episode that has been out for 30 days counts. -/
-def showDropped (now : Nat) (eps : List Ep) (ls : List Line) : Bool :=
+def showDropped (now : Nat) (eps : List Ep) (seen : List Nat) (ls : List Line) : Bool :=
   !ls.isEmpty && ls.all (fun l => decide (l.stop + month ≤ now)) &&
-    eps.any fun e => decide (e.2 + month ≤ now) && unwatched ls e
+    eps.any fun e => decide (e.2 + month ≤ now) && unwatched seen ls e
 
 /-- As written, a caught-up viewer "drops" the show the second a new season airs. -/
-example : showDroppedByAired 40000000 [(1, 100), (2, 40000000)] [⟨1, 9, 1, 1000, 4000, 2900, true⟩] = true := by decide
-example : showDropped 40000000 [(1, 100), (2, 40000000)] [⟨1, 9, 1, 1000, 4000, 2900, true⟩] = false := by decide
+example : showDroppedByAired 40000000 [(1, 100), (2, 40000000)] [] [⟨1, 9, 1, 1000, 4000, 2900, true⟩] = true := by decide
+example : showDropped 40000000 [(1, 100), (2, 40000000)] [] [⟨1, 9, 1, 1000, 4000, 2900, true⟩] = false := by decide
 
-theorem recent_line_not_dropped (now : Nat) (eps : List Ep) (ls : List Line) (l : Line) (hl : l ∈ ls)
-    (h : now < l.stop + month) : showDropped now eps ls = false := by
+/-- Both episodes were seen before the diary and the first is begun again: its line covers that import. Without the
+    covered import the show has an episode left. -/
+example : showDropped 40000000 [(1, 100), (2, 100)] [2] [⟨1, 9, 1, 1000, 1400, 400, false⟩] = true ∧
+    showDropped 40000000 [(1, 100), (2, 100)] [1, 2] [⟨1, 9, 1, 1000, 1400, 400, false⟩] = false := by decide
+
+theorem recent_line_not_dropped (now : Nat) (eps : List Ep) (seen : List Nat) (ls : List Line) (l : Line) (hl : l ∈ ls)
+    (h : now < l.stop + month) : showDropped now eps seen ls = false := by
   have : ls.all (fun l => decide (l.stop + month ≤ now)) = false := by
     rw [List.all_eq_false]; exact ⟨l, hl, by simp; omega⟩
   simp [showDropped, this]
 
 /-- Caught up on everything that aired more than 30 days ago: not dropped. -/
-theorem caught_up_not_dropped (now : Nat) (eps : List Ep) (ls : List Line)
-    (h : ∀ e ∈ eps, e.2 + month ≤ now → unwatched ls e = false) : showDropped now eps ls = false := by
-  have : (eps.any fun e => decide (e.2 + month ≤ now) && unwatched ls e) = false := by
+theorem caught_up_not_dropped (now : Nat) (eps : List Ep) (seen : List Nat) (ls : List Line)
+    (h : ∀ e ∈ eps, e.2 + month ≤ now → unwatched seen ls e = false) : showDropped now eps seen ls = false := by
+  have : (eps.any fun e => decide (e.2 + month ≤ now) && unwatched seen ls e) = false := by
     rw [List.any_eq_false]
     intro e he
     by_cases hm : e.2 + month ≤ now
@@ -1122,8 +1137,8 @@ theorem caught_up_not_dropped (now : Nat) (eps : List Ep) (ls : List Line)
     · simp [hm]
   simp [showDropped, this]
 
-theorem dropped_implies_as_written (now : Nat) (eps : List Ep) (ls : List Line) (h : showDropped now eps ls = true) :
-    showDroppedByAired now eps ls = true := by
+theorem dropped_implies_as_written (now : Nat) (eps : List Ep) (seen : List Nat) (ls : List Line)
+    (h : showDropped now eps seen ls = true) : showDroppedByAired now eps seen ls = true := by
   simp only [showDropped, showDroppedByAired, Bool.and_eq_true, List.any_eq_true, decide_eq_true_eq] at *
   obtain ⟨h1, e, he, h2, h3⟩ := h
   exact ⟨h1, e, he, by omega, h3⟩
@@ -1632,6 +1647,19 @@ theorem hidden_lines_change_nothing (keep : Line → Bool) (count : List Line �
   have : hidden.filter keep = [] := by
     rw [List.filter_eq_nil_iff]; intro l hl; simp [h l hl]
   simp [answer, this]
+
+/-- A split show's line is judged under its own title and under the merged show's (`shown` in series-merge.js). -/
+def keepSplit (refused : List Nat) (merged : Nat → Nat) (l : Line) : Bool :=
+  !refused.contains l.title && !refused.contains (merged l.title)
+
+theorem refused_under_either_id (refused : List Nat) (merged : Nat → Nat) (l : Line)
+    (h : l.title ∈ refused ∨ merged l.title ∈ refused) : keepSplit refused merged l = false := by
+  rcases h with h | h <;> simp [keepSplit, h]
+
+/-- History's rows carry the merged show's id, 9, so that is the one a Hide stores. Judged by its own id, 7, the line
+    stays. -/
+example : ([9] : List Nat).contains oneLine.title = false ∧
+    keepSplit [9] (fun t => if t = 7 then 9 else t) oneLine = false := by decide
 
 /-- Filtering a finished list instead leaves a hole: a hidden title at the top takes the only place. -/
 example : ((([3, 1, 2] : List Nat).take 1).filter (· ≠ 3), (([3, 1, 2] : List Nat).filter (· ≠ 3)).take 1) = ([], [1]) := by

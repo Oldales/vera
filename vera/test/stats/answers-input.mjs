@@ -52,11 +52,11 @@ const opinions = [...given, ...new Map(given.map((o) => [o.id, o])).values()];
 export const statsInput = (year = 2026) => ({
   lines,
   imports,
+  covered: [],
   legacyDays: {},
   legacy: [],
   opinions,
   aired: SAMPLE.aired,
-  series: () => null,
   now: ms(SAMPLE.now),
   year,
   weekStart: SAMPLE.weekStart,

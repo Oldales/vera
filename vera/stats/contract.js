@@ -174,11 +174,13 @@
 // BRIDGE ANSWERS (vera/stats/api.js, the same names on window.__dxbi.phone). Frozen with the approved mockups; the expected
 // answers for their sample diary are vera/test/fixtures/stats-answers.json, and what that can't show is in
 // vera/test/stats/answers-rules.test.mjs. null: it failed, and the page offers Try again.
-//   title    { id, type, name }: the title's id, the merged show's for a split series. A picture comes from the id
+//   title    { id, type, name }: the title's id, the merged show's for a split series, and then its name, seasons and
+//            episodes too, everywhere (shown in series-merge.js). A picture comes from the id
 //   day      "YYYY-MM-DD" on this device's clock, as a line's day. Times are ms, durations whole seconds
 //   count    how often a film was finished, or how many episodes of a show were: a second time counts again. 0: only its
 //            time is known (begun and not finished, or an old total)
-//   estimated: true    some of it is from before Vera, so the page says "about". Left out otherwise, as every "?" field
+//   estimated: true    some of it is from before the diary, an import or an old total, so the page says "about". Of a person:
+//            one of the titles is. Left out otherwise, as every "?" field
 //   order    equal ones in a list go by name, compared as plain text (a < b, not localeCompare), then by id
 //   an opinion's day and year are those of its opinionAt on this device's clock
 //   state    { off?, loading?, full? }, each only when true. off: Watch stats is off; what there is still comes along.
@@ -232,10 +234,12 @@
 //     days         { day: seconds } for the days in rows, the whole day, also when its rows go on in the next answer
 //     next         "" when there is no more. Only this file's callers read it as anything but a text to hand back
 //     watches      how many lines Delete all would delete: every one with a start, also what the filters leave out
-//     imported     [{ ...title, count, seconds }], the imports that count, most seconds first. []: no banner. Not the old titles:
-//                  those are Vera's own, and Remove leaves them
-//     hidden       [title], the ids in statsHidden, by name. Only the id is stored: one that nothing here knows has name "" and
-//                  type "movie", because phone.veraKeep drops a title without a type and then it could never be shown again
+//     imported     [{ ...title, count, seconds }], the imports that no line covers, most seconds first. []: no banner. Not the
+//                  old titles: those are Vera's own, and Remove leaves them
+//     hidden       [title], the ids in statsHidden, by name, but none that another filter leaves out (api.js): an 18+ title's name
+//                  isn't here with 18+ off. Only the id is stored: one that nothing here knows has name "" and type "movie",
+//                  because phone.veraKeep drops a title without a type and then it could never be shown again. A Kids viewer
+//                  doesn't get such a one: nothing can judge it
 //   statsStory({ year })
 //     { year, ready, titles, slides }      ready: STORY_MIN_WATCHES lines that year, finished or not, and today from STORY_FROM
 //                  of that year to STORY_TO of the next, both days too.
@@ -243,15 +247,16 @@
 //                  an id that isn't here; the numbers stay
 //     slides       in this order; one with nothing to say is left out. Lists of ids are cut at the number given here
 //       { kind: "cover", titles: 16 }                                    the top titles
-//       { kind: "total", seconds, films, episodes, days: { day: seconds } }
+//       { kind: "total", seconds, films, episodes, days: { day: seconds } }      old days too, so days add up to seconds
 //       { kind: "top", titles: [{ id, count, seconds }] }                five
 //       { kind: "people", actor?, director? }                            each { name, seconds, count, titles: 5 }, count: of all
 //       { kind: "decade", decade, films, titles: 8, decades }            the one with the most films, the newest of equals
 //       { kind: "binge", id, day, start, end, seconds, episodes: [{ season, episode }] }     each episode once
 //       { kind: "streak", days: [{ day, seconds }], titles: [id] }       3 days or more, all in that year; of equal ones the
-//                                                                        first. titles: in the order they were first played in it
-//       { kind: "liked", count, titles: 16, genre?: { name, count } }    genre: the one most of them have. Only a line or an
-//                                                                        import knows a title's genres
+//                                                                        first. titles: in the order they were first played in it,
+//                                                                        [] when it is all old days
+//       { kind: "liked", count, titles: 16, genre?: { name, count } }    genre: the one most of them have. An opinion doesn't
+//                                                                        know a title's genres, its other rows do
 //       { kind: "changed", id, opinions: [{ day, opinion }, { day, opinion }] }
 //                  The last change between like and dislike of one title, the new one given in that year: what it was and what it
 //                  became, each with the day it was first given. The same opinion again, or a clear in between, is no change

@@ -2,7 +2,8 @@
 //
 // createSeriesMergeClient(host, parts)
 //   known(id) -> verdict | null | undefined
-//     From memory only, never waits. null: known not to be a split. undefined: not looked at yet.
+//     From memory only, never waits. null: known not to be a split. undefined: not looked at yet, and until then it is its
+//     own show.
 //   resolve(titles: [{ id, name, year }]) -> Promise<Map<id, verdict | null>>
 //     Looks up what is missing through parts.metaFetch (why "series"). A title it couldn't check is left out of the map.
 //   load() -> Promise<void>     this account's saved verdicts
