@@ -76,6 +76,31 @@ class VeraTitleInkTest {
         assertFalse(ink { x, _ -> if (x < 10) black else white }!!.white)
     }
 
+    /** IT, bold: a bar, and a bar under a wider one */
+    private fun it(x: Int, y: Int) = x < 24 || x in 34..93 && (y < 18 || x in 52..75)
+
+    @Test
+    fun aBoldTitleOfTwoLettersIsNotAPlate() {
+        val m = ink(94, 60) { x, y -> if (it(x, y)) black else 0 }!!
+        assertTrue(m.outline < 18f)
+        assertEquals(VeraLogoLook.Painted, m.own)
+        assertTrue(ink(94, 60) { x, y -> if (it(x, y)) white else 0 }!!.white)
+        // (a plate with a speck beside it is still one)
+        val plate = ink { x, y -> if (x < 130 || x in 150..154 && y < 5) black else 0 }!!
+        assertFalse(plate.apart)
+        assertEquals(VeraLogoLook.Written, plate.own)
+    }
+
+    @Test
+    fun darkIsMeasuredOverAllTheInk() {
+        assertTrue(ink { x, _ -> if (bar(x)) black else 0 }!!.dark)
+        assertFalse(ink { x, _ -> if (bar(x)) white else 0 }!!.dark)
+        // (half white, half black reads; what's clear, whatever its colour, doesn't count)
+        assertFalse(ink { x, _ -> if (x < 80) black else white }!!.dark)
+        assertTrue(ink { x, _ -> if (bar(x)) black else 0x40FFFFFF }!!.dark)
+        assertFalse(VeraLogoInk.NONE.dark)
+    }
+
     @Test
     fun whiteLogos() {
         assertTrue(ink { x, _ -> if (bar(x)) white else 0 }!!.white)
@@ -94,8 +119,8 @@ class VeraTitleInkTest {
         assertEquals(VeraLogoLook.Painted, ink { x, _ -> if (bar(x)) 0xC0000000.toInt() else 0 }!!.own)
     }
 
-    private val whiteInk = VeraLogoInk(light = 1f, strong = 1f, outline = 40f, inner = 0f)
-    private val darkInk = whiteInk.copy(light = 0f)
+    private val whiteInk = VeraLogoInk(light = 1f, strong = 1f, outline = 40f, inner = 0f, lum = 1f, apart = true)
+    private val darkInk = whiteInk.copy(light = 0f, lum = 0f)
     private fun tmdb(n: Int) = "https://image.tmdb.org/t/p/w500/$n.png"
 
     @Test

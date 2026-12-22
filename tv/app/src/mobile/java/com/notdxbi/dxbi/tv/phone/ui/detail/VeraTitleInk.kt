@@ -8,48 +8,79 @@ import androidx.core.graphics.scale
 import coil3.SingletonImageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.net.VeraNet
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraLogoPick
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+
+/** Where [VeraLogoDecider] gets logos and their pictures: TMDB and the image loader, or a test's */
+internal interface VeraLogoSource {
+    /** The title's logos on TMDB, best first; null when it couldn't be asked or didn't answer */
+    suspend fun logos(context: Context, t: Title): List<String>?
+
+    /** Whether TMDB can be asked at all */
+    fun keyed(context: Context): Boolean
+
+    /** [url]'s picture measured; null when it doesn't load */
+    suspend fun ink(context: Context, url: String): VeraLogoInk?
+
+    /** Puts [url]'s picture on disk; false when it doesn't load */
+    suspend fun fetch(context: Context, url: String): Boolean
+    suspend fun ink(bitmap: Bitmap): VeraLogoInk?
+}
+
+/** A dark logo on a title's page, made white */
+internal object VeraTitleInk : VeraLogoDecider(VeraLogoPictures)
 
 /**
- * A dark logo on a title's page, made white (VeraTitleInkRules.kt has the rules): one of the title's logos on TMDB
- * that is white already, else the logo itself: as it is, painted, or the title in words. Decided while the title's card is on
- * screen (VeraTitlePrefetch.kt) or as its page opens, and kept two weeks, so the page opens with it. Nothing here is
- * the viewer's.
+ * Decides on a dark logo (VeraTitleInkRules.kt has the rules): one of the title's logos on TMDB that is white already,
+ * else the logo itself: as it is, painted, or the title in words. Decided while the title's card is on screen
+ * (VeraTitlePrefetch.kt) or as its page opens, and kept two weeks, so the page opens with it. Nothing here is the
+ * viewer's.
  */
-internal object VeraTitleInk : VeraLogoDesk {
-    private const val FILE = "vera-title-ink"
-    private const val MAX = 240
-    private const val TTL_MS = 14L * 86_400_000L
-
-    /** How long the page waits for a white logo before the logo itself decides */
+internal open class VeraLogoDecider(
+    private val source: VeraLogoSource,
+    private val elapsed: () -> Long = SystemClock::elapsedRealtime,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val searchMs: Long = 15_000L,
+) : VeraLogoDesk {
+    /** How long the page waits for a white logo and its picture before the logo itself decides */
     override val waitMs = 1_200L
-
-    /** How long a choice made without seeing every logo stands (no TMDB answer, a picture that didn't load) */
-    private const val PASSING_MS = 10L * 60_000L
 
     private class Known(val choice: VeraLogoChoice, val until: Long)
 
-    private val known = java.util.concurrent.ConcurrentHashMap<String, Known>()
-    @Volatile private var file: SharedPreferences? = null
-    @Volatile private var wipe = false
-    @Volatile private var generation = 0
+    private val known = ConcurrentHashMap<String, Known>()
 
-    private fun file(context: Context): SharedPreferences =
+    /** The searches under way: a card's and its page's are one, and go on when the page stops waiting */
+    private val running = ConcurrentHashMap<String, Deferred<VeraLogoChoice>>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val lock = Any()
+    private var file: SharedPreferences? = null
+    private var wipe = false
+    private var generation = 0
+
+    private fun file(context: Context): SharedPreferences = synchronized(lock) {
         file ?: context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).also {
             if (wipe) { it.edit().clear().apply(); wipe = false }
             file = it
         }
+    }
 
     private fun key(t: Title, logo: String) = "${t.type}:${t.id}:$logo"
 
     /** A TMDB key changed: so may the logos it finds */
-    fun forget() {
+    fun forget() = synchronized(lock) {
         generation++
+        running.clear()
         known.clear()
         val f = file
         if (f != null) f.edit().clear().apply() else wipe = true
@@ -58,13 +89,13 @@ internal object VeraTitleInk : VeraLogoDesk {
     /** What was decided for [logo] before; null for one that wasn't, or that isn't dark */
     fun known(context: Context, t: Title, logo: String): VeraLogoChoice? {
         val k = key(t, logo)
-        known[k]?.let { if (SystemClock.elapsedRealtime() < it.until) return it.choice }
+        known[k]?.let { if (elapsed() < it.until) return it.choice }
         val raw = runCatching { file(context).getString(k, null) }.getOrNull()
-        return VeraLogoChoice.read(raw, System.currentTimeMillis(), TTL_MS)?.also { known[k] = Known(it, Long.MAX_VALUE) }
+        return VeraLogoChoice.read(raw, clock(), TTL_MS)?.also { known[k] = Known(it, Long.MAX_VALUE) }
     }
 
     private fun pass(k: String, choice: VeraLogoChoice) {
-        known[k] = Known(choice, SystemClock.elapsedRealtime() + PASSING_MS)
+        known[k] = Known(choice, elapsed() + PASSING_MS)
     }
 
     /** The white logo decided for [logo] is gone from TMDB: forgotten, so a later visit looks again */
@@ -78,7 +109,7 @@ internal object VeraTitleInk : VeraLogoDesk {
         known[k] = Known(choice, Long.MAX_VALUE)
         runCatching {
             val f = file(context)
-            val e = f.edit().putString(k, choice.saved(System.currentTimeMillis()))
+            val e = f.edit().putString(k, choice.saved(clock()))
             val all = f.all
             if (all.size >= MAX) all.entries
                 .sortedBy { (it.value as? String)?.substringBefore('|')?.toLongOrNull() ?: 0L }
@@ -88,46 +119,75 @@ internal object VeraTitleInk : VeraLogoDesk {
         }
     }
 
-    override fun isDark(bitmap: Bitmap): Boolean = VeraLogoPick.hasDarkInk(bitmap)
+    override suspend fun ink(bitmap: Bitmap): VeraLogoInk? = source.ink(bitmap)
 
-    /** What the logo itself allows, without asking anyone: as it is, painted, or the title in words */
-    override suspend fun own(bitmap: Bitmap): VeraLogoChoice = withContext(Dispatchers.Default) {
-        VeraLogoChoice(measure(bitmap)?.own ?: VeraLogoLook.Written)
+    /** Decides for the dark [logo]: a white one of the title's, best first and its picture on disk, else [own] */
+    override suspend fun choose(context: Context, t: Title, logo: String, own: VeraLogoLook): VeraLogoChoice {
+        val k = key(t, logo)
+        val search = synchronized(lock) {
+            known(context, t, logo)?.let { return it }
+            val asked = generation
+            running.getOrPut(k) { scope.async { search(context, t, logo, own, asked) } }
+        }
+        search.invokeOnCompletion { running.remove(k, search) }
+        return search.await()
     }
 
-    /** Decides for the dark [logo], whose picture is [bitmap]: a white one of the title's, best first, else [own] */
-    override suspend fun choose(context: Context, t: Title, logo: String, bitmap: Bitmap): VeraLogoChoice = withContext(Dispatchers.Default) {
-        known(context, t, logo)?.let { return@withContext it }
-        val asked = generation
-        val own = own(bitmap)
-        val others = try {
-            VeraNet.get(context).tmdb.logosOrNull(t.type, t.id)?.filter { it != logo }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
+    private suspend fun search(context: Context, t: Title, logo: String, own: VeraLogoLook, asked: Int): VeraLogoChoice {
+        val found = withTimeoutOrNull(searchMs) {
+            val others = try {
+                source.logos(context, t)?.filter { it != logo }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            veraFindWhite(others) { u -> source.ink(context, u) }
+                .let { if (it.url == null || source.fetch(context, it.url)) it else VeraWhiteSearch(null, seen = false) }
+        } ?: VeraWhiteSearch(null, seen = false)
+        val choice = VeraLogoChoice(own, found.url)
+        // (kept for good only when every logo TMDB has was seen, or it can't be asked: else a later visit asks again)
+        val sure = found.seen || !source.keyed(context)
+        synchronized(lock) {
+            if (asked == generation) if (sure) save(context, key(t, logo), choice) else pass(key(t, logo), choice)
         }
-        val white = veraFindWhite(others) { u -> VeraLogoPick.bitmap(context, u, 320)?.let { measure(it) ?: VeraLogoInk.NONE } }
-        val choice = VeraLogoChoice(own.own, white.url)
-        // (kept for good only when every logo TMDB has was seen: else a later visit asks again)
-        if (asked == generation) {
-            if (white.seen) save(context, key(t, logo), choice) else pass(key(t, logo), choice)
-        }
-        choice
+        return choice
     }
 
     /** Has a dark logo decided, and the white one's picture on disk, before the page opens */
     suspend fun prepare(context: Context, t: Title, logo: String) {
-        val choice = known(context, t, logo) ?: run {
-            val b = VeraLogoPick.bitmap(context, logo, 320) ?: return
-            if (!isDark(b)) return
-            choose(context, t, logo, b)
+        val before = known(context, t, logo)
+        if (before != null) {
+            before.url?.let { source.fetch(context, it) }
+            return
         }
-        val white = choice.url ?: return
-        SingletonImageLoader.get(context).execute(
-            ImageRequest.Builder(context).data(white).size(96).memoryCachePolicy(CachePolicy.DISABLED).build(),
-        )
+        val ink = source.ink(context, logo) ?: return
+        if (ink.dark) choose(context, t, logo, ink.own)
     }
+
+    private companion object {
+        const val FILE = "vera-title-ink"
+        const val MAX = 240
+        const val TTL_MS = 14L * 86_400_000L
+
+        /** How long a choice made without seeing every logo stands (no TMDB answer, a picture that didn't load) */
+        const val PASSING_MS = 10L * 60_000L
+    }
+}
+
+private object VeraLogoPictures : VeraLogoSource {
+    override suspend fun logos(context: Context, t: Title) = VeraNet.get(context).tmdb.logosOrNull(t.type, t.id)
+
+    override fun keyed(context: Context) = VeraNet.get(context).tmdb.keyed
+
+    override suspend fun ink(context: Context, url: String): VeraLogoInk? =
+        VeraLogoPick.bitmap(context, url, 320)?.let { ink(it) ?: VeraLogoInk.NONE }
+
+    override suspend fun fetch(context: Context, url: String): Boolean = SingletonImageLoader.get(context).execute(
+        ImageRequest.Builder(context).data(url).size(96).memoryCachePolicy(CachePolicy.DISABLED).build(),
+    ) is SuccessResult
+
+    override suspend fun ink(bitmap: Bitmap): VeraLogoInk? = withContext(Dispatchers.Default) { measure(bitmap) }
 
     private fun measure(bitmap: Bitmap): VeraLogoInk? {
         if (bitmap.config == Bitmap.Config.HARDWARE || bitmap.width <= 0 || bitmap.height <= 0) return null

@@ -8,13 +8,13 @@ import coil3.network.NetworkResponse
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraLogoChoice
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraLogoDesk
+import com.notdxbi.dxbi.tv.phone.ui.detail.VeraLogoInk
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraLogoLook
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraPageLogo
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraPageLogos
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -34,16 +34,16 @@ class VeraPageLogoTest {
         c.getMethod("allocateInstance", Class::class.java).invoke(unsafe, Bitmap::class.java) as Bitmap
     }
 
+    private val plain = VeraLogoInk(light = 0f, strong = 1f, outline = 40f, inner = 0f, lum = 0f, apart = true)
+
     private inner class Desk(
-        val isDark: Boolean = true,
-        val own: VeraLogoLook = VeraLogoLook.Painted,
+        val drawn: ArrayDeque<VeraLogoInk?> = ArrayDeque(listOf(plain)),
         val found: suspend () -> VeraLogoChoice = { error("not asked") },
     ) : VeraLogoDesk {
         override val waitMs = 60L
         val gone = ArrayList<Pair<String, VeraLogoChoice>>()
-        override fun isDark(bitmap: Bitmap) = isDark
-        override suspend fun own(bitmap: Bitmap) = VeraLogoChoice(own)
-        override suspend fun choose(context: Context, t: Title, logo: String, bitmap: Bitmap) = found()
+        override suspend fun ink(bitmap: Bitmap) = drawn.removeFirst()
+        override suspend fun choose(context: Context, t: Title, logo: String, own: VeraLogoLook) = found()
         override fun gone(context: Context, t: Title, logo: String, instead: VeraLogoChoice) { gone += logo to instead }
     }
 
@@ -104,12 +104,29 @@ class VeraPageLogoTest {
 
     @Test
     fun aLogoThatIsNotDarkIsNeverAskedAbout() = runBlocking {
-        val p = page(null, desk = Desk(isDark = false))
-        p.onLoaded(own, picture)
-        assertTrue(p.ready)
-        p.decide(context)
-        assertEquals(own, p.url)
-        assertFalse(p.painted)
+        // (or that can't be measured)
+        for (drawn in listOf(plain.copy(lum = .5f), null)) {
+            val p = page(null, desk = Desk(ArrayDeque(listOf(drawn))))
+            p.onLoaded(own, picture)
+            assertFalse(p.ready)
+            p.decide(context)
+            assertTrue(p.ready)
+            assertEquals(own, p.url)
+            assertFalse(p.painted)
+        }
+    }
+
+    @Test
+    fun aReadableLogoLoadedAtAnotherSizeIsNotJudgedAgain() = runBlocking {
+        val p = page(null, desk = Desk(ArrayDeque(listOf(plain.copy(lum = .101f), plain.copy(lum = .099f)))))
+        repeat(2) {
+            p.onLoaded(own, picture)
+            p.decide(context)
+            assertTrue(p.ready)
+            assertNull(p.undecided)
+            assertEquals(own, p.url)
+            assertFalse(p.painted)
+        }
     }
 
     @Test
@@ -127,16 +144,9 @@ class VeraPageLogoTest {
 
     @Test
     fun aWhiteLogoFoundTooLateDoesNotReplaceTheOneShown() = runBlocking {
-        var answered = false
-        val p = page(null, desk = Desk {
-            // (a search the page can't cut short, like one already loading a picture)
-            withContext(NonCancellable) { delay(200) }
-            answered = true
-            VeraLogoChoice(VeraLogoLook.Painted, white)
-        })
+        val p = page(null, desk = Desk { delay(5_000); VeraLogoChoice(VeraLogoLook.Painted, white) })
         p.onLoaded(own, picture)
-        p.decide(context)
-        assertTrue(answered)
+        withTimeout(2_000) { p.decide(context) }
         assertTrue(p.ready)
         assertTrue(p.painted)
         assertEquals(own, p.url)

@@ -368,6 +368,9 @@ class VeraTmdbClient(
     /** English and language-free PNG logos for [imdbId], best voted first, up to 6 URLs. */
     suspend fun logos(type: String, imdbId: String): List<String> = logosOrNull(type, imdbId).orEmpty()
 
+    /** Whether there is a TMDB key to ask with */
+    val keyed: Boolean get() = settings().tmdbKey.isNotBlank()
+
     /** [logos], null when TMDB couldn't be asked or didn't answer: empty means it has none */
     suspend fun logosOrNull(type: String, imdbId: String): List<String>? {
         val clean = imdbId.trim()

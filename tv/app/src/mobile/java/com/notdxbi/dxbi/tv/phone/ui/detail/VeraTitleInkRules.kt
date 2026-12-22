@@ -34,8 +34,19 @@ internal fun veraLogoLook(dark: Boolean, white: Boolean, edged: Boolean, paints:
  * A logo's ink, measured on a small copy without its clear margins. [light]: the share of it that is near white.
  * [strong]: the share painting leaves at half or more. [outline]: its edges against nothing, for its size, whatever
  * its shape: a disc is 9. [inner]: its edges between two colours inside the ink, next to those against nothing.
+ * [lum]: how bright it is on average. [apart]: it is two or more shapes, none of them a speck.
  */
-internal data class VeraLogoInk(val light: Float, val strong: Float, val outline: Float, val inner: Float) {
+internal data class VeraLogoInk(
+    val light: Float,
+    val strong: Float,
+    val outline: Float,
+    val inner: Float,
+    val lum: Float,
+    val apart: Boolean,
+) {
+    /** Too dark to read over a title's art */
+    val dark: Boolean get() = lum < .10f
+
     /**
      * Its letters are drawn by a second colour (Spider-Verse's red on black): they read as they are, and painted would
      * become one white blob. Measured on 79 dark logos of popular titles: these start at .20 (NCIS), plain ones stay
@@ -45,9 +56,9 @@ internal data class VeraLogoInk(val light: Float, val strong: Float, val outline
 
     /**
      * It has letters, not only a plate: a disc, a box or a pill is 9 to 12, a star 16, the plainest wordmark among
-     * the popular titles (Hen) 22
+     * the popular titles (Hen) 22. A bold title of two letters (IT, F1) is under that too, but no plate comes in two.
      */
-    private val letters: Boolean get() = outline >= 18f
+    private val letters: Boolean get() = outline >= 18f || apart
 
     /**
      * Its shape alone still spells the title, and is drawn firmly enough to be seen once painted (the thinnest
@@ -63,7 +74,7 @@ internal data class VeraLogoInk(val light: Float, val strong: Float, val outline
 
     companion object {
         /** A picture with nothing drawn in it */
-        val NONE = VeraLogoInk(0f, 0f, 0f, 0f)
+        val NONE = VeraLogoInk(0f, 0f, 0f, 0f, lum = 1f, apart = false)
     }
 }
 
@@ -84,6 +95,8 @@ internal fun veraLogoInk(px: IntArray, w: Int, h: Int): VeraLogoInk? {
     var solid = 0
     var light = 0
     var strong = 0
+    var sum = 0f
+    for (l in lum) if (l >= 0f) sum += l
     for (c in px) if ((c ushr 24) >= SOLID) {
         solid++
         if ((c ushr 24) >= STRONG) strong++
@@ -106,7 +119,39 @@ internal fun veraLogoInk(px: IntArray, w: Int, h: Int): VeraLogoInk? {
         edge(a, at(x, y + 2))
     }
     val n = solid.toFloat()
-    return VeraLogoInk(light / n, strong / n, outer / kotlin.math.sqrt(n), inner / outer.toFloat())
+    return VeraLogoInk(
+        light / n, strong / n, outer / kotlin.math.sqrt(n), inner / outer.toFloat(),
+        lum = sum / n, apart = veraInkApart(lum, w, h, solid),
+    )
+}
+
+/** Whether the ink (0 and up in [lum]) is two shapes or more that each hold a tenth of it: a dot or a (TM) isn't one */
+private fun veraInkApart(lum: FloatArray, w: Int, h: Int, solid: Int): Boolean {
+    val seen = BooleanArray(w * h)
+    val stack = IntArray(w * h)
+    var shapes = 0
+    for (start in lum.indices) {
+        if (seen[start] || lum[start] < 0f) continue
+        var top = 0
+        var size = 0
+        fun push(i: Int) {
+            if (seen[i] || lum[i] < 0f) return
+            seen[i] = true
+            stack[top++] = i
+        }
+        push(start)
+        while (top > 0) {
+            val i = stack[--top]
+            size++
+            val x = i % w
+            if (x > 0) push(i - 1)
+            if (x < w - 1) push(i + 1)
+            if (i >= w) push(i - w)
+            if (i < w * (h - 1)) push(i + w)
+        }
+        if (size * 10 >= solid && ++shapes == 2) return true
+    }
+    return false
 }
 
 private val linear = FloatArray(256) { c ->

@@ -13,17 +13,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import coil3.network.HttpException
 import com.notdxbi.dxbi.tv.phone.Title
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Who decides on a page's dark logo: [VeraTitleInk] */
 internal interface VeraLogoDesk {
-    /** How long the page waits for [choose] before [own] decides */
+    /** How long the page waits for [choose] before the logo itself decides */
     val waitMs: Long
-    fun isDark(bitmap: Bitmap): Boolean
-    suspend fun own(bitmap: Bitmap): VeraLogoChoice
-    suspend fun choose(context: Context, t: Title, logo: String, bitmap: Bitmap): VeraLogoChoice
+
+    /** [bitmap] measured; null when it can't be, or holds nothing */
+    suspend fun ink(bitmap: Bitmap): VeraLogoInk?
+
+    /** Decides for a dark [logo] that would itself be shown as [own] */
+    suspend fun choose(context: Context, t: Title, logo: String, own: VeraLogoLook): VeraLogoChoice
     fun gone(context: Context, t: Title, logo: String, instead: VeraLogoChoice)
 }
 
@@ -40,8 +41,11 @@ internal class VeraPageLogo(
 ) {
     private var ink by mutableStateOf(known)
 
-    /** The dark logo's picture while it is being decided on */
-    var dark by mutableStateOf<Bitmap?>(null)
+    /** The logo reads as it is. Settled once: a page turned on its side loads it at another size */
+    private var readable by mutableStateOf(false)
+
+    /** The logo's picture while it is being decided on */
+    var undecided by mutableStateOf<Bitmap?>(null)
         private set
     private var loaded by mutableStateOf<String?>(null)
 
@@ -50,10 +54,10 @@ internal class VeraPageLogo(
     val painted: Boolean get() = ink?.look == VeraLogoLook.Painted
 
     /** Loaded and settled; until then the title stands in words */
-    val ready: Boolean get() = url != null && loaded == url && (ink != null || dark == null)
+    val ready: Boolean get() = url != null && loaded == url && (ink != null || readable)
 
     fun onLoaded(url: String, bitmap: Bitmap?) {
-        if (ink == null) dark = bitmap?.takeIf(desk::isDark)
+        if (ink == null && !readable) if (bitmap == null) readable = true else undecided = bitmap
         loaded = url
     }
 
@@ -68,14 +72,14 @@ internal class VeraPageLogo(
     }
 
     suspend fun decide(context: Context) {
-        val bitmap = dark ?: return
-        if (logo == null || ink != null) return
-        coroutineScope {
-            val choosing = async { desk.choose(context, title, logo, bitmap) }
-            ink = withTimeoutOrNull(desk.waitMs) { choosing.await() } ?: desk.own(bitmap)
+        val bitmap = undecided ?: return
+        if (logo == null || ink != null || readable) return
+        val drawn = desk.ink(bitmap)
+        if (drawn?.dark == true) {
             // (one found later is kept for the next visit: a logo on screen doesn't change)
-        }
-        dark = null
+            ink = withTimeoutOrNull(desk.waitMs) { desk.choose(context, title, logo, drawn.own) } ?: VeraLogoChoice(drawn.own)
+        } else readable = true
+        undecided = null
     }
 
     private companion object {
@@ -112,6 +116,6 @@ internal fun rememberVeraPageLogo(logos: VeraPageLogos, title: Title, offered: L
         logos.page(logo) { VeraPageLogo(title, logo, logo?.let { VeraTitleInk.known(context, title, it) }) }
     }
     SideEffect { logos.show(page) }
-    LaunchedEffect(page, page.dark) { page.decide(context) }
+    LaunchedEffect(page, page.undecided) { page.decide(context) }
     return page
 }
