@@ -4629,6 +4629,20 @@ function createPlaybackHandoff({
     plugin: api,
   };
 }
+  /* VERA:MODULE vera/core/credentials.js */
+// The one list of Vera's credential settings. dxbi.plugin.js (cloudSync's vault, Share your setup, the problem log's
+// scrubbing, the browser settings' password fields), vera/sync/vault.mjs and the sync Worker (vera/sync/worker.js,
+// synced into tools/profile-sync/worker.js by vera/sync-modules.mjs) all read these. Add a new API-key setting here.
+
+// The API keys someone types into Settings. They follow the account (SHARED_SETTINGS), encrypted with the account's
+// recovery key once it has one (vault.mjs), and are scrubbed from every log entry and report.
+const CREDENTIAL_KEYS = Object.freeze(["tmdbKey", "mdblistKey", "tvdbKey", "veraOpenRouterKey"]);
+
+// The ones Share your setup may hand to another account: never the OpenRouter key, which costs its owner money.
+const SHAREABLE_CREDENTIAL_KEYS = Object.freeze(CREDENTIAL_KEYS.filter((k) => k !== "veraOpenRouterKey"));
+
+// Device-local secrets: never synced, always wiped when the Stremio account changes or signs out.
+const LOCAL_SECRET_SETTINGS = Object.freeze(["veraBorrowedKey"]);
   /* VERA:MODULE vera/bridge/tv-shell.js */
 // TV-only WebView shell (viewport, modals, settings sheet, server scanner UI, remote input lock, Back ladder).
 // Excluded from the mobile bundle at the module-graph level (imported only by TV / universal entries).
@@ -4639,8 +4653,8 @@ const STYLE = `
     .dxtv-sheet { width: min(640px, 86vw); max-height: 84vh; overflow: auto; padding: 28px 30px; border-radius: 14px; background: #1c1c1c; color: #fff; box-shadow: 0 24px 80px rgba(0,0,0,.6); }
     .dxtv-sheet h2 { margin: 0 0 10px; font-size: 24px; font-weight: 700; }
     .dxtv-sheet p { margin: 0 0 18px; color: #c8c8c8; font-size: 16px; line-height: 1.5; white-space: pre-line; }
-    .dxtv-sheet input[type=text] { width: 100%; box-sizing: border-box; margin: 0 0 18px; padding: 12px 14px; border: 2px solid #444; border-radius: 8px; background: #111; color: #fff; font-size: 17px; }
-    .dxtv-sheet input[type=text]:focus { border-color: #fff; outline: none; }
+    .dxtv-sheet input:is([type=text], [type=password]) { width: 100%; box-sizing: border-box; margin: 0 0 18px; padding: 12px 14px; border: 2px solid #444; border-radius: 8px; background: #111; color: #fff; font-size: 17px; }
+    .dxtv-sheet input:is([type=text], [type=password]):focus { border-color: #fff; outline: none; }
     .dxtv-buttons { display: flex; flex-wrap: wrap; gap: 12px; justify-content: flex-end; }
     .dxtv-btn { padding: 11px 22px; border: 0; border-radius: 8px; background: rgba(255,255,255,.14); color: #fff; font: 600 16px Inter, system-ui, sans-serif; cursor: pointer; transition: transform .15s, background-color .15s; }
     .dxtv-btn:focus { outline: none; background: #fff; color: #000; transform: scale(1.06); }
@@ -4716,7 +4730,8 @@ function createTvShell({
     if (openModal?.owner === owner) closeModal();
   }
 
-  async function dialog({ title, message, buttons, input, qr, inputHint, reportPreview, owner, current }) {
+  // secret: the typed value is dots until Show is pressed (a TV is read by the whole room)
+  async function dialog({ title, message, buttons, input, secret, qr, inputHint, reportPreview, owner, current }) {
     message = forDevice(message);
     ensureStyle();
     closeModal();
@@ -4729,11 +4744,11 @@ function createTvShell({
       el.innerHTML = `<div class="dxtv-sheet" role="dialog">
         <h2>${esc(title)}</h2>${message ? `<p>${esc(String(message).replace(/<[^>]+>/g, ""))}</p>` : ""}
         ${qr ? `<svg class="dxtv-qr" viewBox="-4 -4 37 37" aria-hidden="true"><path d="${qr}"/></svg>` : ""}
-        ${input != null ? `<input type="text" value="${esc(input)}">` : ""}
+        ${input != null ? `<input type="${secret ? "password" : "text"}" value="${esc(input)}">` : ""}
         ${inputHint ? `<p>${esc(inputHint)}</p>` : ""}
         ${reportPreview ? `<p style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:8em;overflow:auto" tabindex="0">Note to send: ${esc(reportPreview.note || "(empty)")}</p>
         <p style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:10em;overflow:auto" tabindex="0">Also sent: ${esc(reportPreview.context)}</p>` : ""}
-        <div class="dxtv-buttons">${buttons.map((b, i) => `<button class="dxtv-btn" data-i="${i}">${esc(b)}</button>`).join("")}</div>
+        <div class="dxtv-buttons">${buttons.map((b, i) => `<button class="dxtv-btn" data-i="${i}">${esc(b)}</button>`).join("")}${input != null && secret ? `<button class="dxtv-btn" data-reveal>Show</button>` : ""}</div>
       </div>`;
       const field = el.querySelector("input");
       const finish = (i) => {
@@ -4744,6 +4759,13 @@ function createTvShell({
         resolve(input != null ? { button: i, value: field ? field.value : "" } : i);
       };
       el.addEventListener("click", (e) => {
+        const reveal = e.target.closest("[data-reveal]");
+        if (reveal) {
+          const hidden = field.type === "password";
+          field.type = hidden ? "text" : "password";
+          reveal.textContent = hidden ? "Hide" : "Show";
+          return;
+        }
         const b = e.target.closest("[data-i]");
         if (b) finish(Number(b.dataset.i));
       });
@@ -4930,7 +4952,7 @@ function createTvShell({
       } else {
         el.style.display = "none";
         openModal = null;
-        const r = await dialog({ title: o.label, message: o.description || "", buttons: ["Save", "Cancel"], input: v || "" });
+        const r = await dialog({ title: o.label, message: o.description || "", buttons: ["Save", "Cancel"], input: v || "", secret: CREDENTIAL_KEYS.includes(o.key) });
         el.style.display = "";
         openModal = { el, dismiss: () => { el.remove(); openModal = null; } };
         if (r && r.button === 0) await pluginHost.api.saveSetting(PLUGIN_KEY, o.key, r.value.trim());

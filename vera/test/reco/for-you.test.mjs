@@ -1071,20 +1071,19 @@ test('For you gives Series for you its own full row count and backfills missing 
   assert.equal(out.fresh.filter((x) => x.type === 'series').length, 1, 'New for you keeps the 1 fresh series');
 });
 
-test('Android Settings → Home lists OpenRouter key and model (Default when blank, key hidden), Stremio polls long enough, and Home/Detail wire impression & dwell signals', { skip: !phone }, () => {
+test('Android Settings → AI & API keys lists OpenRouter key and model (Default when blank, key hidden), Stremio polls long enough, and Home/Detail wire impression & dwell signals', { skip: !phone }, () => {
   const settingsKt = readFileSync(join(phone, 'ui/settings/VeraSettings.kt'), 'utf8') + '\n' + readFileSync(join(phone, 'ui/settings/VeraSettingsCatalog.kt'), 'utf8');
-  const homeSection = settingsKt.match(/Section\("Home",[\s\S]*?\)\)\),\n/);
-  assert.ok(homeSection, 'Home section exists');
-  assert.ok(homeSection[0].includes('Group("For you", listOf("forYou", "veraOpenRouterKey", "veraAiModel", "veraAiRerank"))'), 'OpenRouter key, AI model and AI rerank toggle are in Home, under For you');
-  assert.ok(homeSection[0].includes('"veraAiBillboard"'), 'Billboard personalize toggle is in Home section');
-  assert.ok(homeSection[0].includes('"veraAiPosterCheck"'), 'Billboard poster check toggle is in Home section');
+  const keysSection = settingsKt.match(/Section\("AI & API keys",[\s\S]*?\)\)\),\n/);
+  assert.ok(keysSection, 'AI & API keys section exists');
+  assert.ok(keysSection[0].includes('Group("Keys", listOf("tmdbKey", "tvdbKey", "mdblistKey", "veraOpenRouterKey", "go.syncVault"))'), 'every key and the key sync are together');
+  assert.ok(keysSection[0].includes('Group("AI", listOf("veraAiModel", "veraAiRerank", "veraAiBillboard", "veraAiPosterCheck", "veraAiStreamCheck", "look.searchAi"))'), 'the AI model and every AI switch are together');
   assert.ok(settingsKt.includes('"veraAiBillboard" to ("billboard" to "Turn on Billboard on Home to choose")'), 'veraAiBillboard depends on billboard toggle in NEEDS');
   assert.ok(settingsKt.includes('"veraAiBillboard" to "AI picks recent releases that fit your taste"'), 'veraAiBillboard has SHORT line');
-  assert.ok(settingsKt.includes('(key == "veraAiPosterCheck" || key == "veraAiBillboard")') && settingsKt.includes('key == "veraAiBillboard" && !hasKey("tmdbKey")'), 'veraAiBillboard blocked() checks both OpenRouter and TMDB keys');
+  assert.ok(/val NEEDS_OPENROUTER = setOf\("veraAiRerank", "veraAiBillboard", "veraAiPosterCheck", "veraAiStreamCheck"\)/.test(settingsKt) && settingsKt.includes('key in NEEDS_OPENROUTER &&') && settingsKt.includes('key == "veraAiBillboard" && !hasKey("tmdbKey")'), 'veraAiBillboard blocked() checks both OpenRouter and TMDB keys');
   const summaryIdx = settingsKt.search(/(?:private|internal) fun summary\(/);
   const summaryFn = settingsKt.slice(summaryIdx, summaryIdx + 700);
   assert.ok(summaryFn.includes('s.key == "veraAiModel" -> typed.ifEmpty { "Default" }'), 'model id shown under its name with Default fallback when blank');
-  assert.ok(summaryFn.includes('s.key in SECRET -> if (typed.isEmpty()) "Not added" else "Added"') && /(?:private|internal) val SECRET = setOf\([^)]*"veraOpenRouterKey"/.test(settingsKt), 'API key stays hidden: Added / Not added');
+  assert.ok(/s\.key in SECRET -> when \{\s+typed\.isNotEmpty\(\) -> "Added"/.test(summaryFn) && !/s\.key in SECRET[\s\S]{0,250}\$typed/.test(summaryFn) && /(?:private|internal) val SECRET = setOf\([^)]*"veraOpenRouterKey"/.test(settingsKt), 'API key stays hidden: Added / Not added');
   const stremioKt = readFileSync(join(phone, 'Stremio.kt'), 'utf8');
   assert.ok(stremioKt.includes('for (pass in 0 until 36) {\n            answer = veraCallForViewer(who, "phone.forYou")'), 'Android phone polls long enough for TMDB + OpenRouter rebuild');
   assert.ok(stremioKt.includes('fun veraNoteSeen(') && stremioKt.includes('fun veraNoteDwell('), 'Stremio exposes impression and dwell bridge helpers');

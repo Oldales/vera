@@ -1838,7 +1838,7 @@ const ep2Route = (st) => {
 
 test("a saved 4K 60 Mbit/s route isn't resumed directly over Highest quality or Biggest stream to pick; 1080p 10 Mbit/s is (M1)", async () => {
   const cases = [
-    [{ quickPlayQuality: "1080", veraMaxRate: "0" }, "settings", "over Highest quality to pick"],
+    [{ quickPlayQuality: "1080", veraMaxRate: "0" }, "settings", "over Maximum quality"],
     [{ quickPlayQuality: "0", veraMaxRate: "15" }, "settings", "above Biggest stream to pick"],
     [{ quickPlayQuality: "0", veraMaxRate: "0" }, false, "no limits: resumed"],
     [{ quickPlayQuality: "2160", veraMaxRate: "80" }, false, "limits raised again: resumed again"],

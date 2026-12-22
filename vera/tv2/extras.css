@@ -523,5 +523,5 @@ html.vera-tv2 .dxtv-modal .dxtv-row:focus { background: #ffffff; color: #101012;
 html.vera-tv2 .dxtv-modal .dxtv-row:focus :is(small, b) { color: #29292d; }
 html.vera-tv2 .dxtv-modal .dxtv-row b { color: var(--tv2-red); }
 html.vera-tv2 .dxtv-modal .dxtv-btn:focus { box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35); }
-html.vera-tv2 .dxtv-modal .dxtv-sheet input[type=text] { border-color: rgba(255, 255, 255, 0.16); background: var(--tv2-bg); }
-html.vera-tv2 .dxtv-modal .dxtv-sheet input[type=text]:focus { border-color: #ffffff; }
+html.vera-tv2 .dxtv-modal .dxtv-sheet input:is([type=text], [type=password]) { border-color: rgba(255, 255, 255, 0.16); background: var(--tv2-bg); }
+html.vera-tv2 .dxtv-modal .dxtv-sheet input:is([type=text], [type=password]):focus { border-color: #ffffff; }
