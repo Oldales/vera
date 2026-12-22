@@ -5,23 +5,18 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import android.os.Build
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -29,7 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,8 +31,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,11 +48,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.notdxbi.dxbi.tv.phone.Stremio
@@ -81,7 +70,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 /** Pure policy: Stremio PIN edits/removals are disallowed when non-managing (`limited`) or while locked (`mustChoose`). */
 internal fun veraCanEditStremioPin(limited: Boolean, mustChoose: Boolean): Boolean = !limited && !mustChoose
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?, onPin: (String) -> Unit, onClose: (Boolean) -> Unit) {
     if (!veraCanEditProfiles(d.mustChoose)) {
@@ -95,7 +83,6 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
     var image by remember { mutableStateOf(p.image) }
     var photo by remember { mutableStateOf<String?>(null) }
     var pictureChanged by remember { mutableStateOf(false) }
-    var accent by remember { mutableStateOf(p.accent) }
     var kids by remember { mutableIntStateOf(p.kids) }
     var pinToOpen by remember { mutableStateOf(p.pinToOpen) }
     var autoplay by remember { mutableStateOf(p.autoplay) }
@@ -114,7 +101,6 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
     val limited = !d.canManage
     val dirty = name.trim() != p.name ||
         pictureChanged ||
-        accent != p.accent ||
         kids != p.kids ||
         pinToOpen != p.pinToOpen ||
         autoplay != p.autoplay ||
@@ -131,7 +117,6 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
             if (name.trim() != p.name) change.put("name", name.trim())
             if (pictureChanged && photo == null) change.put("image", image ?: "").put("icon", icon ?: "").put("avatarColour", colour ?: "")
             if (pictureChanged && photo != null) change.put("avatarColour", colour ?: "")
-            if (accent != p.accent) change.put("accent", accent)
             if (kids != p.kids) change.put("kids", kids)
             if (pinToOpen != p.pinToOpen) change.put("pinToOpen", pinToOpen)
             if (autoplay != p.autoplay) change.put("autoplay", autoplay)
@@ -211,47 +196,7 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
                     value = name, onValueChange = { name = it.take(20) }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !limited,
                     colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Dx.Text, unfocusedTextColor = Dx.Text, disabledTextColor = Dx.Muted, focusedBorderColor = Dx.Muted, unfocusedBorderColor = VeraTokens.BorderStrong, disabledBorderColor = VeraTokens.BorderStrong),
                 )
-                if (limited) Text("Only the main profile can rename profiles, set PINs or kids settings, as in Stremio. Your picture, colour and autoplay are yours to change.", color = Dx.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = VeraSpace.sm))
-                Label("Accent colour")
-                Column(Modifier.fillMaxWidth().selectableGroup()) {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .selectable(accent.isEmpty(), role = Role.RadioButton) { accent = "" },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                            RadioButton(
-                                selected = accent.isEmpty(), onClick = null,
-                                colors = RadioButtonDefaults.colors(selectedColor = Dx.Text, unselectedColor = Dx.Muted),
-                            )
-                        }
-                        Text("Use theme accent", color = Dx.Text, modifier = Modifier.padding(start = VeraSpace.sm))
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .selectable(accent == "poster", role = Role.RadioButton) { accent = "poster" },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                            RadioButton(
-                                selected = accent == "poster", onClick = null,
-                                colors = RadioButtonDefaults.colors(selectedColor = Dx.Text, unselectedColor = Dx.Muted),
-                            )
-                        }
-                        Column(Modifier.padding(start = VeraSpace.sm)) {
-                            Text("Home's poster", color = Dx.Text)
-                            Text("Matches the featured title on Home", color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    FlowRow(
-                        Modifier.fillMaxWidth(), maxItemsInEachRow = 4,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        d.accents.forEach { option ->
-                            Swatch(hex(option.hex), option.label, accent == option.key) { accent = option.key }
-                        }
-                    }
-                }
+                if (limited) Text("Only the main profile can rename profiles, set PINs or kids settings, as in Stremio. Your picture and autoplay are yours to change.", color = Dx.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = VeraSpace.sm))
                 Spacer(Modifier.height(VeraSpace.md))
                 if (!limited) Toggle("Kids profile", "Only titles rated for their age", kids > 0) { on -> kids = if (on) (d.ages.firstOrNull()?.first ?: 7) else 0 }
                 if (!limited && kids > 0) Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = VeraSpace.sm), horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm)) {
@@ -343,20 +288,6 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
 @Composable
 internal fun Label(text: String) {
     Text(text.uppercase(), color = VeraTokens.TextTertiary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = VeraSpace.xl, bottom = VeraSpace.sm))
-}
-
-@Composable
-internal fun Swatch(colour: Color?, label: String, on: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.size(48.dp).clip(CircleShape).selectable(on, role = Role.RadioButton, onClick = onClick)
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier.size(34.dp).then(if (on) Modifier.border(2.dp, Color.White, CircleShape) else Modifier)
-                .padding(VeraSpace.xs).clip(CircleShape).background(colour ?: VeraTokens.Placeholder),
-        )
-    }
 }
 
 @Composable
