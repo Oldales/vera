@@ -1,0 +1,1518 @@
+{
+ "phone.stats()": {
+  "year": "2026",
+  "since": 1768478400000,
+  "total": 44545.75,
+  "tiles": [
+   {
+    "label": "Today",
+    "sec": 2100
+   },
+   {
+    "label": "This week",
+    "sec": 19800.25
+   },
+   {
+    "label": "This month",
+    "sec": 22545.25
+   },
+   {
+    "label": "This year",
+    "sec": 39145.75
+   }
+  ],
+  "watched": {
+   "movies": 1,
+   "series": 3,
+   "all": 4
+  },
+  "streak": {
+   "current": 4,
+   "best": 4
+  },
+  "days": [
+   {
+    "day": "2026-11-21",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-22",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-23",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-24",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-25",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-26",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-27",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-28",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-29",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-30",
+    "sec": 1800
+   },
+   {
+    "day": "2026-12-01",
+    "sec": 45
+   },
+   {
+    "day": "2026-12-02",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-03",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-04",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-05",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-06",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-07",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-08",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-09",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-10",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-11",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-12",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-13",
+    "sec": 2700
+   },
+   {
+    "day": "2026-12-14",
+    "sec": 3600
+   },
+   {
+    "day": "2026-12-15",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-16",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-17",
+    "sec": 3000
+   },
+   {
+    "day": "2026-12-18",
+    "sec": 6100.25
+   },
+   {
+    "day": "2026-12-19",
+    "sec": 5000
+   },
+   {
+    "day": "2026-12-20",
+    "sec": 2100
+   }
+  ],
+  "top": [
+   {
+    "id": "tt0386676",
+    "name": "The Office <US>",
+    "type": "series",
+    "poster": null,
+    "sec": 12300.5
+   },
+   {
+    "id": "tt1160419",
+    "name": "Dune",
+    "type": "movie",
+    "poster": "https://p.example/dune.jpg",
+    "sec": 9900
+   },
+   {
+    "id": "tt5180504",
+    "name": "The Witcher",
+    "type": "series",
+    "poster": "https://p.example/witcher.jpg",
+    "sec": 3000
+   },
+   {
+    "id": "kitsu:1",
+    "name": "Untitled",
+    "type": "series",
+    "poster": null,
+    "sec": 600
+   }
+  ],
+  "genres": [
+   {
+    "name": "Comedy",
+    "sec": 12300.5
+   },
+   {
+    "name": "Sci-Fi",
+    "sec": 9900
+   },
+   {
+    "name": "Fantasy",
+    "sec": 3000
+   }
+  ],
+  "hour": 21,
+  "day": "Sunday",
+  "movies": 1,
+  "series": 2
+ },
+ "phone.stats({ v: 1 })": {
+  "year": "2026",
+  "since": 1768478400000,
+  "total": 44545.75,
+  "tiles": [
+   {
+    "label": "Today",
+    "sec": 2100
+   },
+   {
+    "label": "This week",
+    "sec": 19800.25
+   },
+   {
+    "label": "This month",
+    "sec": 22545.25
+   },
+   {
+    "label": "This year",
+    "sec": 39145.75
+   }
+  ],
+  "watched": {
+   "movies": 1,
+   "series": 3,
+   "all": 4
+  },
+  "streak": {
+   "current": 4,
+   "best": 4
+  },
+  "days": [
+   {
+    "day": "2026-11-21",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-22",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-23",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-24",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-25",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-26",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-27",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-28",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-29",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-30",
+    "sec": 1800
+   },
+   {
+    "day": "2026-12-01",
+    "sec": 45
+   },
+   {
+    "day": "2026-12-02",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-03",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-04",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-05",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-06",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-07",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-08",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-09",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-10",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-11",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-12",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-13",
+    "sec": 2700
+   },
+   {
+    "day": "2026-12-14",
+    "sec": 3600
+   },
+   {
+    "day": "2026-12-15",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-16",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-17",
+    "sec": 3000
+   },
+   {
+    "day": "2026-12-18",
+    "sec": 6100.25
+   },
+   {
+    "day": "2026-12-19",
+    "sec": 5000
+   },
+   {
+    "day": "2026-12-20",
+    "sec": 2100
+   }
+  ],
+  "top": [
+   {
+    "id": "tt0386676",
+    "name": "The Office <US>",
+    "type": "series",
+    "poster": null,
+    "sec": 12300.5
+   },
+   {
+    "id": "tt1160419",
+    "name": "Dune",
+    "type": "movie",
+    "poster": "https://p.example/dune.jpg",
+    "sec": 9900
+   },
+   {
+    "id": "tt5180504",
+    "name": "The Witcher",
+    "type": "series",
+    "poster": "https://p.example/witcher.jpg",
+    "sec": 3000
+   },
+   {
+    "id": "kitsu:1",
+    "name": "Untitled",
+    "type": "series",
+    "poster": null,
+    "sec": 600
+   }
+  ],
+  "genres": [
+   {
+    "name": "Comedy",
+    "sec": 12300.5
+   },
+   {
+    "name": "Sci-Fi",
+    "sec": 9900
+   },
+   {
+    "name": "Fantasy",
+    "sec": 3000
+   }
+  ],
+  "hour": 21,
+  "day": "Sunday",
+  "movies": 1,
+  "series": 2
+ },
+ "phone.stats({ v: 2 })": {
+  "year": "2026",
+  "since": 1768478400000,
+  "total": 44545.75,
+  "tiles": [
+   {
+    "label": "Today",
+    "sec": 2100
+   },
+   {
+    "label": "This week",
+    "sec": 2100
+   },
+   {
+    "label": "This month",
+    "sec": 22545.25
+   },
+   {
+    "label": "This year",
+    "sec": 39145.75
+   }
+  ],
+  "watched": {
+   "movies": 1,
+   "series": 3,
+   "all": 4
+  },
+  "streak": {
+   "current": 4,
+   "best": 4
+  },
+  "days": [
+   {
+    "day": "2026-11-21",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-22",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-23",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-24",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-25",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-26",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-27",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-28",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-29",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-30",
+    "sec": 1800
+   },
+   {
+    "day": "2026-12-01",
+    "sec": 45
+   },
+   {
+    "day": "2026-12-02",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-03",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-04",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-05",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-06",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-07",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-08",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-09",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-10",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-11",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-12",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-13",
+    "sec": 2700
+   },
+   {
+    "day": "2026-12-14",
+    "sec": 3600
+   },
+   {
+    "day": "2026-12-15",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-16",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-17",
+    "sec": 3000
+   },
+   {
+    "day": "2026-12-18",
+    "sec": 6100.25
+   },
+   {
+    "day": "2026-12-19",
+    "sec": 5000
+   },
+   {
+    "day": "2026-12-20",
+    "sec": 2100
+   }
+  ],
+  "top": [
+   {
+    "id": "tt0386676",
+    "name": "The Office <US>",
+    "type": "series",
+    "poster": null,
+    "sec": 12300.5
+   },
+   {
+    "id": "tt1160419",
+    "name": "Dune",
+    "type": "movie",
+    "poster": "https://p.example/dune.jpg",
+    "sec": 9900
+   },
+   {
+    "id": "tt5180504",
+    "name": "The Witcher",
+    "type": "series",
+    "poster": "https://p.example/witcher.jpg",
+    "sec": 3000
+   },
+   {
+    "id": "kitsu:1",
+    "name": "Untitled",
+    "type": "series",
+    "poster": null,
+    "sec": 600
+   }
+  ],
+  "genres": [
+   {
+    "name": "Comedy",
+    "sec": 12300.5
+   },
+   {
+    "name": "Sci-Fi",
+    "sec": 9900
+   },
+   {
+    "name": "Fantasy",
+    "sec": 3000
+   }
+  ],
+  "hour": 21,
+  "day": "Sunday",
+  "movies": 1,
+  "series": 2
+ },
+ "phone.stats() off": null,
+ "phone.stats({ v: 2 }) off": {
+  "off": true
+ },
+ "stats.summary()": {
+  "year": "2026",
+  "thisYear": "2026",
+  "tiles": [
+   [
+    "Today",
+    2100
+   ],
+   [
+    "This week",
+    19800.25
+   ],
+   [
+    "This month",
+    22545.25
+   ],
+   [
+    "2026",
+    39145.75
+   ]
+  ],
+  "streak": {
+   "current": 4,
+   "best": 4
+  },
+  "bars": [
+   {
+    "day": "2026-11-21",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-22",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-23",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-24",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-25",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-26",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-27",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-28",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-29",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-30",
+    "sec": 1800
+   },
+   {
+    "day": "2026-12-01",
+    "sec": 45
+   },
+   {
+    "day": "2026-12-02",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-03",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-04",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-05",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-06",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-07",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-08",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-09",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-10",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-11",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-12",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-13",
+    "sec": 2700
+   },
+   {
+    "day": "2026-12-14",
+    "sec": 3600
+   },
+   {
+    "day": "2026-12-15",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-16",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-17",
+    "sec": 3000
+   },
+   {
+    "day": "2026-12-18",
+    "sec": 6100.25
+   },
+   {
+    "day": "2026-12-19",
+    "sec": 5000
+   },
+   {
+    "day": "2026-12-20",
+    "sec": 2100
+   }
+  ],
+  "top": [
+   {
+    "id": "tt0386676",
+    "n": "The Office <US>",
+    "type": "series",
+    "p": "http://p.example/office.jpg",
+    "s": 12300.5,
+    "y": {
+     "2026": 12300.5
+    },
+    "last": 1797771600000,
+    "ys": 12300.5
+   },
+   {
+    "id": "tt1160419",
+    "n": "Dune",
+    "type": "movie",
+    "p": "https://p.example/dune.jpg",
+    "s": 15300,
+    "y": {
+     "2025": 5400,
+     "2026": 9900
+    },
+    "last": 1797681600000,
+    "ys": 9900
+   },
+   {
+    "id": "tt5180504",
+    "n": "The Witcher",
+    "type": "series",
+    "p": "https://p.example/witcher.jpg",
+    "s": 3000,
+    "y": {
+     "2026": 3000
+    },
+    "last": 1797508800000,
+    "ys": 3000
+   },
+   {
+    "id": "kitsu:1",
+    "n": "",
+    "type": "series",
+    "p": "",
+    "s": 600,
+    "y": {
+     "2026": 600
+    },
+    "last": 1772539200000,
+    "ys": 600
+   }
+  ],
+  "genres": [
+   [
+    "Comedy",
+    12300.5
+   ],
+   [
+    "Sci-Fi",
+    9900
+   ],
+   [
+    "Fantasy",
+    3000
+   ]
+  ],
+  "hourPeak": [
+   "21",
+   25200.75
+  ],
+  "dayPeak": [
+   "Sunday",
+   12000
+  ],
+  "movies": 1,
+  "series": 2,
+  "watched": {
+   "movies": 1,
+   "series": 3,
+   "all": 4
+  },
+  "total": 44545.75
+ },
+ "stats.summary({ weekStart: 0 })": {
+  "year": "2026",
+  "thisYear": "2026",
+  "tiles": [
+   [
+    "Today",
+    2100
+   ],
+   [
+    "This week",
+    2100
+   ],
+   [
+    "This month",
+    22545.25
+   ],
+   [
+    "2026",
+    39145.75
+   ]
+  ],
+  "streak": {
+   "current": 4,
+   "best": 4
+  },
+  "bars": [
+   {
+    "day": "2026-11-21",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-22",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-23",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-24",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-25",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-26",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-27",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-28",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-29",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-30",
+    "sec": 1800
+   },
+   {
+    "day": "2026-12-01",
+    "sec": 45
+   },
+   {
+    "day": "2026-12-02",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-03",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-04",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-05",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-06",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-07",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-08",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-09",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-10",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-11",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-12",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-13",
+    "sec": 2700
+   },
+   {
+    "day": "2026-12-14",
+    "sec": 3600
+   },
+   {
+    "day": "2026-12-15",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-16",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-17",
+    "sec": 3000
+   },
+   {
+    "day": "2026-12-18",
+    "sec": 6100.25
+   },
+   {
+    "day": "2026-12-19",
+    "sec": 5000
+   },
+   {
+    "day": "2026-12-20",
+    "sec": 2100
+   }
+  ],
+  "top": [
+   {
+    "id": "tt0386676",
+    "n": "The Office <US>",
+    "type": "series",
+    "p": "http://p.example/office.jpg",
+    "s": 12300.5,
+    "y": {
+     "2026": 12300.5
+    },
+    "last": 1797771600000,
+    "ys": 12300.5
+   },
+   {
+    "id": "tt1160419",
+    "n": "Dune",
+    "type": "movie",
+    "p": "https://p.example/dune.jpg",
+    "s": 15300,
+    "y": {
+     "2025": 5400,
+     "2026": 9900
+    },
+    "last": 1797681600000,
+    "ys": 9900
+   },
+   {
+    "id": "tt5180504",
+    "n": "The Witcher",
+    "type": "series",
+    "p": "https://p.example/witcher.jpg",
+    "s": 3000,
+    "y": {
+     "2026": 3000
+    },
+    "last": 1797508800000,
+    "ys": 3000
+   },
+   {
+    "id": "kitsu:1",
+    "n": "",
+    "type": "series",
+    "p": "",
+    "s": 600,
+    "y": {
+     "2026": 600
+    },
+    "last": 1772539200000,
+    "ys": 600
+   }
+  ],
+  "genres": [
+   [
+    "Comedy",
+    12300.5
+   ],
+   [
+    "Sci-Fi",
+    9900
+   ],
+   [
+    "Fantasy",
+    3000
+   ]
+  ],
+  "hourPeak": [
+   "21",
+   25200.75
+  ],
+  "dayPeak": [
+   "Sunday",
+   12000
+  ],
+  "movies": 1,
+  "series": 2,
+  "watched": {
+   "movies": 1,
+   "series": 3,
+   "all": 4
+  },
+  "total": 44545.75
+ },
+ "stats.summary() nothing recorded": {
+  "year": "2026",
+  "thisYear": "2026",
+  "tiles": [
+   [
+    "Today",
+    0
+   ],
+   [
+    "This week",
+    0
+   ],
+   [
+    "This month",
+    0
+   ],
+   [
+    "2026",
+    0
+   ]
+  ],
+  "streak": {
+   "current": 0,
+   "best": 0
+  },
+  "bars": [
+   {
+    "day": "2026-11-21",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-22",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-23",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-24",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-25",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-26",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-27",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-28",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-29",
+    "sec": 0
+   },
+   {
+    "day": "2026-11-30",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-01",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-02",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-03",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-04",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-05",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-06",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-07",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-08",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-09",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-10",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-11",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-12",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-13",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-14",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-15",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-16",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-17",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-18",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-19",
+    "sec": 0
+   },
+   {
+    "day": "2026-12-20",
+    "sec": 0
+   }
+  ],
+  "top": [],
+  "genres": [],
+  "movies": 1,
+  "series": 2,
+  "watched": {
+   "movies": 0,
+   "series": 0,
+   "all": 0
+  },
+  "total": 0
+ },
+ "stats.all()": {
+  "v": 1,
+  "since": 1768478400000,
+  "days": {
+   "2025-12-30": 5400,
+   "2026-03-01": 7200,
+   "2026-03-02": 3600.5,
+   "2026-03-03": 4000,
+   "2026-11-30": 1800,
+   "2026-12-01": 45,
+   "2026-12-13": 2700,
+   "2026-12-14": 3600,
+   "2026-12-18": 6100.25,
+   "2026-12-19": 5000,
+   "2026-12-20": 2100,
+   "2026-12-17": 3000
+  },
+  "hours": {
+   "9": 3000,
+   "20": 12000,
+   "21": 25200.75,
+   "23": 3000
+  },
+  "titles": {
+   "tt1160419": {
+    "n": "Dune",
+    "type": "movie",
+    "p": "https://p.example/dune.jpg",
+    "s": 15300,
+    "y": {
+     "2025": 5400,
+     "2026": 9900
+    },
+    "last": 1797681600000
+   },
+   "tt0386676": {
+    "n": "The Office <US>",
+    "type": "series",
+    "p": "http://p.example/office.jpg",
+    "s": 12300.5,
+    "y": {
+     "2026": 12300.5
+    },
+    "last": 1797771600000
+   },
+   "kitsu:1": {
+    "n": "",
+    "type": "series",
+    "p": "",
+    "s": 600,
+    "y": {
+     "2026": 600
+    },
+    "last": 1772539200000
+   },
+   "tt0111161": {
+    "n": "Only last year",
+    "type": "movie",
+    "p": "",
+    "s": 100,
+    "y": {
+     "2025": 100
+    },
+    "last": 1767096000000
+   },
+   "tt5180504": {
+    "n": "The Witcher",
+    "type": "series",
+    "p": "https://p.example/witcher.jpg",
+    "s": 3000,
+    "y": {
+     "2026": 3000
+    },
+    "last": 1797508800000
+   }
+  },
+  "genres": {
+   "Sci-Fi": {
+    "2025": 5400,
+    "2026": 9900
+   },
+   "Comedy": {
+    "2026": 12300.5
+   },
+   "Drama": {
+    "2025": 100
+   },
+   "Fantasy": {
+    "2026": 3000
+   }
+  }
+ },
+ "panel on Windows": [
+  "",
+  "        <div class=\"dxe-head\">",
+  "          <b>Your stats<small>Sam &amp; Co · counted by Vera since January 15, 2026 · 12h 22m in total</small></b>",
+  "          <button class=\"dxe-btn\" data-act=\"who\">Switch viewer</button>",
+  "          <button class=\"dxe-btn\" data-act=\"year\">Save my year</button>",
+  "          <button class=\"dxe-btn\" data-act=\"close\">Close</button>",
+  "        </div>",
+  "        <div class=\"dxe-stats\">",
+  "          <div class=\"dxe-tiles\"><div class=\"dxe-tile\"><span>Today</span><b>35m</b></div><div class=\"dxe-tile\"><span>This week</span><b>5h 30m</b></div><div class=\"dxe-tile\"><span>This month</span><b>6h 15m</b></div><div class=\"dxe-tile\"><span>2026</span><b>10h 52m</b></div>",
+  "            <div class=\"dxe-tile\"><span>Streak</span><b>4 days</b><small>best 4</small></div>",
+  "          </div>",
+  "          <div class=\"dxe-section\"><div class=\"dxe-label\">Last 30 days</div><div class=\"dxe-bars\"><i style=\"height:3%\" title=\"Sat, Nov 21: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sun, Nov 22: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Mon, Nov 23: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Tue, Nov 24: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Wed, Nov 25: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Thu, Nov 26: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Fri, Nov 27: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sat, Nov 28: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sun, Nov 29: 0m\" class=\"is-zero\"></i><i style=\"height:30%\" title=\"Mon, Nov 30: 30m\"></i><i style=\"height:3%\" title=\"Tue, Dec 1: <1m\"></i><i style=\"height:3%\" title=\"Wed, Dec 2: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Thu, Dec 3: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Fri, Dec 4: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sat, Dec 5: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sun, Dec 6: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Mon, Dec 7: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Tue, Dec 8: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Wed, Dec 9: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Thu, Dec 10: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Fri, Dec 11: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sat, Dec 12: 0m\" class=\"is-zero\"></i><i style=\"height:44%\" title=\"Sun, Dec 13: 45m\"></i><i style=\"height:59%\" title=\"Mon, Dec 14: 1h 00m\"></i><i style=\"height:3%\" title=\"Tue, Dec 15: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Wed, Dec 16: 0m\" class=\"is-zero\"></i><i style=\"height:49%\" title=\"Thu, Dec 17: 50m\"></i><i style=\"height:100%\" title=\"Fri, Dec 18: 1h 41m\"></i><i style=\"height:82%\" title=\"Sat, Dec 19: 1h 23m\"></i><i style=\"height:34%\" title=\"Sun, Dec 20: 35m\"></i></div></div>",
+  "          <div class=\"dxe-cols\">",
+  "            <div class=\"dxe-section\"><div class=\"dxe-label\">Most watched in 2026</div>",
+  "              <div class=\"dxe-top\">",
+  "                <div class=\"dxe-top-row\"><span class=\"dxe-num\">1</span><div class=\"dxe-ph\"></div><div class=\"dxe-name\">The Office &lt;US&gt;<span>Series · 3h 25m</span></div></div>",
+  "                <div class=\"dxe-top-row\"><span class=\"dxe-num\">2</span><img src=\"https://p.example/dune.jpg\" alt=\"\" loading=\"lazy\"><div class=\"dxe-name\">Dune<span>Film · 2h 45m</span></div></div>",
+  "                <div class=\"dxe-top-row\"><span class=\"dxe-num\">3</span><img src=\"https://p.example/witcher.jpg\" alt=\"\" loading=\"lazy\"><div class=\"dxe-name\">The Witcher<span>Series · 50m</span></div></div>",
+  "                <div class=\"dxe-top-row\"><span class=\"dxe-num\">4</span><div class=\"dxe-ph\"></div><div class=\"dxe-name\">Untitled<span>Series · 10m</span></div></div></div>",
+  "            </div>",
+  "            <div class=\"dxe-section\"><div class=\"dxe-label\">Top genres in 2026</div>",
+  "              <div class=\"dxe-genres\"><div class=\"dxe-genre\"><span>Comedy</span><i><b style=\"width:49%\"></b></i><em>49%</em></div><div class=\"dxe-genre\"><span>Sci-Fi</span><i><b style=\"width:39%\"></b></i><em>39%</em></div><div class=\"dxe-genre\"><span>Fantasy</span><i><b style=\"width:12%\"></b></i><em>12%</em></div></div>",
+  "              <div class=\"dxe-label\" style=\"margin-top:1.2rem\">Habits</div>",
+  "              <div class=\"dxe-facts\">",
+  "                <div><span>Favourite time</span><b>21:00–22:00</b></div>",
+  "                <div><span>Busiest day</span><b>Sunday</b></div>",
+  "                <div><span>In your Stremio library</span><b>1 film · 2 series</b></div>",
+  "              </div>",
+  "            </div>",
+  "          </div>",
+  "          <p class=\"dxe-note\">Stats stay on this PC (saved with Vera's data, per viewer). Only time spent actually playing counts.</p>",
+  "        </div>"
+ ],
+ "panel on TV": [
+  "",
+  "        <div class=\"dxe-head\">",
+  "          <b>Your stats<small>Sam &amp; Co · counted by Vera since January 15, 2026 · 12h 22m in total</small></b>",
+  "          ",
+  "          ",
+  "          <button class=\"dxe-btn\" data-act=\"close\">Close</button>",
+  "        </div>",
+  "        <div class=\"dxe-stats\">",
+  "          <div class=\"dxe-tiles\"><div class=\"dxe-tile\"><span>Today</span><b>35m</b></div><div class=\"dxe-tile\"><span>This week</span><b>5h 30m</b></div><div class=\"dxe-tile\"><span>This month</span><b>6h 15m</b></div><div class=\"dxe-tile\"><span>2026</span><b>10h 52m</b></div>",
+  "            <div class=\"dxe-tile\"><span>Streak</span><b>4 days</b><small>best 4</small></div>",
+  "          </div>",
+  "          <div class=\"dxe-section\"><div class=\"dxe-label\">Last 30 days</div><div class=\"dxe-bars\"><i style=\"height:3%\" title=\"Sat, Nov 21: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sun, Nov 22: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Mon, Nov 23: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Tue, Nov 24: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Wed, Nov 25: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Thu, Nov 26: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Fri, Nov 27: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sat, Nov 28: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sun, Nov 29: 0m\" class=\"is-zero\"></i><i style=\"height:30%\" title=\"Mon, Nov 30: 30m\"></i><i style=\"height:3%\" title=\"Tue, Dec 1: <1m\"></i><i style=\"height:3%\" title=\"Wed, Dec 2: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Thu, Dec 3: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Fri, Dec 4: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sat, Dec 5: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sun, Dec 6: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Mon, Dec 7: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Tue, Dec 8: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Wed, Dec 9: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Thu, Dec 10: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Fri, Dec 11: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Sat, Dec 12: 0m\" class=\"is-zero\"></i><i style=\"height:44%\" title=\"Sun, Dec 13: 45m\"></i><i style=\"height:59%\" title=\"Mon, Dec 14: 1h 00m\"></i><i style=\"height:3%\" title=\"Tue, Dec 15: 0m\" class=\"is-zero\"></i><i style=\"height:3%\" title=\"Wed, Dec 16: 0m\" class=\"is-zero\"></i><i style=\"height:49%\" title=\"Thu, Dec 17: 50m\"></i><i style=\"height:100%\" title=\"Fri, Dec 18: 1h 41m\"></i><i style=\"height:82%\" title=\"Sat, Dec 19: 1h 23m\"></i><i style=\"height:34%\" title=\"Sun, Dec 20: 35m\"></i></div></div>",
+  "          <div class=\"dxe-cols\">",
+  "            <div class=\"dxe-section\"><div class=\"dxe-label\">Most watched in 2026</div>",
+  "              <div class=\"dxe-top\">",
+  "                <div class=\"dxe-top-row\"><span class=\"dxe-num\">1</span><div class=\"dxe-ph\"></div><div class=\"dxe-name\">The Office &lt;US&gt;<span>Series · 3h 25m</span></div></div>",
+  "                <div class=\"dxe-top-row\"><span class=\"dxe-num\">2</span><img src=\"https://p.example/dune.jpg\" alt=\"\" loading=\"lazy\"><div class=\"dxe-name\">Dune<span>Film · 2h 45m</span></div></div>",
+  "                <div class=\"dxe-top-row\"><span class=\"dxe-num\">3</span><img src=\"https://p.example/witcher.jpg\" alt=\"\" loading=\"lazy\"><div class=\"dxe-name\">The Witcher<span>Series · 50m</span></div></div>",
+  "                <div class=\"dxe-top-row\"><span class=\"dxe-num\">4</span><div class=\"dxe-ph\"></div><div class=\"dxe-name\">Untitled<span>Series · 10m</span></div></div></div>",
+  "            </div>",
+  "            <div class=\"dxe-section\"><div class=\"dxe-label\">Top genres in 2026</div>",
+  "              <div class=\"dxe-genres\"><div class=\"dxe-genre\"><span>Comedy</span><i><b style=\"width:49%\"></b></i><em>49%</em></div><div class=\"dxe-genre\"><span>Sci-Fi</span><i><b style=\"width:39%\"></b></i><em>39%</em></div><div class=\"dxe-genre\"><span>Fantasy</span><i><b style=\"width:12%\"></b></i><em>12%</em></div></div>",
+  "              <div class=\"dxe-label\" style=\"margin-top:1.2rem\">Habits</div>",
+  "              <div class=\"dxe-facts\">",
+  "                <div><span>Favourite time</span><b>21:00–22:00</b></div>",
+  "                <div><span>Busiest day</span><b>Sunday</b></div>",
+  "                <div><span>In your Stremio library</span><b>1 film · 2 series</b></div>",
+  "              </div>",
+  "            </div>",
+  "          </div>",
+  "          <p class=\"dxe-note\">Stats stay on this PC (saved with Vera's data, per viewer). Only time spent actually playing counts.</p>",
+  "        </div>"
+ ],
+ "saveYear": [
+  [
+   "rect",
+   0,
+   0,
+   1080,
+   1350,
+   "#0b0b0e",
+   1
+  ],
+  [
+   "glow",
+   900,
+   120,
+   40,
+   900,
+   120,
+   900
+  ],
+  [
+   "stop",
+   0,
+   "#12ab34"
+  ],
+  [
+   "stop",
+   1,
+   "rgba(11,11,14,0)"
+  ],
+  [
+   "rect",
+   0,
+   0,
+   1080,
+   1350,
+   "glow",
+   0.45
+  ],
+  [
+   "text",
+   "Vera",
+   80,
+   120,
+   "800 44px Inter, system-ui, sans-serif",
+   "#fff"
+  ],
+  [
+   "text",
+   "My 2026",
+   80,
+   240,
+   "800 96px Inter, system-ui, sans-serif",
+   "#fff"
+  ],
+  [
+   "text",
+   "10h 52m",
+   80,
+   420,
+   "800 124px Inter, system-ui, sans-serif",
+   "#12ab34"
+  ],
+  [
+   "text",
+   "watched",
+   80,
+   480,
+   "500 40px Inter, system-ui, sans-serif",
+   "rgba(255,255,255,.7)"
+  ],
+  [
+   "text",
+   "Most watched",
+   80,
+   610,
+   "700 34px Inter, system-ui, sans-serif",
+   "rgba(255,255,255,.6)"
+  ],
+  [
+   "text",
+   "1. The Office <US>",
+   80,
+   680,
+   "700 44px Inter, system-ui, sans-serif",
+   "#fff"
+  ],
+  [
+   "text",
+   "2. Dune",
+   80,
+   746,
+   "700 44px Inter, system-ui, sans-serif",
+   "#fff"
+  ],
+  [
+   "text",
+   "3. The Witcher",
+   80,
+   812,
+   "700 44px Inter, system-ui, sans-serif",
+   "#fff"
+  ],
+  [
+   "text",
+   "Top genre: Comedy",
+   80,
+   1110,
+   "600 40px Inter, system-ui, sans-serif",
+   "#fff"
+  ],
+  [
+   "text",
+   "Longest streak: 4 days",
+   80,
+   1170,
+   "600 40px Inter, system-ui, sans-serif",
+   "#fff"
+  ],
+  [
+   "picture",
+   1080,
+   1350,
+   "image/png"
+  ],
+  [
+   "save",
+   "dxbi-2026.png",
+   "data:image/png;base64,AA"
+  ]
+ ]
+}

@@ -55,6 +55,9 @@
        `explicit_undo_like`, `explicit_undo_dislike`, `ignored_rating_cap`]. Passive impression fatigue
        decays monotonically toward zero with elapsed days (`14 / (14 + ageDays)`). A new choice wins over
        earlier choices and clears. Undo leaves neither choice active. Ignored prompts stop counting at three.
+       The watch diary's listener [`listener_only_on_saved_vote`, `silent_means_unchanged`,
+       `heard_is_the_new_vote`, `diary_mirrors_the_signal`, `refused_call_is_silent`] hears of a saved like,
+       dislike or clear and of nothing else, with the answer that stands afterwards.
    10. Magnitude-anchored decision calibration [`anchoredCal_le_maxRaw`, `anchoredCal_monotone_raw`,
        `anchoredCal_bounds`]: anchoring percentile stretch by the batch ceiling `maxRaw` guarantees a weak batch can
        never inflate above its own highest raw score.
@@ -1362,6 +1365,210 @@ theorem mergeExplicit_comm (a b : ExplicitSignal) :
 theorem mergeExplicit_assoc (a b c : ExplicitSignal) :
     mergeExplicit (mergeExplicit a b) c = mergeExplicit a (mergeExplicit b c) := by
   simp only [mergeExplicit, Nat.max_assoc]
+
+-- The rating listener: what `titleRating` answers, and when the watch diary hears of it (`setRatingListener`).
+
+/-- The explicit answer on a title; `none` is the "" `titleRating` returns. -/
+inductive Vote where
+  | like | dislike
+  deriving DecidableEq, Repr
+
+def voteOf (e : ExplicitSignal) : Option Vote :=
+  if explicitLiked e then some .like else if explicitDisliked e then some .dislike else none
+
+inductive RateKind where
+  | rating | ratingIgnored | like | dislike | clearLike | clearDislike
+  deriving DecidableEq, Repr
+
+/-- One call to `noteForYouSignal`. `mine`: the viewer asked for is the current one and not a kid. `valid`: a `tt` id
+and a film or series. `saves`: the store could be read and written. -/
+structure RateCall where
+  kind  : RateKind
+  now   : Nat
+  mine  : Bool := true
+  valid : Bool := true
+  saves : Bool := true
+  deriving DecidableEq, Repr
+
+/-- The merged votes on one title, and how often this device's prompt was let go. -/
+structure RateState where
+  votes   : ExplicitSignal
+  ignored : Nat := 0
+  deriving DecidableEq, Repr
+
+structure RateAnswer where
+  ok      : Bool
+  changed : Bool
+  rating  : Option Vote := none
+  stamp   : Nat := 0
+  deriving DecidableEq, Repr
+
+/-- The stamp a kind writes: a choice goes past every vote and clear, a clear only up to its own two. -/
+def stampOf (e : ExplicitSignal) (now : Nat) : RateKind → Nat
+  | .clearLike => max now (max e.likedAt e.clearedLikeAt)
+  | .clearDislike => max now (max e.dislikedAt e.clearedDislikeAt)
+  | _ => nextChoiceAt e now
+
+def castVote (e : ExplicitSignal) (now : Nat) : RateKind → ExplicitSignal
+  | .like => { e with likedAt := stampOf e now .like }
+  | .dislike => { e with dislikedAt := stampOf e now .dislike }
+  | .clearLike => { e with clearedLikeAt := stampOf e now .clearLike }
+  | .clearDislike => { e with clearedDislikeAt := stampOf e now .clearDislike }
+  | _ => e
+
+/-- The rating handed back, worked out from the one before as the JS does, not read again. -/
+def ratingAfter (before : Option Vote) : RateKind → Option Vote
+  | .like => some .like
+  | .dislike => some .dislike
+  | .clearLike => if before = some .like then none else before
+  | .clearDislike => if before = some .dislike then none else before
+  | _ => before
+
+def titleRating (s : RateState) (c : RateCall) : RateState × RateAnswer :=
+  if !c.mine || !c.valid then (s, ⟨false, false, none, 0⟩)
+  else match c.kind with
+  | .rating => (s, ⟨true, false, voteOf s.votes, 0⟩)
+  | .ratingIgnored =>
+    if (voteOf s.votes).isSome || decide (3 ≤ s.ignored) then (s, ⟨true, false, voteOf s.votes, 0⟩)
+    else if !c.saves then (s, ⟨false, false, none, 0⟩)
+    else ({ s with ignored := s.ignored + 1 }, ⟨true, true, none, 0⟩)
+  | k =>
+    if !c.saves then (s, ⟨false, false, none, 0⟩)
+    else ({ s with votes := castVote s.votes c.now k },
+          ⟨true, true, ratingAfter (voteOf s.votes) k, stampOf s.votes c.now k⟩)
+
+/-- The four kinds that carry an answer. -/
+def RateKind.isVote : RateKind → Bool
+  | .rating | .ratingIgnored => false
+  | _ => true
+
+/-- What the listener is called with, if at all: the rating returned and the stamp used. -/
+def heard (s : RateState) (c : RateCall) : Option (Option Vote × Nat) :=
+  let a := (titleRating s c).2
+  if a.ok && a.changed && c.kind.isVote then some (a.rating, a.stamp) else none
+
+/-- The listener fires for a like, a dislike or a clear that was saved for the current viewer, and for nothing else. -/
+theorem listener_only_on_saved_vote (s : RateState) (c : RateCall) :
+    (heard s c).isSome = (c.kind.isVote && c.mine && c.valid && c.saves) := by
+  obtain ⟨kind, now, mine, valid, saves⟩ := c
+  cases mine <;> cases valid <;> cases kind <;> cases saves <;>
+    simp [heard, titleRating, RateKind.isVote]
+
+/-- `ok` and `changed` alone aren't enough: a prompt let go for the first time answers both. -/
+theorem ignored_prompt_is_changed_too : ∃ (s : RateState) (c : RateCall),
+    (titleRating s c).2.ok = true ∧ (titleRating s c).2.changed = true ∧ heard s c = none :=
+  ⟨⟨⟨0, 0, 0, 0⟩, 0⟩, ⟨.ratingIgnored, 5, true, true, true⟩, by decide⟩
+
+/-- No call, no change: every vote that moved was heard. -/
+theorem silent_means_unchanged (s : RateState) (c : RateCall) (h : heard s c = none) :
+    (titleRating s c).1.votes = s.votes := by
+  have hf := listener_only_on_saved_vote s c
+  rw [h] at hf
+  obtain ⟨kind, now, mine, valid, saves⟩ := c
+  cases mine <;> cases valid <;> cases kind <;> cases saves <;>
+    simp_all [titleRating, RateKind.isVote] <;> split <;> rfl
+
+theorem voteOf_like (e : ExplicitSignal) : voteOf e = some .like ↔ explicitLiked e = true := by
+  unfold voteOf
+  cases explicitLiked e <;> cases explicitDisliked e <;> simp
+
+theorem voteOf_dislike (e : ExplicitSignal) : voteOf e = some .dislike ↔ explicitDisliked e = true := by
+  have hd := explicit_disjoint e
+  unfold voteOf
+  cases hl : explicitLiked e <;> cases hx : explicitDisliked e <;> simp_all
+
+/-- The rating returned is the answer standing after the save, for a clear of the other thumb too. -/
+theorem returned_rating_stands (e : ExplicitSignal) (now : Nat) (k : RateKind) :
+    ratingAfter (voteOf e) k = voteOf (castVote e now k) := by
+  have hchoose := explicit_choose_again e now
+  cases k with
+  | rating => rfl
+  | ratingIgnored => rfl
+  | like => exact ((voteOf_like _).2 hchoose.1).symm
+  | dislike => exact ((voteOf_dislike _).2 hchoose.2).symm
+  | clearLike =>
+    cases hl : explicitLiked e with
+    | true =>
+      have hu := explicit_undo_like e now hl
+      rw [(voteOf_like e).2 hl]
+      simp only [castVote, stampOf, voteOf, hu.1, hu.2, ratingAfter]
+      simp
+    | false =>
+      have hstill : explicitLiked (castVote e now .clearLike) = false := by
+        simp only [explicitLiked, Bool.and_eq_false_iff, decide_eq_false_iff_not] at hl ⊢
+        simp only [castVote, stampOf]
+        omega
+      have hsame : explicitDisliked (castVote e now .clearLike) = explicitDisliked e := rfl
+      simp only [voteOf, hstill, hsame, hl, ratingAfter]
+      cases explicitDisliked e <;> simp
+  | clearDislike =>
+    have hsame : explicitLiked (castVote e now .clearDislike) = explicitLiked e := rfl
+    cases hd : explicitDisliked e with
+    | true =>
+      have hu := explicit_undo_dislike e now hd
+      rw [(voteOf_dislike e).2 hd]
+      simp only [castVote, stampOf, voteOf, hu.1, hu.2, ratingAfter]
+      simp
+    | false =>
+      have hstill : explicitDisliked (castVote e now .clearDislike) = false := by
+        simp only [explicitDisliked, Bool.and_eq_false_iff, decide_eq_false_iff_not] at hd ⊢
+        simp only [castVote, stampOf]
+        omega
+      simp only [voteOf, hstill, hsame, hd, ratingAfter]
+      cases explicitLiked e <;> simp
+
+/-- What the listener is told is what For you and the bar read next. -/
+theorem heard_is_the_new_vote (s : RateState) (c : RateCall) (v : Option Vote) (t : Nat) (h : heard s c = some (v, t)) :
+    v = voteOf (titleRating s c).1.votes := by
+  have hf := listener_only_on_saved_vote s c
+  rw [h] at hf
+  obtain ⟨kind, now, mine, valid, saves⟩ := c
+  cases mine <;> cases valid <;> cases saves <;> cases kind <;> simp [RateKind.isVote] at hf <;>
+    (simp only [heard, titleRating, RateKind.isVote] at h ⊢
+     simp only [Bool.not_true, Bool.or_self, Bool.false_eq_true, ite_false, Bool.and_self, ite_true,
+       Option.some.injEq, Prod.mk.injEq] at h ⊢
+     rw [← h.1]
+     exact returned_rating_stands _ _ _)
+
+/-- The diary's answer next to the signal: it takes what it hears and nothing else. -/
+def mirror (s : RateState × Option Vote) (c : RateCall) : RateState × Option Vote :=
+  ((titleRating s.1 c).1, match heard s.1 c with | some (v, _) => v | none => s.2)
+
+/-- Through any run of reads, ignored prompts, refused saves and votes on a device, the diary holds the bar's answer. -/
+theorem diary_mirrors_the_signal (calls : List RateCall) (s : RateState × Option Vote) (h : s.2 = voteOf s.1.votes) :
+    (calls.foldl mirror s).2 = voteOf (calls.foldl mirror s).1.votes := by
+  induction calls generalizing s with
+  | nil => exact h
+  | cons c cs ih =>
+    apply ih
+    unfold mirror
+    cases hh : heard s.1 c with
+    | none => simp only [silent_means_unchanged _ _ hh, h]
+    | some p => obtain ⟨v, t⟩ := p; exact heard_is_the_new_vote _ _ _ _ hh
+
+/-- Kids, another viewer, an id that isn't `tt…` and a full disk: nothing saved, nothing heard. -/
+theorem refused_call_is_silent (s : RateState) (c : RateCall)
+    (h : c.mine = false ∨ c.valid = false ∨ (c.saves = false ∧ c.kind.isVote = true)) :
+    heard s c = none ∧ (titleRating s c).1.votes = s.votes := by
+  have hn : heard s c = none := by
+    have hf := listener_only_on_saved_vote s c
+    cases hh : heard s c with
+    | none => rfl
+    | some p =>
+      rw [hh] at hf
+      rcases h with h | h | ⟨h, _⟩ <;> simp [h] at hf
+  exact ⟨hn, silent_means_unchanged s c hn⟩
+
+/-- A new choice is stamped past the like it answers, a clear may only reach it: with this clock behind the device
+that liked, both carry the same time. That is why the diary writes `max(stamp, previous + 1)`. -/
+theorem choice_stamp_is_newer (e : ExplicitSignal) (now : Nat) :
+    e.likedAt < stampOf e now .dislike ∧ e.dislikedAt < stampOf e now .like := by
+  simp only [stampOf, nextChoiceAt]
+  omega
+
+example : heard ⟨⟨900, 0, 0, 0⟩, 0⟩ ⟨.clearLike, 500, true, true, true⟩ = some (none, 900) := by decide
+-- a clear of the like over a standing dislike is a saved change, and leaves the dislike
+example : heard ⟨⟨100, 200, 0, 0⟩, 0⟩ ⟨.clearLike, 500, true, true, true⟩ = some (some .dislike, 500) := by decide
 
 -- ============================================================================
 -- 10. Magnitude-Anchored Decision Calibration (RecSys v3)

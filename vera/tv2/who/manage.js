@@ -446,6 +446,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
                           store.set(`stats:${viewer.id}`, null);
                           store.set(`playback:${viewer.id}`, null);
                           store.set(`hidden:${viewer.id}`, null);
+                          store.set(`statsHidden:${viewer.id}`, null);
                           if (store.get(`avatarPhoto:${viewer.id}`, null)) store.set(`avatarPhoto:${viewer.id}`, null);
                         }
                         cEntry.close(false);

@@ -390,4 +390,48 @@ for (const [field, value] of [["veraUpNextCard", "50"], ["veraAiStreamCheck", fa
   assert.deepEqual(data5["libraryCategories:main"].v, cats, "the categories stay on the device as they were");
   console.log("PASS an older sync service sets Library categories aside and syncs the rest");
 }
+
+// A service from before the watch diary: a viewer's titles hidden from stats are set aside, the viewer's other keys
+// still sync, and the list stays on the device untouched.
+{
+  const older = readFileSync(join(root, "tools/profile-sync/worker.js"), "utf8").replace(/\r\n/g, "\n").replace("|statsHidden|", "|");
+  assert.ok(!/^const KEY = .*statsHidden/m.test(older), "a service without statsHidden made");
+  writeFileSync(join(dir, "worker-stats-hidden.js"), older);
+  const { default: svc } = await import(pathToFileURL(join(dir, "worker-stats-hidden.js")));
+  const env6 = { DB: d1(), IP_LIMIT: env.IP_LIMIT, ACCOUNT_LIMIT: env.ACCOUNT_LIMIT };
+  const sent6 = [], refused6 = [];
+  const fetch6 = async (url, init) => {
+    if (String(url) === "https://api.strem.io/api/getUser") return new Response(JSON.stringify({ result: { _id: "u6", email: "u6@example.com" } }));
+    sent6.push(JSON.parse(init.body).entries.map((e) => e.k));
+    const answer = await svc.fetch(new Request("https://sync.example/sync", { method: "POST", headers: { ...init.headers, Origin: "https://web.stremio.com" }, body: init.body }), env6);
+    if (answer.status === 400) refused6.push((await answer.clone().json()).error);
+    return answer;
+  };
+  const t6 = Date.now();
+  const hiddenFromStats = [{ key: "series:tt9", id: "tt9" }];
+  const data6 = {
+    viewers: { t: t6, v: { list: [{ id: "main", name: "A" }], current: "main" } },
+    "statsHidden:main": { t: t6, v: hiddenFromStats },
+    "hidden:main": { t: t6, v: [{ key: "movie:tt3", id: "tt3" }] },
+    "progress:main": { t: t6, v: {} },
+  };
+  const local6 = new Map([["profile", JSON.stringify({ auth: { key: "key-u6", user: { _id: "u6" } } })], ["dxbi.syncAccount", "u6"], ["vera.syncSince:u6", "1"]]);
+  const ctx6 = {
+    ...ctx, fetch: fetch6,
+    store: { data: data6, put: (k, e) => { data6[k] = e; }, saveLocal() {}, get: (k, f) => (data6[k] ? data6[k].v : f) },
+    viewers: { list: () => data6.viewers.v, current: () => ({ id: "main" }) },
+    localStorage: { getItem: (k) => (local6.has(k) ? local6.get(k) : null), setItem: (k, v) => local6.set(k, String(v)), removeItem: (k) => local6.delete(k) },
+  };
+  const sync6 = vm.runInNewContext(`${consts}\n${merge}\n${sync}\ncloudSync`, ctx6);
+  for (const k of Object.keys(data6)) sync6.dirty.add(k);
+  await sync6.run();
+  assert.deepEqual(refused6, ["Not something dx.bi syncs: statsHidden:main"], "refused by name");
+  assert.ok(sync6.unknownKeys.has("statsHidden:main"), "the key the older service refused is set aside");
+  assert.equal(sync6.failures, 0, "not counted as the service being down");
+  await sync6.run();
+  assert.deepEqual([...sent6[1]].sort(), ["hidden:main", "progress:main", "viewers"], "the viewer's other keys still go");
+  assert.equal(sync6.dirty.size, 0, "nothing is left waiting");
+  assert.deepEqual(data6["statsHidden:main"].v, hiddenFromStats, "the titles hidden from stats stay on the device as they were");
+  console.log("PASS an older sync service sets titles hidden from stats aside and syncs the rest");
+}
 rmSync(dir, { recursive: true, force: true });

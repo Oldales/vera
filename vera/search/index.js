@@ -1186,6 +1186,7 @@
     // Recommendations, taste, More like this and Moods live in vera/reco/*; the calls the app makes
     // on veraSearch are handed on to them. Moods are phone and TV only (the desktop build strips them).
     noteForYouSignal(...a) { return veraSignals.noteForYouSignal(...a); },
+    setRatingListener(...a) { return veraSignals.setRatingListener(...a); },
     flushForYouSignals(...a) { return veraSignals.flushForYouSignals(...a); },
     clearSignalShares(...a) { return veraSignals.clearSignalShares(...a); },
     forYouSignalsFor(...a) { return veraSignals.forYouSignalsFor(...a); },

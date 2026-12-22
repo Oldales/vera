@@ -13,6 +13,7 @@ import { loadBrand } from "./brand.mjs";
 import { CREDENTIAL_KEYS, SHAREABLE_CREDENTIAL_KEYS } from "./core/credentials.js";
 import { SHARED_SETTINGS_JSON, SYNC_BASED_LITERAL, WORKER_REQUIRE_BASE_LITERAL } from "./core/settings-shared.js";
 import { AI_MODULES, HOST_AND_PROVIDER_MODULES, MOOD_MODULES, MOODS_WIRING, RECO_MODULES, RECO_WIRING, stripEsmSyntax } from "./module-script.mjs";
+import { STATS_BLOCKS, STATS_WIRING, STATS_WORKER_FILES } from "./stats/manifest.mjs";
 import { TV2_CSS_FILES, TV2_SCREEN_FILES } from "./tv2/manifest.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -45,6 +46,13 @@ const joinTv2Screen = (screen) => {
     return files
         .map((rel) => `/* VERA:SUBMODULE ${rel} */\n${readLf(join(root, rel)).trim()}`)
         .join("\n\n");
+};
+
+// One VERA block made of several vera/stats files (vera/stats/manifest.mjs); the last one ends in the wiring.
+const statsBlock = (marker) => {
+    const parts = STATS_BLOCKS[marker].map((rel) => `/* VERA:SUBMODULE ${rel} */\n${stripEsmSyntax(readLf(join(root, rel))).trim()}`);
+    if (marker === "vera/stats/api") parts.push(STATS_WIRING);
+    return parts.join("\n\n");
 };
 
 const pluginModules = [
@@ -82,6 +90,7 @@ const pluginModules = [
     ["vera/core/episode-pictures.js"],
     ["vera/sync/log-redact.js"],
     ["vera/sync/log-client.js"],
+    ...Object.keys(STATS_BLOCKS).map((marker) => [marker, () => statsBlock(marker)]),
     ["vera/stats/legacy.js"],
     ["vera/stats/desktop.js"],
     ["vera/tv2/core.js", () => joinTv2Screen("core")],
@@ -136,10 +145,14 @@ const workerFiles = [
     "vera/sync/worker/common.js",
     "vera/sync/worker/share.js",
     "vera/sync/worker/logs.js",
+    ...STATS_WORKER_FILES,
+    "vera/sync/worker/diary.js",
     "vera/sync/worker/index.js",
 ];
+// (the Worker files are joined as plain script: the vera/stats modules, which the plugin shares, lose their exports)
+const workerPart = (rel) => (STATS_WORKER_FILES.includes(rel) ? stripEsmSyntax(readLf(join(root, rel))) : readLf(join(root, rel)));
 const workerSrc = workerFiles
-    .map((rel) => `/* VERA:SUBMODULE ${rel} */\n${readLf(join(root, rel)).trim()}`)
+    .map((rel) => `/* VERA:SUBMODULE ${rel} */\n${workerPart(rel).trim()}`)
     .join("\n\n");
 // The Worker is a standalone script: the shared settings and credential lists are written into it as literals
 // (the credential lists spaced, so tools/sync-older-service-test.mjs's edits of SHARED's text never match them).
@@ -166,10 +179,9 @@ let schemaNext = schemaOriginal;
 schemaNext = replaceBlock(schemaNext, "vera/sync/quota.sql", readLf(join(root, "vera/sync/quota.sql")), "tools/profile-sync/schema.sql", "sql");
 schemaNext = replaceBlock(schemaNext, "vera/sync/logs.sql", readLf(join(root, "vera/sync/logs.sql")), "tools/profile-sync/schema.sql", "sql");
 schemaNext = replaceBlock(schemaNext, "vera/sync/share.sql", readLf(join(root, "vera/sync/share.sql")), "tools/profile-sync/schema.sql", "sql");
-
-const migrationPath = join(root, "tools/profile-sync/migrations/0001_initial.sql");
-const migrationOriginal = existsSync(migrationPath) ? readLf(migrationPath) : "";
-const migrationNext = schemaNext;
+schemaNext = replaceBlock(schemaNext, "vera/sync/diary.sql", readLf(join(root, "vera/sync/diary.sql")), "tools/profile-sync/schema.sql", "sql");
+// tools/profile-sync/migrations/ is written by hand: 0001_initial.sql is frozen (servers have applied it), and each later
+// change is a new numbered file. sync-public-hardening.test.mjs checks that all of them together make schema.sql.
 
 // Generate committed bridge assets directly from vera/bridge/ ES modules while preserving
 // comments and 2-space indentation for direct source/VM regression tests.
@@ -250,7 +262,6 @@ const changes = [
     ["dxbi.plugin.js", pluginPath, pluginOriginal, pluginNext],
     ["tools/profile-sync/worker.js", workerPath, workerOriginal, workerNext],
     ["tools/profile-sync/schema.sql", schemaPath, schemaOriginal, schemaNext],
-    ["tools/profile-sync/migrations/0001_initial.sql", migrationPath, migrationOriginal, migrationNext],
     ["tv/app/src/main/assets/dxbi-tv.js", tvAssetPath, tvAssetOriginal, tvAssetNext],
     ["tv/app/src/mobile/assets/dxbi-engine.js", engineAssetPath, engineAssetOriginal, engineAssetNext],
 ];

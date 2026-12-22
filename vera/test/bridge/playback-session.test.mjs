@@ -276,6 +276,12 @@ describe("vera/bridge/plugin-adapter.js & createPlaybackHandoff integration", ()
     assert.equal(empty.nextUp.delay(), "10");
     assert.equal(empty.party.isGuest(), false);
     assert.equal(empty.engine.present(), false);
+    // The watch diary's input, frozen before anything uses it (stats plan, Track W)
+    for (const name of ["diaryStart", "diaryProgress", "diaryClose"]) {
+      assert.ok(PLUGIN_PLAYBACK_API.diagnostics.includes(name), name);
+      assert.equal(empty.diagnostics[name]({ playbackId: "p1" }), undefined, `${name} without the plugin`);
+    }
+    assert.ok(PLUGIN_PLAYBACK_API.streams.includes("veraAdultMarkedOf"));
 
     const calls = [];
     const win = {
@@ -290,6 +296,9 @@ describe("vera/bridge/plugin-adapter.js & createPlaybackHandoff integration", ()
         veraPlayed: (...a) => { calls.push(["played", ...a]); return { manual: false }; },
         veraUpNext: () => "15",
         partyInfo: () => ({ host: false, code: "ABC", people: ["Host"] }),
+        diaryStart: (...a) => calls.push(["diaryStart", ...a]),
+        diaryProgress: (...a) => calls.push(["diaryProgress", ...a]),
+        diaryClose: (...a) => calls.push(["diaryClose", ...a]),
         phone: {
           viewers: () => ({ accent: "#E50914" }),
           veraNextLink: () => "#/player/next",
@@ -317,6 +326,14 @@ describe("vera/bridge/plugin-adapter.js & createPlaybackHandoff integration", ()
     adapter.viewer.calledOff("#/player/a", 7);
     adapter.engine.repush(["continue_watching_preview"]);
     assert.deepEqual(calls.map((c) => c[0]), ["resumePlaying", "played", "calledOff", "repush"]);
+    adapter.diagnostics.diaryStart({ playbackId: "p1" });
+    adapter.diagnostics.diaryProgress({ playbackId: "p1", playedMs: 1000 });
+    adapter.diagnostics.diaryClose({ playbackId: "p1", ended: true });
+    assert.deepEqual(calls.slice(4), [
+      ["diaryStart", { playbackId: "p1" }],
+      ["diaryProgress", { playbackId: "p1", playedMs: 1000 }],
+      ["diaryClose", { playbackId: "p1", ended: true }],
+    ]);
   });
 
   test("createPlaybackHandoff drives Restart -> spare 0:00 and direct Resume without any window.__vera* globals", async () => {

@@ -1,7 +1,7 @@
 // Vera sync hardening, based on dx.bi's GPL-3.0 tools/profile-sync/worker.js.
 // Assembled into tools/profile-sync/worker.js by vera/sync-modules.mjs. Family-profile sharing is intentional.
 const SHARED = new Set(__VERA_SHARED_SETTINGS__);
-const KEY = /^(viewers|libraryOwners|kidsAllow|settings|parentPin|(homeLayout|hidden|cwDismissed|avatarPhoto|veraMoods|forYou|forYouSignals|statsShare|watchMarks|libraryCategories|progress):[\w-]{1,40})$/;
+const KEY = /^(viewers|libraryOwners|kidsAllow|settings|parentPin|(homeLayout|hidden|cwDismissed|avatarPhoto|veraMoods|forYou|forYouSignals|statsShare|watchMarks|libraryCategories|statsHidden|progress):[\w-]{1,40})$/;
 // Existing rows that refuse unbased overwrites per-key via behind (kidsAllow/hidden:* enforce via b=0).
 const REQUIRE_BASE = __VERA_REQUIRE_BASE__;
 const API_KEYS = __VERA_CREDENTIAL_KEYS__;

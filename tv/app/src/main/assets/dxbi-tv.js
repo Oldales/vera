@@ -184,7 +184,32 @@ const VERA_FILTERED_DX_METHODS = Object.freeze([
   "phone.veraNewForYou",
   "phone.veraMoodRows",
   "phone.veraMoodSeeds",
+  "phone.statsV3",
+  "phone.statsHistory",
+  "phone.statsStory",
+  "phone.statsDecadeTitles",
 ]);
+
+/**
+ * The watch diary's methods on window.__dxbi.phone (vera/stats/api.js; shapes in vera/stats/contract.js). The names
+ * and the shapes are frozen. The answers are also in VERA_FILTERED_DX_METHODS; the edits
+ * answer { ok, reason? }.
+ */
+const STATS_DX_METHODS = Object.freeze({
+  answers: Object.freeze([
+    "phone.statsV3",
+    "phone.statsHistory",
+    "phone.statsStory",
+    "phone.statsDecadeTitles",
+  ]),
+  edits: Object.freeze([
+    "phone.statsDeleteLine",
+    "phone.statsSetOpinion",
+    "phone.statsHide",
+    "phone.statsDeleteAll",
+    "phone.statsRemoveImport",
+  ]),
+});
 
 /**
  * Plugin and engine APIs on window.__dxbi / window.__dxbi.phone / window.__dxbiEngine
@@ -221,6 +246,7 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
     "quickPlayNext",
     "streamHints",
     "findStream",
+    "veraAdultMarkedOf",
   ]),
   nextUp: Object.freeze([
     "veraUpNext",
@@ -244,6 +270,9 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
   diagnostics: Object.freeze([
     "note",
     "statsPlayed",
+    "diaryStart",
+    "diaryProgress",
+    "diaryClose",
     "settings",
     "openTrailer",
     "titleColourOf",
@@ -1874,6 +1903,10 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
       const dx = window.__dxbi;
       if (window.__dxbiEngine && dx && dx.statsPlayed) dx.statsPlayed(seconds);
     },
+    // The watch diary's input (vera/stats/recorder.js). Nothing calls these yet
+    diaryStart: (session) => { window.__dxbi?.diaryStart?.(session); },
+    diaryProgress: (tick) => { window.__dxbi?.diaryProgress?.(tick); },
+    diaryClose: (end) => { window.__dxbi?.diaryClose?.(end); },
     openTrailer: (opts) => {
       const dx = window.__dxbi;
       if (dx && dx.openTrailer) {

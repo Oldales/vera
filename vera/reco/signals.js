@@ -8,6 +8,10 @@ export function createSignalStore(deps = {}) {
   const veraTaste = deps.taste;
   const veraWatch = deps.watch;
   return {
+    // fn({ viewer, title, kind, rating, stamp }), called after a like or dislike is saved (vera/stats/opinions.js).
+    // Stub: nothing sets one, and it isn't called yet
+    setRatingListener(_fn) {},
+
     SIGNAL_TTL: 60 * 86400000,
     SIGNAL_MAX: 400,
     SIGNAL_SHARE_MAX: 100,
