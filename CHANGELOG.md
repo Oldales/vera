@@ -17,6 +17,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **What's new after an update (all platforms):** The first time you open a new version, Vera shows what changed on that
   device, once. The notes come with the app, so it works offline. A fresh install stays quiet (`WhatsNewSpec.lean`).
 - **Bullets in the update prompt (Windows):** The list of changes shows its bullets again.
+- **Save buttons look right (Android phone and tablet):** The Save button in a settings sheet, like the one for an API key,
+  shows its colour as soon as it can be tapped, and dims only while it can't.
 - **One Lumi at a time (Android phone and tablet):** When a second Lumi appears (Watch party, "Couldn't reach your
   addons", the update sheet), the earlier one fades out and comes back when the newer one goes. The Home header keeps
   Lumi's star, so the greeting doesn't move (`OneLumiSpec.lean`).
