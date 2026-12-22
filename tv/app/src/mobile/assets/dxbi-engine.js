@@ -186,13 +186,14 @@ const VERA_FILTERED_DX_METHODS = Object.freeze([
   "phone.veraMoodSeeds",
   "phone.statsV3",
   "phone.statsHistory",
+  "phone.statsStory",
   "phone.statsDecadeTitles",
 ]);
 
 /**
  * The watch diary's methods on window.__dxbi.phone (vera/stats/api.js; shapes in vera/stats/contract.js). The names
- * and the shapes are frozen. The answers that are lists of titles are also in
- * VERA_FILTERED_DX_METHODS; the edits answer { ok, reason? }.
+ * and the shapes are frozen. The answers are also in VERA_FILTERED_DX_METHODS; the edits
+ * answer { ok, reason? }.
  */
 const STATS_DX_METHODS = Object.freeze({
   answers: Object.freeze([
@@ -807,6 +808,7 @@ function createAddonRetry({ core, barrier, settledOf, recheck, onEmpty, setTimeo
     // Only arrays of titles (vera/stats/contract.js): a person or a genre has no title id, so keep() would drop every one
     "phone.statsV3": (r, keep) => keepLists(r, ["topTitles", "liked", "dropped"], keep),
     "phone.statsHistory": (r, keep) => keepLists(r, ["rows", "imported", "hidden"], keep),
+    "phone.statsStory": (r, keep) => keepLists(r, ["titles"], keep),
     "phone.statsDecadeTitles": (r, keep) => keepLists(r, ["items", "seen"], keep),
   };
 

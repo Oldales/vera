@@ -11,7 +11,7 @@
   "slow": {"id":"tt5875444","type":"series","name":"Slow Horses","year":2022,"runtime":46,"genres":["Drama","Thriller"],"cast":["Gary Oldman","Jack Lowden","Kristin Scott Thomas"],"directors":[]},
   "knives": {"id":"tt8946378","type":"movie","name":"Knives Out","year":2019,"runtime":131,"genres":["Comedy","Crime","Drama"],"cast":["Daniel Craig","Chris Evans","Ana de Armas"],"directors":["Rian Johnson"]},
   "barbie": {"id":"tt1517268","type":"movie","name":"Barbie","year":2023,"runtime":114,"genres":["Adventure","Comedy","Fantasy"],"cast":["Margot Robbie","Ryan Gosling","Issa Rae"],"directors":["Greta Gerwig"]},
-  "holdovers": {"id":"tt14849194","type":"movie","name":"The Holdovers","year":2023,"runtime":133,"genres":["Comedy","Drama"],"cast":["Paul Giamatti","Da&apos;Vine Joy Randolph","Dominic Sessa"],"directors":["Alexander Payne"]},
+  "holdovers": {"id":"tt14849194","type":"movie","name":"The Holdovers","year":2023,"runtime":133,"genres":["Comedy","Drama"],"cast":["Paul Giamatti","Da'Vine Joy Randolph","Dominic Sessa"],"directors":["Alexander Payne"]},
   "oppenheimer": {"id":"tt15398776","type":"movie","name":"Oppenheimer","year":2023,"runtime":181,"genres":["Biography","Drama","History"],"cast":["Cillian Murphy","Emily Blunt","Matt Damon"],"directors":["Christopher Nolan"]},
   "severance": {"id":"tt11280740","type":"series","name":"Severance","year":2022,"runtime":49,"genres":["Drama","Mystery","Sci-Fi"],"cast":["Adam Scott","Britt Lower","Zach Cherry"],"directors":[]},
   "zodiac": {"id":"tt0443706","type":"movie","name":"Zodiac","year":2007,"runtime":157,"genres":["Crime","Drama","Mystery"],"cast":["Jake Gyllenhaal","Robert Downey Jr.","Mark Ruffalo"],"directors":["David Fincher"]},

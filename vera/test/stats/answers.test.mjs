@@ -7,10 +7,7 @@ import { veraDiaryContract as contract } from "../../stats/contract.js";
 import { createStatsHistory } from "../../stats/history.js";
 import { createStatsStory } from "../../stats/story.js";
 import { createStatsSummary } from "../../stats/summary.js";
-import { API_ADDS, statsHistory, statsInput, statsStory, statsV3 } from "./answers-input.mjs";
-
-// The builds that are still empty. The stream that writes one takes it out, and from then on it is compared
-const STUBS = ["summary", "history", "story"];
+import { API_ADDS, statsHistory, statsInput, statsStory, statsV3, STUBS } from "./answers-input.mjs";
 
 const YEARS = [2026, 2025, "all"];
 const sum = (list, of = (x) => x) => list.reduce((total, x) => total + of(x), 0);
@@ -119,6 +116,7 @@ describe("the viewer's rules reach every title", () => {
   const ANSWERS = [
     ...YEARS.map((year) => ["phone.statsV3", statsV3[year], ["dropped", "liked", "topTitles"]]),
     ["phone.statsHistory", { ...statsHistory, hidden: [{ id: "tt1517268", type: "movie", name: "Barbie" }] }, ["hidden", "imported", "rows"]],
+    ["phone.statsStory", statsStory, ["titles"]],
     ["phone.statsDecadeTitles", { items: [{ id: "tt1", type: "movie", name: "A", year: 2011 }], seen: [{ id: "tt2", type: "movie", name: "B" }] }, ["items", "seen"]],
   ];
 
@@ -138,7 +136,7 @@ describe("the viewer's rules reach every title", () => {
   });
 
   test("no answer stays no answer", async () => {
-    for (const method of ["phone.statsV3", "phone.statsHistory", "phone.statsDecadeTitles"]) {
+    for (const method of ["phone.statsV3", "phone.statsHistory", "phone.statsStory", "phone.statsDecadeTitles"]) {
       assert.equal(await VERA_LISTS[method](null, () => assert.fail("nothing to judge")), null);
       assert.deepEqual(await VERA_LISTS[method]({ off: true }, () => assert.fail("nothing to judge")), { off: true });
     }
@@ -202,7 +200,8 @@ describe("the sample diary", () => {
     assert.equal(new Set([...lines, ...imports].map((line) => line.id)).size, 159 + 142);
   });
 
-  // The same diary through the real builds
+  // The same diary through the real builds. It has no old days, no ties, one page of History and nobody waiting to be
+  // dropped, so a build that passes here can still be wrong: answers-rules.test.mjs has those
   const BUILDS = {
     summary: () => {
       const summary = createStatsSummary({}, {});

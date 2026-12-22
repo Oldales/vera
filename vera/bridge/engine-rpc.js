@@ -29,6 +29,7 @@ import { createEngineViews, loadable, projectAddonsSnapshot } from "./views.js";
     // Only arrays of titles (vera/stats/contract.js): a person or a genre has no title id, so keep() would drop every one
     "phone.statsV3": (r, keep) => keepLists(r, ["topTitles", "liked", "dropped"], keep),
     "phone.statsHistory": (r, keep) => keepLists(r, ["rows", "imported", "hidden"], keep),
+    "phone.statsStory": (r, keep) => keepLists(r, ["titles"], keep),
     "phone.statsDecadeTitles": (r, keep) => keepLists(r, ["items", "seen"], keep),
   };
 

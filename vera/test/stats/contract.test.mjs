@@ -373,7 +373,7 @@ describe("the diary's stubs", () => {
     const [answers, edits] = [STATS_DX_METHODS.answers, STATS_DX_METHODS.edits].map((list) => list.map((name) => name.replace("phone.", "")));
     for (const name of answers) {
       assert.equal(await stats[name]({ v: 3, id: "tt1", year: 2026 }), null, name);
-      assert.equal(VERA_FILTERED_DX_METHODS.includes(`phone.${name}`), name !== "statsStory", name);
+      assert.equal(VERA_FILTERED_DX_METHODS.includes(`phone.${name}`), true, name);
     }
     for (const name of edits) assert.deepEqual(await stats[name]({ id: "tt1" }), { ok: false, reason: "off" }, name);
     const rest = Object.keys(stats).filter((name) => !answers.includes(name) && !edits.includes(name));

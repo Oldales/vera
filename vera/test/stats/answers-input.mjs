@@ -13,6 +13,10 @@ const real = (value) => {
 };
 const hex = (n) => n.toString(16).padStart(64, "0");
 
+// The builds that are still empty. The stream that writes one takes it out, and from then on it is compared, here with the
+// approved answers and in answers-rules.test.mjs with the rules that the sample diary can't show
+export const STUBS = ["summary", "history", "story"];
+
 // What vera/stats/api.js puts around what the builds answer
 export const API_ADDS = {
   statsV3: ["v", "off", "loading", "full", "story"],
@@ -29,7 +33,7 @@ const lines = SAMPLE.lines.map(([at, key, season, episode, seconds, finished, op
   return {
     id: hex(i + 1), viewer: "main", ...title, ...(season === null ? {} : { videoId: `${title.titleId}:${season}:${episode}`, season, episode }),
     day: at.slice(0, 10), start, end, seconds, duration: title.runtime * 60, finished,
-    ...(opinion ? { opinion, opinionAt: end } : {}), editedAt: end, device: "phone", source: "vera", adult: "clean",
+    ...(opinion ? { opinion, opinionAt: start } : {}), editedAt: end, device: "phone", source: "vera", adult: "clean",
   };
 });
 // Before Vera: one line for a film, one for each episode seen of a show
@@ -41,14 +45,18 @@ const imports = SAMPLE.imports.flatMap(([key, count, seconds], i) => Array.from(
   };
 }));
 
+// Every opinion is on its line, and the newest one of a title on the title's own row too
+const given = lines.filter((l) => l.opinion).map((l) => ({ id: l.titleId, type: l.type, name: l.name, opinion: l.opinion, opinionAt: l.opinionAt }));
+const opinions = [...given, ...new Map(given.map((o) => [o.id, o])).values()];
+
 export const statsInput = (year = 2026) => ({
   lines,
   imports,
   legacyDays: {},
-  opinions: lines.filter((l) => l.opinion).map((l) => ({ id: l.titleId, type: l.type, name: l.name, opinion: l.opinion, opinionAt: l.opinionAt })),
+  legacy: [],
+  opinions,
   aired: SAMPLE.aired,
   series: () => null,
-  deletedAt: 0,
   now: ms(SAMPLE.now),
   year,
   weekStart: SAMPLE.weekStart,

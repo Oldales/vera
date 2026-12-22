@@ -14,7 +14,7 @@
 //   remove(viewer) -> Promise<boolean>                the estimated lines go; the marker stays
 //   legacyLines(viewer, days) -> line[]
 //     The old per-title totals (statsShare) as estimated lines, made while reading and never stored. Ids with a row
-//     tombstone are left out.
+//     tombstone are left out, and all titles of a device whose old stats began on the day of deletedAt or before it.
 //   tombsForLine(line, last) -> rawId[]
 //     The estimated ids a deleted line covers, of any source: the import of its video and of its title (their rawAgain too),
 //     and with last (the title's last line) the old total. History deletes them together in one store.remove, the line's

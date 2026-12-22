@@ -1236,6 +1236,27 @@ theorem copied_opinion_respects_delete (start d : Nat) (o : Op) (ws : List Cell)
   have := (no_old_opinion start _ o he).2 d (List.mem_cons_of_mem _ hd)
   omega
 
+/-- "You changed your mind": the likes and dislikes of one title, oldest first. A clear says nothing, and the same opinion
+    in a row counts once: every rating is saved on the title and on its latest line, with one stamp. -/
+def turns (rs : List Rating) : List Rating :=
+  (rs.filter fun r => decide (r ≠ .clear)).foldr (fun r out => if out.head? = some r then out else r :: out) []
+
+theorem saved_twice_is_no_change (xs ys : List Rating) (r : Rating) :
+    turns (xs ++ r :: r :: ys) = turns (xs ++ r :: ys) := by
+  unfold turns
+  simp only [List.filter_append, List.foldr_append]
+  congr 1
+  by_cases h : r = .clear
+  · simp [h]
+  · simp only [List.filter_cons, h, ne_eq, not_false_eq_true, decide_true, ite_true, List.foldr_cons]
+    split <;> simp_all
+
+theorem clear_is_no_change (xs ys : List Rating) : turns (xs ++ .clear :: ys) = turns (xs ++ ys) := by
+  simp [turns, List.filter_append]
+
+example : turns [.like, .like, .clear, .like] = [.like] := by decide
+example : turns [.dislike, .dislike, .clear, .like, .like] = [.dislike, .like] := by decide
+
 -- ---------------------------------------------------------------------------
 -- 10. Overlap: one video at one time is counted once
 -- ---------------------------------------------------------------------------
@@ -1584,6 +1605,15 @@ def tombsForLine (l : Line) : List Est := [⟨true, l.title, some l.video⟩, �
 theorem deleted_line_stays_gone (tombs : List Est) (w : Option Nat) (ls : List Line) (day : Nat) (l : Line) :
     estCounts (tombsForLine l ++ tombs) w ls day ⟨true, l.title, some l.video⟩ = false :=
   estimated_tombstone_final _ w ls day _ (by simp [tombsForLine])
+
+/-- A title with both an import and an old total: both are the time from before the diary, so the longer one counts, not
+    the two together. -/
+def beforeDiary (imported old : Nat) : Nat := max imported old
+
+/-- All time counts the old days already. It adds only what the import has more than the old total, and then it holds what
+    the title's own row shows. -/
+theorem all_time_adds_only_what_is_missing (imported old : Nat) :
+    old + (imported - old) = beforeDiary imported old := by simp only [beforeDiary]; omega
 
 /-- `legacy:title` has no video: asked the same question, one new episode would take a show's whole old total away. -/
 example : estCounts [] none [oneLine] 1 ⟨false, 7, none⟩ = true ∧ estCounts [] none [oneLine] 1 ⟨true, 7, none⟩ = false := by

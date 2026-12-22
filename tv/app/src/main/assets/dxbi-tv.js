@@ -186,13 +186,14 @@ const VERA_FILTERED_DX_METHODS = Object.freeze([
   "phone.veraMoodSeeds",
   "phone.statsV3",
   "phone.statsHistory",
+  "phone.statsStory",
   "phone.statsDecadeTitles",
 ]);
 
 /**
  * The watch diary's methods on window.__dxbi.phone (vera/stats/api.js; shapes in vera/stats/contract.js). The names
- * and the shapes are frozen. The answers that are lists of titles are also in
- * VERA_FILTERED_DX_METHODS; the edits answer { ok, reason? }.
+ * and the shapes are frozen. The answers are also in VERA_FILTERED_DX_METHODS; the edits
+ * answer { ok, reason? }.
  */
 const STATS_DX_METHODS = Object.freeze({
   answers: Object.freeze([
