@@ -6,6 +6,7 @@ import { tmdbImageUrl } from "./providers/tmdb-img.js";
 import { createAnilistClient } from "./providers/anilist.js";
 import { createTvdbClient } from "./providers/tvdb.js";
 import { createMoreLikeCollections } from "./more-like/collections.js";
+import { createSavedAnswers } from "./more-like/saved.js";
 
 export function createMoreLike(deps = {}) {
   const host = resolveHost(deps.host);
@@ -22,6 +23,7 @@ export function createMoreLike(deps = {}) {
   const collections = createMoreLikeCollections({
     host, search: veraSearch, tags: veraTags, catalog: veraCatalog, anilist, tvdb,
   });
+  const savedAnswers = createSavedAnswers({ host });
   const { normalizeReleaseDate, parseDateNum, chronoCompare, selectWindow } = collections;
   const semanticOn = () => !!veraVectors && host.settings().veraVectorMoreLike === true;
   const aiRerankOn = () => typeof veraAi !== "undefined" && (typeof veraAi.rerankEnabled === "function" ? veraAi.rerankEnabled() : (typeof veraAi.enabled === "function" && veraAi.enabled()));
@@ -63,7 +65,11 @@ export function createMoreLike(deps = {}) {
     KEEP_DEADLINE: 6000,
     MORE_SHOWN: 20,
     VIDEO_ORDER: ["Trailer", "Teaser", "Clip", "Featurette", "Behind the Scenes", "Bloopers", "Opening Credits"],
+    // (each title's answer while the app runs: { p, expiresAt, day, tvdbFp }. The next open reads slot.p, so what a
+    // background run puts there never changes a page already open. The finished ones are also saved on the device.)
     moreCache: new Map(),
+    savedAnswers,
+    MORE_RETRY: 10 * 60e3,
     ...collections,
 
     more(type, id) {
@@ -93,29 +99,61 @@ export function createMoreLike(deps = {}) {
         this.moreCache.delete(key);
       }
       if (!this.moreCache.has(key)) {
-        let expired = false, timer;
-        const budget = hasTmdbKey ? this.MORE_DEADLINE : 2500;
-        const until = Date.now() + budget;
-        const valid = () => !expired && Date.now() < until;
-        const fetchWork = hasTmdbKey
-          ? this.moreOf(type, id, valid, until, { wantSemantic, wantAi, allowAdult })
-          : this.catalogFranchiseCollection(type, id, today, valid, until, { includeAdult: allowAdult })
-            .then((r) => ({ tmdb: false, like: [], videos: [], ...(r && r.collection ? { collection: r.collection } : {}), complete: !!(r && r.complete) }))
-            .catch(() => ({ tmdb: false, like: [], videos: [], complete: false }));
-        const p = Promise.race([
-          fetchWork,
-          new Promise((resolve) => { timer = setTimeout(() => {
-            expired = true;
-            resolve({ tmdb: hasTmdbKey, like: [], videos: [], complete: false });
-          }, budget); }),
-        ]).finally(() => { clearTimeout(timer); expired = true; });
-        const slot = { p, expiresAt: 0, day: today, tvdbFp };
+        const saved = hasTmdbKey ? savedAnswers.read(key, tvdbFp, today) : null;
+        const slot = { p: null, expiresAt: 0, day: today, tvdbFp };
         this.moreCache.set(key, slot);
-        p.then((r) => {
-          if (this.moreCache.get(key) !== slot) return;
-          if (!r.complete) this.moreCache.delete(key);
-          else if (r.aiFailed) slot.expiresAt = Date.now() + 10 * 60e3;
-        });
+        const current = () => this.moreCache.get(key) === slot;
+        const retryLater = () => { slot.expiresAt = Date.now() + this.MORE_RETRY; };
+        const fetchFresh = () => {
+          let expired = false, timer;
+          const budget = hasTmdbKey ? this.MORE_DEADLINE : 2500;
+          const until = Date.now() + budget;
+          const valid = () => !expired && Date.now() < until;
+          const fetchWork = hasTmdbKey
+            ? this.moreOf(type, id, valid, until, { wantSemantic, wantAi, allowAdult })
+            : this.catalogFranchiseCollection(type, id, today, valid, until, { includeAdult: allowAdult })
+              .then((r) => ({ tmdb: false, like: [], videos: [], ...(r && r.collection ? { collection: r.collection } : {}), complete: !!(r && r.complete) }))
+              .catch(() => ({ tmdb: false, like: [], videos: [], complete: false }));
+          return Promise.race([
+            fetchWork,
+            new Promise((resolve) => { timer = setTimeout(() => {
+              expired = true;
+              resolve({ tmdb: hasTmdbKey, like: [], videos: [], complete: false });
+            }, budget); }),
+          ]).finally(() => { clearTimeout(timer); expired = true; });
+        };
+        const settle = async ({ refine, ...r }) => {
+          if (current()) {
+            if (r.complete) {
+              slot.p = Promise.resolve(r);
+              if (r.aiFailed) retryLater();
+              if (hasTmdbKey) savedAnswers.write(key, tvdbFp, today, r, !!(r.aiFailed || refine));
+            } else if (saved) retryLater(); // (the saved answer stays)
+            else this.moreCache.delete(key);
+          }
+          if (!refine) return;
+          // The AI's order, for the next open. It is kept (vera.moreLikeAi) even when this answer was not.
+          const like = await refine().catch(() => null);
+          if (!r.complete || !current()) return;
+          if (!like) {
+            retryLater();
+            return;
+          }
+          const better = { ...r, like };
+          slot.p = Promise.resolve(better);
+          savedAnswers.write(key, tvdbFp, today, better, false);
+        };
+        const failed = () => {
+          if (!current()) return;
+          if (saved) retryLater();
+          else this.moreCache.delete(key);
+        };
+        if (saved) slot.p = Promise.resolve(saved.answer);
+        if (!saved || saved.stale) {
+          const fresh = fetchFresh();
+          if (!saved) slot.p = fresh;
+          fresh.then(settle).catch(failed);
+        }
         if (this.moreCache.size > 300) this.moreCache.delete(this.moreCache.keys().next().value);
       }
       const startAudience = audienceOf();
@@ -123,7 +161,7 @@ export function createMoreLike(deps = {}) {
         ? veraSearch.viewerStillActive()
         : () => true;
       const active = () => searchActive() && audienceOf().key === startAudience.key;
-      return this.moreCache.get(key).p.then(async ({ complete, aiFailed, ...answer }) => {
+      return this.moreCache.get(key).p.then(async ({ complete, aiFailed, refine, ...answer }) => {
         if (!active()) {
           const { collection: _drop, ...clean } = answer;
           return { ...clean, like: [] };
@@ -251,6 +289,7 @@ export function createMoreLike(deps = {}) {
         aiFailed: !!(like && like.aiFailed),
       };
       if (like && like.collection) res.collection = like.collection;
+      if (like && like.refine) res.refine = like.refine;
       return res;
     },
     // Vera's own More Like This. TMDB's recommendations alone are odd (Inception's include Dirty Mary
@@ -434,9 +473,7 @@ export function createMoreLike(deps = {}) {
         if (!hasCatalogFranchise && !hasTmdbCol && !(hasTvdb && /^tt\d+$/.test(imdbId || "")) && !(isAnime && /^tt\d+$/.test(imdbId || ""))) {
           return { collection: null, tmdbIds: new Set() };
         }
-        const reserveMs = wantAi && aiRerankOn()
-          ? Math.min(6500, Math.floor(this.MORE_DEADLINE * 0.55))
-          : Math.min(5000, Math.floor(this.MORE_DEADLINE * 0.42));
+        const reserveMs = Math.min(5000, Math.floor(this.MORE_DEADLINE * 0.42));
         const totalCap = this.COLLECTION_DEADLINE + this.COLLECTION_ENRICH_DEADLINE;
         const available = until - Date.now() - reserveMs;
         if (available < 400) {
@@ -528,9 +565,7 @@ export function createMoreLike(deps = {}) {
         }
       };
       if (type === "series" && /^tt\d+$/.test(imdbId || "") && valid() && !(colOutcome && colOutcome.fromCatalog)) {
-        const extraReserveMs = wantAi && aiRerankOn()
-          ? Math.min(6400, Math.floor(this.MORE_DEADLINE * 0.54))
-          : Math.min(4000, Math.floor(this.MORE_DEADLINE * 0.35));
+        const extraReserveMs = Math.min(4000, Math.floor(this.MORE_DEADLINE * 0.35));
         const extraBudget = Math.min(
           3500,
           Math.floor(this.MORE_DEADLINE * 0.30),
@@ -946,10 +981,11 @@ export function createMoreLike(deps = {}) {
       // (moreOf/moreLike stays 100% profile-agnostic so moreCache can safely share TMDB + AI work across viewers;
       // per-viewer exclusions & multi-interest taste personalization run in more() after cache lookup.)
 
-      // Phase 2 (REV 79) + REV 84 multi-DB vera.forYouTags
-      let aiFailed = false;
-      const allowAdultNow = !!(host.viewer.allowAdult && host.viewer.allowAdult());
-      if (aiRerankOn() !== wantAi || semanticOn() !== wantSemantic || allowAdultNow !== allowAdult) complete = false;
+      // The AI order (REV 79). The page never waits for it: an order the AI already gave is used at once, otherwise
+      // refine() asks for one after the page has its answer, and more() keeps it for the next open.
+      const settingsHeld = () => aiRerankOn() === wantAi && semanticOn() === wantSemantic && audienceOf().allowAdult === allowAdult;
+      if (!settingsHeld()) complete = false;
+      let askAi = null;
       if (wantAi && aiRerankOn() && ranked.length > 1) {
         const target = {
           type,
@@ -966,18 +1002,15 @@ export function createMoreLike(deps = {}) {
           tagline: d.tagline || "",
           overview: d.overview || "",
         };
-        const aiRes = await veraAi.rerankMoreLike(target, ranked, {
-          deadline: until,
-          valid,
-          semanticOn: wantSemantic && !catalogFailed,
-          allowAdult,
-          cacheWrite: complete && !catalogFailed,
-          ...veraRecs.viewerTaste(),
-        }).catch(() => ({ list: ranked, applied: false, aiFailed: true }));
-        if (!valid()) return { list: [], collection: null, complete: false };
-        if (audienceOf().allowAdult !== allowAdult) complete = false;
-        if (aiRes && aiRes.applied) ranked = aiRes.list;
-        else if (aiRes && aiRes.aiFailed) aiFailed = true;
+        const aiOpts = { semanticOn: wantSemantic && !catalogFailed, allowAdult };
+        const known = typeof veraAi.cachedMoreLike === "function" ? veraAi.cachedMoreLike(target, ranked, aiOpts) : null;
+        if (known) ranked = known.list;
+        else if (complete) {
+          const plain = ranked;
+          askAi = (aiUntil, aiValid) => veraAi.rerankMoreLike(target, plain, {
+            ...veraRecs.viewerTaste(), ...aiOpts, deadline: aiUntil, valid: aiValid, cacheWrite: true,
+          });
+        }
       }
       // Gently warm multi-DB tags for top 6 picks in the background (BOTH AI and deterministic modes)
       if (typeof veraTags !== "undefined") {
@@ -998,49 +1031,6 @@ export function createMoreLike(deps = {}) {
       // (TMDB's own ids: each one's IMDb id, asked together; titles without one or in the collection are left out.
       // Soft sub-deadline stops queuing before MORE_DEADLINE so slow connections return partial picks + trailers instead of blanking out.)
       const extraSlots = builtCollection && !excludedTmdbIds.size ? Math.min(8, builtCollection.items.length) : 0;
-      const chosen = ranked.slice(0, this.MORE_KEPT + extraSlots);
-      const picks = chosen.map((c) => c.x);
-      const softMargin = Math.min(500, Math.floor(this.MORE_DEADLINE * 0.1));
-      const imdbDeadline = until - softMargin;
-      let imdbExpired = false, imdbDone = false, imdbDropped = false, imdbTimer;
-      const imdbValid = () => {
-        if (valid() && !imdbExpired && Date.now() < imdbDeadline) return true;
-        if (!imdbDone) imdbDropped = true;
-        return false;
-      };
-      const imdb = new Array(picks.length).fill(null);
-      const pending = [];
-      picks.forEach((x, i) => {
-        if (x && typeof x._imdbId === "string" && /^tt\d+$/.test(x._imdbId)) {
-          imdb[i] = x._imdbId;
-        } else if (imdbValid()) {
-          pending.push(
-            veraSearch.imdb(media, x.id, imdbValid)
-              .then((tt) => { imdb[i] = tt; })
-              .catch(() => { complete = false; }),
-          );
-        } else {
-          complete = false;
-        }
-      });
-      if (pending.length) {
-        const waitMs = Math.max(0, imdbDeadline - Date.now());
-        await Promise.race([
-          Promise.all(pending),
-          new Promise((resolve) => {
-            imdbTimer = setTimeout(() => {
-              imdbExpired = true;
-              complete = false;
-              resolve();
-            }, waitMs);
-            if (imdbTimer && typeof imdbTimer.unref === "function") imdbTimer.unref();
-          }),
-        ]).finally(() => { clearTimeout(imdbTimer); imdbExpired = true; });
-        imdbDone = true;
-        if (imdbDropped || Date.now() >= imdbDeadline) complete = false;
-      }
-      if (!valid()) return { list: [], collection: null, complete: false };
-      if (audienceOf().allowAdult !== allowAdult) complete = false;
       const explainWhy = (why, catWhy) => {
         if (!why) return "";
         if (why.collection || why.remake) return "Same universe";
@@ -1058,32 +1048,91 @@ export function createMoreLike(deps = {}) {
         if (why.semantic) return "Similar story and mood";
         return "";
       };
-      const out = [];
-      picks.forEach((x, i) => {
-        const tt = imdb[i];
-        if (!/^tt\d+$/.test(tt || "") || excludedImdbIds.has(tt) || out.some((o) => o.id === tt)) return;
-        const reason = explainWhy(chosen[i].why, chosen[i].catWhy);
-        out.push({
-          id: tt,
-          type,
-          name: String(x.title || x.name || ""),
-          year: String(x.release_date || x.first_air_date || "").slice(0, 4) || null,
-          poster: tmdbImageUrl(x.poster_path, "w342"),
-          own: chosen[i].own, // (the director's or collection's: see more())
-          ...(isAdultMetaRow(x) ? { adult: true } : {}),
-          // Base score follows the final post-AI rank order so equal taste multipliers preserve AI reranking
-          _m: {
-            s: 1 - 0.5 * (i / Math.max(1, picks.length - 1)),
-            g: Array.isArray(x.genre_ids) ? x.genre_ids.slice(0, 6) : [],
-            l: x.original_language || "",
-            v: Number(x.vote_average) || 0,
-            n: Number(x.vote_count) || 0,
-            p: Number(x.popularity) || 0,
-          },
-          ...(reason ? { reason } : {}),
+      const rowOf = async (order, rowValid, rowUntil) => {
+        let ok = true;
+        const chosen = order.slice(0, this.MORE_KEPT + extraSlots);
+        const picks = chosen.map((c) => c.x);
+        const softMargin = Math.min(500, Math.floor(this.MORE_DEADLINE * 0.1));
+        const imdbDeadline = rowUntil - softMargin;
+        let imdbExpired = false, imdbDone = false, imdbDropped = false, imdbTimer;
+        const imdbValid = () => {
+          if (rowValid() && !imdbExpired && Date.now() < imdbDeadline) return true;
+          if (!imdbDone) imdbDropped = true;
+          return false;
+        };
+        const imdb = new Array(picks.length).fill(null);
+        const pending = [];
+        picks.forEach((x, i) => {
+          if (x && typeof x._imdbId === "string" && /^tt\d+$/.test(x._imdbId)) {
+            imdb[i] = x._imdbId;
+          } else if (imdbValid()) {
+            pending.push(
+              veraSearch.imdb(media, x.id, imdbValid)
+                .then((tt) => { imdb[i] = tt; })
+                .catch(() => { ok = false; }),
+            );
+          } else {
+            ok = false;
+          }
         });
+        if (pending.length) {
+          const waitMs = Math.max(0, imdbDeadline - Date.now());
+          await Promise.race([
+            Promise.all(pending),
+            new Promise((resolve) => {
+              imdbTimer = setTimeout(() => {
+                imdbExpired = true;
+                ok = false;
+                resolve();
+              }, waitMs);
+              if (imdbTimer && typeof imdbTimer.unref === "function") imdbTimer.unref();
+            }),
+          ]).finally(() => { clearTimeout(imdbTimer); imdbExpired = true; });
+          imdbDone = true;
+          if (imdbDropped || Date.now() >= imdbDeadline) ok = false;
+        }
+        const out = [];
+        picks.forEach((x, i) => {
+          const tt = imdb[i];
+          if (!/^tt\d+$/.test(tt || "") || excludedImdbIds.has(tt) || out.some((o) => o.id === tt)) return;
+          const reason = explainWhy(chosen[i].why, chosen[i].catWhy);
+          out.push({
+            id: tt,
+            type,
+            name: String(x.title || x.name || ""),
+            year: String(x.release_date || x.first_air_date || "").slice(0, 4) || null,
+            poster: tmdbImageUrl(x.poster_path, "w342"),
+            own: chosen[i].own, // (the director's or collection's: see more())
+            ...(isAdultMetaRow(x) ? { adult: true } : {}),
+            // Base score follows the final post-AI rank order so equal taste multipliers preserve AI reranking
+            _m: {
+              s: 1 - 0.5 * (i / Math.max(1, picks.length - 1)),
+              g: Array.isArray(x.genre_ids) ? x.genre_ids.slice(0, 6) : [],
+              l: x.original_language || "",
+              v: Number(x.vote_average) || 0,
+              n: Number(x.vote_count) || 0,
+              p: Number(x.popularity) || 0,
+            },
+            ...(reason ? { reason } : {}),
+          });
+        });
+        return { list: out.slice(0, this.MORE_KEPT), ok };
+      };
+      const row = await rowOf(ranked, valid, until);
+      if (!row.ok) complete = false;
+      if (!valid()) return { list: [], collection: null, complete: false };
+      if (audienceOf().allowAdult !== allowAdult) complete = false;
+      // (null = no AI order this time)
+      const refine = askAi && (async () => {
+        const aiUntil = Date.now() + this.MORE_DEADLINE;
+        const aiValid = () => Date.now() < aiUntil && settingsHeld();
+        if (!aiValid()) return null;
+        const res = await askAi(aiUntil, aiValid);
+        if (!res || !res.applied || !aiValid()) return null;
+        const better = await rowOf(res.list, aiValid, aiUntil);
+        return better.ok && aiValid() ? better.list : null;
       });
-      return { list: out.slice(0, this.MORE_KEPT), collection: builtCollection, complete, aiFailed };
+      return { list: row.list, collection: builtCollection, complete, aiFailed: false, ...(refine ? { refine } : {}) };
     },
     async moreVideos(media, tmdbId) {
       const r = await veraSearch.get(media + "/" + tmdbId + "/videos", { include_video_language: "en,null" });

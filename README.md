@@ -57,6 +57,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Wrong-video & 18+ protection` — adult and VR releases are filtered before ranking. The 18+ option is off by default and never available to Kids profiles. Mislabeled files can be hidden across all synced devices.
 - `Auto subtitles` — starts in your language automatically, ranking full tracks ahead of signs-only ones.
 - `Play Next & skip segments` — preloads the next episode before you get there and skips intros and credits.
+- `Quick title pages` — trailers appear first on the phone, and More Like This and the Collection shelf are saved on your device, so a title you open again is usually ready at once.
 - `Search, Moods & For you` — typo-tolerant search, built-in and custom Moods, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
 - `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device.
 - `Watch party` — watch in sync with friends on any Vera device.

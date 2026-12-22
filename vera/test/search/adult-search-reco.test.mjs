@@ -571,7 +571,7 @@ describe("Finding #10: In-flight Browse and more() recheck audience policy befor
       apiKeys: { tmdbKey: "test-key" },
       keep: async (items) => items,
     });
-    let releaseRerank = null;
+    let releaseIds = null, holdIds = false, reranks = 0;
     const targetDetails = {
       id: 100,
       title: "Seed Film",
@@ -595,7 +595,10 @@ describe("Finding #10: In-flight Browse and more() recheck audience policy befor
         if (path === "movie/100/videos") return { results: [] };
         return { results: [] };
       },
-      imdb: async (_media, id) => `tt${id}`,
+      imdb: async (_media, id) => {
+        if (holdIds) await new Promise((resolve) => { const next = releaseIds; releaseIds = () => { if (next) next(); resolve(); }; });
+        return `tt${id}`;
+      },
       // Deliberately return true even on policy change (as in unit stubs) so more() MUST also check host.viewer!
       viewerStillActive: () => {
         const startId = host.viewer.current()?.id;
@@ -607,9 +610,10 @@ describe("Finding #10: In-flight Browse and more() recheck audience policy befor
       enabled: () => true,
       rerankEnabled: () => true,
       cacheTag: () => "ai1",
-      rerankMoreLike: (_target, ranked) => new Promise((resolve) => {
-        releaseRerank = () => resolve({ list: ranked, applied: true });
-      }),
+      rerankMoreLike: async (_target, ranked) => {
+        reranks++;
+        return { list: ranked, applied: true };
+      },
     };
     const recs = {
       viewerTaste: () => ({ genreNames: {}, tagFor: null, formatTagHint: null, qualityFn: null, tasteSeconds: () => ({}) }),
@@ -617,16 +621,19 @@ describe("Finding #10: In-flight Browse and more() recheck audience policy befor
     };
     const moreLike = createMoreLike({ host, search, ai, recs });
 
-    // State 4a (same-viewer opt-out while AI rerank is pending -> moreLike marks complete: false, more() MUST NOT publish!)
+    // State 4a (same-viewer opt-out while the id lookups are pending -> moreLike marks complete: false, more() MUST NOT publish!)
     host.viewer.setAllowAdult(true);
+    holdIds = true;
     const pendingOptOut = moreLike.more("movie", "tt100");
-    while (!releaseRerank) await new Promise((r) => setTimeout(r, 5));
+    while (!releaseIds) await new Promise((r) => setTimeout(r, 5));
     host.viewer.setAllowAdult(false);
-    releaseRerank();
-    releaseRerank = null;
+    holdIds = false;
+    releaseIds();
+    releaseIds = null;
     const afterOptOut = await pendingOptOut;
     assert.deepEqual(afterOptOut.like, [], "more() must return zero recommendations when same viewer opts out mid-flight (even with complete: false)");
     assert.equal(afterOptOut.collection, undefined);
+    assert.equal(reranks, 0, "nor is the AI asked about a row the viewer no longer allows");
 
     // State 4b (explicit complete: false partial payload with collection + adult item released after same-viewer opt-out)
     let releasePartial = null;
@@ -660,10 +667,12 @@ describe("Finding #10: In-flight Browse and more() recheck audience policy befor
 
     // State 1 (18+ stays on): both adult + clean returned
     host.viewer.setAllowAdult(true);
+    holdIds = true;
     const pendingOn = moreLike.more("movie", "tt100");
-    while (!releaseRerank) await new Promise((r) => setTimeout(r, 5));
-    releaseRerank();
-    releaseRerank = null;
+    while (!releaseIds) await new Promise((r) => setTimeout(r, 5));
+    holdIds = false;
+    releaseIds();
+    releaseIds = null;
     const onRes = await pendingOn;
     assert.deepEqual(onRes.like.map((x) => x.id).sort(), ["tt200", "tt201"]);
 
@@ -679,13 +688,16 @@ describe("Finding #10: In-flight Browse and more() recheck audience policy befor
 
     // State 5 (different viewer mid-flight): v1 starts with 18+ on, switches to v2 (18+ off) before release
     moreLike.moreCache.clear();
+    moreLike.savedAnswers.clear();
     host._setViewer({ id: "v1" });
     host.viewer.setAllowAdult(true);
+    holdIds = true;
     const pendingSwitch = moreLike.more("movie", "tt100");
-    while (!releaseRerank) await new Promise((r) => setTimeout(r, 5));
+    while (!releaseIds) await new Promise((r) => setTimeout(r, 5));
     host._setViewer({ id: "v2" });
-    releaseRerank();
-    releaseRerank = null;
+    holdIds = false;
+    releaseIds();
+    releaseIds = null;
     const switchRes = await pendingSwitch;
     assert.deepEqual(switchRes.like, [], "different viewer mid-flight must yield zero recommendations");
   });

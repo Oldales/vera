@@ -4,11 +4,19 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
-## Unreleased
+## 2.38.623
 
 - **Lumi accessories (Android phone and tablet):** Removed the first Sprout, Cat ears, Ribbon, Glasses and Halo. Saved looks
   open with the newer piece instead: Seedling, Catnap, Matinée and Bookworm. Halo has no replacement, so those looks show
   Lumi's star again. The 16 accessories left all match the character guide.
+- **Faster title pages (all platforms):** More Like This no longer waits for the AI order: the row shows as soon as it is
+  built, and the AI order is worked out in the background and used the next time the title opens, so the row never
+  reshuffles while you look at it. IMDb id lookups run 8 at a time instead of 3 (since REV 187 a page can need 30 or more),
+  and complete answers are saved on the device for a week (the last 40 titles), so opening a title again is instant even
+  after a restart. (Needs a TMDB key. The phone's native fallback, used while the engine is still starting or with both
+  AI ranking and similar-story picks off, keeps its finished answers only while the app runs.) Each viewer's own rules still run on every open (`MoreLikeCacheSpec.lean`).
+- **Trailers first (Android phone and tablet):** Trailers & Extras load on their own and no longer wait for More Like This
+  and the Collection shelf.
 - **Support Vera (Android phone and tablet, GitHub):** Added a **Support Vera** row at the bottom of **Settings** that opens the Ko-fi page (`https://ko-fi.com/oldales`) in the browser, plus `.github/FUNDING.yml` (GitHub's **Sponsor** button) and a Ko-fi badge and **Support Vera** section in the README.
 - **Luminous Lumi icon option (Android phone and tablet):** Restored the original Lumi-in-the-beam icon (`@mipmap/ic_luminous_lumi`) as **Luminous Lumi** before **Lumi** under **Settings → Look & sound → App logo**, alongside the ticket and roll colour pairs.
 

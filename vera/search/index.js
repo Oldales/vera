@@ -343,6 +343,7 @@
         return false;
       return true;
     },
+    RESOLVERS: 8, // (id lookups at once: a More Like This row asks up to 38)
     resolverActive: 0,
     resolverQueue: [],
     resolverPending: new Map(),
@@ -361,7 +362,7 @@
       return entry.promise;
     },
     pumpResolvers() {
-      while (this.resolverActive < 3 && this.resolverQueue.length) {
+      while (this.resolverActive < this.RESOLVERS && this.resolverQueue.length) {
         const e = this.resolverQueue.shift();
         if (!e.valid.some((valid) => valid())) {
           this.resolverPending.delete(e.key);

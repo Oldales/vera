@@ -39,6 +39,9 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
 - `vera/bridge/contract.js` is checked against Android `Bridge.kt` and iOS `Page.swift`. Playback handoff runs over the
   single `vera/bridge/playback-session.js` state machine.
+- Title page extras (`vera/reco/more-like.js`): the page gets the plain More Like This row at once, and the AI order only
+  goes into the saved answer for the next open. Saved answers (`vera/reco/more-like/saved.js`) hold nothing about the
+  viewer, so viewer rules run on every read. The phone also loads the videos on their own (`Stremio.veraVideos`).
 - Settings shared by every platform live in `vera/core/settings-shared.js`; TV2 screens are assembled from
   `vera/tv2/manifest.mjs`.
 
@@ -60,8 +63,8 @@ R8 optimization; pass `-PveraR8Optimize=true` to check that locally.
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`,
-`RecommendationSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`, …). Change the proof before the
-code, and keep each file clean:
+`RecommendationSpec`, `MoreLikeCacheSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`, …). Change
+the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety

@@ -49,6 +49,7 @@ export const RECO_MODULES = [
     "vera/reco/for-you.js",
     "vera/reco/billboard.js",
     "vera/reco/more-like/collections.js",
+    "vera/reco/more-like/saved.js",
     "vera/reco/more-like.js",
     "vera/reco/discovery.js",
 ];

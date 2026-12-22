@@ -19,6 +19,9 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.log10
 
+/** TMDB id lookups one title page runs at once (`RESOLVERS` in `vera/search/index.js`). */
+internal const val TMDB_ID_LOOKUPS = 8
+
 /** Internal provider port for TMDB entity/discovery/video/external-ID lookups used by [VeraMoreLikeEngine]. */
 internal interface MoreLikeTmdbPort {
     val imageBase: String
@@ -172,10 +175,57 @@ class VeraMoreLikeEngine internal constructor(
     )
 
     private val moreCache = CoalescedCache<String, CachedMore>(maxSize = 300, clock = clock)
+    private val videoCache = CoalescedCache<String, List<MoreVideoRaw>>(
+        maxSize = 300,
+        defaultTtlMs = VIDEOS_TTL_MS,
+        clock = clock,
+    )
 
-    /** Clears in-memory More Like This answers. */
+    /** Clears in-memory More Like This answers and videos. */
     fun clearMemory() {
         moreCache.clear()
+        videoCache.clear()
+    }
+
+    /**
+     * Trailers & Extras alone, for a page that shows them before the slower More Like This work is done.
+     * [moreRaw] shares the same request. Null when they couldn't be read (no key, no answer).
+     */
+    suspend fun videosRaw(type: String, id: String): List<MoreVideoRaw>? {
+        val clean = id.trim()
+        if (!IMDB_ID_RE.matches(clean) || (type != "movie" && type != "series")) return null
+        val auth = tmdbPort.authState() ?: return null
+        val media = if (type == "movie") "movie" else "tv"
+        return withTimeoutOrNull(moreDeadlineMs) {
+            val catalogId = catalogPort?.cachedTmdbId(clean, media)
+            val fromCatalog = catalogId?.let { videosFor(auth, media, it) }
+            if (!fromCatalog.isNullOrEmpty()) return@withTimeoutOrNull fromCatalog
+            // No catalog id, or one that may be stale or deleted on TMDB: ask `/find`, as moreFresh does.
+            val (foundId, findOk) = findTmdbId(type, clean)
+            when {
+                !findOk -> fromCatalog
+                foundId == null -> emptyList()
+                foundId == catalogId -> fromCatalog
+                else -> videosFor(auth, media, foundId)
+            }
+        }
+    }
+
+    private suspend fun videosFor(auth: VeraTmdbClient.AuthSnapshot, media: String, tmdbId: Int): List<MoreVideoRaw>? =
+        videoCache.getOrFetchMapped(
+            key = "$media/$tmdbId:${auth.fp}",
+            fromCached = { it },
+            extractCacheValue = { it },
+        ) { moreVideos(auth, media, tmdbId) }
+
+    /** The TMDB id `/find` has for an IMDb id, and whether TMDB answered. */
+    private suspend fun findTmdbId(type: String, imdbId: String): Pair<Int?, Boolean> {
+        val findRes = tmdbPort.findByImdbDetailed(imdbId)
+        if (!findRes.ok) return null to false
+        val hit = findRes.json
+            ?.optJSONArray(if (type == "movie") "movie_results" else "tv_results")
+            .firstJsonObject()
+        return hit?.optInt("id", 0)?.takeIf { it > 0 } to true
     }
 
     /**
@@ -265,19 +315,11 @@ class VeraMoreLikeEngine internal constructor(
     ): MoreRaw {
         val media = if (type == "movie") "movie" else "tv"
         val cachedCatId = catalogPort?.cachedTmdbId(clean, media)
-        suspend fun findTmdbId(): Pair<Int?, Boolean> {
-            val findRes = tmdbPort.findByImdbDetailed(clean)
-            if (!findRes.ok) return null to false
-            val hit = findRes.json
-                ?.optJSONArray(if (type == "movie") "movie_results" else "tv_results")
-                .firstJsonObject()
-            return hit?.optInt("id", 0)?.takeIf { it > 0 } to true
-        }
         suspend fun runForId(tmdbId: Int): MoreRaw = coroutineScope {
             val likeDef = async {
                 moreLike(auth, type, media, tmdbId, clean, deadlineMs, kidsSafe = kidsSafe, maxAge = maxAge, includeAdult = includeAdult)
             }
-            val videosDef = async { moreVideos(auth, media, tmdbId) }
+            val videosDef = async { videosFor(auth, media, tmdbId) }
             val likeRes = likeDef.await()
             val videosRes = videosDef.await()
             MoreRaw(
@@ -292,12 +334,12 @@ class VeraMoreLikeEngine internal constructor(
             val fromCat = runForId(cachedCatId)
             if (fromCat.complete || fromCat.candidates.isNotEmpty() || fromCat.videos.isNotEmpty() || fromCat.collection != null) return fromCat
             // Catalog ID may be stale or deleted on TMDB: fall back once to `/find`.
-            val (foundId, findOk) = findTmdbId()
+            val (foundId, findOk) = findTmdbId(type, clean)
             if (!findOk) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = false)
             if (foundId == null) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = true)
             return if (foundId == cachedCatId) fromCat else runForId(foundId)
         }
-        val (tmdbId, findOk) = findTmdbId()
+        val (tmdbId, findOk) = findTmdbId(type, clean)
         if (!findOk) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = false)
         if (tmdbId == null) return MoreRaw(tmdb = true, candidates = emptyList(), videos = emptyList(), complete = true)
         return runForId(tmdbId)
@@ -753,7 +795,7 @@ class VeraMoreLikeEngine internal constructor(
             if (ranked.size >= targetKept) break
         }
 
-        val imdbSem = Semaphore(3)
+        val imdbSem = Semaphore(TMDB_ID_LOOKUPS)
         val resolvedIds = AtomicReferenceArray<String?>(ranked.size)
         val toResolve = ArrayList<Pair<Int, Int>>()
         for (i in ranked.indices) {
@@ -857,6 +899,7 @@ class VeraMoreLikeEngine internal constructor(
 
     companion object {
         private const val MORE_DEADLINE_MS = 12_000L
+        private const val VIDEOS_TTL_MS = 30 * 60_000L
         private const val POST_COLLECTION_RESERVE_MS = 5_000L
         private const val MORE_VOTES_MOVIE = 200.0
         private const val MORE_VOTES_SERIES = 50.0
