@@ -2078,6 +2078,22 @@ class Stremio(
         return dx("phone.stats", JSONObject().put("v", 2).put("weekStart", weekStart)) as? JSONObject
     }
 
+    // Vera: the watch diary's answers and edits (vera/stats/api.js), as JSON text both ways, so a change of shape stays
+    // in StatsBridge.kt and StoryBridge.kt. [viewer]: ask only while they are the one watching. null: no answer
+    private val veraStatsBridge = StatsBridge { method, args, viewer -> dx(method, args, veraViewer = viewer) }
+    private val veraStoryBridge = StoryBridge { method, args, viewer -> dx(method, args, veraViewer = viewer) }
+
+    suspend fun veraStatsV3(json: String, viewer: String? = null): String? = veraStatsBridge.stats(json, viewer)
+    suspend fun veraStatsHistory(json: String, viewer: String? = null): String? = veraStatsBridge.history(json, viewer)
+    suspend fun veraStatsActorTitles(json: String, viewer: String? = null): String? = veraStatsBridge.actorTitles(json, viewer)
+    suspend fun veraStatsDecadeTitles(json: String, viewer: String? = null): String? = veraStatsBridge.decadeTitles(json, viewer)
+    suspend fun veraStatsDeleteLine(json: String, viewer: String? = null): String? = veraStatsBridge.deleteLine(json, viewer)
+    suspend fun veraStatsSetOpinion(json: String, viewer: String? = null): String? = veraStatsBridge.setOpinion(json, viewer)
+    suspend fun veraStatsHide(json: String, viewer: String? = null): String? = veraStatsBridge.hide(json, viewer)
+    suspend fun veraStatsDeleteAll(json: String, viewer: String? = null): String? = veraStatsBridge.deleteAll(json, viewer)
+    suspend fun veraStatsRemoveImport(json: String, viewer: String? = null): String? = veraStatsBridge.removeImport(json, viewer)
+    suspend fun veraStatsStory(json: String, viewer: String? = null): String? = veraStoryBridge.story(json, viewer)
+
     suspend fun saveSetting(key: String, value: Any?) {
         ask("saveSetting", JSONObject().put("key", key).put("value", value ?: JSONObject.NULL))
         if (key in veraKeyPrints) veraCheckKeys()
