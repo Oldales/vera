@@ -8,6 +8,10 @@
 //     Written twice with one stamp (one veraDiaryContract.nextStamp over all the rows of both lines): on the title's own row
 //     (rawOpinion), which is the rating that lasts, and on the title's latest line, if there is one, as history. The
 //     title's opinion is the newest over both. Deleting a line never moves its opinion anywhere: the title's row already has it.
+//     Both through store.patchOpinion, with the title's id, type and name, and adult when the title's class is known here:
+//     its own row may not be there yet, or be a tombstone. A row that is there keeps its class, so when the title is known
+//     to be 18+ and a row of either line is clean, store.reclassify comes first. A line that was found 18+ lives on under
+//     rawAgain: when there is a live row under that id, the rating goes there and not to the id before.
 //     Nothing is written when the diary already says so, or while Watch stats is off.
 //   set({ viewer, id, type, kind }) -> Promise<{ ok, reason? }>
 //     A change made in History: through veraSearch.noteForYouSignal, and straight to the diary for an opinion the 60-day

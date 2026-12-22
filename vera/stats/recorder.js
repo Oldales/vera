@@ -17,11 +17,24 @@
 //     playbackId of the same video and viewer. resumed: restored after a WebView restart.
 //   flush() -> void
 //     Saves the open session on this device. Never uploads, never throws, and returns before it is saved.
-//     When store.patchSession answers false while the account is still the one the session started under, the line is over:
-//     it was deleted, found 18+ or taken by a Delete all, here or on another device. Playback goes on, so a new line starts at
-//     that moment, for the same playbackId and viewer: its own start and so its own id, only what is played from then on, and
-//     the class, streamStubs and labels of the old one. It is saved in open:<playbackId> before anything else, and it too
-//     exists from MIN_WATCH_SECONDS on. The same for a line that diaryClose or closeStale saves, but then nothing starts.
+//     store.patchSession answers:
+//       "saved"    open:<playbackId> notes that the line was saved (again), and is only taken away once the line is closed.
+//       "refused"  nothing is lost and nothing new starts. The line and its open:<playbackId> stay as they are, and the next
+//                  flush saves all of it, since a save always has the whole session. A closed line keeps its entry too, for
+//                  the next flush or closeStale. Only when the account isn't the one the session started under any more is
+//                  the session dropped.
+//       "over"     the line was deleted, found 18+ or taken by a Delete all, here or on another device. Playback goes on, so
+//                  a new line starts at that moment, for the same playbackId and viewer: its own start and so its own id,
+//                  only what is played from then on, and the streamStubs and labels of the old one. Its class is that of the
+//                  row under rawAgain(the old raw id), if there is one (the title was found 18+), else the old one's. It is
+//                  saved in open:<playbackId> before anything else, and it too exists from MIN_WATCH_SECONDS on. When
+//                  diaryClose or closeStale saved the line, nothing starts, and the entry goes.
+//     An answer for a line that was closed or replaced while the save was on its way starts nothing.
+//     Accepted: a line that wasn't saved yet when Delete all was pressed is only found to be over at its first save, so what
+//     was played until then isn't counted (MIN_WATCH_SECONDS at most, or the time between two flushes).
+//     When a stream turns out to be marked after the line was saved as clean, the save makes the row "legacy" at most
+//     (store.js, Class), so the recorder calls store.reclassify after it, with "adult". The next save is "over" then. The
+//     entry keeps that the line was marked, so an app killed in between does it at the next flush or closeStale.
 //   closeStale() -> Promise<void>
 //     At startup: closes open sessions older than JOIN_MS, by their last saved tick.
 // A line exists from MIN_WATCH_SECONDS on, joined time included. Its numbers are rounded to whole ones. Nothing is

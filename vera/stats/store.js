@@ -33,12 +33,20 @@
 // viewers lead, alias by alias, to the same one. Nothing is joined in the store, because this device can't know what the
 // Worker will make of them: a Delete all of one of the ids can be on its way, or one of the rows be gone there.
 //   Read    veraDiaryMerge.asOne over all of them, on every read.
-//   Write   on one row of them. A session goes to the row that has the session, if there is one. Anything else to a live
-//           one (not a tombstone) whose class isn't "clean" first, so that nothing leaves the device next to it; else the
-//           asked viewer's own; else a new row under the asked viewer. Never another clean one: another device can have
-//           merged that id into someone else, and this Worker or a new one can hear of that first and give the write to
-//           them. The others go into written and nextStamp as `also`: the write has to beat what is on them. A delete is
-//           written on every row, each time with the others as `also`. So is a class (reclassify), on every live one.
+//   Write   on one row of them. A session goes to a row that has the session, if there is one, and of two to one whose
+//           class isn't "clean" first. Anything else to a live one (not a tombstone) whose class isn't "clean" first, so
+//           that nothing leaves the device next to it; else the asked viewer's own; else a new row under the asked viewer.
+//           Never another clean one: another device can have merged that id into someone else, and this Worker or a new one
+//           can hear of that first and give the write to them. The others go into written and nextStamp as `also`: the write
+//           has to beat what is on them. A delete is written on every row, each time with the others as `also`. So is a class
+//           (reclassify), on every live one.
+//   Class   a patch never makes a row's class cleaner. A new row gets the joined class (merge.js) of the live rows it is
+//           read with and of fields.adult; with neither it is "legacy". "legacy" is classPending: it waits for the title's
+//           details. On a row that is there only a session counts: when that joined class isn't "clean", a clean row becomes
+//           "legacy" and stays here. When the joined class is "adult" the row's classPending goes, or a lookup of the title
+//           could make a line with a marked stream clean again. A row that stops being clean without a seq gets seq 0: a
+//           server can have it, because an upload can be on its way. "adult" is reclassify's to write, for it has to take
+//           such a line off the server.
 //   Sent    each by itself, under madeUnder, else the viewer it is held under. The Worker knows the alias, and joins them.
 //   Pulled  a line merges with the row of its own [viewer, id] only. The others with something unsent only learn from it
 //           (veraDiaryContract.settled), because the Worker will join them with that line.
@@ -50,12 +58,16 @@
 //           classPending and streamStubs (over STUBS: "legacy" for good), and the fields wireLine left out.
 //
 // Two guards, not one:
-//   Local writes (recorder, opinions, applied pulls) check the account's identity and a reset generation, both read
+//   Local writes (recorder, opinions, deletes, applied pulls) check the account's identity and a reset generation, both read
 //   when the write starts and again inside the transaction's turn. Only the account-switch hook bumps the generation.
 //   So a write begun before sign-out can't land after signing back in, while turning Cloud sync off or changing the
 //   server (both bump the session epoch) never drops a recorder or opinion write.
 //   Network replies and queue sends check accountSession.isCurrent(snapshot): snapshot before the first await, check
 //   after each one. A reply from the old server is never applied.
+// The salt is no guard. An id is hashed before the transaction (crypto.subtle would end it), so every local write that names
+//   its line by a raw id reads the salt again inside: is it another one by now, the write starts over with the new id. It is
+//   never refused for that and never leaves a row with an old id. rehash() does the same for a row written while it hashed.
+//   apply and settle change nothing when their answer's salt isn't the stored one.
 //
 // Account switch: the hooks are synchronous (vera/sync/session.js), so the hook bumps the generation, closes the
 //   connection and starts deleteDatabase without waiting. Close comes first, or the delete stays blocked. open() waits for
@@ -95,17 +107,34 @@
 //                                           merged away here
 //   waiting() -> Promise<row[]>             the rows as they are stored, each under its own viewer, that have something to
 //                                           send: unsent names a part of their wireLine, and no rejected. For the queue
-//   patchSession(viewer, rawId, fields, { again }) -> Promise<boolean>    fields: all of the session's, since there may be no
-//                                           row yet. again: this line was saved before. false: refused by a guard, or the
-//                                           line is over (recorder.js, flush): one of its rows has a deletedAt, or none has
-//                                           a session and either again is set or fields.start + skew is at or before the
-//                                           Delete all of `viewer`. Written again it would have its old start, and the Worker
-//                                           would refuse it for good
-//   patchOpinion(viewer, rawId, fields) -> Promise<boolean>    Both are veraDiaryContract.written, on the row that THE ROWS OF
-//                                           ONE LINE says. It makes the stamp, unless fields has an opinionAt for two lines
-//                                           (opinions.js). A row without a rawId gets this one.
+//   patchSession(viewer, rawId, fields, { again }) -> Promise<"saved" | "over" | "refused">
+//                                           fields: all of the session's, with the title's labels and adult, since there may
+//                                           be no row yet. again: this line was saved before.
+//                                           over: nothing is written, and never will be (recorder.js, flush): one of its rows
+//                                           has a deletedAt, or none has a session and either again is set or
+//                                           fields.start + skew is at or before the Delete all of `viewer`. Written again it
+//                                           would have its old start, and the Worker would refuse it for good.
+//                                           refused: nothing is written, but the line isn't over: a guard, no IndexedDB, or
+//                                           the transaction failed.
+//                                           On a row that is there adult isn't written as it is (Class, above). streamStubs
+//                                           are added to the ones it has, each once, never put in their place
+//   patchOpinion(viewer, rawId, fields) -> Promise<boolean>    fields: { opinion, opinionAt?, titleId, type, name, adult? }.
+//                                           opinionAt: only for one rating on two lines (opinions.js), else the stamp is made
+//                                           here. What is written:
+//                                             a live row     opinion and its stamp, nothing else of fields
+//                                             a new row, or a like or dislike on a tombstone     a whole opinion-only line:
+//                                                            source "opinion", this device, day "", start, end and seconds 0,
+//                                                            finished false, editedAt now, its labels from a live row it is
+//                                                            read with, else from fields, and its class (Class, above)
+//                                             a clear on a tombstone     opinion and its stamp
+//                                             a clear, and no row of the line has an opinion     nothing: true
+//                                           false: nothing is written: a guard, no IndexedDB, the transaction failed, or an
+//                                           opaque id (below) that no row has
+//                                           Both patches are veraDiaryContract.written, on the row that THE ROWS OF ONE LINE
+//                                           says. A row without a rawId gets this one.
 //                                           rawId, here and in remove and reclassify: a row whose rawId is null is named by
-//                                           its opaque id instead (64 hex digits; a raw id always has a ":")
+//                                           its opaque id instead (64 hex digits; a raw id always has a ":"). A new salt
+//                                           drops such a row, so that id is never hashed again and never makes a row
 //   apply(page) -> Promise<{ changed, more }>    a pull's whole answer, lines, viewers, aliases and markers as one list in
 //                                           seq order, and its cursor, all in one transaction: a cursor saved without its
 //                                           rows would skip them. changed: how many rows. more: pull again from the saved
@@ -125,12 +154,17 @@
 //                                                        before the lines, so this ends. Then what emptiedSeq says went:
 //                                                        rows of that viewer with a seq at or before it. One with a
 //                                                        deletedAt leaves its tombstone. Rows with something unsent stay,
-//                                                        and so do rows without a seq: no server had them
+//                                                        and so do rows without a seq: no server had them.
+//                                                        A record that isn't deleted takes the rejected VIEWER_DELETED off the
+//                                                        rows made under that id (madeUnder, else viewer), or under one
+//                                                        whose heard aliases lead to it: they are sent again
 //                                             an alias   kept, as heard, over the one there is. When its `to` leads back to
 //                                                        its `from` here (merged the other way round on this device), the
-//                                                        alias of `to` goes: the Worker's direction counts. No row moves
+//                                                        alias of `to` goes: the Worker's direction counts. No row moves.
+//                                                        When the id it leads to isn't deleted, VIEWER_DELETED goes off the
+//                                                        rows made under `from`, or under one that leads to it, as above
 //                                           Last, when the answer's more is false: the rows to drop (THE ROWS OF ONE LINE)
-//   settle(sent, results, { sentAt, now }) -> Promise<void>    the Worker's answers to the lines as they were sent. sent:
+//   settle(sent, results, { sentAt, now, salt }) -> Promise<void>    the Worker's answers to the lines as they were sent. sent:
 //                                           [{ viewer, line }], viewer being the row's own; results[i] answers sent[i].
 //                                           accepted: the row keeps the seq and becomes veraDiaryContract.settled(row,
 //                                           stamped(line, { sentAt, now }), { device, skew }): a part written again meanwhile
@@ -173,13 +207,15 @@
 //                                           rekeyViewer, in one transaction. No row changes. Nothing at all when from is
 //                                           merged already, or when to leads to it: the Worker does nothing then either
 //   rehash(salt) -> Promise<void>           every row under its new opaque id, old keys removed. The new server has nothing
-//                                           yet: seq, rejected and every emptiedSeq go, no alias is heard and each is queued
+//                                           yet: rejected and every emptiedSeq go, and seq too, but it is 0 on a live row that
+//                                           isn't clean and had one: another device can send its clean copy there, and found
+//                                           18+ this one has to delete it. No alias is heard and each is queued
 //                                           again as a rekeyViewer, the cursor goes back to 0,
 //                                           and all parts a row has are unsent (no session on an opinion-only line). The
 //                                           server times and …After stay: they are the true times, on any server. The page
-//                                           that brought the new salt is never applied.
-//                                           Also a new generation, so a write begun under the old salt can't leave a row
-//                                           with an old id
+//                                           that brought the new salt is never applied. The salt is saved in the same
+//                                           transaction, and it is no new generation: a local write begun under the old one
+//                                           is kept, under its new id (Two guards, above)
 //   meta(key) -> Promise<any>, setMeta(key, value) -> Promise<boolean>
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
@@ -189,7 +225,7 @@ export function createDiaryStore(_host, _parts) {
     async get(_viewer, _id) { return null; },
     async lines(_viewer) { return []; },
     async waiting() { return []; },
-    async patchSession(_viewer, _rawId, _fields, _how) { return false; },
+    async patchSession(_viewer, _rawId, _fields, _how) { return "refused"; },
     async patchOpinion(_viewer, _rawId, _fields) { return false; },
     async apply(_page) { return { changed: 0, more: false }; },
     async settle(_sent, _results, _times) {},

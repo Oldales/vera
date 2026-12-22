@@ -1810,7 +1810,8 @@ async function keepLogs(request, env, account) {
 //   an opinion-only line    source "opinion": a like or dislike newer than the delete brought the row back, without its
 //                           session
 // The Worker adds, on lines it hands out:
-//   seq         its accept order: the pull cursor, and what emptiedSeq is compared with. Never used to merge
+//   seq         its accept order: the pull cursor, and what emptiedSeq is compared with. Never used to merge. 0, only on a
+//               device: no server's, but one can have the line (store.js, Class and rehash)
 //   serverStart, serverEditedAt, serverOpinionAt, serverDeletedAt    (SERVER_TIMES) the times in server time; merges compare
 //               these. serverStart is the one accepted first. A device keeps them as they are and sends them along as they
 //               are (TIMES, below)

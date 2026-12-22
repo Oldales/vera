@@ -6,7 +6,9 @@
 //                                                 in it is used.
 //                                                 The pull comes before the lines, so a new salt is noticed before a line
 //                                                 goes out under an old id, and an upload whose answer was lost before a
-//                                                 newer write goes out (veraDiaryContract.settled)
+//                                                 newer write goes out (veraDiaryContract.settled). An answer whose salt
+//                                                 isn't the stored one is never used for more than that: store.rehash, and the
+//                                                 run starts over
 //                                                 An upload can be on its way when Delete all is pressed, and get a later
 //                                                 time than the press. So when its answer comes and the Delete all is still
 //                                                 queued, the lines that were sent under its ids are looked at as stamped():
