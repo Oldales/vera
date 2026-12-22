@@ -263,7 +263,7 @@ fun VeraTabPager(
             modifier = Modifier.fillMaxSize(),
         ) { i ->
             state.tabs.getOrNull(i)?.let { tab ->
-                Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(keepSideways), propagateMinConstraints = true) { page(tab, i) }
+                Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(keepSideways), propagateMinConstraints = true) { LumiPageOf(state, tab) { page(tab, i) } }
             }
         }
     }
