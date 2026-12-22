@@ -68,7 +68,7 @@ function device(name, { settings = {}, inTv = false, account = "u1", clock = nul
     viewerLibrary: noop, whoIsWatching: noop, stats: noop, restrict: noop, hero: noop, builtInTheme: noop,
     subtitlesStart: { apply: async () => {} },
     applyAccent() {}, applySubtitleStyle() {}, persistSettings() {}, scheduleSync() {}, log() {},
-    localStorage: { getItem: (k) => (local.has(k) ? local.get(k) : null), setItem: (k, v) => local.set(k, String(v)), removeItem: (k) => local.delete(k) },
+    localStorage: { getItem: (k) => (local.has(k) ? local.get(k) : null), setItem: (k, v) => local.set(k, String(v)), removeItem: (k) => local.delete(k), key: (i) => [...local.keys()][i] ?? null, get length() { return local.size; } },
     fetch, AbortSignal: clock ? clock.AbortSignal : AbortSignal, Response, Request, JSON, Object, Array, Map, Set, Date: clock ? clock.Date : Date, Number, String, Math, Promise, RegExp,
     TextEncoder, TextDecoder, Uint8Array, atob, btoa, crypto: globalThis.crypto,
     setTimeout: (fn, ms) => (timers.push({ fn, ms }), timers.length), clearTimeout() {},
@@ -729,7 +729,7 @@ describe("Settings follow the account (patch section 17)", { skip }, () => {
     pc.data["playback:main"] = { t: oldT, v: { rate: 1.5 } };
     pc.data["tune:main"] = { t: oldT, v: { sub: "en" } };
     pc.data["librarySort:main"] = { t: oldT, v: { order: "name" } };
-    for (const k of ["vera.billboardAi", "vera.moodRowCache", "vera.moodRank", "vera.forYouSignals", "vera.aiStatus", "dxbi.forYou", "dxbi.progressSeeded", "dxParty.name", "dxbi.addonBackup", "dxbi.packOffered"]) {
+    for (const k of ["vera.billboardAi", "vera.moodRowCache", "vera.moodRank", "vera.forYouSignals", "vera.aiStatus", "dxbi.forYou", "dxbi.progressSeeded", "dxParty.name", "dxbi.addonBackup", "dxbi.packOffered", "vera.more:movie:tt1", "vera.moreSaved"]) {
       pc.local.set(k, '{"a":1}');
     }
 
@@ -746,7 +746,7 @@ describe("Settings follow the account (patch section 17)", { skip }, () => {
     // (REV 117: a profile's moods sync, and go the way the other synced keys do: cleared, never sent to Account B)
     assert.equal(pc.data["veraMoods:main"]?.v, undefined, "veraMoods:main value cleared on account switch");
     assert.ok(!db.dump().some((r) => r.account === "u2" && r.v.includes("A's mood")), "Account A's moods never reach Account B");
-    for (const k of ["vera.billboardAi", "vera.moodRowCache", "vera.moodRank", "vera.forYouSignals", "vera.aiStatus", "dxbi.forYou", "dxbi.progressSeeded", "dxParty.name", "dxbi.addonBackup", "dxbi.packOffered"]) {
+    for (const k of ["vera.billboardAi", "vera.moodRowCache", "vera.moodRank", "vera.forYouSignals", "vera.aiStatus", "dxbi.forYou", "dxbi.progressSeeded", "dxParty.name", "dxbi.addonBackup", "dxbi.packOffered", "vera.more:movie:tt1", "vera.moreSaved"]) {
       assert.equal(pc.local.has(k), false, `${k} cleared on account switch`);
     }
     assert.ok(!db.dump().some((r) => r.account === "u2" && (r.v.includes("sk-or-secret-A") || r.k.startsWith("statsShare:"))), "Account B sync server has zero leaked keys or stats from A");

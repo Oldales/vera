@@ -470,6 +470,9 @@ test("RecSys v3 review fixes: cross-profile More Like This cache isolation, Chat
   };
   veraSearch.imdb = async (_m, id) => `tt${id}`;
   veraSearch.libraryFlags = async () => new Map();
+  const mlFirst = await reco.moreLike.more("movie", "tt0051");
+  assert.deepEqual(Array.from(mlFirst.like, (x) => x.id), ["tt901", "tt902"], "the first open does not wait for the AI order");
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
   const mlAi = await reco.moreLike.more("movie", "tt0051");
   assert.deepEqual(Array.from(mlAi.like, (x) => x.id), ["tt902", "tt901"], "AI order [tt902, tt901] is preserved under personalization AND watched tt901 is not excluded");
   } finally {

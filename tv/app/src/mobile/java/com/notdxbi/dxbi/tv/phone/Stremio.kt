@@ -2421,6 +2421,13 @@ class Stremio(
         return net.addons.findPosterFromAddons(addonBundle.value?.addons.orEmpty(), type, id, failedUrls)
     }
 
+    /** Vera: a title's trailers and extras on their own, ready well before [veraMore]'s recommendations */
+    suspend fun veraVideos(viewerId: String?, type: String, id: String): List<VeraMoreLikeEngine.MoreVideoRaw>? {
+        if (viewerId.isNullOrEmpty() || viewer.value?.id != viewerId) return null
+        val videos = net.moreLike.videosRaw(type.trim(), id.trim())
+        return if (viewer.value?.id == viewerId) videos else null
+    }
+
     suspend fun veraMore(viewerId: String?, type: String, id: String): JSONObject? {
         if (viewerId.isNullOrEmpty() || viewer.value?.id != viewerId) return null
         val s = VeraPluginSettings.read(app)

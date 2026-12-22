@@ -80,6 +80,8 @@ export function createDiscovery(deps = {}) {
       if (watch && typeof watch.forget === "function") watch.forget();
       if (catalog && typeof catalog.forgetMoodSearches === "function") catalog.forgetMoodSearches();
       if (billboard && billboard.billboardCurating) billboard.billboardCurating.clear();
+      // (a title page still loading then no longer saves its answer: more-like.js current())
+      if (moreLike && moreLike.moreCache) moreLike.moreCache.clear();
       if (moods) {
         if (moods.moodRowsInFlight) moods.moodRowsInFlight.clear();
         if (moods.moodPools) {

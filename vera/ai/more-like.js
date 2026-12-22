@@ -61,6 +61,40 @@ export function createMoreLikeAi(deps = {}) {
       return { list: picked, applied: true };
     },
 
+    // A chat model's order as scores, so it blends the same on the first answer and from the cache
+    blendChatOrder(pool, order, target) {
+      const validOrder = order.filter((id) => pool.some((c) => c.x.id === id));
+      if (!validOrder.length) return { list: pool, applied: false };
+      const synthMap = new Map();
+      const denom = Math.max(1, validOrder.length - 1);
+      validOrder.forEach((id, rank) => synthMap.set(id, { score: 3.0 - 1.65 * (rank / denom), p0: 0, conf: 0.85 }));
+      return this.blendMoreLike(pool, synthMap, target);
+    },
+
+    moreCacheKey(target, { semanticOn = false, allowAdult = false } = {}) {
+      return `${target.type}:${target.tmdbId}:${client.cacheTag()}${semanticOn ? ":s" : ""}${allowAdult ? ":ad" : ""}`;
+    },
+
+    // The order the AI already gave for this title (null without one): asks nothing, so the page need not wait
+    cachedMoreLike(target, candidates, { semanticOn = false, allowAdult = false } = {}) {
+      const rerankOn = typeof client.rerankEnabled === "function" ? client.rerankEnabled() : client.enabled();
+      if (!rerankOn || !Array.isArray(candidates) || candidates.length <= 1) return null;
+      const cached = client.readStore("vera.moreLikeAi", 1).items[this.moreCacheKey(target, { semanticOn, allowAdult })];
+      if (!cached || Date.now() - Number(cached.at || 0) > this.MORE_CACHE_TTL) return null;
+      const head = candidates.slice(0, this.MORE_AI_POOL);
+      const tail = candidates.slice(this.MORE_AI_POOL);
+      if (Array.isArray(cached.scores) && cached.scores.length) {
+        const map = new Map(cached.scores.map(([id, score, p0, conf]) => [id, { score, p0, conf }]));
+        const blended = this.blendMoreLike(head, map, target);
+        if (blended.applied) return { list: [...blended.list, ...tail], applied: true, aiFailed: false, cached: true };
+      }
+      if (Array.isArray(cached.order) && cached.order.length) {
+        const blended = this.blendChatOrder(head, cached.order, target);
+        if (blended.applied) return { list: [...blended.list, ...tail], applied: true, aiFailed: false, cached: true };
+      }
+      return null;
+    },
+
     async rerankMoreLike(target, candidates, { deadline = Date.now() + 8000, valid = () => true, genreNames = {}, tagFor = null, formatTagHint = null, taste = null, semanticOn = false, allowAdult = false, cacheWrite = true } = {}) {
       const rerankOn = typeof client.rerankEnabled === "function" ? client.rerankEnabled() : client.enabled();
       if (!rerankOn || !Array.isArray(candidates) || candidates.length <= 1) {
@@ -70,30 +104,11 @@ export function createMoreLikeAi(deps = {}) {
       const model = client.model();
       const head = candidates.slice(0, this.MORE_AI_POOL);
       const tail = candidates.slice(this.MORE_AI_POOL);
-      const cacheKey = `${target.type}:${target.tmdbId}:${client.cacheTag()}${semanticOn ? ":s" : ""}${allowAdult ? ":ad" : ""}`;
-      const store = client.readStore("vera.moreLikeAi", 1);
-      const cached = store.items[cacheKey];
-      const blendChatOrder = (pool, order) => {
-        const validOrder = order.filter((id) => pool.some((c) => c.x.id === id));
-        if (!validOrder.length) return { list: pool, applied: false };
-        const synthMap = new Map();
-        const denom = Math.max(1, validOrder.length - 1);
-        validOrder.forEach((id, rank) => synthMap.set(id, { score: 3.0 - 1.65 * (rank / denom), p0: 0, conf: 0.85 }));
-        return this.blendMoreLike(pool, synthMap, target);
-      };
-      if (cached && Date.now() - Number(cached.at || 0) <= this.MORE_CACHE_TTL) {
-        if (Array.isArray(cached.scores) && cached.scores.length) {
-          const map = new Map(cached.scores.map(([id, score, p0, conf]) => [id, { score, p0, conf }]));
-          const blended = this.blendMoreLike(head, map, target);
-          if (blended.applied) return { list: [...blended.list, ...tail], applied: true, aiFailed: false, cached: true };
-        }
-        if (Array.isArray(cached.order) && cached.order.length) {
-          const blended = blendChatOrder(head, cached.order);
-          if (blended.applied) return { list: [...blended.list, ...tail], applied: true, aiFailed: false, cached: true };
-        }
-      }
+      const cacheKey = this.moreCacheKey(target, { semanticOn, allowAdult });
+      const cached = this.cachedMoreLike(target, candidates, { semanticOn, allowAdult });
+      if (cached) return cached;
       if (!valid()) return { list: candidates, applied: false, aiFailed: false };
-      // Reserve >= 5 s for IMDb resolution (up to 30 candidates) so Trailers & More is never starved by MORE_DEADLINE
+      // Reserve >= 5 s for IMDb resolution (up to 30 candidates), which follows in the same deadline
       const aiBudget = Math.min(3500, deadline - Date.now() - 5000);
       if (aiBudget < 1200) return { list: candidates, applied: false, aiFailed: true };
       const aiDeadline = Date.now() + aiBudget;
@@ -233,7 +248,7 @@ export function createMoreLikeAi(deps = {}) {
         return { list: candidates, applied: false, aiFailed: true };
       }
       // Route Chat picks through blendMoreLike for parity (exact same blending on first response and cache hit)
-      const blended = blendChatOrder(head, order);
+      const blended = this.blendChatOrder(head, order, target);
       const out = blended.applied ? blended.list : head;
       if (cacheWrite) {
         const latest = client.readStore("vera.moreLikeAi", 1);

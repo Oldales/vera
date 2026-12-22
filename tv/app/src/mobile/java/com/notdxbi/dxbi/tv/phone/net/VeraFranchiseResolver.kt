@@ -246,7 +246,7 @@ class VeraFranchiseResolver internal constructor(
                     rd != null && rd.length == 10 && rd > today
                 },
             )
-            val imdbSem = Semaphore(3)
+            val imdbSem = Semaphore(TMDB_ID_LOOKUPS)
             val partImdbs = coroutineScope {
                 windowedParts.map { p ->
                     async(Dispatchers.IO) {

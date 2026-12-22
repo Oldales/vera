@@ -264,12 +264,13 @@ test('Catalog paging requires declared skip and stops on repeated ids', { skip }
 test('Resolver queue has a shared limit and deduplicates in-flight TMDB identities', { skip }, async () => {
   const gate = resolverGate();
   const {p,calls,peak} = plugin({resolverWait:gate.wait});
-  const requests = [1,2,3,4,5,1,2,4].map(id => p.imdb('movie',id));
-  assert.equal(calls.length,3);
+  const ids = [1,2,3,4,5,6,7,8,9,10,1,2,4];
+  const requests = ids.map(id => p.imdb('movie',id));
+  assert.equal(calls.length,8);
   gate.release(); await tick();
-  assert.equal(calls.length,5); assert.equal(peak(),3);
+  assert.equal(calls.length,10); assert.equal(peak(),8);
   gate.release();
-  assert.deepEqual(Array.from(await Promise.all(requests)),['tt1','tt2','tt3','tt4','tt5','tt1','tt2','tt4']);
+  assert.deepEqual(Array.from(await Promise.all(requests)),ids.map(id => 'tt'+id));
   assert.equal(calls.filter(u => u.pathname.includes('/1/')).length,1);
 });
 
@@ -2131,10 +2132,10 @@ test('More Like This: expired ID resolution stops queued requests and the next v
   const gate = new Promise(r => { release = r; });
   const { p, reco, calls } = posterPlugin({ addons: [], find: moreAnswers({ recommendations: recs(24) }),
     wait: u => u.pathname.endsWith('/external_ids') ? gate : null });
-  reco.moreLike.MORE_DEADLINE = 15;
+  reco.moreLike.MORE_DEADLINE = 150;
   assert.deepEqual(plain(await p.more('movie', 'tt1')).like, []);
   const before = calls.filter(c => c.endsWith('/external_ids')).length;
-  assert.equal(before, 3, 'uses the shared three-worker resolver');
+  assert.equal(before, 8, 'uses the shared resolver, eight at a time');
   release(); await tick(); await tick();
   assert.equal(calls.filter(c => c.endsWith('/external_ids')).length, before, 'remaining expired IDs are never started');
   reco.moreLike.MORE_DEADLINE = 1000;
@@ -2175,11 +2176,11 @@ test('More Like This: queued lookups dropped by a busy thread across imdbDeadlin
     wait: async (u) => {
       if (!u.pathname.endsWith('/external_ids')) return;
       const id = Number(u.pathname.match(/\/(\d+)\/external_ids$/)[1]);
-      if (id <= 102) {
+      if (id <= 107) {
         await new Promise((r) => setTimeout(r, 1020));
         if (id === 100 && !stalled) {
           stalled = true;
-          // Block the event loop while all 3 initial workers are still active so Date.now() crosses
+          // Block the event loop while all 8 initial workers are still active so Date.now() crosses
           // imdbDeadline (1080 ms) before until (1200 ms); pumpResolvers then drops queued entries
           // and Promise.all settles before imdbTimer fires.
           const end = Date.now() + 90;
@@ -2194,18 +2195,18 @@ test('More Like This: queued lookups dropped by a busy thread across imdbDeadlin
   assert.equal(reco.moreLike.moreCache.size, 0, 'short row dropped across imdbDeadline must not be cached');
 });
 
-test('Spotlight: lookups run three at a time, and a slow connection gives what came by the deadline', { skip }, async () => {
-  const results = Array.from({ length: 12 }, (_, i) => ({ id: i + 1, title: 'T' + (i + 1), release_date: '2024-01-01', poster_path: '/p.jpg', backdrop_path: '/b.jpg' }));
-  // each IMDb lookup takes 120 ms: twelve one after another would take 1.4 s; the deadline here is 300 ms
-  const { p, peak } = plugin({ results, resolverWait: () => new Promise(r => setTimeout(r, 120)) });
+test('Spotlight: lookups run eight at a time, and a slow connection gives what came by the deadline', { skip }, async () => {
+  const results = Array.from({ length: 32 }, (_, i) => ({ id: i + 1, title: 'T' + (i + 1), release_date: '2024-01-01', poster_path: '/p.jpg', backdrop_path: '/b.jpg' }));
+  // each IMDb lookup takes 200 ms, so 32 of them, eight at a time, take 800 ms; the deadline here is 300 ms
+  const { p, peak } = plugin({ results, resolverWait: () => new Promise(r => setTimeout(r, 200)) });
   p.SPOT_BUDGET = 400; p.SPOT_KEEP = 100;
   const started = Date.now();
-  const r = await p.spotlight(p.defaults(), 6);
+  const r = await p.spotlight(p.defaults(), 20);
   const took = Date.now() - started;
   assert.ok(took < 600, 'answers within the budget, took ' + took + ' ms');
   assert.equal(r.incomplete, true, 'says it ran out of time, so the phone asks again');
-  assert.ok(peak() <= 3 && peak() >= 2, 'in parallel, at most three: ' + peak());
-  assert.ok(r.items.length >= 3 && r.items.length <= 6, 'the titles that came: ' + r.items.length);
+  assert.ok(peak() <= 8 && peak() >= 6, 'in parallel, at most eight: ' + peak());
+  assert.ok(r.items.length >= 3 && r.items.length <= 8, 'the titles that came: ' + r.items.length);
   assert.deepEqual(r.items.map(t => t.id), r.items.map(t => t.id).slice().sort((a, b) => Number(a.slice(2)) - Number(b.slice(2))), 'in the list order');
 });
 

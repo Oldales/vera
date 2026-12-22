@@ -608,7 +608,7 @@
           const drop = [];
           for (let i = 0; i < localStorage.length; i++) {
             const lk = localStorage.key(i);
-            if (lk && (lk.startsWith("dxParty.roster.") || lk.startsWith("tv2Recent:"))) drop.push(lk);
+            if (lk && (lk.startsWith("dxParty.roster.") || lk.startsWith("tv2Recent:") || lk.startsWith("vera.more:") || lk === "vera.moreSaved")) drop.push(lk);
           }
           for (const lk of drop) localStorage.removeItem(lk);
         }

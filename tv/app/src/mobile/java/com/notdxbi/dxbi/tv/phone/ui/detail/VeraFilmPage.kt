@@ -235,6 +235,20 @@ fun VeraFilmPage(
         if (stremio.viewer.value?.id != who || (stremio.viewer.value?.kids == true) != viewerKids) return@LaunchedEffect
         if (ans != null) more = VeraMore.from(ans)
     }
+    // The videos come on their own too: More Like This can take seconds longer
+    var quickVideos by remember(viewerId, viewerKids, title.type, title.id) { mutableStateOf<List<VeraVideo>>(emptyList()) }
+    LaunchedEffect(viewerId, viewerKids, title.type, title.id) {
+        val who = viewerId
+        val ans = try {
+            stremio.veraVideos(who, title.type, title.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null // (as above; veraMore still brings the videos)
+        }
+        if (stremio.viewer.value?.id != who || (stremio.viewer.value?.kids == true) != viewerKids) return@LaunchedEffect
+        if (ans != null) quickVideos = ans.map { VeraVideo(it.key, it.name, it.type) }
+    }
 
     val isSeries = episodes != null
     val castWaits = veraSeriesCastWaits(isSeries, details)
@@ -321,8 +335,8 @@ fun VeraFilmPage(
     var shownLogo by remember(title.type, title.id) { mutableStateOf<String?>(null) }
     val logo = listOfNotNull(shownLogo, title.logo, about?.logo).firstOrNull { it !in failedLogos }
     SideEffect { if (shownLogo != logo) shownLogo = logo }
-    val videos = remember(more, title.trailer) {
-        more?.videos?.takeIf { it.isNotEmpty() } ?: title.trailer?.let { listOf(VeraVideo(it, "Trailer", "Trailer")) }.orEmpty()
+    val videos = remember(quickVideos, more, title.trailer) {
+        quickVideos.ifEmpty { more?.videos.orEmpty() }.takeIf { it.isNotEmpty() } ?: title.trailer?.let { listOf(VeraVideo(it, "Trailer", "Trailer")) }.orEmpty()
     }
 
     // Creators / Directors clickable credit line
