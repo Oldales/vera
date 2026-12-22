@@ -3,16 +3,15 @@
 // live billboard drag, HoldMenu symmetric exit, zero raw-hex drift, and VeraCalm compliance.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { test } from "node:test";
-import { repoRoot as _veraRepoRoot } from "../repo.mjs";
+import { androidKtPath, repoRoot as _veraRepoRoot } from "../repo.mjs";
 
 const root = (process.env.VERA_ANDROID_BUILD || _veraRepoRoot)
     ? resolve((process.env.VERA_ANDROID_BUILD || _veraRepoRoot))
     : null;
-const ui = root && join(root, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui");
-const skip = !root || !existsSync(join(ui, "shared/VeraMotion.kt")) ? "Android phone UI sources not present" : false;
-const readUi = (file) => readFileSync(join(ui, file), "utf8").replaceAll("\r\n", "\n");
+const skip = !root || !existsSync(androidKtPath("shared/VeraMotion.kt")) ? "Android phone UI sources not present" : false;
+const readUi = (file) => readFileSync(androidKtPath(file), "utf8").replaceAll("\r\n", "\n");
 
 test("Sonnenfeld cinema-obsidian palette and filmic shadow grading live in VeraLook & VeraDetailBlur", { skip }, () => {
     const look = readUi("shared/VeraLook.kt");

@@ -20,7 +20,7 @@ const source = root && existsSync(join(root, "dxbi.plugin.js")) ? readFileSync(j
 const skip = !root ? "VERA_BUILD not set" : !source.includes("// Vera: the newest choice of each setting wins") ? "this build has no Vera settings sync (see vera-report.txt)" : false;
 function nativeBridges() {
   const read = name => root && existsSync(join(root, name)) ? readFileSync(join(root, name), "utf8") : "";
-  const android = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt");
+  const android = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt");
   const ios = read("ios/Dxbi/Engine/Stremio.swift");
   const androidMs = android.includes("suspend fun veraCall")
     ? Number((android.match(/"phone\.veraSyncVault"\s*->\s*([\d_]+)/)?.[1] || android.match(/method == "phone\.veraSyncVault"\) ([\d_]+) else 20_000/)?.[1] || "20000").replaceAll("_", ""))

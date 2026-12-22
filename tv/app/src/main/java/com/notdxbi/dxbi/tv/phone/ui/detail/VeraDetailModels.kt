@@ -169,9 +169,6 @@ internal object VeraAboutCache {
     fun clear() = synchronized(map) { map.clear() }
 }
 
-/** What the Download button shows and does: the film's or next episode's download, if any */
-class VeraFilmDownload(val item: com.notdxbi.dxbi.tv.Downloads.Item?, val busy: String?, val start: () -> Unit)
-
 /** One of a title's YouTube videos (TMDB's, or Cinemeta's trailer) */
 data class VeraVideo(val key: String, val name: String, val type: String)
 

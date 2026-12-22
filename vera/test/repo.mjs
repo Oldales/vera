@@ -12,7 +12,8 @@ export const iosRoot = process.env.VERA_IOS_BUILD ? resolve(process.env.VERA_IOS
 
 const TV_MAIN_JAVA = join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv");
 const TV_MOBILE_JAVA = join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv");
-const TV_PHONE_UI = join(TV_MOBILE_JAVA, "phone/ui");
+// The phone's code is in two places: what the TV shares is in src/main, the touch screens are in src/mobile.
+const TV_KT_FOLDERS = [TV_MAIN_JAVA, TV_MOBILE_JAVA].flatMap((base) => [base, join(base, "phone"), join(base, "phone/ui")]);
 
 let _ktIndex = null;
 function indexKtFiles() {
@@ -32,15 +33,18 @@ function indexKtFiles() {
     return map;
 }
 
-/** Resolves a Vera Android Kotlin filename to its direct path under tv/app/src/... */
+/**
+ * Resolves a Vera Android Kotlin file to its path under tv/app/src/main or tv/app/src/mobile: a bare name
+ * ("Stremio.kt"), or a path from the app's package, its phone/ or its phone/ui/ folder ("home/VeraBillboard.kt").
+ */
 export function androidKtPath(name) {
     if (name.includes("/") || name.includes("\\")) {
-        for (const base of [TV_MAIN_JAVA, TV_MOBILE_JAVA, TV_PHONE_UI]) {
+        for (const base of TV_KT_FOLDERS) {
             const candidate = join(base, name);
             if (existsSync(candidate)) return candidate;
         }
     }
-    return indexKtFiles().get(name) ?? join(TV_PHONE_UI, name);
+    return indexKtFiles().get(name) ?? join(TV_MOBILE_JAVA, "phone/ui", name);
 }
 
 // What a slice of the plugin that starts after vera/core/credentials.js and vera/sync/session.js still reads: the

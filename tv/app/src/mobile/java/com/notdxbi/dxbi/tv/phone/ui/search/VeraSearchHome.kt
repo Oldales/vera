@@ -132,7 +132,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
 private class VeraIconPaths(val fill: List<Path>, val line: List<Path>, val solid: List<Path>)
@@ -670,55 +669,6 @@ fun VeraSearchFirstWaiting(tmdb: Boolean, viewerId: String?, kids: Boolean, type
         tmdb, kids, genres, chosen, pages, { _, _ -> }, {}, {},
         recent = recent, moodList = moods, type = type, still = true,
     )
-}
-
-internal object VeraFirstSeen {
-    var spot by mutableStateOf<String?>(null)
-    private val moods = ConcurrentHashMap<String, JSONObject>()
-    private val genres = ConcurrentHashMap<String, List<JSONObject>>()
-    private val chosen = ConcurrentHashMap<String, List<JSONObject>>()
-    private val restored = ConcurrentHashMap.newKeySet<String>()
-    @Volatile private var store: android.content.SharedPreferences? = null
-
-    /** A cold launch: reads the viewer's saved copy into memory once, so Search Home paints whole before its config. */
-    fun restore(context: android.content.Context, viewerId: String?) {
-        val p = context.getSharedPreferences(SEARCH_LAUNCH, android.content.Context.MODE_PRIVATE).also { store = it }
-        val v = viewerId ?: return
-        if (!restored.add(v)) return
-        if (moods[v] == null) p.getString("moods.$v", null)?.let { runCatching { JSONObject(it) }.getOrNull() }?.let { moods[v] = it }
-        for ((k, value) in p.all) {
-            val list = (value as? String)?.let { runCatching { JSONArray(it).objects() }.getOrNull() } ?: continue
-            if (k.startsWith("genres.$v|")) genres.putIfAbsent(k.removePrefix("genres."), list)
-        }
-        for (kids in listOf(false, true)) {
-            val o = p.getString("chosen.$v|$kids", null)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: continue
-            chosen.putIfAbsent("$v|$kids|${o.optString("key")}", o.optJSONArray("list").objects())
-        }
-    }
-    /** Sign-out or account switch (with [SearchLaunchHint.clearAll]). */
-    fun forget() {
-        moods.clear(); genres.clear(); chosen.clear(); restored.clear()
-    }
-    private fun save(key: String, value: String) { store?.edit()?.putString(key, value)?.apply() }
-
-    fun moods(viewerId: String?): JSONObject? = viewerId?.let { moods[it] }
-    fun moods(viewerId: String?, state: JSONObject?) {
-        if (viewerId != null && state != null && moods.put(viewerId, state) !== state) save("moods.$viewerId", state.toString())
-    }
-    fun genres(viewerId: String?, type: String): List<JSONObject> = viewerId?.let { genres["$it|$type"] }.orEmpty()
-    fun config(viewerId: String?, type: Any?, config: JSONObject) {
-        if (viewerId == null || type !is String) return
-        val list = config.optJSONArray("genres").objects()
-        genres["$viewerId|$type"] = list
-        save("genres.$viewerId|$type", JSONArray(list).toString())
-    }
-    fun chosen(viewerId: String?, kids: Boolean, genresKey: String): List<JSONObject>? = viewerId?.let { chosen["$it|$kids|$genresKey"] }
-    fun chosen(viewerId: String?, kids: Boolean, genresKey: String, list: List<JSONObject>?) {
-        if (viewerId == null || list == null) return
-        if (chosen.put("$viewerId|$kids|$genresKey", list) !== list) {
-            save("chosen.$viewerId|$kids", JSONObject().put("key", genresKey).put("list", JSONArray(list)).toString())
-        }
-    }
 }
 
 private fun veraGenresKey(genres: List<JSONObject>) = genres.joinToString(",") { it.optString("id") }

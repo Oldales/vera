@@ -8,11 +8,11 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { veraFinished } from "../../bridge/playback-session.js";
 import { veraPlace, veraProgress } from "../../bridge/views.js";
-import { repoRoot } from "../repo.mjs";
+import { androidKtPath, repoRoot } from "../repo.mjs";
 
 const read = (rel) => readFileSync(join(repoRoot, rel), "utf8").replace(/\r\n/g, "\n");
 const tv = read("tv/app/src/main/assets/dxbi-tv.js");
-const engine = read("tv/app/src/mobile/assets/dxbi-engine.js");
+const engine = read("tv/app/src/main/assets/dxbi-engine.js");
 const plugin = read("dxbi.plugin.js");
 const player = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/PlayerActivity.kt");
 
@@ -92,7 +92,7 @@ test("Stremio's 1 ms up-next place isn't a start on the phone's title pages, Con
   assert.match(engine, /progress: veraProgress\(i\.progress\),\s*\n?\s*watched: !!i\.watched/, "Library");
   assert.match(plugin, /const place = Number\(s\.timeOffset\) >= 1000 \? Number\(s\.timeOffset\) : 0;/, "Search's library matches");
   // (no sliver for nothing begun, and Continue Watching's card says Play)
-  const ui = (f) => read(`tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/${f}`);
+  const ui = (f) => readFileSync(androidKtPath(f), "utf8").replace(/\r\n/g, "\n");
   assert.match(ui("Components.kt"), /if \(progress > 0f\) Box\(Modifier\.fillMaxHeight\(\)\.fillMaxWidth\(progress\.coerceIn\(0\.02f, 1f\)\)/);
   assert.match(ui("HomeScreen.kt"), /openLabel = if \(c\.progress > 0f\) "Resume" else "Play"/);
 });

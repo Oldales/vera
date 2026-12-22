@@ -164,9 +164,9 @@ class VeraSecurityRemediationTest {
     @Test
     fun kidsProfileBlocksExternalPlayerAndDownloadRouting() {
         assertEquals(
-            Phone.Target.Player,
+            PlayTarget.Player,
             com.notdxbi.dxbi.tv.phone.Stremio.resolvePlaybackDestination(
-                target = Phone.Target.External,
+                target = PlayTarget.External,
                 isKids = true,
                 torrent = false,
                 castConnected = false,
@@ -174,9 +174,9 @@ class VeraSecurityRemediationTest {
             ),
         )
         assertEquals(
-            Phone.Target.Player,
+            PlayTarget.Player,
             com.notdxbi.dxbi.tv.phone.Stremio.resolvePlaybackDestination(
-                target = Phone.Target.Player,
+                target = PlayTarget.Player,
                 isKids = true,
                 torrent = false,
                 castConnected = false,
@@ -186,7 +186,7 @@ class VeraSecurityRemediationTest {
         assertEquals(
             null,
             com.notdxbi.dxbi.tv.phone.Stremio.resolvePlaybackDestination(
-                target = Phone.Target.Download,
+                target = PlayTarget.Download,
                 isKids = true,
                 torrent = false,
                 castConnected = false,
@@ -194,9 +194,9 @@ class VeraSecurityRemediationTest {
             ),
         )
         assertEquals(
-            Phone.Target.External,
+            PlayTarget.External,
             com.notdxbi.dxbi.tv.phone.Stremio.resolvePlaybackDestination(
-                target = Phone.Target.Player,
+                target = PlayTarget.Player,
                 isKids = false,
                 torrent = false,
                 castConnected = false,
@@ -204,9 +204,9 @@ class VeraSecurityRemediationTest {
             ),
         )
         assertEquals(
-            Phone.Target.Download,
+            PlayTarget.Download,
             com.notdxbi.dxbi.tv.phone.Stremio.resolvePlaybackDestination(
-                target = Phone.Target.Download,
+                target = PlayTarget.Download,
                 isKids = false,
                 torrent = false,
                 castConnected = false,

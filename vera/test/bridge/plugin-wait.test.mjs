@@ -10,13 +10,13 @@ import vm from "node:vm";
 import { repoRoot as _veraRepoRoot } from "../repo.mjs";
 
 const root = (process.env.VERA_BUILD || _veraRepoRoot) ? resolve((process.env.VERA_BUILD || _veraRepoRoot)) : null;
-const app = root && join(root, "tv/app/src/mobile");
-const android = !!(process.env.VERA_ANDROID_BUILD || _veraRepoRoot) || (!!root && existsSync(join(app, "java/com/notdxbi/dxbi/tv/phone/ui/search/VeraSearch.kt")));
+const app = root && join(root, "tv/app/src");
+const android = !!(process.env.VERA_ANDROID_BUILD || _veraRepoRoot) || (!!root && existsSync(join(app, "mobile/java/com/notdxbi/dxbi/tv/phone/ui/search/VeraSearch.kt")));
 const skip = !root ? "VERA_BUILD not set" : !android ? "no Android patch in this build: checked in the Android job" : false;
 
 // the engine's dx, run with the page's window and nothing else of the engine
 function engineDx(window, timing = {}) {
-  const source = readFileSync(join(app, "assets/dxbi-engine.js"), "utf8").replace(/\r\n/g, "\n");
+  const source = readFileSync(join(app, "main/assets/dxbi-engine.js"), "utf8").replace(/\r\n/g, "\n");
   const start = source.indexOf("    async dx({ method, args, viewer }) {\n");
   assert.ok(start > 0, "dxbi-engine.js changed: dx not found");
   const end = source.indexOf("\n    },\n", start);

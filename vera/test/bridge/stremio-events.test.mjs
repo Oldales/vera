@@ -140,7 +140,7 @@ test('without the engine (the computer) it looks at the profiles, as before', { 
 
 // (the Android apps' engine as vera/mobile.mjs made it: the Windows stage has none)
 const android = (process.env.VERA_ANDROID_BUILD || _veraRepoRoot);
-const engineFile = android && join(android, 'tv/app/src/mobile/assets/dxbi-engine.js');
+const engineFile = android && join(android, 'tv/app/src/main/assets/dxbi-engine.js');
 test("the phone's engine hands Stremio's core events to the plugin, and the app waits long enough for a switch", { skip: !engineFile || !existsSync(engineFile) }, () => {
   const engine = readFileSync(engineFile, 'utf8');
   const tvJs = readFileSync(join(android, 'tv/app/src/main/assets/dxbi-tv.js'), 'utf8');
@@ -148,7 +148,7 @@ test("the phone's engine hands Stremio's core events to the plugin, and the app 
   assert.match(tvJs, /for \(const listener of \[\.\.\.\(window\.__veraCoreEvents \|\| \[\]\)\]\) \{/);
   assert.match(engine, /send\(\{ type: "event", event: event\.args\.event, args: event\.args\.args \|\| null \}\);/);
   assert.match(engine, /window\.__veraOnCoreEvent\(onCoreEvent\);/);
-  const stremio = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt'), 'utf8');
+  const stremio = readFileSync(join(android, 'tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt'), 'utf8');
   assert.ok(stremio.includes('"phone.veraChooseViewer" -> 40_000'));
 });
 
@@ -323,7 +323,7 @@ test('skip hash requests only send the stream headers to its own origin', { skip
 });
 
 test("the phone bridge checks for cancellation before treating an exception as a failed reply", { skip: !engineFile }, () => {
-  const code = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt'), 'utf8');
+  const code = readFileSync(join(android, 'tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt'), 'utf8');
   const ask = code.slice(code.indexOf('private suspend fun ask('), code.indexOf('private suspend fun dx('));
   assert.match(ask.replace(/^\s*\/\/.*$/gm, ''), /catch \(e: Exception\) \{\s+currentCoroutineContext\(\)\.ensureActive\(\)/);
 });
@@ -467,10 +467,10 @@ test("cold-start phone.veraChooseViewer hydrates veraStremio before switching an
   assert.equal(switchedTo, 'p2', 'routed through Stremio SwitchProfile instead of local viewers.select');
   assert.equal(localSelected, null, 'did not fall through to local viewer switch');
 
-  const modelsKt = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Models.kt'), 'utf8');
+  const modelsKt = readFileSync(join(android, 'tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Models.kt'), 'utf8');
   assert.match(modelsKt, /accountId = it\.text\("veraShareAccount"\)/);
   assert.match(modelsKt, /val accountKey: String get\(\) = if \(!signedIn\) "" else accountId\?\.takeIf \{ it\.isNotEmpty\(\) \} \?: email\.orEmpty\(\)/);
-  const stremioKt = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt'), 'utf8');
+  const stremioKt = readFileSync(join(android, 'tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt'), 'utf8');
   assert.match(stremioKt, /classifyAccountTransition\(prev, a, fromGuest = veraFromGuest\)/);
   assert.match(stremioKt, /veraStartupMatchesAccount\(saved\.optString\("_account"\), account\.value\)/);
   const savedKt = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/library/VeraSaved.kt'), 'utf8');

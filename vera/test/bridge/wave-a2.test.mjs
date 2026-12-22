@@ -9,7 +9,7 @@ import { repoRoot, withAccountGlobals } from "../repo.mjs";
 import { moduleScript } from "../../module-script.mjs";
 
 const pluginSource = readFileSync(join(repoRoot, "dxbi.plugin.js"), "utf8");
-const engineSource = readFileSync(join(repoRoot, "tv/app/src/mobile/assets/dxbi-engine.js"), "utf8");
+const engineSource = readFileSync(join(repoRoot, "tv/app/src/main/assets/dxbi-engine.js"), "utf8");
 const tvSource = readFileSync(join(repoRoot, "tv/app/src/main/assets/dxbi-tv.js"), "utf8");
 // (a slice of the plugin past its account session: the parts in it register their account-switch resets)
 const runSlice = (code, ctx) => vm.runInNewContext(code, withAccountGlobals(ctx));

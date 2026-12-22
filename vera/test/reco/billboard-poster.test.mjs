@@ -423,9 +423,9 @@ test("late billboard posters: fast lookups leave nothing pending; slow lookups p
 
 const androidRoot = (process.env.VERA_ANDROID_BUILD || _veraRepoRoot);
 test("Android phone wires veraBillboardLater through VERA_LISTS (filtering items), viewer-guards it in Stremio.kt, and preloads safely", { skip: !androidRoot }, async () => {
-  const engine = readFileSync(join(androidRoot, "tv/app/src/mobile/assets/dxbi-engine.js"), "utf8");
-  const stremio = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), "utf8") + "\n" + readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/PhoneUiSessionAdapter.kt"), "utf8");
-  const card = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraBillboard.kt"), "utf8") + "\n" + readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraBillboardState.kt"), "utf8") + "\n" + readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraLogoPick.kt"), "utf8");
+  const engine = readFileSync(join(androidRoot, "tv/app/src/main/assets/dxbi-engine.js"), "utf8");
+  const stremio = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), "utf8") + "\n" + readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/PhoneUiSessionAdapter.kt"), "utf8");
+  const card = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraBillboard.kt"), "utf8") + "\n" + readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraBillboardState.kt"), "utf8") + "\n" + readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraLogoPick.kt"), "utf8");
   const listsMatch = engine.match(/const VERA_LISTS = (\{[\s\S]*?\n  \});/);
   assert.ok(listsMatch, "dxbi-engine.js defines VERA_LISTS");
   const veraLists = runWithApiKeys(`(${listsMatch[1]})`);
@@ -475,15 +475,15 @@ test("Android phone wires veraBillboardLater through VERA_LISTS (filtering items
   assert.ok(profileScreen.includes('onClick = { veraGate(onDownloads) }'), "ProfileScreen gates Downloads behind parental PIN");
   const savedKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/library/VeraSaved.kt"), "utf8");
   assert.ok(savedKt.includes('"phone.veraDecide"') && savedKt.includes('put("viewer", who)') && savedKt.includes('"lastKids"'), "VeraSaved enforces Kids verdict including offline lastKids and stamps viewer onto offline download streams");
-  const lookKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraLook.kt"), "utf8");
+  const lookKt = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraLook.kt"), "utf8");
   assert.ok(lookKt.includes('"stremioTheme.$viewer"') && lookKt.includes('forViewer == "__unsettled__"'), "VeraLook stores stremioTheme per viewer without cross-profile fallback or unsettled ctx bleed");
   const searchKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/search/VeraSearch.kt"), "utf8");
-  const searchEngineKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/search/SearchSessionEngine.kt"), "utf8");
-  const searchReducerKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/search/SearchSessionReducer.kt"), "utf8");
+  const searchEngineKt = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/search/SearchSessionEngine.kt"), "utf8");
+  const searchReducerKt = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/search/SearchSessionReducer.kt"), "utf8");
   assert.ok(searchKt.includes('stremio.veraCallForViewer(who, "phone.$method", *args)') && searchEngineKt.includes("SearchGridKept.syncKids(state.viewerId, kids)") && searchReducerKt.includes("action.kids != state.viewerKids || action.cacheFlipped"), "VeraSearch routes calls through veraCallForViewer with retry and invalidates kept grids on live kids toggle");
   const searchHomeKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/search/VeraSearchHome.kt"), "utf8");
-  const searchHeaderSeamKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/search/SearchHeaderSeam.kt"), "utf8");
-  assert.ok(searchHomeKt.includes("val genresKey = remember(config, type)") && searchHomeKt.includes('answer.optBoolean("loading")') && searchHeaderSeamKt.includes("fun clear()"), "VeraSearchHome fixes genres recomposition flicker, retries loading genres, and exposes VeraSearchFocus.clear()");
+  const searchMemoryKt = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/search/VeraSearchMemory.kt"), "utf8");
+  assert.ok(searchHomeKt.includes("val genresKey = remember(config, type)") && searchHomeKt.includes('answer.optBoolean("loading")') && searchMemoryKt.includes("fun clear()"), "VeraSearchHome fixes genres recomposition flicker, retries loading genres, and exposes VeraSearchFocus.clear()");
   const customiseKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraCustomiseHome.kt"), "utf8");
   assert.ok(customiseKt.includes("var dragStartViewer by remember(viewerId)") && customiseKt.includes("stremio.viewer.value?.id == startedFor"), "VeraCustomiseHome guards drag-and-drop against mid-drag viewer switch");
   const filmKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/detail/VeraFilmPage.kt"), "utf8");
@@ -493,7 +493,8 @@ test("Android phone wires veraBillboardLater through VERA_LISTS (filtering items
 });
 
 test("REV 88: Android sign-out, multi-account cleanup, and VeraSaved account scoping", { skip: !androidRoot }, () => {
-  const stremio = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), "utf8") + "\n" + readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/PhoneUiSessionAdapter.kt"), "utf8");
+  const stremio = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), "utf8") + "\n" + readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/PhoneUiSessionAdapter.kt"), "utf8");
+  const devicePlatform = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/DevicePlatform.kt"), "utf8");
   assert.ok(
     stremio.includes("private fun veraClearAccountState(signingOut: Boolean)") &&
     stremio.includes("veraClearAccountState(signingOut = true)") &&
@@ -506,7 +507,7 @@ test("REV 88: Android sign-out, multi-account cleanup, and VeraSaved account sco
     stremio.includes("VeraMe.clear()") &&
     stremio.includes("VeraWelcome.reset()") &&
     stremio.includes("VeraLook.onSignOut()") &&
-    stremio.includes("VeraSaved.onSignOut(app)") &&
+    stremio.includes("DevicePlatform.signedOut(app)") && devicePlatform.includes("signedOut(context: Context) = VeraSaved.onSignOut(context)") &&
     stremio.includes("VeraSearchMemory.clear()") &&
     stremio.includes("VeraRecent.clearAll(app)") &&
     stremio.includes("VeraLibraryPrefs.clearAll(app)") &&
@@ -525,10 +526,10 @@ test("REV 88: Android sign-out, multi-account cleanup, and VeraSaved account sco
   );
   const playerPrefsKt = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/playback/VeraPlayerPrefs.kt"), "utf8");
   assert.ok(playerPrefsKt.includes('if (k.startsWith("v:")) ed.remove(k)'), "VeraPlayerPrefs.clearAll only removes v:-prefixed keys and preserves device-local VeraGestures");
-  const engineJs = readFileSync(join(androidRoot, "tv/app/src/mobile/assets/dxbi-engine.js"), "utf8");
+  const engineJs = readFileSync(join(androidRoot, "tv/app/src/main/assets/dxbi-engine.js"), "utf8");
   assert.ok(engineJs.includes("window.__dxbi?.phone?.veraSignOut?.()") && engineJs.includes("window.__dxbi?.phone?.veraSignedIn?.()"), "dxbi-engine.js wires veraSignOut on signOut and veraSignedIn on UserAuthenticated");
-  const phoneApp = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/PhoneApp.kt"), "utf8");
-  assert.ok(phoneApp.includes("internal fun veraClearPreviews() { previews.clear() }"), "PhoneApp exposes veraClearPreviews");
+  const previewsKt = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/VeraPreviews.kt"), "utf8");
+  assert.ok(previewsKt.includes("internal fun veraClearPreviews() { previews.clear() }"), "VeraPreviews exposes veraClearPreviews");
   const savedKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/library/VeraSaved.kt"), "utf8");
   assert.ok(
     savedKt.includes('fun onSignOut(context: Context)') &&
@@ -539,10 +540,10 @@ test("REV 88: Android sign-out, multi-account cleanup, and VeraSaved account sco
     savedKt.includes('s.veraSavedLink(stream, JSONArray(), veraViewer = whose)'),
     "VeraSaved scopes offline replays by account, cancels active replay safely on sign-out, and enforces veraViewer on replay"
   );
-  const lookKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraLook.kt"), "utf8");
+  const lookKt = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraLook.kt"), "utf8");
   assert.ok(lookKt.includes("fun onSignOut()") && lookKt.includes('k.startsWith("mode.") || k.startsWith("stremioTheme.")'), "VeraLook.onSignOut wipes per-viewer theme keys while preserving device-local look prefs");
-  const settingsKt = readFileSync(join(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt"), "utf8");
-  assert.ok(settingsKt.includes("internal object VeraSettingsMemory") && settingsKt.includes("fun clear()"), "VeraSettingsMemory exposes clear() to wipe cached API keys in RAM");
+  const settingsMemoryKt = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsMemory.kt"), "utf8");
+  assert.ok(settingsMemoryKt.includes("internal object VeraSettingsMemory") && settingsMemoryKt.includes("fun clear()"), "VeraSettingsMemory exposes clear() to wipe cached API keys in RAM");
 });
 
 const iosRoot = (process.env.VERA_IOS_BUILD || _veraRepoRoot) || (process.env.VERA_BUILD || _veraRepoRoot) || "";

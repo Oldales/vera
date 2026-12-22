@@ -5,13 +5,13 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { createPlaybackSession } from "../../bridge/playback-session.js";
 import { playbackBindings } from "../playback-vm.mjs";
-import { repoRoot as _veraRepoRoot } from "../repo.mjs";
+import { androidKtPath, repoRoot as _veraRepoRoot } from "../repo.mjs";
 
 const root = (process.env.VERA_ANDROID_BUILD || _veraRepoRoot);
 const read = (name) => readFileSync(join(root, "tv/app/src", name), "utf8").replaceAll("\r\n", "\n");
-const engine = () => read("mobile/assets/dxbi-engine.js");
+const engine = () => read("main/assets/dxbi-engine.js");
 const player = () => read("main/assets/dxbi-tv.js");
-const phone = (name) => read("mobile/java/com/notdxbi/dxbi/tv/phone/" + name);
+const phone = (name) => readFileSync(androidKtPath(name), "utf8").replaceAll("\r\n", "\n");
 const native = (name) => read("main/java/com/notdxbi/dxbi/tv/" + name);
 const block = (source, start, end) => {
     const from = source.indexOf(start);

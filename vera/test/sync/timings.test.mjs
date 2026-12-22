@@ -666,7 +666,7 @@ describe("what a timing may say", () => {
 });
 
 test("the engine times a title's streams: first answer, all answered, called off by another title", () => {
-  const engine = read("tv/app/src/mobile/assets/dxbi-engine.js");
+  const engine = read("tv/app/src/main/assets/dxbi-engine.js");
   const code = engine.slice(engine.indexOf("  let veraStreams = null;"), engine.indexOf("  const watched = new Set();"));
   const calls = [];
   const window = { veraLog: { startOperation: name => (failure, off) => calls.push(name + (off ? " off" : failure ? " failed" : "")) } };

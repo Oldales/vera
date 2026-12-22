@@ -1,6 +1,6 @@
 // Syncs Vera's modular source files (vera/{ai,bridge,core,desktop,party,phone,picker,playback,profiles,reco,search,stats,sync,tv2}/*)
 // into the committed artifacts (dxbi.plugin.js, tools/profile-sync/worker.js, tools/profile-sync/schema.sql,
-// tv/app/src/main/assets/dxbi-tv.js, tv/app/src/mobile/assets/dxbi-engine.js).
+// tv/app/src/main/assets/dxbi-tv.js, tv/app/src/main/assets/dxbi-engine.js).
 //
 // Usage:
 //   node vera/sync-modules.mjs           Update all synced targets in place
@@ -101,7 +101,7 @@ const pluginModules = [
     ["vera/core/title-model.js"],
     ["vera/desktop/title.js"],
     ["vera/desktop/assets", () => {
-        const resource = (file) => readFileSync(join(root, "tv/app/src/mobile/res", file)).toString("base64");
+        const resource = (file) => readFileSync(join(root, "tv/app/src/main/res", file)).toString("base64");
         const assets = { css: readLf(join(root, "vera/desktop/title.css")), font: resource("font/anton.ttf") };
         for (const key of ["imdb", "tmdb", "rt_fresh", "rt_rotten"]) {
             assets[key] = "data:image/png;base64," + resource("drawable-nodpi/vera_rating_" + key + ".png");
@@ -249,7 +249,7 @@ const tvAssetNext = assembleBridgeIife([
     "vera/bridge/entries/universal-tv.js",
 ], GENERATED_BANNER);
 
-const engineAssetPath = join(root, "tv/app/src/mobile/assets/dxbi-engine.js");
+const engineAssetPath = join(root, "tv/app/src/main/assets/dxbi-engine.js");
 const engineAssetOriginal = readLf(engineAssetPath);
 const engineAssetNext = assembleBridgeIife([
     "vera/bridge/contract.js",
@@ -267,7 +267,7 @@ const changes = [
     ["tools/profile-sync/worker.js", workerPath, workerOriginal, workerNext],
     ["tools/profile-sync/schema.sql", schemaPath, schemaOriginal, schemaNext],
     ["tv/app/src/main/assets/dxbi-tv.js", tvAssetPath, tvAssetOriginal, tvAssetNext],
-    ["tv/app/src/mobile/assets/dxbi-engine.js", engineAssetPath, engineAssetOriginal, engineAssetNext],
+    ["tv/app/src/main/assets/dxbi-engine.js", engineAssetPath, engineAssetOriginal, engineAssetNext],
 ];
 
 const stale = [];
