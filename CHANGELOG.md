@@ -4,7 +4,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
-## Unreleased
+## 2.38.626
 
 - **Faster after the first time (Android phone and tablet):**
   - Home opens with every row it had last time, posters already drawn, then updates quietly. A row on screen never moves
