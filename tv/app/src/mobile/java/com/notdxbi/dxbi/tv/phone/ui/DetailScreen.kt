@@ -120,6 +120,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val wide = config.screenWidthDp > config.screenHeightDp && config.screenWidthDp >= 600
+    val logos = remember(type, id) { com.notdxbi.dxbi.tv.phone.ui.detail.VeraPageLogos() }
     var sheet by rememberSaveable { mutableStateOf(false) }
     // sideways: whether the right side shows the streams (a film always does)
     var paneStreams by rememberSaveable { mutableStateOf(false) }
@@ -591,7 +592,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         if (!wide && !episodic) {
             // Vera: a film's page upright (VeraFilmPage.kt)
             VeraFilmPage(
-                stremio, title, details, scores, listState,
+                logos, stremio, title, details, scores, listState,
                 VeraFilmDownload(savedOf(id), downloader.busy) { downloadVideos(listOf(id), "Film") },
                 reviewsOpen, onReviews = { reviewsOpen = !reviewsOpen }, onPlay = { start(null) },
                 onRestart = { start(null, fromStart = true) },
@@ -612,7 +613,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
             }
         } else if (!wide) {
             VeraSeriesPage(
-                stremio, title, details, scores, listState,
+                logos, stremio, title, details, scores, listState,
                 details?.let { nextVideo(it) }, season, { season = it; veraSeasonTapped = true }, ::savedOf, downloader.busy, ::downloadVideos,
                 openSeason = openSeason,
                 reviewsOpen, { reviewsOpen = !reviewsOpen }, { start(it) }, { start(it, fromStart = true) },
@@ -639,7 +640,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         } else {
             if (!episodic) {
                 VeraFilmPage(
-                    stremio, title, details, scores, listState,
+                    logos, stremio, title, details, scores, listState,
                     VeraFilmDownload(savedOf(id), downloader.busy) { downloadVideos(listOf(id), "Film") },
                     reviewsOpen, onReviews = { reviewsOpen = !reviewsOpen }, onPlay = { start(null) },
                     onRestart = { start(null, fromStart = true) },
@@ -665,7 +666,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                 }
             } else {
                 VeraSeriesPage(
-                    stremio, title, details, scores, listState,
+                    logos, stremio, title, details, scores, listState,
                     details?.let { nextVideo(it) }, season, { season = it; veraSeasonTapped = true }, ::savedOf, downloader.busy, ::downloadVideos,
                     openSeason = openSeason,
                     reviewsOpen, { reviewsOpen = !reviewsOpen }, { start(it) }, { start(it, fromStart = true) },

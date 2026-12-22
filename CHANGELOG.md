@@ -19,6 +19,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   - The hidden Stremio page is no longer drawn behind the app.
 - **Better pictures (Android phone and tablet):** Posters use full colour, wide-screen phones get a sharper TMDB poster,
   and up to 500 MB of pictures are kept on the device (was 200 MB).
+- **White titles instead of a glow (Android phone and tablet):** A dark logo on a title page no longer gets a white glow
+  behind it. Vera shows the title's own white logo when TMDB has one (needs a TMDB key). Otherwise a plain dark logo is
+  painted white, one with letters in a second colour stays as it is (the red **Into the Spider-Verse**), and a solid dark
+  box gives way to the title in white words. Logos you can already read keep their colours (`TitleLogoSpec.lean`).
 - **Accent colour in Settings (Android phone and tablet):** Consolidated accent colour selection into **Settings → Look & sound → Accent colour** (removing the duplicate picker from **Edit profile**), fixed the save call that reverted Settings' pick back to the profile's previous colour, and added a matching colour swatch next to each accent option.
 
 ## 2.38.625

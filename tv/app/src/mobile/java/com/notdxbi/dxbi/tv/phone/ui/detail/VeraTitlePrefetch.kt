@@ -150,6 +150,7 @@ internal object VeraTitlePrefetch {
                         loader.execute(
                             ImageRequest.Builder(context).data(logoUrl).size(96).memoryCachePolicy(CachePolicy.DISABLED).build(),
                         )
+                        VeraTitleInk.prepare(context, t, logoUrl)
                     } catch (ce: kotlinx.coroutines.CancellationException) { throw ce } catch (_: Exception) {}
                 }
             }

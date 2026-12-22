@@ -366,10 +366,16 @@ class VeraTmdbClient(
     }
 
     /** English and language-free PNG logos for [imdbId], best voted first, up to 6 URLs. */
-    suspend fun logos(type: String, imdbId: String): List<String> {
+    suspend fun logos(type: String, imdbId: String): List<String> = logosOrNull(type, imdbId).orEmpty()
+
+    /** Whether there is a TMDB key to ask with */
+    val keyed: Boolean get() = settings().tmdbKey.isNotBlank()
+
+    /** [logos], null when TMDB couldn't be asked or didn't answer: empty means it has none */
+    suspend fun logosOrNull(type: String, imdbId: String): List<String>? {
         val clean = imdbId.trim()
         if (!IMDB_ID_RE.matches(clean)) return emptyList()
-        val (token, fp, gen) = authState() ?: return emptyList()
+        val (token, fp, gen) = authState() ?: return null
         val key = "$type:$clean"
         if (isCurrentAuth(fp, gen)) logosCache.get(key)?.let { return it }
         val diskKey = "tmdb:logos:$key"
@@ -379,7 +385,7 @@ class VeraTmdbClient(
             return cached
         }
         val foundRes = findByImdbDetailed(clean)
-        if (!foundRes.ok) return emptyList()
+        if (!foundRes.ok) return null
         val (kind, hit) = pickFindHit(foundRes.json, preferSeries = (type != "movie")) ?: return emptyList()
         val tmdbId = hit.optInt("id", 0)
         if (tmdbId <= 0) return emptyList()
@@ -389,7 +395,7 @@ class VeraTmdbClient(
             params = mapOf("include_image_language" to "en,null"),
             policy = VeraHttp.VeraCachePolicy(1800, 0),
         )
-        if (!imgRes.ok || imgRes.json == null) return emptyList()
+        if (!imgRes.ok || imgRes.json == null) return null
         val rawLogos = imgRes.json.optJSONArray("logos") ?: return emptyList()
         val candidates = ArrayList<Triple<Int, Double, String>>()
         for (i in 0 until rawLogos.length()) {
