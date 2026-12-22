@@ -1,7 +1,7 @@
 /-
   Vera Viewer & Based-Key Sync Specification (Lean 4)
 
-  Models the four interacting invariants shipped in REV 151:
+  Models the four interacting invariants shipped in REV 151 (1-4) and the list of titles hidden from stats (5):
     1. Mirror-only viewer saves (`viewers.save(v, { mirror: true })`, used by
        `veraStremio.reconcile`, `veraStremio.putBack`, and `viewers.veraHere`):
        preserves positive `t` (or `1` when unset) and never marks `"viewers"` dirty,
@@ -24,6 +24,8 @@
          lacking `base` (getting `.behind` + clean recovery), while un-updated REV 106–150
          clients omitting `e.b` keep LWW compatibility instead of dropping edits or getting 426.
        - Exact equivalence between the JS pre-check and the SQLite atomic CAS guard.
+    5. Titles hidden from stats (`statsHidden:<viewer>`): the same handling as `hidden:<viewer>` in every place that
+       names it, rekey included; the whole-list merge with its cap of 2000 after every union, and what that cap loses.
 
   Check with:
     lean vera/proofs/ViewerSyncSpec.lean
@@ -595,5 +597,251 @@ theorem unbased_local_removal_keeps_server_title_until_base
     (hLocalAbsent : s.val = some false) :
     (mergeTitleIncoming s serverT (some true) true false now).val = some true := by
   simp [mergeTitleIncoming, applyKeep, hNoBase, hLocalAbsent, three]
+
+/-! ## 5. Titles hidden from stats (`statsHidden:<viewer>`): treated as `hidden:<viewer>`, at most 2000 -/
+
+/-- The places in the code that name `hidden` one by one. -/
+structure Places where
+  synced       : List String   -- `SYNCED`, the Worker's `KEY`
+  based        : List String   -- `SYNC_BASED`, `SYNC_BASED_LITERAL`
+  rekeyUnion   : List String   -- `rekey`: `/^hidden:/`
+  unbasedUnion : List String   -- `merge`: `key === "kidsAllow" || /^hidden:/`
+  purged       : List String   -- `purgeDeleted`: `own`
+  deriving DecidableEq, Repr
+
+def placesBefore : Places :=
+  { synced := ["viewers", "libraryOwners", "kidsAllow", "settings", "parentPin", "homeLayout", "hidden", "cwDismissed",
+      "avatarPhoto", "veraMoods", "forYou", "forYouSignals", "statsShare", "watchMarks", "libraryCategories", "progress"]
+    based := ["viewers", "libraryOwners", "kidsAllow", "hidden", "veraMoods"]
+    rekeyUnion := ["hidden"]
+    unbasedUnion := ["kidsAllow", "hidden"]
+    purged := ["homeLayout", "hidden", "cwDismissed", "avatarPhoto", "veraMoods", "forYou", "libraryCategories", "progress"] }
+
+def places : Places :=
+  { synced := "statsHidden" :: placesBefore.synced
+    based := "statsHidden" :: placesBefore.based
+    rekeyUnion := "statsHidden" :: placesBefore.rekeyUnion
+    unbasedUnion := "statsHidden" :: placesBefore.unbasedUnion
+    purged := "statsHidden" :: placesBefore.purged }
+
+/-- How a key is handled: synced, based, union on rekey, union without a base, purged with its viewer. -/
+def handling (p : Places) (name : String) : Bool × Bool × Bool × Bool × Bool :=
+  (p.synced.contains name, p.based.contains name, p.rekeyUnion.contains name, p.unbasedUnion.contains name,
+    p.purged.contains name)
+
+theorem statsHidden_handled_as_hidden : handling places "statsHidden" = handling places "hidden" := by decide
+
+/-- Adding the name changes no other key. -/
+theorem other_keys_unchanged (name : String) (h : name ≠ "statsHidden") :
+    handling places name = handling placesBefore name := by
+  have : (name == "statsHidden") = false := beq_false_of_ne h
+  simp only [handling, places, List.contains_cons, this, Bool.false_or]
+
+/-- `rekey` for one key: titles are united, anything else is the newest copy's. -/
+def rekeyKey (p : Places) (name : String) (src : TitleKeyState) (dst : Option TitleKeyState) (now : Nat) : TitleKeyState :=
+  if p.rekeyUnion.contains name then rekeyTitle src dst now
+  else match dst with
+    | none => { src with dirty := true, base := none }
+    | some d => if d.t < src.t then { src with dirty := true, base := none } else { d with dirty := true }
+
+/-- So everything section 4 proves about `hidden:` on a rekey holds for `statsHidden:`. -/
+theorem statsHidden_rekeys_as_hidden : rekeyKey places "statsHidden" = rekeyTitle := by
+  funext src dst now
+  have : places.rekeyUnion.contains "statsHidden" = true := by decide
+  simp only [rekeyKey, this, ite_true]
+
+/-- Merging two profiles: a title hidden from stats in either stays hidden, and the union goes up. -/
+theorem statsHidden_rekey_keeps_both (src dst : TitleKeyState) (a b : Bool) (now : Nat)
+    (hd : dst.val = some a) (hs : src.val = some b) (h : (a || b) = true) :
+    (rekeyKey places "statsHidden" src (some dst) now).val = some true ∧
+    (rekeyKey places "statsHidden" src (some dst) now).dirty = true := by
+  rw [statsHidden_rekeys_as_hidden]
+  simp [rekeyTitle, hd, hs, h]
+
+/-- With the name missing in `rekey` (`/^hidden:/` as it is now) the newest list wins and the other's title counts again. -/
+example :
+    (rekeyKey placesBefore "statsHidden" ⟨9, some false, false, none⟩ (some ⟨5, some true, false, none⟩) 10).val = some false ∧
+    (rekeyKey places "statsHidden" ⟨9, some false, false, none⟩ (some ⟨5, some true, false, none⟩) 10).val = some true := by
+  decide
+
+/-- The first of each id, in order. -/
+def firsts : List Nat → List Nat
+  | [] => []
+  | x :: xs => x :: (firsts xs).filter (· != x)
+
+/-- `syncMerge.titles`: the newer copy's titles first, then the older's, each kept or dropped by `three`. -/
+def mergeTitles (base mine theirs : List Nat) (tNewer : Bool) : List Nat :=
+  (firsts (if tNewer then theirs ++ mine else mine ++ theirs)).filter fun x =>
+    three (base.contains x) (mine.contains x) (theirs.contains x) tNewer
+
+def hiddenMax : Nat := 2000
+def capTo (n : Nat) (l : List Nat) : List Nat := l.take n
+
+/-- The merge with the cap, applied after every union (`rekey`, with a base, without one). -/
+def mergeHidden (n : Nat) (base mine theirs : List Nat) (tNewer : Bool) : List Nat :=
+  capTo n (mergeTitles base mine theirs tNewer)
+
+theorem mem_firsts (x : Nat) : ∀ l : List Nat, x ∈ firsts l ↔ x ∈ l
+  | [] => by simp [firsts]
+  | y :: ys => by
+    have ih := mem_firsts x ys
+    by_cases h : x = y <;> simp [firsts, ih, h]
+
+theorem firsts_nodup : ∀ l : List Nat, (firsts l).Nodup
+  | [] => List.nodup_nil
+  | x :: xs => by
+    refine List.nodup_cons.mpr ⟨by simp, (firsts_nodup xs).filter _⟩
+
+theorem firsts_of_nodup : ∀ l : List Nat, l.Nodup → firsts l = l
+  | [], _ => rfl
+  | x :: xs, h => by
+    have hx := List.nodup_cons.mp h
+    rw [firsts, firsts_of_nodup xs hx.2, List.filter_eq_self.mpr]
+    intro y hy
+    simp only [bne_iff_ne, ne_eq]
+    rintro rfl
+    exact hx.1 hy
+
+theorem firsts_length : ∀ l : List Nat, (firsts l).length ≤ l.length
+  | [] => Nat.le_refl _
+  | x :: xs => by
+    have h1 := firsts_length xs
+    have h2 := List.length_filter_le (· != x) (firsts xs)
+    simp only [firsts, List.length_cons]
+    omega
+
+/-- The list merge is section 4's per-title rule for every title at once. -/
+theorem mem_mergeTitles (b m t : List Nat) (n : Bool) (x : Nat) :
+    x ∈ mergeTitles b m t n ↔ three (b.contains x) (m.contains x) (t.contains x) n = true := by
+  unfold mergeTitles
+  rw [List.mem_filter, mem_firsts]
+  constructor
+  · exact fun h => h.2
+  · intro h
+    refine ⟨?_, h⟩
+    have : m.contains x = true ∨ t.contains x = true := by
+      unfold three at h
+      split at h
+      · exact Or.inr h
+      · split at h
+        · exact Or.inl h
+        · cases n
+          · exact Or.inl h
+          · exact Or.inr h
+    cases n <;> simpa [or_comm] using this
+
+theorem mergeTitles_nodup (b m t : List Nat) (n : Bool) : (mergeTitles b m t n).Nodup := (firsts_nodup _).filter _
+
+/-- With no base yet, or on a rekey: everything either one hid. -/
+theorem union_without_base (m t : List Nat) (n : Bool) (x : Nat) : x ∈ mergeTitles [] m t n ↔ x ∈ m ∨ x ∈ t := by
+  rw [mem_mergeTitles]
+  cases hm : m.contains x <;> cases ht : t.contains x <;> cases n <;> simp_all [three]
+
+/-- With the base: shown again on one device stays shown, hidden on one device stays hidden. -/
+theorem shown_again_sticks (b m t : List Nat) (n : Bool) (x : Nat) (hb : x ∈ b) (h : x ∉ m ∨ x ∉ t) :
+    x ∉ mergeTitles b m t n := by
+  rw [mem_mergeTitles]
+  cases hm : m.contains x <;> cases ht : t.contains x <;> cases n <;> simp_all [three]
+
+theorem newly_hidden_sticks (b m t : List Nat) (n : Bool) (x : Nat) (hb : x ∉ b) (h : x ∈ m ∨ x ∈ t) :
+    x ∈ mergeTitles b m t n := by
+  rw [mem_mergeTitles]
+  cases hm : m.contains x <;> cases ht : t.contains x <;> cases n <;> simp_all [three]
+
+/-- Both devices work out the same list in the same order, so the cap cuts the same titles on both. -/
+theorem both_devices_agree (k : Nat) (b m t : List Nat) (n : Bool) : mergeHidden k b m t n = mergeHidden k b t m (!n) := by
+  unfold mergeHidden mergeTitles
+  congr 1
+  have hl : (if n then t ++ m else m ++ t) = (if !n then m ++ t else t ++ m) := by cases n <;> rfl
+  rw [hl]
+  congr 1
+  funext x
+  cases b.contains x <;> cases m.contains x <;> cases t.contains x <;> cases n <;> rfl
+
+/-- Never more than the cap, after any union. -/
+theorem never_over_the_cap (k : Nat) (b m t : List Nat) (n : Bool) : (mergeHidden k b m t n).length ≤ k := by
+  simp only [mergeHidden, capTo, List.length_take]
+  exact Nat.min_le_left _ _
+
+/-- Up to 2000 together the cap changes nothing. -/
+theorem no_cut_when_it_fits (k : Nat) (b m t : List Nat) (n : Bool) (h : m.length + t.length ≤ k) :
+    mergeHidden k b m t n = mergeTitles b m t n := by
+  apply List.take_of_length_le
+  have h1 : (mergeTitles b m t n).length ≤ _ := List.length_filter_le _ _
+  have h2 := firsts_length (if n then t ++ m else m ++ t)
+  have h3 : (if n then t ++ m else m ++ t).length = m.length + t.length := by
+    cases n <;> simp [Nat.add_comm]
+  omega
+
+/-- A device that changed nothing takes the capped list exactly as it came... -/
+theorem unchanged_device_takes_it (k : Nat) (m t : List Nat) (hd : t.Nodup) (hk : t.length ≤ k) :
+    mergeHidden k m m t true = t := by
+  have h1 : ∀ (a : List Nat), a.Nodup → (∀ x ∈ a, x ∈ t) →
+      (firsts (a ++ m)).filter (fun x => decide (x ∈ t)) = a ++ ((firsts m).filter fun x => decide (x ∈ t) && decide (x ∉ a)) := by
+    intro a
+    induction a with
+    | nil => intro _ _; simp
+    | cons y ys ih =>
+      intro hn hs
+      have hy := List.nodup_cons.mp hn
+      have hi := ih hy.2 fun x hx => hs x (List.mem_cons_of_mem _ hx)
+      have hyt : y ∈ t := hs y List.mem_cons_self
+      simp only [List.cons_append, firsts, List.filter_cons, hyt, decide_true, ite_true]
+      congr 1
+      rw [List.filter_filter]
+      have hc : (firsts (ys ++ m)).filter (fun x => decide (x ∈ t) && (x != y)) =
+          ((firsts (ys ++ m)).filter fun x => decide (x ∈ t)).filter (· != y) := by
+        rw [List.filter_filter]
+        congr 1; funext x; rw [Bool.and_comm]
+      rw [hc, hi, List.filter_append, List.filter_filter]
+      congr 1
+      · rw [List.filter_eq_self]
+        intro x hx
+        simp only [bne_iff_ne, ne_eq]
+        rintro rfl
+        exact hy.1 hx
+      · congr 1; funext x
+        by_cases h1 : x = y <;> by_cases h2 : x ∈ t <;> by_cases h3 : x ∈ ys <;> simp [h1, h2, h3]
+  have h2 : mergeTitles m m t true = t := by
+    have hp : (fun x => three (m.contains x) (m.contains x) (t.contains x) true) = fun x => decide (x ∈ t) := by
+      funext x; simp [three]
+    unfold mergeTitles
+    rw [hp]
+    simp only [ite_true]
+    rw [h1 t hd fun _ h => h]
+    have : (firsts m).filter (fun x => decide (x ∈ t) && decide (x ∉ t)) = [] := by
+      rw [List.filter_eq_nil_iff]; intro x _; simp
+    rw [this, List.append_nil]
+  rw [mergeHidden, h2]
+  exact List.take_of_length_le hk
+
+/-- ...and what both hold comes out as it is, so nothing is queued again: no endless exchange. -/
+theorem settled_list_stays (k : Nat) (b l : List Nat) (n : Bool) (hd : l.Nodup) (hk : l.length ≤ k) :
+    mergeHidden k b l l n = l := by
+  have h : mergeTitles b l l n = mergeTitles l l l true := by
+    unfold mergeTitles
+    have : (if n then l ++ l else l ++ l) = (if true then l ++ l else l ++ l) := by cases n <;> rfl
+    rw [this]
+    congr 1; funext x
+    cases b.contains x <;> cases l.contains x <;> cases n <;> rfl
+  rw [mergeHidden, h]
+  exact unchanged_device_takes_it k l l hd hk
+
+/-- What the cap costs (shown with a cap of 2): two devices, each with a full list, meet. The older list's titles are
+    dropped, and its own device then drops them too, so titles the person hid count again and nobody is told. Refuse a
+    new title at the cap (with a message) and let a union run over it: two full lists of ids are about 52 KB of the 100 KB
+    a value may hold. -/
+example : mergeHidden 2 [] [1, 2] [3, 4] false = [1, 2] ∧ mergeHidden 2 [3, 4] [3, 4] [1, 2] true = [1, 2] ∧
+    mergeTitles [] [1, 2] [3, 4] false = [1, 2, 3, 4] := by decide
+
+/-- With three devices it also depends on who meets first. -/
+example : mergeHidden 2 [] (mergeHidden 2 [] [1] [2] false) [3] true = [3, 1] ∧
+    mergeHidden 2 [] (mergeHidden 2 [] [1] [3] true) [2] true = [2, 3] := by decide
+
+/-- Without the cap a union holds at most both lists. -/
+theorem union_at_most_both (b m t : List Nat) (n : Bool) : (mergeTitles b m t n).length ≤ m.length + t.length := by
+  have h := no_cut_when_it_fits (m.length + t.length) b m t n (Nat.le_refl _)
+  rw [← h]
+  exact never_over_the_cap _ b m t n
 
 end Vera.ViewerSync
