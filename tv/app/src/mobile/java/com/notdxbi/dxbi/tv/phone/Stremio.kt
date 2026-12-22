@@ -1951,15 +1951,24 @@ class Stremio(
         }
     }
 
+    private var veraAccentJob: Job? = null
+
     /** Saves the current viewer's accent colour ("", "poster", or a swatch key from VeraLook.ACCENT_HEX) immediately and syncs to the plugin. */
     fun veraSetAccent(key: String) {
         val hex = com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ACCENT_HEX[key]
         val own = hex != null
-        com.notdxbi.dxbi.tv.phone.ui.Dx.veraAccent(hex, own, key)
+        com.notdxbi.dxbi.tv.phone.ui.Dx.veraAccent(
+            hex ?: com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ACCENT_HEX["amber"],
+            own,
+            key,
+        )
         val id = viewer.value?.id ?: return
-        scope.launch {
-            dx("phone.veraSaveProfile", listOf(id, JSONObject().put("accent", key), null))
-            (dx("phone.viewers") as? JSONObject)?.let { v ->
+        veraAccentJob?.cancel()
+        veraAccentJob = session.launchForViewer {
+            dx("phone.veraSaveProfile", id, JSONObject().put("accent", key), null, veraViewer = id)
+            if (viewer.value?.id != id) return@launchForViewer
+            (dx("phone.viewers", veraViewer = id) as? JSONObject)?.let { v ->
+                if (viewer.value?.id != id) return@let
                 com.notdxbi.dxbi.tv.phone.ui.Dx.veraAccent(v.text("accent"), v.optBoolean("ownAccent", true), v.optString("accentKey", ""))
             }
         }

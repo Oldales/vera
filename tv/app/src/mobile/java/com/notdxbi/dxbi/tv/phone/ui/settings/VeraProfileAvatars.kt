@@ -51,12 +51,10 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 
 internal data class Profile(
     val id: String, val name: String, val colour: String?, val icon: String?, val image: String?,
-    val kids: Int, val accent: String, val pinToOpen: Boolean, val autoplay: Boolean,
+    val kids: Int, val pinToOpen: Boolean, val autoplay: Boolean,
     // Stremio's own profiles: the main one, its own PIN, "manage addons"
     val admin: Boolean = false, val stremioPin: Boolean = false, val manageAddons: Boolean = true,
 )
-
-internal data class ProfileAccent(val key: String, val hex: String, val label: String)
 
 internal class Profiles(o: JSONObject) {
     val current: String = o.optString("current")
@@ -73,15 +71,11 @@ internal class Profiles(o: JSONObject) {
     val avatars: List<String> = o.optJSONArray("avatars").strings()
     val colours: List<String> = o.optJSONArray("colours").strings()
     val pictures: List<String> = o.optJSONArray("pictures").strings()
-    val accents: List<ProfileAccent> = o.optJSONArray("accents").objects().map {
-        val key = it.optString("key")
-        ProfileAccent(key, it.optString("hex"), it.optString("label", key.replaceFirstChar(Char::titlecase)))
-    }
     val ages: List<Pair<Int, String>> = o.optJSONArray("ages").objects().map { it.optInt("age") to it.optString("label") }
     val list: List<Profile> = o.optJSONArray("list").objects().map {
         Profile(
             it.optString("id"), it.optString("name"), it.str("colour"), it.str("icon"), it.str("image"),
-            it.optInt("kids"), it.optString("accent"), it.optBoolean("pinToOpen"), it.optBoolean("autoplay", true),
+            it.optInt("kids"), it.optBoolean("pinToOpen"), it.optBoolean("autoplay", true),
             it.optBoolean("admin"), it.optBoolean("stremioPin"), it.optBoolean("manageAddons", true),
         )
     }
