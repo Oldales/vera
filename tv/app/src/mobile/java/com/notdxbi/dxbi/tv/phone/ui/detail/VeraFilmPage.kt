@@ -335,6 +335,7 @@ fun VeraFilmPage(
     var shownLogo by remember(title.type, title.id) { mutableStateOf<String?>(null) }
     val logo = listOfNotNull(shownLogo, title.logo, about?.logo).firstOrNull { it !in failedLogos }
     SideEffect { if (shownLogo != logo) shownLogo = logo }
+    val pageLogo = rememberVeraPageLogo(title, logo)
     val videos = remember(quickVideos, more, title.trailer) {
         quickVideos.ifEmpty { more?.videos.orEmpty() }.takeIf { it.isNotEmpty() } ?: title.trailer?.let { listOf(VeraVideo(it, "Trailer", "Trailer")) }.orEmpty()
     }
@@ -559,7 +560,7 @@ fun VeraFilmPage(
             heroFace = heroFace,
             heroTopAspect = heroTopAspect,
             artWorded = artWorded,
-            logo = logo,
+            logo = pageLogo,
             onHeroBaseLoaded = { loadedArt = loadedArt + it },
             onHeroBaseError = { failedArt = failedArt + it },
             onHeroTopSuccess = { url, aspect ->

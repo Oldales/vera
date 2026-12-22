@@ -28,11 +28,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -63,15 +60,11 @@ import com.notdxbi.dxbi.tv.phone.Score
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.ui.Gutter
 import com.notdxbi.dxbi.tv.phone.ui.TitleArt
-import com.notdxbi.dxbi.tv.phone.ui.home.VeraLogoPick
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shortRuntime
 import com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withTimeoutOrNull
 
 private val paintWhite = ColorFilter.colorMatrix(ColorMatrix(veraPaintWhite))
 
@@ -96,7 +89,7 @@ internal fun VeraDetailHeroSection(
     heroFace: VeraHeroFace?,
     heroTopAspect: Float,
     artWorded: Boolean,
-    logo: String?,
+    logo: VeraPageLogo,
     onHeroBaseLoaded: (String) -> Unit,
     onHeroBaseError: (String) -> Unit,
     onHeroTopSuccess: (String, Float?) -> Unit,
@@ -188,21 +181,9 @@ internal fun VeraDetailHeroSection(
                 .graphicsLayer { alpha = detailsAlpha() },
             horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
         ) {
-            // A dark logo is made white (VeraTitleInk.kt); the title stands in words until that's settled
-            var ink by remember(title.type, title.id, logo) { mutableStateOf(logo?.let { VeraTitleInk.known(context, title, it) }) }
-            var darkInk by remember(title.type, title.id, logo) { mutableStateOf<android.graphics.Bitmap?>(null) }
-            LaunchedEffect(darkInk) {
-                val bitmap = darkInk ?: return@LaunchedEffect
-                if (logo == null || ink != null) return@LaunchedEffect
-                coroutineScope {
-                    val choosing = async { VeraTitleInk.choose(context, title, logo, bitmap) }
-                    ink = withTimeoutOrNull(VeraTitleInk.WAIT_MS) { choosing.await() } ?: VeraTitleInk.own(bitmap)
-                    // (one found later is kept for the next visit: a logo on screen doesn't change)
-                }
-            }
-            val logoUrl = if (ink?.look == VeraLogoLook.Written) null else ink?.url ?: logo
-            var logoLoaded by remember(title.type, title.id, logoUrl) { mutableStateOf(false) }
-            val logoReady = logoLoaded && (ink != null || darkInk == null)
+            // A dark logo is made white (VeraPageLogo.kt); the title stands in words until that's settled
+            val logoUrl = logo.url
+            val logoReady = logo.ready
             val logoRequest = remember(context, logoUrl) {
                 logoUrl?.let { ImageRequest.Builder(context).data(it).allowHardware(false).transformations(VeraLogoTrim).build() }
             }
@@ -213,18 +194,15 @@ internal fun VeraDetailHeroSection(
             ) {
                 if (artWorded) Box(Modifier.clearAndSetSemantics { contentDescription = title.name })
                 if (!artWorded && !logoReady) TitleArt(title.copy(logo = null), Modifier.fillMaxWidth(), logoTextSize, start = !centered)
-                if (!artWorded && logo != null && logoUrl != null) AsyncImage(
+                if (!artWorded && logoUrl != null) AsyncImage(
                     model = logoRequest,
                     contentDescription = if (logoReady) title.name else null,
                     contentScale = ContentScale.Fit,
                     alignment = logoAlign,
-                    colorFilter = if (ink?.look == VeraLogoLook.Painted) paintWhite else null,
+                    colorFilter = if (logo.painted) paintWhite else null,
                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (logoReady) 1f else 0f },
-                    onSuccess = { state ->
-                        if (ink == null) darkInk = (state.result.image as? BitmapImage)?.bitmap?.takeIf(VeraLogoPick::hasDarkInk)
-                        logoLoaded = true
-                    },
-                    onError = { if (ink?.url != null) ink = ink?.withoutWhite() else onLogoError(logo) },
+                    onSuccess = { state -> logo.onLoaded(logoUrl, (state.result.image as? BitmapImage)?.bitmap) },
+                    onError = { state -> if (!logo.onFailed(context, state.result.throwable)) onLogoError(logoUrl) },
                 )
             }
             Spacer(Modifier.height(if (centered) VeraSpace.md else VeraSpace.sm))

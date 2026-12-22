@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.phone.ui.detail
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.core.graphics.scale
 import coil3.SingletonImageLoader
 import coil3.request.CachePolicy
@@ -31,7 +32,12 @@ internal object VeraTitleInk {
     /** How long the page waits for a white logo before the logo itself decides */
     const val WAIT_MS = 1_200L
 
-    private val known = java.util.concurrent.ConcurrentHashMap<String, VeraLogoChoice>()
+    /** How long a choice made without seeing every logo stands (no TMDB answer, a picture that didn't load) */
+    private const val PASSING_MS = 10L * 60_000L
+
+    private class Known(val choice: VeraLogoChoice, val until: Long)
+
+    private val known = java.util.concurrent.ConcurrentHashMap<String, Known>()
     @Volatile private var file: SharedPreferences? = null
     @Volatile private var wipe = false
     @Volatile private var generation = 0
@@ -55,13 +61,24 @@ internal object VeraTitleInk {
     /** What was decided for [logo] before; null for one that wasn't, or that isn't dark */
     fun known(context: Context, t: Title, logo: String): VeraLogoChoice? {
         val k = key(t, logo)
-        known[k]?.let { return it }
+        known[k]?.let { if (SystemClock.elapsedRealtime() < it.until) return it.choice }
         val raw = runCatching { file(context).getString(k, null) }.getOrNull()
-        return VeraLogoChoice.read(raw, System.currentTimeMillis(), TTL_MS)?.also { known[k] = it }
+        return VeraLogoChoice.read(raw, System.currentTimeMillis(), TTL_MS)?.also { known[k] = Known(it, Long.MAX_VALUE) }
+    }
+
+    private fun pass(k: String, choice: VeraLogoChoice) {
+        known[k] = Known(choice, SystemClock.elapsedRealtime() + PASSING_MS)
+    }
+
+    /** The white logo decided for [logo] is gone from TMDB: forgotten, so a later visit looks again */
+    fun gone(context: Context, t: Title, logo: String, instead: VeraLogoChoice) {
+        val k = key(t, logo)
+        pass(k, instead)
+        runCatching { file(context).edit().remove(k).apply() }
     }
 
     private fun save(context: Context, k: String, choice: VeraLogoChoice) {
-        known[k] = choice
+        known[k] = Known(choice, Long.MAX_VALUE)
         runCatching {
             val f = file(context)
             val e = f.edit().putString(k, choice.saved(System.currentTimeMillis()))
@@ -91,13 +108,22 @@ internal object VeraTitleInk {
         } catch (_: Exception) {
             emptyList()
         }
-        val inks = coroutineScope {
-            others.map { u -> async { VeraLogoPick.bitmap(context, u, 320)?.let(::measure) } }.awaitAll()
+        // (two at a time, best first, and no more once a white one is found)
+        var white: String? = null
+        var missed = others.isEmpty()
+        for (pair in others.chunked(2)) {
+            val inks = coroutineScope {
+                pair.map { u -> async { VeraLogoPick.bitmap(context, u, 320)?.let(::measure) } }.awaitAll()
+            }
+            if (inks.any { it == null }) missed = true
+            white = pair.indices.firstOrNull { inks[it]?.white == true }?.let { veraFullLogo(pair[it]) }
+            if (white != null) break
         }
-        val white = others.indices.firstOrNull { inks[it]?.white == true }?.let { veraFullLogo(others[it]) }
         val choice = VeraLogoChoice.of(white, own.paints)
-        // (kept only when every logo TMDB has was seen: with no answer, the next visit asks again)
-        if (asked == generation && (white != null || (others.isNotEmpty() && inks.none { it == null }))) save(context, key(t, logo), choice)
+        // (kept for good only when every logo TMDB has was seen: else a later visit asks again)
+        if (asked == generation) {
+            if (white != null || !missed) save(context, key(t, logo), choice) else pass(key(t, logo), choice)
+        }
         choice
     }
 
