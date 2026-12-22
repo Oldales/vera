@@ -184,7 +184,32 @@ const VERA_FILTERED_DX_METHODS = Object.freeze([
   "phone.veraNewForYou",
   "phone.veraMoodRows",
   "phone.veraMoodSeeds",
+  "phone.statsV3",
+  "phone.statsHistory",
+  "phone.statsStory",
+  "phone.statsDecadeTitles",
 ]);
+
+/**
+ * The watch diary's methods on window.__dxbi.phone (vera/stats/api.js; shapes in vera/stats/contract.js). The names
+ * and the shapes are frozen. The answers are also in VERA_FILTERED_DX_METHODS; the edits
+ * answer { ok, reason? }.
+ */
+const STATS_DX_METHODS = Object.freeze({
+  answers: Object.freeze([
+    "phone.statsV3",
+    "phone.statsHistory",
+    "phone.statsStory",
+    "phone.statsDecadeTitles",
+  ]),
+  edits: Object.freeze([
+    "phone.statsDeleteLine",
+    "phone.statsSetOpinion",
+    "phone.statsHide",
+    "phone.statsDeleteAll",
+    "phone.statsRemoveImport",
+  ]),
+});
 
 /**
  * Plugin and engine APIs on window.__dxbi / window.__dxbi.phone / window.__dxbiEngine
@@ -221,6 +246,7 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
     "quickPlayNext",
     "streamHints",
     "findStream",
+    "veraAdultMarkedOf",
   ]),
   nextUp: Object.freeze([
     "veraUpNext",
@@ -244,6 +270,9 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
   diagnostics: Object.freeze([
     "note",
     "statsPlayed",
+    "diaryStart",
+    "diaryProgress",
+    "diaryClose",
     "settings",
     "openTrailer",
     "titleColourOf",
@@ -756,6 +785,13 @@ function createAddonRetry({ core, barrier, settledOf, recheck, onEmpty, setTimeo
 // Owns native->JS RPC dispatch, debounced Stremio model watching, Kids/addon side channels,
 // search/home/stream telemetry, direct resume orchestration, and foreground resumeSync.
 
+// An answer with more than one list of titles: each goes through keep(), the rest stays as it is.
+  const keepLists = async (r, keys, keep) => {
+    if (!r) return r;
+    const lists = await Promise.all(keys.map(async (key) => (Array.isArray(r[key]) ? [[key, await keep(r[key])]] : [])));
+    return Object.assign({}, r, Object.fromEntries(lists.flat()));
+  };
+
 // The plugin lists the app asks for through `dx`, filtered by Kids/hidden title rules.
   const VERA_LISTS = {
     "phone.billboard": (r, keep) => keep(r),
@@ -769,6 +805,11 @@ function createAddonRetry({ core, barrier, settledOf, recheck, onEmpty, setTimeo
     "phone.veraNewForYou": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
     "phone.veraMoodRows": async (r, keep) => (r && Array.isArray(r.rows) ? Object.assign({}, r, { rows: (await Promise.all(r.rows.map(async (row) => Object.assign({}, row, { items: await keep(row.items || []) })))).filter((row) => row.items.length) }) : r),
     "phone.veraMoodSeeds": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
+    // Only arrays of titles (vera/stats/contract.js): a person or a genre has no title id, so keep() would drop every one
+    "phone.statsV3": (r, keep) => keepLists(r, ["topTitles", "liked", "dropped"], keep),
+    "phone.statsHistory": (r, keep) => keepLists(r, ["rows", "imported", "hidden"], keep),
+    "phone.statsStory": (r, keep) => keepLists(r, ["titles"], keep),
+    "phone.statsDecadeTitles": (r, keep) => keepLists(r, ["items", "seen"], keep),
   };
 
 function createEngineRpc({

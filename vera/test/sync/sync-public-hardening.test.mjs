@@ -7,7 +7,8 @@
 // - Endpoint-switch migration (epoch bump + stale in-flight rejection + reset since + dropped e.b bases + cleared Share cache + full resync)
 // - Public repo configuration (wrangler.toml, migrations, ci.yml, PRIVACY.md, SECURITY.md, VeraCrashLog, VeraOpTimes)
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
@@ -562,16 +563,31 @@ describe("Step 4: Public repo configuration, migrations, defaults & docs", () =>
     assert.match(pkg.scripts["deploy:public"], /wrangler d1 migrations apply DB --remote --env public && wrangler deploy --env public/);
 
     const schema = readFileSync(join(root, "tools/profile-sync/schema.sql"), "utf8").replace(/\r\n/g, "\n");
-    const migration = readFileSync(join(root, "tools/profile-sync/migrations/0001_initial.sql"), "utf8").replace(/\r\n/g, "\n");
-    assert.equal(migration, schema, "0001_initial.sql matches schema.sql");
+    const migrationsDir = join(root, "tools/profile-sync/migrations");
+    const migrations = readdirSync(migrationsDir).filter((name) => name.endsWith(".sql")).sort()
+      .map((name) => [name, readFileSync(join(migrationsDir, name), "utf8").replace(/\r\n/g, "\n")]);
+    assert.deepEqual(migrations.map(([name]) => name.slice(0, 5)), migrations.map((_, i) => `${String(i + 1).padStart(4, "0")}_`), "one file per number, no gap");
+    // Servers have already run 0001: D1 never runs it again, so a change to it would reach nobody
+    assert.equal(createHash("sha256").update(migrations[0][1]).digest("hex"), "10d29c5e9e58df487213a3f1e9f38ae2fa963836cbb74ccc3ede4e6dd080fe7f", "0001_initial.sql is frozen: add a new migration instead");
 
-    // Verify migration initializes a fresh SQLite DB cleanly
-    const freshDb = new DatabaseSync(":memory:");
-    freshDb.exec(migration);
-    const tables = freshDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => r.name);
-    for (const expected of ["entries", "account_activity", "share_offers", "share_links", "logs"]) {
-      assert.ok(tables.includes(expected), `migration creates table ${expected}`);
+    // A fresh server (every migration in order) ends up with the same tables, indexes and triggers as schema.sql
+    const made = (...scripts) => {
+      const db = new DatabaseSync(":memory:");
+      for (const sql of scripts) db.exec(sql);
+      return Object.fromEntries(db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all()
+        .map((r) => [`${r.type} ${r.name}`, r.sql && r.sql.replace(/\s+/g, " ")]));
+    };
+    const fresh = made(...migrations.map(([, sql]) => sql));
+    assert.deepEqual(fresh, made(schema), "the migrations together make schema.sql");
+    for (const expected of ["entries", "account_activity", "share_offers", "share_links", "logs", "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"]) {
+      assert.ok(fresh[`table ${expected}`], `migrations create table ${expected}`);
     }
+
+    // The diary's migration is vera/sync/diary.sql, and safe to apply again
+    const diary = migrations.find(([name]) => name === "0003_diary.sql")[1];
+    assert.equal(diary, readFileSync(join(root, "vera/sync/diary.sql"), "utf8").replace(/\r\n/g, "\n"), "0003_diary.sql matches vera/sync/diary.sql");
+    for (const [statement] of diary.matchAll(/^CREATE (?:TABLE|(?:UNIQUE )?INDEX)\b.*$/gm)) assert.match(statement, / IF NOT EXISTS /);
+    assert.deepEqual(made(...migrations.map(([, sql]) => sql), diary), fresh, "applying it twice changes nothing");
 
     const syncReadme = readFileSync(join(root, "tools/profile-sync/README.md"), "utf8");
     assert.doesNotMatch(syncReadme, /hashed in memory for 10 min/i);

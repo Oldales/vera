@@ -51,7 +51,7 @@ export const SHARED_SETTINGS_JSON = JSON.stringify(SHARED_SETTINGS);
 
 // Keys that clients three-way merge against `base` (and send `e.b` for since REV 151):
 // checked against `dxbi.plugin.js` by `vera/sync-modules.mjs`.
-export const SYNC_BASED_LITERAL = "/^(viewers|libraryOwners|kidsAllow|(hidden|veraMoods):[\\w-]{1,40})$/";
+export const SYNC_BASED_LITERAL = "/^(viewers|libraryOwners|kidsAllow|(hidden|veraMoods|statsHidden):[\\w-]{1,40})$/";
 
 // Subset of SYNC_BASED keys whose clients since REV 106/117 always recover via `keep()` even without
 // a local `base`, so the Worker can reject missing `e.b` via per-key `behind` without dropping edits

@@ -22,3 +22,13 @@
           series: x.series,
         };
       },
+      // Vera: the diary's answers and edits, one line each (vera/stats/api.js, on every target)
+      statsV3: (opts) => veraStats.statsV3(opts),
+      statsHistory: (opts) => veraStats.statsHistory(opts),
+      statsStory: (opts) => veraStats.statsStory(opts),
+      statsDecadeTitles: (opts) => veraStats.statsDecadeTitles(opts),
+      statsDeleteLine: (opts) => veraStats.statsDeleteLine(opts),
+      statsSetOpinion: (opts) => veraStats.statsSetOpinion(opts),
+      statsHide: (opts) => veraStats.statsHide(opts),
+      statsDeleteAll: () => veraStats.statsDeleteAll(),
+      statsRemoveImport: () => veraStats.statsRemoveImport(),

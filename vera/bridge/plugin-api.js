@@ -34,6 +34,10 @@
     closeParty: () => watchParty.closePanel(),
     findStream: (media, stillWanted, opts) => watchParty.findStream(media, stillWanted, opts),
     quickPlayNext: () => quickPlay.next(),
+    // Vera: the watch diary's input (vera/stats/recorder.js)
+    diaryStart: (session) => veraStats.diaryStart(session),
+    diaryProgress: (tick) => veraStats.diaryProgress(tick),
+    diaryClose: (end) => veraStats.diaryClose(end),
     ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "desktop" ? { // (phone and TV: dxbi-tv.js calls these)
     // Vera: how the phone's player closed (dxbi-tv.js): kept for next time, or forgotten (section 24)
     veraPlayed: (played, failed, opts) => { try { stats.flush(); } catch (_) { /* no stats here */ } return veraLast.closed(!!played, !!failed, opts); }, // (and the stats it counted go to the profile's other devices now: section 17b)

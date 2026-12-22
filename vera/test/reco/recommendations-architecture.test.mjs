@@ -222,7 +222,7 @@ test("reco: veraSearch's facade hands every recommendation call to its module, w
   const src = read("vera/search/index.js");
   const facade = [...src.matchAll(/^\s+(\w+)\(\.\.\.a\) \{ return (vera\w+)\.(\w+)\(\.\.\.a\); \},$/gm)].map((x) => ({ name: x[1], mod: x[2], method: x[3] }));
   assert.deepEqual(facade.map((f) => `${f.mod}.${f.name}`), [
-    "veraSignals.noteForYouSignal", "veraSignals.flushForYouSignals", "veraSignals.clearSignalShares", "veraSignals.forYouSignalsFor",
+    "veraSignals.noteForYouSignal", "veraSignals.setRatingListener", "veraSignals.flushForYouSignals", "veraSignals.clearSignalShares", "veraSignals.forYouSignalsFor",
     "veraSignals.activeDismissedIds", "veraSignals.activeLikedIds", "veraSignals.withoutDismissed",
     "veraRecs.forYou", "veraRecs.trimTmdbCache", "veraRecs.demoteCrossRow", "veraRecs.activeBillboardIds",
     "veraRecs.tasteSnapshot", "veraRecs.genres",

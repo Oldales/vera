@@ -129,3 +129,29 @@ _Avoid_: Subscription, Invite
 **Problem Log**:
 A redacted, Account-scoped diagnostic stream of automatic errors, crash records, hourly operation timings, and user-submitted reports.
 _Avoid_: Error log, Telemetry dump
+
+### Watch Stats
+
+**Diary**:
+A Viewer's record of what they watched, one Line per viewing session, kept on the device and, with cloud sync on, on the sync service.
+_Avoid_: Watch history, Log
+
+**Line**:
+One entry of the Diary: a single viewing session of a movie or episode, or an entry that only carries an Opinion.
+_Avoid_: Row, Record, Event
+
+**Opinion**:
+The like or dislike a Viewer had for a Title at one watch, kept on that Line and on the Title's own entry, which stays when the Line is deleted; the Title's current rating is the newest one.
+_Avoid_: Rating, Score, Vote
+
+**Estimated**:
+A Line made from the library or from old watch stats instead of a recorded session, labelled as such wherever it is shown.
+_Avoid_: Imported, Guessed
+
+**Dropped**:
+A movie never finished and not resumed within a week, or a show with no Line for 30 days and an unwatched episode that has been out for at least 30 days.
+_Avoid_: Abandoned, Unwatched
+
+**Hide from stats**:
+A Viewer's choice to leave a Title out of their stats, future Lines included, without deleting its Lines (`statsHidden`).
+_Avoid_: Delete, Hide title

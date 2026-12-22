@@ -13,6 +13,8 @@ handoffs that act on its answer (`Stremio.kt` / `Stremio.swift` phone.play, `Ver
 * With 18+ off, only a clean title's unmarked stream is ever allowed: an unknown title is
   `unavailable` (look it up first), never allowed.
 * A denial (`deny`) and a lookup failure (`unavailable`) are different answers, and neither plays.
+* A watch diary line (`vera/stats/`) leaves the device only when its title is known clean and no stream it was watched
+  on is marked; with 18+ off the others are kept and hidden (Section 8).
 -/
 
 namespace AdultSafety
@@ -442,5 +444,187 @@ example : playAnswer adultOn adultOff .adult false "l" = .denied .deny := by dec
 example : nativeLink (allowAdult adultOff) "l" (playAnswer adultOn adultOff .adult false "l") = none := by decide
 -- (5) a different viewer: never played.
 example : playAnswer adultOn other .clean false "l" = .denied .unavailable := by decide
+
+/-! ## Section 8: the watch diary. A line leaves the device only when its title's full details say clean and none of
+the streams it was watched on carries a marker. A line takes a new stream at every retry or change of quality, so it
+keeps one check for each. -/
+
+/-- A title's full details: what `veraAdultTitleClass` reads, and the words of its names (the marker's exceptions:
+xXx, Stepmom). -/
+structure FullMeta where
+  info : MetaInfo
+  name : List Nat
+  deriving DecidableEq, Repr
+
+/-- `veraStreamAdultMarked(stream, meta)`: a marker word that isn't in the title's own name. `mk` is the picker's list
+of markers. -/
+def streamMarked (mk : Nat → Bool) (text : List Nat) (m : FullMeta) : Bool :=
+  text.any fun w => mk w && !m.name.contains w
+
+/-- What a line keeps of one stream: the answer, when the title's details were there; else the start of its text
+(`classPending`), and whether the text went on. -/
+inductive StreamCheck where
+  | known (marked : Bool)
+  | pending (stub : List Nat) (cut : Bool)
+  deriving DecidableEq, Repr
+
+def noteStream (mk : Nat → Bool) (room : Nat) (text : List Nat) : Option FullMeta → StreamCheck
+  | some m => .known (streamMarked mk text m)
+  | none => .pending (text.take room) (decide (room < text.length))
+
+/-- The marker's answer once the title's details are there. `none`: the text was cut, so what is left can't clear it. -/
+def answered (mk : Nat → Bool) (m : FullMeta) : StreamCheck → Option Bool
+  | .known b => some b
+  | .pending stub cut => if streamMarked mk stub m then some true else if cut then none else some false
+
+/-- A line's class. No full details (a player stub, a bare library item): `legacy`, whatever name it has. -/
+def lineClass (mk : Nat → Bool) (checks : List StreamCheck) : Option FullMeta → Stored
+  | none => .legacy
+  | some m =>
+    if checks.any fun c => answered mk m c == some true then storedAtSave (titleClass m.info) true
+    else if checks.any fun c => answered mk m c == none then
+      (if titleClass m.info == .adult then .adult else .legacy)
+    else storedAtSave (titleClass m.info) false
+
+/-- What the device sends, and what the Worker takes. -/
+def leaves (s : Stored) : Bool := s == .clean
+
+/-- The answer kept for a stream never clears one that is marked, whether the details were there then or came later. -/
+theorem kept_check_never_clears (mk : Nat → Bool) (room : Nat) (text : List Nat) (m : FullMeta) (then_ : Option FullMeta)
+    (ht : then_ = none ∨ then_ = some m) (h : streamMarked mk text m = true) :
+    answered mk m (noteStream mk room text then_) ≠ some false := by
+  rcases ht with rfl | rfl
+  · simp only [noteStream, answered]
+    split
+    · simp
+    · split
+      · simp
+      · rename_i h1 h2
+        have : text.take room = text := List.take_of_length_le (by simpa using h2)
+        rw [this] at h1
+        exact absurd h h1
+  · simp [noteStream, answered, h]
+
+/-- A line leaves the device only when its title is known clean and every stream it played, read whole, is unmarked. -/
+theorem only_clean_leaves (mk : Nat → Bool) (room : Nat) (streams : List (List Nat × Option FullMeta))
+    (now : Option FullMeta) (ht : ∀ s ∈ streams, ∀ m, now = some m → s.2 = none ∨ s.2 = some m)
+    (h : leaves (lineClass mk (streams.map fun s => noteStream mk room s.1 s.2) now) = true) :
+    ∃ m, now = some m ∧ titleClass m.info = .clean ∧ ∀ s ∈ streams, streamMarked mk s.1 m = false := by
+  cases now with
+  | none => simp [leaves, lineClass] at h
+  | some m =>
+    simp only [leaves, beq_iff_eq, lineClass] at h
+    split at h
+    · exact absurd (stored_clean_was_clean _ _ h).2 (by simp)
+    · split at h
+      · split at h <;> simp at h
+      · rename_i h1 h2
+        refine ⟨m, rfl, (stored_clean_was_clean _ _ h).1, fun s hs => ?_⟩
+        cases hm : streamMarked mk s.1 m with
+        | false => rfl
+        | true =>
+          have hk := kept_check_never_clears mk room s.1 m s.2 (ht s hs m rfl) hm
+          simp only [List.any_map, List.any_eq_true, not_exists, not_and, Function.comp, beq_iff_eq] at h1 h2
+          have a := h1 s hs
+          have b := h2 s hs
+          cases hc : answered mk m (noteStream mk room s.1 s.2) with
+          | none => exact absurd hc b
+          | some x => cases x <;> simp_all
+
+/-- One marked stream is enough: no later check, stream or retry makes the line clean. -/
+theorem marked_line_never_clean (mk : Nat → Bool) (room : Nat) (streams : List (List Nat × Option FullMeta))
+    (now : Option FullMeta) (ht : ∀ s ∈ streams, ∀ m, now = some m → s.2 = none ∨ s.2 = some m)
+    (s : List Nat × Option FullMeta) (hs : s ∈ streams) (hm : ∀ m, now = some m → streamMarked mk s.1 m = true) :
+    lineClass mk (streams.map fun s => noteStream mk room s.1 s.2) now ≠ .clean := by
+  intro h
+  obtain ⟨m, hn, _, hall⟩ := only_clean_leaves mk room streams now ht (by simp [leaves, h])
+  exact absurd (hall s hs) (by simp [hm m hn])
+
+/-- A pending line whose text was kept whole gets the class it would have had with the details there at the start. -/
+theorem late_details_same_class (mk : Nat → Bool) (room : Nat) (texts : List (List Nat)) (m : FullMeta)
+    (hw : ∀ t ∈ texts, t.length ≤ room) :
+    lineClass mk (texts.map fun t => noteStream mk room t none) (some m) =
+      lineClass mk (texts.map fun t => noteStream mk room t (some m)) (some m) := by
+  have : ∀ t ∈ texts, answered mk m (noteStream mk room t none) = answered mk m (noteStream mk room t (some m)) := by
+    intro t ht
+    have e := hw t ht
+    simp only [noteStream, answered, List.take_of_length_le e]
+    have : ¬ room < t.length := by omega
+    cases streamMarked mk t m <;> simp [this]
+  have key : ∀ x : Option Bool, (texts.map fun t => noteStream mk room t none).any (fun c => answered mk m c == x) =
+      (texts.map fun t => noteStream mk room t (some m)).any (fun c => answered mk m c == x) := by
+    intro x
+    simp only [List.any_map]
+    rw [Bool.eq_iff_iff]
+    simp only [List.any_eq_true, Function.comp]
+    constructor <;> rintro ⟨t, ht, hx⟩ <;> refine ⟨t, ht, ?_⟩
+    · rw [← this t ht]; exact hx
+    · rw [this t ht]; exact hx
+  simp only [lineClass, key]
+
+/-- An opinion with no watch behind it has its title's class: an adult or unknown title's stays on the device. -/
+theorem opinion_has_its_titles_class (mk : Nat → Bool) (now : Option FullMeta) :
+    leaves (lineClass mk [] now) = true ↔ ∃ m, now = some m ∧ titleClass m.info = .clean := by
+  cases now with
+  | none => simp [leaves, lineClass]
+  | some m => cases h : titleClass m.info <;> simp [leaves, lineClass, storedAtSave, h]
+
+/-- The marker words of the examples. -/
+def isMark (w : Nat) : Bool := w == 18
+def cleanFilm : FullMeta := { info := { marked := false, hasName := true, hasNonEmptyGenre := true }, name := [1, 2] }
+def namedLikeOne : FullMeta := { cleanFilm with name := [18] }
+
+-- the title's own name is no marker, once its details are there to say so
+example : lineClass isMark [noteStream isMark 5 [18, 4] none] none = .legacy := by decide
+example : lineClass isMark [noteStream isMark 5 [18, 4] none] (some namedLikeOne) = .clean := by decide
+example : lineClass isMark [noteStream isMark 5 [18, 4] none] (some cleanFilm) = .adult := by decide
+
+/-- The marker comes after the part that was kept. Checking the kept part alone, the line would pass as clean; knowing
+    it was cut, it stays on the device. -/
+theorem cut_stub_hides_a_marker :
+    streamMarked isMark ([1, 2, 3, 4, 5, 18].take 5) cleanFilm = false ∧
+    lineClass isMark [noteStream isMark 5 [1, 2, 3, 4, 5, 18] none] (some cleanFilm) = .legacy := by decide
+
+/-- A line begun on a marked stream and continued on a clean one: the newest stream alone would clear it. -/
+theorem newest_stream_alone_clears :
+    let checks := [[1, 18], [1, 2]].map fun t => noteStream isMark 5 t (some cleanFilm)
+    lineClass isMark (checks.drop 1) (some cleanFilm) = .clean ∧ lineClass isMark checks (some cleanFilm) = .adult := by
+  decide
+
+/-- One sync of a line. One that went up clean and has since met a marked stream, or whose title is now known to be
+    adult, is taken off the server again. (The device keeps it under a new id: its own tombstone comes back to it.) -/
+def syncLine (server : List Nat) (id : Nat) (s : Stored) : List Nat :=
+  if leaves s then (if server.contains id then server else id :: server) else server.filter (· != id)
+
+theorem server_has_only_clean (server : List Nat) (id : Nat) (s : Stored) : id ∈ syncLine server id s ↔ s = .clean := by
+  cases s
+  · simp [syncLine, leaves]
+  · simp only [syncLine, leaves, beq_self_eq_true, ite_true, iff_true]
+    split
+    · rename_i h; simpa using h
+    · simp
+  · simp [syncLine, leaves]
+
+theorem sync_leaves_other_lines (server : List Nat) (id other : Nat) (s : Stored) (h : other ≠ id) :
+    other ∈ syncLine server id s ↔ other ∈ server := by
+  unfold syncLine
+  split
+  · split <;> simp [h]
+  · simp [h]
+
+/-- The lines a viewer's stats and History are made from. Nothing is deleted. -/
+def diaryShown {α : Type} (v : Viewer) (lines : List (α × Stored)) : List (α × Stored) :=
+  lines.filter fun l => allowAdult v || l.2 == .clean
+
+/-- With 18+ off, or for a kids profile whatever its opt-in says, only clean lines show. -/
+theorem off_hides_the_rest {α : Type} (v : Viewer) (h : v.kids = true ∨ v.optIn = false) (lines : List (α × Stored))
+    (l : α × Stored) : l ∈ diaryShown v lines ↔ l ∈ lines ∧ l.2 = .clean := by
+  have : allowAdult v = false := by rcases h with h | h <;> simp [allowAdult, h]
+  simp [diaryShown, this]
+
+/-- Turning 18+ back on shows every line again. -/
+theorem back_on_shows_all {α : Type} (v : Viewer) (hk : v.kids = false) (lines : List (α × Stored)) :
+    diaryShown { v with optIn := true } lines = lines := by
+  simp [diaryShown, allowAdult, hk]
 
 end AdultSafety

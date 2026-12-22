@@ -49,12 +49,12 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.protocol !== "https:") return reply(request, 426, { error: "Sync requires HTTPS." });
-    if (url.pathname !== "/sync" && url.pathname !== "/log" && url.pathname !== "/share") return reply(request, 404, { error: "not found" });
+    if (url.pathname !== "/sync" && url.pathname !== "/log" && url.pathname !== "/share" && url.pathname !== veraDiaryContract.PATH) return reply(request, 404, { error: "not found" });
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: headers(request) });
     if (request.method !== "POST") return reply(request, 405, { error: "POST only" });
     if (!env.DB || typeof env.IP_LIMIT?.limit !== "function" || typeof env.ACCOUNT_LIMIT?.limit !== "function")
       return reply(request, 503, { error: "Sync security bindings are missing." });
-    const limitPrefix = url.pathname === "/log" ? "log:" : url.pathname === "/share" ? "share:" : "";
+    const limitPrefix = url.pathname === "/log" ? "log:" : url.pathname === "/share" ? "share:" : url.pathname === veraDiaryContract.PATH ? "diary:" : "";
     const clientIp = normalizeRateLimitIp(request.headers.get("CF-Connecting-IP"), "unknown");
     try {
       if (!(await env.IP_LIMIT.limit({ key: limitPrefix + clientIp })).success)
@@ -74,6 +74,7 @@ export default {
     } catch { return reply(request, 503, { error: "Sync protection is unavailable." }); }
     if (url.pathname === "/log") return keepLogs(request, env, account);
     if (url.pathname === "/share") return share(request, env, account, user.email);
+    if (url.pathname === veraDiaryContract.PATH) return keepDiary(request, env, account);
     const parsed = await bodyOf(request);
     if (parsed.status) return reply(request, parsed.status, { error: parsed.status === 413 ? "Too much at once." : "That isn't a Vera sync." });
     const body = parsed.body, now = Date.now();
