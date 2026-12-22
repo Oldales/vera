@@ -190,8 +190,8 @@ const VERA_FILTERED_DX_METHODS = Object.freeze([
 ]);
 
 /**
- * The watch diary's methods on window.__dxbi.phone (vera/stats/api.js; shapes in vera/stats/contract.js, drafts until
- * the pages are designed). The names are frozen. The answers that are lists of titles are also in
+ * The watch diary's methods on window.__dxbi.phone (vera/stats/api.js; shapes in vera/stats/contract.js). The names
+ * and the shapes are frozen. The answers that are lists of titles are also in
  * VERA_FILTERED_DX_METHODS; the edits answer { ok, reason? }.
  */
 const STATS_DX_METHODS = Object.freeze({
@@ -784,6 +784,13 @@ function createAddonRetry({ core, barrier, settledOf, recheck, onEmpty, setTimeo
 // Owns native->JS RPC dispatch, debounced Stremio model watching, Kids/addon side channels,
 // search/home/stream telemetry, direct resume orchestration, and foreground resumeSync.
 
+// An answer with more than one list of titles: each goes through keep(), the rest stays as it is.
+  const keepLists = async (r, keys, keep) => {
+    if (!r) return r;
+    const lists = await Promise.all(keys.map(async (key) => (Array.isArray(r[key]) ? [[key, await keep(r[key])]] : [])));
+    return Object.assign({}, r, Object.fromEntries(lists.flat()));
+  };
+
 // The plugin lists the app asks for through `dx`, filtered by Kids/hidden title rules.
   const VERA_LISTS = {
     "phone.billboard": (r, keep) => keep(r),
@@ -797,16 +804,10 @@ function createAddonRetry({ core, barrier, settledOf, recheck, onEmpty, setTimeo
     "phone.veraNewForYou": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
     "phone.veraMoodRows": async (r, keep) => (r && Array.isArray(r.rows) ? Object.assign({}, r, { rows: (await Promise.all(r.rows.map(async (row) => Object.assign({}, row, { items: await keep(row.items || []) })))).filter((row) => row.items.length) }) : r),
     "phone.veraMoodSeeds": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
-    // Drafts until the stats pages are designed. Only arrays of titles: a person or a genre has no title id, so keep()
-    // would drop every one
-    "phone.statsV3": async (r, keep) => {
-      if (!r) return r;
-      const out = Object.assign({}, r);
-      for (const key of ["topTitles", "liked", "dropped"]) if (Array.isArray(r[key])) out[key] = await keep(r[key]);
-      return out;
-    },
-    "phone.statsHistory": async (r, keep) => (r && Array.isArray(r.rows) ? Object.assign({}, r, { rows: await keep(r.rows) }) : r),
-    "phone.statsDecadeTitles": async (r, keep) => (r && Array.isArray(r.items) ? Object.assign({}, r, { items: await keep(r.items) }) : r),
+    // Only arrays of titles (vera/stats/contract.js): a person or a genre has no title id, so keep() would drop every one
+    "phone.statsV3": (r, keep) => keepLists(r, ["topTitles", "liked", "dropped"], keep),
+    "phone.statsHistory": (r, keep) => keepLists(r, ["rows", "imported", "hidden"], keep),
+    "phone.statsDecadeTitles": (r, keep) => keepLists(r, ["items", "seen"], keep),
   };
 
 function createEngineRpc({

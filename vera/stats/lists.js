@@ -2,9 +2,10 @@
 // screen instead. STUB: Stream L writes it.
 //
 // createStatsLists(host, parts)
-//   decadeTitles(decade, seen: Set<titleId>) -> Promise<{ items }>       from the catalog Worker
-//   genreLink(genre) -> { type, genre } | null                           what Browse opens with
-// items: [{ id, type, name, year }], not yet filtered for the viewer: vera/stats/api.js does that on every target.
+//   decadeTitles(decade, seen: Set<titleId>) -> Promise<{ items } | null>     from the catalog Worker; null: it failed
+//   genreLink(genre) -> { type, genre } | null                                what Browse opens with (genres' browse)
+// items: [{ id, type, name, year }], best rated first, none of seen, not yet filtered for the viewer: vera/stats/api.js does
+// that on every target.
 export function createStatsLists(_host, _parts) {
   return {
     async decadeTitles(_decade, _seen) { return { items: [] }; },

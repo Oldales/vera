@@ -9,7 +9,8 @@
 //     start never writes the marker. A bare library item has no class: "legacy" and classPending until a full meta says.
 //     It never writes over a row tombstone. The marker belongs to the viewer it ran for and doesn't move in a merge, so
 //     the kept viewer's own library is still imported.
-//   banner(viewer) -> Promise<{ titles } | null>      null: nothing imported, or removed
+//   imported(viewer) -> Promise<line[]>               the imported lines that no "vera" line covers: History's banner and
+//                                                     its list. []: nothing imported, or removed
 //   remove(viewer) -> Promise<boolean>                the estimated lines go; the marker stays
 //   legacyLines(viewer, days) -> line[]
 //     The old per-title totals (statsShare) as estimated lines, made while reading and never stored. Ids with a row
@@ -24,7 +25,7 @@
 export function createStatsImport(_host, _parts) {
   return {
     async importTitles() { return { added: 0, done: false }; },
-    async banner(_viewer) { return null; },
+    async imported(_viewer) { return []; },
     async remove(_viewer) { return false; },
     legacyLines(_viewer, _days) { return []; },
     tombsForLine(_line, _last) { return []; },

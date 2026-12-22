@@ -17,8 +17,8 @@ internal suspend fun StatsAsk.text(method: String, json: String, viewer: String?
 }
 
 /**
- * Vera: the Stats and History tabs' calls into vera/stats/api.js. The shapes are in vera/stats/contract.js, drafts until
- * the pages are designed; reading them belongs here, not in Stremio.kt. Stub: no screen calls these yet, the
+ * Vera: the Stats and History tabs' calls into vera/stats/api.js. The shapes are in vera/stats/contract.js, with
+ * what the approved mockup answers in vera/test/fixtures/stats-answers.json; reading them belongs here, not in Stremio.kt. Stub: no screen calls these yet, the
  * answers are null and the edits refuse with { ok: false, reason: "off" }.
  */
 internal class StatsBridge(private val ask: StatsAsk) {

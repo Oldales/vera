@@ -1948,15 +1948,79 @@ async function keepLogs(request, env, account) {
 // The first accepted start of a line is the one that counts. A start later than its sentAt shows a clock that was set back:
 // for an id with a deletedAt that session is refused (BEFORE_DELETE), unless the line has a serverStart, sent or accepted.
 //
-// BRIDGE ANSWERS (vera/stats/api.js, the same names on window.__dxbi.phone): DRAFTS until the mockups are approved.
-//   statsV3({ v: 3, year?, weekStart })   { v: 3, off?, year, years, watching, totals, chart, topTitles, liked, people,
-//                                           genres, decades, habits, dropped, imported?, quota }
-//   statsHistory({ page })                { off?, rows: [{ id, type, name, day, lines: [line] }], more }
-//   statsStory({ year })                  { year, ready, slides }
-//   statsDecadeTitles({ decade })         { items: [{ id, type, name, year }] }
-//   statsDeleteLine({ id }), statsSetOpinion({ id, type, kind }), statsHide({ id, hidden }), statsDeleteAll(),
-//   statsRemoveImport()                   { ok, reason? }
-// Only topTitles, liked, dropped, rows and items hold titles, so only those go through phone.veraKeep.
+// BRIDGE ANSWERS (vera/stats/api.js, the same names on window.__dxbi.phone). Frozen with the approved mockups; the expected
+// answers for their sample diary are vera/test/fixtures/stats-answers.json. null: it failed, and the page offers Try again.
+//   title    { id, type, name }: the title's id, the merged show's for a split series. A picture comes from the id
+//   day      "YYYY-MM-DD" on this device's clock, as a line's day. Times are ms, durations whole seconds
+//   count    how often a film was finished, or how many episodes of a show were: a second time counts again. 0: only its
+//            time is known (begun and not finished, or an old total)
+//   estimated: true    some of it is from before Vera, so the page says "about". Left out otherwise, as every "?" field
+//   order    equal ones in a list by "most seconds" go by name
+//   state    { off?, loading?, full? }, each only when true. off: Watch stats is off; what there is still comes along.
+//            loading: this device has nothing yet and its first pull isn't done. full: the server refused lines for space
+//
+//   statsV3({ v: 3, year?, weekStart })    year: a number, or "all"; without it this year. weekStart: 0 Sunday … 6
+//     { v: 3, ...state, year, years, since, story?, totals, chart, topTitles, liked, people, genres, decades, habits, dropped }
+//     years        this year, and every other one something was counted in, newest first. since: the first counted day, or ""
+//     story        the year whose December story is ready, on that year's page and on this year's
+//     totals       { seconds, estimatedSeconds?, films, episodes, streak?, longestStreak }. films and episodes: the counts of
+//                  topTitles added up. seconds has the days from before the cutover, so not the old totals ("legacy:")
+//                  once more. streak, in days, not on a finished year: up to today, or yesterday while today has nothing,
+//                  also over New Year. longestStreak: within the year, and never less than streak. A day counts from 60 s
+//     chart        { days: [{ day, seconds, before }] }, the last 30, oldest first; before: the same date a year earlier.
+//                  A finished year: { months: [12 numbers] }
+//     topTitles    [{ ...title, count, seconds, estimated? }], all of them, most seconds first. Everything below that is
+//                  only an id is in here, so the page takes its name from here and leaves out an id that isn't
+//     liked        [title], newest first: the last opinion given that year is a like. A title doesn't need a line for it
+//     people       { actors, directors }: [{ name, seconds, titles: [id], estimated? }], three each, those with the most
+//                  titles first, then most seconds. titles: most seconds first
+//     genres       [{ name, seconds, browse?: { type, genre } }], five, most seconds first. A title counts whole for each of
+//                  its genres. browse: what a tap opens
+//     decades      [{ decade: 1990, films }], oldest first. Films only, each once, finished or not
+//     habits       { hours: [24], weekdays: [7], binge?, again }, in seconds. weekdays starts at weekStart. A line's hours are
+//                  the ones it played in, its weekday is its day's
+//       binge      { id, day, episodes, seconds }: the longest run of 3 or more episodes of one show on one day with less
+//                  than 30 minutes between them; of equal ones the first
+//       again      [id]: films finished more than once, the last time in this year, in the order of that last time
+//     dropped      [{ ...title, last, seconds }] for a film, [{ ...title, last, watched, aired }] for a show, newest first, in
+//                  the year of its last line. seconds: of that line
+//     Estimates count in "all" only, and there in totals, topTitles, people, genres and decades. Never in a year, the chart,
+//     a streak or habits.
+//   statsHistory({ before? })              before: next of the answer above it. HISTORY_ROWS rows at a time
+//     { ...state, rows, days, next }, and without before also { watches, since, imported, hidden }
+//     rows         [{ ...title, day, seconds, opinion?, rating, lines }], one per title and day, newest day first, in a day the
+//                  one with the latest start first. A row is its day and id: the page puts it in place of one it has
+//       opinion    the newest one given on these lines: the thumb. rating: the title's own now, "like", "dislike" or "";
+//                  null: it can't have one here (a Kids viewer, or an id that isn't "tt…"), and then there's no opinion
+//       lines      [{ id, season, episode, start, end, seconds, finished }], oldest first; season and episode null for a film
+//     days         { day: seconds } for the days in rows, the whole day, also when its rows go on in the next answer
+//     next         "" when there is no more. Only this file's callers read it as anything but a text to hand back
+//     watches      how many lines Delete all would delete: every one with a start, also what the filters leave out
+//     imported     [{ ...title, count, seconds }], the titles from before Vera that count, most seconds first. []: no banner
+//     hidden       [title], the ids in statsHidden, by name. name "" when nothing here knows it
+//   statsStory({ year })
+//     { year, ready, titles, slides }      ready: STORY_MIN_WATCHES lines that year, and today from STORY_FROM to STORY_TO.
+//     titles       [title], each one the slides name by id. Not ready: both lists are empty
+//     slides       in this order; one with nothing to say is left out. Lists of ids are cut at the number given here
+//       { kind: "cover", titles: 16 }                                    the top titles
+//       { kind: "total", seconds, films, episodes, days: { day: seconds } }
+//       { kind: "top", titles: [{ id, count, seconds }] }                five
+//       { kind: "people", actor?, director? }                            each { name, seconds, count, titles: 5 }
+//       { kind: "decade", decade, films, titles: 8, decades }            the one with the most films, the newest of equals
+//       { kind: "binge", id, day, start, end, seconds, episodes: [{ season, episode }] }
+//       { kind: "streak", days: [{ day, seconds }], titles: [id] }       3 days or more, all in that year
+//       { kind: "liked", count, titles: 16, genre?: { name, count } }    genre: the one most of them have
+//       { kind: "changed", id, opinions: [{ day, opinion }] }            like and dislike of one title, oldest first, the
+//                                                                        last in that year. Of more titles the latest change
+//       { kind: "closing", seconds, titles: 5, actor?, director?, binge? }   names, and the number of episodes
+//   statsDecadeTitles({ decade })
+//     { items, seen }                      items: [{ ...title, year }], not seen yet, best rated first. seen: [title],
+//                                          that decade's films in "all", most seconds first
+//   statsDeleteLine({ ids })               lines, all or none. The page asks when its Undo has gone
+//   statsSetOpinion({ id, type, name, kind }), statsHide({ id, type, name, hidden }), statsDeleteAll(), statsRemoveImport()
+//     { ok, reason? }                      reason: "off" (nothing here can do it), "full" (HIDDEN_TITLES), "failed"
+// Titles are only ever in topTitles, liked, dropped, rows, imported, hidden, items and seen, so those are what phone.veraKeep
+// judges (VERA_LISTS). The story isn't in there: vera/stats/api.js filters it, as it does all the others on every target.
 const veraDiaryContract = (() => {
   const NUMBERS = Object.freeze({
     LINE_BYTES: 700,                      // as lineBytes counts

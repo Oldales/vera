@@ -17,7 +17,7 @@ import { createDiarySync } from "./sync.js";
 // Every module gets the same (host, parts): host is the plugin's globals (STATS_WIRING in manifest.mjs), parts the other
 // modules, filled in before any of them is called. So a module may use parts.x in a method, never while it is created.
 //
-// Answers are null until they are written, which the pages read as "nothing to show". Their shapes are in contract.js.
+// Answers are null until they are written, which the pages read as "didn't load". Their shapes are in contract.js.
 // Every method that answers titles filters them for the current viewer itself (restrict.verdict; null is "no" for a
 // Kids viewer), because TV2 and Windows never pass through VERA_LISTS.
 export function createVeraStats(host) {
@@ -43,7 +43,7 @@ export function createVeraStats(host) {
     async statsStory(_options) { return null; },
     async statsDecadeTitles(_options) { return null; },
     // Edits, all for the current viewer: { ok, reason? }
-    async statsDeleteLine(_line) { return off(); },
+    async statsDeleteLine(_lines) { return off(); },
     async statsSetOpinion(_change) { return off(); },
     async statsHide(_change) { return off(); },
     async statsDeleteAll() { return off(); }, // store.deleteAll, then the old stats (PLAN, item 15)

@@ -190,8 +190,8 @@ const VERA_FILTERED_DX_METHODS = Object.freeze([
 ]);
 
 /**
- * The watch diary's methods on window.__dxbi.phone (vera/stats/api.js; shapes in vera/stats/contract.js, drafts until
- * the pages are designed). The names are frozen. The answers that are lists of titles are also in
+ * The watch diary's methods on window.__dxbi.phone (vera/stats/api.js; shapes in vera/stats/contract.js). The names
+ * and the shapes are frozen. The answers that are lists of titles are also in
  * VERA_FILTERED_DX_METHODS; the edits answer { ok, reason? }.
  */
 const STATS_DX_METHODS = Object.freeze({

@@ -1,9 +1,11 @@
 // The History tab: lines grouped by title and day, newest first. Pure. STUB: Stream C writes it.
 //
 // createStatsHistory(host, parts)
-//   build(input, { page }) -> { rows, more } | null     HISTORY_ROWS a page; input as in vera/stats/summary.js
-//     rows: [{ id, type, name, day, lines }]            DRAFT until the mockups are approved. id is the title's id (the
-//     merged show's for a split series), so phone.veraKeep can judge the row; each line keeps its own id for edits.
+//   build(input, { before }) -> { rows, days, next } | null     HISTORY_ROWS at a time; input as in vera/stats/summary.js,
+//                                                               and ratings: false for a viewer who can't have any
+//     As statsHistory in contract.js; vera/stats/api.js adds the rest. next names the last row's place (its day, latest
+//     start and id), not a number of rows, so a line that comes in or goes in between moves nothing. A row's id is the
+//     title's (the merged show's for a split series), so phone.veraKeep can judge it; each line keeps its own for edits.
 export function createStatsHistory(_host, _parts) {
   return {
     build(_input, _options) { return null; },
