@@ -123,4 +123,14 @@ test("renderReleaseNotes escapes untrusted HTML/XSS while rendering headings, li
     );
 
     assert.equal(renderReleaseNotes(""), "<p>No release notes available.</p>");
+
+    const titled = renderReleaseNotes("- **Smarter subtitles** — Works for **foreign** <audio>.");
+    assert.equal(
+        titled,
+        [
+            "<ul>",
+            '<li class="vera-note-item"><div class="vera-note-title">Smarter subtitles</div><div class="vera-note-body">Works for <strong>foreign</strong> &lt;audio&gt;.</div></li>',
+            "</ul>",
+        ].join("\n"),
+    );
 });

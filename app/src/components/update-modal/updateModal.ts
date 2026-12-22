@@ -57,7 +57,14 @@ export function renderReleaseNotes(releaseNotes: string): string {
                 out.push("<ul>");
                 inList = true;
             }
-            out.push(`<li>${formatInline(escapeHtml(item[1]))}</li>`);
+            const titled = /^\*\*([^*]+)\*\*\s*(?:[—–:]|--)\s*(.+)$/.exec(item[1].trim());
+            const title = titled ? titled[1].trim() : "";
+            const body = titled ? titled[2].trim() : "";
+            if (title && body) {
+                out.push(`<li class="vera-note-item"><div class="vera-note-title">${escapeHtml(title)}</div><div class="vera-note-body">${formatInline(escapeHtml(body))}</div></li>`);
+            } else {
+                out.push(`<li>${formatInline(escapeHtml(item[1]))}</li>`);
+            }
             continue;
         }
         closeList();

@@ -226,6 +226,23 @@ describe("What's new on Windows: the sheet", () => {
         }
     });
 
+    test("renders titled bullets as scannable title-and-body items while escaping HTML", async () => {
+        const { sheet, look, modal } = page({
+            version: "2.38.624",
+            notes: "- **Smarter subtitles** — Turn on for **foreign** <audio>.\n- **Saved indicator**: Shows **Saved** under the box.",
+        });
+        sheet.start();
+        await look(2);
+        assert.ok(
+            modal().innerHTML.includes(
+                '<ul class="dxe-news is-items">' +
+                '<li class="dxe-news-item"><div class="dxe-news-title">Smarter subtitles</div><div class="dxe-news-body">Turn on for <b>foreign</b> &lt;audio&gt;.</div></li>' +
+                '<li class="dxe-news-item"><div class="dxe-news-title">Saved indicator</div><div class="dxe-news-body">Shows <b>Saved</b> under the box.</div></li>' +
+                "</ul>",
+            ),
+        );
+    });
+
     test("nothing due draws nothing", async () => {
         const { doc, sheet, now } = page(null);
         await sheet.start();

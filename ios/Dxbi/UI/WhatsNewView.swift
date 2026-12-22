@@ -69,11 +69,23 @@ struct WhatsNewView: View {
                 .padding(.top, 32)
                 .padding(.bottom, 16)
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     ForEach(Array(news.lines.enumerated()), id: \.offset) { _, line in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text("•").foregroundStyle(Dx.muted).accessibilityHidden(true)
-                            Text(styled(line)).fixedSize(horizontal: false, vertical: true)
+                        if let item = WhatsNew.splitItem(line) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(styled(item.body))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else {
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Text("•").foregroundStyle(Dx.muted).accessibilityHidden(true)
+                                Text(styled(line)).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                 }

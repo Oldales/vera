@@ -141,7 +141,7 @@ struct RootView: View {
             Button("Not Now", role: .cancel) {}
         } message: { release in
             if let notes = release.notes {
-                Text("\(Page.version) → \(release.version)\n\n\(notes)")
+                Text("\(Page.version) → \(release.version)\n\n\(WhatsNew.plainAlertText(notes))")
             } else {
                 Text("\(Page.version) → \(update?.version ?? "")")
             }
