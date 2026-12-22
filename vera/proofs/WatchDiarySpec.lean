@@ -20,7 +20,7 @@
   13. Upload queue: answers other than 2xx, refused lines, Cloud sync turned back on.
   14. The 18+ class of two copies that meet.
   15. A delete that stays on the device (`local`): never one of a line that the server is known to have.
-  16. Two rows that a merge makes one, when the device hasn't heard every Delete all (`wiped`, `unheard`).
+  16. Two viewers merged: the server makes one line of two, a device only reads them as one, and writes past them all.
 
   Ids, titles, videos, viewers and devices are numbers here; the JS compares strings the same way (one total order).
 
@@ -685,7 +685,7 @@ theorem set_back_clock_is_covered (wiped now sentAt start : Int) (h : sentAt < s
     placed wiped none now sentAt start ≤ wiped := by simp only [placed, h, ite_true]; omega
 
 /-- The `serverStart` of two copies that meet. 0 (an opinion that never had a session) is none; else the server's, and of two
-    rows of the device the earlier. -/
+    lines that the server makes one the earlier. -/
 def firstStart (pulled : Bool) (mine theirs : Nat) : Nat :=
   if theirs = 0 then mine else if mine = 0 || pulled then theirs else min mine theirs
 
@@ -1750,20 +1750,11 @@ def reachable (r : Copy) : Bool := r.seq || r.clean || (r.gone && !r.loc)
 /-- The row of an id when the line `by_` is deleted (itself, or the line whose delete covers this id). -/
 def remove (by_ r : Copy) : Copy := { r with clean := false, gone := true, loc := !reachable by_ && !reachable r }
 
-/-- Two rows of the device that become one. -/
-def meet (a b : Copy) : Copy where
-  seq := a.seq || b.seq
-  clean := a.clean && b.clean
-  gone := a.gone || b.gone
-  loc := (a.gone || b.gone) && !reachable a && !reachable b
-  told := a.told || b.told
-
 /-- What happens to a row. -/
 inductive Change
   | hear                 -- accepted, or pulled
   | write                -- played or rated: nothing here changes
   | delete (by_ : Copy)
-  | join (other : Copy)
   | adult                -- not clean after all (reclassify): the old id's row
   | clean                -- clean after all
   | newServer            -- the `seq` goes, and everything is pulled again
@@ -1772,7 +1763,6 @@ def change (r : Copy) : Change → Copy
   | .hear => { r with seq := true, told := true, loc := false }
   | .write => r
   | .delete by_ => remove by_ r
-  | .join other => meet r other
   | .adult => if r.clean || r.seq then remove r r else r
   | .clean => { r with clean := true, loc := false }
   | .newServer => { r with seq := false, told := false }
@@ -1780,18 +1770,11 @@ def change (r : Copy) : Change → Copy
 /-- A row that the server is known to have has its `seq`, and its delete is one that is sent. -/
 def Sent (r : Copy) : Prop := r.told = true → r.seq = true ∧ r.loc = false
 
-theorem change_keeps_sent (r : Copy) (c : Change) (h : Sent r) (hj : ∀ o, c = .join o → Sent o) : Sent (change r c) := by
+theorem change_keeps_sent (r : Copy) (c : Change) (h : Sent r) : Sent (change r c) := by
   cases c with
   | hear => intro _; exact ⟨rfl, rfl⟩
   | write => exact h
   | delete by_ => intro t; have := h t; simp [change, remove, reachable, this.1]
-  | join o =>
-    have ho := hj o rfl
-    intro t
-    simp only [change, meet, Bool.or_eq_true] at t
-    rcases t with t | t
-    · have := h t; simp [change, meet, reachable, this.1]
-    · have := ho t; simp [change, meet, reachable, this.1]
   | adult =>
     intro t
     by_cases hc : (r.clean || r.seq) = true
@@ -1805,13 +1788,10 @@ theorem change_keeps_sent (r : Copy) (c : Change) (h : Sent r) (hj : ∀ o, c = 
   | newServer => intro t; exact absurd t (by simp [change])
 
 /-- So however a row got here, a line that the server is known to have is never deleted on this device alone. -/
-theorem known_line_is_deleted_there (cs : List Change) : ∀ (r : Copy), Sent r → (∀ o, Change.join o ∈ cs → Sent o) →
-    Sent (cs.foldl change r) := by
+theorem known_line_is_deleted_there (cs : List Change) : ∀ (r : Copy), Sent r → Sent (cs.foldl change r) := by
   induction cs with
-  | nil => intro r h _; exact h
-  | cons c cs ih =>
-    intro r h hj
-    exact ih _ (change_keeps_sent r c h (fun o e => hj o (by simp [e]))) (fun o m => hj o (List.mem_cons_of_mem _ m))
+  | nil => intro r h; exact h
+  | cons c cs ih => intro r h; exact ih _ (change_keeps_sent r c h)
 
 /-- An upload whose answer got lost isn't known here, and its delete can be `local`. The next pull brings that line, and
     from then on the delete is sent. -/
@@ -1826,68 +1806,177 @@ example : (removeByClass (change ⟨false, false, false, false, false⟩ .hear))
   decide
 
 -- ---------------------------------------------------------------------------
--- 16. Two rows that a merge makes one, when the device hasn't heard every Delete all
+-- 16. Two viewers merged: the device moves no row, and reads those of one id as one
 -- ---------------------------------------------------------------------------
 
-/-- A viewer record with a Delete all: whose, at what time, and its place in the pull. -/
+/-- What the rows of one line show, whatever their order. Only the server makes one line of two. -/
+def readAs (start : Nat) (rows : List Cell) : Cell := run start rows
+
+theorem read_any_order (start : Nat) (xs ys : List Cell) (h : ∀ r, r ∈ xs ↔ r ∈ ys) : readAs start xs = readAs start ys :=
+  converges start xs ys h
+
+/-- The server got all that made the row (`rs`), and maybe more (`ws`); its line is pulled. The row beside it shows nothing
+    that the line doesn't, so it can go, whatever a delete has taken of either since. -/
+theorem dropped_row_changes_nothing (start : Nat) (rs ws : List Cell) (h : ∀ w ∈ rs, w ∈ ws) :
+    readAs start [run start rs, run start ws] = readAs start [run start ws] := by
+  have hs : join (joinAll rs) (joinAll ws) = joinAll ws := joinAll_subset h
+  have two : ∀ a b : Cell, run start [a, b] = norm start (join a b) := fun a b => by
+    rw [run_eq]; simp [joinAll, empty_join]
+  have one : ∀ a : Cell, run start [a] = norm start a := fun a => by rw [run_eq]; simp [joinAll, empty_join]
+  unfold readAs
+  rw [two, one, run_eq start rs, run_eq start ws, norm_join, join_comm, norm_join, join_comm, hs, norm_idem]
+
+/-- A row with a write that the server hasn't got can't: the rating would be gone. -/
+example : let like := opinionWrite ⟨50, .like, 1⟩
+    (readAs 10 [like, empty]).op = some ⟨50, .like, 1⟩ ∧ (readAs 10 [empty]).op = none := by decide
+
+/-- As far as dropping goes: where the row is, the id it was made under, whether something is unsent or stays here for good,
+    and its place in the pull. -/
+structure Held where
+  viewer : Nat
+  made : Nat
+  waits : Bool
+  loc : Bool
+  seq : Nat           -- 0: none
+  deriving DecidableEq, Repr
+
+/-- Where the server has the line. `heard`: the merges that a pull brought. One that was only made here doesn't count. -/
+def home (heard : Nat → Option Nat) (r : Held) : Nat := (heard r.made).getD r.made
+
+def goes (heard : Nat → Option Nat) (cursor : Nat) (r : Held) : Bool :=
+  home heard r != r.viewer && !r.waits && !r.loc && decide (r.seq ≤ cursor)
+
+theorem goes_only_when_sent (heard : Nat → Option Nat) (cursor : Nat) (r : Held) (h : goes heard cursor r = true) :
+    r.waits = false ∧ r.loc = false ∧ home heard r ≠ r.viewer := by
+  simp only [goes, Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq] at h
+  exact ⟨h.1.1.2, h.1.2, h.1.1.1⟩
+
+/-- A merge that the server hasn't confirmed takes no row away, so an app that stops at any moment has lost nothing. -/
+theorem own_merge_drops_nothing (cursor : Nat) (r : Held) (h : r.made = r.viewer) : goes (fun _ => none) cursor r = false := by
+  simp [goes, home, h]
+
+/-- A new server can merge the id into another one than the last server did. The row's viewer doesn't tell, its id does. -/
+example : goes (fun v => if v = 2 then some 3 else none) 9 ⟨1, 2, false, false, 5⟩ = true := by decide
+
+/-- A line on the server has a place in the pull after 0, so a pull from the start to the end brings it. After a Delete all
+    was answered the device pulls like that: until then it only had its own guess of the server's clock, and that can have
+    taken a row that the server keeps. The same when a pulled Delete all takes a write that waits here off a row. -/
+theorem from_the_start_brings_all (s : Server) (i : Nat) (h : 0 < s.seq i) (hs : s.seq i ≤ s.last) (r : Nat → Cell) :
+    (pull s ⟨r, 0⟩ s.last).row i = join (r i) (s.row i) := by simp [pull, h, hs]
+
+/-- Why the second one: the write that waits won from the pulled one, so that isn't here any more when a Delete all at 100
+    takes the waiting one. The server never heard of the waiting one and still has the other. -/
+example : let waiting : Op := ⟨90, .like, 1⟩
+    let there : Op := ⟨80, .clear, 2⟩
+    let left := fun (o : Option Op) => o.filter fun x => decide (x ≠ waiting)
+    left (joinReg (some waiting) (some there)) = none ∧ joinReg none (some there) = some there := by decide
+
+/-- And why a device takes what is covered off its own row before it joins a pulled line. A Delete all at 100 covers the
+    like that waits, but never a clear on a tombstone, so the server keeps that. Joined first, both are gone here. -/
+example : let waiting : Op := ⟨90, .like, 1⟩
+    let there : Op := ⟨80, .clear, 2⟩
+    let kept := fun (o : Option Op) => o.filter fun x => decide (100 < x.at_) || decide (x.rating = Rating.clear)
+    kept (joinReg (some waiting) (some there)) = none ∧ joinReg (kept (some waiting)) (some there) = some there := by decide
+
+/-- A write goes to one of the rows, and has to beat what is on all of them: its floor is the latest. -/
+def floorOf (rows : List Int) : Int := rows.foldl max 0
+
+theorem le_foldl_max : ∀ (xs : List Int) (a : Int), a ≤ xs.foldl max a ∧ ∀ x ∈ xs, x ≤ xs.foldl max a
+  | [], a => ⟨Int.le_refl a, by simp⟩
+  | y :: ys, a => by
+    have ⟨h1, h2⟩ := le_foldl_max ys (max a y)
+    simp only [List.foldl_cons]
+    refine ⟨by omega, fun x hx => ?_⟩
+    rcases List.mem_cons.mp hx with h | h
+    · subst h; omega
+    · exact h2 x h
+
+theorem write_beats_every_row (rows : List Int) (now sentAt t x : Int) (h : x ∈ rows) :
+    x < stampAfter now sentAt t (floorOf rows) := by
+  have h1 := (le_foldl_max rows 0).2 x h
+  have h2 := newer_write_wins now sentAt t (floorOf rows)
+  unfold floorOf at *; omega
+
+/-- With only its own row's floor (0) it can lose to the row beside it, though it was made after it. -/
+example : ¬ 130 < stampAfter 107 106 105 0 ∧ 130 < stampAfter 107 106 105 (floorOf [0, 130]) := by decide
+
+/-- One device's writes of one part: the own stamp, the server's time once it is known here, and the floor. -/
+structure Stamped where
+  own : Int
+  srv : Option Int
+  floor : Int
+  deriving DecidableEq, Repr
+
+/-- The next write there, with the clock at `now` (`nextStamp`, `least`). -/
+def nextWrite (w : Stamped) (now : Int) : Stamped where
+  own := match w.srv with
+    | none => max now (w.own + 1)
+    | some _ => if w.own = now then now + 1 else now
+  srv := none
+  floor := w.srv.getD (w.floor + 1)
+
+/-- A pulled write `t` of this same device, with the server's time `ts`, against one that waits here: is mine the later?
+    Its floor says so, else the two own stamps decide. No guess of the server's clock. -/
+def mineIsLater (m t : Stamped) (ts : Int) : Bool := decide (ts ≤ m.floor) || decide (t.own < m.own)
+
+/-- Any number of writes with nothing heard in between: the stamps and the floors go up, also when the clock goes back. -/
+theorem writes_go_up : ∀ (nows : List Int) (w : Stamped), w.srv = none → nows ≠ [] →
+    w.own < (nows.foldl nextWrite w).own ∧ w.floor < (nows.foldl nextWrite w).floor ∧ (nows.foldl nextWrite w).srv = none
+  | [], _, _, h => absurd rfl h
+  | now :: ns, w, hw, _ => by
+    have h1 : w.own < (nextWrite w now).own := by simp only [nextWrite, hw]; omega
+    have h2 : w.floor < (nextWrite w now).floor := by simp only [nextWrite, hw, Option.getD_none]; omega
+    rcases ns with _ | ⟨n, ns⟩
+    · exact ⟨h1, h2, rfl⟩
+    · have ⟨g1, g2, g3⟩ := writes_go_up (n :: ns) (nextWrite w now) rfl (by simp)
+      simp only [List.foldl_cons] at *
+      exact ⟨by omega, by omega, g3⟩
+
+/-- Mine was made after the pulled one, whose answer never came: mine is the later. -/
+theorem later_than_a_lost_answer (t : Stamped) (nows : List Int) (ts : Int) (ht : t.srv = none) (hn : nows ≠ []) :
+    mineIsLater (nows.foldl nextWrite t) t ts = true := by
+  simp [mineIsLater, (writes_go_up nows t ht hn).1]
+
+/-- Mine was made after the pulled one was answered, maybe with the clock set back since: the floor tells. -/
+theorem later_than_an_answered_one (own floor ts : Int) (now : Int) (nows : List Int) (t : Stamped) :
+    mineIsLater ((now :: nows).foldl nextWrite ⟨own, some ts, floor⟩) t ts = true := by
+  have h : ts ≤ ((now :: nows).foldl nextWrite ⟨own, some ts, floor⟩).floor := by
+    by_cases h : nows = []
+    · subst h; exact Int.le_refl ts
+    · exact Int.le_of_lt (writes_go_up nows (nextWrite ⟨own, some ts, floor⟩ now) rfl h).2.1
+  simp only [mineIsLater, decide_eq_true h, Bool.true_or]
+
+/-- The pulled one was made after mine (on the row beside it, from an app that stopped before it heard the answer). The
+    server stamps it past its floor, so mine is the older. -/
+theorem older_than_the_next (m : Stamped) (nows : List Int) (ts : Int) (hm : m.srv = none) (hn : nows ≠ [])
+    (hs : (nows.foldl nextWrite m).floor < ts) : mineIsLater m (nows.foldl nextWrite m) ts = false := by
+  have ⟨h1, h2, _⟩ := writes_go_up nows m hm hn
+  simp only [mineIsLater, Bool.or_eq_false_iff, decide_eq_false_iff_not]
+  omega
+
+/-- The guess can say otherwise: mine (105) is the older, the server took the later one (110) at 112, and a slow answer
+    made the difference 40. -/
+example : mineIsLater ⟨105, none, 0⟩ ⟨110, none, 1⟩ 112 = false ∧ 112 < guess 105 40 0 := by decide
+
+/-- A viewer record with a Delete all: whose, and at what time. -/
 structure Wipe where
   viewer : Nat
   at_ : Nat
-  seq : Nat
   deriving DecidableEq, Repr
 
 def cutFor (ws : List Wipe) (v : Nat) : Nat := ws.foldl (fun n w => if w.viewer = v then max n w.at_ else n) 0
 
-/-- What a device knows while it applies a page that ends at `upTo`: the records it was handed, and with `ahead` also the
-    times of those that come on a later page. -/
-def knownWipes (ahead : Bool) (upTo : Nat) (ws : List Wipe) : List Wipe :=
-  ws.filter fun w => decide (w.seq ≤ upTo) || ahead
-
-/-- With them no page is applied without a Delete all that its lines have been through. -/
-theorem ahead_knows_all (upTo : Nat) (ws : List Wipe) : knownWipes true upTo ws = ws := by simp [knownWipes]
-
-theorem ahead_same_cut (upTo v : Nat) (ws : List Wipe) : cutFor (knownWipes true upTo ws) v = cutFor ws v := by
-  rw [ahead_knows_all]
-
-/-- Which id two rows that meet are kept under: the one with the older Delete all, then the kept viewer. -/
+/-- Which id the server keeps two lines under that it makes one: the one with the older Delete all, then the kept viewer.
+    A later copy of that line is judged by this id's Delete all. -/
 def keptUnder (ws : List Wipe) (kept other : Nat) : Nat := if cutFor ws other < cutFor ws kept then other else kept
 
-/-- One Delete all for both 1 (kept) and 2, whose records are on two pages, with the merge on the first: without the times
-    ahead the device keeps the row under 2, and the server under 1. -/
-example : let ws := [Wipe.mk 1 50 5, Wipe.mk 2 50 6]
-    keptUnder (knownWipes false 5 ws) 1 2 = 2 ∧ keptUnder (knownWipes true 5 ws) 1 2 = 1 ∧ keptUnder ws 1 2 = 1 := by decide
+/-- So what one of the two Delete alls left alone stays, whichever of the two ids the line had. -/
+theorem kept_under_the_older (ws : List Wipe) (kept other : Nat) :
+    cutFor ws (keptUnder ws kept other) = min (cutFor ws kept) (cutFor ws other) := by
+  unfold keptUnder; split <;> omega
 
-/-- A row of the device as far as `unheard` goes. -/
-structure Pair where
-  seq : Bool
-  waits : Bool      -- something is unsent
-  loc : Bool
-  unheard : Bool    -- made of two rows by a merge on this device, and no pull has brought it since
-  deriving DecidableEq, Repr
-
-/-- The pull from the start that follows the answer to that merge, to its end: a line that is there comes. -/
-def heardAll (there : Bool) (r : Pair) : Pair := if there then { r with seq := true, loc := false, unheard := false } else r
-
-/-- Then what is still unheard isn't on the server: it goes, unless it is still to be sent or never was one of the server's. -/
-def dropUnheard (r : Pair) : Option Pair :=
-  if r.unheard && r.seq && !r.waits && !r.loc then none else some { r with unheard := false }
-
-/-- A line on the server has a place in the pull after 0, so a pull from the start to the end brings it. -/
-theorem from_the_start_brings_all (s : Server) (i : Nat) (h : 0 < s.seq i) (hs : s.seq i ≤ s.last) (r : Nat → Cell) :
-    (pull s ⟨r, 0⟩ s.last).row i = join (r i) (s.row i) := by simp [pull, h, hs]
-
-/-- So a pair that waits for nothing is on the device exactly when it is on the server. -/
-theorem pair_ends_as_the_server_has_it (there : Bool) (r : Pair) (hu : r.unheard = true) (hs : r.seq = true)
-    (hw : r.waits = false) (hl : r.loc = false) : (dropUnheard (heardAll there r)).isSome = there := by
-  cases there <;> simp [heardAll, dropUnheard, hu, hs, hw, hl]
-
-/-- Nothing that the server never got is lost: what waits to be sent, a delete that stays here, a row without a `seq`. -/
-theorem unheard_keeps_what_is_only_here (there : Bool) (r : Pair) (h : r.waits = true ∨ r.loc = true ∨ r.seq = false) :
-    (dropUnheard (heardAll there r)).isSome = true := by
-  rcases h with h | h | h <;> cases there <;> simp [heardAll, dropUnheard, h]
-
-/-- A row that no merge here made is never dropped for not being on a page. -/
-theorem unheard_only_pairs (r : Pair) (h : r.unheard = false) : dropUnheard r = some r := by
-  cases r; simp_all [dropUnheard]
+/-- And the device doesn't work that id out itself: a pulled line says it. With a Delete all it hasn't heard yet it would
+    keep the row under another one. -/
+example : keptUnder [⟨1, 50⟩] 1 2 = 2 ∧ keptUnder [⟨1, 50⟩, ⟨2, 50⟩] 1 2 = 1 := by decide
 
 end Vera.WatchDiary

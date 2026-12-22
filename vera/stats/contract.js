@@ -27,21 +27,19 @@
 // Two rows carry a deletedAt:
 //   a tombstone             no titleId and only TOMBSTONE_FIELDS (isTombstone): nothing about what the line was, its class
 //                           included. Its opinion can only be a clear newer than the delete, kept so that an older like
-//                           can't win later. It stays whatever a Delete all covers, or the line could come back
+//                           can't win later. No Delete all or hard delete changes it, or the line could come back
 //   an opinion-only line    source "opinion": a like or dislike newer than the delete brought the row back, without its
 //                           session
 // The Worker adds, on lines it hands out:
-//   seq         its accept order: the pull cursor, and what emptiedSeq is compared with. Never used to merge. Two rows
-//               that become one on a device keep the higher
+//   seq         its accept order: the pull cursor, and what emptiedSeq is compared with. Never used to merge
 //   serverStart, serverEditedAt, serverOpinionAt, serverDeletedAt    (SERVER_TIMES) the times in server time; merges compare
 //               these. serverStart is the one accepted first. A device keeps them as they are and sends them along as they
 //               are (TIMES, below)
 //   serverEnd   serverStart + end - start, at most the server's now; 0 without a start. Never sent
-//   madeUnder   the id the line was made under, when that viewer was merged into `viewer` since. The device keeps it (and
-//               sets it when it merges two viewers itself), and sends the line under it again: a Delete all belongs to
-//               the ids it was pressed for. Two rows of one id that meet in a merge keep the one with the older Delete
-//               all, and with equal ones the kept viewer; on a device the Worker's counts when it won't hear of the
-//               other (merge.js). Not on a tombstone
+//   madeUnder   the id the line was made under, when the Worker has merged that viewer into `viewer` since. The device
+//               keeps it as it was pulled, never sets it, and sends the line under it again: a Delete all belongs to the
+//               ids it was pressed for. Two lines of one id that the Worker makes one keep the id with the older Delete
+//               all, and with equal ones the kept viewer. Not on a tombstone
 // `name` and `type` are labels of the title, not part of the merge: from the session when the row has one, else from the
 // opinion. Two devices may name one title differently, so a device takes the Worker's.
 // Kept on the device, never sent:
@@ -61,11 +59,13 @@
 //   local       true on a deleted row whose delete is never sent, because no server is known to have its line: a
 //               tombstone, or an opinion that came back on one while its class isn't "clean". Only when no row that it was
 //               made of is one that a server can have: a clean one, one with a seq (whatever its class is by now), or a
-//               deleted one without local. It goes, for good, when the row turns clean or meets such a row or a pulled
-//               one; "delete" is unsent then
-//   unheard     true on a row that a merge of two viewers on this device made of two, until a pull has told what the
-//               Worker made of them (store.js, rekey and apply). A Delete all that this device hadn't heard of can have
-//               taken either, and then no page would ever name the row
+//               deleted one without local. It goes, for good, when the row turns clean or a pull brings the line; "delete"
+//               is unsent then
+//
+// TWO VIEWERS MERGED. Only the Worker ever makes one line of two. A device keeps every row under the viewer it has it for,
+// and reads the rows of one id as one line: those whose viewers lead to the same one through the aliases (store.js, THE ROWS
+// OF ONE LINE). So a merge here loses nothing when the app is killed halfway, and guesses nothing about a Delete all that
+// this device hasn't heard of. A write goes to one of those rows and has to beat what is on all of them (written, also).
 //
 // TIMES ON A DEVICE. A clock can be put right at any moment, and two requests never take equally long. So nothing is ever
 // turned from server time into the device's or back. A line has three parts, each with a stamp of its own:
@@ -84,12 +84,21 @@
 //   the request took, and by more when the app slept before it read the answer. So it is used only to compare on the device
 //   (merges, Delete all, overlaps, countOnce) and never for anything that is sent. A part without a server time counts
 //   there as the later of its own stamp + skew and its …After + 1; a start without one as start + skew.
-//   Still wrong, and accepted: a stamp that no server has seen when the clock is put right; what is played or rated while a
-//   Delete all is on its way can go with it; a rating whose upload was on its way at the press of a Delete all, and whose
-//   answer got lost, can outlive it (sync.js, run); a Delete all for one viewer, pressed where a merge isn't known yet, can
-//   leave the other one's lines, on one device or on all; a request that the device gave up on, and that arrives after its
-//   next pull; a line that the Worker refuses for a Delete all (BEFORE_DELETE) stays on the device that made it, and only
-//   there: its clock can have been set back, and then the watch is a real one.
+//   Two writes of one device need no guess: its own stamps go up, and an …After tells what it had heard (merge.js).
+//   Still wrong, and accepted:
+//     a stamp that no server has seen when the clock is put right
+//     what is played or rated while a Delete all is on its way can go with it
+//     a rating whose upload was on its way at the press of a Delete all, and whose answer got lost, can outlive it (sync.js)
+//     a rating whose upload's answer got lost can also outlive another device's delete of that line, when the two clocks are
+//     off by different amounts: a delete doesn't say who wrote it, so an own one can look newer than it is (settled)
+//     a Delete all pressed where a merge isn't known yet, or that only an earlier server heard of, can leave the other id's
+//     lines, on one device or on all. On a new server one that arrives after two lines became one there takes that line, and
+//     the rating can be left on one device only
+//     a request that the device gave up on, and that arrives after its next pull
+//     a line that the Worker refuses for a Delete all (BEFORE_DELETE) stays on the device that made it, and only there: its
+//     clock can have been set back, and then the watch is a real one
+//     a rating stays on the device when one of the rows it is read with is 18+ or not known to be clean: it goes to that one
+//     a clear on a tombstone outlives a Delete all: it names nothing, and which id it was made under isn't known
 //
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
 //   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq? }], quota: "ok" | "full" }
@@ -97,24 +106,20 @@
 //                                           applied even over the quota. A session write to a deleted line is
 //                                           "accepted" and changes nothing. viewer is the id the line was made under,
 //                                           merged away or not: that id's own deletedAt is the one it is checked against.
-//                                           results repeat the viewer as it was sent
+//                                           results[i] answers lines[i]: two lines of one request can have the same id and
+//                                           viewer, when a merge isn't heard of here yet
 //   pull          { cursor }             -> { lines, viewers: [{ viewer, state, stateAt, deletedAt, emptiedSeq, seq }],
-//                                           aliases: [{ from, to, emptiedSeq, seq }],
+//                                           aliases: [{ from, to, seq }],
 //                                           markers: [{ viewer, device, name, at, seq }],
-//                                           wiped: [{ viewer, deletedAt }],
 //                                           cursor, more }. Every changed row has a seq of its own, or a page that ends
 //                                           between two equal ones would skip the second. A page is the next changes of all
 //                                           four lists together, in seq order, and cursor the last one's. A device applies
 //                                           them in that order too, as one list.
-//                                           wiped: the deletedAt of every viewer record after this page's cursor. The
-//                                           lines on a page have been through every Delete all there is, so the device
-//                                           needs them all before it merges anything
 //                                           emptiedSeq: the seq of the viewer's last hard delete. It stays after a restore,
 //                                           so a device that was away for both still drops what went: that viewer's rows with
 //                                           a seq at or before it. A row with a deletedAt leaves its tombstone, and one with
-//                                           something unsent stays. On an alias: the same for the rows still held under
-//                                           from, dropped before the others are moved; the latest hard delete of any viewer
-//                                           that from ended at before
+//                                           something unsent stays. An alias needs none: the rows still held under from
+//                                           go when the pull is done (store.js, apply)
 //   deleteAll     { viewers, at? | serverAt? } -> { deletedAt }  (at: the device's time, for a delete made offline;
 //                                           serverAt: the deletedAt another server gave it, taken as it is; deletedAt:
 //                                           the time in server time). viewers is the list of ids it was pressed for: the
@@ -124,19 +129,15 @@
 //                                           later of the two, and the lines made under it lose the sessions that started
 //                                           at or before `at` and the opinions given until then. A newer opinion on an
 //                                           older line stays, as an opinion-only line. To a new server each id goes alone,
-//                                           with its own deletedAt as serverAt. A tombstone stays but loses a clear given
-//                                           until then (accepted: only a like older than that clear, made under an id
-//                                           that was merged in and not listed, can come back)
+//                                           with its own deletedAt as serverAt. A tombstone stays as it is
 //   rekeyViewer   { from, to }           -> {}             (idempotent; the alias is kept for later uploads). The alias
-//                                           gets its seq first, then every line that was moved gets a new one, and so does
-//                                           a line that a moved one changes nothing on: a device makes one row of its two
-//                                           at the alias, and then hears which one the Worker has. Each id keeps its own
-//                                           deletedAt and markers. When two
-//                                           devices merge a pair in opposite directions the first one counts: the other
-//                                           device pulls that alias and drops its own
+//                                           gets its seq first, then every line that moved and is new or different where
+//                                           it went. Two lines that meet are merged (merge.js). Each id keeps its own
+//                                           deletedAt and markers. When two devices merge a pair in opposite directions the
+//                                           first one counts: the other device pulls that alias and drops its own
 //   hideViewer    { viewer }             -> {}             (soft; the Worker deletes 30 days after it heard of it, so a new
 //                                           server starts the 30 days over. Hiding a hidden one again keeps the first time.
-//                                           Tombstones stay after that, without a clear: they name nothing, and a line
+//                                           Tombstones stay after that, as they are: they name nothing, and a line
 //                                           deleted by hand must not come back with a restored viewer)
 //   restoreViewer { viewer }             -> {}             (also after the hard delete: it starts empty then)
 //   mark          { viewer, marker, device?, at? | serverAt? } -> { at, first }  (MARKERS; at, serverAt: as above;
@@ -221,7 +222,7 @@ export const veraDiaryContract = (() => {
     "editedAt", "editedBy", "deletedAt", "device", "source", "adult", ...SERVER_TIMES, ...AFTER,
   ]);
   const SERVER_FIELDS = Object.freeze(["seq", "serverEnd", "madeUnder"]); // only handed out
-  const DEVICE_FIELDS = Object.freeze(["rawId", "classPending", "streamStubs", "rejected", "unsent", "local", "unheard"]);
+  const DEVICE_FIELDS = Object.freeze(["rawId", "classPending", "streamStubs", "rejected", "unsent", "local"]);
   const UNSENT = Object.freeze(["session", "opinion", "delete"]);
   const OPINION_FIELDS = ["opinion", "opinionAt", "opinionBy", "serverOpinionAt", "opinionAfter"];
   const TOMBSTONE_FIELDS = Object.freeze(["id", "viewer", "deletedAt", "serverDeletedAt", "deletedAfter", ...OPINION_FIELDS]);
@@ -319,26 +320,29 @@ export const veraDiaryContract = (() => {
   };
 
   // The own stamp of a write made here at `now`: later than every write it replaces that no server has stamped, also when
-  // the clock was set back in between, and never the stamp of the write that is there.
-  const nextStamp = (line, part, now) => Math.max(now, ...PARTS[part].newerThan.map((other) => {
-    const { own, server } = PARTS[other];
-    if (missing(line[own])) return 0;
-    return missing(line[server]) || (other === part && line[own] === now) ? line[own] + 1 : 0;
-  }));
+  // the clock was set back in between, and never the stamp of the write that is there. also: the other rows that are read as
+  // one line with this one.
+  const nextStamp = (line, part, now, also = []) => Math.max(now, ...[line, ...also].flatMap((row) =>
+    PARTS[part].newerThan.map((other) => {
+      const { own, server } = PARTS[other];
+      if (missing(row[own])) return 0;
+      return missing(row[server]) || (other === part && row[own] === now) ? row[own] + 1 : 0;
+    })));
 
   // The row after a write made on this device, `device`: `fields` (what was written), the part's stamp and writer, its
-  // …After, unsent, and no rejected. A delete leaves the tombstone, and so does a clear on a row with a deletedAt. An
+  // …After, unsent, and no rejected. also, as in nextStamp: the write has to beat what is on those rows too, and they stay
+  // as they are. A delete leaves the tombstone, and so does a clear on a row with a deletedAt. An
   // opinion that brings a tombstone back needs all of an opinion-only line in fields; with class "clean" the row loses
   // local, and its delete is sent too. A stamp in fields is kept: one rating on two rows has one stamp (opinions.js).
-  const written = (line, part, { now, device, fields = {} }) => {
+  const written = (line, part, { now, device, fields = {}, also = [] }) => {
     const { own, server, after, by, newerThan } = PARTS[part];
-    const floor = Math.max(...newerThan.map((other) => least(line, PARTS[other])));
+    const floor = Math.max(...[line, ...also].flatMap((row) => newerThan.map((other) => least(row, PARTS[other]))));
     const cleared = part === "opinion" && !missing(line.deletedAt) && fields.opinion === "";
     const kept = part === "delete" ? ["id", "viewer"] : TOMBSTONE_FIELDS;
     const stays = ([key]) => !(cleared || part === "delete") || [...kept, "rawId", "seq", "local"].includes(key);
     const out = Object.fromEntries(Object.entries(line).filter(stays));
     for (const key of ["rejected", server, after, ...(part === "session" ? ["serverEnd"] : [])]) delete out[key];
-    out[own] = nextStamp(line, part, now);
+    out[own] = nextStamp(line, part, now, also);
     if (floor) out[after] = floor;
     Object.assign(out, fields);
     const shared = out.local && out.adult === "clean";
@@ -350,7 +354,8 @@ export const veraDiaryContract = (() => {
   };
 
   // The row once the Worker is known to have `theirs`: a line this device sent, as stamped by its answer, or a pulled one
-  // (the answer to an upload can get lost). For each part of theirs:
+  // (the answer to an upload can get lost), also one of another viewer that is read as one line with this row: the Worker
+  // makes one of them. For each part of theirs:
   //   the row's own write     it is accepted: it gets the server time, and isn't unsent any more
   //   an older one, while a part of the row that has to beat it (newerThan) is still waiting: that part gets its server
   //                           time as …After. What this device wrote is older by its own stamp: nextStamp makes that true
@@ -418,7 +423,7 @@ export const veraDiaryContract = (() => {
       if (given.length > (missing(l[own]) ? 0 : 1) || !given.every((key) => whole(l[key]))) return false;
     }
     for (const key of ["serverStart", "serverEnd"]) if (!missing(l[key]) && !whole(l[key])) return false;
-    if ([l.local, l.unheard].some((mark) => !missing(mark) && mark !== true)) return false;
+    if (!missing(l.local) && l.local !== true) return false;
     if (isTombstone(l)) {
       return !l.opinion && missing(l.opinion) === missing(l.opinionBy) && missing(l.madeUnder) && missing(l.serverEnd)
         && WIRE_FIELDS.every((key) => missing(l[key]) || TOMBSTONE_FIELDS.includes(key));

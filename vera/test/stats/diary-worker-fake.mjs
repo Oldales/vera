@@ -42,6 +42,12 @@ function join(a, b, cutOf) {
   const base = session || opinion || gone;
   const out = { ...without(base, [...OPINION_FIELDS, ...DELETE_FIELDS]), ...only(opinion || {}, OPINION_FIELDS), ...only(gone || {}, DELETE_FIELDS) };
   if (opinion && !out.opinionBy && opinion.device !== out.device) out.opinionBy = opinion.device;
+  // The start accepted first; 0 is none
+  if (!contract.isTombstone(out)) {
+    out.serverStart = Math.min(...[a, b].map((line) => line.serverStart || Infinity));
+    if (out.serverStart === Infinity) out.serverStart = 0;
+    if (out.serverEnd && out.serverStart) out.serverEnd = Math.min(out.serverEnd, out.serverStart + out.end - out.start);
+  }
   // The id with the older Delete all, so no id's Delete all covers more than it was pressed for; then the kept viewer
   const order = (id) => [cutOf(id), id === out.viewer ? 0 : 1, id];
   const [made] = [a, b].filter((line) => !contract.isTombstone(line)).map(madeOf).sort((x, y) => {
@@ -52,7 +58,8 @@ function join(a, b, cutOf) {
 }
 
 // What a delete covers is taken off. The session: the row's own delete, or a Delete all at or after its start. The
-// opinion: unless it is newer than both. null: nothing is left to keep. A deleted row always leaves its tombstone.
+// opinion: unless it is newer than both. null: nothing is left to keep. A deleted row always leaves its tombstone. Which id
+// a tombstone was made under isn't known, so no Delete all or hard delete is ever asked of one.
 function strip(line, wiped = 0) {
   const dead = line.serverDeletedAt || 0;
   const opinion = line.opinion != null && line.serverOpinionAt > Math.max(dead, wiped);
@@ -112,7 +119,7 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
     for (const [viewer, v] of account.viewers) {
       if (v.state !== "hidden" || time - v.stateAt < NUMBERS.HARD_DELETE_MS) continue;
       for (const [key, line] of account.lines) {
-        if (line.viewer !== viewer) continue;
+        if (line.viewer !== viewer || contract.isTombstone(line)) continue;
         const left = strip(line, Infinity); // a deleted row leaves its tombstone
         if (!left) account.lines.delete(key);
         else if (!unchanged(line, left)) account.lines.set(key, { ...left, seq: ++account.seq });
@@ -137,7 +144,6 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
           const wiped = cutOf(sent.viewer); // the Delete all of the id the line was made under
           // A start its own clock hadn't reached can't be trusted, unless a server accepted it before
           if (wiped && !first && !sent.serverStart && sent.start > body.sentAt) line.serverStart = wiped;
-          // Which id a tombstone was made under isn't known, so its clear stays (merge.js, cutOf)
           const left = strip(line, contract.isTombstone(sent) ? 0 : wiped);
           if (!left) return refuse(REJECT.BEFORE_DELETE);
           good.push([left, results[i]]);
@@ -167,9 +173,6 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
         const page = changes.slice(0, pullLines);
         const answer = { lines: [], viewers: [], aliases: [], markers: [], cursor: page.at(-1)?.[1].seq ?? from, more: page.length < changes.length };
         for (const [kind, row] of page) answer[kind].push(row);
-        // The page's lines are as they are after every Delete all, also one whose record comes on a later page
-        answer.wiped = [...account.viewers.values()].filter((v) => v.deletedAt && v.seq > answer.cursor)
-          .map(({ viewer, deletedAt }) => ({ viewer, deletedAt }));
         return answer;
       },
       deleteAll() {
@@ -178,7 +181,7 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
         const at = pressed();
         for (const id of new Set(viewers)) if (cutOf(id) < at) record(id, { deletedAt: at });
         for (const [key, line] of account.lines) {
-          if (!viewers.includes(madeOf(line))) continue;
+          if (!viewers.includes(madeOf(line)) || contract.isTombstone(line)) continue;
           const left = strip(line, at);
           if (!left) account.lines.delete(key);
           else if (!unchanged(line, left)) account.lines.set(key, { ...left, seq: ++account.seq });
@@ -189,22 +192,14 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
         if (!isViewer(body.from) || !isViewer(body.to)) return null;
         const to = kept(body.to);
         if (kept(body.from) !== body.from || body.from === to) return {};
-        // A device can still have lines under any of these ids from before `from` was emptied
-        const emptied = account.viewers.get(body.from)?.emptiedSeq || 0;
-        const point = (from) => account.aliases.set(from, {
-          from, to, emptiedSeq: Math.max(account.aliases.get(from)?.emptiedSeq || 0, emptied) || null, seq: ++account.seq,
-        });
+        const point = (from) => account.aliases.set(from, { from, to, seq: ++account.seq });
         for (const [viewer, alias] of account.aliases) if (alias.to === body.from) point(viewer);
         point(body.from);
-        // The lines after the alias, each with a new seq, also where a moved one changes nothing: a device has made one row of
-        // its two by then, and the server's copy decides
+        // The lines after the alias. One that changes nothing where it goes keeps the seq of the line there
         for (const [key, line] of [...account.lines]) {
           if (line.viewer !== body.from) continue;
           account.lines.delete(key);
-          const moved = { ...line, viewer: to, ...(contract.isTombstone(line) ? {} : { madeUnder: madeOf(line) }) };
-          const seq = account.seq;
-          put(account.lines, moved);
-          if (account.seq === seq) account.lines.get(`${to} ${line.id}`).seq = ++account.seq;
+          put(account.lines, { ...line, viewer: to, ...(contract.isTombstone(line) ? {} : { madeUnder: madeOf(line) }) });
         }
         // The kept viewer is in use, so a record hiding it is undone
         return restore(to);

@@ -1,8 +1,9 @@
 // Talks to the Worker's /diary (API in contract.js). STUB: Stream B writes it; until then it makes no request.
 //
 // createDiarySync(host, parts). Requests go through host.workerTransport().post("/diary", …) with a session snapshot.
-//   run({ why }) -> Promise<boolean>              queued operations, a pull until `more` is false, then uploads. One request
-//                                                 at a time. Every answer's skew is saved before anything else in it is used.
+//   run({ why }) -> Promise<boolean>              queued operations, pulls until store.apply says no more, then uploads.
+//                                                 One request at a time. Every answer's skew is saved before anything else
+//                                                 in it is used.
 //                                                 The pull comes before the lines, so a new salt is noticed before a line
 //                                                 goes out under an old id, and an upload whose answer was lost before a
 //                                                 newer write goes out (veraDiaryContract.settled)
@@ -12,11 +13,10 @@
 //                                                 of the ones with an opinionAt or a start at or before its `at`, the
 //                                                 latest serverOpinionAt or serverStart goes into a second Delete all for
 //                                                 the same ids, { viewers, serverAt }, queued right after it
-//                                                 When a rekeyViewer from here is answered the cursor goes back to 0: two
-//                                                 rows were made one here, maybe before a Delete all of one id was heard
-//                                                 of, and the Worker's may be the other one, with a seq already passed, or
-//                                                 it has neither (store.js, apply: unheard). The same transaction takes the
-//                                                 operation off the queue and puts the cursor back
+//                                                 When a Delete all is answered the cursor goes back to 0, in the transaction
+//                                                 that takes it off the queue and calls removeBefore with the answer's time.
+//                                                 While it was queued it counted with a guessed skew, and can have taken a
+//                                                 newer line of another device that was pulled in the meantime
 //                                                 why: "start" | "video-end" | "timer" | "page" | "sync-on" | "server"
 //                                                 At most one upload every UPLOAD_EVERY_MS, except on "video-end"
 //   marker(viewer, name, device?) -> Promise<number>
@@ -29,7 +29,7 @@
 // Called by vera/sync/cloud-sync.js through veraStats:
 //   viewersSeen(ids)       every viewer id present after each `viewers` merge, the first pull included
 //   viewersPurged(ids)     purgeDeleted's `sure` ids, after its early returns
-//   viewersMerged(aliases) { from: to } when profiles merge
+//   viewersMerged(aliases) { from: to } when profiles merge: store.merged for each
 //   endpointChanged()      migrateForEndpoint: forget the cursor, re-hash, then send all of it again: every row held here
 //                          that wireLine has an answer for, pulled ones and tombstones too, each id's deletedAt (a
 //                          deleteAll for that id alone, serverAt: deletedAt), the aliases, which viewers are hidden,

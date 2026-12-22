@@ -97,9 +97,6 @@ describe("the diary's line", () => {
     assert.equal(check({ ...back, adult: "legacy", local: true }, {}), "ok", "or one whose opinion came back and may not be sent");
     assert.equal(check({ ...back, local: true }, {}), REJECT.BAD, "a clean one is sent");
     assert.equal(contract.validateLine({ ...gone, local: false }).ok, false);
-    assert.equal(check({ unheard: true }, {}), "ok", "a pair that a merge here made");
-    assert.equal(check({ unheard: false }, {}), REJECT.BAD);
-    assert.equal("unheard" in contract.wireLine({ ...LINE, unheard: true, unsent: ["session"] }), false);
     // The delete below an opinion that stays here is still sent, and says nothing about the opinion
     assert.deepEqual(contract.wireLine({ ...LINE, ...back, adult: "adult" }), { id: LINE.id, viewer: "main", deletedAt: T });
     const wire = contract.wireLine({ ...LINE, rawId: "r", unsent: ["session"], classPending: true, streamStubs: [{ text: "s" }], rejected: "x", seq: 1, serverStart: 5, serverEnd: 6 });
@@ -205,6 +202,21 @@ describe("the diary's line", () => {
     assert.equal(contract.validateLine(gone).ok, true);
     const back = written(gone, "opinion", { now: T - 20, device: "tv" });
     assert.deepEqual([back.opinionAt, back.opinionAfter, back.deletedAfter, back.unsent], [T - 8, T + 71, T + 70, ["delete", "opinion"]]);
+  });
+
+  test("a write on one of the rows that are read as one line beats what is on the others", () => {
+    const { nextStamp, written } = contract;
+    const other = { ...LINE, viewer: "kid", opinion: "dislike", opinionAt: T + 40 };
+    assert.deepEqual([nextStamp(LINE, "opinion", T, [other]), nextStamp(LINE, "opinion", T + 90, [other])], [T + 41, T + 90]);
+    const how = { now: T, device: "ab12", fields: { opinion: "like" } };
+    const liked = written(LINE, "opinion", { ...how, also: [other] });
+    assert.deepEqual([liked.viewer, liked.opinion, liked.opinionAt, liked.opinionAfter], ["main", "like", T + 41, undefined]);
+    // What a server stamped there is a floor here, and a delete there is one for an opinion
+    const heard = written(LINE, "opinion", { ...how, also: [{ ...other, serverOpinionAt: T + 70 }] });
+    assert.deepEqual([heard.opinionAt, heard.opinionAfter], [T, T + 70]);
+    const gone = { id: LINE.id, viewer: "kid", deletedAt: T + 5, serverDeletedAt: T + 80 };
+    assert.equal(written(LINE, "opinion", { ...how, also: [gone, other] }).opinionAfter, T + 80);
+    assert.deepEqual(other, { ...LINE, viewer: "kid", opinion: "dislike", opinionAt: T + 40 }, "the others stay as they are");
   });
 
   test("a rating brings a deleted line back whole, and clearing it leaves only the tombstone", () => {
@@ -390,6 +402,8 @@ describe("the diary's stubs", () => {
 
   test("the pure rules change nothing", () => {
     assert.equal(veraDiaryMerge.mergeLines(LINE, { ...LINE, seconds: 1 }), LINE);
+    assert.equal(veraDiaryMerge.asOne("main", [LINE, { ...LINE, viewer: "kid" }], 0), LINE);
+    assert.equal(veraDiaryMerge.asOne("main", [], 0), null);
     assert.equal(veraDiaryMerge.overlaps(LINE, LINE), false);
     assert.deepEqual(veraDiaryMerge.countOnce([LINE, LINE]), [LINE, LINE]);
     assert.equal(veraSeriesMerge.judge({}, {}), null);
