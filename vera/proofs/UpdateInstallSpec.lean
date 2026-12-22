@@ -177,4 +177,125 @@ theorem liveSessionStillHandlesLaterBroadcast (sid : Nat) :
     step afterResume (.broadcastFailed sid) = ⟨.idle, .toFailed .installerFailed, none, false⟩ := by
   simp [step]
 
+/-! ## Post-update handoff across process death
+
+    When Android replaces Vera's APK, the running process is killed before `STATUS_SUCCESS`
+    and `ACTION_MY_PACKAGE_REPLACED` are delivered in a fresh process (where in-memory
+    `State` is `idle`). Persisting the committed session id and target version lets the
+    new process relaunch Vera (with a fallback notification if BAL blocks background launch)
+    at most once, and show a one-shot "Updated to Vera …" confirmation on first launch. -/
+
+structure PersistedUpdate where
+  pendingSessionId : Option Nat
+  hasPendingTarget : Bool
+  relaunchDone : Bool
+  deriving DecidableEq
+
+inductive PostUpdateEvent where
+  | commit (sessionId : Option Nat)
+  | receiveSuccess (sessionId : Nat)
+  | receiveFailureOrAbort (sessionId : Nat)
+  | receivePackageReplaced
+  | appLaunched (versionMatches : Bool) (sessionStillAlive : Bool)
+  deriving DecidableEq
+
+structure PostUpdateResult where
+  state : PersistedUpdate
+  triggerRelaunchAndNotify : Bool
+  cancelNotifyAndShowUpdated : Bool
+  deriving DecidableEq
+
+def postUpdateStep (p : PersistedUpdate) (e : PostUpdateEvent) : PostUpdateResult :=
+  match e with
+  | .commit sid =>
+      ⟨⟨sid, true, false⟩, false, false⟩
+  | .receiveSuccess sid =>
+      if p.pendingSessionId == some sid && !p.relaunchDone then
+        ⟨{ p with pendingSessionId := none, relaunchDone := true }, true, false⟩
+      else
+        ⟨p, false, false⟩
+  | .receiveFailureOrAbort sid =>
+      if p.pendingSessionId == some sid then
+        ⟨⟨none, false, false⟩, false, false⟩
+      else
+        ⟨p, false, false⟩
+  | .receivePackageReplaced =>
+      if p.hasPendingTarget && !p.relaunchDone then
+        ⟨{ p with pendingSessionId := none, relaunchDone := true }, true, false⟩
+      else
+        ⟨p, false, false⟩
+  | .appLaunched versionMatches sessionStillAlive =>
+      if p.hasPendingTarget && versionMatches then
+        ⟨⟨none, false, false⟩, false, true⟩
+      else if p.hasPendingTarget && !sessionStillAlive then
+        ⟨⟨none, false, false⟩, false, false⟩
+      else
+        ⟨p, false, false⟩
+
+-- 11. STATUS_SUCCESS in a fresh process matches the persisted session id and triggers relaunch + notification.
+theorem successInNewProcessTriggersRelaunch (sid : Nat) :
+    let committed := (postUpdateStep ⟨none, false, false⟩ (.commit (some sid))).state
+    let r := postUpdateStep committed (.receiveSuccess sid)
+    r.triggerRelaunchAndNotify = true ∧
+    r.state.relaunchDone = true ∧
+    r.state.hasPendingTarget = true := by
+  simp [postUpdateStep]
+
+-- 12. Receiving both STATUS_SUCCESS and ACTION_MY_PACKAGE_REPLACED relaunches at most once (either order).
+theorem successAndPackageReplacedRelaunchOnce (sid : Nat) :
+    let committed := (postUpdateStep ⟨none, false, false⟩ (.commit (some sid))).state
+    let r1 := postUpdateStep committed (.receiveSuccess sid)
+    let r2 := postUpdateStep r1.state .receivePackageReplaced
+    let r3 := postUpdateStep committed .receivePackageReplaced
+    let r4 := postUpdateStep r3.state (.receiveSuccess sid)
+    r1.triggerRelaunchAndNotify = true ∧ r2.triggerRelaunchAndNotify = false ∧
+    r3.triggerRelaunchAndNotify = true ∧ r4.triggerRelaunchAndNotify = false := by
+  simp [postUpdateStep]
+
+-- 13. Launching the updated app clears persisted state, cancels the fallback notification, and shows the notice once.
+theorem launchOnNewVersionShowsNoticeOnceAndClears (sid : Nat) :
+    let committed := (postUpdateStep ⟨none, false, false⟩ (.commit (some sid))).state
+    let afterRelaunch := (postUpdateStep committed (.receiveSuccess sid)).state
+    let firstLaunch := postUpdateStep afterRelaunch (.appLaunched true false)
+    let secondLaunch := postUpdateStep firstLaunch.state (.appLaunched true false)
+    firstLaunch.cancelNotifyAndShowUpdated = true ∧
+    firstLaunch.state = ⟨none, false, false⟩ ∧
+    secondLaunch.cancelNotifyAndShowUpdated = false := by
+  simp [postUpdateStep]
+
+-- 14. A stale or unrelated STATUS_SUCCESS never triggers a spurious relaunch.
+theorem staleSuccessNeverRelaunches (sid other : Nat) (h : sid ≠ other) :
+    let committed := (postUpdateStep ⟨none, false, false⟩ (.commit (some sid))).state
+    (postUpdateStep committed (.receiveSuccess other)).triggerRelaunchAndNotify = false ∧
+    (postUpdateStep ⟨none, false, false⟩ (.receiveSuccess other)).triggerRelaunchAndNotify = false := by
+  have hne : (some sid == some other) = false := by
+    simp [h]
+  simp [postUpdateStep, hne]
+
+-- 15. External-installer path (commit none): MY_PACKAGE_REPLACED triggers once, STATUS_SUCCESS never matches, launch confirms once.
+theorem externalInstallerPathHandoff (anySid : Nat) :
+    let committed := (postUpdateStep ⟨none, false, false⟩ (.commit none)).state
+    let ignoredSuccess := postUpdateStep committed (.receiveSuccess anySid)
+    let replaced := postUpdateStep committed .receivePackageReplaced
+    let launched := postUpdateStep replaced.state (.appLaunched true false)
+    ignoredSuccess.triggerRelaunchAndNotify = false ∧
+    replaced.triggerRelaunchAndNotify = true ∧
+    launched.cancelNotifyAndShowUpdated = true ∧
+    launched.state = ⟨none, false, false⟩ := by
+  simp [postUpdateStep]
+
+-- 16. Stale pending update cleanup: failure/abort in a fresh process or launch on old version with dead session clears state.
+theorem stalePendingClearedOnFailureOrDeadSessionLaunch (sid : Nat) :
+    let committed := (postUpdateStep ⟨none, false, false⟩ (.commit (some sid))).state
+    let afterAbort := postUpdateStep committed (.receiveFailureOrAbort sid)
+    let afterOldDeadLaunch := postUpdateStep committed (.appLaunched false false)
+    let afterOldLiveLaunch := postUpdateStep committed (.appLaunched false true)
+    afterAbort.state = ⟨none, false, false⟩ ∧
+    (postUpdateStep afterAbort.state .receivePackageReplaced).triggerRelaunchAndNotify = false ∧
+    afterOldDeadLaunch.state = ⟨none, false, false⟩ ∧
+    (postUpdateStep afterOldDeadLaunch.state .receivePackageReplaced).triggerRelaunchAndNotify = false ∧
+    afterOldLiveLaunch.state = committed ∧
+    afterOldLiveLaunch.cancelNotifyAndShowUpdated = false := by
+  simp [postUpdateStep]
+
 end UpdateInstall

@@ -191,6 +191,96 @@ object Phone {
         else Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
     }
 
+    internal fun setAvailableUpdate(version: String?) {
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.setAvailableVersion(version)
+    }
+
+    internal fun showJustUpdated(activity: MainActivity, version: String) {
+        if (engine != null) {
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.setJustUpdated(version)
+        } else {
+            activity.runOnUiThread {
+                Toast.makeText(activity, "Updated to Vera $version", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private const val UPDATE_CHANNEL_ID = "vera_updates"
+    private const val UPDATE_NOTIFICATION_ID = 4201
+
+    internal fun hasPostNotificationsPermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+
+    internal fun canPostUpdateNotifications(context: Context): Boolean {
+        if (!hasPostNotificationsPermission(context)) return false
+        if (!androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            val ch = nm?.getNotificationChannel(UPDATE_CHANNEL_ID)
+            if (ch != null && ch.importance == android.app.NotificationManager.IMPORTANCE_NONE) return false
+        }
+        return true
+    }
+
+    internal fun cancelUpdatedNotification(context: Context) {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            nm?.cancel(UPDATE_NOTIFICATION_ID)
+        }
+    }
+
+    /**
+     * Runs in the freshly started process after Android finishes replacing Vera's APK.
+     * Posts a high-importance tap-to-open notification when permitted (the reliable Android 13–15
+     * handoff under Background Activity Launch restrictions), and attempts a best-effort direct
+     * relaunch of the active launcher alias (MainActivity cancels the notification if relaunch succeeds).
+     */
+    internal fun onUpdateInstalledRelaunch(context: Context, targetVersion: String) {
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        } ?: Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            if (nm != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val channel = android.app.NotificationChannel(
+                        UPDATE_CHANNEL_ID,
+                        "App updates",
+                        android.app.NotificationManager.IMPORTANCE_HIGH,
+                    ).apply {
+                        description = "Confirms when a Vera update finishes installing"
+                    }
+                    nm.createNotificationChannel(channel)
+                }
+                if (canPostUpdateNotifications(context)) {
+                    val pi = PendingIntent.getActivity(
+                        context,
+                        UPDATE_NOTIFICATION_ID,
+                        launch,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    val notification = androidx.core.app.NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+                        .setSmallIcon(R.drawable.ic_launcher_monochrome)
+                        .setContentTitle("Vera updated")
+                        .setContentText("Vera $targetVersion is ready. Tap to open.")
+                        .setAutoCancel(true)
+                        .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                        .setCategory(androidx.core.app.NotificationCompat.CATEGORY_STATUS)
+                        .setContentIntent(pi)
+                        .build()
+                    nm.notify(UPDATE_NOTIFICATION_ID, notification)
+                }
+            }
+        }
+        runCatching { context.startActivity(launch) }
+    }
+
     internal const val EXTRA_VERA_SESSION_ID = "vera.update.sessionId"
     private val installLock = Any()
     private var activeSessionCallback: Pair<Int, PackageInstaller.SessionCallback>? = null
@@ -388,7 +478,7 @@ object Phone {
      * and dx.bi closes to restart as the new version. Otherwise Android asks first (UpdateReceiver
      * brings that up). False: older Androids, which get the installer screen instead.
      */
-    fun install(activity: MainActivity, apk: File): Boolean {
+    fun install(activity: MainActivity, apk: File, targetVersion: String? = null): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
         var createdId: Int? = null
         return try {
@@ -430,15 +520,18 @@ object Phone {
                 }
                 synchronized(installLock) { activeSessionCallback = id to callback }
                 runCatching { installer.registerSessionCallback(callback, mainHandler) }
-                // Track the session before commit() so a fast broadcast can never race ahead of registration.
+                // Track the session and persist the target version synchronously before commit() so a fast
+                // replacement killing this process still triggers post-update relaunch and confirmation.
                 Updates.onInstallSessionCommitted(id)
+                targetVersion?.takeIf { it.isNotBlank() }?.let { Updates.recordPendingUpdate(app, id, it) }
                 if (!com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.isShowingInstalling()) {
+                    val installingMsg = if (canPostUpdateNotifications(activity)) {
+                        "Vera will close to install the update, then notify you when it's ready to reopen."
+                    } else {
+                        "Vera will close to install the update. Reopen it from your home screen when it finishes."
+                    }
                     activity.runOnUiThread {
-                        Toast.makeText(
-                            activity,
-                            "Vera will close to finish updating. Open it again after that.",
-                            Toast.LENGTH_LONG,
-                        ).show()
+                        Toast.makeText(activity, installingMsg, Toast.LENGTH_LONG).show()
                     }
                 }
                 session.commit(done.intentSender)
@@ -451,15 +544,23 @@ object Phone {
     }
 }
 
-/** Hears how an update's install went: brings up Android's "Install?" when it wants to ask, or says why it failed */
+/** Hears how an update's install went: brings up Android's "Install?" when it wants to ask, notifies/relaunches after success, or says why it failed */
 class UpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            Updates.onPackageReplaced(context)
+            return
+        }
         val sessionId = intent.getIntExtra(
             PackageInstaller.EXTRA_SESSION_ID,
             intent.getIntExtra(Phone.EXTRA_VERA_SESSION_ID, -1),
         )
-        if (sessionId < 0 || !Updates.isActiveInstallSession(sessionId)) return
+        if (sessionId < 0) return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        // STATUS_PENDING_USER_ACTION only applies to a live in-memory session; terminal results
+        // (STATUS_SUCCESS, STATUS_FAILURE_ABORTED, failures) still pass to Updates so persisted
+        // post-update state is reconciled even when Android restarted the process.
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && !Updates.isActiveInstallSession(sessionId)) return
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirm = androidx.core.content.IntentCompat.getParcelableExtra(

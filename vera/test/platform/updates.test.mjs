@@ -43,11 +43,12 @@ test('the phone uses VeraUpdateSheet and TV falls back to "Update available", th
 test("the phone and TV look for a release once a day, and write the clock only after a look that worked", () => {
     assert.match(updatesKt, /private const val VERA_CHECK_MS = 24 \* 60 \* 60 \* 1000L/);
     assert.doesNotMatch(updatesKt, /VERA_WEEK_MS/, "the week wait is gone");
-    assert.match(updatesKt, /val checkMs = if \(BuildConfig\.IS_BETA\) BETA_CHECK_MS else VERA_CHECK_MS/);
-    assert.match(updatesKt, /if \(!asked\(\) && since in 0 until checkMs\) return\n/);
+    assert.match(updatesKt, /if \(isBeta\) \(if \(isColdStart\) BETA_COLD_CHECK_MS else BETA_CHECK_MS\) else VERA_CHECK_MS/);
+    assert.match(updatesKt, /if \(!asked\(\) && !shouldRunAutoCheck\(now, lastPersisted, BuildConfig\.IS_BETA, isColdStart\)\) \{/);
     assert.match(updatesKt, /fun checkApp\(activity: MainActivity, veraAsked: Boolean = false\)/);
-    assert.match(updatesKt, /if \(!asked\(\) && prefs\.getString\("skipped", null\) == latest\) return/);
-    assert.match(updatesKt, /val found = try \{ fromApi\(\) \}[^\n]*\n(?:\s*\?: run[^\n]*\n)?\s*prefs\.edit\(\)\.putLong\("veraLastCheck", System\.currentTimeMillis\(\)\)\.apply\(\)/);
+    assert.match(updatesKt, /val isSkipped = prefs\.getString\("skipped", null\) == latest/);
+    assert.match(updatesKt, /if \(!asked\(\) && isSkipped\) return/);
+    assert.match(updatesKt, /val live = try \{ fromApi\(\) \}[^\n]*\n\s*if \(live != null\) prefs\.edit\(\)\.putLong\("veraLastCheck", System\.currentTimeMillis\(\)\)\.apply\(\)/);
 });
 
 test("the iPad looks once a day too, and its popup says it in the same words", () => {

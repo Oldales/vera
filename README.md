@@ -154,7 +154,7 @@ Yes, Vera is a fork of dx.bi. On Android and iPhone / iPad it installs next to d
 
 ## Support Vera
 
-Vera is free and has no ads. If you like it and want to help keep it going, you can leave a tip on [Ko-fi](https://ko-fi.com/oldales). The Android app has the same link at the bottom of **Settings → Support Vera**.
+Vera is free and has no ads. If you like it and want to help keep it going, you can leave a tip on [Ko-fi](https://ko-fi.com/oldales). The Android app has the same link at the bottom of **Profile → Support Vera**.
 
 <a href="https://ko-fi.com/oldales"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Vera on Ko-fi" height="36" /></a>
 

@@ -5,9 +5,11 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -70,15 +72,19 @@ import com.notdxbi.dxbi.tv.phone.Stremio
 import kotlinx.coroutines.launch
 import com.notdxbi.dxbi.tv.phone.ui.detail.RatingGallery
 import com.notdxbi.dxbi.tv.phone.ui.settings.PinDialog
+import com.notdxbi.dxbi.tv.phone.ui.settings.VERA_SUPPORT_URL
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraShareParts
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiCompanion
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiMark
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiMood
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraDialog
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
@@ -166,8 +172,14 @@ fun ProfileScreen(
                         badge = "New", onClick = { veraGate(onShare) })
                 }
                 val veraContext = LocalContext.current
+                val availableUpdate by VeraUpdatePrompt.availableVersion.collectAsState()
                 com.notdxbi.dxbi.tv.phone.ui.settings.GroupHeading("Help", first = false)
-                Line(VeraUiIcons.Refresh, "Check for updates", "Look for a new Vera now") {
+                Line(
+                    VeraUiIcons.Refresh,
+                    "Check for updates",
+                    availableUpdate?.let { "Vera $it is ready — tap to update" } ?: "Look for a new Vera now",
+                    badge = if (availableUpdate != null) "Update" else null,
+                ) {
                     (veraContext as? com.notdxbi.dxbi.tv.MainActivity)?.let { com.notdxbi.dxbi.tv.Updates.checkApp(it, veraAsked = true) }
                 }
                 Line(VeraUiIcons.BugReport, "Report a problem", "Send a note and recent errors to your configured sync server") { reporting = true }
@@ -177,6 +189,54 @@ fun ProfileScreen(
                 // (a guest's Sign in only shows the sign-in screen: nothing is cleared until a sign-in works)
                 else Line(VeraUiIcons.SignOut, "Sign in", "Your library, progress and addons on every device") { veraGate { stremio.guestSignIn() } }
             }
+        }
+        item(key = "support") {
+            SupportVeraButton()
+        }
+    }
+}
+
+/** Centered outlined button at the bottom of Profile with a little Lumi; opens Ko-fi in the browser. */
+@Composable
+private fun SupportVeraButton() {
+    val context = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val shape = RoundedCornerShape(VeraRadius.Control)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = VeraSpace.xl, bottom = VeraSpace.sm),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier
+                .heightIn(min = VeraSize.touch)
+                .veraPress(0.96f)
+                .clip(shape)
+                .background(VeraTokens.Surface1)
+                .border(1.25.dp, VeraTokens.BorderStrong, shape)
+                .clickable(
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onClickLabel = "Open Ko-fi in browser",
+                ) {
+                    VeraHaptics.tick(view)
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(VERA_SUPPORT_URL)))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        VeraNotice.say(context, "No browser found to open Ko-fi.")
+                    }
+                }
+                .padding(horizontal = VeraSpace.xl, vertical = VeraSpace.md),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm),
+        ) {
+            LumiMark(size = 24.dp, interactive = false)
+            Text(
+                "Support Vera",
+                color = Dx.Text,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }

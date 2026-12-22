@@ -38,11 +38,19 @@ object Phone {
     fun player(host: PlayerHost, stream: JSONObject): PlayerHooks? = TvPlayerHooks(host, stream)
     /** No native phone player here, so no native skip lookup: dxbi-tv.js asks the plugin for skip times */
     fun nativeSkips(context: Context) = false
-    fun install(activity: MainActivity, apk: File) = false
+    fun install(activity: MainActivity, apk: File, targetVersion: String? = null) = false
     internal fun offerUpdate(activity: MainActivity, current: String, latest: Updates.Latest) = false
     internal fun updatePhase(phase: Updates.Phase) = Unit
     internal fun setInstallResumed(resumed: Boolean) = Unit
     internal fun reopenUpdate() = false
+    internal fun setAvailableUpdate(version: String?) = Unit
+    internal fun showJustUpdated(activity: MainActivity, version: String) {
+        activity.runOnUiThread {
+            android.widget.Toast.makeText(activity, "Updated to Vera $version", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    internal fun cancelUpdatedNotification(context: Context) = Unit
+    internal fun onUpdateInstalledRelaunch(context: Context, targetVersion: String) = Unit
     internal fun isInstallSessionAlive(context: Context, sessionId: Int) = false
     internal fun abandonInstallSession(context: Context, sessionId: Int) = Unit
     internal fun launchDeferredInstallConfirm(activity: MainActivity, sessionId: Int) = false

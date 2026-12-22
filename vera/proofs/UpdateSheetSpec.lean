@@ -210,4 +210,56 @@ theorem dismissClearsRest (s : State) (h : s.phase.active = false) :
     step s .dismiss = ⟨.idle, false, false⟩ := by
   simp [step, h]
 
+/-! ## Auto-check cooldown, cold start, and persistent update badge -/
+
+/-- Cooldown durations (ms): beta cold start 2 min, beta warm resume 5 min, release 24 h. -/
+def autoCheckCooldown (isBeta isColdStart : Bool) : Nat :=
+  if isBeta then
+    if isColdStart then 120000 else 300000
+  else
+    86400000
+
+/-- Whether an automatic update check should hit the network.
+    Clock rollback (`now < lastPersisted`) or first check (`lastPersisted = 0`) always checks. -/
+def shouldAutoCheck (now lastPersisted : Nat) (isBeta isColdStart : Bool) : Bool :=
+  if lastPersisted == 0 then true
+  else if now < lastPersisted then true
+  else decide (now - lastPersisted ≥ autoCheckCooldown isBeta isColdStart)
+
+/-- The in-memory `lastCheck` timestamp only advances when a check actually runs;
+    a skipped cold start keeps `lastPersisted` so `onResume` does not wait a second full window. -/
+def effectiveLastCheck (now lastPersisted : Nat) (ran : Bool) : Nat :=
+  if ran then now else lastPersisted
+
+/-- Profile update badge stays visible whenever a newer unskipped version is known
+    (including after tapping "Not now" to dismiss the sheet), and clears on skip or after updating. -/
+def showUpdateBadge (availableNewer : Bool) (skipped : Bool) : Bool :=
+  availableNewer && !skipped
+
+theorem skippedCheckPreservesPersistedTimestamp (now lastPersisted : Nat) :
+    effectiveLastCheck now lastPersisted false = lastPersisted := rfl
+
+theorem betaColdStartRechecksAfterTwoMinutes (lastPersisted : Nat) (hpos : 0 < lastPersisted) :
+    shouldAutoCheck (lastPersisted + 120000) lastPersisted true true = true := by
+  unfold shouldAutoCheck autoCheckCooldown
+  have h1 : (lastPersisted == 0) = false := beq_false_of_ne (by omega)
+  have h2 : ¬ (lastPersisted + 120000 < lastPersisted) := by omega
+  have h3 : lastPersisted + 120000 - lastPersisted ≥ 120000 := by omega
+  simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte, decide_true]
+
+theorem clockRollbackNeverBlocksCheck (now lastPersisted : Nat) (h : now < lastPersisted)
+    (isBeta isColdStart : Bool) :
+    shouldAutoCheck now lastPersisted isBeta isColdStart = true := by
+  unfold shouldAutoCheck
+  have h1 : (lastPersisted == 0) = false := beq_false_of_ne (by omega)
+  simp only [h1, h, Bool.false_eq_true, ↓reduceIte]
+
+theorem badgeVisibleWhenNewerAndNotSkipped :
+    showUpdateBadge true false = true := rfl
+
+theorem badgeHiddenOnSkipOrCaughtUp (newer skipped : Bool)
+    (h : newer = false ∨ skipped = true) :
+    showUpdateBadge newer skipped = false := by
+  rcases h with rfl | rfl <;> simp [showUpdateBadge]
+
 end UpdateSheet

@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -310,6 +311,8 @@ private fun ScreensNav(
     val config = LocalConfiguration.current
     // on its side, the tabs go down the left: the screen's height is too precious for a bar
     val sideways = config.screenWidthDp > config.screenHeightDp
+    val updateAvailable by com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.availableVersion.collectAsState()
+    val hasUpdateBadge = updateAvailable != null
 
     // Vera: Continue Watching's stream from last time wouldn't play: its title page finds another
     // (over that title's own page, when it's open: replaced, not a second copy)
@@ -323,7 +326,7 @@ private fun ScreensNav(
     LaunchedEffect(nav) { com.notdxbi.dxbi.tv.phone.VeraAddonLink.pending.collect { if (it != null) nav.navigate(Tab.Addons.route) { launchSingleTop = true } } }
     Box(Modifier.fillMaxSize()) {
     Row(Modifier.fillMaxSize().then(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground())) {
-    if (tab != null && sideways) TabRail(tabs, tab, onHold, tabActions) { onTab(it) }
+    if (tab != null && sideways) TabRail(tabs, tab, onHold, tabActions, hasProfileUpdate = hasUpdateBadge) { onTab(it) }
     // (the rail has already kept clear of the camera on its side: a screen that did too started that much further in)
     Box(Modifier.weight(1f).fillMaxHeight().then(if (tab != null && sideways) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier)) {
         val bottom = barBottom()
@@ -640,7 +643,7 @@ private fun ScreensNav(
         ) {
             // Vera (main quest phase 1): the glass pill (Home, Search, Library) and Profile's circle (VeraBar.kt)
             val shown = tab ?: barTab[0]
-            com.notdxbi.dxbi.tv.phone.ui.shared.VeraBar(stremio, tabs.map { com.notdxbi.dxbi.tv.phone.ui.shared.VeraBarTab(it.label, it.on, it.off, it == Tab.Profile, hold = if (it == Tab.Search) ({ onHold(it) }) else null, actions = tabActions(it)) }, tabs.indexOf(shown), haze, bottom, Modifier) { i -> onTab(tabs[i]) }
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraBar(stremio, tabs.map { com.notdxbi.dxbi.tv.phone.ui.shared.VeraBarTab(it.label, it.on, it.off, it == Tab.Profile, hold = if (it == Tab.Search) ({ onHold(it) }) else null, actions = tabActions(it), badge = it == Tab.Profile && hasUpdateBadge) }, tabs.indexOf(shown), haze, bottom, Modifier) { i -> onTab(tabs[i]) }
         }
     }
     }
@@ -657,7 +660,14 @@ private fun veraFadeOut(): androidx.compose.animation.ExitTransition =
 /** The tabs down the left side, for a phone on its side */
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun TabRail(tabs: List<Tab>, current: Tab, onHold: (Tab) -> Unit, actions: (Tab) -> List<Pair<String, () -> Unit>>, onSelect: (Tab) -> Unit) {
+private fun TabRail(
+    tabs: List<Tab>,
+    current: Tab,
+    onHold: (Tab) -> Unit,
+    actions: (Tab) -> List<Pair<String, () -> Unit>>,
+    hasProfileUpdate: Boolean = false,
+    onSelect: (Tab) -> Unit,
+) {
     val view = androidx.compose.ui.platform.LocalView.current
     val calm = com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm.current()
     Column(
@@ -676,11 +686,23 @@ private fun TabRail(tabs: List<Tab>, current: Tab, onHold: (Tab) -> Unit, action
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         onLongClick = if (t == Tab.Search) ({ com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics.hold(view); onHold(t) }) else null,
                     ) { com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics.tick(view); onSelect(t) }
-                    .semantics { val a = actions(t); if (a.isNotEmpty()) customActions = a.map { (name, act) -> androidx.compose.ui.semantics.CustomAccessibilityAction(name) { act(); true } } }
+                    .semantics {
+                        val a = actions(t)
+                        if (a.isNotEmpty()) customActions = a.map { (name, act) -> androidx.compose.ui.semantics.CustomAccessibilityAction(name) { act(); true } }
+                        if (t == Tab.Profile && hasProfileUpdate) stateDescription = "Update available"
+                    }
                     .padding(vertical = VeraSpace.sm),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                com.notdxbi.dxbi.tv.phone.ui.settings.VeraTabIcon(t == Tab.Profile, on) { Icon(if (on) t.on else t.off, contentDescription = t.label, tint = tint, modifier = Modifier.size(26.dp)) }
+                Box(contentAlignment = Alignment.Center) {
+                    com.notdxbi.dxbi.tv.phone.ui.settings.VeraTabIcon(t == Tab.Profile, on) { Icon(if (on) t.on else t.off, contentDescription = t.label, tint = tint, modifier = Modifier.size(26.dp)) }
+                    if (t == Tab.Profile && hasProfileUpdate) {
+                        com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdateBadgeDot(
+                            Modifier.align(Alignment.TopEnd),
+                            size = 9.dp,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(VeraSpace.xs))
                 Text(t.label, color = ink, style = MaterialTheme.typography.bodySmall, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
             }

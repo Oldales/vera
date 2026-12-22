@@ -84,17 +84,19 @@ test('Dev galleries (:design and :gestures) are gated behind BuildConfig.DEV_GAL
   assert.doesNotMatch(search, /packageName\.endsWith\("\.dev"\)/);
 });
 
-test('Updates.kt branches on BuildConfig.IS_BETA for prerelease discovery, 15m checks, and build-number comparison', { skip }, () => {
+test('Updates.kt branches on BuildConfig.IS_BETA for paginated prerelease discovery, fast beta checks, and build-number comparison', { skip }, () => {
   const updates = read('tv/app/src/main/java/com/notdxbi/dxbi/tv/Updates.kt');
-  assert.match(updates, /BETA_RELEASES_URL = "https:\/\/api\.github\.com\/repos\/\$REPO\/releases\?per_page=30"/);
+  assert.match(updates, /BETA_RELEASES_URL = "https:\/\/api\.github\.com\/repos\/\$REPO\/releases\?per_page=100"/);
+  assert.match(updates, /MAX_BETA_RELEASE_PAGES = 2/);
   assert.match(updates, /!r\.optBoolean\("prerelease"\) \|\| r\.optBoolean\("draft"\)/);
   assert.match(updates, /val build = BETA_TAG\.matchEntire\(r\.optString\("tag_name"\)\)\?\.groupValues\?\.get\(1\)\?\.toIntOrNull\(\)/);
-  assert.match(updates, /\.maxByOrNull \{ it\.first \}/);
+  assert.match(updates, /if \(best == null \|\| build > best\.first\) best = build to candidate/);
   assert.match(updates, /removePrefix\("beta-"\)/);
-  assert.match(updates, /BETA_CHECK_MS = 15 \* 60 \* 1000L/);
+  assert.match(updates, /BETA_COLD_CHECK_MS = 2 \* 60 \* 1000L/);
+  assert.match(updates, /BETA_CHECK_MS = 5 \* 60 \* 1000L/);
   assert.match(updates, /val recheckMs = if \(BuildConfig\.IS_BETA\) BETA_CHECK_MS else RECHECK_MS/);
   assert.match(updates, /System\.currentTimeMillis\(\) - lastCheck >= recheckMs/);
-  assert.match(updates, /val checkMs = if \(BuildConfig\.IS_BETA\) BETA_CHECK_MS else VERA_CHECK_MS/);
+  assert.match(updates, /if \(isBeta\) \(if \(isColdStart\) BETA_COLD_CHECK_MS else BETA_CHECK_MS\) else VERA_CHECK_MS/);
   const body = updates.slice(updates.indexOf('fun isNewer('), updates.indexOf('\n    }\n', updates.indexOf('fun isNewer(')));
   assert.match(body, /BuildConfig\.IS_BETA && candidate\.count \{ it == '\.' \} == 3 && current\.count \{ it == '\.' \} == 3/);
   const isNewer = (a, b) => (a.split('.').length === 4 && b.split('.').length === 4 ? Number(a.split('.')[3]) > Number(b.split('.')[3]) : null);

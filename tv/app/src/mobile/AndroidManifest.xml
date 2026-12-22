@@ -220,10 +220,14 @@
             android:launchMode="singleTask"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
 
-        <!-- How installing an update went (Updates.install) -->
+        <!-- How installing an update went (Updates.install) and post-update relaunch/confirmation -->
         <receiver
             android:name=".UpdateReceiver"
-            android:exported="false" />
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".DownloadsService"
