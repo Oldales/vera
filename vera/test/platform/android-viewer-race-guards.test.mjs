@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
 import { veraRetryStream } from "../../bridge/playback/retry-close.js";
-import { repoRoot as _veraRepoRoot } from "../repo.mjs";
+import { androidKtPath, repoRoot as _veraRepoRoot } from "../repo.mjs";
 
 const root = (process.env.VERA_ANDROID_BUILD || _veraRepoRoot);
 const read = (name) => readFileSync(join(root, "tv/app/src", name), "utf8").replaceAll("\r\n", "\n");
-const engine = () => read("mobile/assets/dxbi-engine.js");
-const phone = (name) => read("mobile/java/com/notdxbi/dxbi/tv/phone/" + name);
+const engine = () => read("main/assets/dxbi-engine.js");
+const phone = (name) => readFileSync(androidKtPath(name), "utf8").replaceAll("\r\n", "\n");
 const block = (source, start, end) => {
     const from = source.indexOf(start);
     assert.ok(from >= 0, "missing " + start);

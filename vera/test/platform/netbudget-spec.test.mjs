@@ -312,13 +312,13 @@ describe("REV 143: logging Adapt to connection speed and Target resolution", () 
     assert.match(plugin, /quickPlay\.veraPhonePicks\.get\(veraWant\.answer\)/);
     assert.match(plugin, /const veraAt = veraFromAnswer && veraKeyOf && veraFromAnswer\.key === veraKeyOf \? veraFromAnswer/);
     assert.doesNotMatch(plugin, /veraPhonePicks\.get\(veraVid/);
-    const models = readFileSync(join(repoRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Models.kt"), "utf8");
+    const models = readFileSync(join(repoRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Models.kt"), "utf8");
     assert.match(models, /mapIndexed\(StreamOption::from\)\.map \{ it\.copy\(veraAnswer = o\.optInt\("answer"\)\) \}/);
     assert.doesNotMatch(plugin, /veraPs\.veraEarly/);
     const detail = readFileSync(join(repoRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/DetailScreen.kt"), "utf8");
     assert.match(detail, /play\(pick, fromStart = waitingFromStart, veraEarly = c\.early && !c\.sameAsLastTime && !veraLate\)/);
     assert.match(detail, /veraEarly = veraEarly && !veraManual\)/);
-    const stremio = readFileSync(join(repoRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), "utf8");
+    const stremio = readFileSync(join(repoRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), "utf8");
     assert.match(stremio, /dx\("phone\.play", option\.index, veraManual, option\.veraWant\(\), veraToken, veraEarly,/);
     assert.match(stremio, /\.apply \{ if \(veraAnswer > 0\) put\("answer", veraAnswer\) \}/);
     const tvjs = readFileSync(join(repoRoot, "tv/app/src/main/assets/dxbi-tv.js"), "utf8");

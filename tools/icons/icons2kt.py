@@ -6,7 +6,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "vera-icons.js"
-TARGET = (HERE.parents[1] / "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone"
+TARGET = (HERE.parents[1] / "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone"
           / "ui/search/SearchIconArtwork.kt")
 
 

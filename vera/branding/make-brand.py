@@ -19,8 +19,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 NAME = json.load(open(os.path.join(HERE, "..", "brand.json"), encoding="utf-8"))["name"]
 MADE = os.path.join(HERE, "made")
 FILES = ["banner.png"]
-# SIL Open Font License 1.1 (tv/app/src/mobile/res/raw/ofl_bricolage_grotesque.txt)
-FONT = os.path.join(HERE, "..", "..", "tv", "app", "src", "mobile", "res", "font", "bricolage_grotesque_700.ttf")
+# SIL Open Font License 1.1 (tv/app/src/main/res/raw/ofl_bricolage_grotesque.txt)
+FONT = os.path.join(HERE, "..", "..", "tv", "app", "src", "main", "res", "font", "bricolage_grotesque_700.ttf")
 MARK = os.path.join(HERE, "lumi-banner-mark.png")
 
 # Projection Darkroom brand tokens (DESIGN.md & vera-social-preview.png)

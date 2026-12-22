@@ -268,7 +268,7 @@ test("a profile with no series: the late ask answers its empty row at once, not 
 test('the phone asks again, up to 8 times, for the row once the build is done', { skip }, () => {
   assert.match(source, /async veraAiringLater\(\) \{/);
   const android = (process.env.VERA_ANDROID_BUILD || _veraRepoRoot);
-  const kt = android && join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt');
+  const kt = android && join(android, 'tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt');
   if (!kt || !existsSync(kt)) return;
   assert.match(readFileSync(kt, 'utf8'), /launch \{\n {16}repeat\(8\) \{\n {20}\(dx\("phone\.veraAiringLater"(?:, veraViewer = \w+)?\) as\? JSONArray\)\?\.let \{\n(?: {24}if \(viewer\.value\?\.id != \w+\) return@launch\n)?(?: {24}airingLive\.set\(true\)\n)? {24}airing\.value = [^\n]+\n[^\n]+\n {24}return@launch\n/);
 });

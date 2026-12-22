@@ -19,7 +19,11 @@ the visual rules in [DESIGN.md](DESIGN.md). When a feature ships, update [README
 | `tools/` | Test scripts, the sync Worker (`profile-sync`), the catalog builder and Worker, icon generator (`icons`) |
 
 Upstream dx.bi Kotlin keeps its `com.notdxbi.dxbi.tv` package and `phone/ui/` layout. Vera's Android code lives under
-`main/.../{playback,ranking,diagnostics}/` and `mobile/.../phone/{net,ui/{home,detail,search,library,settings,shared}}/`.
+`main/.../{playback,ranking,diagnostics}/` and `phone/{net,ui/{home,detail,search,library,settings,shared}}/`. The
+`phone/` tree is in two source sets: `main` has what the phone and the TV share (`Stremio.kt`, `Engine.kt`, `net/`,
+models, caches, pickers, the theme), `mobile` has the touch screens, downloads and casting. Shared code never names a
+`mobile` class: what differs per device goes through `VeraPlatform` (`DevicePlatform` in each flavor). The tests follow:
+`test` runs on both flavors, `testMobile` on the phone only, and JS tests find a Kotlin file with `androidKtPath`.
 Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cleanup goes through
 `SessionCleanupRegistry` (`phone/ViewerSession.kt`, `PhoneUiSessionAdapter.kt`); Search is five slices over the pure
 `SearchSessionReducer`.
@@ -29,12 +33,15 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
 - After editing anything under `vera/{ai,bridge,core,desktop,party,phone,picker,playback,profiles,reco,search,stats,sync,tv2}/`,
   run `node vera/sync-modules.mjs`. It copies the modules into `dxbi.plugin.js`,
   `tools/profile-sync/{worker.js,schema.sql}`, `tv/app/src/main/assets/dxbi-tv.js` and
-  `tv/app/src/mobile/assets/dxbi-engine.js`. `--check` verifies without writing.
+  `tv/app/src/main/assets/dxbi-engine.js`. `--check` verifies without writing.
 - After editing `dxbi.theme.css` or `vera/tv2/*.css`, run `node tools/bundle-theme.mjs`.
 - `node vera/build-bundles.mjs` builds the `mobile`, `tv` and `desktop` targets (`__VERA_TARGET__` is folded away).
   `mobile` leaves out `tv-shell.js`. `desktop` also emits `dxbi-desktop.js`, loaded before Stremio's scripts by
   `app/src/preload/index.ts`. Each target also gets `whats-new.md`, its part of `vera/notes/<version>.md`, for the
   What's new sheet. Run `npm ci` at the repo root once first (esbuild, eslint).
+- **Native TV screens** are behind `BuildConfig.NATIVE_TV`: on in Vera TV Beta, off in released TV apps, and
+  `-PveraNativeTv=true|false` sets it for a local TV build. With it on, the TV app draws `src/tv/.../tvui/` over a
+  hidden page and bundles the `mobile` target, engine included. With it off, it is the web TV app (`vera/tv2`) as before.
 - Code that `dxbi-tv.js` runs is shared by phone and TV: gate it `!== "desktop"`, never `=== "mobile"`. A name one
   target block uses from another must be in both blocks' destructured `const { … }` and fallback objects
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).

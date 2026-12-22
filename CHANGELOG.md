@@ -6,6 +6,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Native TV app, step 0 (TV, nothing visible yet):** The phone's engine, networking, models and theme now sit in shared
+  code that the TV app builds too, behind `BuildConfig.NATIVE_TV`: on in Vera TV Beta, off in released TV apps. With it on,
+  the TV shows one native test screen. The phone app and the released TV app work as before.
 - **Accent colour in Settings (Android phone and tablet):** Consolidated accent colour selection into **Settings → Look & sound → Accent colour** (removing the duplicate picker from **Edit profile**), fixed the save call that reverted Settings' pick back to the profile's previous colour, and added a matching colour swatch next to each accent option.
 
 ## 2.38.625

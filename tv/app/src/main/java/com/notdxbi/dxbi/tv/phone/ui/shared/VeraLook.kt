@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+import com.notdxbi.dxbi.tv.DevicePlatform
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraBillboard
 
@@ -582,7 +583,7 @@ object VeraLook {
         libraryAddTo.value = cleanLibraryAddTo(p.getString("libraryAddTo", null))
         librarySelect.value = cleanLibrarySelect(p.getString("librarySelect", null))
         lumiAppearance.value = loadLumiAppearanceFrom(p)
-        appIcon.value = VeraAppIcon.currentId(context)
+        appIcon.value = DevicePlatform.appIcon(context)
         VeraBillboard.preload(context)
         show()
     }
@@ -823,14 +824,7 @@ object VeraLook {
     val combinedRating = mutableStateOf(false)
     val startScreenStyle = mutableStateOf("cinema")
     val lumiAppearance = mutableStateOf(LumiAppearance.Default)
-    val appIcon = mutableStateOf(VeraAppIcon.DEFAULT_ID)
-
-    fun setAppIcon(context: Context, id: String): Boolean {
-        val resolved = VeraAppIcon.resolveId(id)
-        if (!VeraAppIcon.apply(context, resolved)) return false
-        appIcon.value = resolved
-        return true
-    }
+    val appIcon = mutableStateOf("default")
 
     /** Library's hold menu: where Add to category sits (a button in the card's header, or a fourth row) */
     val libraryAddTo = mutableStateOf("button")

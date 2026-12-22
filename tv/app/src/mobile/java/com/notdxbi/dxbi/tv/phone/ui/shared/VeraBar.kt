@@ -1108,13 +1108,6 @@ fun VeraEdgeShield(modifier: Modifier) {
     )
 }
 
-/** Where the tab bar's pill starts, in the window (px; 0 while there's no bar): Home's card ends early enough for it (VeraBillboard.fit) */
-object VeraBarEdge {
-    val top = androidx.compose.runtime.mutableFloatStateOf(0f)
-    /** How far the profile capsule is open, 0..1: PhoneApp dims the screen under it by this much */
-    val dim = androidx.compose.runtime.mutableFloatStateOf(0f)
-}
-
 /**
  * A tab tapped again while it's showing: its page goes back to the top (Home, Library, Profile). PhoneApp calls
  * [tap] with the tab's route; each page [Follow]s its own route (taps made before the page showed don't count).

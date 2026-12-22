@@ -86,47 +86,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraTabStill
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
-/** What's on in typed search's filters (in memory; a new search keeps only the sort and Hide watched) */
-internal data class TypedFilters(
-    val type: String = "all",
-    val sort: String = "best",
-    val decades: Set<Int> = emptySet(),
-    val genres: Map<String, Int> = emptyMap(),
-    val rating: Int = 0,
-    val hideWatched: Boolean = false,
-    // (Highest rated turned around: lowest first. The only typed order with another way round)
-    val reverse: Boolean = false,
-) {
-    val count: Int
-        get() =
-            // (the order isn't a choice here: it shows on the count line, as on the grid)
-            (if (decades.isNotEmpty()) 1 else 0) + genres.size + (if (rating > 0) 1 else 0) + (if (hideWatched) 1 else 0)
-
-    fun cleared() = copy(sort = "best", decades = emptySet(), genres = emptyMap(), rating = 0, hideWatched = false, reverse = false)
-}
-
-/**
- * Typed search's filters and what was learned about its results, per viewer, kept while the app runs: Search
- * leaves the screen when a title opens from it, and Back finds the same filters, marks and details, so the
- * Top result and the order don't change under the finger. TMDB's details are per title, so a new search
- * reuses those it has.
- */
-internal class SearchTypedKept {
-    val typed = mutableStateOf(TypedFilters())
-    val marks = mutableStateOf<Map<String, JSONObject>>(emptyMap())
-    val details = mutableStateOf<Map<String, JSONObject?>>(emptyMap())
-    val detailsState = mutableStateOf("idle")
-    val detailsFor = mutableStateOf("")
-    // (the words [typed] was last reset for)
-    var words: String? = null
-
-    companion object {
-        private val kept = HashMap<String?, SearchTypedKept>()
-        fun of(viewer: String?): SearchTypedKept = synchronized(kept) { kept.getOrPut(viewer) { SearchTypedKept() } }
-        fun clear() = synchronized(kept) { kept.clear() }
-    }
-}
-
 internal val typedSorts =
     linkedMapOf("best" to "Best match", "rated" to "Highest rated", "newest" to "Newest", "oldest" to "Oldest", "az" to "A–Z")
 

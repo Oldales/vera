@@ -157,9 +157,9 @@ test("REV 118: the app side: only OpenRouter's two endpoints and TheTVDB's API, 
   const tv = read('tv/app/src/main/assets/dxbi-tv.js');
   assert.match(tv, /tv\.fetchDone = /);
   assert.match(tv, /bridge\.veraFetch\(\s*(?:TOKEN|token),\s*id,/);
-  const tmdb = read('tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/net/VeraTmdbClient.kt');
+  const tmdb = read('tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/net/VeraTmdbClient.kt');
   assert.match(tmdb, /"tmdb:logos:\$key"/);
-  const billboard = read('tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraBillboardState.kt') + "\n" + read('tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraLogoPick.kt');
+  const billboard = read('tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraBillboardState.kt') + "\n" + read('tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraLogoPick.kt');
   assert.match(billboard, /"vera-logo-picks"/);
   assert.match(billboard, /fun clearLogoPicks\(\) \{\n\s+VeraLogoPick\.forget\(\)/);
 });

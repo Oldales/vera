@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { runWithApiKeys, repoRoot as _veraRepoRoot, withAccountGlobals } from "../repo.mjs";
+import { runWithApiKeys, androidKtPath, repoRoot as _veraRepoRoot, withAccountGlobals } from "../repo.mjs";
 import { moduleScript } from "../../module-script.mjs";
 
 // Home's "For you" row from the profile's whole history (vera/search/index.js, forYou; vera/patch.mjs section 17c)
@@ -228,9 +228,9 @@ test('New for you: only titles out lately, none already in For you or the librar
 });
 
 const android = (process.env.VERA_ANDROID_BUILD || _veraRepoRoot);
-const phone = android && join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone');
+const phone = !!android;
 test("the phone's Home: For you, then New for you (My List is Library's, REV 44); an unarranged Home's addon rows personal first", { skip: !phone }, () => {
-  const home = readFileSync(join(phone, 'ui/HomeScreen.kt'), 'utf8');
+  const home = readFileSync(androidKtPath('ui/HomeScreen.kt'), 'utf8');
   const at = (s) => { const i = home.indexOf(s); assert.ok(i > 0, s); return i; };
   // (REV 55 + REV 84: unified ordered Home rows — For you films/series, New for you, pinned Moods, and addon catalogs
   // via veraArrangeHome so unpositioned personalized rows stay first by default and can be reordered in Customise Home)
@@ -246,9 +246,9 @@ test("the phone's Home: For you, then New for you (My List is Library's, REV 44)
   assert.ok(!home.includes('item(key = "foryou")'), "no mixed row named after two titles");
   assert.ok(!home.includes('item(key = "list:'), "no My List row on Home (REV 44)");
   assert.ok(home.includes('val orderedHome = remember(') && home.includes('veraArrangeHome(') && home.includes('items(\n                orderedHome,\n                key = { it.itemKey }'));
-  const models = readFileSync(join(phone, 'Models.kt'), 'utf8');
+  const models = readFileSync(androidKtPath('Models.kt'), 'utf8');
   assert.ok(models.includes('if (order.isEmpty()) return visible.withIndex().sortedWith(compareBy({ veraRank(it.value.name) }, { it.index })).map { it.value }'));
-  assert.ok(readFileSync(join(phone, 'Stremio.kt'), 'utf8').includes('veraCallForViewer(who, "phone.veraNewForYou")'));
+  assert.ok(readFileSync(androidKtPath('Stremio.kt'), 'utf8').includes('veraCallForViewer(who, "phone.veraNewForYou")'));
   // (REV 43: a MyAnimeList row says it's anime, unless the profile named it itself)
   assert.ok(models.includes('names[r.key]?.let { r.copy(name = it) } ?: veraName(r.name)'));
   assert.ok(models.includes('return if (rest.contains("anime", ignoreCase = true)) rest else "Anime $rest"'));
@@ -260,7 +260,7 @@ test("the phone's Home: For you, then New for you (My List is Library's, REV 44)
 // Home's unarranged addon rows: which group a row's name puts it in (veraRank, Models.kt), run on the built Kotlin's
 // own patterns (REV 48: words, so "Curated" isn't "rated" and "Imax Films" isn't the Max service's)
 test("Home's row groups go by whole words", { skip: !phone }, () => {
-  const models = readFileSync(join(phone, 'Models.kt'), 'utf8');
+  const models = readFileSync(androidKtPath('Models.kt'), 'utf8');
   const named = new Map([...models.matchAll(/private val (\w+_RE) = Regex\("((?:[^"\\]|\\.)*)"\)/g)].map(([, k, re]) => [k, re]));
   const body = models.slice(models.indexOf('internal fun veraRank('), models.indexOf('data class HomeLayout('));
   // (Kotlin's "\\b" in a string is the regex \b, as in JavaScript)
@@ -1072,7 +1072,7 @@ test('For you gives Series for you its own full row count and backfills missing 
 });
 
 test('Android Settings → AI & API keys lists OpenRouter key and model (Default when blank, key hidden), Stremio polls long enough, and Home/Detail wire impression & dwell signals', { skip: !phone }, () => {
-  const settingsKt = readFileSync(join(phone, 'ui/settings/VeraSettings.kt'), 'utf8') + '\n' + readFileSync(join(phone, 'ui/settings/VeraSettingsCatalog.kt'), 'utf8');
+  const settingsKt = readFileSync(androidKtPath('ui/settings/VeraSettings.kt'), 'utf8') + '\n' + readFileSync(androidKtPath('ui/settings/VeraSettingsCatalog.kt'), 'utf8');
   const keysSection = settingsKt.match(/Section\("AI & API keys",[\s\S]*?\)\)\),\n/);
   assert.ok(keysSection, 'AI & API keys section exists');
   assert.ok(keysSection[0].includes('Group("Keys", listOf("tmdbKey", "tvdbKey", "mdblistKey", "veraOpenRouterKey", "go.syncVault"))'), 'every key and the key sync are together');
@@ -1084,15 +1084,15 @@ test('Android Settings → AI & API keys lists OpenRouter key and model (Default
   const summaryFn = settingsKt.slice(summaryIdx, summaryIdx + 700);
   assert.ok(summaryFn.includes('s.key == "veraAiModel" -> typed.ifEmpty { "Default" }'), 'model id shown under its name with Default fallback when blank');
   assert.ok(/s\.key in SECRET -> when \{\s+typed\.isNotEmpty\(\) -> "Added"/.test(summaryFn) && !/s\.key in SECRET[\s\S]{0,250}\$typed/.test(summaryFn) && /(?:private|internal) val SECRET = setOf\([^)]*"veraOpenRouterKey"/.test(settingsKt), 'API key stays hidden: Added / Not added');
-  const stremioKt = readFileSync(join(phone, 'Stremio.kt'), 'utf8');
+  const stremioKt = readFileSync(androidKtPath('Stremio.kt'), 'utf8');
   assert.ok(stremioKt.includes('for (pass in 0 until 36) {\n            answer = veraCallForViewer(who, "phone.forYou")'), 'Android phone polls long enough for TMDB + OpenRouter rebuild');
   assert.ok(stremioKt.includes('fun veraNoteSeen(') && stremioKt.includes('fun veraNoteDwell('), 'Stremio exposes impression and dwell bridge helpers');
   assert.ok(stremioKt.includes('veraSeenPending') && stremioKt.includes('optBoolean("ok") == true'), 'veraNoteSeen commits 2h debounce only after bridge confirmation');
-  const compKt = readFileSync(join(phone, 'ui/Components.kt'), 'utf8');
+  const compKt = readFileSync(androidKtPath('ui/Components.kt'), 'utf8');
   assert.ok(compKt.includes('internal val LocalVeraOnSeen = androidx.compose.runtime.compositionLocalOf') && compKt.includes('rememberUpdatedState(onSeen)') && compKt.includes('LaunchedEffect(rowState, items)') && compKt.includes('shown * 2 >= item.size') && compKt.includes('kotlinx.coroutines.delay(1000)'), 'PosterRow tracks settled 1s >=50%-visible impressions via compositionLocalOf + rememberUpdatedState');
-  const homeKt = readFileSync(join(phone, 'ui/HomeScreen.kt'), 'utf8');
+  const homeKt = readFileSync(androidKtPath('ui/HomeScreen.kt'), 'utf8');
   assert.ok(homeKt.includes('val veraOnSeen = androidx.compose.runtime.remember(stremio, who)') && (homeKt.match(/LocalVeraOnSeen provides veraOnSeen/g) || []).length >= 4, 'Home wires memoized impressions callback on Films for you, Series for you, New for you, and Mood rows');
-  const detailKt = readFileSync(join(phone, 'ui/DetailScreen.kt'), 'utf8');
+  const detailKt = readFileSync(androidKtPath('ui/DetailScreen.kt'), 'utf8');
   assert.ok(detailKt.includes('LifecycleEventObserver') && detailKt.includes('ON_RESUME') && detailKt.includes('ON_PAUSE') && detailKt.includes('if (play ||') && detailKt.includes('stremio.veraNoteDwell(viewerId, type, id, veraDwellName, foregroundMs)'), 'DetailScreen records foreground-only title-page dwell time and skips direct Play');
 });
 
@@ -1229,8 +1229,8 @@ test("REV 167: dx.bi's fallback row keeps REV 166's franchise cap (one of a fran
 
 test("REV 117: a For you list or moods from another device reach the phone's Home: the plugin names the synced keys, the engine sends VeraSynced, and the app asks for that profile's rows again", { skip }, () => {
   const root = process.env.VERA_BUILD || _veraRepoRoot;
-  const engine = readFileSync(join(root, 'tv/app/src/mobile/assets/dxbi-engine.js'), 'utf8');
-  const kt = readFileSync(join(root, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt'), 'utf8');
+  const engine = readFileSync(join(root, 'tv/app/src/main/assets/dxbi-engine.js'), 'utf8');
+  const kt = readFileSync(join(root, 'tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt'), 'utf8');
   assert.match(source, /const homeKeys = \[\.\.\.changed\]\.filter\(\(k\) => \/\^\(forYou\|veraMoods\):\/\.test\(k\)\);/);
   assert.ok(source.includes('window.__dxbiEngine.veraSynced(homeKeys)'), 'the sync names the changed Home keys');
   assert.ok(engine.includes('send({ type: "event", event: "VeraSynced", args: { keys: list } })'), 'the engine passes them on as an event');

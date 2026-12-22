@@ -1184,7 +1184,7 @@ describe("REV 128 Play Next picker, short-show timing, Watch Party & lifecycle r
     const main = read(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/MainActivity.kt");
     const bridge = read(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/Bridge.kt");
     const mobilePhone = read(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/Phone.kt");
-    const starting = read(androidRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraStarting.kt");
+    const starting = read(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraStarting.kt");
 
     assert.match(coord, /interface TransitionHost/);
     assert.match(coord, /interface FallbackCoverPort/);

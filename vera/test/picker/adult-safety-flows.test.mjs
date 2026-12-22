@@ -15,7 +15,7 @@ import { veraMadeIn } from "../../playback/subtitle-start.js";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const plugin = read("../../../dxbi.plugin.js");
-const engine = read("../../../tv/app/src/mobile/assets/dxbi-engine.js");
+const engine = read("../../../tv/app/src/main/assets/dxbi-engine.js");
 const desktopTitle = read("../../desktop/title.js");
 const plain = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 function between(source, start, end) {

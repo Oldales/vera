@@ -60,16 +60,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import com.notdxbi.dxbi.tv.phone.Airing
 import com.notdxbi.dxbi.tv.phone.Continue
@@ -586,17 +581,6 @@ private fun VeraHomeFailed(modifier: Modifier, onRetry: () -> Unit, onDownloads:
         onRetry = onRetry,
         onDownloads = onDownloads,
     )
-
-/** A title's logo, or its name set large when it has none or it won't load ([textSize] 0: nothing instead) */
-@Composable
-fun TitleArt(t: Title, modifier: Modifier, textSize: Int = 30, start: Boolean = false) {
-    var failed by remember(t.logo) { mutableStateOf(t.logo == null) }
-    if (!failed) {
-        AsyncImage(model = t.logo, contentDescription = t.name, contentScale = ContentScale.Fit, alignment = if (start) Alignment.CenterStart else Alignment.Center, onError = { failed = true }, modifier = modifier)
-    } else if (textSize > 0) {
-        Text(t.name, color = Dx.Text, fontWeight = FontWeight.Black, fontSize = textSize.sp, lineHeight = (textSize + 4).sp, textAlign = if (start) TextAlign.Start else TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
-    }
-}
 
 /** One of a Continue Watching card's two buttons: the whole 48 dp slot is the target, the ripple stays the icon button's */
 @Composable

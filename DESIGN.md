@@ -239,7 +239,7 @@ Unitless line-heights scale cleanly across Dynamic Type and Android font-size sc
 
 ## 6. Iconography
 
-- **Canonical sources:** [`tools/icons/vera-icons.js`](tools/icons/vera-icons.js) (Search Mood & Genre icons compiled to Compose vectors via [`icons2kt.py`](tools/icons/icons2kt.py)) and [`VeraUiIcons.kt`](tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraUiIcons.kt) (Android phone UI, navigation, player HUD, and settings icons on the same `24×24` / `1.9dp` rounded-stroke grid).
+- **Canonical sources:** [`tools/icons/vera-icons.js`](tools/icons/vera-icons.js) (Search Mood & Genre icons compiled to Compose vectors via [`icons2kt.py`](tools/icons/icons2kt.py)) and [`VeraUiIcons.kt`](tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraUiIcons.kt) (Android phone UI, navigation, player HUD, and settings icons on the same `24×24` / `1.9dp` rounded-stroke grid).
 - **Grid & stroke:** Single `24×24` viewBox, consistent `1.8–2.0px` stroke weight (`1.45dp` reserved for inner micro-glyphs like `"10"` in skip arcs and `"HD"` in quality), `stroke-linecap="round"`, `stroke-linejoin="round"`.
 - **Two deliberate styles:**
   - **UI & Genre icons:** Clean stroke-only (`1.8–2.0dp` stroke; solid fills reserved for optically centered `Play`/`Pause`, `MoreVert` dots, `Star`, and active saved/liked marks; active bottom-tab icons use a `0.22` soft tinted fill beneath the stroke).

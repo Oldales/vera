@@ -51,8 +51,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.notdxbi.dxbi.tv.phone.Load
-import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.shared.TopWhenNew
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
@@ -64,45 +62,10 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraGridHeader
 import com.notdxbi.dxbi.tv.phone.ui.shared.scopeTabsPin
 import com.notdxbi.dxbi.tv.phone.ui.shared.topPadding
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
-
-/**
- * Shared Search box focus & Home-to-Search handoff seam (used by SearchScreen, PhoneApp, HomeScreen,
- * VeraLibrary, and Stremio viewer cleanup).
- */
-object VeraSearchFocus {
-    val focused = MutableStateFlow(false)
-    val ask = MutableStateFlow(0)
-    val open = MutableStateFlow<JSONObject?>(null)
-    var pendingMood: JSONObject? = null
-    var named = false
-
-    /** Clears pending Home->Search handoffs and focus state on profile switch. */
-    fun clear() {
-        open.value = null
-        pendingMood = null
-        named = false
-        focused.value = false
-    }
-
-    fun keyOf(viewer: String?, query: String) = "$viewer|$query"
-
-    fun search(stremio: Stremio, query: String) {
-        val viewer = stremio.viewer.value?.id ?: return
-        stremio.search(query, viewer)
-    }
-
-    /** [query]'s results are still on hand for this profile (loaded or loading, some addon answered). */
-    fun kept(stremio: Stremio, query: String): Boolean =
-        stremio.search.value?.let { (key, rows) ->
-            key == keyOf(stremio.viewer.value?.id, query) && rows.isNotEmpty() &&
-                rows.any { it.state != Load.Err }
-        } == true
-}
 
 /**
  * Centralized binding for Search's folding header, shrunk-box focus isolation, IME clearing,

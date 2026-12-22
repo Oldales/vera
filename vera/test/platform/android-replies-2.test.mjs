@@ -8,7 +8,7 @@ import { createHostAdapter } from "../../bridge/host.js";
 import { createPlaybackSession } from "../../bridge/playback-session.js";
 import { linkedStream, selectsLinkedStream, selectsLinkedTitle } from "../../bridge/playback/stream-resolve.js";
 import { playbackBindings } from "../playback-vm.mjs";
-import { repoRoot as _veraRepoRoot } from "../repo.mjs";
+import { androidKtPath, repoRoot as _veraRepoRoot } from "../repo.mjs";
 
 // REV 53's second round of reply checks on the phone (the review's findings): Search's hold menu acts for the profile
 // that held the title; a playback is the viewer's who started it; "Searching…" ends when no addon can search; Library's
@@ -16,7 +16,7 @@ import { repoRoot as _veraRepoRoot } from "../repo.mjs";
 const root = (process.env.VERA_ANDROID_BUILD || _veraRepoRoot);
 const skip = !root ? "no Android patch in this build: checked in the Android job" : false;
 const read = (name) => readFileSync(join(root, "tv/app/src", name), "utf8").replaceAll("\r\n", "\n");
-const phone = (name) => read("mobile/java/com/notdxbi/dxbi/tv/phone/" + name);
+const phone = (name) => readFileSync(androidKtPath(name), "utf8").replaceAll("\r\n", "\n");
 
 test("Search's Hide, its Undo and My List go to the profile that held the title, and say when they failed", { skip }, () => {
     const s = phone("ui/search/VeraSearch.kt");

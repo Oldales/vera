@@ -156,9 +156,6 @@ internal fun searchTopSwipeMinY(folded: Boolean, settled: Boolean, shown: Boolea
     else -> 114.dp + searchHeaderTitleExtra(fontScale)
 }
 
-/** The grid's types: All (films and series together), Films, Series */
-internal val SEARCH_GRID_TYPES = listOf("all" to "All", "movie" to "Films", "series" to "Series")
-
 private fun isTvOnlyNetwork(f: JSONObject?) =
     f?.optJSONObject("base")?.let { it.has("network") && !it.has("company") } == true
 
@@ -186,45 +183,6 @@ private data class SearchTopPhase(val grid: Boolean, val fold: Boolean, val sett
 /** Search's one-time hints (the first-open swipe nudge) */
 private const val SEARCH_HINTS = "vera.search.hints"
 private const val SEARCH_HINT_SWIPE = "swipeNudged"
-
-/** What Search's last config said, per viewer, so a cold launch paints the saved screen whole before the next one comes */
-internal const val SEARCH_LAUNCH = "vera.search.launch"
-
-/**
- * Per viewer, from the last config: whether the saved prefs open at Home ([searchOpensHome]), on which tab
- * ([searchLaunchType]), and whether TMDB is on. Each is null before the first config ever came back.
- */
-internal object SearchLaunchHint {
-    private const val KEY = "opensHome."
-    private const val TYPE = "homeType."
-    private const val TMDB = "tmdb."
-    private fun prefs(context: android.content.Context) = context.getSharedPreferences(SEARCH_LAUNCH, android.content.Context.MODE_PRIVATE)
-    fun opensHome(context: android.content.Context, viewerId: String?): Boolean? {
-        val p = prefs(context)
-        return if (viewerId != null && p.contains(KEY + viewerId)) p.getBoolean(KEY + viewerId, true) else null
-    }
-    fun type(context: android.content.Context, viewerId: String?): String? = viewerId?.let { prefs(context).getString(TYPE + it, null) }
-    fun tmdb(context: android.content.Context, viewerId: String?): Boolean? {
-        val p = prefs(context)
-        return if (viewerId != null && p.contains(TMDB + viewerId)) p.getBoolean(TMDB + viewerId, false) else null
-    }
-    fun note(context: android.content.Context, viewerId: String?, prefs: org.json.JSONObject?) {
-        if (viewerId == null) return
-        val type = searchLaunchType(prefs)
-        prefs(context).edit()
-            .putBoolean(KEY + viewerId, searchOpensHome(prefs))
-            .apply { if (type != null) putString(TYPE + viewerId, type) else remove(TYPE + viewerId) }
-            .apply()
-    }
-    fun noteTmdb(context: android.content.Context, viewerId: String?, tmdb: Boolean) {
-        if (viewerId != null) prefs(context).edit().putBoolean(TMDB + viewerId, tmdb).apply()
-    }
-    /** Sign-out or account switch: forgets every viewer's launch hints and [VeraFirstSeen]'s saved copy. */
-    fun clearAll(context: android.content.Context) {
-        prefs(context).edit().clear().apply()
-        VeraFirstSeen.forget()
-    }
-}
 
 /** The swipe nudge's saved flag: the dev builds' `:hints` query forgets only it, so the nudge shows once more */
 internal object SearchSwipeHint {

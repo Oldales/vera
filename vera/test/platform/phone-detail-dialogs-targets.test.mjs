@@ -4,11 +4,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { repoRoot } from "../repo.mjs";
+import { androidKtPath } from "../repo.mjs";
 
-const ui = join(repoRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui");
-const read = (name) => readFileSync(join(ui, name), "utf8").replace(/\r\n/g, "\n");
+const read = (name) => readFileSync(androidKtPath(name), "utf8").replace(/\r\n/g, "\n");
 const detail = read("DetailScreen.kt");
 const picker = read("StreamPicker.kt");
 const fn = (src, start) => {

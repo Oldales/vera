@@ -69,7 +69,7 @@ import com.notdxbi.dxbi.tv.phone.StreamOption
 import com.notdxbi.dxbi.tv.phone.StreamChoices
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.asPaddingValues
-import com.notdxbi.dxbi.tv.Phone
+import com.notdxbi.dxbi.tv.PlayTarget
 import com.notdxbi.dxbi.tv.phone.AddonFiles
 import com.notdxbi.dxbi.tv.phone.Details
 import com.notdxbi.dxbi.tv.phone.Load
@@ -358,20 +358,20 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     // (Android 13 and later ask before an app shows notifications: downloads show their progress in one)
     val notifications = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
 
-    fun play(option: StreamOption, target0: Phone.Target = Phone.Target.Player, veraManual: Boolean = false, fromStart: Boolean = false, veraEarly: Boolean = false) {
+    fun play(option: StreamOption, target0: PlayTarget = PlayTarget.Player, veraManual: Boolean = false, fromStart: Boolean = false, veraEarly: Boolean = false) {
         if (veraViewer == null || (details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") != "no") return // (Vera: fail-closed until viewer & kids verdict confirmed)
         // (Vera: the list's "Play the best stream" row, or the same stream tapped, is Vera's own pick: its
         // link checked, a spare kept, not saved as the series' choice)
         @Suppress("NAME_SHADOWING") val veraManual = veraManual && option.index != current?.pick
-        val target = if (downloadMode && target0 == Phone.Target.Player) Phone.Target.Download else target0
-        if (target == Phone.Target.Player) com.notdxbi.dxbi.tv.playback.VeraPlayTiming.picked(veraManual) // (REV 104)
+        val target = if (downloadMode && target0 == PlayTarget.Player) PlayTarget.Download else target0
+        if (target == PlayTarget.Player) com.notdxbi.dxbi.tv.playback.VeraPlayTiming.picked(veraManual) // (REV 104)
         downloadMode = false
         waitingFor = null
-        veraPlayedFromStart = fromStart && target != Phone.Target.Download
+        veraPlayedFromStart = fromStart && target != PlayTarget.Download
         waitingFromStart = false
         waitingResuming = false
         sheet = false
-        if (target == Phone.Target.Download && android.os.Build.VERSION.SDK_INT >= 33 &&
+        if (target == PlayTarget.Download && android.os.Build.VERSION.SDK_INT >= 33 &&
             androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         stremio.play(option, target, veraManual, fromStart = fromStart, veraEarly = veraEarly && !veraManual)
@@ -798,15 +798,6 @@ fun airDate(released: String?): String? {
         val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(iso)!!
         java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(date)
     }.getOrNull() ?: released.take(4)
-}
-
-private val RUNTIME_DIGITS_RE = Regex("""\d+""")
-
-/** "107 min" as "1h 47m" */
-fun shortRuntime(runtime: String): String {
-    val mins = RUNTIME_DIGITS_RE.find(runtime)?.value?.toIntOrNull() ?: return runtime
-    if (!runtime.contains("min") && runtime.contains("h")) return runtime
-    return if (mins < 60) "${mins}m" else "${mins / 60}h ${if (mins % 60 > 0) "${mins % 60}m" else ""}".trim()
 }
 
 @Composable

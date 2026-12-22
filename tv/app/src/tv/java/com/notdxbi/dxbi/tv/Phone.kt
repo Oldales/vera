@@ -1,10 +1,12 @@
 package com.notdxbi.dxbi.tv
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.widget.FrameLayout
 import androidx.appcompat.app.AlertDialog
+import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -12,26 +14,103 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.allowRgb565
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import okio.Path.Companion.toOkioPath
 import org.json.JSONObject
 import java.io.File
+import java.lang.ref.WeakReference
+import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.phone.Engine
+import com.notdxbi.dxbi.tv.phone.Stremio
+import com.notdxbi.dxbi.tv.tvui.TvApp
 import com.notdxbi.dxbi.tv.playback.VeraNetSpeed
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
 
-/** dx.bi TV has none of the phone app's UI parts (they're src/mobile's); TV playback hooks join through [TvPlayerHooks] */
+/**
+ * dx.bi TV has none of the phone app's UI parts (they're src/mobile's); TV playback hooks join through [TvPlayerHooks].
+ * With BuildConfig.NATIVE_TV it has native screens of its own ([TvApp]) over the page, as the phone does.
+ */
 object Phone {
+
+    /** The screens' way into the page (null while the page is what shows) */
+    private var engine: Engine? = null
+    private var screenRoot: WeakReference<FrameLayout>? = null
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var screensInit = false
+
     fun initApp(context: Context) {
+        if (BuildConfig.NATIVE_TV) initScreens(context.applicationContext)
         kotlin.concurrent.thread(name = "vera-codec-warm", isDaemon = true) {
             runCatching { android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos }
         }
     }
-    fun attach(activity: MainActivity, root: FrameLayout, js: (String) -> Unit) = Unit
-    /** dx.bi TV has no native screens: the page is what shows */
-    fun nativeScreens() = false
-    fun pageScript(context: Context) = ""
-    fun pageMessage(json: String) = Unit
-    fun pageGone() = Unit
-    fun detach(activity: MainActivity) = Unit
+
+    /** What the native screens need before the first one draws: the shared network client, pictures, the saved account */
+    private fun initScreens(app: Context) {
+        if (screensInit) return
+        screensInit = true
+        VeraHttp.init(app)
+        SingletonImageLoader.setSafe { ctx ->
+            ImageLoader.Builder(ctx)
+                .components { add(OkHttpNetworkFetcherFactory(callFactory = { VeraHttp.imageClient })) }
+                .memoryCache { MemoryCache.Builder().maxSizeBytes(pictureMemory(ctx)).build() }
+                .diskCache { DiskCache.Builder().directory(File(ctx.cacheDir, "coil_cache").toOkioPath()).maxSizeBytes(150L * 1024 * 1024).build() }
+                .allowRgb565(true)
+                .build()
+        }
+        appScope.launch { runCatching { Stremio.warmStartup(app) } }
+    }
+
+    /** Pictures kept in memory: less on the many TVs with 1.5 to 2 GB, where Android takes the page's memory back first */
+    private fun pictureMemory(context: Context): Long {
+        val manager = context.getSystemService(ActivityManager::class.java)
+        val total = ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.totalMem
+        val heap = Runtime.getRuntime().maxMemory()
+        val small = manager.isLowRamDevice || total < 2560L * 1024 * 1024
+        return if (small) minOf(40L * 1024 * 1024, heap / 8) else minOf(80L * 1024 * 1024, heap / 6)
+    }
+
+    fun attach(activity: MainActivity, root: FrameLayout, js: (String) -> Unit) {
+        if (!BuildConfig.NATIVE_TV) return
+        initApp(activity)
+        screenRoot = WeakReference(root)
+        val engine = Engine(js).also { engine = it }
+        val screens = ComposeView(activity).apply { setContent { TvApp(engine) } }
+        root.addView(screens, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    /** Native screens are over the page; without them the page is what shows */
+    fun nativeScreens() = engine != null
+
+    fun pageScript(context: Context): String =
+        if (BuildConfig.NATIVE_TV) "\n" + context.assets.open("dxbi-engine.js").bufferedReader().use { it.readText() } else ""
+
+    fun pageMessage(json: String) {
+        engine?.onMessage(json)
+    }
+
+    fun pageGone() {
+        engine?.onMessage("""{"type":"gone"}""")
+    }
+
+    fun detach(activity: MainActivity) {
+        // (a screen being rebuilt attaches the new one before the old one is gone)
+        if (screenRoot?.get()?.context !== activity) return
+        pageGone()
+        screenRoot = null
+        engine = null
+    }
+
     fun addonLink(link: android.net.Uri) = false
     fun netBudget(context: Context): String = VeraNetSpeed.budgetJson(context)
     fun play(activity: MainActivity, json: String) = false
@@ -60,6 +139,8 @@ object Phone {
      * leave Who's watching the time to open after the intro. [onScreen] runs as the dialog shows.
      */
     internal fun showWhatsNew(activity: MainActivity, version: String, notes: String, onScreen: () -> Unit): Boolean {
+        // (native screens cover the page, so it never answers that it's free: the notes stay due until they have a sheet)
+        if (nativeScreens()) return false
         val main = Handler(Looper.getMainLooper())
         fun check(wasFree: Boolean) {
             if (activity.isFinishing || activity.isDestroyed) return

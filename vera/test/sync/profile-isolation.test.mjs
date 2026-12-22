@@ -317,7 +317,7 @@ test("Continue without an account over a cold start that lost account u1: confir
 test("the phone's Continue without an account calls cloudSync.enterGuest (Android and iOS)", () => {
   const bridge = readFileSync(resolve(repoRoot, "vera/phone/home-bridge.js"), "utf8");
   assert.match(bridge, /async veraContinueAsGuest\(\) \{\s*return \{ ok: await cloudSync\.enterGuest\(\) \};/);
-  const kt = readFileSync(resolve(repoRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), "utf8");
+  const kt = readFileSync(resolve(repoRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), "utf8");
   const fn = kt.slice(kt.indexOf("fun continueAsGuest()"), kt.indexOf("fun guestSignIn()"));
   assert.match(fn, /dx\("phone\.veraContinueAsGuest"\)/);
   // (REV 195: guest mode only once cloudSync.enterGuest confirmed it; before that the account screen stays)

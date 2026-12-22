@@ -2428,7 +2428,7 @@ test('Search grid follows the agreed v2 mockup: the box folds into a magnifier, 
   const reducerKt = readKt('SearchSessionReducer.kt');
   // (the folded bar used to say "Search" with the list's name under it)
   assert.ok(!kotlin.includes('Text("Search", color = Dx.Text'));
-  assert.ok(headerKt.includes('internal val SEARCH_GRID_TYPES = listOf("all" to "All", "movie" to "Films", "series" to "Series")'));
+  assert.ok(readKt('VeraSearchMemory.kt').includes('internal val SEARCH_GRID_TYPES = listOf("all" to "All", "movie" to "Films", "series" to "Series")'));
   // (the box is SearchScreen's, drawn by SearchTop, first and always)
   assert.ok(headerKt.includes('box?.invoke('));
   assert.ok(reducerKt.includes('SearchSessionAction.LeaveList') && reducerKt.includes('SearchSessionAction.ResetGrid'));
