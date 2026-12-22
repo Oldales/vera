@@ -356,6 +356,21 @@ class VeraUpdateSheetTest {
     }
 
     @Test
+    fun whatsNewWaitsForVerasOwnScreensAndIsSavedOnlyWhenItShows() {
+        var saved = 0
+        VeraUpdatePrompt.showWhatsNew(VeraUpdatePrompt.WhatsNew("2.38.624", "- New sheet") { saved++ })
+        assertFalse(sheetsMayShow(playbackCurtainShowing = false, launchIntroHolding = true, activityFinishing = false, profilePickerWaiting = false))
+        assertFalse(sheetsMayShow(playbackCurtainShowing = false, launchIntroHolding = false, activityFinishing = false, profilePickerWaiting = true))
+        assertFalse(sheetsMayShow(playbackCurtainShowing = true, launchIntroHolding = false, activityFinishing = false, profilePickerWaiting = false))
+        assertTrue(sheetsMayShow(playbackCurtainShowing = false, launchIntroHolding = false, activityFinishing = false, profilePickerWaiting = false))
+        assertEquals("2.38.624", VeraUpdatePrompt.whatsNew.value?.version)
+        assertEquals(0, saved)
+
+        VeraUpdatePrompt.closeWhatsNew()
+        assertNull(VeraUpdatePrompt.whatsNew.value)
+    }
+
+    @Test
     fun formatTvDialogMessageHandlesNullNotesAndTruncatesLongLists() {
         assertEquals("2.38.618 → 2.38.619", Updates.formatTvDialogMessage("2.38.618", "2.38.619", null))
         assertEquals("2.38.618 → 2.38.619", Updates.formatTvDialogMessage("2.38.618", "2.38.619", "   "))

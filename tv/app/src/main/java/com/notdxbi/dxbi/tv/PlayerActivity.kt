@@ -645,9 +645,10 @@ class PlayerActivity : AppCompatActivity() {
             hideUpNext()
         }
 
-        // Subtitles start in Stremio's subtitle language (Settings → Player) when dx.bi's "Subtitles when
-        // a video starts" is on: the page sends that language, and marks the subtitle file to start
-        // with. Off (dx.bi's default): pick one from the subtitles button.
+        // Subtitles start in Stremio's subtitle language (Settings → Player) when "Subtitles when a video starts"
+        // is Always: the page sends that language, and marks the subtitle file to start with. Otherwise the player
+        // is told none here: PlayerTrackController turns one on once it knows the audio isn't in the viewer's
+        // language (the default), or keeps them off.
         // Files with several audio tracks (dual-audio releases) start in Stremio's audio language
         // (Settings → Player), when they have it
         val audioLanguage = stream.optString("audioLanguage").ifEmpty { null }

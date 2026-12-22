@@ -230,6 +230,7 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
       return dx && typeof dx.veraCachedLanguage === "function" ? dx.veraCachedLanguage(id, type) : undefined;
     },
     lookupLanguage: (id, type, timeout) => window.__dxbi?.veraLookupLanguage?.(id, type, timeout),
+    titleCountry: (type, id, timeout) => window.__dxbi?.veraTitleCountry?.(type, id, timeout),
     tv2Finding: (active, opts) => {
       if (opts === undefined) window.__dxbi?.veraTv2Finding?.(active);
       else window.__dxbi?.veraTv2Finding?.(active, opts);

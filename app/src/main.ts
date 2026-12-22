@@ -35,6 +35,7 @@ import MiniPlayer from "./core/MiniPlayer";
 import { installWebSecurityPolicy } from "./core/WebSecurityPolicy";
 import { ipcMain } from "electron";
 import { restoreWindowState } from "./core/WindowState";
+import { noteEarlierRuns } from "./core/WhatsNew";
 import { isFullScreen, maximize, setFullScreen, useManualMaximize } from "./core/Maximize";
 import { setupAutoUpdate } from "./core/AutoUpdate";
 
@@ -221,6 +222,7 @@ app.on("ready", async () => {
     logger.info("Themes path: " + Properties.themesPath);
     logger.info("Plugins path: " + Properties.pluginsPath);
     
+    noteEarlierRuns();
     const mpvProbe = MpvShell.probeEnabledAsync();
 
     try {

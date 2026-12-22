@@ -138,6 +138,8 @@ export const IPC_CHANNELS = {
     MOD_CHECK_UPDATE: 'dxbi-mod-check-update',
     MOD_OPEN_EXTERNAL: 'dxbi-mod-open-external',
     UPDATE_GET_VERSION: 'dxbi-update-get-version',
+    WHATS_NEW_PENDING: 'vera-whats-new-pending',
+    WHATS_NEW_SHOWN: 'vera-whats-new-shown',
     UPDATE_DOWNLOAD_AND_OPEN: 'dxbi-update-download-and-open',
     DISCORD_AVAILABLE: 'dxbi-discord-available',
     DISCORD_RUNNING: 'dxbi-discord-running',

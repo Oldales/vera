@@ -169,6 +169,13 @@
         const v = kids ? restrict.verdict(type, id) : true;
         return { block: v === true ? "no" : v === false ? (restrict.isHidden(type, id) ? "hidden" : "yes") : "pending", viewer: viewers.current().name || "", hidden: restrict.isHidden(type, id), allowed: restrict.isAllowed(type, id), canAllow: viewers.anyKids() && !restrict.kidsAge() };
       },
+      // "Subtitles when a video starts" as it is now, for a download the app plays from its own copy (it was saved with
+      // the setting of that day). languages: its subtitle files', in order; start: the one that starts, or -1
+      async veraSubtitleStart(languages) {
+        const ctx = await core().getState("ctx");
+        const now = veraSubtitleStartOf(settings.veraSubtitlesStart, ctx && ctx.profile && ctx.profile.settings);
+        return { ...now, start: veraSavedStartIndex(now, Array.isArray(languages) ? languages.map(String) : []) };
+      },
       // Vera: a finished download played as its title's own (section 28, the app's VeraSaved.kt): Stremio's
       // player link for the saved file, so its time, Continue Watching, watched marks and stats are the title's.
       // [saved]: the download as the app keeps it ({ url, subtitles, type, metaId, videoId, quality, filename,

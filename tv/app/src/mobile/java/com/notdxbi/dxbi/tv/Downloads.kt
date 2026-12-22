@@ -431,8 +431,9 @@ object Downloads {
     fun removeWatched(context: Context) = _items.value.filter { it.watched && it.done }.forEach { remove(context, it) }
 
     /** Plays a download in dx.bi's player, from the phone, where it was left */
-    fun play(context: Context, item: Item, fromStart: Boolean = false, startingToken: Int = 0) {
-        val stream = JSONObject(item.stream.toString())
+    /** [subtitleStart]: how subtitles start now (Stremio.veraSubtitleStart); null keeps what it was saved with */
+    fun play(context: Context, item: Item, fromStart: Boolean = false, startingToken: Int = 0, subtitleStart: JSONObject? = null) {
+        val stream = withSubtitleStart(item.stream, subtitleStart)
             .put("offline", item.id)
             .put("startMs", if (fromStart) 0L else prefsOf(context).getLong("pos:${item.id}", item.stream.optLong("startMs", 0L)))
             // (no up-next card or skip times offline: those come from the internet)
@@ -606,4 +607,15 @@ class DownloadsService : DownloadService(
         const val FOREGROUND_NOTIFICATION_ID = 7041
         const val CHANNEL = "downloads"
     }
+}
+
+/** A copy of a download's [stream] with "Subtitles when a video starts" as [now] says it (the page's
+ *  phone.veraSubtitleStart: the hand-off's own fields, and "start", the subtitle file that starts or -1) */
+internal fun withSubtitleStart(stream: JSONObject, now: JSONObject?): JSONObject {
+    val out = JSONObject(stream.toString())
+    if (now == null) return out
+    for (key in now.keys()) if (key != "start") out.put(key, now.get(key))
+    val start = now.optInt("start", -1)
+    out.optJSONArray("subtitles")?.let { list -> for (i in 0 until list.length()) list.optJSONObject(i)?.put("start", i == start) }
+    return out
 }

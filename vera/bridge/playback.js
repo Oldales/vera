@@ -7,6 +7,7 @@ import { createPlaybackSession, veraRouteVideoId } from "./playback-session.js";
 import { createPluginAdapter } from "./plugin-adapter.js";
 import { installMediaInterception } from "./playback/media-intercept.js";
 import { createSubtitleHelper } from "./playback/subtitles.js";
+import { veraAudioKind, veraSubtitleStartOf } from "../playback/subtitle-start.js";
 import {
   createStreamResolver,
   linkedStream,
@@ -100,14 +101,15 @@ export function createPlaybackHandoff({
   const {
     profileSettings,
     startSubtitleLanguage,
-    subtitlesAutoStart,
+    subtitlesMode,
     subtitlesSoon,
     pickSubtitles,
-  } = createSubtitleHelper({ core, api, playerState, loc: location, win: window, isPhone: !!PHONE });
+  } = createSubtitleHelper({ core, api, playerState, loc: location, win: window });
 
   const {
     accentFor,
     veraAudio,
+    veraOriginalLanguage,
     veraRestoreResume,
     buildPlaybackPayload,
     attachLateEnrichment,
@@ -382,12 +384,14 @@ export function createPlaybackHandoff({
     const profile = await profilePromise;
     const subtitleLanguage = await startSubtitleLanguage(profile);
     if (!current()) return;
-    const veraSubtitleLanguage2 = subtitleLanguage ? (profile.secondarySubtitlesLanguage || "") : "";
-    // The subtitle menu still ranks the viewer's subtitle language first when subtitles don't start on
-    // their own; and a phone with "Start subtitles automatically" off starts them off (unless that show
-    // remembers them on).
-    const veraSubtitleMenuLanguage = profile.subtitlesLanguage || "";
-    const veraSubtitlesStartOff = !!PHONE && !subtitlesAutoStart();
+    // The subtitle menu ranks the viewer's subtitle language first even when subtitles don't start on their own;
+    // "Off" starts every video without them (unless that show remembers them on), and "Only for foreign audio" leaves
+    // it to the player, which knows the audio (SubtitleAutoSpec.lean).
+    const {
+      subtitleMenuLanguage: veraSubtitleMenuLanguage, subtitlesStartOff: veraSubtitlesStartOff,
+      subtitlesForeign: veraSubtitlesForeign, subtitleLanguage2: veraSubtitleLanguage2,
+    } = veraSubtitleStartOf(subtitlesMode(), profile);
+    const veraOriginalSoon = veraSubtitlesForeign ? Promise.resolve().then(() => veraOriginalLanguage(meta, state)).catch(() => "") : null;
     const veraAudioSoon = Promise.resolve().then(() => veraAudio(meta, state, profile));
     veraAudioSoon.catch(() => {});
     const accentSoon = Promise.resolve().then(() => accentFor(meta));
@@ -406,8 +410,15 @@ export function createPlaybackHandoff({
         catch (err) { console.warn("[Vera] stream kept for next time", err); }
       }
     })();
+    // (Addon subtitles are worth the wait only when they'd start: for a title made in another language, here.)
+    const subtitlesReady = async () => {
+      if (!veraSubtitlesForeign) return subtitlesSoon(state, subtitleLanguage, hash, 800);
+      const until = Date.now() + 800;
+      if (veraAudioKind(veraSubtitleMenuLanguage, "", await veraOriginalSoon) !== "foreign") return state;
+      return subtitlesSoon(state, veraSubtitleMenuLanguage, hash, Math.max(1, until - Date.now()));
+    };
     const [withSubtitles] = await Promise.all([
-      subtitlesSoon(state, subtitleLanguage, hash, 800),
+      subtitlesReady(),
       tvPlayingPromise,
     ]);
     if (!current()) return;
@@ -420,7 +431,7 @@ export function createPlaybackHandoff({
     const { playback, nextHandoff } = await buildPlaybackPayload({
       hash, pending, state, stream, url, readyUrl, torrent, meta, videoId, episode,
       startZero, veraStart, resumeMs, headers, profile, subtitleLanguage, veraSubtitleLanguage2,
-      veraSubtitleMenuLanguage, veraSubtitlesStartOff,
+      veraSubtitleMenuLanguage, veraSubtitlesStartOff, veraSubtitlesForeign, veraOriginalSoon,
       subtitles, skips, accentSoon, veraAudioSoon, metaPath, skipType,
     });
     if (!current()) return;

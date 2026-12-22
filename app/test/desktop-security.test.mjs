@@ -1187,12 +1187,14 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
         assert.ok(errors.some((m) => m.includes("Failed to read dxbi-desktop.js")));
     });
 
-    test("updaterController enforces sender checks on all 4 update IPC channels", async () => {
+    test("updaterController enforces sender checks on all 6 update IPC channels", async () => {
         const ipcHandles = new Map();
         const ipcOns = new Map();
         let checkCalls = 0;
         let fetchCalls = 0;
         let downloadCalls = 0;
+        let pendingCalls = 0;
+        let shownCalls = 0;
         const main = makeTrustedWindow(41);
         const mini = makeTrustedWindow(42);
 
@@ -1211,6 +1213,10 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
                     downloadVerifiedLatestReleaseMain: async () => { downloadCalls++; return { filePath: "/verified/app.exe" }; },
                 },
             },
+            "../core/WhatsNew": {
+                pendingWhatsNew: () => { pendingCalls++; return { version: "9.9.9", notes: "- New" }; },
+                whatsNewShown: () => { shownCalls++; },
+            },
         });
 
         mod.setupUpdater(() => main.win);
@@ -1219,10 +1225,14 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
             await ipcOns.get("update-check-userrequest")(bad);
             await assert.rejects(async () => ipcHandles.get("dxbi-update-fetch-latest")(bad), /Untrusted IPC sender/);
             await assert.rejects(async () => ipcHandles.get("dxbi-update-download-asset")(bad), /Untrusted IPC sender/);
+            await assert.rejects(async () => ipcHandles.get("vera-whats-new-pending")(bad), /Untrusted IPC sender/);
+            await assert.rejects(async () => ipcHandles.get("vera-whats-new-shown")(bad), /Untrusted IPC sender/);
         }
         assert.equal(checkCalls, 0);
         assert.equal(fetchCalls, 0);
         assert.equal(downloadCalls, 0);
+        assert.equal(pendingCalls, 0);
+        assert.equal(shownCalls, 0);
 
         await ipcOns.get("update-check-on-startup")(main.event, "true");
         await ipcOns.get("update-check-userrequest")(main.event);
@@ -1232,6 +1242,10 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
         assert.equal(fetchCalls, 1);
         assert.equal(downloadCalls, 1);
         assert.equal(dlPath, "/verified/app.exe");
+        assert.deepEqual(await ipcHandles.get("vera-whats-new-pending")(main.event), { version: "9.9.9", notes: "- New" });
+        await ipcHandles.get("vera-whats-new-shown")(main.event);
+        assert.equal(pendingCalls, 1);
+        assert.equal(shownCalls, 1);
     });
 
     test("DiscordPresence enforces sender checks on all 8 DISCORD_* IPC channels", async () => {

@@ -58,6 +58,7 @@ const statsBlock = (marker) => {
 const pluginModules = [
     ["vera/core/platform.js", stripEsmSyntax],
     ["vera/core/episodes.js", stripEsmSyntax],
+    ["vera/playback/subtitle-start.js", stripEsmSyntax],
     ["vera/core/title-metadata.js", stripEsmSyntax],
     ["vera/party/rules.js", stripEsmSyntax],
     ["vera/core/settings-shared.js", () => `  const SHARED_SETTINGS = ${SHARED_SETTINGS_JSON};`],
@@ -108,6 +109,7 @@ const pluginModules = [
         return "return " + JSON.stringify(assets) + ";";
     }],
     ["vera/desktop/catalog.js"],
+    ["vera/desktop/whats-new.js"],
     ["vera/desktop/catalog-assets", () => "return " + JSON.stringify({ css: readLf(join(root, "vera/desktop/catalog.css")) }) + ";"],
     ["vera/tv2/title.js", () => joinTv2Screen("title")],
     ["vera/tv2/browse.js", () => joinTv2Screen("browse")],
@@ -234,6 +236,7 @@ const tvAssetNext = assembleBridgeIife([
     "vera/bridge/playback-session.js",
     "vera/bridge/plugin-adapter.js",
     "vera/bridge/playback/media-intercept.js",
+    "vera/playback/subtitle-start.js",
     "vera/bridge/playback/subtitles.js",
     "vera/bridge/playback/stream-resolve.js",
     "vera/bridge/playback/payload.js",

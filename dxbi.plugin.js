@@ -133,6 +133,118 @@ function createPlatformBridge(win = globalThis) {
   };
 }
 /* VERA:END vera/core/platform.js */
+  /* VERA:BEGIN vera/playback/subtitle-start.js */
+// "Subtitles when a video starts": what the setting means for the video that plays (proved in
+// vera/proofs/SubtitleAutoSpec.lean, "The setting and the audio that plays"). Shared by Vera's page, the player
+// bridge and the desktop's player; the Android and iOS players have the same rule in VeraSubtitleStart.
+
+function subtitleLabel(lang) {
+  // OpenSubtitles' own code, which Intl doesn't recognize.
+  if (/^pob$/i.test(lang || "")) return "Portuguese (Brazil)";
+  try { return new Intl.DisplayNames(["en"], { type: "language" }).of(lang) || lang; } catch (_) { return lang; }
+}
+
+function sameLanguage(a, b) {
+  if (!a || !b) return false;
+  const norm = (x) => { x = String(x).toLowerCase(); return /^(pob|pb|pt-br)$/.test(x) ? "por" : x; };
+  a = norm(a); b = norm(b);
+  return a === b || subtitleLabel(a).toLowerCase() === subtitleLabel(b).toLowerCase();
+}
+
+// The spoken language behind a track's tag, without its region: "en-US" and "eng" are both English. "" for a tag
+// that doesn't name one (undetermined, several, none).
+function veraSpokenLanguage(tag) {
+  const base = String(tag || "").trim().toLowerCase().split(/[-_]/)[0];
+  if (!/^[a-z]{2,3}$/.test(base) || /^(und|mul|mis|zxx|xx|q[a-t][a-z])$/.test(base)) return "";
+  if (base === "pob" || base === "pb") return "por";
+  if (/^(nb|nob|nn|nno|nor)$/.test(base)) return "no";
+  if (base === "cn") return "yue"; // TMDB's own code for Cantonese
+  return base;
+}
+
+// The audio that plays, next to the viewer's subtitle language: "mine", "foreign" or "unknown". A track that doesn't
+// say its language counts as the language the title was made in, when that's known.
+function veraAudioKind(subtitleLanguage, trackLanguage, originalLanguage = "") {
+  const mine = veraSpokenLanguage(subtitleLanguage);
+  const audio = veraSpokenLanguage(trackLanguage) || veraSpokenLanguage(originalLanguage);
+  if (!mine || !audio) return "unknown";
+  return sameLanguage(mine, audio) ? "mine" : "foreign";
+}
+
+// What the setting asks for in this audio: subtitles, none, or neither (the video's own choice stays: no subtitle
+// language is set).
+function veraSubtitlesFor(mode, subtitleLanguage, audioKind) {
+  if (mode === "off") return "off";
+  if (!subtitleLanguage) return "";
+  return mode === "always" || audioKind === "foreign" ? "on" : "off";
+}
+
+// The setting as the native players take it with a video. "always" names the language every video starts in; for
+// "foreign" the player decides, once it knows which audio plays. profile: Stremio's own settings.
+function veraSubtitleStartOf(mode, profile) {
+  const language = (profile && profile.subtitlesLanguage) || "";
+  const start = mode === "always" ? language : "";
+  const foreign = mode === "foreign" && !!language;
+  return {
+    subtitleLanguage: start,
+    subtitleLanguage2: start || foreign ? (profile && profile.secondarySubtitlesLanguage) || "" : "",
+    subtitleMenuLanguage: language,
+    subtitlesStartOff: mode === "off",
+    subtitlesForeign: foreign,
+  };
+}
+
+// Which of a download's subtitle files starts on its own (languages: theirs, in order), or -1
+function veraSavedStartIndex(start, languages) {
+  const first = languages.findIndex((lang) => sameLanguage(lang, start.subtitleLanguage));
+  return first >= 0 || !start.subtitleLanguage ? first : languages.findIndex((lang) => sameLanguage(lang, start.subtitleLanguage2));
+}
+
+// Signs, songs and foreign lines only, not the dialogue ("Signs & Songs", "English (Forced)"), as in VeraSubtitles.isSigns.
+function veraSignsOnly(label) {
+  return /\b(signs?|songs?|forced)\b|\bs\s*&\s*s\b/i.test(label || "") && !/\b(full|dialog(ue)?s?)\b/i.test(label || "");
+}
+
+// The desktop, where Stremio picks a subtitle itself: "hide" its pick, "show" the one hidden before, or "" to leave
+// things as they are. shown: the subtitle on now ({ lang, label }), or null. Signs in the viewer's language stay
+// under audio in their language.
+function veraStremioPick(mode, subtitleLanguage, audioKind, shown, hidden) {
+  const want = veraSubtitlesFor(mode, subtitleLanguage, audioKind);
+  if (want === "on") return !shown && hidden ? "show" : "";
+  if (want !== "off" || !shown) return "";
+  const signs = mode === "foreign" && audioKind === "mine" && veraSignsOnly(shown.label)
+    && veraAudioKind(subtitleLanguage, shown.lang) === "mine";
+  return signs ? "" : "hide";
+}
+
+// The language a title was made in, from its countries as Cinemeta writes them ("Japan", "United Kingdom, United
+// States"). "" when a country speaks several, or the countries don't agree. Japan or Korea first decides on its own:
+// that's also how Vera picks a title's own audio.
+const VERA_COUNTRY_LANGUAGES = {
+  japan: "ja", "south korea": "ko", korea: "ko", "north korea": "ko",
+  "united states": "en", "united states of america": "en", usa: "en", "united kingdom": "en", uk: "en",
+  australia: "en", ireland: "en", "new zealand": "en",
+  france: "fr", germany: "de", "west germany": "de", austria: "de", italy: "it",
+  spain: "es", mexico: "es", argentina: "es", colombia: "es", chile: "es", peru: "es", venezuela: "es", uruguay: "es",
+  brazil: "pt", portugal: "pt", china: "zh", taiwan: "zh", russia: "ru", poland: "pl", sweden: "sv", norway: "no",
+  denmark: "da", finland: "fi", iceland: "is", netherlands: "nl", greece: "el", hungary: "hu", romania: "ro",
+  "czech republic": "cs", czechia: "cs", turkey: "tr", "türkiye": "tr", iran: "fa", israel: "he",
+  thailand: "th", vietnam: "vi", indonesia: "id",
+};
+
+function veraCountryLanguage(country) {
+  const languages = String(country || "").split(",").map((part) => part.trim().toLowerCase()).filter(Boolean)
+    .map((name) => VERA_COUNTRY_LANGUAGES[name] || "");
+  const first = languages[0] || "";
+  return first === "ja" || first === "ko" || languages.every((language) => language === first) ? first : "";
+}
+
+// The language a title was made in: TMDB's answer, else its country's, else Japanese for an anime catalog's id.
+function veraMadeIn(tmdbLanguage, country, id, type) {
+  return veraSpokenLanguage(tmdbLanguage) || veraCountryLanguage(country)
+    || (/^(kitsu|mal|anilist|anidb):/.test(String(id || "")) || type === "anime" ? "ja" : "");
+}
+/* VERA:END vera/playback/subtitle-start.js */
   const veraPlatform = createPlatformBridge(typeof window !== "undefined" ? window : globalThis);
 /* VERA:BEGIN vera/core/episodes.js */
 // Episode progression and Up Next timing helpers (pure, directly importable ES module).
@@ -672,8 +784,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     subtitleStyle: "stremio",
     subtitleFont: "default",
     subtitleCustomFont: "",
-    subtitlesStart: "off",
-    veraSubtitlesAutoStart: true,
+    veraSubtitlesStart: "foreign",
     hdrSubtitles: "same",
     pictureSound: true,
     streamStats: true,
@@ -883,23 +994,16 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       ],
     },
     {
-      key: "subtitlesStart",
+      key: "veraSubtitlesStart",
       type: "select",
       label: "Subtitles when a video starts",
-      description: "Off: turn them on from the subtitles menu when you want them. The other choice uses the subtitle language in Stremio's Settings → Player. Picking a language there switches this for you.",
-      defaultValue: DEFAULTS.subtitlesStart,
+      description: "Foreign audio is any language other than your subtitle language.",
+      defaultValue: DEFAULTS.veraSubtitlesStart,
       options: [
         { label: "Off", value: "off" },
-        { label: "On, in my subtitle language (Settings → Player)", value: "stremio" },
+        { label: "Only for foreign audio", value: "foreign" },
+        { label: "Always", value: "always" },
       ],
-    },
-    {
-      key: "veraSubtitlesAutoStart",
-      type: "toggle",
-      label: "Start subtitles automatically",
-      description: "Videos start with subtitles in your subtitle language. When a video has none in that language, subtitles stay off and the player says so. Turning them on or off in a video is remembered for that show.",
-      defaultValue: DEFAULTS.veraSubtitlesAutoStart,
-      phoneOnly: true,
     },
     {
       key: "hdrSubtitles",
@@ -1034,7 +1138,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     ["Hover cards & trailers", ["previews", "trailers", "trailerDelay"]],
     ["Browsing & library", ["watchedTitles", "librarySort", "streamRows", "streamTools", "addonTools", "watchStats", "reviews", "tmdbKey", "mdblistKey", "tvdbKey", "profileSync", "veraProblemLog"]],
     ["Player", ["quickPlay", "quickPlayMemory", "quickPlayQuality", "veraTargetRes", "quickPlayFallback", "veraStreamHide", "veraStreamPrefer", "veraAiStreamCheck", "veraOriginalAudio", "veraMaxRate", "veraAdaptiveRate", "veraHdrScreen", "tvTorrents", "playerExtras", "remainingTime", "playerClock", "seekPreviews", "enhance", "pictureSound", "streamStats", "rememberPlayback", "playerKeys", "pip", "externalPlayer", "convertVideo"]],
-    ["Subtitles", ["subtitleStyle", "subtitleFont", "subtitleCustomFont", "subtitlesStart", "veraSubtitlesAutoStart", "hdrSubtitles"]],
+    ["Subtitles", ["subtitleStyle", "subtitleFont", "subtitleCustomFont", "veraSubtitlesStart", "hdrSubtitles"]],
     ["Episodes & skipping", ["skipButtons", "autoSkip", "veraSkipCredits", "upNext", "veraUpNextCard", "preloadNext", "fillerGuide", "skipFiller"]],
     ["Watch party", ["watchParty", "partyFollow", "partyActivity", "partySounds"]],
     ["Intro & sounds", ["splash", "uiSounds", "soundVolume"]],
@@ -1091,6 +1195,12 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     // (1 and 3 seconds are gone: YouTube can't show a trailer that soon, so they meant "as soon as it's ready")
     if (out.trailerDelay === "1" || out.trailerDelay === "3") out.trailerDelay = "0";
     if (out.accent === "crimson") out.accent = "red";
+    // (Vera: "Subtitles when a video starts" was a computer's setting and a phone's switch. Only what someone must have
+    // chosen carries over: the settings window saves every option it shows, so a saved default says nothing.)
+    if (!raw.veraSubtitlesStart) {
+      if (raw.veraSubtitlesAutoStart === false || raw.veraSubtitlesAutoStart === "false") out.veraSubtitlesStart = "off";
+      else if (raw.subtitlesStart === "stremio") out.veraSubtitlesStart = "always";
+    }
     return out;
   }
 
@@ -1119,19 +1229,26 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     } catch (_) { rawSaved = null; }
     let saved;
     let rawAccent = "";
+    let rawSubtitles;
     if (rawSaved && typeof rawSaved === "object") {
+      rawSubtitles = rawSaved.veraSubtitlesStart;
       rawAccent = rawSaved.accent == null ? "" : String(rawSaved.accent);
       saved = normalise(rawSaved);
     } else {
       const values = await Promise.all(
-        Object.keys(DEFAULTS).map((key) => API.getSetting(key).then((v) => [key, v]).catch(() => [key, null]))
+        [...Object.keys(DEFAULTS), "subtitlesStart", "veraSubtitlesAutoStart"].map((key) => API.getSetting(key).then((v) => [key, v]).catch(() => [key, null]))
       );
       const rawObj = Object.fromEntries(values);
+      rawSubtitles = rawObj.veraSubtitlesStart;
       rawAccent = rawObj.accent == null ? "" : String(rawObj.accent);
       saved = normalise(rawObj);
     }
     if (generation !== sharedSettings.generation) saved.veraBorrowedKey = settings.veraBorrowedKey;
     Object.assign(settings, saved);
+    // (Vera: carried over from the older settings: saved, so the settings window shows it too)
+    if (!rawSubtitles && settings.veraSubtitlesStart !== DEFAULTS.veraSubtitlesStart) {
+      Promise.resolve(API.saveSetting("veraSubtitlesStart", settings.veraSubtitlesStart)).catch(() => {});
+    }
     // This came on by default for a few days, and the settings window saves every option it shows,
     // so a saved "on" doesn't mean someone chose it. Once, it goes back to off.
     try {
@@ -1163,7 +1280,6 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
 
   function settingsSaved(all) {
     if (sharedSettings.applying) return; // Vera: synced settings being saved (shown once they all are)
-    const subtitlesBefore = settings.subtitlesStart;
     const problemLogBefore = settings.veraProblemLog;
     const profileSyncBefore = settings.profileSync;
     const streamCheckBefore = settings.veraAiStreamCheck === true;
@@ -1180,7 +1296,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     }
     persistSettings();
     builtInTheme.ensure();
-    subtitlesStart.apply(settings.subtitlesStart !== subtitlesBefore).catch(() => { /* core busy */ });
+    subtitlesStart.apply().catch(() => { /* core busy */ });
     applyAccent();
     applySubtitleStyle();
     hero.reset();
@@ -1479,6 +1595,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       imdbRating: meta.imdbRating,
       releaseInfo: meta.releaseInfo || meta.year,
       runtime: meta.runtime,
+      country: String(meta.country || "").slice(0, 80),
       genres: (meta.genres || meta.genre || []).slice(0, 4),
       seasons: Array.isArray(meta.videos) ? new Set(meta.videos.map((v) => v.season).filter((n) => n > 0)).size : 0,
       description: meta.description ? String(meta.description).slice(0, 420) : "",
@@ -1500,6 +1617,35 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     });
     inflight.set(key, p);
     return p;
+  }
+
+  // Vera: the title's countries as Cinemeta writes them ("Japan"), which Stremio's own title data leaves out.
+  // undefined: not known here yet (an answer saved before this was kept counts as none).
+  function veraCachedCountry(type, id) {
+    const saved = readCached(`${type}:${id}`);
+    return saved && typeof saved.country === "string" ? saved.country : undefined;
+  }
+
+  // Vera: the same, asked for when it isn't here, ahead of the titles waiting. null: no answer within [timeout]
+  // (the request goes on, for the next time).
+  async function veraTitleCountry(type, id, timeout = 10000) {
+    if (!isImdb(id) || (type !== "movie" && type !== "series")) return null;
+    const known = veraCachedCountry(type, id);
+    if (known !== undefined) return known;
+    const key = `${type}:${id}`;
+    let asked = inflight.get(key);
+    if (!asked) {
+      asked = new Promise((resolve) => queue.unshift({ type, id, key, resolve }));
+      inflight.set(key, asked);
+    } else {
+      const at = queue.findIndex((job) => job.key === key);
+      if (at > 0) queue.unshift(...queue.splice(at, 1));
+    }
+    pump();
+    let timer;
+    const meta = await Promise.race([asked, new Promise((resolve) => { timer = setTimeout(resolve, timeout, null); })]);
+    clearTimeout(timer);
+    return meta ? meta.country : null;
   }
 
   function pump() {
@@ -5581,7 +5727,8 @@ function veraDesiredLangs(profile, meta, opts = null) {
     ? !!opts.originalAudio
     : (typeof settings !== "undefined" && !!settings && !!settings.veraOriginalAudio);
   if (origAudio && meta) {
-    const country = String(meta.country || "").toLowerCase();
+    // (Stremio's own title data has no country: the plugin keeps Cinemeta's)
+    const country = String(meta.country || (typeof veraCachedCountry === "function" && veraCachedCountry(meta.type, meta.id)) || "").toLowerCase();
     const genres = Array.isArray(meta.genres) ? meta.genres.map((g) => String(g).toLowerCase()) : [];
     const id = String(meta.id || "");
     if (id.startsWith("kitsu:") || id.startsWith("mal:") || genres.includes("anime") || (/\bjapan\b/.test(country) && genres.includes("animation"))) add("jpn");
@@ -14594,6 +14741,9 @@ const partyRules = {
   .dxe-text { padding: 0 1.4rem; color: rgba(255,255,255,.75); }
   .dxe-text p { margin: 0 0 .7rem; font: 500 .92rem/1.55 Inter, system-ui, sans-serif !important; }
   .dxe-text b { color: #fff; font-weight: 700 !important; }
+  .dxe-news { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: .2rem 1.4rem .2rem 2.5rem; list-style: disc; color: rgba(255,255,255,.75); }
+  .dxe-news li { margin: 0 0 .7rem; list-style: inherit; overflow: visible; font: 500 .92rem/1.55 Inter, system-ui, sans-serif !important; }
+  .dxe-news b { color: #fff; font-weight: 700 !important; }
   [data-dx-needs-app] { opacity: .65; }
   [data-dx-needs-app] .dxv-top::after { content: "Needs the app or debrid"; margin-left: .5rem; padding: .1rem .45rem; border-radius: .3rem; background: rgba(255,255,255,.14); color: #fff; font: 700 .7rem/1.4 Inter, system-ui, sans-serif; white-space: nowrap; }
   .dx-row-off { display: none !important; }
@@ -15071,49 +15221,160 @@ const partyRules = {
       `${SUB_HTML_CUES} { ${decl} }` +
       (font.css ? `\n.dx-sub2 span { font-family: ${font.css} !important; }` : "");
   }
-  // Stremio turns subtitles on whenever its "Subtitles language" is set (English by default), and
-  // Stremio Enhanced's embedded-subtitle loader falls back to English even when it isn't. "Off"
-  // clears that language (remembering it, so switching back restores it) and undoes the loader's
-  // automatic pick. Choosing subtitles from the menu still works as normal.
+  // "Subtitles when a video starts" in Stremio's own player. Stremio turns subtitles on whenever its "Subtitles
+  // language" is set, and so does Stremio Enhanced's embedded-subtitle loader. That language is left alone (the
+  // account carries it to every device): while a video plays, a pick of theirs the setting doesn't ask for is hidden,
+  // and shown again when the audio changes to one it does. What the viewer chose for the show (Stremio keeps it)
+  // always wins, and nothing here is saved as their choice.
   const subtitlesStart = typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop" ? {
-    // changed: the viewer has just switched this option. A language that turns up after dx.bi cleared
-    // it, or one that isn't Stremio's English default, was picked by a person (on any of their devices,
-    // the account carries it): keep it and leave this option alone from then on.
-    async apply(changed = false) {
+    // "Off" used to clear the account's subtitle language: put back the one it cleared, once.
+    async apply() {
       await store.ready;
+      const before = store.get("subtitlesLanguageBefore", null);
+      if (!before) return;
       const { getState, dispatch } = core();
       if (!getState || !dispatch) return;
       const ctx = await getState("ctx").catch(() => null);
       const current = ctx && ctx.profile && ctx.profile.settings;
       if (!current) return;
-      if (settings.subtitlesStart === "off" && current.subtitlesLanguage) {
-        if (!changed && (store.get("subtitlesLanguageBefore", null) || current.subtitlesLanguage !== "eng")) {
-          settings.subtitlesStart = "stremio";
-          persistSettings();
-          if (API) API.saveSetting("subtitlesStart", "stremio").catch(() => {});
-          return;
-        }
-        store.set("subtitlesLanguageBefore", current.subtitlesLanguage);
-        dispatch({ action: "Ctx", args: { action: "UpdateSettings", args: { ...current, subtitlesLanguage: null } } });
-      } else if (changed && settings.subtitlesStart !== "off" && !current.subtitlesLanguage) {
-        const before = store.get("subtitlesLanguageBefore", null);
-        if (before) dispatch({ action: "Ctx", args: { action: "UpdateSettings", args: { ...current, subtitlesLanguage: before } } });
+      if (!current.subtitlesLanguage) dispatch({ action: "Ctx", args: { action: "UpdateSettings", args: { ...current, subtitlesLanguage: before } } });
+      store.set("subtitlesLanguageBefore", null);
+    },
+
+    watch(video) {
+      clearInterval(this.timer);
+      if (this.observer) this.observer.disconnect();
+      this.observer = this.timer = null;
+      if (!video) return;
+      // hidden: Stremio's pick, hidden here; loaderPick: the loader's; seen: what the last look found; settled: what
+      // was last acted on
+      const now = { video, hidden: null, loaderPick: null, original: null, seen: "", settled: "", route: location.hash, busy: false, failed: false };
+      this.now = now;
+      this.timer = setInterval(() => {
+        if (now.busy) return;
+        now.busy = true;
+        this.step(now).catch((err) => {
+          if (!now.failed) log(`subtitles at the start: ${err && err.message}`);
+          now.failed = true;
+        }).finally(() => { now.busy = false; });
+      }, 250);
+      // Enhanced adds embedded tracks as <track> elements and switches one on ~250 ms later
+      this.observer = new MutationObserver((records) => {
+        if (!records.some((r) => [...r.addedNodes].some((n) => n.nodeName === "TRACK"))) return;
+        const settle = () => { if (this.now === now) this.settleLoader(now).catch(() => { /* core busy */ }); };
+        setTimeout(settle, 450);
+        setTimeout(settle, 1000);
+      });
+      this.observer.observe(video, { childList: true });
+    },
+
+    // What the viewer chose for this show: "on", "off", or "" for nothing yet (older Stremio versions kept only the
+    // track the viewer picked; none keeps a track it picked itself)
+    savedChoice(playing) {
+      const chosen = (playing && playing.streamState) || {};
+      if (chosen.subtitlesEnabled === false) return "off";
+      return chosen.subtitlesEnabled === true || chosen.subtitleTrack ? "on" : "";
+    },
+
+    // The viewer's subtitle language and the audio that plays, or null once the viewer chose for this show
+    async wanted(now, st) {
+      const { getState } = core();
+      if (!getState) return null;
+      const [ctx, playing] = await Promise.all([getState("ctx"), getState("player")]);
+      const profile = ctx && ctx.profile && ctx.profile.settings;
+      if (!profile) return null;
+      if (this.savedChoice(playing)) return null;
+      const language = profile.subtitlesLanguage || "";
+      const track = this.audioLanguage(now, st);
+      if (now.original === null && settings.veraSubtitlesStart === "foreign" && !veraSpokenLanguage(track)) {
+        now.original = "";
+        const path = playing && playing.selected && playing.selected.metaRequest && playing.selected.metaRequest.path;
+        if (path) this.madeIn(path.type, path.id).then((made) => { now.original = made; });
+      }
+      const kind = veraAudioKind(language, track, now.original || "");
+      return { language, kind };
+    },
+
+    audioLanguage(now, st) {
+      const listed = (st && st.audioTracks) || [];
+      const track = listed.find((t) => t.id === st.selectedAudioTrackId) || (listed.length === 1 ? listed[0] : null);
+      if (track) return track.lang || "";
+      const own = now.video.audioTracks ? [...now.video.audioTracks].find((t) => t.enabled) : null;
+      return (own && own.language) || "";
+    },
+
+    async madeIn(type, id) {
+      const [tmdb, country] = await Promise.all([
+        veraSearch.warmLanguage(id, type).catch(() => null),
+        veraTitleCountry(type, id).catch(() => null),
+      ]);
+      return veraMadeIn(tmdb, country, id, type);
+    },
+
+    shown(st) {
+      if (!st) return null;
+      if (st.selectedExtraSubtitlesTrackId) {
+        return { id: st.selectedExtraSubtitlesTrackId, extra: true, track: (st.extraSubtitlesTracks || []).find((t) => t.id === st.selectedExtraSubtitlesTrackId) };
+      }
+      if (!st.selectedSubtitlesTrackId) return null;
+      return { id: st.selectedSubtitlesTrackId, extra: false, track: (st.subtitlesTracks || []).find((t) => t.id === st.selectedSubtitlesTrackId) };
+    },
+
+    // Stremio's own setters, the ones that don't save a choice (its menu's do). Its build shortens every name in them
+    // but the two they set: the track asked for, and null for the other kind.
+    select(pick, id) {
+      const [own, other] = pick.extra ? ["selectedExtraSubtitlesTrackId", "selectedSubtitlesTrackId"] : ["selectedSubtitlesTrackId", "selectedExtraSubtitlesTrackId"];
+      const sets = (name, value) => new RegExp(`\\(["']${name}["'],\\s*${value}\\)`);
+      const asked = sets(own, "(?!null\\b)[\\w$]+"), cleared = sets(other, "null");
+      const set = stremioPlayerHandler((src) => asked.test(src) && cleared.test(src));
+      if (!set) throw new Error("Stremio's player has no subtitle setter Vera knows");
+      set(id);
+    },
+
+    async step(now) {
+      const st = stremioVideoState();
+      if (!st || !st.stream) return;
+      if (now.route !== location.hash) { // the next episode can play in the same <video>
+        Object.assign(now, { route: location.hash, hidden: null, loaderPick: null, original: null, seen: "", settled: "" });
+      }
+      const pick = (state) => { const s = this.shown(state); return s ? `${s.extra}:${s.id}` : ""; };
+      const look = [pick(st), this.audioLanguage(now, st), now.original, settings.veraSubtitlesStart].join("|");
+      const steady = look === now.seen;
+      now.seen = look;
+      // (a pick just made: the next look knows whether it was the viewer's)
+      if (!steady || look === now.settled) return;
+      const before = this.shown(st);
+      const asked = await this.wanted(now, st);
+      if (this.now !== now || pick(stremioVideoState()) !== pick(st)) return;
+      now.settled = look;
+      if (!asked) { now.hidden = now.loaderPick = null; return; }
+      const what = veraStremioPick(settings.veraSubtitlesStart, asked.language, asked.kind, before && (before.track || {}), !!(now.hidden || now.loaderPick));
+      if (what === "hide") {
+        this.select(before, null);
+        now.hidden = before;
+      } else if (what === "show") {
+        if (now.hidden) this.select(now.hidden, now.hidden.id);
+        else now.loaderPick.mode = "showing";
+        now.hidden = now.loaderPick = null;
       }
     },
 
-    // Enhanced adds embedded tracks as <track> elements and switches one on ~250 ms later
-    watch(video) {
-      if (this.observer) this.observer.disconnect();
-      this.observer = null;
-      if (!video) return;
-      this.observer = new MutationObserver((records) => {
-        if (settings.subtitlesStart !== "off") return;
-        if (!records.some((r) => [...r.addedNodes].some((n) => n.nodeName === "TRACK"))) return;
-        const off = () => { for (const t of video.textTracks) if (t.mode === "showing") t.mode = "disabled"; };
-        setTimeout(off, 450);
-        setTimeout(off, 1000);
-      });
-      this.observer.observe(video, { childList: true });
+    // The loader's pick is a <track> Stremio may not know is on. The loader doesn't know what the viewer chose for
+    // the show either: Off there turns its pick off, whatever the setting says.
+    async settleLoader(now) {
+      const { getState } = core();
+      if (!getState) return;
+      const off = this.savedChoice(await getState("player")) === "off";
+      const asked = off ? null : await this.wanted(now, stremioVideoState());
+      if (this.now !== now) return;
+      if (!off && (!asked || veraSubtitlesFor(settings.veraSubtitlesStart, asked.language, asked.kind) !== "off")) return;
+      for (const t of now.video.textTracks) {
+        if (t.mode !== "showing") continue;
+        if (off) { t.mode = "disabled"; continue; }
+        now.loaderPick = t;
+        now.settled = "";
+        t.mode = "disabled";
+      }
     },
   } : { apply: async () => {}, watch() {} };
 
@@ -21785,7 +22046,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraSaveProfile", "phone.veraSaveProfilePhoto", "phone.veraSavedLink", "phone.veraSearchBrowse",
   "phone.veraSearchCancel", "phone.veraSearchConfig", "phone.veraSearchGenres", "phone.veraSearchList",
   "phone.veraSearchMarks", "phone.veraSearchPrefs", "phone.veraSearchSpotlight", "phone.veraSearchWatched",
-  "phone.veraForgetPlayFails", "phone.veraContinueAsGuest", "phone.veraSetParentPin", "phone.veraSkipGaps", "phone.veraSoftRefresh", "phone.veraStreamWrong", "phone.veraStremioPin",
+  "phone.veraForgetPlayFails", "phone.veraContinueAsGuest", "phone.veraSetParentPin", "phone.veraSkipGaps", "phone.veraSoftRefresh", "phone.veraStreamWrong", "phone.veraStremioPin", "phone.veraSubtitleStart",
   "phone.veraSyncServer", "phone.veraSyncVault", "phone.veraUnlock", "phone.veraUpgradeBillboard", "phone.viewers", "report.preview",
   // (REV 123: Share your setup)
   "phone.veraShareState", "phone.veraShareOptions", "phone.veraShareCode", "phone.veraShareCodeState", "phone.veraShareCancel",
@@ -33964,6 +34225,108 @@ function createDesktopCatalog(assets) {
     return inst;
   })() : null;
 
+  const whatsNew = typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop" ? (() => {
+    /* VERA:BEGIN vera/desktop/whats-new.js */
+// "What's new" on the computer: once, on the first open after an update. The app decides whether it's due and keeps
+// what was shown (app/src/core/WhatsNew.ts); this waits for a quiet moment and draws it.
+function createWhatsNew({ api, doc, route, esc, ensureStyle, wait, report }) {
+    // Never over the intro, Who's watching, another sheet, the update offer or Stremio's own popups
+    const COVERS = '.dx-splash, .dxe-who, .dxe-modal, #updateModalContainer, [class*="modal-container"]';
+    const KEYS = ["keydown", "keyup", "keypress"];
+    let el = null;
+    let hadFocus = null;
+
+    const quiet = () => doc.visibilityState === "visible" && !["player", "intro"].includes(route()) && !doc.querySelector(COVERS);
+
+    function listHtml(notes) {
+        const items = [];
+        for (const raw of String(notes).split(/\r?\n/)) {
+            const line = raw.trim();
+            if (!line) continue;
+            if (/^[-*]\s+/.test(line)) items.push(line.replace(/^[-*]\s+/, ""));
+            else if (items.length) items[items.length - 1] += " " + line;
+        }
+        return items.map((t) => `<li>${esc(t).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "$1")}</li>`).join("");
+    }
+
+    function close() {
+        if (!el) return;
+        for (const type of KEYS) doc.removeEventListener(type, onKey, true);
+        el.remove();
+        el = null;
+        if (hadFocus && hadFocus.isConnected) hadFocus.focus({ preventScroll: true });
+        hadFocus = null;
+    }
+
+    // On the document: a Stremio popup opening underneath takes the focus out of the sheet
+    function onKey(e) {
+        e.stopPropagation();
+        const inside = el.contains(e.target);
+        if (!inside) {
+            e.preventDefault();
+            el.querySelector("[data-act=close]").focus({ preventScroll: true });
+        }
+        if (e.type !== "keydown") return;
+        if (e.key === "Escape" || (e.key === "Enter" && !inside)) {
+            e.preventDefault();
+            close();
+        } else if (e.key === "Tab") {
+            e.preventDefault(); // the button is the only stop
+        } else {
+            const by = { ArrowDown: 60, ArrowUp: -60, PageDown: 240, PageUp: -240 }[e.key];
+            if (!by) return;
+            e.preventDefault();
+            el.querySelector(".dxe-news").scrollTop += by;
+        }
+    }
+
+    function open({ version, notes }) {
+        ensureStyle();
+        close();
+        hadFocus = doc.activeElement;
+        el = doc.createElement("div");
+        el.className = "dxe-modal";
+        el.innerHTML = `
+        <div class="dxe-sheet" role="dialog" aria-modal="true" aria-label="What's new in Vera ${esc(version)}">
+          <div class="dxe-head"><b>What's new in Vera ${esc(version)}</b></div>
+          <ul class="dxe-news">${listHtml(notes)}</ul>
+          <div class="dxe-foot"><span class="dxe-spacer"></span><button class="dxe-btn is-primary" data-act="close">Got it</button></div>
+        </div>`;
+        for (const type of KEYS) doc.addEventListener(type, onKey, true);
+        el.addEventListener("click", (e) => {
+            if (e.target === el || e.target.closest("[data-act=close]")) close();
+        });
+        doc.body.append(el);
+        el.querySelector("[data-act=close]").focus({ preventScroll: true });
+    }
+
+    async function start() {
+        if (!api) return; // the picture-in-picture window, or a browser
+        const news = await api.pending();
+        if (!news) return;
+        // Two quiet looks in a row: one screen can close a moment before the next opens
+        for (let free = 0; free < 2;) {
+            await wait(700);
+            free = quiet() ? free + 1 : 0;
+        }
+        open(news);
+        await api.shown();
+    }
+
+    return { start: () => start().catch(report), close, isOpen: () => !!el };
+}
+/* VERA:END vera/desktop/whats-new.js */
+    return createWhatsNew({
+      api: IN_APP && !miniPlayer.info && window.StremioEnhancedAPI && window.StremioEnhancedAPI.whatsNew,
+      doc: document,
+      route: currentRoute,
+      esc,
+      ensureStyle: ensureExtrasStyle,
+      wait: (ms) => new Promise((r) => setTimeout(r, ms)),
+      report: (err) => console.error("[Vera] What's new:", err),
+    });
+  })() : null;
+
   /* VERA:BEGIN vera/tv2/title.js */
 /* VERA:SUBMODULE vera/tv2/title/markup.js */
 // Vera TV2 Title — Pure HTML section builders, row layout descriptors, and modal row helpers.
@@ -45860,8 +46223,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
   }
 
   // ---- Subtitle files: Stremio's server turns any addon subtitle into WebVTT
-  // (`languageName` is the stream info panel's too)
-  const { sub2, hdrVideo, tune, languageName } = typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop" ? (() => {
+  // (`languageName` is the stream info panel's too, the player's state and handlers "Subtitles when a video starts" uses too)
+  const { sub2, hdrVideo, tune, languageName, stremioVideoState, stremioPlayerHandler } = typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop" ? (() => {
   function parseCues(text) {
     const time = (str) => {
       const m = /(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/.exec(str || "");
@@ -46330,8 +46693,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
     },
   };
-  return { sub2, hdrVideo, tune, languageName };
-  })() : { sub2: { ensure() {}, stop() {} }, hdrVideo: { ensure() {} }, tune: { ensure() {}, close() {} }, languageName: (code) => code };
+  return { sub2, hdrVideo, tune, languageName, stremioVideoState, stremioPlayerHandler };
+  })() : { sub2: { ensure() {}, stop() {} }, hdrVideo: { ensure() {} }, tune: { ensure() {}, close() {} }, languageName: (code) => code, stremioVideoState: () => null, stremioPlayerHandler: () => null };
 
   // ---------------------------------------------------------------------------
   // Stream stats: what's playing and how well it's arriving, for every kind of stream. Takes over
@@ -46808,6 +47171,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const metaId = sel && sel.metaPath && sel.metaPath.id;
       if (!videoId || typeof veraStreamPicker === "undefined") return null;
       const meta = state.metaItem && state.metaItem.content && state.metaItem.content.type === "Ready" ? state.metaItem.content.content : null;
+      if (typeof veraTitleCountry === "function") veraTitleCountry(type, metaId).catch(() => null);
       await Promise.all([
         typeof veraStreamPicker.warmTitleIdentityIfNeeded === "function"
           ? veraStreamPicker.warmTitleIdentityIfNeeded({ state, meta, type, metaId })
@@ -47763,6 +48127,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         core().getState("ctx").catch(() => null),
       ]);
       const meta = state.metaItem?.content?.type === "Ready" ? state.metaItem.content.content : null;
+      if (meta && typeof veraTitleCountry === "function") veraTitleCountry(meta.type, meta.id).catch(() => null);
       return {
         limit: veraPick.limit(settings.quickPlayQuality),
         fallback: settings.quickPlayFallback,
@@ -49079,7 +49444,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       loading.then(() => veraLog.start(recent.errors), () => {});
       stats.load();
       setTimeout(() => subtitlesStart.apply().catch(() => { /* core not ready */ }), 3000);
-      if (!miniPlayer.info) whoIsWatching.maybeShow().catch(() => { /* nothing to show */ });
+      const asked = miniPlayer.info ? Promise.resolve() : whoIsWatching.maybeShow().catch(() => { /* nothing to show */ });
+      if (whatsNew) asked.then(() => whatsNew.start());
       store.ready.then(() => restrict.apply()).catch(() => { /* next sync */ });
       scheduleSync();
     });
@@ -49097,7 +49463,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     builtInTheme.ensure();
     starterAddons.start();
     // Offer the Home pack after the intro (and the viewer picker), never on top of them
-    setTimeout(() => { if (currentRoute() === "board" && !document.querySelector(".dxe-who")) addonTools.offerPack().catch(() => { /* core not ready */ }); }, 7000);
+    setTimeout(() => { if (currentRoute() === "board" && !document.querySelector(".dxe-who") && !(whatsNew && whatsNew.isOpen())) addonTools.offerPack().catch(() => { /* core not ready */ }); }, 7000);
     // Prepare the sounds after the intro so they never compete with it
     setTimeout(() => { if (settings.uiSounds) sfx.ensure(); }, 4500);
     sync();
@@ -49326,6 +49692,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           season: video && video.season != null ? video.season : null,
           number: video && video.episode != null ? video.episode : null,
           year: String(meta.releaseInfo || meta.year || "").slice(0, 4),
+          original: veraMadeIn("", meta.country, metaId, type),
           poster: meta.poster || "",
           background: (video && video.thumbnail) || meta.background || meta.poster || "",
           quality: this.label(item.d),
@@ -68809,6 +69176,7 @@ function createMoods(deps = {}) {
         const language = hits[0]?.original_language;
         return /^[a-z]{2,3}$/.test(language) ? language : null;
       },
+      veraTitleCountry,
     } : {}),
     // (dx.bi TV and the phone apps write what their own player did here, so it's in Report a problem)
     note: (text) => log(text),
@@ -68855,9 +69223,11 @@ function createMoods(deps = {}) {
         return this.downloadAnswer(r, type, metaId, videoId);
       },
       // downloads.spec's answer in the shape the phone's player hand-off has: { stream } or { error }
-      downloadAnswer(r, type, metaId, videoId) {
+      async downloadAnswer(r, type, metaId, videoId) {
         if (!r.spec) return { error: r.error || "Couldn't find a stream to download.", ...(r.veraDenied ? { veraDenied: r.veraDenied } : {}) };
         const s = r.spec;
+        // (Vera: whether subtitles start, as the setting is now; asked again when it plays: veraSubtitleStart)
+        const { start, ...veraStart } = await this.veraSubtitleStart(s.subtitles.map((x) => x.lang));
         return {
           stream: {
             url: s.url,
@@ -68869,7 +69239,9 @@ function createMoods(deps = {}) {
               name: s.filename,
             } : null,
             headers: s.headers,
-            subtitles: s.subtitles.map((x, i) => ({ url: x.url, lang: x.lang, label: x.lang, start: i === 0 })),
+            subtitles: s.subtitles.map((x, i) => ({ url: x.url, lang: x.lang, label: x.lang, start: i === start })),
+            ...veraStart,
+            originalLanguage: s.original,
             title: s.name || "Vera",
             subtitle: s.episode,
             background: s.background,
@@ -69607,6 +69979,13 @@ function createMoods(deps = {}) {
         const v = kids ? restrict.verdict(type, id) : true;
         return { block: v === true ? "no" : v === false ? (restrict.isHidden(type, id) ? "hidden" : "yes") : "pending", viewer: viewers.current().name || "", hidden: restrict.isHidden(type, id), allowed: restrict.isAllowed(type, id), canAllow: viewers.anyKids() && !restrict.kidsAge() };
       },
+      // "Subtitles when a video starts" as it is now, for a download the app plays from its own copy (it was saved with
+      // the setting of that day). languages: its subtitle files', in order; start: the one that starts, or -1
+      async veraSubtitleStart(languages) {
+        const ctx = await core().getState("ctx");
+        const now = veraSubtitleStartOf(settings.veraSubtitlesStart, ctx && ctx.profile && ctx.profile.settings);
+        return { ...now, start: veraSavedStartIndex(now, Array.isArray(languages) ? languages.map(String) : []) };
+      },
       // Vera: a finished download played as its title's own (section 28, the app's VeraSaved.kt): Stremio's
       // player link for the saved file, so its time, Continue Watching, watched marks and stats are the title's.
       // [saved]: the download as the app keeps it ({ url, subtitles, type, metaId, videoId, quality, filename,
@@ -70337,6 +70716,7 @@ function createMoods(deps = {}) {
           const mtype = veraType || (veraMetaObj && veraMetaObj.type) || "";
           veraSearch.warmLanguage(metaId, mtype).catch(() => null);
         }
+        if (typeof veraTitleCountry === "function") veraTitleCountry(veraType || (veraMetaObj && veraMetaObj.type) || "", metaId).catch(() => null);
         // (Vera: its link checked ahead while the title page is open, cascading at most one step on a dead/clip verdict)
         if (choice) veraStreamPicker.probeAhead(choice.item, veraDirect ? 0 : 250, sel.spares[0] || null);
         // (settled: the title's details are in and no addon is still answering)

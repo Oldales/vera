@@ -277,6 +277,7 @@ export const PLUGIN_PLAYBACK_API = Object.freeze({
     "veraTvSkipGaps",
     "veraCachedLanguage",
     "veraLookupLanguage",
+    "veraTitleCountry",
     "veraTv2Finding",
   ]),
   engine: Object.freeze([

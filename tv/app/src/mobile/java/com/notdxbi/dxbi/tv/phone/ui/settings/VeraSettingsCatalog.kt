@@ -58,7 +58,7 @@ internal val SECTIONS = listOf(
         Group("Anime", listOf("fillerGuide"))),
     Section("Subtitles & audio", VeraUiIcons.Subtitles, "Languages, subtitle size and colours",
         Group("Audio", listOf("st.audioLanguage", "st.secondaryAudioLanguage", "veraOriginalAudio")),
-        Group("Subtitles", listOf("veraSubtitlesAutoStart", "st.subtitlesLanguage", "st.secondarySubtitlesLanguage")),
+        Group("Subtitles", listOf("veraSubtitlesStart", "st.subtitlesLanguage", "st.secondarySubtitlesLanguage")),
         Group(SUBTITLE_STYLE, listOf("st.subtitlesSize", "st.subtitlesBold", "st.subtitlesTextColor", "st.subtitlesBackgroundColor", "st.subtitlesOutlineColor"))),
     Section("Watch party", VeraUiIcons.WatchParty, "Watch in sync with friends",
         Group(null, listOf("watchParty")),

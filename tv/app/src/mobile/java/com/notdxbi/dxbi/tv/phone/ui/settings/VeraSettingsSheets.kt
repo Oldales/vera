@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.core.graphics.drawable.toBitmap
@@ -57,7 +58,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -115,9 +115,11 @@ internal fun SheetHeading(title: String, about: String) {
 /** A sheet's button: a pill, the accent for the one that saves */
 @Composable
 internal fun SheetButton(label: String, primary: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    // (dimmed as one, pill and label; a layer that stays, since alpha() drops out at 1 and took the pill with it)
     Box(
-        Modifier.height(40.dp).veraPress(0.95f, enabled = enabled).clip(CircleShape).background(if (primary) Dx.Accent else Dx.Raised)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).alpha(if (enabled) 1f else .45f).padding(horizontal = VeraSpace.xl),
+        Modifier.height(40.dp).veraPress(0.95f, enabled = enabled).graphicsLayer { alpha = if (enabled) 1f else .45f }
+            .clip(CircleShape).background(if (primary) Dx.Accent else Dx.Raised)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = VeraSpace.xl),
         contentAlignment = Alignment.Center,
     ) { Text(label, color = if (primary) VeraLook.knob() else Dx.Text, style = MaterialTheme.typography.labelLarge) }
 }

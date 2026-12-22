@@ -11,6 +11,7 @@ import { createPluginAdapter } from "../../bridge/plugin-adapter.js";
 import { createRetryCloseController } from "../../bridge/playback/retry-close.js";
 import { createPayloadHelper, isAiredNext, nextLink } from "../../bridge/playback/payload.js";
 import { adultCtx } from "../adult-globals.mjs";
+import { veraMadeIn } from "../../playback/subtitle-start.js";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const plugin = read("../../../dxbi.plugin.js");
@@ -128,7 +129,7 @@ function download(w, meta, { chosen = null, streams = [] } = {}) {
     pick: (items) => items[0] || null,
     subtitlesFor: async () => [],
     label: () => "1080p",
-  })`, { ...adultCtx(), M: meta, S: streams, core: () => ({ getState: async () => null }), IN_TV: false });
+  })`, { ...adultCtx(), M: meta, S: streams, core: () => ({ getState: async () => null }), IN_TV: false, veraMadeIn });
   return () => api.spec(meta.type, meta.id, meta.id, "best", chosen);
 }
 

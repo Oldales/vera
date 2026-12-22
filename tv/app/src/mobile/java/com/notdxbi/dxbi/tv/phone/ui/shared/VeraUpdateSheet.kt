@@ -105,6 +105,20 @@ object VeraUpdatePrompt {
     private val _justUpdatedVersion = MutableStateFlow<String?>(null)
     val justUpdatedVersion: StateFlow<String?> = _justUpdatedVersion.asStateFlow()
 
+    /** This version's notes, waiting for (or on) the What's new sheet; [onScreen] saves that this device saw them */
+    internal data class WhatsNew(val version: String, val notes: String, val onScreen: () -> Unit)
+
+    private val _whatsNew = MutableStateFlow<WhatsNew?>(null)
+    internal val whatsNew: StateFlow<WhatsNew?> = _whatsNew.asStateFlow()
+
+    internal fun showWhatsNew(whatsNew: WhatsNew) {
+        _whatsNew.value = whatsNew
+    }
+
+    internal fun closeWhatsNew() {
+        _whatsNew.value = null
+    }
+
     fun setAvailableVersion(version: String?) {
         _availableVersion.value = version?.takeIf { it.isNotBlank() }
     }
@@ -211,6 +225,7 @@ object VeraUpdatePrompt {
         _offer.value = null
         _availableVersion.value = null
         _justUpdatedVersion.value = null
+        _whatsNew.value = null
     }
 }
 
@@ -312,7 +327,15 @@ internal fun shouldShowUpdateSheet(
     profilePickerWaiting: Boolean = false,
 ): Boolean = offer != null &&
     offer.visible &&
-    !playbackCurtainShowing &&
+    sheetsMayShow(playbackCurtainShowing, launchIntroHolding, activityFinishing, profilePickerWaiting)
+
+/** Nothing of Vera's own is on top: the launch intro, Who's watching or a title about to play */
+internal fun sheetsMayShow(
+    playbackCurtainShowing: Boolean,
+    launchIntroHolding: Boolean,
+    activityFinishing: Boolean,
+    profilePickerWaiting: Boolean,
+): Boolean = !playbackCurtainShowing &&
     !launchIntroHolding &&
     !profilePickerWaiting &&
     !activityFinishing
@@ -372,6 +395,12 @@ fun VeraUpdateHost() {
             }
         }
     }
+    val whatsNew by VeraUpdatePrompt.whatsNew.collectAsState()
+    whatsNew?.let { due ->
+        // A newer version's offer waits until this one is read
+        if (sheetsMayShow(startingText != null, introHolding, activity.isFinishing, pickerShowing)) VeraWhatsNewSheet(due)
+        return
+    }
     if (!shouldShowUpdateSheet(offer, startingText != null, introHolding, activity.isFinishing, pickerShowing)) return
     val shown = offer ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -412,6 +441,114 @@ fun VeraUpdateHost() {
                 Updates.skipOfferedVersion(activity)
             },
         )
+    }
+}
+
+/** One heading, bullet or paragraph of release notes, as the update offer and the What's new sheet show them */
+@Composable
+private fun ReleaseNoteRow(line: ReleaseNoteLine) {
+    when (line) {
+        is ReleaseNoteLine.Heading -> {
+            Text(
+                line.text,
+                color = Dx.Text,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = VeraSpace.xs),
+            )
+        }
+        is ReleaseNoteLine.Bullet -> {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text(
+                    "•",
+                    color = Dx.Muted,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    formatInlineBold(line.text),
+                    color = VeraTokens.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        is ReleaseNoteLine.Paragraph -> {
+            Text(
+                formatInlineBold(line.text),
+                color = VeraTokens.TextSecondary,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
+}
+
+/** This version's notes, once, on the first open after an update */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VeraWhatsNewSheet(whatsNew: VeraUpdatePrompt.WhatsNew) {
+    val notes = remember(whatsNew.notes) { parseReleaseNotes(whatsNew.notes) }
+    LaunchedEffect(whatsNew) { whatsNew.onScreen() }
+    ModalBottomSheet(
+        onDismissRequest = { VeraUpdatePrompt.closeWhatsNew() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Dx.Surface,
+        shape = RoundedCornerShape(topStart = VeraRadius.Sheet, topEnd = VeraRadius.Sheet),
+        dragHandle = { VeraSheetHandle() },
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = VeraSpace.gutter)
+                .padding(bottom = VeraSpace.xl),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(VeraSpace.lg),
+            ) {
+                LumiMark(
+                    size = 48.dp,
+                    tint = VeraTokens.Ivory,
+                    glintTint = VeraTokens.BrandAmber,
+                    mood = LumiMood.Welcome,
+                    interactive = true,
+                    still = false,
+                )
+                Text(
+                    "What's new in Vera ${whatsNew.version}",
+                    color = Dx.Text,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+            }
+            Spacer(Modifier.height(VeraSpace.lg))
+            HorizontalDivider(color = VeraTokens.Hairline, thickness = 1.dp)
+            // Only the list scrolls, so the title and the button stay in reach with long notes or large text
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = VeraSpace.lg),
+                verticalArrangement = Arrangement.spacedBy(VeraSpace.sm),
+            ) {
+                notes.lines.forEach { ReleaseNoteRow(it) }
+            }
+            Spacer(Modifier.height(VeraSpace.sm))
+            VeraButton(
+                label = "Got it",
+                icon = null,
+                primary = true,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { VeraUpdatePrompt.closeWhatsNew() },
+            )
+        }
     }
 }
 
@@ -571,45 +708,7 @@ private fun VeraUpdateSheetContent(
                             verticalArrangement = Arrangement.spacedBy(if (parsedNotes.lines.isEmpty()) VeraSpace.xs else VeraSpace.sm),
                         ) {
                             if (parsedNotes.lines.isNotEmpty()) {
-                                parsedNotes.lines.forEach { line ->
-                                    when (line) {
-                                        is ReleaseNoteLine.Heading -> {
-                                            Text(
-                                                line.text,
-                                                color = Dx.Text,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(top = VeraSpace.xs),
-                                            )
-                                        }
-                                        is ReleaseNoteLine.Bullet -> {
-                                            Row(
-                                                Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm),
-                                                verticalAlignment = Alignment.Top,
-                                            ) {
-                                                Text(
-                                                    "•",
-                                                    color = Dx.Muted,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                )
-                                                Text(
-                                                    formatInlineBold(line.text),
-                                                    color = VeraTokens.TextSecondary,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                            }
-                                        }
-                                        is ReleaseNoteLine.Paragraph -> {
-                                            Text(
-                                                formatInlineBold(line.text),
-                                                color = VeraTokens.TextSecondary,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                        }
-                                    }
-                                }
+                                parsedNotes.lines.forEach { ReleaseNoteRow(it) }
                             } else {
                                 Text(
                                     "Includes the latest fixes and improvements.",

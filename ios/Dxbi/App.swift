@@ -55,6 +55,14 @@ struct RootView: View {
     // Vera: "Who's watching?" once at start when there's more than one viewer (UI/VeraWho.swift)
     @State private var veraWho = false
     @State private var veraWhoAsked = false
+    @State private var veraWhoSettled = false
+    // Vera: "What's new", once on the first open after an update (UI/WhatsNewView.swift)
+    @State private var news: WhatsNew.News?
+
+    /** Nothing else is on screen or about to be: signed in, Who's watching done with, no video, no update offer */
+    private var quiet: Bool {
+        (stremio.account?.signedIn == true || stremio.guest) && veraWhoSettled && !veraWho && update == nil && stremio.playback == nil
+    }
 
     var body: some View {
         ZStack {
@@ -74,6 +82,7 @@ struct RootView: View {
         .fullScreenCover(isPresented: $veraWho) { WhoIsWatchingView { veraWho = false }.environment(stremio) }
         .onChange(of: stremio.veraSignOutSeq) { _, _ in
             veraWhoAsked = false
+            veraWhoSettled = false
             veraWho = false
         }
         .onChange(of: stremio.viewers.count, initial: true) { _, count in
@@ -94,8 +103,10 @@ struct RootView: View {
                 if wanted, stremio.veraSignOutSeq == seq, stremio.account?.signedIn == true {
                     veraWho = true
                 }
+                if stremio.veraSignOutSeq == seq { veraWhoSettled = true }
             }
         }
+        .modifier(WhatsNewSheet(quiet: quiet, news: $news))
         .overlay(alignment: .top) {
             if let message = stremio.message {
                 Text(message)
@@ -117,7 +128,7 @@ struct RootView: View {
             if stremio.ready { stremio.freshen() }
             Task { if let found = await Updates.check(onFailure: { stremio.page.js("window.veraLog?.add('update', 'noRelease')") }) { update = found } }
         }
-        .alert("Update available", isPresented: Binding(get: { update != nil }, set: { if !$0 { update = nil } }), presenting: update) { release in
+        .alert("Update available", isPresented: Binding(get: { update != nil && news == nil }, set: { if !$0 { update = nil } }), presenting: update) { release in
             Button("Open the Release") { UIApplication.shared.open(release.page) }
             Button("Skip This Version") { Updates.skip(release) }
             Button("Not Now", role: .cancel) {}

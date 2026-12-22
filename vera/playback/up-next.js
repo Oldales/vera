@@ -34,6 +34,7 @@
         core().getState("ctx").catch(() => null),
       ]);
       const meta = state.metaItem?.content?.type === "Ready" ? state.metaItem.content.content : null;
+      if (meta && typeof veraTitleCountry === "function") veraTitleCountry(meta.type, meta.id).catch(() => null);
       return {
         limit: veraPick.limit(settings.quickPlayQuality),
         fallback: settings.quickPlayFallback,

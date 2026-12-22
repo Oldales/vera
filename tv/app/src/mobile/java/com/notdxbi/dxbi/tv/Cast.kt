@@ -27,6 +27,7 @@ import com.google.android.gms.common.images.WebImage
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
+import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 
 /**
  * Phones: a stream played on a Chromecast or Google TV instead, through Google's own receiver, with
@@ -113,9 +114,13 @@ object Cast {
         val playbackId = stream.optString("playbackId")
         val cast = context(activity) ?: return fail(activity, playbackId, "Casting needs Google Play services, which this device doesn't have")
         CastMediaSpec.refusalReason(stream)?.let { return fail(activity, playbackId, it) }
+        // What the viewer last chose for this title in the phone's player (PhoneControls' key)
+        val savedSubtitles = VeraPlayerPrefs(
+            activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") },
+        ).subtitles
         val session = cast.sessionManager.currentCastSession
         if (session?.isConnected == true) {
-            load(activity, session, stream)
+            load(activity, session, stream, savedSubtitles = savedSubtitles)
             return
         }
         // Not connected yet: choose a device first, then it plays
@@ -127,7 +132,7 @@ object Cast {
             private fun connected(session: CastSession) {
                 if (chooser !== current) return
                 clearChooser()
-                if (PlaybackBus.ownsPlayback(playbackId)) load(activity, session, stream)
+                if (PlaybackBus.ownsPlayback(playbackId)) load(activity, session, stream, savedSubtitles = savedSubtitles)
             }
             override fun onSessionStarted(session: CastSession, sessionId: String) = connected(session)
             override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = connected(session)
@@ -199,6 +204,7 @@ object Cast {
         stream: JSONObject,
         selectedSubtitle: SelectedSubtitle? = null,
         hasExplicitSubtitleSelection: Boolean = false,
+        savedSubtitles: String? = null,
         fromTakeOver: Boolean = false,
         positionProvider: (() -> Long)? = null,
         onSent: (() -> Unit)? = null,
@@ -214,6 +220,7 @@ object Cast {
             stream = stream,
             selectedSubtitle = selectedSubtitle,
             hasExplicitSubtitleSelection = hasExplicitSubtitleSelection,
+            savedSubtitles = savedSubtitles,
         )
         val probeSeq = ++veraProbeSeq
         if (CastMediaSpec.needsProbe(stream, initialSpec)) {
@@ -229,6 +236,7 @@ object Cast {
                         stream = stream,
                         selectedSubtitle = selectedSubtitle,
                         hasExplicitSubtitleSelection = hasExplicitSubtitleSelection,
+                        savedSubtitles = savedSubtitles,
                         probedContentType = res.type.ifEmpty { null },
                         probedHead = res.start,
                         probedResolvedUrl = res.resolvedUrl,
@@ -245,6 +253,7 @@ object Cast {
                 stream = stream,
                 selectedSubtitle = selectedSubtitle,
                 hasExplicitSubtitleSelection = hasExplicitSubtitleSelection,
+                savedSubtitles = savedSubtitles,
                 probed = true,
             )
         } else {
