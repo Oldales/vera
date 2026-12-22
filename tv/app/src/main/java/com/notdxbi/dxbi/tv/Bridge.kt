@@ -10,6 +10,7 @@ import java.security.SecureRandom
 import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes
+import com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets
 import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 import com.notdxbi.dxbi.tv.ranking.VeraSearchRankingCore
 
@@ -61,13 +62,22 @@ class Bridge(private val activity: MainActivity) {
 
     /** A plugin's saved settings, as a JSON object (what Stremio Enhanced keeps in <plugin>.plugin.json) */
     @JavascriptInterface
-    fun getSettings(token: String, plugin: String): String =
-        if (!allowed(token)) "{}" else prefs.getString(plugin, "{}") ?: "{}"
+    fun getSettings(token: String, plugin: String): String {
+        if (!allowed(token)) return "{}"
+        val raw = prefs.getString(plugin, "{}") ?: "{}"
+        return VeraPluginSecrets.mergeForReader(activity, plugin, raw)
+    }
 
     @JavascriptInterface
     fun saveSetting(token: String, plugin: String, key: String, valueJson: String) {
         if (!allowed(token)) return
         synchronized(this) {
+            val value: Any? = try { JSONObject("{\"v\":$valueJson}").opt("v") } catch (_: Exception) { valueJson }
+            if (VeraPluginSecrets.isSecretKey(plugin, key)) {
+                VeraPluginSecrets.saveSecret(activity, key, value)
+                settingsCache.remove(plugin)
+                return
+            }
             val raw = prefs.getString(plugin, "{}") ?: "{}"
             val cached = settingsCache[plugin]
             val all = if (cached != null && cached.first == raw) {
@@ -75,7 +85,6 @@ class Bridge(private val activity: MainActivity) {
             } else {
                 try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
             }
-            val value: Any? = try { JSONObject("{\"v\":$valueJson}").opt("v") } catch (_: Exception) { valueJson }
             all.put(key, value ?: JSONObject.NULL)
             val serialized = all.toString()
             settingsCache[plugin] = serialized to all

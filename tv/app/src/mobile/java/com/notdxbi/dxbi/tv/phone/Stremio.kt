@@ -79,7 +79,7 @@ class Stremio(
             liveFlag?.set(true)
             flow.value = live
             val ed = cache.edit()
-            if (field == "ctx") ed.putString(field, live.toString())
+            if (field == "ctx") ed.putString(field, scrubForDisk(field, live).toString())
             else {
                 // (Stremio on another profile than the phone's viewer, as after a switch that landed late: these are
                 // that profile's rows, never saved as this viewer's. Home then follows the profile Stremio is on)
@@ -87,7 +87,7 @@ class Stremio(
                 val who = viewer.value?.id
                 if (pageViewer.isNotEmpty() && who != null && pageViewer != who) veraFollowStremio()
                 else {
-                    ed.putString(field, live.toString())
+                    ed.putString(field, scrubForDisk(field, live).toString())
                     who?.let { veraCacheViewer = it; ed.putString("x.cacheViewer", it) }
                 }
             }
@@ -177,6 +177,49 @@ class Stremio(
         private fun takePreloadedCtx(): String? = synchronized(preloadLock) {
             preloadClosed = true
             preloadedCtx.also { preloadedCtx = null }
+        }
+
+        /**
+         * Strips sensitive/ephemeral fields before persisting `phone-cache` SharedPreferences
+         * (mirroring iOS `forDisk()`), while leaving live in-memory JSON untouched.
+         */
+        internal fun scrubForDisk(field: String, live: JSONObject): JSONObject {
+            val copy = JSONObject(live.toString())
+            when (field) {
+                "ctx" -> copy.remove("addons")
+                "board" -> copy.optJSONArray("catalogs")?.let { catalogs ->
+                    for (i in 0 until catalogs.length()) {
+                        catalogs.optJSONObject(i)?.remove("discover")
+                    }
+                }
+                "continue_watching_preview" -> copy.optJSONArray("items")?.let { items ->
+                    for (i in 0 until items.length()) {
+                        items.optJSONObject(i)?.remove("play")
+                    }
+                }
+            }
+            return copy
+        }
+
+        /**
+         * Resolves effective playback target; kids profiles never route to external players (falling
+         * back to built-in) and refuse download targets (`null`).
+         */
+        internal fun resolvePlaybackDestination(
+            target: Phone.Target,
+            isKids: Boolean,
+            torrent: Boolean,
+            castConnected: Boolean,
+            playInOtherApp: Boolean,
+        ): Phone.Target? {
+            if (isKids && target == Phone.Target.Download) return null
+            if (isKids && target == Phone.Target.External) return Phone.Target.Player
+            return when {
+                target != Phone.Target.Player -> target
+                !torrent && castConnected -> Phone.Target.Cast
+                playInOtherApp && !isKids -> Phone.Target.External
+                else -> target
+            }
         }
     }
 
@@ -674,7 +717,7 @@ class Stremio(
         session.launchForViewer(Dispatchers.IO) {
             if (homePolicy.gen.get() == gen && !session.switching) {
                 veraCacheViewer = expectedViewer
-                cache.edit().putString("board", out.toString()).putString("x.cacheViewer", expectedViewer).apply()
+                cache.edit().putString("board", scrubForDisk("board", out).toString()).putString("x.cacheViewer", expectedViewer).apply()
             }
         }
     }
@@ -1214,12 +1257,24 @@ class Stremio(
     fun play(option: StreamOption, target: Phone.Target = Phone.Target.Player, veraManual: Boolean = false, fromStart: Boolean = false,
              veraEarly: Boolean = false) = scope.launch(Dispatchers.Main.immediate) {
         val requestViewer = viewer.value?.id
+        val isKids = viewer.value?.kids == true
+        val destination = resolvePlaybackDestination(
+            target = target,
+            isKids = isKids,
+            torrent = option.torrent,
+            castConnected = Cast.connected(app),
+            playInOtherApp = playInOtherApp.value,
+        )
+        if (destination == null) {
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(app, "Downloads aren't available on a kids profile.")
+            return@launch
+        }
         // Vera: a player still open (the small window) is the page's playback: a download, a cast or another app
         // mustn't go through the player route, which would replace its record (its progress, how it closed)
         val veraOpen = com.notdxbi.dxbi.tv.PlaybackBus.player?.takeIf { !it.isClosing }
         // a torrent to download: dx.bi's torrent engine fetches it, no player (or streaming server) needed
         // (Vera: and any download while a player is open, picked from the addons the same way)
-        if (target == Phone.Target.Download && (option.torrent || veraOpen != null)) {
+        if (destination == Phone.Target.Download && (option.torrent || veraOpen != null)) {
             val answer = runCatching {
                 engine.call("dx", JSONObject().put("method", "phone.downloadOption").put("viewer", requestViewer)
                     .put("args", JSONArray().put(option.index).put(option.veraWant())), 60_000) as? JSONObject
@@ -1232,12 +1287,6 @@ class Stremio(
             return@launch
         }
         val request = playbackRequest.incrementAndGet()
-        val destination = when {
-            target != Phone.Target.Player -> target
-            !option.torrent && Cast.connected(app) -> Phone.Target.Cast
-            playInOtherApp.value -> Phone.Target.External
-            else -> target
-        }
         // Save progress while the page still owns the old player route. The bridge retires it when the replacement arrives.
         if (destination == Phone.Target.Cast || destination == Phone.Target.External) veraOpen?.reportBeforeHandoff()
         // Vera: the screen between Play and the player says what's starting while its link is checked;
@@ -1292,6 +1341,7 @@ class Stremio(
      * The details for [com.notdxbi.dxbi.tv.Downloads.add], or why there's none.
      */
     suspend fun downloadStream(type: String, metaId: String, videoId: String, quality: String): Result<JSONObject> = runCatching {
+        if (viewer.value?.kids == true) error("Downloads aren't available on a kids profile.")
         val args = JSONObject().put("method", "phone.download").put("args", JSONArray(listOf(type, metaId, videoId, quality)))
         val answer = engine.call("dx", args, 60_000) as? JSONObject ?: error("Vera didn't answer. Try again.")
         answer.optJSONObject("stream") ?: error(answer.optString("error").ifEmpty { "Couldn't find a stream to download." })
@@ -2105,7 +2155,7 @@ class Stremio(
     private val veraPluginPrefs = app.getSharedPreferences("plugin-settings", Context.MODE_PRIVATE)
     private var veraKeyPrints: Map<String, String> = veraReadKeyPrints()
     private val veraKeyListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == null || key == "dxbi") veraCheckKeys()
+        if (key == null || key == "dxbi" || key == com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.SECRETS_REV_KEY) veraCheckKeys()
     }
     init {
         // (held in a field: SharedPreferences keeps its listeners weakly)
@@ -2169,6 +2219,7 @@ class Stremio(
             veraStartupProfiles.value = profiles
             veraStartupFresh.value = true
         }
+        com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.noteProfiles(app, profiles, fresh = true)
         // (kept for the next start, with the account they're for: the picker opens with them while the
         // engine starts. Not when no one is signed in, or the account changed while they were asked for.)
         val cur = AccountWatchState.from(account.value)
@@ -2370,6 +2421,7 @@ class Stremio(
                     }
                     if (switched) com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes.add("profile switch", veraSince(startedMs))
                     if (switched && veraBrowsingStarted) { loadHome(); veraReadAgain(viewer.value?.id) }
+                    veraLoadStartup()
                     refreshExtras()
                 }
                 done.complete(r)
@@ -2382,12 +2434,12 @@ class Stremio(
         return done.await()
     }
 
-    suspend fun veraAddViewer(name: String): JSONObject? {
+    suspend fun veraAddViewer(name: String, pin: String? = null): JSONObject? {
         val done = kotlinx.coroutines.CompletableDeferred<JSONObject?>()
         scope.launch {
             veraSwitchLock.lock()
             try {
-                val r = dx("phone.veraAddViewer", name) as? JSONObject
+                val r = (if (!pin.isNullOrEmpty()) dx("phone.veraAddViewer", name, pin) else dx("phone.veraAddViewer", name)) as? JSONObject
                 if (r?.optBoolean("ok") == true) veraRefreshViewersNow()
                 done.complete(r)
             } catch (t: Throwable) {

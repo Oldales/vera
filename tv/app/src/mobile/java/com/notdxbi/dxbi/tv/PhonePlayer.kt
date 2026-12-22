@@ -195,6 +195,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     override val waiting get() = veraPlayback.waiting
 
     private fun playElsewhere() {
+        if (Phone.isKidsViewer(activity)) return
         val exo = exo ?: return
         if (offlineId != null || veraSavedId != null) return host.flash("Downloads play here only", 1500)
         val chooser = ExternalPlayer.chooser(stream, exo.currentPosition) ?: return

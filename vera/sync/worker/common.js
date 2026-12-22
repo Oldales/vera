@@ -7,7 +7,7 @@ const REQUIRE_BASE = __VERA_REQUIRE_BASE__;
 const API_KEYS = __VERA_CREDENTIAL_KEYS__;
 // API keys allowed in Share your setup (excludes OpenRouter, which bills its owner).
 const SHARE_KEYS = __VERA_SHAREABLE_CREDENTIAL_KEYS__;
-const MAX_BODY = 1536 * 1024, MAX_VALUE = 100 * 1024, MAX_ACCOUNT = 1024 * 1024;
+const MAX_BODY = 1536 * 1024, MAX_VALUE = 100 * 1024, MAX_ACCOUNT = 1024 * 1024, MAX_ACCOUNT_ROWS = 500, ROW_OVERHEAD = 64;
 const utf8 = new TextEncoder();
 const bytes = value => utf8.encode(value).byteLength;
 const object = v => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -82,6 +82,62 @@ function normalizeRateLimitIp(raw, fallback = "unknown") {
     return `${nums[6] >> 8}.${nums[6] & 255}.${nums[7] >> 8}.${nums[7] & 255}`;
   }
   return `${nums.slice(0, 4).map(n => n.toString(16)).join(":")}::/64`;
+}
+
+function isPrivateIpv4Octets(a, b) {
+  return a === 0 || a === 10 || a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168);
+}
+
+function isPrivateOrLoopbackHost(rawHost) {
+  const host = String(rawHost || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!host) return true;
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const octets = v4.slice(1).map(Number);
+    if (octets.some(o => o > 255)) return true;
+    return isPrivateIpv4Octets(octets[0], octets[1]);
+  }
+  if (!host.includes(":")) return false;
+  let addr = host;
+  const lastColon = addr.lastIndexOf(":");
+  const tail = addr.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const octets = tail.split(".");
+    if (octets.length !== 4 || octets.some(o => !/^\d{1,3}$/.test(o) || Number(o) > 255)) return true;
+    const hi = ((Number(octets[0]) << 8) | Number(octets[1])).toString(16);
+    const lo = ((Number(octets[2]) << 8) | Number(octets[3])).toString(16);
+    addr = addr.slice(0, lastColon + 1) + hi + ":" + lo;
+  }
+  const halves = addr.split("::");
+  if (halves.length > 2) return true;
+  let groups;
+  if (halves.length === 2) {
+    const left = halves[0] ? halves[0].split(":") : [];
+    const right = halves[1] ? halves[1].split(":") : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 0) return true;
+    groups = [...left, ...Array(missing).fill("0"), ...right];
+  } else {
+    groups = addr.split(":");
+  }
+  if (groups.length !== 8 || groups.some(g => !/^[0-9a-f]{1,4}$/.test(g))) return true;
+  const nums = groups.map(g => parseInt(g, 16));
+  const allZeroPrefix = nums[0] === 0 && nums[1] === 0 && nums[2] === 0 && nums[3] === 0 && nums[4] === 0;
+  if (allZeroPrefix && nums[5] === 0 && nums[6] === 0 && (nums[7] === 0 || nums[7] === 1)) return true; // :: and ::1
+  if ((nums[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+  if ((nums[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if (allZeroPrefix && (nums[5] === 0xffff || nums[5] === 0)) {
+    return isPrivateIpv4Octets(nums[6] >> 8, nums[6] & 255); // ::ffff:a.b.c.d & ::a.b.c.d
+  }
+  if (nums[0] === 0x0064 && nums[1] === 0xff9b && nums[2] === 0 && nums[3] === 0 && nums[4] === 0 && nums[5] === 0) {
+    return isPrivateIpv4Octets(nums[6] >> 8, nums[6] & 255); // NAT64 64:ff9b::/96
+  }
+  return false;
 }
 
 function headers(request, status = 200) {

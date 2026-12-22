@@ -62,10 +62,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }
         const links = (st.links || []).map((l, i) => `<div class="vx-person">
             <div class="vx-pname"><b>${esc(l.name || l.email || "Someone")}</b><small>${l.keep ? `Kept up to date · since ${esc(dayText(l.since))}` : "Copied once"}${l.keep && l.latest ? " · has your latest" : ""}</small></div>
-            <button type="button" class="vx-chip${l.keep ? " is-on" : ""}" data-k="keep-${i}" data-r="link-${i}" data-act="link-keep" data-i="${i}">Keep up to date: ${l.keep ? "On" : "Off"}</button>
+            ${l.keep ? `<button type="button" class="vx-chip is-on" data-k="keep-${i}" data-r="link-${i}" data-act="link-keep" data-i="${i}">Stop updates</button>` : ""}
             <button type="button" class="vx-chip vx-danger${s.stopArm === i ? " is-armed" : ""}" data-k="stop-${i}" data-r="link-${i}" data-act="link-stop" data-i="${i}">${s.stopArm === i ? "Press again to stop" : "Stop sharing"}</button>
           </div>`).join("");
-        const from = (st.from || []).map((f) => `<div class="vx-person"><div class="vx-pname"><b>${esc(f.name || "Someone")}</b><small>${f.keep ? "Their changes reach you when Vera opens" : "You have a copy of their setup"}</small></div></div>`).join("");
+        const from = (st.from || []).map((f, i) => `<div class="vx-person"><div class="vx-pname"><b>${esc(f.name || "Someone")}</b><small>${f.keep ? "Their changes reach you when Vera opens" : "You have a copy of their setup"}</small></div>
+            <button type="button" class="vx-chip vx-danger${s.leaveArm === i ? " is-armed" : ""}" data-k="leave-${i}" data-r="from-${i}" data-act="from-leave" data-i="${i}">${s.leaveArm === i ? "Press again to leave" : "Leave"}</button></div>`).join("");
         return `<div class="vx-acct"><span class="vx-av">${initial}</span><div><b>${esc(st.name || "This profile")}</b><small>${esc([st.email, plural(Number(st.addons) || 0, "addon")].filter(Boolean).join(" · "))}</small></div></div>
           <div class="vx-label">What they get <span>(your addons always go)</span></div>
           ${SHARE_OPTIONS.map(([key, label, text]) => toggleHtml(`opt-${key}`, "opt", label, sub(key, text), !!o[key], ` data-opt="${key}"${s.busy === `opt-${key}` ? " disabled" : ""}${key === "keys" && keysLocked ? ' aria-disabled="true"' : ""}`)).join("")}
@@ -82,15 +83,21 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (s.st && s.st.signedIn === false) return `<div class="vx-empty"><b>Sign in to Stremio first</b><p>A setup is copied into your Stremio account. Sign in on this TV, then type the code.</p></div>`;
         if (s.view === "preview" && s.peek) {
           const p = s.peek;
-          const names = (p.addons || []).map((a) => a.name);
-          const shown = names.slice(0, 8);
+          const addons = Array.isArray(p.addons) ? p.addons : [];
+          const shown = addons.slice(0, 8);
           const mine = Array.isArray(p.mine) ? p.mine.length : 0;
-          const badges = [p.home && "Home rows", p.settings && "Vera settings", p.keys && "API keys"].filter(Boolean);
+          const settingKeys = Array.isArray(p.settingKeys) ? p.settingKeys : [];
+          const badges = [
+            p.home && "Home rows",
+            p.settings && (settingKeys.length ? `Vera settings (${settingKeys.length})` : "Vera settings"),
+            p.keys && "API keys",
+          ].filter(Boolean);
           return `<div class="vx-preview"><h3>${esc(p.name || "Someone")}'s setup</h3>
-            <p class="vx-muted">${plural(names.length, "addon")}${p.keep ? " · kept up to date" : " · a one-time copy"}</p>
-            <ul class="vx-addons">${shown.map((n) => `<li>${esc(n)}</li>`).join("")}${names.length > shown.length ? `<li class="more">and ${names.length - shown.length} more</li>` : ""}</ul>
+            <p class="vx-muted">${plural(addons.length, "addon")}${p.keep ? " · kept up to date" : " · a one-time copy"}</p>
+            <ul class="vx-addons">${shown.map((a) => `<li>${esc(a.name)}${a.host ? ` <small>(${esc(a.host)}${a.insecure ? " · HTTP" : ""})</small>` : ""}</li>`).join("")}${addons.length > shown.length ? `<li class="more">and ${addons.length - shown.length} more</li>` : ""}</ul>
             ${badges.length ? `<div class="vx-badges">${badges.map((b) => `<span>${esc(b)}</span>`).join("")}</div>` : ""}
-            ${p.keys ? `<p class="vx-note">Vera uses ${p.name ? `${esc(p.name)}'s` : "their"} TMDB, MDBList and TVDB keys until you add your own. The keys stay hidden, are never passed on, and stop when ${p.name ? `${esc(p.name)} stops` : "they stop"} sharing them.</p>` : ""}
+            ${p.settings && settingKeys.length ? `<p class="vx-note">Settings included: ${esc(settingKeys.slice(0, 10).join(", "))}${settingKeys.length > 10 ? ` and ${settingKeys.length - 10} more` : ""}.</p>` : ""}
+            ${p.keys ? `<p class="vx-note">Vera receives ${p.name ? `${esc(p.name)}'s` : "their"} TMDB, MDBList and TVDB keys to use until you add your own. Keys stop syncing when ${p.name ? `${esc(p.name)} stops` : "they stop"} sharing, but owners should rotate a key if they want to revoke access completely.</p>` : ""}
             <p class="vx-note">Your own addons stay${mine ? ` (${plural(mine, "addon")})` : ""}: theirs go first, in their order.${p.keep ? " Their later changes reach you when Vera opens." : ""}</p></div>
             <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="apply" data-r="pv" data-act="apply" data-autofocus>Use this setup</button><button type="button" class="vx-btn" data-k="code-back" data-r="pv" data-act="code-back">Back</button></div>`;
         }
@@ -271,12 +278,14 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const i = Number(el.dataset.i);
           const l = s.st && s.st.links && s.st.links[i];
           if (!l || s.busy) return;
-          if (name === "link-stop" && s.stopArm !== i) { s.stopArm = i; w.refresh(`stop-${i}`); return; }
+          if (name === "link-keep" && !l.keep) return;
+          if (name === "link-stop" && s.stopArm !== i) { s.stopArm = i; s.leaveArm = null; w.refresh(`stop-${i}`); return; }
           s.stopArm = null;
+          s.leaveArm = null;
           s.busy = name;
           s.linkErr = "";
           try {
-            if (name === "link-keep") await veraShare.ask("keep", { member: l.id, keep: !l.keep });
+            if (name === "link-keep") await veraShare.ask("keep", { member: l.id, keep: false });
             else await veraShare.ask("stop", { member: l.id });
           } catch (e) {
             s.linkErr = (e && e.message) || "Couldn't change that. Try again.";
@@ -284,7 +293,28 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           s.busy = null;
           await shareLoad(w);
           const n = (s.st && s.st.links || []).length;
-          w.refresh(name === "link-keep" && i < n ? `keep-${i}` : n ? `keep-${Math.min(i, n - 1)}` : "make");
+          w.refresh(n ? `stop-${Math.min(i, n - 1)}` : "make");
+          return;
+        }
+        if (name === "from-leave") {
+          const i = Number(el.dataset.i);
+          const f = s.st && s.st.from && s.st.from[i];
+          if (!f || s.busy) return;
+          if (s.leaveArm !== i) { s.leaveArm = i; s.stopArm = null; w.refresh(`leave-${i}`); return; }
+          s.leaveArm = null;
+          s.stopArm = null;
+          s.busy = "from-leave";
+          s.linkErr = "";
+          try {
+            const r = await Promise.resolve(veraShare.leave(f.owner));
+            if (r && r.error) s.linkErr = r.error;
+          } catch (e) {
+            s.linkErr = (e && e.message) || "Couldn't leave that setup. Try again.";
+          }
+          s.busy = null;
+          await shareLoad(w);
+          const n = (s.st && s.st.from || []).length;
+          w.refresh(n ? `leave-${Math.min(i, n - 1)}` : "make");
           return;
         }
         if (name === "key" || name === "del" || name === "clear") {
@@ -322,8 +352,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (s.tab !== tab) { s.tab = tab; s.stopArm = null; w.refresh(`tab-${tab}`); }
           return true;
         }
-        if (isArrow(e) && s.stopArm != null && sheet) {
+        if (isArrow(e) && (s.stopArm != null || s.leaveArm != null) && sheet) {
           s.stopArm = null;
+          s.leaveArm = null;
           move2d(sheet, e.key);
           w.refresh();
           return true;
@@ -369,7 +400,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               const curGen = (typeof sharedSettings !== "undefined" && sharedSettings && Number.isFinite(sharedSettings.generation)) ? sharedSettings.generation : 0;
               const curViewer = (typeof viewers !== "undefined" && viewers && typeof viewers.current === "function" && viewers.current()) ? viewers.current().id : "";
               const curPin = (typeof store !== "undefined" && store && typeof store.get === "function") ? store.get("parentPin", null) : undefined;
-              if (curGen !== openedGen || (openedViewer && curViewer && curViewer !== openedViewer) || (openedPin !== undefined && curPin !== openedPin)) {
+              const pinUpgraded = typeof openedPin === "string" && typeof curPin === "string" && !openedPin.startsWith("pbkdf2$") && curPin.startsWith("pbkdf2$");
+              if (curGen !== openedGen || (openedViewer && curViewer && curViewer !== openedViewer) || (openedPin !== undefined && curPin !== openedPin && !pinUpgraded)) {
                 T.toast("Account, profile, or PIN changed. Open Share your setup again.");
                 return;
               }

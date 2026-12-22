@@ -86,10 +86,20 @@ object VeraSaved {
         fun playOffline(startingToken: Int) {
             Downloads.play(context, scoped, fromStart, startingToken)
         }
+        val lastPinLocked = lastPrefs.getBoolean("lastPinLocked", false)
+        val isOnline = online(app)
         // (P0-A #7: what the download was stored as when it was saved; one saved before P0-A is "legacy")
         val stored = VeraPlayAnswer.storedOf(item.stream)
+        if (isOfflinePinBlocked(lastPinLocked, online = isOnline, engineReady = s?.ready?.value == true, sessionUnlocked = sessionUnlocked)) {
+            VeraNotice.say(app, "Downloads open once Vera has connected and your profile is unlocked.")
+            return
+        }
         if (s == null || !item.done || item.metaId.isEmpty() || item.type.isEmpty()) {
             if (isKids) { VeraNotice.say(app, "This title isn't allowed on a kids profile."); return }
+            if (isOfflinePinBlocked(lastPinLocked, online = isOnline, engineReady = s != null && s.ready.value, sessionUnlocked = sessionUnlocked)) {
+                VeraNotice.say(app, "Downloads open once Vera has connected and your profile is unlocked.")
+                return
+            }
             // (no page to ask: 18+ unknown, so off; only a download stored clean plays on its own)
             when (val out = VeraPlayAnswer.savedOutcome(adultOn = false, stored = stored, answer = VeraPlayAnswer.Missing)) {
                 VeraPlayAnswer.Saved.PlayOffline -> playOffline(VeraStarting.begin(label, instant = true))
@@ -200,20 +210,121 @@ object VeraSaved {
 
     /** Clears pending offline replay records and cached last viewer/account on sign-out or account switch (REV 88). */
     fun onSignOut(context: Context) {
+        sessionUnlocked = false
         val app = context.applicationContext
         // Mark any in-flight replay cancelled instead of nulling so report() still intercepts the hand-off and prevents PhonePlayer opening on SignInScreen
         replaying?.cancelled = true
-        // (whether the last profile was a kids one stays: signed out, or before the next profile is on, the
-        // downloads are still a kids profile's until a grown-up's profile is chosen)
+        // (whether the last profile was a kids or PIN-locked one stays: signed out, or before the next profile is on,
+        // the downloads stay closed until an unlocked grown-up's profile is chosen)
         val kids = who(app).getBoolean("lastKids", false)
+        val pinLocked = who(app).getBoolean("lastPinLocked", false)
         val edit = who(app).edit().clear()
         if (kids) edit.putBoolean("lastKids", true)
+        if (pinLocked) edit.putBoolean("lastPinLocked", true)
         edit.apply()
         alone(app).edit().clear().apply()
     }
 
     /** Whether the last profile this phone had on was a kids one (kept across sign-out: see [onSignOut]) */
     fun lastKids(context: Context): Boolean = who(context).getBoolean("lastKids", false)
+
+    /** Whether the last profile this phone had on required a PIN to open (kept across sign-out: see [onSignOut]) */
+    fun lastPinLocked(context: Context): Boolean = who(context).getBoolean("lastPinLocked", false)
+
+    /** Records whether the active profile is PIN-locked for offline fail-closed checks. */
+    fun notePinLocked(context: Context, locked: Boolean) {
+        who(context.applicationContext).edit().putBoolean("lastPinLocked", locked).apply()
+    }
+
+    /** In-memory flag: true only after an adult profile was confirmed unlocked during this live app process. */
+    @Volatile
+    internal var sessionUnlocked: Boolean = false
+
+    /** Pure offline downloads gate: blocked whenever the last profile was a kids profile or PIN-locked (unless unlocked this session). */
+    internal fun offlineDownloadsBlocked(lastKids: Boolean, lastPinLocked: Boolean, sessionUnlocked: Boolean = false): Boolean =
+        lastKids || (lastPinLocked && !sessionUnlocked)
+
+    /** Pure offline PIN gate for [play]: blocks cold-start offline playback on a PIN-locked profile, while allowing same-session offline playback once unlocked. */
+    internal fun isOfflinePinBlocked(
+        lastPinLocked: Boolean,
+        online: Boolean,
+        engineReady: Boolean,
+        sessionUnlocked: Boolean = false,
+    ): Boolean = lastPinLocked && !sessionUnlocked && (!online || !engineReady)
+
+    /** Whether offline Downloads must stay closed on this device until Vera connects and unlocks a profile. */
+    fun offlineDownloadsBlocked(context: Context): Boolean = offlineDownloadsBlocked(lastKids(context), lastPinLocked(context), sessionUnlocked)
+
+    /**
+     * Pure check of whether [profiles] (from `phone.veraProfiles`) indicates a PIN-locked active profile
+     * (either `mustChoose`, or the active profile having `pinToOpen` or `stremioPin`).
+     */
+    internal fun isPinLockedProfile(profiles: JSONObject?, viewerId: String? = null): Boolean {
+        if (profiles == null) return false
+        if (profiles.optBoolean("mustChoose", false)) return true
+        val list = profiles.optJSONArray("list") ?: return false
+        val targetId = viewerId?.takeIf { it.isNotEmpty() } ?: profiles.optString("current")
+        var active: JSONObject? = null
+        var anyPin = false
+        for (i in 0 until list.length()) {
+            val p = list.optJSONObject(i) ?: continue
+            val hasPin = p.optBoolean("pinToOpen", false) || p.optBoolean("stremioPin", false)
+            if (hasPin) anyPin = true
+            if (targetId.isNotEmpty() && p.optString("id") == targetId) active = p
+        }
+        return if (active != null) {
+            active.optBoolean("pinToOpen", false) || active.optBoolean("stremioPin", false)
+        } else {
+            anyPin
+        }
+    }
+
+    /** Pure check of whether [profiles] indicates the active profile is a kids profile. */
+    internal fun isKidsProfile(profiles: JSONObject?, viewerId: String? = null): Boolean {
+        if (profiles == null) return false
+        val list = profiles.optJSONArray("list") ?: return false
+        val targetId = viewerId?.takeIf { it.isNotEmpty() } ?: profiles.optString("current")
+        if (targetId.isEmpty()) return false
+        for (i in 0 until list.length()) {
+            val p = list.optJSONObject(i) ?: continue
+            if (p.optString("id") == targetId) return p.optInt("kids", 0) > 0
+        }
+        return false
+    }
+
+    /**
+     * Persists lock & kids flags from a `phone.veraProfiles` snapshot so offline checks stay accurate.
+     * Only a live (`fresh = true`) snapshot from the engine may clear `lastKids`/`lastPinLocked` or mark
+     * [sessionUnlocked]; a cached startup snapshot (`fresh = false`) may only ratchet restrictions up.
+     */
+    fun noteProfiles(context: Context, profiles: JSONObject?, viewerId: String? = null, fresh: Boolean = false) {
+        if (profiles == null) return
+        val app = context.applicationContext
+        val prefs = who(app)
+        val pinLocked = isPinLockedProfile(profiles, viewerId)
+        val targetId = viewerId?.takeIf { it.isNotEmpty() } ?: profiles.optString("current")
+        val list = profiles.optJSONArray("list")
+        val active = if (list != null && targetId.isNotEmpty()) {
+            (0 until list.length()).asSequence()
+                .mapNotNull { list.optJSONObject(it) }
+                .firstOrNull { it.optString("id") == targetId }
+        } else null
+        val isKids = active != null && active.optInt("kids", 0) > 0
+        val edit = prefs.edit()
+        if (fresh) {
+            edit.putBoolean("lastPinLocked", pinLocked)
+            if (active != null) {
+                edit.putString("last", targetId).putBoolean("lastKids", isKids)
+            }
+            sessionUnlocked = !profiles.optBoolean("mustChoose", false) && !isKids
+        } else {
+            // Never let a stale cached disk snapshot weaken persisted Kids/PIN restrictions or unlock this session.
+            if (pinLocked) edit.putBoolean("lastPinLocked", true)
+            if (isKids) edit.putBoolean("lastKids", true)
+            if (profiles.optBoolean("mustChoose", false) || isKids) sessionUnlocked = false
+        }
+        edit.apply()
+    }
 
     /** Records the active signed-in account immediately after a direct account switch clears prior state (REV 88). */
     fun noteAccount(context: Context, account: String) {
@@ -255,8 +366,32 @@ object VeraSaved {
         val app = context.applicationContext
         stremio = s
         try {
-            // (the last account and profile this phone had on: whose a download played before the page was ready is, and whether it was a kids profile)
-            launch { s.viewer.collect { v -> v?.id?.let { who(app).edit().putString("last", it).putBoolean("lastKids", v.kids).apply() } } }
+            // (the last account and profile this phone had on: whose a download played before the page was ready is, and whether it was a kids or PIN-locked profile)
+            launch {
+                s.veraStartupProfiles.collect { profiles ->
+                    if (profiles != null) noteProfiles(app, profiles, s.viewer.value?.id, fresh = s.veraStartupFresh.value)
+                }
+            }
+            launch {
+                s.viewer.collect { v ->
+                    v?.id?.let { id ->
+                        val edit = who(app).edit().putString("last", id).putBoolean("lastKids", v.kids)
+                        if (v.kids) sessionUnlocked = false
+                        val snap = s.veraStartupProfiles.value
+                        if (snap != null) {
+                            val locked = isPinLockedProfile(snap, id)
+                            if (s.veraStartupFresh.value || locked) edit.putBoolean("lastPinLocked", locked)
+                        }
+                        edit.apply()
+                        if (s.ready.value) {
+                            launch {
+                                (runCatching { s.veraCall("phone.veraProfiles") as? JSONObject }.getOrNull())
+                                    ?.let { noteProfiles(app, it, s.viewer.value?.id, fresh = true) }
+                            }
+                        }
+                    }
+                }
+            }
             launch { s.account.collect { a -> a?.accountKey?.takeIf { it.isNotEmpty() }?.let { who(app).edit().putString("lastAccount", it).apply() } } }
             while (true) {
                 s.engine.ready.first { it }

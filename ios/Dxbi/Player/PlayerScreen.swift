@@ -232,7 +232,7 @@ struct PlayerScreen: View {
                 // the open menu with them)
                 SpeedMenu(playback: playback, onOpen: hold)
                 TracksMenu(playback: playback, onOpen: hold)
-                if stremio.viewer?.kids != true {
+                if stremio.viewer?.kids == false {
                     Button { stremio.playExternally(playback) } label: { Image(systemName: "arrow.up.forward.app").frame(width: 24, height: 24) }
                         .dxGlassButton()
                         .accessibilityLabel("Play with external player")

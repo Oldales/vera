@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.phone
 
 import androidx.compose.runtime.Immutable
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -390,7 +391,21 @@ data class Addon(
     /** Where the addon lets you set it up (its own web page) */
     val configureUrl: String get() = transportUrl.replace(MANIFEST_JSON_RE, "configure")
 
+    /** [configureUrl] validated as an `http` or `https` URL with a non-empty host. */
+    val safeConfigureUrl: String? get() = configureUrl.takeIf(::isSafeHttpUrl)
+
     companion object {
+        internal fun isSafeHttpUrl(url: String?): Boolean {
+            val trimmed = url?.trim().orEmpty()
+            if (trimmed.isEmpty()) return false
+            val colon = trimmed.indexOf(':')
+            if (colon <= 0) return false
+            val scheme = trimmed.substring(0, colon).lowercase(java.util.Locale.US)
+            if (scheme != "http" && scheme != "https") return false
+            val rest = trimmed.substring(colon + 1)
+            return rest.startsWith("//") && !rest.startsWith("///") && trimmed.toHttpUrlOrNull()?.host?.isNotBlank() == true
+        }
+
         fun from(o: JSONObject) = Addon(
             o.optString("transportUrl"), o.optString("id"), o.optString("name"), o.optString("version"), o.optString("description"), o.text("logo"),
             o.optJSONArray("types").strings(), o.optBoolean("official"), o.optBoolean("protected"), o.optBoolean("configurable"),

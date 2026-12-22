@@ -395,6 +395,14 @@ export function createPlaybackHandoff({
     const metaPath = state.selected.metaRequest && state.selected.metaRequest.path;
     const skipType = meta.type || (metaPath && metaPath.type);
     const skipMetaId = meta.id || (metaPath && metaPath.id);
+    if (skipType && skipMetaId && api.viewer.isKids && api.viewer.isKids()) {
+      const kidsOk = await api.viewer.kidsAllowed(skipType, skipMetaId);
+      if (!current()) return;
+      if (!kidsOk) {
+        toast("This title isn't allowed on this Kids profile");
+        return;
+      }
+    }
     const nativeSkips = !!(bridge && typeof bridge.veraNativeSkips === "function" && bridge.veraNativeSkips());
     const skipsWanted = !nativeSkips && !!(api.diagnostics.hasSkipSegments() && videoId);
     let skips = skipsWanted ? api.diagnostics.skipSegmentsCached(videoId) : [];

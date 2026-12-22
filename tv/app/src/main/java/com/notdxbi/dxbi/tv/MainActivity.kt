@@ -54,6 +54,8 @@ class MainActivity : AppCompatActivity() {
     private val pendingJsLock = Any()
     private val pendingJs = ArrayDeque<String>()
     private var pendingStremioLink: Uri? = null
+    private var stremioEntryUrl: String = STREMIO_URL
+    private var lastOriginRecoveryMs = 0L
 
     /**
      * WebView whose window visibility can stay reported as VISIBLE while an opaque [PlayerActivity]
@@ -99,6 +101,24 @@ class MainActivity : AppCompatActivity() {
             realWindowVisibility = visibility
             hasRealWindowVisibility = true
             super.onWindowVisibilityChanged(if (keepVisible) View.VISIBLE else visibility)
+        }
+
+        internal var onOriginDrifted: (() -> Unit)? = null
+
+        override fun evaluateJavascript(script: String, resultCallback: android.webkit.ValueCallback<String>?) {
+            val current = url
+            if (!isStremioPageUrl(current)) {
+                if (shouldReloadDriftedOrigin(current)) onOriginDrifted?.invoke()
+                resultCallback?.onReceiveValue("null")
+                return
+            }
+            super.evaluateJavascript(script, resultCallback)
+        }
+
+        internal fun evaluateStartScript(pageUrl: String?, script: String) {
+            if (isStremioPageUrl(pageUrl)) {
+                super.evaluateJavascript(script, null)
+            }
         }
 
         fun setKeepVisible(keep: Boolean) {
@@ -332,6 +352,15 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun initWebView(root: FrameLayout, usePhoneUi: Boolean, initialLink: Uri?, startScripts: List<String>) {
         web = VeraWebView(this)
+        web.onOriginDrifted = {
+            if (pageAlive) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastOriginRecoveryMs >= 1000L) {
+                    lastOriginRecoveryMs = now
+                    web.loadUrl(stremioEntryUrl)
+                }
+            }
+        }
         if (usePhoneUi) {
             // Keep WebView underneath ComposeView and invisible to TalkBack.
             web.coveredForAccessibility = true
@@ -375,7 +404,18 @@ class MainActivity : AppCompatActivity() {
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val url = request.url
-                if (url.scheme.equals("https", ignoreCase = true) && url.host == STREMIO_HOST && (url.port == -1 || url.port == 443) && url.path == PLUGIN_SCRIPT_PATH) {
+                val urlStr = url.toString()
+                if (request.isForMainFrame && !isStremioPageUrl(urlStr)) {
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        403,
+                        "Forbidden",
+                        emptyMap(),
+                        java.io.ByteArrayInputStream(ByteArray(0)),
+                    )
+                }
+                if (isStremioPageUrl(urlStr) && url.host == STREMIO_HOST && url.path == PLUGIN_SCRIPT_PATH) {
                     val stream = runCatching { Updates.wrappedPluginStream(this@MainActivity) }.getOrNull() ?: return null
                     return WebResourceResponse(
                         "application/javascript",
@@ -394,9 +434,8 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 // Older WebViews can't run a script before the page: run it as early as possible instead
-                val parsed = url?.let(Uri::parse)
-                if (!injectedAtStart && parsed != null && parsed.scheme.equals("https", ignoreCase = true) && parsed.host == STREMIO_HOST && (parsed.port == -1 || parsed.port == 443)) {
-                    for (script in startScripts) view.evaluateJavascript(script, null)
+                if (!injectedAtStart && isStremioPageUrl(url)) {
+                    for (script in startScripts) web.evaluateStartScript(url, script)
                 }
             }
 
@@ -412,7 +451,7 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 // Embedded trailers stay in the page
-                if (!request.isForMainFrame || (url.scheme.equals("https", ignoreCase = true) && url.host == STREMIO_HOST && (url.port == -1 || url.port == 443))) return false
+                if (!request.isForMainFrame || isStremioPageUrl(url.toString())) return false
                 if (url.scheme.equals("stremio", ignoreCase = true)) {
                     openStremioLink(url)
                     return true
@@ -431,6 +470,7 @@ class MainActivity : AppCompatActivity() {
         // (on a phone the link goes to the native Addons screen, and the hidden page boots directly at #/dxbi
         // so Stremio Web never mounts Board or fetches duplicate catalogs/posters out of sight)
         val initialUrl = if (usePhoneUi) "$STREMIO_URL#/dxbi" else STREMIO_URL
+        stremioEntryUrl = initialUrl
         if (link?.scheme == "stremio" && !Phone.addonLink(link)) openStremioLink(link) else web.loadUrl(initialUrl)
         if (!usePhoneUi) web.requestFocus()
 
@@ -439,7 +479,7 @@ class MainActivity : AppCompatActivity() {
             webReady = true
             while (pendingJs.isNotEmpty()) {
                 val code = pendingJs.removeFirst()
-                web.post { if (pageAlive) web.evaluateJavascript(code, null) }
+                web.post { evalOnStremioOrigin(code) }
             }
         }
     }
@@ -470,7 +510,7 @@ class MainActivity : AppCompatActivity() {
             // TV WebView fires visibilitychange rather than DOM window focus on Activity resume,
             // so trigger coreHub's guarded resumeSync explicitly; Phone already syncs via VeraFreshen (ON_START).
             if (!BuildConfig.PHONE_UI) {
-                web.evaluateJavascript("window.__veraResumeSync&&window.__veraResumeSync()", null)
+                evalOnStremioOrigin("window.__veraResumeSync&&window.__veraResumeSync()")
             }
         }
         Updates.onResume(this)
@@ -680,22 +720,42 @@ class MainActivity : AppCompatActivity() {
         web.loadUrl("$STREMIO_URL#/addons?addon=" + Uri.encode(manifest))
     }
 
+    private fun ensureStremioOrigin(): Boolean {
+        if (!pageAlive || !::web.isInitialized) return false
+        val current = web.url
+        if (isStremioPageUrl(current)) return true
+        if (shouldReloadDriftedOrigin(current)) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastOriginRecoveryMs >= 1000L) {
+                lastOriginRecoveryMs = now
+                web.loadUrl(stremioEntryUrl)
+            }
+        }
+        return false
+    }
+
+    private fun evalOnStremioOrigin(code: String) {
+        if (!ensureStremioOrigin()) return
+        web.evaluateJavascript(code, null)
+    }
+
     /** Whether the page has a screen to show yet (what the intro waits for before fading out) */
     fun pageReady(answer: (Boolean) -> Unit) {
         if (!::web.isInitialized) return answer(true)
+        if (!ensureStremioOrigin()) return answer(false)
         web.evaluateJavascript("!!document.querySelector('$PAGE_READY')") { answer(it == "true") }
     }
 
     fun js(code: String) {
         if (webReady) {
-            if (pageAlive) web.post { if (pageAlive) web.evaluateJavascript(code, null) }
+            if (pageAlive) web.post { evalOnStremioOrigin(code) }
             return
         }
         if (!pageAlive) return
         synchronized(pendingJsLock) {
             if (!pageAlive) return
             if (webReady) {
-                web.post { if (pageAlive) web.evaluateJavascript(code, null) }
+                web.post { evalOnStremioOrigin(code) }
             } else if (pendingJs.size < 64) {
                 pendingJs.addLast(code)
             } else {
@@ -821,6 +881,12 @@ class MainActivity : AppCompatActivity() {
             return parsed.scheme.equals("https", ignoreCase = true) &&
                 parsed.host == stremioHost &&
                 parsed.port == 443
+        }
+
+        internal fun shouldReloadDriftedOrigin(url: String?, stremioHost: String = STREMIO_HOST): Boolean {
+            val trimmed = url?.trim().orEmpty()
+            if (trimmed.isEmpty() || trimmed.equals("about:blank", ignoreCase = true)) return false
+            return !isStremioPageUrl(trimmed, stremioHost)
         }
         // SPLASH_READY in dxbi.plugin.js (Home's rows, a details page, Settings…)
         private const val PAGE_READY = """[class*="meta-item-container"], [class*="metadetails-container"], [class*="player-container"], [class*="settings-content"], [class*="addons-content"]"""

@@ -19,8 +19,8 @@ export function createMoodAi(deps = {}) {
   const KIDS_TV_BAN = new Set([10768, 80]);
   const TV_MAP = { 28: 10759, 12: 10759, 878: 10765, 14: 10765, 10752: 10768, 16: 16, 35: 35, 80: 80, 99: 99, 18: 18, 10751: 10751, 9648: 9648, 37: 37 };
   const ALLOWED_LANGS = new Set(["en", "ko", "ja", "zh", "cn", "fr", "es", "it", "de", "hi", "sv", "da", "no", "pl", "pt", "tr", "th", "ru", "ar"]);
-  const AL_KIDS_BLOCK_G = new Set(["Ecchi", "Hentai", "Horror", "Thriller", "Psychological"]);
-  const AL_KIDS_BLOCK_T = new Set(["Gore", "Nudity", "Suicide", "Drugs", "Torture"]);
+  const AL_KIDS_BLOCK_G = new Set(["ecchi", "hentai", "horror", "thriller", "psychological", "erotica"]);
+  const AL_KIDS_BLOCK_T = new Set(["gore", "nudity", "suicide", "drugs", "torture", "erotica", "sexual content"]);
   const ADULT_SUBGENRES = new Set(["noir", "whodunit", "heist", "folk-horror", "supernatural", "dark-comedy", "true-crime", "procedural", "courtroom", "espionage", "psychological", "revenge"]);
 
   const SUBGENRE_HINTS = [
@@ -610,8 +610,8 @@ export function createMoodAi(deps = {}) {
       let anilist = null;
       const rawAl = ov.anilist || (raw && raw.anilist);
       if (rawAl && typeof rawAl === "object") {
-        const g = [...new Set((Array.isArray(rawAl.genres) ? rawAl.genres : []).map(String).filter((x) => x && (!effKids || !AL_KIDS_BLOCK_G.has(x))))].slice(0, 4);
-        const t = [...new Set((Array.isArray(rawAl.tags) ? rawAl.tags : []).map(String).filter((x) => x && (!effKids || !AL_KIDS_BLOCK_T.has(x))))].slice(0, 4);
+        const g = [...new Set((Array.isArray(rawAl.genres) ? rawAl.genres : []).map(String).filter((x) => x && (!effKids || !AL_KIDS_BLOCK_G.has(x.trim().toLowerCase()))))].slice(0, 4);
+        const t = [...new Set((Array.isArray(rawAl.tags) ? rawAl.tags : []).map(String).filter((x) => x && (!effKids || !AL_KIDS_BLOCK_T.has(x.trim().toLowerCase()))))].slice(0, 4);
         const e = [...new Set((Array.isArray(rawAl.excludeTags) ? rawAl.excludeTags : []).map(String).filter(Boolean))].slice(0, 4);
         if (g.length || t.length) anilist = { genres: g, tags: t, ...(e.length ? { excludeTags: e } : {}) };
       }

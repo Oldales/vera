@@ -51,6 +51,12 @@ final class Playback: Identifiable {
     let upNextSeconds: Int
     var subtitles: [Subtitle]
     @ObservationIgnored private var fileLoaded = false
+    // subtitles from the web: fetched here (SubtitleFetch.swift), a few at a time, into a folder that goes when this closes
+    @ObservationIgnored private var subtitleFolder: URL?
+    @ObservationIgnored private var subtitleQueue: [Subtitle] = []
+    @ObservationIgnored private var subtitleFetches: [UUID: Task<Void, Never>] = [:]
+    /** Where each fetched file came from: mpv knows it by its path on the phone */
+    @ObservationIgnored private var subtitleSources: [String: String] = [:]
 
     // what the screen shows (copied from mpv as it changes)
     var position: Double = 0
@@ -71,6 +77,7 @@ final class Playback: Identifiable {
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
     @ObservationIgnored private var tracksTask: Task<Void, Never>?
+    @ObservationIgnored private var opening: Task<Void, Never>?
 
     init(payload: JSON, stremio: Stremio) {
         self.payload = payload
@@ -127,11 +134,9 @@ final class Playback: Identifiable {
             if ended { self.finish(ended: true, next: self.nextTitle != nil && self.upNextSeconds > 0) }
             else { self.finish(ended: false, error: error) }
         }
-        let headers = (payload.object("headers") ?? [:]).compactMapValues { $0 as? String }
         if let size = payload.object("subtitleStyle")?.double("size"), size > 0 { mpv.subtitleScale(size / 100) }
         mpv.gravity(fit.gravity)
-        let streamUrl = payload.text("resolvedUrl").flatMap { $0.isEmpty ? nil : $0 } ?? payload.string("url")
-        mpv.load(streamUrl, start: payload.double("startMs") / 1000, headers: headers, audioLanguage: payload.text("audioLanguage"), subtitleLanguage: payload.text("subtitleLanguage"))
+        open()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -140,9 +145,105 @@ final class Playback: Identifiable {
         loadArtwork()
     }
 
+    /**
+     * Gives mpv the video: a download's file, or the stream. A stream with headers of its own (an addon's proxyHeaders:
+     * cookies, tokens) has its redirects followed first, because mpv would send them on to every site it's led to
+     */
+    private func open() {
+        if payload.text("offline") != nil {
+            let path = payload.string("url")
+            guard path.hasPrefix("/") else { return cantOpen() }
+            return load(path)
+        }
+        guard let url = NetGuard.webURL(payload.text("url")) else { return cantOpen() }
+        // (the address the page's check of the stream ended at, unless that left https)
+        let resolved = NetGuard.webURL(payload.text("resolvedUrl")).flatMap { NetGuard.isDowngrade(from: url, to: $0) ? nil : $0 }
+        let address = resolved == nil ? payload.string("url") : payload.string("resolvedUrl")
+        let from = resolved ?? url
+        let headers = NetGuard.headers(NetGuard.sanitize(payload.object("headers")), from: url, to: from)
+        guard !headers.isEmpty else { return load(address) }
+        opening = Task { [weak self] in
+            var target = NetGuard.Target(url: from, headers: [:])
+            do {
+                target = try await NetGuard.follow(from, headers: headers)
+            } catch {
+                // (mpv may still play it, but with nothing to give away)
+                print("[dx.bi] the stream opens without its headers: \(error.localizedDescription)")
+            }
+            guard let self, !self.closing, !Task.isCancelled else { return }
+            self.load(target.url == from ? address : target.url.absoluteString, headers: target.headers)
+        }
+    }
+
+    private func load(_ address: String, headers: [String: String] = [:]) {
+        // (as the addon wrote it, unless it has a space or a line break inside: those could end the request's first line early)
+        let plain = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let broken = !plain.hasPrefix("/") && plain.utf8.contains { $0 <= 32 || $0 == 127 }
+        guard let address = broken ? NetGuard.webURL(plain)?.absoluteString : plain else { return cantOpen() }
+        mpv.load(address, start: payload.double("startMs") / 1000, headers: headers,
+                 audioLanguage: payload.text("audioLanguage"), subtitleLanguage: payload.text("subtitleLanguage"))
+    }
+
+    /** (a moment later: this is still being made, and nothing shows it yet) */
+    private func cantOpen() {
+        opening = Task { [weak self] in
+            await Task.yield()
+            self?.finish(ended: false, error: "its address can't be opened")
+        }
+    }
+
     private func loaded() {
         fileLoaded = true
-        for s in subtitles { mpv.addSubtitle(s.url, title: s.label, lang: s.lang, start: s.start) }
+        addSubtitles(subtitles)
+    }
+
+    private func addSubtitles(_ list: [Subtitle]) {
+        guard !closing else { return }
+        // a download's own files are on the phone already (Downloads.playback); a path from anywhere else isn't opened
+        let saved = payload.text("offline") != nil ? list.filter { $0.url.hasPrefix("/") } : []
+        for s in saved { mpv.addSubtitle(s.url, title: s.label, lang: s.lang, start: s.start) }
+        let web = list.filter { !$0.url.hasPrefix("/") }
+        // (the one to switch on first)
+        subtitleQueue += web.filter(\.start) + web.filter { !$0.start }
+        fetchSubtitles()
+    }
+
+    private func fetchSubtitles() {
+        guard !closing else { return }
+        while subtitleFetches.count < 4, !subtitleQueue.isEmpty {
+            let s = subtitleQueue.removeFirst()
+            guard let url = URL(string: s.url) else { continue }
+            let folder = subtitleFolder ?? SubtitleFetch.newFolder()
+            subtitleFolder = folder
+            let id = UUID()
+            let file = folder.appendingPathComponent("\(id.uuidString).\(SubtitleFetch.ending(url))")
+            let streamOrigin = URL(string: payload.string("url"))
+            subtitleFetches[id] = Task { [weak self] in
+                var problem: Error?
+                do { try await SubtitleFetch.save(url, to: file, sameOriginAs: streamOrigin) } catch { problem = error }
+                guard let self, !self.closing else {
+                    // (closed while the last of it was being saved: the folder has gone, and this goes too)
+                    try? FileManager.default.removeItem(at: file)
+                    return
+                }
+                self.subtitleFetches[id] = nil
+                if let problem {
+                    print("[dx.bi] a subtitle couldn't be fetched: \(problem.localizedDescription)")
+                } else {
+                    self.subtitleSources[file.path] = s.url
+                    self.mpv.addSubtitle(file.path, title: s.label, lang: s.lang, start: s.start)
+                }
+                self.fetchSubtitles()
+            }
+        }
+    }
+
+    private func dropSubtitles() {
+        subtitleQueue = []
+        for task in subtitleFetches.values { task.cancel() }
+        subtitleFetches = [:]
+        if let folder = subtitleFolder { try? FileManager.default.removeItem(at: folder) }
+        subtitleFolder = nil
     }
 
     private func update() {
@@ -217,7 +318,8 @@ final class Playback: Identifiable {
     /** Where a subtitle comes from: in the video, with this stream, or a subtitle addon's guess */
     func source(of track: MPV.Track) -> String {
         guard track.external else { return "video" }
-        return subtitles.first { $0.url == track.file }?.source ?? "addon"
+        let url = subtitleSources[track.file] ?? track.file
+        return subtitles.first { $0.url == url }?.source ?? "addon"
     }
 
     // MARK: - From the page's watch party
@@ -253,9 +355,7 @@ final class Playback: Identifiable {
             }
             if !more.isEmpty {
                 subtitles.append(contentsOf: more)
-                if fileLoaded {
-                    for s in more { mpv.addSubtitle(s.url, title: s.label, lang: s.lang, start: false) }
-                }
+                if fileLoaded { addSubtitles(more) }
             }
         case "toast": show(c.string("text"))
         default: break
@@ -381,6 +481,7 @@ final class Playback: Identifiable {
         guard !closing else { return }
         closing = true
         timer?.invalidate()
+        opening?.cancel()
         let seekTarget = mpv.pendingSeekTarget
         let at = (!ended && error == nil && mpv.started) ? (seekTarget ?? position) : position
         let length = duration
@@ -390,6 +491,7 @@ final class Playback: Identifiable {
         }
         pip.end()
         mpv.quit()
+        dropSubtitles()
         UIApplication.shared.isIdleTimerDisabled = false
         clearRemoteCommands()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

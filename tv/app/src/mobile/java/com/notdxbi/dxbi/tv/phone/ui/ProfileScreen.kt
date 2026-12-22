@@ -131,7 +131,10 @@ fun ProfileScreen(
         PinDialog("Settings and Addons need the parental PIN.", error = veraPinWrong, onCancel = { veraThen = null; veraPinWrong = null }) { pin ->
             veraPinWrong = null
             veraScope.launch {
-                if (stremio.veraUnlock(pin)?.optBoolean("ok") == true) { veraThen = null; go() }
+                val r = stremio.veraUnlock(pin)
+                val lockout = com.notdxbi.dxbi.tv.phone.ui.settings.veraPinLockoutMessage(r)
+                if (r?.optBoolean("ok") == true) { veraThen = null; go() }
+                else if (lockout != null) veraPinWrong = lockout
                 else veraPinWrong = "That isn't the parental PIN."
             }
         }

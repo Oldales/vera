@@ -206,13 +206,38 @@ export async function semanticSlot(env, now = Date.now()) {
   return n && (n.slot === "a" || n.slot === "b") ? { slot: n.slot, generation: String(n.generation || "") } : null;
 }
 
-/** One more embedding today, counted before it's made. The only write this Worker makes. */
-export async function spendEmbedding(env, now) {
+const DEFAULT_VECTOR_IP_DAILY_CAP = 50;
+let lastIpSpendPruneDay = "";
+
+async function hashRateLimitIp(ip, day, salt = "") {
+  const material = `${salt || "vera-ip-v1"}:${day}:${String(ip || "unknown")}`;
+  const bytes = new TextEncoder().encode(material);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest).slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** One more embedding today, counted before it's made. Enforces per-IP daily share before global VECTOR_DAILY_CAP. */
+export async function spendEmbedding(env, now, clientIp = null) {
   const cap = Number(env.VECTOR_DAILY_CAP);
   if (!Number.isInteger(cap) || cap < 1) return false;
+  const day = new Date(now).toISOString().slice(0, 10);
+  if (clientIp) {
+    const rawIpCap = env.VECTOR_IP_DAILY_CAP;
+    const ipCap = rawIpCap === undefined || rawIpCap === null || rawIpCap === "" ? DEFAULT_VECTOR_IP_DAILY_CAP : Number(rawIpCap);
+    if (!Number.isInteger(ipCap) || ipCap < 1) return false;
+    if (lastIpSpendPruneDay !== day) {
+      lastIpSpendPruneDay = day;
+      await env.DB.prepare("DELETE FROM vector_ip_spend WHERE day < ?").bind(day).run().catch(() => {});
+    }
+    const ipHash = await hashRateLimitIp(clientIp, day, env.VECTOR_IP_SALT || "");
+    const ipRow = await env.DB.prepare(
+      "INSERT INTO vector_ip_spend (day, ip_hash, n) VALUES (?, ?, 1) ON CONFLICT(day, ip_hash) DO UPDATE SET n = n + 1 WHERE n < ? RETURNING n"
+    ).bind(day, ipHash, ipCap).first();
+    if (!ipRow) return false;
+  }
   const row = await env.DB.prepare(
     "INSERT INTO vector_spend (day, n) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET n = n + 1 WHERE n < ? RETURNING n"
-  ).bind(new Date(now).toISOString().slice(0, 10), cap).first();
+  ).bind(day, cap).first();
   return !!row;
 }
 
@@ -278,7 +303,7 @@ const reasonOf = (err) => (err && err.message === "timeout" ? "timeout" : "error
  * Everything after the request was accepted.
  * @param deps `{ buildCatalogPredicates, formatTitleRow, selectCols }` from worker.js
  */
-export async function runMoodSearch(env, { description, limit, params }, deps, now = Date.now()) {
+export async function runMoodSearch(env, { description, limit, params }, deps, now = Date.now(), clientIp = null) {
   const started = Date.now();
   const ms = {};
   const counts = { vector: 0, keyword: 0, fused: 0, passed: 0 };
@@ -308,7 +333,7 @@ export async function runMoodSearch(env, { description, limit, params }, deps, n
   generation = manifest.generation;
 
   try {
-    state.budget = await step("budget", () => spendEmbedding(env, now));
+    state.budget = await step("budget", () => spendEmbedding(env, now, clientIp));
   } catch { return finish("budget_error"); }
   if (!state.budget) return finish("budget");
 
@@ -352,9 +377,10 @@ export async function handleMoodSearch(request, env, deps, { now = Date.now(), l
 
   // Without its limiter the route stays shut: every request here costs money.
   if (!env.MOOD_LIMIT || typeof env.MOOD_LIMIT.limit !== "function") return { status: 200, body: { ok: false, reason: "limiter" } };
+  const clientIp = normalizeRateLimitIp(request.headers.get("CF-Connecting-IP"), "local");
   let allowed;
   try {
-    allowed = (await env.MOOD_LIMIT.limit({ key: normalizeRateLimitIp(request.headers.get("CF-Connecting-IP"), "local") })).success;
+    allowed = (await env.MOOD_LIMIT.limit({ key: clientIp })).success;
   } catch { return { status: 200, body: { ok: false, reason: "limiter" } }; }
   if (!allowed) return { status: 429, body: { ok: false, reason: "rate" } };
 
@@ -367,7 +393,7 @@ export async function handleMoodSearch(request, env, deps, { now = Date.now(), l
   const parsed = parseMoodSearch(json);
   if (parsed.error) return { status: 400, body: { error: parsed.error } };
 
-  const result = await runMoodSearch(env, parsed, deps, now);
+  const result = await runMoodSearch(env, parsed, deps, now, clientIp);
   if (result.status === 400) return { status: 400, body: { error: result.error } };
   const { ok, reason = null, mode = null, generation, counts, ms, items } = result;
   log(JSON.stringify({ event: "mood_search", ok, reason, mode, generation, counts, ms, returned: items ? items.length : 0 }));

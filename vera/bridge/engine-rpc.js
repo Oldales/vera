@@ -686,6 +686,25 @@ export function createEngineRpc({
     async addonFromUrl({ url }) {
       const transportUrl = String(url || "").trim().replace(/^stremio:\/\//, "https://");
       if (!/^https?:\/\/.+/.test(transportUrl)) throw new Error("That isn't an addon link");
+      if (/^http:\/\//i.test(transportUrl)) {
+        const authority = (transportUrl.slice(7).split(/[/?#]/, 1)[0] || "");
+        if (!authority || authority.includes("@")) throw new Error("Remote addons must use HTTPS");
+        const m = /^(\[[0-9a-f:.]+\]|[^:]+)(?::\d{1,5})?$/i.exec(authority);
+        const h = (m ? m[1] : "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+        const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+        const v4Valid = !!(v4 && v4.slice(1).every((o) => Number(o) <= 255));
+        const isPrivateV4 = v4Valid && (
+          Number(v4[1]) === 127 ||
+          Number(v4[1]) === 10 ||
+          (Number(v4[1]) === 192 && Number(v4[2]) === 168) ||
+          (Number(v4[1]) === 172 && Number(v4[2]) >= 16 && Number(v4[2]) <= 31) ||
+          (Number(v4[1]) === 100 && Number(v4[2]) >= 64 && Number(v4[2]) <= 127)
+        );
+        const isLocalV6 = h === "::1" || /^f[cd][0-9a-f]{2}:/i.test(h) || /^fe[89ab][0-9a-f]:/i.test(h);
+        const isSingleLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(h) && !/^\d+$/.test(h) && !/^0x[0-9a-f]+$/i.test(h);
+        const isLocal = h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || isPrivateV4 || isLocalV6 || isSingleLabel;
+        if (!h || !isLocal) throw new Error("Remote addons must use HTTPS");
+      }
       const startCtx = await ensureAddonsUnlocked();
       const owner = profileOwnerOf(startCtx);
       await core().dispatch({ action: "Load", args: { model: "AddonDetails", args: { transportUrl } } }, "addon_details");

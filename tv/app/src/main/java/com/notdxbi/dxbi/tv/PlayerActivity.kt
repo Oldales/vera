@@ -61,6 +61,7 @@ import com.notdxbi.dxbi.tv.playback.TransitionHost
 import com.notdxbi.dxbi.tv.playback.VeraMediaType
 import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 import com.notdxbi.dxbi.tv.playback.VeraQualities
+import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.veraHttpStatus
 
@@ -282,6 +283,8 @@ class PlayerActivity : AppCompatActivity() {
     private var pausedWhileProbing = false
     private var currentSubtitles: List<MediaItem.SubtitleConfiguration> = emptyList()
     private var lateSubtitles: List<LateSubtitle> = emptyList()
+    private val externalSubtitleUrls: MutableSet<String> =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
     private val reportProgress = object : Runnable {
         override fun run() {
@@ -548,18 +551,32 @@ class PlayerActivity : AppCompatActivity() {
         headers: Map<String, String>,
         startMs: Long,
     ) {
+        externalSubtitleUrls.clear()
+        stream.optJSONArray("subtitles")?.let { list ->
+            for (i in 0 until list.length()) {
+                val subUrl = list.optJSONObject(i)?.optString("url").orEmpty()
+                if (subUrl.isNotEmpty()) VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, subUrl)
+            }
+        }
+        val defaultUserAgent = "dxbi-tv/${BuildConfigVersion.name(this)}"
+        val streamHeaderInterceptor = VeraStreamHeaderInterceptor(
+            streamOrigin = url.toHttpUrlOrNull(),
+            rawHeaders = headers,
+            defaultUserAgent = defaultUserAgent,
+            subtitleUrls = externalSubtitleUrls,
+        )
         val http = VeraHttp.streamClientBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
             // a torrent's first bytes wait for its details and first pieces to come from peers
             .readTimeout(if (torrent) 150L else 30L, TimeUnit.SECONDS)
             .followRedirects(true)
+            .addNetworkInterceptor(streamHeaderInterceptor)
             // Vera (REV 88, phone): shorter waits and fresh connections for a stream (VeraPlayback.kt)
             .let { extras?.http(it) ?: it.build() }
-        // (an addon's own User-Agent replaces ours: Media3 would send both)
-        val ownAgent = headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
+        // Stream proxyHeaders are scoped in streamHeaderInterceptor: full headers on same-origin media,
+        // harmless-only (Referer/Origin/User-Agent/Accept/Accept-Language) on cross-origin CDNs, and none on subtitles or HTTPS->HTTP downgrades.
         val online = OkHttpDataSource.Factory(http)
-            .setUserAgent(if (ownAgent) null else "dxbi-tv/${BuildConfigVersion.name(this)}")
-            .setDefaultRequestProperties(headers)
+            .setUserAgent(defaultUserAgent)
         val onlineWithHint = if (resolvedHintUrl != null) {
             ResolvingDataSource.Factory(online) { spec ->
                 val target = resolvedHintUrl
@@ -1590,6 +1607,7 @@ class PlayerActivity : AppCompatActivity() {
         fun idFor(s: LateSubtitle) = "${s.source}:late:${s.url.hashCode()}"
         val candidates = (list + chosen).distinctBy { it.url }
         for (s in candidates) {
+            VeraStreamHeaderInterceptor.recordSubtitleUrl(externalSubtitleUrls, s.url)
             val sid = idFor(s)
             if (s.url == chosen.url) chosenId = sid
             if (!existingUrls.add(s.url)) continue

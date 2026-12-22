@@ -84,7 +84,23 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     val directSection = remember(initialSection) { initialSection?.ifBlank { null } }
     var section by rememberSaveable { mutableStateOf<String?>(directSection) }
     var query by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(viewer) {
+    // Defensive lock guard: even a direct route push cannot load or expose Vault key, API keys, or sync server while locked
+    var lockState by remember(viewer) { mutableStateOf<Boolean?>(if (me?.kids == true) true else null) }
+    var gatePinWrong by remember(viewer) { mutableStateOf<String?>(null) }
+    LaunchedEffect(viewer, me?.kids) {
+        if (!stremio.ready.value) stremio.ready.first { it }
+        when (stremio.veraLocked()) {
+            false -> lockState = false
+            true -> lockState = stremio.veraUnlock(null)?.optBoolean("ok") != true
+            null -> {
+                lockState = true
+                VeraNotice.say(context, "Vera isn't ready yet. Try again in a moment.")
+                onBack()
+            }
+        }
+    }
+    LaunchedEffect(viewer, lockState) {
+        if (lockState != false) return@LaunchedEffect
         if (!stremio.ready.value) stremio.ready.first { it }
         val fresh = stremio.settings().filter { it.key !in NOT_ON_PHONE }
         if (fresh.isNotEmpty()) {
@@ -445,6 +461,25 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     Column(Modifier.fillMaxSize().then(VeraLook.ground()).windowInsetsPadding(WindowInsets.safeDrawing)) {
         // (the same title bar, and so the same Back, as every other pushed page: ScreenTitle)
         ScreenTitle(section ?: "Settings", onBack = goBack)
+        if (lockState != false) {
+            if (lockState == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Dx.Accent) }
+            } else {
+                PinDialog(
+                    "Settings need the parental PIN.",
+                    error = gatePinWrong,
+                    onCancel = { gatePinWrong = null; onBack() },
+                ) { pin ->
+                    gatePinWrong = null
+                    scope.launch {
+                        val r = stremio.veraUnlock(pin)
+                        if (r?.optBoolean("ok") == true) lockState = false
+                        else gatePinWrong = veraPinLockoutMessage(r) ?: "That isn't the parental PIN."
+                    }
+                }
+            }
+            return@Column
+        }
         if (loaded == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Dx.Accent) }
             return@Column

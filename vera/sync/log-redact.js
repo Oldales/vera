@@ -39,6 +39,8 @@ const VERA_LOG_RE_B64_TOKEN = /(?<![\w+/-])[A-Za-z\d_+/-]{6,}={0,2}(?![\w+/-])/g
 const VERA_LOG_RE_REDACTED_TAG = /\[(?:key|link|magnet)\]/;
 const VERA_LOG_RE_ESCAPES = /[\\&%]/;
 const VERA_LOG_RE_CTRL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+const VERA_LOG_RE_FORMAT = /\p{Cf}+/gu;
+const VERA_LOG_RE_OS_USER = /((?:[A-Za-z]:\\Users\\|\/(?:Users|home)\/))[^\\/\s"'<>]+/g;
 
 function veraLogUnescape(text) {
   let s = text;
@@ -249,8 +251,9 @@ function veraLogHexDecode(token, bytes, known, depth) {
   return decoded === null ? token : veraLogEncodedSecret(token, decoded, known, depth);
 }
 function veraLogRedactCore(raw, known, depth) {
-  // (full-width and other compatibility forms folded first: bob＠gmail．com is an address, round 6 review)
-  const normalized = VERA_LOG_RE_NON_ASCII.test(raw) ? raw.normalize("NFKC") : raw;
+  // Strip invisible Unicode format/zero-width chars before matching so bob\u200b@gmail.com or split secrets cannot evade redaction.
+  const stripped = VERA_LOG_RE_NON_ASCII.test(raw) ? raw.replace(VERA_LOG_RE_FORMAT, "").normalize("NFKC") : raw;
+  const normalized = stripped;
   let text = veraLogDropWritten(normalized, known);
   const beforeDecode = text;
   if (depth > 0 && text.length >= 6) {
@@ -285,6 +288,9 @@ function veraLogRedactCore(raw, known, depth) {
   if (text !== beforeDecode || beforeDecode !== normalized) text = veraLogDropWritten(text, known);
   // (any script: viewer@exämple.test is an address too, REV 65 review)
   if (text.includes("@")) text = text.replace(VERA_LOG_RE_EMAIL, "[email]");
+  if (text.includes("Users\\") || text.includes("/Users/") || text.includes("/home/")) {
+    text = text.replace(VERA_LOG_RE_OS_USER, "$1[user]");
+  }
   // (a key from 20 characters when it mixes letters and digits, as debrid keys do; a long plain word stays)
   if (text.length >= 20) {
     text = text.replace(VERA_LOG_RE_LONG_KEY, token => token.length >= 24 || (VERA_LOG_RE_DIGIT.test(token) && VERA_LOG_RE_ALPHA.test(token)) ? "[key]" : token);
@@ -311,7 +317,7 @@ function veraLogRedact(value, secrets = [], depth = 3) {
 // Keep line breaks and tabs in reports. Replace controls a terminal could act on.
 function veraLogReportText(text, secrets) {
   const redacted = veraLogRedact(text, secrets);
-  const plain = redacted.replace(VERA_LOG_RE_CTRL, " ");
+  const plain = redacted.replace(VERA_LOG_RE_CTRL, " ").replace(VERA_LOG_RE_FORMAT, "");
   return plain === redacted ? plain : veraLogRedact(plain, secrets);
 }
 
@@ -411,7 +417,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraSyncServer", "phone.veraSyncVault", "phone.veraUnlock", "phone.veraUpgradeBillboard", "phone.viewers", "report.preview",
   // (REV 123: Share your setup)
   "phone.veraShareState", "phone.veraShareOptions", "phone.veraShareCode", "phone.veraShareCodeState", "phone.veraShareCancel",
-  "phone.veraShareKeep", "phone.veraShareStop", "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareStep",
+  "phone.veraShareKeep", "phone.veraShareStop", "phone.veraShareLeave", "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareStep",
   "phone.veraShareSync",
   "report.send",
 ]);
@@ -427,7 +433,7 @@ function veraLogOperation(value) {
 // (REV 120) Why a bridge call failed: the engine's own errors (dxbi-engine.js), each a fixed phrase here. One that ends
 // in a name is kept without it
 const VERA_LOG_REASONS = ["no title open", "that isn't this title's", "that addon isn't in the list any more",
-  "that addon isn't installed", "dx.bi needs this addon", "That isn't an addon link",
+  "that addon isn't installed", "dx.bi needs this addon", "That isn't an addon link", "Remote addons must use HTTPS",
   "Couldn't load an addon from that link", "The addon didn't answer", "not a player link", "not a page address",
   "dx.bi didn't load in time", "dx.bi has no", "unknown op", "Stremio didn't answer",
   // (REV 143: why the learned connection speeds were forgotten)

@@ -14,6 +14,12 @@ import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 class VeraHttpProbeTest {
 
@@ -271,5 +277,81 @@ class VeraHttpProbeTest {
         assertEquals(0L, deadJson.getLong("total"))
         assertEquals("text/html", deadJson.getString("type"))
         assertEquals("<html>404</html>", deadJson.getString("start"))
+    }
+
+    @Test
+    fun schemeDowngradeIsRefusedInGetCachedAndProbeStreamWhileExplicitHttpStaysAllowed() {
+        assertTrue(VeraHttp.isSchemeDowngrade("https://addon.example/a".toHttpUrl(), "http://addon.example/b".toHttpUrl()))
+        assertFalse(VeraHttp.isSchemeDowngrade("https://addon.example/a".toHttpUrl(), "https://cdn.example/b".toHttpUrl()))
+        assertFalse(VeraHttp.isSchemeDowngrade("http://192.168.1.5/a".toHttpUrl(), "http://192.168.1.5/b".toHttpUrl()))
+        assertFalse(VeraHttp.isSchemeDowngrade("http://addon.example/a".toHttpUrl(), "https://addon.example/b".toHttpUrl()))
+
+        val seenUrls = CopyOnWriteArrayList<String>()
+        val downgradeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenUrls += req.url.toString()
+                when (req.url.toString()) {
+                    "https://secure.example/start" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(302)
+                        .message("Found")
+                        .header("Location", "http://secure.example/downgraded")
+                        .body("".toResponseBody("text/plain".toMediaType()))
+                        .build()
+                    "http://lan.example/start" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(302)
+                        .message("Found")
+                        .header("Location", "http://lan.example/final")
+                        .body("".toResponseBody("text/plain".toMediaType()))
+                        .build()
+                    "http://lan.example/final" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "video/mp4")
+                        .header("Content-Length", "52428800")
+                        .body("ok".toResponseBody("video/mp4".toMediaType()))
+                        .build()
+                    else -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("should-not-happen".toResponseBody("text/plain".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        // 1) getCached refuses HTTPS -> HTTP redirect downgrade and never calls the HTTP URL
+        seenUrls.clear()
+        val cachedDowngrade = VeraHttp.getCached("https://secure.example/start", clientOverride = downgradeClient)
+        assertNull("getCached must refuse https -> http redirect downgrade", cachedDowngrade)
+        assertEquals(listOf("https://secure.example/start"), seenUrls)
+
+        // 2) probeStream refuses HTTPS -> HTTP redirect downgrade and never calls the HTTP URL
+        seenUrls.clear()
+        val probedDowngrade = VeraHttp.probeStream("https://secure.example/start", allowLoopback = true, clientOverride = downgradeClient)
+        assertEquals(302, probedDowngrade.status)
+        assertNull("probeStream must refuse https -> http redirect downgrade", probedDowngrade.resolvedUrl)
+        assertEquals(listOf("https://secure.example/start"), seenUrls)
+
+        // 3) Explicit http:// -> http:// redirect still works in both getCached and probeStream
+        seenUrls.clear()
+        val cachedHttp = VeraHttp.getCached("http://lan.example/start", clientOverride = downgradeClient)
+        assertEquals(200, cachedHttp?.code)
+        assertEquals("http://lan.example/final", cachedHttp?.finalUrl)
+        assertEquals(listOf("http://lan.example/start", "http://lan.example/final"), seenUrls)
+
+        seenUrls.clear()
+        val probedHttp = VeraHttp.probeStream("http://lan.example/start", allowLoopback = true, clientOverride = downgradeClient)
+        assertEquals(200, probedHttp.status)
+        assertEquals("http://lan.example/final", probedHttp.resolvedUrl)
+        assertEquals(listOf("http://lan.example/start", "http://lan.example/final"), seenUrls)
     }
 }

@@ -29,11 +29,15 @@ import androidx.media3.exoplayer.scheduler.Scheduler
 import com.notdxbi.dxbi.tv.phone.VeraPlayAnswer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -41,6 +45,98 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
+
+internal const val MAX_DOWNLOAD_SUBTITLE_BYTES = 5L * 1024 * 1024
+
+/** Blocks HTTPS -> HTTP scheme downgrades on any hop while still permitting HTTP -> HTTPS upgrades (e.g. LAN addon -> HTTPS CDN). */
+internal class NoHttpsDowngradeInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val initial = chain.call().request().url
+        val current = chain.request().url
+        if (VeraHttp.isSchemeDowngrade(initial, current)) {
+            throw IOException("HTTPS to HTTP redirect refused")
+        }
+        val resp = chain.proceed(chain.request())
+        if (resp.isRedirect) {
+            val loc = resp.header("Location")?.let { current.resolve(it) }
+            if (loc != null && VeraHttp.isSchemeDowngrade(current, loc)) {
+                resp.close()
+                throw IOException("HTTPS to HTTP redirect refused")
+            }
+        }
+        return resp
+    }
+}
+
+internal fun buildDownloadStreamClient(
+    streamUrl: String,
+    rawHeaders: Map<String, String>,
+    baseClient: OkHttpClient,
+    defaultUserAgent: String = "dxbi-tv",
+): OkHttpClient {
+    val sanitized = VeraStreamHeaderInterceptor.sanitizeHeaders(rawHeaders)
+    val builder = baseClient.newBuilder()
+        .followSslRedirects(true)
+        .addNetworkInterceptor(NoHttpsDowngradeInterceptor())
+    if (sanitized.isNotEmpty()) {
+        builder.addNetworkInterceptor(
+            VeraStreamHeaderInterceptor(
+                streamOrigin = streamUrl.toHttpUrlOrNull(),
+                rawHeaders = sanitized,
+                defaultUserAgent = defaultUserAgent,
+                subtitleUrls = emptySet(),
+            ),
+        )
+    }
+    return builder.build()
+}
+
+/**
+ * Streams a downloaded subtitle response to [file] up to [maxBytes]. Rejects oversized responses
+ * (either declared via Content-Length or observed while streaming), cancels [call] if supplied,
+ * and deletes any partial file left on disk.
+ */
+internal fun saveSubtitleBounded(
+    response: okhttp3.Response,
+    file: File,
+    maxBytes: Long = MAX_DOWNLOAD_SUBTITLE_BYTES,
+    call: okhttp3.Call? = null,
+): Boolean {
+    if (!response.isSuccessful) return false
+    val body = response.body ?: return false
+    val declared = body.contentLength().takeIf { it >= 0L }
+        ?: response.header("Content-Length")?.trim()?.toLongOrNull()
+    if (declared != null && declared > maxBytes) {
+        call?.cancel()
+        runCatching { file.delete() }
+        return false
+    }
+    var exceeded = false
+    val ok = try {
+        file.outputStream().use { out ->
+            val input = body.byteStream()
+            val buf = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n == -1) break
+                total += n
+                if (total > maxBytes) {
+                    exceeded = true
+                    call?.cancel()
+                    break
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        !exceeded
+    } catch (_: Throwable) {
+        false
+    }
+    if (!ok) runCatching { file.delete() }
+    return ok
+}
 
 /**
  * Phones: films and episodes saved to watch offline. A stream (an addon's
@@ -109,7 +205,47 @@ object Downloads {
     private val refreshExecutor = Executors.newSingleThreadExecutor { task -> Thread(task, "dxbi-downloads-refresh").apply { isDaemon = true } }
     private val refreshSeq = AtomicLong(0L)
     private val headerCache = ConcurrentHashMap<String, Map<String, String>>()
-    private val http by lazy { VeraHttp.newBuilder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build() }
+    private val http by lazy {
+        VeraHttp.newBuilder()
+            .followSslRedirects(true)
+            .addNetworkInterceptor(NoHttpsDowngradeInterceptor())
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun savedHeadersFor(url: String): Map<String, String>? {
+        val normalized = url.toHttpUrlOrNull()?.toString()
+        headerCache[url]?.let { return it }
+        if (normalized != null && normalized != url) headerCache[normalized]?.let { return it }
+        val app = appContext ?: return null
+        val prefs = prefsOf(app)
+        val raw = prefs.getString("headers:$url", null)
+            ?: normalized?.takeIf { it != url }?.let { prefs.getString("headers:$it", null) }
+            ?: return null
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if (obj.length() == 0) return null
+        val saved = VeraStreamHeaderInterceptor.sanitizeHeaders(obj.keys().asSequence().associateWith { obj.optString(it) })
+        if (saved.isEmpty()) return null
+        if (headerCache.size >= 128) headerCache.clear()
+        headerCache[url] = saved
+        if (normalized != null) headerCache[normalized] = saved
+        return saved
+    }
+
+    private fun defaultUserAgent(): String =
+        appContext?.let { runCatching { "dxbi-tv/${BuildConfigVersion.name(it)}" }.getOrNull() } ?: "dxbi-tv"
+
+    private fun streamCallFactory(): okhttp3.Call.Factory = okhttp3.Call.Factory { request ->
+        val streamUrl = request.url.toString()
+        val saved = savedHeadersFor(streamUrl)
+        val client = if (saved.isNullOrEmpty()) {
+            http
+        } else {
+            buildDownloadStreamClient(streamUrl, saved, http, defaultUserAgent())
+        }
+        client.newCall(request)
+    }
 
     @Synchronized
     private fun prefsOf(context: Context): android.content.SharedPreferences {
@@ -233,23 +369,15 @@ object Downloads {
      */
     private fun torrentDir(context: Context): File = File(context.noBackupFilesDir, "torrent-parts")
 
-    /** Addons can ask for headers on their links: kept per link, added to every request for it */
-    private fun withHeaders(): DataSource.Factory = ResolvingDataSource.Factory(OkHttpDataSource.Factory(http)) { spec ->
+    /** Addons can ask for headers on their links: kept per link and scoped per download via [VeraStreamHeaderInterceptor] */
+    private fun withHeaders(): DataSource.Factory = ResolvingDataSource.Factory(
+        OkHttpDataSource.Factory(streamCallFactory()).setUserAgent(defaultUserAgent()),
+    ) { spec ->
         val app = appContext
         if (spec.uri.scheme == TorrentEngine.SCHEME) {
             spec.withUri(TorrentEngine.resolveDownload(app ?: throw java.io.IOException("Downloads aren't set up"), spec.uri, torrentDir(app)))
         } else {
-            val key = spec.uri.toString()
-            var saved = headerCache[key]
-            if (saved == null && app != null) {
-                val obj = prefsOf(app).getString("headers:$key", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
-                if (obj != null && obj.length() > 0) {
-                    saved = obj.keys().asSequence().associateWith { obj.optString(it) }
-                    if (headerCache.size >= 128) headerCache.clear()
-                    headerCache[key] = saved
-                }
-            }
-            if (saved.isNullOrEmpty()) spec else spec.withAdditionalHeaders(saved)
+            spec
         }
     }
 
@@ -329,33 +457,50 @@ object Downloads {
         val p = prefsOf(app)
         p.edit().remove("watched:$id").remove("pos:$id").apply()
         thread(name = "dxbi-download-prepare") {
+            val normalizedUrl = url.toHttpUrlOrNull()?.toString()
             headerCache.remove(url)
+            if (normalizedUrl != null) headerCache.remove(normalizedUrl)
             val headers = stream.optJSONObject("headers")?.takeIf { it.length() > 0 }
             if (headers != null) {
-                p.edit().putString("headers:$url", headers.toString()).apply()
-                if (headerCache.size >= 128) headerCache.clear()
-                headerCache[url] = headers.keys().asSequence().associateWith { headers.optString(it) }
+                val sanitized = VeraStreamHeaderInterceptor.sanitizeHeaders(headers.keys().asSequence().associateWith { headers.optString(it) })
+                if (sanitized.isNotEmpty()) {
+                    val cleanJson = JSONObject(sanitized).toString()
+                    p.edit().putString("headers:$url", cleanJson).apply {
+                        if (normalizedUrl != null && normalizedUrl != url) putString("headers:$normalizedUrl", cleanJson)
+                    }.apply()
+                    if (headerCache.size >= 128) headerCache.clear()
+                    headerCache[url] = sanitized
+                    if (normalizedUrl != null) headerCache[normalizedUrl] = sanitized
+                } else {
+                    p.edit().remove("headers:$url").apply {
+                        if (normalizedUrl != null) remove("headers:$normalizedUrl")
+                    }.apply()
+                }
             } else {
-                p.edit().remove("headers:$url").apply()
+                p.edit().remove("headers:$url").apply {
+                    if (normalizedUrl != null) remove("headers:$normalizedUrl")
+                }.apply()
             }
             // (a torrent's copy from a failed try is picked up again: only a different one is dropped)
             if (old != null) old.stream.optString("url").takeIf { it != url }?.let { was ->
                 TorrentEngine.hashOf(was)?.let { h -> TorrentEngine.drop(app, was, torrentDir(app), h == TorrentEngine.hashOf(url) || torrentInUse(h, id)) }
             }
-            // subtitles are small: saved straight away (up to three, already ordered by language)
+            // subtitles are small: saved straight away (up to three, already ordered by language, capped at 5 MB each)
             val subs = stream.optJSONArray("subtitles") ?: JSONArray()
             val saved = JSONArray()
             val dir = File(app.filesDir, "download-subs/$id").apply { mkdirs() }
             for (i in 0 until minOf(subs.length(), 3)) {
                 val s = subs.optJSONObject(i) ?: continue
-                val file = File(dir, "$i." + (Uri.parse(s.optString("url")).lastPathSegment?.substringAfterLast('.', "srt")?.take(4)?.takeIf { it.matches(Regex("srt|vtt|ass|ssa")) } ?: "srt"))
+                val subUrl = s.optString("url")
+                val file = File(dir, "$i." + (Uri.parse(subUrl).lastPathSegment?.substringAfterLast('.', "srt")?.take(4)?.takeIf { it.matches(Regex("srt|vtt|ass|ssa")) } ?: "srt"))
                 val ok = runCatching {
-                    http.newCall(Request.Builder().url(s.optString("url")).build()).execute().use { r ->
-                        if (!r.isSuccessful) return@use false
-                        file.outputStream().use { out -> r.body!!.byteStream().copyTo(out) }
-                        true
+                    VeraHttp.publicGet(subUrl, maxRedirects = 5, allowSameOriginPrivate = url.toHttpUrlOrNull()) { call, r ->
+                        saveSubtitleBounded(r, file, MAX_DOWNLOAD_SUBTITLE_BYTES, call)
                     }
-                }.getOrDefault(false)
+                }.getOrElse {
+                    runCatching { file.delete() }
+                    false
+                }
                 // (addons' links often have no extension: the file's first line says what it is)
                 val named = if (!ok) file else runCatching {
                     val head = file.inputStream().use { input -> ByteArray(512).let { b -> String(b, 0, maxOf(0, input.read(b)), Charsets.UTF_8) } }.trimStart('\uFEFF', ' ', '\r', '\n')

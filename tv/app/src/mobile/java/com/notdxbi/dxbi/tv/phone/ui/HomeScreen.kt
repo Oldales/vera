@@ -248,8 +248,10 @@ fun HomeScreen(
         com.notdxbi.dxbi.tv.phone.ui.settings.PinDialog("Settings need the parental PIN.", error = veraPinWrong, onCancel = { veraPinThen = null; veraPinWrong = null }) { pin ->
             veraPinWrong = null
             veraScope.launch {
-                if (stremio.veraUnlock(pin)?.optBoolean("ok") == true) { veraPinThen = null; go() }
-                else veraPinWrong = "That isn't the parental PIN."
+                val r = stremio.veraUnlock(pin)
+                if (r?.optBoolean("ok") == true) { veraPinThen = null; go() }
+                else veraPinWrong = com.notdxbi.dxbi.tv.phone.ui.settings.veraPinLockoutMessage(r)
+                    ?: "That isn't the parental PIN."
             }
         }
     }
@@ -286,7 +288,7 @@ fun HomeScreen(
             onUp = if (i > 0) ({ veraMove(entry, -1) }) else null,
             onDown = if (i in 0 until orderedHome.lastIndex) ({ veraMove(entry, 1) }) else null,
             onHide = { veraHide(entry.layoutKey, name) },
-            onEditHome = onEditHome,
+            onEditHome = { veraGate(onEditHome) },
         )
     }
     LaunchedEffect(orderedHome) {
@@ -350,7 +352,7 @@ fun HomeScreen(
                         veraFail = HomeFailure.retry(android.os.SystemClock.elapsedRealtime())
                         stremio.veraPullRefresh()
                     },
-                    onDownloads = onDownloads,
+                    onDownloads = { veraGate(onDownloads) },
                 )
             }
 
@@ -431,7 +433,7 @@ fun HomeScreen(
             }
 
             // Vera (main quest phase 1, frame 7): the last thing on Home is the way into Customise Home
-            if (!veraFailing && orderedHome.isNotEmpty()) item(key = "editHome", contentType = "editHome") { VeraEditHomeEnd(onEditHome) }
+            if (!veraFailing && orderedHome.isNotEmpty()) item(key = "editHome", contentType = "editHome") { VeraEditHomeEnd { veraGate(onEditHome) } }
         }
         }
         }

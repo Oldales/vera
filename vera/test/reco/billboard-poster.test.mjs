@@ -567,16 +567,16 @@ test("REV 90 (Bundle C): iOS/iPad switch cleanup, Kids gates, sign-out/sign-in h
     stremio.includes("if switched { veraOnViewerSwitch(to: target) }") &&
     stremio.includes("if switched { await loadHome() }") &&
     stremio.includes('ask("get", ["field": "continue_watching_preview"])') &&
-    stremio.includes("guard viewer?.kids != true else { return }"),
+    stremio.includes("guard viewer?.kids == false else { return }"),
     "Stremio.swift safely unwraps Account?, updates viewer before loadHome, reloads continueWatching, guards switches/sign-out/Kids external player, and fixes Adult->Kids billboard leak"
   );
   const browse = readFileSync(join(iosRoot, "ios/Dxbi/UI/BrowseViews.swift"), "utf8");
   assert.ok(
     browse.includes('private var recentKey: String? { guard let id = stremio.viewer?.id, !id.isEmpty else { return nil }; return "recentSearches.\\(id)" }') &&
     browse.includes('if oldId != nil && oldId != newId { query = ""; searched = "" }') &&
-    browse.includes('if stremio.viewer?.kids != true {\n                    NavigationLink { DownloadsView() }') &&
+    browse.includes('if stremio.veraMayOpenDownloads {\n                    NavigationLink { DownloadsView() }') &&
     browse.includes('.onChange(of: stremio.viewer?.id) { oldId, newId in if oldId != nil && oldId != newId { stremio.loadLibrary(type) } }'),
-    "BrowseViews.swift isolates recent searches without anonymous bucket, gates Library Downloads on Kids, and reloads Library on switch"
+    "BrowseViews.swift isolates recent searches without anonymous bucket, gates Library Downloads on Kids/lock, and reloads Library on switch"
   );
   const app = readFileSync(join(iosRoot, "ios/Dxbi/App.swift"), "utf8");
   assert.ok(
@@ -587,22 +587,22 @@ test("REV 90 (Bundle C): iOS/iPad switch cleanup, Kids gates, sign-out/sign-in h
   );
   const account = readFileSync(join(iosRoot, "ios/Dxbi/UI/AccountView.swift"), "utf8");
   assert.ok(
-    account.includes("if stremio.viewer?.kids != true") &&
+    account.includes("if stremio.viewer?.kids == false") &&
     !account.includes("stremio.account?.signedIn == true && stremio.viewer?.kids != true") &&
-    account.includes('if stremio.account?.signedIn == true {\n                        if stremio.viewer?.kids != true {\n                            Button("Sign Out"') &&
-    account.includes('if stremio.viewer?.kids != true {\n                Section {\n                    Picker("Play videos in"'),
-    "AccountView.swift hides adult-only Profile items, Sign Out (without falling into Sign In), and Playback external player/server on Kids profiles"
+    account.includes('if stremio.account?.signedIn == true {\n                        if stremio.viewer?.kids == false {\n                            Button("Sign Out"') &&
+    account.includes('if stremio.viewer?.kids == false {\n                Section {\n                    Picker("Play videos in"'),
+    "AccountView.swift hides adult-only Profile items, Sign Out (without falling into Sign In), and Playback external player/server on Kids profiles (fail-closed)"
   );
   const playerScreen = readFileSync(join(iosRoot, "ios/Dxbi/Player/PlayerScreen.swift"), "utf8");
-  assert.ok(playerScreen.includes("if stremio.viewer?.kids != true {\n                    Button { stremio.playExternally(playback) }"), "PlayerScreen hides external player button on Kids");
+  assert.ok(playerScreen.includes("if stremio.viewer?.kids == false {\n                    Button { stremio.playExternally(playback) }"), "PlayerScreen hides external player button on Kids (fail-closed)");
   const titleView = readFileSync(join(iosRoot, "ios/Dxbi/UI/TitleView.swift"), "utf8");
-  assert.ok(titleView.includes("if stremio.viewer?.kids != true, let pick = current?.picked"), "TitleView hides external player & download on Kids");
+  assert.ok(titleView.includes("if stremio.viewer?.kids == false, let pick = current?.picked"), "TitleView hides external player & download on Kids (fail-closed)");
   const streamsSheet = readFileSync(join(iosRoot, "ios/Dxbi/UI/StreamsSheet.swift"), "utf8");
-  assert.ok(streamsSheet.includes("@Environment(Stremio.self) private var stremio") && streamsSheet.includes("if stremio.viewer?.kids != true"), "StreamsSheet hides external player & download on Kids");
+  assert.ok(streamsSheet.includes("@Environment(Stremio.self) private var stremio") && streamsSheet.includes("if stremio.viewer?.kids == false"), "StreamsSheet hides external player & download on Kids (fail-closed)");
   const homeView = readFileSync(join(iosRoot, "ios/Dxbi/UI/HomeView.swift"), "utf8");
   assert.ok(homeView.includes("if oldId != nil && oldId != newId { kind = nil }"), "HomeView resets filter chip on viewer switch");
   const who = readFileSync(join(iosRoot, "ios/Dxbi/UI/VeraWho.swift"), "utf8");
-  assert.ok(who.includes("stremio.viewer?.kids != true { addTile }") && who.includes(".disabled(busy)"), "VeraWho hides addTile on Kids and disables Done/addTile while busy");
+  assert.ok(who.includes("stremio.viewer?.kids == false { addTile }") && who.includes(".disabled(busy)"), "VeraWho hides addTile on Kids (fail-closed) and disables Done/addTile while busy");
   // REV 195 (ViewerSafetySpec items 1 and 6): Done only once loaded and the viewer in use isn't locked; Try Again and
   // Sign Out as the ways on; the startup check retries and fails closed (no answer shows the picker)
   assert.ok(

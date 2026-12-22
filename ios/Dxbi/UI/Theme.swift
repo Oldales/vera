@@ -79,7 +79,7 @@ func veraGridPoster(_ url: URL?) -> URL? {
  * than full-resolution UIImage(data:), while fixed pixel buckets let cards and BlurFade share entries.
  */
 @MainActor
-private final class VeraImageCache {
+final class VeraImageCache {
     static let shared = VeraImageCache()
 
     nonisolated static let session: URLSession = {
@@ -99,6 +99,17 @@ private final class VeraImageCache {
         return c
     }()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    /** Goes up at every clear: a picture asked for before one isn't kept after it */
+    private var cleared = 0
+
+    /** Forgets every picture, in memory and on disk (another viewer or account) */
+    func clear() {
+        cleared += 1
+        inFlight.values.forEach { $0.cancel() }
+        inFlight = [:]
+        cache.removeAllObjects()
+        Self.session.configuration.urlCache?.removeAllCachedResponses()
+    }
 
     private static func bucket(_ maxPixelSize: Int) -> Int {
         if maxPixelSize <= 0 { return 0 }
@@ -144,12 +155,13 @@ private final class VeraImageCache {
         let k = Self.key(url, bucket: cap)
         if let hit = cache.object(forKey: k as NSString) { return hit }
         if let running = inFlight[k] { return await running.value }
+        let turn = cleared
         let task = Task<UIImage?, Never> { @MainActor [weak self] in
             let loaded: UIImage? = await Task.detached(priority: .utility) {
                 guard let (data, _) = try? await VeraImageCache.session.data(from: url) else { return nil }
                 return VeraImageCache.decode(data, maxPixelSize: cap)
             }.value
-            guard let self else { return loaded }
+            guard let self, self.cleared == turn else { return loaded }
             self.inFlight[k] = nil
             if let loaded {
                 let cost = loaded.cgImage.map { $0.bytesPerRow * $0.height }

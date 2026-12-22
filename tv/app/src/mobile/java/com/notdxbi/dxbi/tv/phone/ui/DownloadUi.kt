@@ -282,9 +282,44 @@ fun downloadStatus(d: Downloads.Item, waiting: Boolean): String = when {
 // Downloads: films and episodes saved to the phone, and their settings
 
 @Composable
-fun DownloadsScreen(onBack: (() -> Unit)?, offline: Boolean = false, onBrowseFilms: (() -> Unit)? = null) {
+fun DownloadsScreen(
+    onBack: (() -> Unit)?,
+    offline: Boolean = false,
+    onBrowseFilms: (() -> Unit)? = null,
+    stremio: Stremio? = VeraSaved.stremio,
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { Downloads.manager(context) }
+    val activeViewer = stremio?.viewer?.collectAsState()?.value
+    // Defensive lock guard: even a direct route push cannot expose downloaded titles while locked on a kids profile
+    var lockState by remember(activeViewer?.id, offline, stremio) {
+        mutableStateOf<Boolean?>(
+            when {
+                offline -> false
+                stremio == null -> VeraSaved.offlineDownloadsBlocked(context)
+                activeViewer?.kids == true -> true
+                else -> null
+            },
+        )
+    }
+    var gatePinWrong by remember(activeViewer?.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(stremio, activeViewer?.id, offline) {
+        if (offline) {
+            lockState = false
+            return@LaunchedEffect
+        }
+        val s = stremio ?: return@LaunchedEffect
+        when (s.veraLocked()) {
+            false -> lockState = false
+            true -> lockState = s.veraUnlock(null)?.optBoolean("ok") != true
+            null -> {
+                lockState = true
+                VeraNotice.say(context, "Vera isn't ready yet. Try again in a moment.")
+                onBack?.invoke()
+            }
+        }
+    }
     val items by Downloads.items.collectAsState()
     val waiting by Downloads.waiting.collectAsState()
     var tab by remember { mutableStateOf(0) }
@@ -297,13 +332,40 @@ fun DownloadsScreen(onBack: (() -> Unit)?, offline: Boolean = false, onBrowseFil
     Column(Modifier.fillMaxSize().then(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground()).windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenTitle("Downloads", onBack)
         // Vera: offline (before the page is up) nothing can say which titles a kids profile may see, nor check
-        // the parental PIN: when this phone was last on a kids profile, the downloads stay closed (playing them
-        // was already refused; listing and deleting them now are too)
-        if (offline && VeraSaved.lastKids(context)) {
+        // the parental/profile PIN: when this phone was last on a kids or PIN-locked profile, downloads stay closed
+        if (offline && VeraSaved.offlineDownloadsBlocked(context)) {
+            val reason = if (VeraSaved.lastKids(context)) {
+                "This phone was last used on a kids profile. Downloads open once Vera has connected and a grown-up's profile is chosen."
+            } else {
+                "This phone was last used on a PIN-locked profile. Downloads open once Vera has connected and your profile is unlocked."
+            }
             Text(
-                "This phone was last used on a kids profile. Downloads open once Vera has connected and a grown-up's profile is chosen.",
+                reason,
                 color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Gutter),
             )
+            return@Column
+        }
+        if (!offline && lockState != false) {
+            if (lockState == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Dx.Accent) }
+            } else {
+                val s = stremio
+                if (s != null) {
+                    com.notdxbi.dxbi.tv.phone.ui.settings.PinDialog(
+                        "Downloads need the parental PIN.",
+                        error = gatePinWrong,
+                        onCancel = { gatePinWrong = null; onBack?.invoke() },
+                    ) { pin ->
+                        gatePinWrong = null
+                        scope.launch {
+                            val r = s.veraUnlock(pin)
+                            if (r?.optBoolean("ok") == true) lockState = false
+                            else gatePinWrong = com.notdxbi.dxbi.tv.phone.ui.settings.veraPinLockoutMessage(r)
+                                ?: "That isn't the parental PIN."
+                        }
+                    }
+                }
+            }
             return@Column
         }
         val storageMissing by Downloads.storageMissing.collectAsState()

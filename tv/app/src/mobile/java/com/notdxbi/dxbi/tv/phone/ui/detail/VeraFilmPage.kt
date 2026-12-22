@@ -282,8 +282,12 @@ fun VeraFilmPage(
         }
     }
     fun youtube(key: String) {
+        val clean = key.trim()
+        if (clean.isEmpty()) return
         stremio.veraNoteSignal(stremio.viewer.value?.id, "trailer", title.type, title.id, title.name)
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$key")))
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=${Uri.encode(clean)}")))
+        }
     }
 
     var previewInList by remember(title.type, title.id) { mutableStateOf(title.inLibrary) }

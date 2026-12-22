@@ -89,11 +89,23 @@ export function createMoodState(deps = {}) {
       return out;
     },
 
+    safeMoodColor(v, fallback = "#9ad5ca") {
+      return typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v.trim()) ? v.trim() : fallback;
+    },
+
+    sanitizeCustomMood(m) {
+      if (!m || typeof m !== "object") return m;
+      const out = { ...m };
+      if ("color" in out) out.color = this.safeMoodColor(out.color, "#9ad5ca");
+      if ("light" in out) out.light = this.safeMoodColor(out.light, out.color || "#9ad5ca");
+      return out;
+    },
+
     readMoodsRaw() {
       const key = host.viewer.key("veraMoods");
       const raw = key ? host.storage.get(key, null) : null;
       const custom = Array.isArray(raw && raw.custom)
-        ? raw.custom.filter((m) => m && typeof m.id === "string" && m.name).slice(0, MOOD_CUSTOM_CAP)
+        ? raw.custom.filter((m) => m && typeof m.id === "string" && m.name).slice(0, MOOD_CUSTOM_CAP).map((m) => this.sanitizeCustomMood(m))
         : [];
       const favorites = Array.isArray(raw && raw.favorites) ? [...new Set(raw.favorites.filter((x) => typeof x === "string"))] : [];
       const pinnedHome = this.dedupePins(raw && raw.pinnedHome, 8);
@@ -105,7 +117,7 @@ export function createMoodState(deps = {}) {
       if (!key) return;
       host.storage.set(key, {
         v: 1,
-        custom: Array.isArray(st.custom) ? st.custom.slice(0, MOOD_CUSTOM_CAP) : [],
+        custom: Array.isArray(st.custom) ? st.custom.slice(0, MOOD_CUSTOM_CAP).map((m) => this.sanitizeCustomMood(m)) : [],
         favorites: Array.isArray(st.favorites) ? [...new Set(st.favorites)] : [],
         pinnedHome: this.dedupePins(st.pinnedHome, 8),
       });

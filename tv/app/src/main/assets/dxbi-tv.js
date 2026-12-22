@@ -1733,6 +1733,14 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
       }
     },
     calledOff: (hash, token) => window.__dxbi?.phone?.veraCalledOff?.(hash, token),
+    isKids: () => {
+      try { return !!window.__dxbi?.veraIsKids?.(); } catch (_) { return false; }
+    },
+    kidsAllowed: async (type, id) => {
+      const dx = window.__dxbi;
+      if (typeof dx?.veraKidsAllowed !== "function") return true;
+      try { return !!(await dx.veraKidsAllowed(type, id)); } catch (_) { return false; }
+    },
   };
 
   const resume = {
@@ -3564,7 +3572,7 @@ function createRetryCloseController({
       if (veraTo && !retryCancelled) {
         api.streams.retried(veraTo);
         toast(`That stream couldn't play on ${PHONE ? "this phone" : "this TV"}. Trying the next one…`, 4000);
-      } else if (!retryCancelled && !veraResumed && VERA_OFFER_ELSEWHERE.has(veraFailed) && !closing.torrent) {
+      } else if (!retryCancelled && !veraResumed && VERA_OFFER_ELSEWHERE.has(veraFailed) && !closing.torrent && !(api.viewer && typeof api.viewer.isKids === "function" && api.viewer.isKids())) {
         if (tok) endTransition();
         try {
           const { veraNextTraits: _nt, veraFailedTraits: _ft, veraNextRates: _nr, veraMaxRetryMbps: _mr, ...veraOffer } = closing;
@@ -4271,6 +4279,14 @@ function createPlaybackHandoff({
     const metaPath = state.selected.metaRequest && state.selected.metaRequest.path;
     const skipType = meta.type || (metaPath && metaPath.type);
     const skipMetaId = meta.id || (metaPath && metaPath.id);
+    if (skipType && skipMetaId && api.viewer.isKids && api.viewer.isKids()) {
+      const kidsOk = await api.viewer.kidsAllowed(skipType, skipMetaId);
+      if (!current()) return;
+      if (!kidsOk) {
+        toast("This title isn't allowed on this Kids profile");
+        return;
+      }
+    }
     const nativeSkips = !!(bridge && typeof bridge.veraNativeSkips === "function" && bridge.veraNativeSkips());
     const skipsWanted = !nativeSkips && !!(api.diagnostics.hasSkipSegments() && videoId);
     let skips = skipsWanted ? api.diagnostics.skipSegmentsCached(videoId) : [];

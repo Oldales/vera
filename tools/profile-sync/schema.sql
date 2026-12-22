@@ -12,17 +12,21 @@ CREATE TABLE IF NOT EXISTS entries (
 CREATE INDEX IF NOT EXISTS entries_since ON entries (account, s);
 
 -- VERA:BEGIN vera/sync/quota.sql
--- Apply before deploying the hardened Worker. Triggers enforce byte limits inside
+-- Apply before deploying the hardened Worker. Triggers enforce byte and row limits inside
 -- the same SQLite transaction as writes, including simultaneous requests.
-CREATE TRIGGER IF NOT EXISTS vera_sync_insert_quota BEFORE INSERT ON entries BEGIN
+DROP TRIGGER IF EXISTS vera_sync_insert_quota;
+CREATE TRIGGER vera_sync_insert_quota BEFORE INSERT ON entries BEGIN
   SELECT CASE WHEN LENGTH(CAST(NEW.v AS BLOB)) > 102400 OR
-    COALESCE((SELECT SUM(LENGTH(CAST(v AS BLOB))) FROM entries WHERE account=NEW.account AND k<>NEW.k),0)
-      + LENGTH(CAST(NEW.v AS BLOB)) > 1048576
+    (NOT EXISTS (SELECT 1 FROM entries WHERE account=NEW.account AND k=NEW.k)
+      AND (SELECT COUNT(*) FROM entries WHERE account=NEW.account) >= 500) OR
+    COALESCE((SELECT SUM(LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64) FROM entries WHERE account=NEW.account AND k<>NEW.k),0)
+      + LENGTH(CAST(NEW.k AS BLOB)) + LENGTH(CAST(NEW.v AS BLOB)) + 64 > 1048576
     THEN RAISE(ABORT, 'VERA_SYNC_QUOTA') END;
 END;
 -- Protect against a stale plaintext request that passed its checks before a
 -- concurrent request enabled encryption. This is in the write transaction.
-CREATE TRIGGER IF NOT EXISTS vera_sync_no_downgrade BEFORE UPDATE OF v ON entries
+DROP TRIGGER IF EXISTS vera_sync_no_downgrade;
+CREATE TRIGGER vera_sync_no_downgrade BEFORE UPDATE OF v ON entries
 WHEN OLD.k = 'settings' AND (
   (json_extract(OLD.v, '$.tmdbKey.v.enc') = 1 AND json_extract(NEW.v, '$.tmdbKey.v.enc') IS NOT 1) OR
   (json_extract(OLD.v, '$.mdblistKey.v.enc') = 1 AND json_extract(NEW.v, '$.mdblistKey.v.enc') IS NOT 1) OR
@@ -31,10 +35,11 @@ WHEN OLD.k = 'settings' AND (
 ) BEGIN
   SELECT RAISE(ABORT, 'VERA_SYNC_ENCRYPTION');
 END;
-CREATE TRIGGER IF NOT EXISTS vera_sync_update_quota BEFORE UPDATE OF v ON entries BEGIN
+DROP TRIGGER IF EXISTS vera_sync_update_quota;
+CREATE TRIGGER vera_sync_update_quota BEFORE UPDATE OF v ON entries BEGIN
   SELECT CASE WHEN LENGTH(CAST(NEW.v AS BLOB)) > 102400 OR
-    COALESCE((SELECT SUM(LENGTH(CAST(v AS BLOB))) FROM entries WHERE account=NEW.account AND k<>NEW.k),0)
-      + LENGTH(CAST(NEW.v AS BLOB)) > 1048576
+    COALESCE((SELECT SUM(LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64) FROM entries WHERE account=NEW.account AND k<>NEW.k),0)
+      + LENGTH(CAST(NEW.k AS BLOB)) + LENGTH(CAST(NEW.v AS BLOB)) + 64 > 1048576
     THEN RAISE(ABORT, 'VERA_SYNC_QUOTA') END;
 END;
 -- Per-account activity timestamp updated throttled on sync reads/writes so idle-account
@@ -262,6 +267,9 @@ CREATE TABLE IF NOT EXISTS share_links (
   pulled_rev INTEGER,
   added TEXT,
   stopped INTEGER,
+  allow_keep INTEGER NOT NULL DEFAULT 0,
+  allow_home INTEGER NOT NULL DEFAULT 0,
+  allow_settings INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (owner, member)
 );
 CREATE INDEX IF NOT EXISTS share_links_member ON share_links(member);
@@ -272,13 +280,26 @@ CREATE TABLE IF NOT EXISTS share_key_grants (
   since INTEGER NOT NULL,
   PRIMARY KEY (owner, member)
 );
--- Remember credentials seen on an incoming share even after rotation or removal.
+-- Remember credentials seen on an incoming share even after rotation or removal (bounded per owner+member).
 CREATE TABLE IF NOT EXISTS share_key_history (
   member TEXT NOT NULL,
   field TEXT NOT NULL,
   fingerprint TEXT NOT NULL,
+  seen_at INTEGER NOT NULL DEFAULT 0,
+  owner TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (member, field, fingerprint)
 );
+CREATE INDEX IF NOT EXISTS share_key_history_member_seen ON share_key_history(member, seen_at);
+CREATE INDEX IF NOT EXISTS share_key_history_owner_member ON share_key_history(owner, member, seen_at);
+DROP TRIGGER IF EXISTS share_key_history_trim;
+CREATE TRIGGER share_key_history_trim AFTER INSERT ON share_key_history
+WHEN NEW.owner <> ''
+BEGIN
+  DELETE FROM share_key_history WHERE (member, field, fingerprint) = (
+    SELECT member, field, fingerprint FROM share_key_history WHERE member = NEW.member AND owner = NEW.owner
+    ORDER BY seen_at DESC, field DESC, fingerprint DESC LIMIT 1 OFFSET 20
+  );
+END;
 -- The destination Home profile, and the exact accepted setup until its first successful copy.
 CREATE TABLE IF NOT EXISTS share_copy (
   owner TEXT NOT NULL,

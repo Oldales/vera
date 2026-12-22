@@ -92,7 +92,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }
         if (!want) { if (this.root || this.key) this.teardown(); return; }
         const key = `${want.type}:${want.id}`;
-        if (this.key === key && this.root && this.root.isConnected) return;
+        const curSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
+        if (this.key === key && this.root && this.root.isConnected && (!curSig || this.viewerSig === curSig)) return;
         if (this.root || this.key) this.teardown();
         this.mount(want);
       },
@@ -140,6 +141,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
       mount(want) {
         this.key = `${want.type}:${want.id}`;
+        this.viewerSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
         this.type = want.type;
         this.id = want.id;
         this.snap = null;
@@ -191,6 +193,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
       teardown() {
         this.token++;
+        this.viewerSig = "";
         this._tickInFlight = false;
         this._tickPending = false;
         clearTimeout(this._tickThrottle);

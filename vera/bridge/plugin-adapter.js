@@ -31,6 +31,14 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
       }
     },
     calledOff: (hash, token) => window.__dxbi?.phone?.veraCalledOff?.(hash, token),
+    isKids: () => {
+      try { return !!window.__dxbi?.veraIsKids?.(); } catch (_) { return false; }
+    },
+    kidsAllowed: async (type, id) => {
+      const dx = window.__dxbi;
+      if (typeof dx?.veraKidsAllowed !== "function") return true;
+      try { return !!(await dx.veraKidsAllowed(type, id)); } catch (_) { return false; }
+    },
   };
 
   const resume = {

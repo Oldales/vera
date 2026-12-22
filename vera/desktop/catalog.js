@@ -183,7 +183,7 @@ function createDesktopCatalog(assets) {
                 `<div class="dxe-moods-head"><h2>Moods</h2><button type="button" class="dxe-moods-browse" data-act="browse-rated">Browse · Highest Rated →</button></div>`
                 + `<div class="dxe-moods-track">${moods.map((m) =>
                     `<button type="button" class="dxe-mood-pill" data-mood-id="${escapeHtml(m.id)}">`
-                    + `<span class="dxe-mood-dot" style="background:${escapeHtml(m.light)}" aria-hidden="true"></span>`
+                    + `<span class="dxe-mood-dot" style="background:${/^#[0-9a-f]{3,8}$/i.test(String(m.light || "").trim()) ? escapeHtml(String(m.light).trim()) : "#9ad5ca"}" aria-hidden="true"></span>`
                     + `<span>${escapeHtml(m.name)}</span></button>`
                 ).join("")}</div>`;
         }
@@ -400,7 +400,7 @@ function createDesktopCatalog(assets) {
             + (state.mode === "mood" && moods.length
                 ? `<div class="vc-moods" role="group" aria-label="Moods">${moods.map((m) =>
                     `<button type="button" class="vc-mood" data-k="mood:${escapeHtml(m.id)}" data-act="mood" data-mood-id="${escapeHtml(m.id)}" aria-pressed="${activeMood && activeMood.id === m.id}">`
-                    + `<span class="vc-dot" style="background:${escapeHtml(m.light)}" aria-hidden="true"></span>${escapeHtml(m.name)}</button>`
+                    + `<span class="vc-dot" style="background:${/^#[0-9a-f]{3,8}$/i.test(String(m.light || "").trim()) ? escapeHtml(String(m.light).trim()) : "#9ad5ca"}" aria-hidden="true"></span>${escapeHtml(m.name)}</button>`
                 ).join("")}</div>`
                 : "");
 

@@ -463,7 +463,9 @@ object Updates {
                 .apply()
             Phone.setAvailableUpdate(null)
             thread(name = "vera-update-cleanup") {
-                runCatching { File(activity.cacheDir, "updates").deleteRecursively() }
+                if (canWipeUpdateCache() && !downloading.get()) {
+                    runCatching { File(activity.cacheDir, "updates").deleteRecursively() }
+                }
             }
             Phone.showJustUpdated(activity, current)
         } else {
@@ -1103,6 +1105,9 @@ object Updates {
         Phone.updateNotice(activity, "Skipped Vera $version")
     }
 
+    internal fun canWipeUpdateCache(state: InstallState = installTracker.state): Boolean =
+        state !is InstallState.SessionActive && state !is InstallState.ExternalView
+
     private val downloading = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun download(
@@ -1164,15 +1169,12 @@ object Updates {
         if (fromPhoneSheet) Phone.updatePhase(Phase.Downloading(0L, size))
         else Toast.makeText(activity, "Downloading the update…", Toast.LENGTH_SHORT).show()
         thread(name = "dxbi-apk-download") {
-            var released = false
-            fun releaseDownloadGuard() {
-                if (!released) {
-                    released = true
-                    downloading.set(false)
-                }
-            }
             try {
-                val dir = File(activity.cacheDir, "updates").apply { deleteRecursively(); mkdirs() }
+                val updatesRoot = File(activity.cacheDir, "updates").apply { mkdirs() }
+                if (canWipeUpdateCache()) {
+                    updatesRoot.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+                }
+                val dir = File(updatesRoot, "dl-${java.util.UUID.randomUUID()}").apply { mkdirs() }
                 val apk = File(dir, "dxbi-tv-$safeVersion.apk")
                 if (apk.canonicalFile.parentFile != dir.canonicalFile) {
                     throw IllegalStateException("the update path is invalid")
@@ -1197,11 +1199,9 @@ object Updates {
                     throw IllegalStateException("the downloaded update failed signature verification")
                 }
                 if (fromPhoneSheet) Phone.updatePhase(Phase.Installing)
-                // Release before handing off to Android's installer so a synchronous failure or cancel can retry immediately.
-                releaseDownloadGuard()
+                // Hold the download guard until install() has finished streaming the verified APK into PackageInstaller.
                 install(activity, apk, safeVersion, fromPhoneSheet)
             } catch (e: Exception) {
-                releaseDownloadGuard()
                 logWarn("Update download failed: ${e.message ?: e.javaClass.simpleName}")
                 VeraCrashLog.record(activity, "update", "download", e.javaClass.simpleName, extractHttpCode(e.message))
                 if (fromPhoneSheet) {
@@ -1217,7 +1217,7 @@ object Updates {
                     }
                 }
             } finally {
-                releaseDownloadGuard()
+                downloading.set(false)
             }
         }
     }
@@ -1329,7 +1329,11 @@ object Updates {
 
     /** Hands the downloaded update to Android's installer (the phone app installs it itself where it can: its Phone.install) */
     private fun install(activity: MainActivity, apk: File, targetVersion: String, fromPhoneSheet: Boolean = false) {
-        if (Phone.install(activity, apk, targetVersion)) return
+        if (Phone.install(activity, apk, targetVersion)) {
+            // PackageInstaller now owns its staged copy; remove this download's temporary subdirectory.
+            runCatching { apk.parentFile?.deleteRecursively() }
+            return
+        }
         recordPendingUpdate(activity, sessionId = null, targetVersion = targetVersion)
         if (fromPhoneSheet) installTracker.step(InstallEvent.BeginExternal)
         val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.updates", apk)

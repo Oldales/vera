@@ -4,8 +4,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
-## Unreleased
+## 2.38.624
 
+- **Security hardening pass (all platforms, Sync & Catalog Workers):** Closed plugin DOM-XSS/CSS-injection sinks and hardened Watch Party replay/state/peer limits, TV2 cross-profile/account state isolation, and case-insensitive AniList kids filters. Added salted PBKDF2 parental PIN hashing (100k iterations, reading legacy hashes while keeping new/changed PINs PBKDF2) with persisted clock-clamped lockout, gated profile creation, `maxAge` switches, Watch Party follow, and Kids/locked routes across Android, iOS, TV, and Windows (`ViewerSafetySpec.lean`). Enforced server-side Share your setup consent (blocking unilateral one-time → ongoing promotion), member disconnect/leave, AI billing exclusions, loopback/SSRF filtering, per-owner key-history isolation, sync 500-row/overhead quotas, catalog query-plan index fixes, and per-IP daily Mood embedding caps. Hardened Android WebView origin/POST checks, 3-tier stream header scoping, download downgrade/SSRF guards, `TorrentEngine` auth/path/bounds, Keystore secret encryption, Desktop mpv/service/download/UNC isolation, and iOS Keychain migration, header/redirect guards, and fail-closed Kids UI.
 - **One Lumi at a time (Android phone and tablet):** When a second Lumi appears (Watch party, "Couldn't reach your
   addons", the update sheet), the earlier one fades out and comes back when the newer one goes. The Home header keeps
   Lumi's star, so the greeting doesn't move (`OneLumiSpec.lean`).

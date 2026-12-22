@@ -88,6 +88,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     async function reload(resetPage = true, requestedPage = null) {
       const seq = ++state.reqSeq;
+      const startSig = currentViewerSig();
       const targetPage = resetPage ? 1 : (requestedPage || state.page + 1);
       if (resetPage) {
         state.page = 1;
@@ -111,7 +112,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       try {
         let curPage = targetPage;
         let res = await fetchPage(curPage);
-        if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted) return;
+        if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted || currentViewerSig() !== startSig) return;
 
         let hops = 0;
         while (!res.error && !res.needsTmdb && res.items.length === 0 && res.hasMore && hops < MAX_EMPTY_PAGE_HOPS) {
@@ -119,7 +120,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           curPage += 1;
           failedPage = curPage;
           res = await fetchPage(curPage);
-          if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted) return;
+          if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted || currentViewerSig() !== startSig) return;
         }
 
         if (res.error) {
@@ -159,12 +160,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         state.total = Number.isFinite(res.total) ? res.total : state.items.length;
         state.hasMore = !!res.hasMore;
       } catch (err) {
-        if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted) return;
+        if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted || currentViewerSig() !== startSig) return;
         state.error = (err && err.message) || "Couldn't load titles.";
         state.hasMore = false;
         if (!resetPage) state.retryPage = failedPage;
       } finally {
-        if (seq === state.reqSeq && VERA_TV2.on() && state.mounted) {
+        if (seq === state.reqSeq && VERA_TV2.on() && state.mounted && currentViewerSig() === startSig) {
           state.loading = false;
           if (resetPage || state.error || !appendPageCards()) {
             render();
@@ -360,7 +361,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (typeof VERA_TV2.holdClearInside === "function") VERA_TV2.holdClearInside(state.root);
       state.root.innerHTML = `
         <div class="vera-tv2-dh">
-          <div class="t"><i style="background:${esc(color)}"></i><h1>${esc(heading)}</h1></div>
+          <div class="t"><i style="background:${/^#[0-9a-f]{3,8}$/i.test(String(color || "").trim()) ? esc(String(color).trim()) : "#9ad5ca"}"></i><h1>${esc(heading)}</h1></div>
           <div class="line">${esc(line)}</div>
           <div class="bar">
             ${availableTabs().length > 1 ? availableTabs().map((i) => `<button class="vera-tv2-btab${i === state.tab ? " sel" : ""}" data-k="dt-${i}" data-act="dtab" data-i="${i}" data-row="dbar">${TYPES[i]}</button>`).join("") : ""}
@@ -521,6 +522,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     }
 
     function resetForViewer(vSig) {
+      const prevSig = state.viewerSig;
+      const accountChanged = !!prevSig && String(prevSig).split("|")[0] !== String(vSig).split("|")[0];
       state.viewerSig = vSig;
       hideDwell();
       state.reqSeq += 1;
@@ -531,19 +534,28 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       state.loading = false;
       state.error = "";
       state.retryPage = 0;
+      if (accountChanged || isKidsViewer()) {
+        state.tmdbGenres = null;
+      }
       if (state.context && state.context.kind === "mood") {
         const moodId = state.context.mood && state.context.mood.id;
         const st = (typeof veraSearch !== "undefined" && veraSearch && typeof veraSearch.moodsState === "function") ? veraSearch.moodsState() : null;
         const allowedCustom = st && Array.isArray(st.custom) ? st.custom.some((m) => m && m.id === moodId && (!isKidsViewer() || m.kidsSafe)) : false;
         const builtins = (typeof veraMood !== "undefined" && veraMood && Array.isArray(veraMood.BUILTIN_MOODS)) ? veraMood.BUILTIN_MOODS : [];
         const allowedBuiltin = builtins.some((m) => m && m.id === moodId && (isKidsViewer() ? m.kidsSafe : !m.kidsOnly));
-        if (moodId && !allowedCustom && !allowedBuiltin) {
+        if (accountChanged || (moodId && !allowedCustom && !allowedBuiltin)) {
           state.context = null;
           state.filters = freshFilters();
           state.base = { tab: 0, sort: "popular", filters: freshFilters() };
           state.tab = 0;
           state.sort = "popular";
         }
+      } else if (accountChanged || isKidsViewer()) {
+        state.context = null;
+        state.filters = freshFilters();
+        state.base = { tab: 0, sort: "popular", filters: freshFilters() };
+        state.tab = 0;
+        state.sort = "popular";
       }
     }
 

@@ -93,6 +93,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function openItemHoldMenu(cardEl, item, releaseHold) {
       hideDwell();
       const openedViewerId = currentViewerId();
+      const getViewerSig = () => (VERA_TV2 && typeof VERA_TV2.viewerSig === "function" ? VERA_TV2.viewerSig() : currentViewerId());
+      const openedViewerSig = getViewerSig();
       const inList = !!item.inList;
       const watched = !!item.watched;
       const html = `
@@ -130,7 +132,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
                   res = await veraSearch.watched({ id: item.id, type: item.type, name: item.name }, nextWatched, openedViewerId);
                 }
               } catch (_) {}
-              if (currentViewerId() !== openedViewerId || !VERA_TV2.on() || !state.mounted) return;
+              if (currentViewerId() !== openedViewerId || getViewerSig() !== openedViewerSig || !VERA_TV2.on() || !state.mounted) return;
               if (res && res.direct) {
                 item.watched = nextWatched;
                 VERA_TV2.toast(item.watched ? "Marked as watched" : "Marked as not watched");
@@ -149,7 +151,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
                   res = await veraSearch.list({ id: item.id, type: item.type, name: item.name, poster: item.poster || null, posterShape: "poster" }, nextInList, openedViewerId);
                 }
               } catch (_) {}
-              if (currentViewerId() !== openedViewerId || !VERA_TV2.on() || !state.mounted) return;
+              if (currentViewerId() !== openedViewerId || getViewerSig() !== openedViewerSig || !VERA_TV2.on() || !state.mounted) return;
               if (!res || res.ok !== false) {
                 item.inList = nextInList;
                 VERA_TV2.toast(item.inList ? "Added to My List" : "Removed from My List");
@@ -158,7 +160,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               }
               render(cardEl.dataset.k);
             } else if (act === "hide") {
-              if (currentViewerId() !== openedViewerId) return;
+              if (currentViewerId() !== openedViewerId || getViewerSig() !== openedViewerSig) return;
               const idx = state.items.findIndex((x) => x.type === item.type && x.id === item.id);
               state.items = state.items.filter((x) => !(x.type === item.type && x.id === item.id));
               try {

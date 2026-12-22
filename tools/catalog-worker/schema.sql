@@ -20,6 +20,13 @@ CREATE TABLE IF NOT EXISTS vector_spend (
   day TEXT PRIMARY KEY,
   n INTEGER NOT NULL
 );
+-- Per-IP daily share of Mood embeddings (hashed IP), preventing one IP from exhausting VECTOR_DAILY_CAP.
+CREATE TABLE IF NOT EXISTS vector_ip_spend (
+  day TEXT NOT NULL,
+  ip_hash TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (day, ip_hash)
+);
 
 CREATE TABLE IF NOT EXISTS titles (
   pk INTEGER PRIMARY KEY,

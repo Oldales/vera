@@ -97,12 +97,14 @@ struct AccountView: View {
                     Button { veraWho = true } label: { Label("Who's Watching?", systemImage: "person.2.fill") }
                 }
                 Section {
-                    if stremio.viewer?.kids != true {
+                    if stremio.viewer?.kids == false {
                         NavigationLink { AddonsView() } label: { Label("Addons", systemImage: "puzzlepiece.extension.fill") }
+                    }
+                    if stremio.veraMayOpenDownloads {
                         NavigationLink { DownloadsView() } label: { Label("Downloads", systemImage: "arrow.down.circle.fill") }
                     }
                     NavigationLink { StatsView() } label: { Label("Your Stats", systemImage: "chart.bar.fill") }
-                    if stremio.viewer?.kids != true {
+                    if stremio.viewer?.kids == false {
                         NavigationLink { CustomiseHomeView() } label: { Label("Customise Home", systemImage: "square.stack.3d.up.fill") }
                         NavigationLink { DxbiSettingsView() } label: { Label("Vera Settings", systemImage: "slider.horizontal.3") }
                         NavigationLink { VeraSyncServerView() } label: { Label("Sync server", systemImage: "icloud") }
@@ -115,13 +117,13 @@ struct AccountView: View {
                 }
                 Section {
                     if stremio.account?.signedIn == true {
-                        if stremio.viewer?.kids != true {
+                        if stremio.viewer?.kids == false {
                             Button("Sign Out", role: .destructive) {
                                 stremio.signOut()
                                 dismiss()
                             }
                         }
-                    } else {
+                    } else if stremio.viewer?.kids == false {
                         Button("Sign In") {
                             stremio.guest = false
                             dismiss()
@@ -393,7 +395,7 @@ struct PlaybackSettingsView: View {
         @Bindable var stremio = stremio
         let settings = stremio.profileSettings
         List {
-            if stremio.viewer?.kids != true {
+            if stremio.viewer?.kids == false {
                 Section {
                     Picker("Play videos in", selection: $stremio.otherApp) {
                         Text("Vera").tag(String?.none)
@@ -407,7 +409,7 @@ struct PlaybackSettingsView: View {
                 LanguagePicker(title: "Audio", value: settings.string("audioLanguage")) { stremio.updateSettings(["audioLanguage": $0]) }
                 LanguagePicker(title: "Subtitles", value: settings.string("subtitlesLanguage")) { stremio.updateSettings(["subtitlesLanguage": $0]) }
             }
-            if stremio.viewer?.kids != true {
+            if stremio.viewer?.kids == false {
                 Section {
                     TextField("http://192.168.1.10:11470", text: $server)
                         .keyboardType(.URL)

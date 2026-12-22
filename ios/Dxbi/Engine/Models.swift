@@ -263,8 +263,17 @@ struct Details {
     var durationMs: Double
     /** Changes as addons answer with streams (the stream list is asked for again) */
     var streamsKey: String
+    /** Vera: why this title may not open for the viewer ("yes" not for them, "hidden" hidden by them, "pending" while
+     *  its rating is looked up), nil when it may (phone.veraTitle's "no", vera/phone/controls-bridge.js) */
+    var veraBlock: String?
+    /** The viewer it's blocked for */
+    var veraViewer: String
 
     init(_ o: JSON) {
+        let vera = o.object("vera")
+        // (an answer without a readable "block" isn't a yes: it waits like "pending")
+        veraBlock = vera.map { $0.text("block") ?? "pending" }.flatMap { $0 == "no" ? nil : $0 }
+        veraViewer = vera?.text("viewer") ?? ""
         let meta = o.object("meta")
         let selected = o.object("selected")
         let resume = o.object("resume")
@@ -413,7 +422,7 @@ struct Addon: Identifiable {
     }
 
     /** Where the addon lets you set it up (its own web page) */
-    var configureURL: URL? { URL(string: transportUrl.replacingOccurrences(of: "manifest.json", with: "configure")) }
+    var configureURL: URL? { NetGuard.webURL(transportUrl.replacingOccurrences(of: "manifest.json", with: "configure")) }
 }
 
 struct Score: Identifiable {

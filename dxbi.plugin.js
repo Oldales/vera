@@ -1879,7 +1879,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
   function artworkUrl(value) {
     try {
       const u = new URL(value);
-      return /^https?:$/.test(u.protocol) ? u.href.replace(/["'<>`]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`) : null;
+      return /^https?:$/.test(u.protocol) ? u.href.replace(/["'<>`\\();]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`) : null;
     } catch (_) { return null; }
   }
 
@@ -2670,17 +2670,17 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
         wide.className = "dx-wide-art";
         wide.dataset.key = wideKey;
         const target = wide;
-        const posterUrl = artworkUrl(info.poster);
-        const fallback = posterUrl ? `url('${posterUrl}')` : "none";
+        const posterUrl = safeCssUrl(artworkUrl(info.poster) || info.poster);
+        const fallback = posterUrl ? `url(${JSON.stringify(posterUrl)})` : "none";
         const useFallback = (meta) => {
           target.classList.add("is-fallback");
           target.innerHTML =
-            (posterUrl ? `<div class="dx-wide-blur" style="background-image:${fallback}"></div><img class="dx-wide-thumb" alt="" src="${esc(posterUrl)}">` : "") +
+            (posterUrl ? `<div class="dx-wide-blur" style="${esc(`background-image:${fallback}`)}"></div><img class="dx-wide-thumb" alt="" src="${esc(posterUrl)}">` : "") +
             `<div class="dx-wide-name">${esc(meta?.name || info.title)}</div>`;
         };
         const paint = (meta) => {
           if (generation !== metadataSource.generation) return;
-          const bg = artFor(meta, info.id, "background");
+          const bg = safeCssUrl(artFor(meta, info.id, "background"));
           const logoUrl = artFor(meta, info.id, "logo");
           if (!bg) { useFallback(meta); return; }
           preload(bg).then((ok) => {
@@ -2688,7 +2688,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
             if (!ok) { useFallback(meta); return; }
             target.classList.remove("is-fallback");
             const title = meta?.name || info.title;
-            target.style.backgroundImage = `url('${bg}')`;
+            target.style.backgroundImage = `url(${JSON.stringify(bg)})`;
             target.innerHTML = logoUrl ? `<img class="dx-wide-logo" alt="" src="${esc(logoUrl)}">` : `<div class="dx-wide-name">${esc(title)}</div>`;
             target.querySelector(".dx-wide-logo")?.addEventListener("error", (ev) => {
               ev.target.replaceWith(Object.assign(document.createElement("div"), { className: "dx-wide-name", textContent: title }));
@@ -3069,9 +3069,11 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       const name = meta.name || info.title;
       const href = info.href.replace(/^#/, "");
       const playHref = info.type === "movie" ? `/detail/movie/${info.id}/${info.id}` : href;
-      const bg = artFor(meta, info.id, "background");
+      const bg = safeCssUrl(artFor(meta, info.id, "background"));
       const logoUrl = artFor(meta, info.id, "logo");
-      const media = [bg && `url('${bg}')`, info.poster && `url('${info.poster}')`].filter(Boolean).join(", ") || "none";
+      const safePoster = safeCssUrl(artworkUrl(info.poster) || info.poster);
+      const media = [bg, safePoster].filter(Boolean).map((u) => `url(${JSON.stringify(u)})`).join(", ") || "none";
+      const mediaStyle = esc(`background-image:${media}`);
       const score = scoreOf(meta);
       const length = info.type === "series"
         ? (meta.seasons ? `${meta.seasons} Season${meta.seasons > 1 ? "s" : ""}` : "")
@@ -3084,10 +3086,10 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
         `<span class="dx-hd">HD</span>`,
       ].join("");
       const genres = (meta.genres || []).slice(0, 3);
-      return `<div class="dx-preview-aura" style="background-image:${media}"></div>
+      return `<div class="dx-preview-aura" style="${mediaStyle}"></div>
       <div class="dx-preview-inner">
         <div class="dx-preview-ghost"></div>
-        <div class="dx-preview-media" data-href="${esc(href)}" style="background-image:${media}">
+        <div class="dx-preview-media" data-href="${esc(href)}" style="${mediaStyle}">
           ${logoUrl ? `<img alt="" src="${esc(logoUrl)}">` : ""}
           <div class="dx-preview-name">${esc(name)}</div>
         </div>
@@ -3185,7 +3187,8 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       const ghost = el.querySelector(".dx-preview-ghost");
       if (ghost) {
         const wideArt = card.querySelector(".dx-wide-art");
-        const art = (wideArt && wideArt.style.backgroundImage) || (info.poster ? `url("${info.poster}")` : "none");
+        const ghostPoster = safeCssUrl(artworkUrl(info.poster) || info.poster);
+        const art = (wideArt && wideArt.style.backgroundImage) || (ghostPoster ? `url(${JSON.stringify(ghostPoster)})` : "none");
         Object.assign(ghost.style, { left: Math.round(rect.left - left) + "px", top: Math.round(rect.top - top) + "px", width: Math.round(rect.width) + "px", height: Math.round(rect.height) + "px", backgroundImage: art });
       }
       if (inner) inner.style.clipPath = from;
@@ -4905,6 +4908,13 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       if (!url) {
         playerToast("Couldn't get this stream's address");
         return;
+      }
+      if (typeof window.__veraCanPlayExternal === "function") {
+        const ok = await window.__veraCanPlayExternal({ url, hash: location.hash }).catch(() => false);
+        if (ok !== true && ok !== "allow") {
+          playerToast("External player isn't allowed for this profile or title");
+          return;
+        }
       }
       // Pause here first so Stremio keeps your place, then let the other player take over
       this.root()?.querySelector("video")?.pause();
@@ -12877,13 +12887,10 @@ const partyRules = {
         if (this.isRemoved(msg.from)) return;
         const now = Date.now();
         if (!Number.isSafeInteger(msg.n) || msg.n < 1) return;
-        if (msg.v === 1) {
-          if (typeof msg.sid !== "string" || !msg.sid || msg.sid.length > 64) return;
-          if (typeof msg.ts !== "number" || !Number.isFinite(msg.ts)) return;
-        }
-        if (msg.ts !== undefined && (typeof msg.ts !== "number" || !Number.isFinite(msg.ts) || Math.abs(now - msg.ts) > 120000)) return;
-        if (msg.sid !== undefined && (typeof msg.sid !== "string" || !msg.sid || msg.sid.length > 64)) return;
-        const sid = typeof msg.sid === "string" ? msg.sid : "";
+        if (msg.v !== 1) return;
+        if (typeof msg.sid !== "string" || !msg.sid || msg.sid.length > 64) return;
+        if (typeof msg.ts !== "number" || !Number.isFinite(msg.ts) || Math.abs(now - msg.ts) > 120000) return;
+        const sid = msg.sid;
         const sessionKey = `${msg.from}:${sid}`;
         const prev = this.peerSeq.get(sessionKey);
         if (prev && msg.n <= prev.maxSeq) return;
@@ -12914,14 +12921,17 @@ const partyRules = {
         try {
           if (typeof msg.signed !== "string" || typeof msg.pub !== "string" || typeof msg.sig !== "string" || msg.pub.length > 200) return null;
           let who = this.known.get(msg.pub);
-          if (!who) {
+          if (who) {
+            this.known.delete(msg.pub);
+            this.known.set(msg.pub, who);
+          } else {
             const raw = fromB64(msg.pub);
             who = {
               key: await crypto.subtle.importKey("raw", raw, ECDSA, false, ["verify"]),
               id: await idOf(raw),
               owner: (await codeOf(raw)) === this.code,
             };
-            if (this.known.size > 300) this.known.clear();
+            if (this.known.size >= 300) this.known.delete(this.known.keys().next().value);
             this.known.set(msg.pub, who);
           }
           if (!await crypto.subtle.verify(SIGNING, who.key, fromB64(msg.sig), enc.encode(msg.signed))) return null;
@@ -13020,8 +13030,9 @@ const partyRules = {
         let p = this.peers.get(msg.from);
         const fresh = !p;
         if (!p) {
+          if (this.peers.size >= 64) return { p: null, fresh: false };
           const firstSeen = Math.max(now, this.startedAt || 0);
-          p = { id: msg.from, name: "", firstSeen, joinedAt: firstSeen, creator: false, status: {}, lastSeen: 0 };
+          p = { id: msg.from, name: "", firstSeen, joinedAt: firstSeen, creator: false, status: {}, lastSeen: 0, lastPong: 0 };
           this.peers.set(msg.from, p);
         }
         p.name = String(msg.name || "Friend").slice(0, 24);
@@ -13032,7 +13043,10 @@ const partyRules = {
           p.joinedAt = Math.max(floor, Math.min(msg.joinedAt, now));
         }
         if (this.owned) p.creator = msg.owner === true;
-        else if (typeof msg.creator === "boolean") p.creator = msg.creator;
+        else if (typeof msg.creator === "boolean") {
+          if (!msg.creator) p.creator = false;
+          else if (!this.creator && ![...this.peers.values()].some((x) => x.id !== msg.from && x.creator)) p.creator = true;
+        }
         return { p, fresh };
       },
 
@@ -13047,6 +13061,7 @@ const partyRules = {
           return;
         }
         const { p, fresh } = this.peer(msg);
+        if (!p) return;
         if (fresh && msg.type !== "hello") ui.render();
 
         switch (msg.type) {
@@ -13090,9 +13105,14 @@ const partyRules = {
           case "state":
             if (this.mayControl(msg.from)) this.acceptState(msg.state, p);
             break;
-          case "ping":
-            if (msg.to === this.me) this.send({ type: "pong", to: msg.from, id: msg.id, t0: msg.t0, th: this.hostNow() });
+          case "ping": {
+            const now = Date.now();
+            if (msg.to === this.me && now - (p.lastPong || 0) >= 1000) {
+              p.lastPong = now;
+              this.send({ type: "pong", to: msg.from, id: msg.id, t0: msg.t0, th: this.hostNow() });
+            }
             break;
+          }
           case "pong":
             if (msg.to === this.me) this.clockSample(msg);
             break;
@@ -13152,6 +13172,7 @@ const partyRules = {
       },
 
       clockSample(msg) {
+        if (typeof msg.t0 !== "number" || !Number.isFinite(msg.t0) || typeof msg.th !== "number" || !Number.isFinite(msg.th)) return;
         const now = Date.now();
         const rtt = now - msg.t0;
         if (rtt < 0 || rtt > 10000 || msg.from !== this.hostId()) return;
@@ -13206,8 +13227,10 @@ const partyRules = {
         return !!(this.state && this.state.media && local.videoId() && local.videoId() === this.state.media.videoId);
       },
 
-      validState(s) {
-        if (!s || typeof s !== "object" || !Number.isFinite(s.rev) || typeof s.by !== "string" || !s.by || s.by.length > 64 ||
+      validState(s, fromId = null) {
+        const curRev = this.state && Number.isSafeInteger(this.state.rev) ? this.state.rev : 0;
+        if (!s || typeof s !== "object" || !Number.isSafeInteger(s.rev) || s.rev < 0 || s.rev > curRev + 1000 ||
+          typeof s.by !== "string" || !s.by || s.by.length > 64 || (fromId && s.by !== fromId) ||
           !Number.isFinite(s.at) || !Number.isFinite(s.t) || typeof s.playing !== "boolean") return false;
         if (s.waitFor != null && (!Array.isArray(s.waitFor) || s.waitFor.length > 32 || !s.waitFor.every((w) => typeof w === "string" && w.length <= 64))) return false;
         const m = s.media;
@@ -13226,12 +13249,27 @@ const partyRules = {
       },
 
       acceptState(s, from) {
-        if (!this.validState(s) || !this.newer(s, this.state)) return;
+        const expectBy = from && from.id !== this.hostId() ? from.id : null;
+        if (!this.validState(s, expectBy) || !this.newer(s, this.state)) return;
         const prev = this.state;
-        this.state = s;
-        this.describe(s, prev, from);
+        const kidsRestricted = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked;
+        const stored = kidsRestricted
+          ? { ...s, media: { ...s.media, title: "Party video", poster: null } }
+          : s;
+        this.state = stored;
+        this.describe(stored, prev, from);
         const mediaChanged = !prev || !prev.media || prev.media.videoId !== s.media.videoId;
         if (mediaChanged) this.follow(s.media, { host: this.isHost(), followOn: !!settings.partyFollow });
+        if (kidsRestricted && s.media && typeof restrict.decide === "function") {
+          const expectedRev = s.rev;
+          const expectedVid = s.media.videoId;
+          Promise.resolve(restrict.decide(s.media.type, s.media.metaId)).then((ok) => {
+            if (ok && this.state && this.state.rev === expectedRev && this.state.media && this.state.media.videoId === expectedVid) {
+              this.state = { ...this.state, media: s.media };
+              ui.render();
+            }
+          }).catch(() => {});
+        }
         ui.render();
       },
 
@@ -13527,6 +13565,13 @@ const partyRules = {
       // and a lookup that found nothing closed the player and left the viewer on the title page
       async follow(media, { host = false, followOn = true } = {}) {
         if (!media) return;
+        if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) {
+          const allowed = await restrict.decide(media.type, media.metaId).catch(() => false);
+          if (!allowed) {
+            ui.toast(`${media.title || "That title"} isn't allowed on this Kids profile`);
+            return;
+          }
+        }
         const here = local.hereVideoId();
         const plan = partyRules.followPlan({ host, followOn, here, playerOpen: IN_TV && here !== null, target: media.videoId });
         if (plan === "stay") {
@@ -13615,6 +13660,10 @@ const partyRules = {
     // (REV 132) replace: the detail page takes the place of the page open now (Play Next's player) in history,
     // so Back from the next episode doesn't open the last one again; popstate as navigate() sends it.
     async function findStream(media, stillWanted, { replace = false, timeoutMs = 25000 } = {}) {
+      if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) {
+        const kidsOk = await restrict.decide(media.type, media.metaId).catch(() => false);
+        if (!kidsOk) return null;
+      }
       const detail = `/detail/${encodeURIComponent(media.type)}/${encodeURIComponent(media.metaId)}/${encodeURIComponent(media.videoId)}`;
       if (!replace) navigate(detail);
       else if (location.hash !== "#" + detail) {
@@ -15353,9 +15402,13 @@ const partyRules = {
       // Stops only the vlc:// navigation: Stremio's own click handler still notes the stream as opened
       e.preventDefault();
       const type = href.slice(0, href.indexOf(":"));
-      externalDefault.installed(type).then((which) => {
-        if (which) window.StremioEnhancedAPI.launchExternalPlayer(which, url, externalDefault.customPath(which)).catch(() => { /* Enhanced shows its own error */ });
-        else externalDefault.missing(type);
+      externalDefault.installed(type).then(async (which) => {
+        if (!which) { externalDefault.missing(type); return; }
+        if (typeof window.__veraCanPlayExternal === "function") {
+          const ok = await window.__veraCanPlayExternal({ url, hash: location.hash }).catch(() => false);
+          if (ok !== true && ok !== "allow") return;
+        }
+        window.StremioEnhancedAPI.launchExternalPlayer(which, url, externalDefault.customPath(which)).catch(() => { /* Enhanced shows its own error */ });
       });
     },
 
@@ -15379,6 +15432,10 @@ const partyRules = {
             if (!url) await new Promise((r) => setTimeout(r, 250));
           }
           if (!url || location.hash !== key) return;
+          if (typeof window.__veraCanPlayExternal === "function") {
+            const ok = await window.__veraCanPlayExternal({ url, hash: key }).catch(() => false);
+            if (ok !== true && ok !== "allow") return;
+          }
           document.querySelector('[class*="player-container"] video')?.pause();
           history.back();
           const result = await window.StremioEnhancedAPI.launchExternalPlayer(which, url, this.customPath(which)).catch(() => null);
@@ -16852,7 +16909,7 @@ const partyRules = {
   // device, so a title Mum watched on the TV landed in the first viewer's Continue Watching on the
   // computer. With two or more viewers, the viewers and what's theirs follow the account through
   // tools/profile-sync (way of working from Nathflix, by Lavagnou). The session key goes to that Worker
-  // only, which checks it with Stremio and never keeps it. The parental PIN stays on each device.
+  // only, which checks it with Stremio and never keeps it. The parental PIN hash syncs across devices.
   // ---------------------------------------------------------------------------
 
   // Vera: build-time default sync endpoint (injected via vera/build-bundles.mjs from VERA_SYNC_ENDPOINT;
@@ -17707,9 +17764,11 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       const bMap = new Map((Array.isArray(b.custom) ? b.custom : []).filter(moodId).map((x) => [x.id, x]));
       const mMap = new Map((Array.isArray(m.custom) ? m.custom : []).filter(moodId).map((x) => [x.id, x]));
       const tMap = new Map((Array.isArray(t.custom) ? t.custom : []).filter(moodId).map((x) => [x.id, x]));
+      const cleanHex = (v, fb = "#9ad5ca") => (typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v.trim()) ? v.trim() : fb);
       const mergedCustom = this.list(b.custom, m.custom, t.custom, theirsNewer, moodId).map((item) => {
         if (!item || !item.id) return item;
         const mi = mMap.get(item.id), ti = tMap.get(item.id), bi = bMap.get(item.id);
+        let picked = item;
         if (mi && ti) {
           const mChanged = !bi || !this.same(bi, mi);
           const tChanged = !bi || !this.same(bi, ti);
@@ -17721,10 +17780,16 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
             };
             const mu = validTs(mi.updatedAt);
             const tu = validTs(ti.updatedAt);
-            if (mu > 0 && tu > 0 && mu !== tu) return tu > mu ? ti : mi;
+            if (mu > 0 && tu > 0 && mu !== tu) picked = tu > mu ? ti : mi;
           }
         }
-        return item;
+        if (picked && typeof picked === "object" && (("color" in picked) || ("light" in picked))) {
+          const next = { ...picked };
+          if ("color" in next) next.color = cleanHex(next.color, "#9ad5ca");
+          if ("light" in next) next.light = cleanHex(next.light, next.color || "#9ad5ca");
+          return next;
+        }
+        return picked;
       }).slice(0, 12);
       return {
         ...(theirsNewer ? { ...m, ...t } : { ...t, ...m }),
@@ -19065,6 +19130,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     // ViewerSafetySpec away_current_forces_picker)
     lockedNow() {
       if (this.held()) return true;
+      if (typeof veraStremio !== "undefined" && veraStremio.needsPin()) return true;
       const c = this.current();
       return (this.pinLocked(c) || this.stremioLockedAway(c)) && !(this.opened === c.id && this.openedEpoch === this.epochNow());
     },
@@ -20358,11 +20424,11 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
           <h1>Who's watching?</h1>
           <div class="dxe-who-grid">
             ${tiles}
-            ${(typeof veraStremio !== "undefined" && veraStremio.on() ? veraStremio.adminNow() && v.list.length < veraStremio.max : v.list.length < 8) ? `<button class="dxe-who-tile" data-add><span class="dxe-who-avatar is-add">${ICONS.plus}</span><span class="dxe-who-name">Add viewer</span></button>` : ""}
+            ${!viewers.lockedNow() && !(restrict.kidsAge() && !restrict.unlocked) && (typeof veraStremio !== "undefined" && veraStremio.on() ? veraStremio.adminNow() && v.list.length < veraStremio.max : v.list.length < 8) ? `<button class="dxe-who-tile" data-add><span class="dxe-who-avatar is-add">${ICONS.plus}</span><span class="dxe-who-name">Add viewer</span></button>` : ""}
           </div>
           <div class="dxe-who-actions">
-            ${!restrict.kidsAge() ? `<button class="dxe-who-btn" data-sync-server>Sync server</button>` : ""}
-            ${!restrict.kidsAge() ? `<button class="dxe-who-btn" data-sync-vault>Encrypted API-key sync</button>` : ""}
+            ${!restrict.kidsAge() && !viewers.lockedNow() ? `<button class="dxe-who-btn" data-sync-server>Sync server</button>` : ""}
+            ${!restrict.kidsAge() && !viewers.lockedNow() ? `<button class="dxe-who-btn" data-sync-vault>Encrypted API-key sync</button>` : ""}
             ${!(typeof veraStremio !== "undefined" && veraStremio.on()) || veraStremio.adminNow() ? `<button class="dxe-who-btn" data-manage>${this.managing ? "Done" : "Manage viewers"}</button>` : ""}
             ${this.managing ? `<button class="dxe-who-btn" data-pin>${parentPin.isSet() ? "Change parental PIN" : "Set parental PIN"}</button>` : ""}
             ${viewers.lockedNow() && !this.managing ? `<button class="dxe-who-btn" data-vera-signout>Sign out</button>` : ""}
@@ -20644,8 +20710,8 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         this.render();
         return;
       }
-      if (e.target.closest("[data-sync-server]")) { await veraSyncServerPrompt(); return; }
-      if (e.target.closest("[data-sync-vault]")) { await veraSyncVaultPrompt(); return; }
+      if (e.target.closest("[data-sync-server]")) { if (restrict.kidsAge() || viewers.lockedNow()) return; await veraSyncServerPrompt(); return; }
+      if (e.target.closest("[data-sync-vault]")) { if (restrict.kidsAge() || viewers.lockedNow()) return; await veraSyncVaultPrompt(); return; }
       // Vera (REV 195): the way on for a locked profile whose PIN can't be checked here: signing in again (the main
       // profile then opens: viewers.proven). The picker stays until the account is gone.
       if (e.target.closest("[data-vera-signout]")) {
@@ -20666,13 +20732,24 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         // Vera (REV 195): and while the profile in use is still locked (it isn't managed open)
         const veraLockedNow = !this.managing && viewers.lockedNow();
         if (!this.managing && !parentPin.isSet() && (veraLockedNow || viewers.list().list.some((x) => viewers.pinLocked(x)))) { await window.StremioEnhancedAPI?.showAlert?.("warning", "Locked", veraLockedNow ? "Open a profile first: managing viewers needs the parental PIN, and this device hasn't one." : "A profile is locked, and this device hasn't the parental PIN yet. Try again in a moment.", ["OK"]); return; }
-        if (!this.managing && (veraLockedNow || viewers.anyKids() || viewers.list().list.some((x) => viewers.pinLocked(x))) && !(await parentPin.check("Managing viewers needs the parental PIN."))) return;
+        if (!this.managing && (veraLockedNow || parentPin.isSet() || viewers.anyKids() || viewers.list().list.some((x) => viewers.pinLocked(x))) && !(await parentPin.check("Managing viewers needs the parental PIN."))) return;
         this.managing = !this.managing;
         this.confirming = null;
         this.render();
         return;
       }
       if (e.target.closest("[data-add]")) {
+        if (viewers.lockedNow()) {
+          await window.StremioEnhancedAPI?.showAlert?.("warning", "Locked", "Open a profile first before adding a viewer.", ["OK"]);
+          return;
+        }
+        if ((restrict.kidsAge() && !restrict.unlocked) || (parentPin.isSet() && viewers.anyKids())) {
+          if (!parentPin.isSet() && restrict.kidsAge() && !restrict.unlocked) {
+            await window.StremioEnhancedAPI?.showAlert?.("warning", "Not allowed", "Adding viewers isn't available on a kids profile.", ["OK"]);
+            return;
+          }
+          if (!(await parentPin.check("Adding a viewer needs the parental PIN."))) return;
+        }
         if (typeof veraStremio !== "undefined" && veraStremio.on() && !veraStremio.adminNow()) {
           await window.StremioEnhancedAPI?.showAlert?.("warning", "Not allowed", "Only the main profile can add profiles, as in Stremio.", ["OK"]);
           return;
@@ -20703,7 +20780,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         const from = viewers.current();
         const veraTarget = viewers.list().list.find((x) => x.id === tile.dataset.viewer);
         let veraChecked = false;
-        if (from.kids && tile.dataset.viewer !== from.id && parentPin.isSet() && !(typeof veraStremio !== "undefined" && veraStremio.on() && veraTarget && veraTarget.stremioPin === "1")) {
+        if ((from.kids || Number(from.maxAge) > 0) && tile.dataset.viewer !== from.id && parentPin.isSet() && !(typeof veraStremio !== "undefined" && veraStremio.on() && veraTarget && veraTarget.stremioPin === "1")) {
           if (!(await parentPin.check(`Switching away from ${from.name} needs the parental PIN.`))) return;
           veraChecked = true;
         }
@@ -21146,6 +21223,10 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       const still = this.titleOnScreen();
       if (!still || still.key !== t.key) return;
       if (ok) { if (block) block.remove(); return; }
+      if (route === "player") {
+        document.querySelectorAll("#app video").forEach((v) => { try { v.pause(); } catch (_) { /* gone */ } });
+        try { window.__dxbiMpv?.command?.("stop"); } catch (_) { /* no mpv */ }
+      }
       if (block && block.dataset.key === t.key) return;
       if (block) block.remove();
       this.showBlock(t);
@@ -21154,6 +21235,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     showBlock(t) {
       ensureExtrasStyle();
       document.querySelectorAll("#app video").forEach((v) => { try { v.pause(); } catch (_) { /* gone */ } });
+      try { window.__dxbiMpv?.command?.("stop"); } catch (_) { /* no mpv */ }
       const el = document.createElement("div");
       el.className = "dxe-kids-block";
       el.dataset.key = t.key;
@@ -21261,9 +21343,147 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
   // The parental PIN: set in Who's watching → Manage viewers. Asked for to leave a kids profile, to
   // manage viewers, and to open Settings or Addons from a kids profile. (Kept as a hash.)
   const parentPin = {
-    async hash(pin) {
+    PBKDF2_ITERS: 100000,
+    LOCKOUT_KEY: "dxbi.pinLockout",
+    _fails: 0,
+    _lockedUntil: 0,
+    ctEqual(a, b) {
+      if (typeof a !== "string" || typeof b !== "string") return false;
+      const len = Math.max(a.length, b.length);
+      let diff = a.length ^ b.length;
+      for (let i = 0; i < len; i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+      return diff === 0;
+    },
+    _loadLockout() {
+      try {
+        const maxWait = 30000 * Math.pow(2, 5);
+        const now = Date.now();
+        let clamped = false;
+        if (this._lockedUntil > now + maxWait) {
+          this._lockedUntil = now + maxWait;
+          clamped = true;
+        }
+        if (typeof localStorage === "undefined") return;
+        const raw = localStorage.getItem(this.LOCKOUT_KEY);
+        if (!raw) return;
+        const saved = JSON.parse(raw);
+        if (saved && typeof saved === "object") {
+          const fails = Number(saved.fails);
+          const until = Number(saved.until);
+          if (Number.isFinite(fails)) {
+            const boundedFails = Math.min(Math.max(0, Math.floor(fails)), 10);
+            if (boundedFails !== fails) clamped = true;
+            if (boundedFails > this._fails) this._fails = boundedFails;
+          }
+          if (Number.isFinite(until)) {
+            const boundedUntil = Math.min(until, now + maxWait);
+            if (boundedUntil !== until) clamped = true;
+            if (boundedUntil > this._lockedUntil) this._lockedUntil = boundedUntil;
+          }
+          if (clamped) this._saveLockout();
+        }
+      } catch (_) {}
+    },
+    _saveLockout() {
+      try {
+        if (typeof localStorage === "undefined") return;
+        if (this._fails > 0 || this._lockedUntil > Date.now()) {
+          localStorage.setItem(this.LOCKOUT_KEY, JSON.stringify({ fails: this._fails, until: this._lockedUntil }));
+        } else {
+          localStorage.removeItem(this.LOCKOUT_KEY);
+        }
+      } catch (_) {}
+    },
+    lockoutRemaining() {
+      this._loadLockout();
+      const maxWait = 30000 * Math.pow(2, 5);
+      const now = Date.now();
+      if (this._lockedUntil > now + maxWait) {
+        this._lockedUntil = now + maxWait;
+        this._saveLockout();
+      }
+      const left = this._lockedUntil - now;
+      return left > 0 ? left : 0;
+    },
+    recordFail() {
+      this._loadLockout();
+      this._fails = (this._fails || 0) + 1;
+      if (this._fails >= 5) {
+        const wait = 30000 * Math.pow(2, Math.min(this._fails - 5, 5));
+        this._lockedUntil = Date.now() + wait;
+      }
+      this._saveLockout();
+    },
+    resetLockout() {
+      this._fails = 0;
+      this._lockedUntil = 0;
+      this._saveLockout();
+    },
+    async legacyHash(pin) {
       const data = new TextEncoder().encode("dxbi-pin:" + pin);
       return [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    },
+    async _pbkdf2(pin, saltHex, iterations = 100000) {
+      const enc = new TextEncoder();
+      let saltBytes;
+      if (typeof saltHex === "string" && /^[0-9a-f]{16,64}$/i.test(saltHex) && saltHex.length % 2 === 0) {
+        saltBytes = new Uint8Array(saltHex.length / 2);
+        for (let i = 0; i < saltBytes.length; i++) saltBytes[i] = parseInt(saltHex.slice(i * 2, i * 2 + 2), 16);
+      } else {
+        saltBytes = new Uint8Array(16);
+        crypto.getRandomValues(saltBytes);
+      }
+      const hexSalt = [...saltBytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const iters = Number.isInteger(iterations) && iterations >= 10000 && iterations <= 1000000 ? iterations : this.PBKDF2_ITERS;
+      const key = await crypto.subtle.importKey("raw", enc.encode(String(pin)), "PBKDF2", false, ["deriveBits"]);
+      const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: saltBytes, iterations: iters, hash: "SHA-256" }, key, 256);
+      const dk = [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      return `pbkdf2$${iters}$${hexSalt}$${dk}`;
+    },
+    async hash(pin, saltHex, iterations) {
+      return this._pbkdf2(pin, saltHex, iterations);
+    },
+    // Phase-1 rollout: read both pbkdf2$ and legacy SHA-256 without silently overwriting synced legacy hashes
+    // until older devices on the same account have updated (upgrade=true can be enabled in a later release).
+    async verify(pin, saved, { upgrade = false } = {}) {
+      if (!saved) return { ok: true };
+      const retryAfterMs = this.lockoutRemaining();
+      if (retryAfterMs > 0) return { ok: false, locked: true, retryAfterMs };
+      const clean = String(pin == null ? "" : pin).replace(/\s/g, "");
+      if (!clean) return { ok: false };
+      const at = this.mark();
+      const s = String(saved);
+      let ok = false;
+      let isLegacy = false;
+      if (s.startsWith("pbkdf2$")) {
+        const parts = s.split("$");
+        if (parts.length === 4) {
+          const iters = Number(parts[1]);
+          const salt = parts[2];
+          const computed = await this.hash(clean, salt, iters);
+          ok = this.ctEqual(computed, s);
+        }
+      } else {
+        isLegacy = true;
+        // Support test mocks overriding parentPin.hash as well as real legacy SHA-256 hashes.
+        const isDefault = typeof this.hash === "function" && this.hash.toString().includes("_pbkdf2");
+        const computed = isDefault ? await this.legacyHash(clean) : await this.hash(clean);
+        ok = this.ctEqual(computed, s);
+      }
+      if (!this.still(at) || store.get("parentPin", null) !== saved) return { ok: false, changed: true };
+      if (ok) {
+        this.resetLockout();
+        if (isLegacy && upgrade && typeof this.hash === "function" && this.hash.toString().includes("_pbkdf2")) {
+          try {
+            const upgraded = await this._pbkdf2(clean);
+            if (this.still(at) && store.get("parentPin", null) === saved) store.set("parentPin", upgraded);
+          } catch (_) { /* keep legacy hash if WebCrypto PBKDF2 unavailable */ }
+        }
+        return { ok: true };
+      }
+      this.recordFail();
+      const wait = this.lockoutRemaining();
+      return { ok: false, ...(wait > 0 ? { locked: true, retryAfterMs: wait } : {}) };
     },
     isSet() {
       return !!store.get("parentPin", null);
@@ -21278,6 +21498,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     // every "Ask for the PIN" lock off first, so no lock is left that no PIN opens (Desktop and TV left them, and then
     // choosing or editing that viewer was refused on every device)
     put(hash) {
+      this.resetLockout();
       if (!hash || !this.isSet()) {
         const v = viewers.list();
         let dropped = 0;
@@ -21344,6 +21565,11 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     async check(why) {
       const saved = store.get("parentPin", null);
       if (!saved) return true;
+      const waitNow = this.lockoutRemaining();
+      if (waitNow > 0) {
+        await window.StremioEnhancedAPI?.showAlert?.("warning", "Too many tries", `Wait ${Math.ceil(waitNow / 1000)} seconds before trying the PIN again.`, ["OK"]);
+        return false;
+      }
       const startGen = typeof sharedSettings !== "undefined" && sharedSettings ? sharedSettings.generation : 0;
       const startViewer = (typeof viewers !== "undefined" && viewers && typeof viewers.current === "function" && viewers.current())
         ? viewers.current().id : "";
@@ -21352,15 +21578,17 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       if (typeof prompt !== "function") return false;
       const pin = await prompt("dxbi-viewer", "Parental PIN", why || "Enter the parental PIN.", "");
       if (pin == null) return false;
-      const entered = await this.hash(String(pin).replace(/\s/g, ""));
+      const res = await this.verify(pin, saved);
       const curGen = typeof sharedSettings !== "undefined" && sharedSettings ? sharedSettings.generation : 0;
       const curViewer = (typeof viewers !== "undefined" && viewers && typeof viewers.current === "function" && viewers.current())
         ? viewers.current().id : "";
       if (curGen !== startGen || (startViewer && curViewer && curViewer !== startViewer) || !this.still(at)) return false;
-      const current = store.get("parentPin", null);
-      if (current !== saved) return false;
-      if (entered === current) return true;
-      await window.StremioEnhancedAPI.showAlert?.("warning", "Wrong PIN", "That isn't the parental PIN.", ["OK"]);
+      if (res.ok) return true;
+      if (res.locked) {
+        await window.StremioEnhancedAPI.showAlert?.("warning", "Too many tries", `Wait ${Math.ceil((res.retryAfterMs || 30000) / 1000)} seconds before trying the PIN again.`, ["OK"]);
+      } else {
+        await window.StremioEnhancedAPI.showAlert?.("warning", "Wrong PIN", "That isn't the parental PIN.", ["OK"]);
+      }
       return false;
     },
     } : {}),
@@ -21374,7 +21602,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
   // ---------------------------------------------------------------------------
 
   // (Vera: never to dx.bi's report relay; vera/sync/log-client.js sends them)
-  const VERA_LOG_VERSION = "2.38.623";
+  const VERA_LOG_VERSION = "2.38.624";
 /* VERA:BEGIN vera/sync/log-redact.js */
 // Shared by the page and Worker. Redact before shortening any diagnostic.
 const VERA_LOG_SECRET_FIELD = /(?:authorization|cookie|key|token|secret|password|passphrase|passwd|credentials?|config)$|^(?:pass|pwd|pw)$/i;
@@ -21417,6 +21645,8 @@ const VERA_LOG_RE_B64_TOKEN = /(?<![\w+/-])[A-Za-z\d_+/-]{6,}={0,2}(?![\w+/-])/g
 const VERA_LOG_RE_REDACTED_TAG = /\[(?:key|link|magnet)\]/;
 const VERA_LOG_RE_ESCAPES = /[\\&%]/;
 const VERA_LOG_RE_CTRL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+const VERA_LOG_RE_FORMAT = /\p{Cf}+/gu;
+const VERA_LOG_RE_OS_USER = /((?:[A-Za-z]:\\Users\\|\/(?:Users|home)\/))[^\\/\s"'<>]+/g;
 
 function veraLogUnescape(text) {
   let s = text;
@@ -21627,8 +21857,9 @@ function veraLogHexDecode(token, bytes, known, depth) {
   return decoded === null ? token : veraLogEncodedSecret(token, decoded, known, depth);
 }
 function veraLogRedactCore(raw, known, depth) {
-  // (full-width and other compatibility forms folded first: bob＠gmail．com is an address, round 6 review)
-  const normalized = VERA_LOG_RE_NON_ASCII.test(raw) ? raw.normalize("NFKC") : raw;
+  // Strip invisible Unicode format/zero-width chars before matching so bob\u200b@gmail.com or split secrets cannot evade redaction.
+  const stripped = VERA_LOG_RE_NON_ASCII.test(raw) ? raw.replace(VERA_LOG_RE_FORMAT, "").normalize("NFKC") : raw;
+  const normalized = stripped;
   let text = veraLogDropWritten(normalized, known);
   const beforeDecode = text;
   if (depth > 0 && text.length >= 6) {
@@ -21663,6 +21894,9 @@ function veraLogRedactCore(raw, known, depth) {
   if (text !== beforeDecode || beforeDecode !== normalized) text = veraLogDropWritten(text, known);
   // (any script: viewer@exämple.test is an address too, REV 65 review)
   if (text.includes("@")) text = text.replace(VERA_LOG_RE_EMAIL, "[email]");
+  if (text.includes("Users\\") || text.includes("/Users/") || text.includes("/home/")) {
+    text = text.replace(VERA_LOG_RE_OS_USER, "$1[user]");
+  }
   // (a key from 20 characters when it mixes letters and digits, as debrid keys do; a long plain word stays)
   if (text.length >= 20) {
     text = text.replace(VERA_LOG_RE_LONG_KEY, token => token.length >= 24 || (VERA_LOG_RE_DIGIT.test(token) && VERA_LOG_RE_ALPHA.test(token)) ? "[key]" : token);
@@ -21689,7 +21923,7 @@ function veraLogRedact(value, secrets = [], depth = 3) {
 // Keep line breaks and tabs in reports. Replace controls a terminal could act on.
 function veraLogReportText(text, secrets) {
   const redacted = veraLogRedact(text, secrets);
-  const plain = redacted.replace(VERA_LOG_RE_CTRL, " ");
+  const plain = redacted.replace(VERA_LOG_RE_CTRL, " ").replace(VERA_LOG_RE_FORMAT, "");
   return plain === redacted ? plain : veraLogRedact(plain, secrets);
 }
 
@@ -21789,7 +22023,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraSyncServer", "phone.veraSyncVault", "phone.veraUnlock", "phone.veraUpgradeBillboard", "phone.viewers", "report.preview",
   // (REV 123: Share your setup)
   "phone.veraShareState", "phone.veraShareOptions", "phone.veraShareCode", "phone.veraShareCodeState", "phone.veraShareCancel",
-  "phone.veraShareKeep", "phone.veraShareStop", "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareStep",
+  "phone.veraShareKeep", "phone.veraShareStop", "phone.veraShareLeave", "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareStep",
   "phone.veraShareSync",
   "report.send",
 ]);
@@ -21805,7 +22039,7 @@ function veraLogOperation(value) {
 // (REV 120) Why a bridge call failed: the engine's own errors (dxbi-engine.js), each a fixed phrase here. One that ends
 // in a name is kept without it
 const VERA_LOG_REASONS = ["no title open", "that isn't this title's", "that addon isn't in the list any more",
-  "that addon isn't installed", "dx.bi needs this addon", "That isn't an addon link",
+  "that addon isn't installed", "dx.bi needs this addon", "That isn't an addon link", "Remote addons must use HTTPS",
   "Couldn't load an addon from that link", "The addon didn't answer", "not a player link", "not a page address",
   "dx.bi didn't load in time", "dx.bi has no", "unknown op", "Stremio didn't answer",
   // (REV 143: why the learned connection speeds were forgotten)
@@ -22739,6 +22973,7 @@ function veraLogText(kind, code, details) {
     }
     // (REV 74 on the combined branch: the OpenRouter key For you's reranker uses is a setting's secret too)
     const secretsOf = session => [session?.key, ...CREDENTIAL_KEYS.map(k => settings[k]),
+      ...(typeof veraVault !== "undefined" && typeof veraVault?.current === "function" ? [veraVault.current(session?.id)] : []),
       ...Object.values(settings.veraBorrowedKey ? borrowedKeys() : {}).map(key => key?.v)];
     const reportText = (text, session) => veraLogReportText(text, secretsOf(session));
     // (an automatic entry is its kind, code and checked details; its text is built from them. One saved in another
@@ -25710,7 +25945,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 
   const px = (n) => `${Math.round((n / 1.5) * 100) / 100}px`;
 
@@ -27188,7 +27424,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       items.push({ action: "open", icon: VERA_TV2.icons.play, label: "Open mood", sub: "" });
     }
 
-    const color = mood.color || mood.light || "#9ad5ca";
+    const rawColor = String(mood.color || mood.light || "").trim();
+    const color = /^#[0-9a-f]{3,8}$/i.test(rawColor) ? rawColor : "#9ad5ca";
     const headHtml = opts.headerIconHtml
       ? `<div class="vera-tv2-hold-head vera-tv2-mood-hold-head">`
         + `<span class="vera-tv2-mood-hold-ic" style="color:${esc(color)}">${opts.headerIconHtml}</span>`
@@ -27448,6 +27685,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       busy = true;
       syncUi();
       const openedViewer = getViewerId();
+      const openedViewerSig = getViewerSig();
       const kids = isKids();
       const extraOpts = {
         ...(quickOnly ? { length: "short" } : {}),
@@ -27479,7 +27717,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       } catch (err) {
         errMsg = (err && err.message) || (editMood ? "Could not save mood" : "Could not create mood");
       }
-      if (closed || !VERA_TV2.on() || getViewerId() !== openedViewer) return;
+      if (closed || !VERA_TV2.on() || getViewerId() !== openedViewer || (openedViewerSig && getViewerSig() !== openedViewerSig)) return;
       if (!res || !res.ok || !res.mood) {
         busy = false;
         syncUi();
@@ -28327,6 +28565,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         async check(clean) {
           const at = markNow();
           const saved = store.get("parentPin", null);
+          if (typeof parentPin.verify === "function") {
+            const res = await parentPin.verify(clean, saved);
+            if (!stillNow(at)) return false;
+            if (res.ok) return true;
+            if (res.locked) return { ok: false, error: `Too many tries. Wait ${Math.ceil((res.retryAfterMs || 30000) / 1000)}s.` };
+            return false;
+          }
           const hash = await parentPin.hash(clean);
           return stillNow(at) && hash === saved && store.get("parentPin", null) === saved;
         },
@@ -28782,7 +29027,19 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       openEditProfile(viewerId, anchorEl);
     }
 
-    function openAddProfile(anchorEl = null) {
+    async function openAddProfile(anchorEl = null) {
+      if (lockedNow()) {
+        notify("Open a profile first before adding a profile.");
+        return;
+      }
+      const kidsBlocked = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && !!restrict.kidsAge() && !restrict.unlocked;
+      if (kidsBlocked || (hasParentPin() && typeof viewers.anyKids === "function" && viewers.anyKids())) {
+        if (!hasParentPin()) {
+          notify("Adding a profile isn't available on a kids profile.");
+          return;
+        }
+        if (!(await verifyParentPin("Adding a profile needs the parental PIN.", anchorEl))) return;
+      }
       if (hasStremio() && !veraStremio.adminNow()) {
         notify("Only the main profile can add profiles.");
         return;
@@ -29052,6 +29309,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     }
 
     function canAddProfile(list) {
+      if (lockedNow()) return false;
+      if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) return false;
       if (hasStremio()) return veraStremio.adminNow() && list.length < veraStremio.max;
       return list.length < 8;
     }
@@ -29300,7 +29559,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const stremioOn = hasStremio();
       let checked = false;
 
-      if (from && from.kids && switching && !(stremioOn && to.stremioPin === "1") && hasParentPin()) {
+      if (from && (from.kids || Number(from.maxAge) > 0) && switching && !(stremioOn && to.stremioPin === "1") && hasParentPin()) {
         const ok = await manage.verifyParentPin(`Switching away from ${from.name} needs the parental PIN.`, anchorEl);
         if (!ok) return;
         checked = true;
@@ -29958,8 +30217,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       return VERA_TV2.moodsUi.openMoodUndoModal(mood, undo, {
         bodyText: "Restore this custom mood or continue browsing.",
         restoreSelector: ".vera-tv2-moods-row .vera-tv2-mood",
-        captureViewer: () => currentViewerId(),
-        isSameViewer: (v) => currentViewerId() === v,
+        captureViewer: () => currentViewerSig(),
+        isSameViewer: (v) => currentViewerSig() === v,
         onRestored(ok) {
           refreshHomeMoods(ok ? mood.id : null, true);
         },
@@ -30191,7 +30450,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         moodHoldUnbinds.clear();
         row.innerHTML = `<div class="vera-tv2-rowh"><h2>Moods</h2><span class="vera-tv2-sub">Pick how you feel</span></div>`
           + `<div class="vera-tv2-moods-track vera-tv2-track">${moods.map((m) =>
-            `<button type="button" class="vera-tv2-mood${m.custom ? " is-custom" : ""}${m.favorited ? " is-fav" : ""}" data-mood-id="${VERA_TV2.esc(m.id)}" style="--mood-color:${VERA_TV2.esc(m.color)}">`
+            `<button type="button" class="vera-tv2-mood${m.custom ? " is-custom" : ""}${m.favorited ? " is-fav" : ""}" data-mood-id="${VERA_TV2.esc(m.id)}" style="--mood-color:${/^#[0-9a-f]{3,8}$/i.test(String(m.color || "").trim()) ? VERA_TV2.esc(String(m.color).trim()) : "#9ad5ca"}">`
             + `<span class="vera-tv2-mood-ic">${moodIconSvg(m.key)}</span>`
             + `<span>${VERA_TV2.esc(m.name)}</span>`
             + (m.custom ? `<span class="vera-tv2-mood-spark" aria-hidden="true">${SPARKLE_SVG}</span>` : "")
@@ -31988,7 +32247,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (lastHomeViewerSig && lastHomeViewerSig !== vSig) {
         if (VERA_TV2.moodsUi) VERA_TV2.moodsUi.clearUndoTimer();
         moods.resetPinnedState(content, vSig);
-        if (document.querySelector(".vera-tv2-modal.vera-tv2-cm, .vera-tv2-modal.vera-tv2-hold, .vera-tv2-modal.vera-tv2-mood-undo")) {
+        if (document.querySelector(".vera-tv2-modal.vera-tv2-cm, .vera-tv2-modal.vera-tv2-hold, .vera-tv2-modal.vera-tv2-undo")) {
           VERA_TV2.closeAllModals();
         }
       }
@@ -33501,7 +33760,7 @@ function createDesktopCatalog(assets) {
                 `<div class="dxe-moods-head"><h2>Moods</h2><button type="button" class="dxe-moods-browse" data-act="browse-rated">Browse · Highest Rated →</button></div>`
                 + `<div class="dxe-moods-track">${moods.map((m) =>
                     `<button type="button" class="dxe-mood-pill" data-mood-id="${escapeHtml(m.id)}">`
-                    + `<span class="dxe-mood-dot" style="background:${escapeHtml(m.light)}" aria-hidden="true"></span>`
+                    + `<span class="dxe-mood-dot" style="background:${/^#[0-9a-f]{3,8}$/i.test(String(m.light || "").trim()) ? escapeHtml(String(m.light).trim()) : "#9ad5ca"}" aria-hidden="true"></span>`
                     + `<span>${escapeHtml(m.name)}</span></button>`
                 ).join("")}</div>`;
         }
@@ -33718,7 +33977,7 @@ function createDesktopCatalog(assets) {
             + (state.mode === "mood" && moods.length
                 ? `<div class="vc-moods" role="group" aria-label="Moods">${moods.map((m) =>
                     `<button type="button" class="vc-mood" data-k="mood:${escapeHtml(m.id)}" data-act="mood" data-mood-id="${escapeHtml(m.id)}" aria-pressed="${activeMood && activeMood.id === m.id}">`
-                    + `<span class="vc-dot" style="background:${escapeHtml(m.light)}" aria-hidden="true"></span>${escapeHtml(m.name)}</button>`
+                    + `<span class="vc-dot" style="background:${/^#[0-9a-f]{3,8}$/i.test(String(m.light || "").trim()) ? escapeHtml(String(m.light).trim()) : "#9ad5ca"}" aria-hidden="true"></span>${escapeHtml(m.name)}</button>`
                 ).join("")}</div>`
                 : "");
 
@@ -34102,9 +34361,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     function navBar() {
       const v = viewer();
-      const color = (v && v.color) || "#e50914";
+      const rawColor = (typeof veraColour === "function" && v ? veraColour(v) : (v && v.color)) || "#e50914";
+      const color = /^#[0-9a-f]{3,8}$/i.test(String(rawColor).trim()) ? String(rawColor).trim() : "#e50914";
       const init = esc(((v && v.name) || "V").trim().charAt(0).toUpperCase() || "V");
-      const avUrl = (typeof veraImage === "function" && v ? veraImage(v) : "") || (v && (v.avatarImage || v.avatar)) || "";
+      const avUrl = typeof veraImage === "function" && v ? veraImage(v) : "";
       const avImg = avUrl ? `<img src="${esc(avUrl)}" alt="" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : "";
       const peopleIcon = (typeof ICONS !== "undefined" && ICONS && ICONS.people) || (T.icons && T.icons.people) || "";
       return `<nav class="vt-nav" aria-label="Primary">
@@ -34647,7 +34907,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }
         if (!want) { if (this.root || this.key) this.teardown(); return; }
         const key = `${want.type}:${want.id}`;
-        if (this.key === key && this.root && this.root.isConnected) return;
+        const curSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
+        if (this.key === key && this.root && this.root.isConnected && (!curSig || this.viewerSig === curSig)) return;
         if (this.root || this.key) this.teardown();
         this.mount(want);
       },
@@ -34695,6 +34956,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
       mount(want) {
         this.key = `${want.type}:${want.id}`;
+        this.viewerSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
         this.type = want.type;
         this.id = want.id;
         this.snap = null;
@@ -34746,6 +35008,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
       teardown() {
         this.token++;
+        this.viewerSig = "";
         this._tickInFlight = false;
         this._tickPending = false;
         clearTimeout(this._tickThrottle);
@@ -36090,6 +36353,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function openItemHoldMenu(cardEl, item, releaseHold) {
       hideDwell();
       const openedViewerId = currentViewerId();
+      const getViewerSig = () => (VERA_TV2 && typeof VERA_TV2.viewerSig === "function" ? VERA_TV2.viewerSig() : currentViewerId());
+      const openedViewerSig = getViewerSig();
       const inList = !!item.inList;
       const watched = !!item.watched;
       const html = `
@@ -36127,7 +36392,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
                   res = await veraSearch.watched({ id: item.id, type: item.type, name: item.name }, nextWatched, openedViewerId);
                 }
               } catch (_) {}
-              if (currentViewerId() !== openedViewerId || !VERA_TV2.on() || !state.mounted) return;
+              if (currentViewerId() !== openedViewerId || getViewerSig() !== openedViewerSig || !VERA_TV2.on() || !state.mounted) return;
               if (res && res.direct) {
                 item.watched = nextWatched;
                 VERA_TV2.toast(item.watched ? "Marked as watched" : "Marked as not watched");
@@ -36146,7 +36411,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
                   res = await veraSearch.list({ id: item.id, type: item.type, name: item.name, poster: item.poster || null, posterShape: "poster" }, nextInList, openedViewerId);
                 }
               } catch (_) {}
-              if (currentViewerId() !== openedViewerId || !VERA_TV2.on() || !state.mounted) return;
+              if (currentViewerId() !== openedViewerId || getViewerSig() !== openedViewerSig || !VERA_TV2.on() || !state.mounted) return;
               if (!res || res.ok !== false) {
                 item.inList = nextInList;
                 VERA_TV2.toast(item.inList ? "Added to My List" : "Removed from My List");
@@ -36155,7 +36420,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               }
               render(cardEl.dataset.k);
             } else if (act === "hide") {
-              if (currentViewerId() !== openedViewerId) return;
+              if (currentViewerId() !== openedViewerId || getViewerSig() !== openedViewerSig) return;
               const idx = state.items.findIndex((x) => x.type === item.type && x.id === item.id);
               state.items = state.items.filter((x) => !(x.type === item.type && x.id === item.id));
               try {
@@ -36380,6 +36645,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     async function reload(resetPage = true, requestedPage = null) {
       const seq = ++state.reqSeq;
+      const startSig = currentViewerSig();
       const targetPage = resetPage ? 1 : (requestedPage || state.page + 1);
       if (resetPage) {
         state.page = 1;
@@ -36403,7 +36669,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       try {
         let curPage = targetPage;
         let res = await fetchPage(curPage);
-        if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted) return;
+        if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted || currentViewerSig() !== startSig) return;
 
         let hops = 0;
         while (!res.error && !res.needsTmdb && res.items.length === 0 && res.hasMore && hops < MAX_EMPTY_PAGE_HOPS) {
@@ -36411,7 +36677,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           curPage += 1;
           failedPage = curPage;
           res = await fetchPage(curPage);
-          if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted) return;
+          if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted || currentViewerSig() !== startSig) return;
         }
 
         if (res.error) {
@@ -36451,12 +36717,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         state.total = Number.isFinite(res.total) ? res.total : state.items.length;
         state.hasMore = !!res.hasMore;
       } catch (err) {
-        if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted) return;
+        if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted || currentViewerSig() !== startSig) return;
         state.error = (err && err.message) || "Couldn't load titles.";
         state.hasMore = false;
         if (!resetPage) state.retryPage = failedPage;
       } finally {
-        if (seq === state.reqSeq && VERA_TV2.on() && state.mounted) {
+        if (seq === state.reqSeq && VERA_TV2.on() && state.mounted && currentViewerSig() === startSig) {
           state.loading = false;
           if (resetPage || state.error || !appendPageCards()) {
             render();
@@ -36652,7 +36918,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (typeof VERA_TV2.holdClearInside === "function") VERA_TV2.holdClearInside(state.root);
       state.root.innerHTML = `
         <div class="vera-tv2-dh">
-          <div class="t"><i style="background:${esc(color)}"></i><h1>${esc(heading)}</h1></div>
+          <div class="t"><i style="background:${/^#[0-9a-f]{3,8}$/i.test(String(color || "").trim()) ? esc(String(color).trim()) : "#9ad5ca"}"></i><h1>${esc(heading)}</h1></div>
           <div class="line">${esc(line)}</div>
           <div class="bar">
             ${availableTabs().length > 1 ? availableTabs().map((i) => `<button class="vera-tv2-btab${i === state.tab ? " sel" : ""}" data-k="dt-${i}" data-act="dtab" data-i="${i}" data-row="dbar">${TYPES[i]}</button>`).join("") : ""}
@@ -36813,6 +37079,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     }
 
     function resetForViewer(vSig) {
+      const prevSig = state.viewerSig;
+      const accountChanged = !!prevSig && String(prevSig).split("|")[0] !== String(vSig).split("|")[0];
       state.viewerSig = vSig;
       hideDwell();
       state.reqSeq += 1;
@@ -36823,19 +37091,28 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       state.loading = false;
       state.error = "";
       state.retryPage = 0;
+      if (accountChanged || isKidsViewer()) {
+        state.tmdbGenres = null;
+      }
       if (state.context && state.context.kind === "mood") {
         const moodId = state.context.mood && state.context.mood.id;
         const st = (typeof veraSearch !== "undefined" && veraSearch && typeof veraSearch.moodsState === "function") ? veraSearch.moodsState() : null;
         const allowedCustom = st && Array.isArray(st.custom) ? st.custom.some((m) => m && m.id === moodId && (!isKidsViewer() || m.kidsSafe)) : false;
         const builtins = (typeof veraMood !== "undefined" && veraMood && Array.isArray(veraMood.BUILTIN_MOODS)) ? veraMood.BUILTIN_MOODS : [];
         const allowedBuiltin = builtins.some((m) => m && m.id === moodId && (isKidsViewer() ? m.kidsSafe : !m.kidsOnly));
-        if (moodId && !allowedCustom && !allowedBuiltin) {
+        if (accountChanged || (moodId && !allowedCustom && !allowedBuiltin)) {
           state.context = null;
           state.filters = freshFilters();
           state.base = { tab: 0, sort: "popular", filters: freshFilters() };
           state.tab = 0;
           state.sort = "popular";
         }
+      } else if (accountChanged || isKidsViewer()) {
+        state.context = null;
+        state.filters = freshFilters();
+        state.base = { tab: 0, sort: "popular", filters: freshFilters() };
+        state.tab = 0;
+        state.sort = "popular";
       }
     }
 
@@ -36986,6 +37263,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       root: null,
       mounted: false,
       viewerId: null,
+      viewerSig: null,
       tab: 0,
       q: "",
       show: "All",
@@ -37017,6 +37295,22 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function currentViewerId() {
       const v = currentViewer();
       return String((v && v.id) || "default");
+    }
+
+    function currentViewerSig() {
+      if (VERA_TV2 && typeof VERA_TV2.viewerSig === "function") return VERA_TV2.viewerSig();
+      return currentViewerId();
+    }
+
+    function resetViewerState(vid, vSig) {
+      state.allItems = [];
+      state.viewerId = vid;
+      state.viewerSig = vSig;
+      state.q = "";
+      state.tab = 0;
+      state.show = "All";
+      state.genres = {};
+      state.myList = false;
     }
 
     function currentProfileId() {
@@ -37171,9 +37465,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       state.waitingRetry = false;
       const seq = ++state.reqSeq;
       const vid = currentViewerId();
-      if (state.viewerId !== vid) {
-        state.allItems = [];
-        state.viewerId = vid;
+      const vSig = currentViewerSig();
+      if (state.viewerId !== vid || state.viewerSig !== vSig) {
+        resetViewerState(vid, vSig);
       }
       state.loading = true;
       render();
@@ -37216,7 +37510,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
         if (typeof veraSearch !== "undefined" && veraSearch && typeof veraSearch.library === "function") {
           const res = await veraSearch.library("", true);
-          if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted || currentViewerId() !== vid) return;
+          if (seq !== state.reqSeq || !VERA_TV2.on() || !state.mounted || currentViewerId() !== vid || currentViewerSig() !== vSig) return;
           if (res && res.viewer && String(res.viewer) !== vid) {
             state.allItems = [];
             return;
@@ -37227,7 +37521,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             state.waitingRetry = true;
             state.retryTimer = setTimeout(() => {
               state.waitingRetry = false;
-              if (seq === state.reqSeq && VERA_TV2.on() && state.mounted && currentViewerId() === vid) {
+              if (seq === state.reqSeq && VERA_TV2.on() && state.mounted && currentViewerId() === vid && currentViewerSig() === vSig) {
                 loadLibrary();
               }
             }, 1000);
@@ -37856,8 +38150,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
       if (!state.mounted) {
         mount();
-      } else if (state.viewerId !== currentViewerId()) {
-        state.allItems = [];
+      } else if (state.viewerId !== currentViewerId() || state.viewerSig !== currentViewerSig()) {
+        resetViewerState(currentViewerId(), currentViewerSig());
         loadLibrary();
       }
     }
@@ -37865,6 +38159,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function teardown() {
       unmount();
       state.viewerId = null;
+      state.viewerSig = null;
       state.allItems = [];
       state.q = "";
       state.tab = 0;
@@ -40190,11 +40485,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           <section class="vera-tv2-sr-sec">
             <h2>Moods</h2>
             <div class="vera-tv2-sr-track">
-              ${moods.map((m, i) => `
+              ${moods.map((m, i) => {
+                const mc = /^#[0-9a-f]{3,8}$/i.test(String(m.color || "").trim()) ? String(m.color).trim() : "#9ad5ca";
+                return `
                 <button class="vera-tv2-mood${m.custom ? " is-custom" : ""}${m.favorited ? " is-fav" : ""}" data-k="smo-${i}" data-act="mood" data-i="${i}" data-mood-id="${esc(m.id)}" data-row="smoods" data-zone="sres">
-                  <span class="dot" style="background:${esc(m.color)}"></span>${esc(m.name)}${m.custom ? `<span class="vera-tv2-mood-spark" style="color:${esc(m.color)}" aria-hidden="true">${SPARK_SVG}</span>` : ""}${m.favorited ? `<span class="vera-tv2-mood-fav" style="color:${esc(m.color)}" aria-hidden="true">${STAR_SVG}</span>` : ""}
+                  <span class="dot" style="background:${esc(mc)}"></span>${esc(m.name)}${m.custom ? `<span class="vera-tv2-mood-spark" style="color:${esc(mc)}" aria-hidden="true">${SPARK_SVG}</span>` : ""}${m.favorited ? `<span class="vera-tv2-mood-fav" style="color:${esc(mc)}" aria-hidden="true">${STAR_SVG}</span>` : ""}
                 </button>
-              `).join("")}${canCreate ? `
+              `; }).join("")}${canCreate ? `
                 <button class="vera-tv2-mood vera-tv2-mood-create" data-k="smo-create" data-act="create-mood" data-row="smoods" data-zone="sres">
                   <span class="ic">${VERA_TV2.icons.plus}</span>Create mood
                 </button>
@@ -40734,7 +41031,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const viewerChanged = !!state.viewerSig && state.viewerSig !== nextSig;
       const accountChanged = viewerChanged && sigAccountPrefix(state.viewerSig) !== sigAccountPrefix(nextSig);
       if (viewerChanged) {
-        resetViewerSearchState(accountChanged);
+        resetViewerSearchState(true);
         if (document.querySelector(".vera-tv2-modal.vera-tv2-cm, .vera-tv2-modal.vera-tv2-hold, .vera-tv2-modal.vera-tv2-undo, .vera-tv2-modal .vera-tv2-voice")) {
           VERA_TV2.closeAllModals();
         }
@@ -40746,9 +41043,6 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       document.body.appendChild(state.root);
       document.documentElement.classList.add("vera-tv2-on-search");
       render();
-      if (viewerChanged && !accountChanged && state.q && state.q.trim()) {
-        runSearch(state.q);
-      }
     }
 
     function unmount() {
@@ -40788,20 +41082,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
       const vSig = currentViewerSig();
       if (state.viewerSig && state.viewerSig !== vSig) {
-        const accountChanged = sigAccountPrefix(state.viewerSig) !== sigAccountPrefix(vSig);
         state.viewerSig = vSig;
-        resetViewerSearchState(accountChanged);
+        resetViewerSearchState(true);
         if (typeof VERA_TV2.stopWebSpeech === "function") VERA_TV2.stopWebSpeech();
         if (document.querySelector(".vera-tv2-modal.vera-tv2-cm, .vera-tv2-modal.vera-tv2-hold, .vera-tv2-modal.vera-tv2-undo, .vera-tv2-modal .vera-tv2-voice")) {
           VERA_TV2.closeAllModals();
         }
-        if (accountChanged) {
-          render();
-        } else if (state.q.trim()) {
-          runSearch(state.q);
-        } else {
-          renderRight();
-        }
+        render();
       } else {
         state.viewerSig = vSig;
       }
@@ -41260,10 +41547,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }
         const links = (st.links || []).map((l, i) => `<div class="vx-person">
             <div class="vx-pname"><b>${esc(l.name || l.email || "Someone")}</b><small>${l.keep ? `Kept up to date · since ${esc(dayText(l.since))}` : "Copied once"}${l.keep && l.latest ? " · has your latest" : ""}</small></div>
-            <button type="button" class="vx-chip${l.keep ? " is-on" : ""}" data-k="keep-${i}" data-r="link-${i}" data-act="link-keep" data-i="${i}">Keep up to date: ${l.keep ? "On" : "Off"}</button>
+            ${l.keep ? `<button type="button" class="vx-chip is-on" data-k="keep-${i}" data-r="link-${i}" data-act="link-keep" data-i="${i}">Stop updates</button>` : ""}
             <button type="button" class="vx-chip vx-danger${s.stopArm === i ? " is-armed" : ""}" data-k="stop-${i}" data-r="link-${i}" data-act="link-stop" data-i="${i}">${s.stopArm === i ? "Press again to stop" : "Stop sharing"}</button>
           </div>`).join("");
-        const from = (st.from || []).map((f) => `<div class="vx-person"><div class="vx-pname"><b>${esc(f.name || "Someone")}</b><small>${f.keep ? "Their changes reach you when Vera opens" : "You have a copy of their setup"}</small></div></div>`).join("");
+        const from = (st.from || []).map((f, i) => `<div class="vx-person"><div class="vx-pname"><b>${esc(f.name || "Someone")}</b><small>${f.keep ? "Their changes reach you when Vera opens" : "You have a copy of their setup"}</small></div>
+            <button type="button" class="vx-chip vx-danger${s.leaveArm === i ? " is-armed" : ""}" data-k="leave-${i}" data-r="from-${i}" data-act="from-leave" data-i="${i}">${s.leaveArm === i ? "Press again to leave" : "Leave"}</button></div>`).join("");
         return `<div class="vx-acct"><span class="vx-av">${initial}</span><div><b>${esc(st.name || "This profile")}</b><small>${esc([st.email, plural(Number(st.addons) || 0, "addon")].filter(Boolean).join(" · "))}</small></div></div>
           <div class="vx-label">What they get <span>(your addons always go)</span></div>
           ${SHARE_OPTIONS.map(([key, label, text]) => toggleHtml(`opt-${key}`, "opt", label, sub(key, text), !!o[key], ` data-opt="${key}"${s.busy === `opt-${key}` ? " disabled" : ""}${key === "keys" && keysLocked ? ' aria-disabled="true"' : ""}`)).join("")}
@@ -41280,15 +41568,21 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (s.st && s.st.signedIn === false) return `<div class="vx-empty"><b>Sign in to Stremio first</b><p>A setup is copied into your Stremio account. Sign in on this TV, then type the code.</p></div>`;
         if (s.view === "preview" && s.peek) {
           const p = s.peek;
-          const names = (p.addons || []).map((a) => a.name);
-          const shown = names.slice(0, 8);
+          const addons = Array.isArray(p.addons) ? p.addons : [];
+          const shown = addons.slice(0, 8);
           const mine = Array.isArray(p.mine) ? p.mine.length : 0;
-          const badges = [p.home && "Home rows", p.settings && "Vera settings", p.keys && "API keys"].filter(Boolean);
+          const settingKeys = Array.isArray(p.settingKeys) ? p.settingKeys : [];
+          const badges = [
+            p.home && "Home rows",
+            p.settings && (settingKeys.length ? `Vera settings (${settingKeys.length})` : "Vera settings"),
+            p.keys && "API keys",
+          ].filter(Boolean);
           return `<div class="vx-preview"><h3>${esc(p.name || "Someone")}'s setup</h3>
-            <p class="vx-muted">${plural(names.length, "addon")}${p.keep ? " · kept up to date" : " · a one-time copy"}</p>
-            <ul class="vx-addons">${shown.map((n) => `<li>${esc(n)}</li>`).join("")}${names.length > shown.length ? `<li class="more">and ${names.length - shown.length} more</li>` : ""}</ul>
+            <p class="vx-muted">${plural(addons.length, "addon")}${p.keep ? " · kept up to date" : " · a one-time copy"}</p>
+            <ul class="vx-addons">${shown.map((a) => `<li>${esc(a.name)}${a.host ? ` <small>(${esc(a.host)}${a.insecure ? " · HTTP" : ""})</small>` : ""}</li>`).join("")}${addons.length > shown.length ? `<li class="more">and ${addons.length - shown.length} more</li>` : ""}</ul>
             ${badges.length ? `<div class="vx-badges">${badges.map((b) => `<span>${esc(b)}</span>`).join("")}</div>` : ""}
-            ${p.keys ? `<p class="vx-note">Vera uses ${p.name ? `${esc(p.name)}'s` : "their"} TMDB, MDBList and TVDB keys until you add your own. The keys stay hidden, are never passed on, and stop when ${p.name ? `${esc(p.name)} stops` : "they stop"} sharing them.</p>` : ""}
+            ${p.settings && settingKeys.length ? `<p class="vx-note">Settings included: ${esc(settingKeys.slice(0, 10).join(", "))}${settingKeys.length > 10 ? ` and ${settingKeys.length - 10} more` : ""}.</p>` : ""}
+            ${p.keys ? `<p class="vx-note">Vera receives ${p.name ? `${esc(p.name)}'s` : "their"} TMDB, MDBList and TVDB keys to use until you add your own. Keys stop syncing when ${p.name ? `${esc(p.name)} stops` : "they stop"} sharing, but owners should rotate a key if they want to revoke access completely.</p>` : ""}
             <p class="vx-note">Your own addons stay${mine ? ` (${plural(mine, "addon")})` : ""}: theirs go first, in their order.${p.keep ? " Their later changes reach you when Vera opens." : ""}</p></div>
             <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="apply" data-r="pv" data-act="apply" data-autofocus>Use this setup</button><button type="button" class="vx-btn" data-k="code-back" data-r="pv" data-act="code-back">Back</button></div>`;
         }
@@ -41469,12 +41763,14 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const i = Number(el.dataset.i);
           const l = s.st && s.st.links && s.st.links[i];
           if (!l || s.busy) return;
-          if (name === "link-stop" && s.stopArm !== i) { s.stopArm = i; w.refresh(`stop-${i}`); return; }
+          if (name === "link-keep" && !l.keep) return;
+          if (name === "link-stop" && s.stopArm !== i) { s.stopArm = i; s.leaveArm = null; w.refresh(`stop-${i}`); return; }
           s.stopArm = null;
+          s.leaveArm = null;
           s.busy = name;
           s.linkErr = "";
           try {
-            if (name === "link-keep") await veraShare.ask("keep", { member: l.id, keep: !l.keep });
+            if (name === "link-keep") await veraShare.ask("keep", { member: l.id, keep: false });
             else await veraShare.ask("stop", { member: l.id });
           } catch (e) {
             s.linkErr = (e && e.message) || "Couldn't change that. Try again.";
@@ -41482,7 +41778,28 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           s.busy = null;
           await shareLoad(w);
           const n = (s.st && s.st.links || []).length;
-          w.refresh(name === "link-keep" && i < n ? `keep-${i}` : n ? `keep-${Math.min(i, n - 1)}` : "make");
+          w.refresh(n ? `stop-${Math.min(i, n - 1)}` : "make");
+          return;
+        }
+        if (name === "from-leave") {
+          const i = Number(el.dataset.i);
+          const f = s.st && s.st.from && s.st.from[i];
+          if (!f || s.busy) return;
+          if (s.leaveArm !== i) { s.leaveArm = i; s.stopArm = null; w.refresh(`leave-${i}`); return; }
+          s.leaveArm = null;
+          s.stopArm = null;
+          s.busy = "from-leave";
+          s.linkErr = "";
+          try {
+            const r = await Promise.resolve(veraShare.leave(f.owner));
+            if (r && r.error) s.linkErr = r.error;
+          } catch (e) {
+            s.linkErr = (e && e.message) || "Couldn't leave that setup. Try again.";
+          }
+          s.busy = null;
+          await shareLoad(w);
+          const n = (s.st && s.st.from || []).length;
+          w.refresh(n ? `leave-${Math.min(i, n - 1)}` : "make");
           return;
         }
         if (name === "key" || name === "del" || name === "clear") {
@@ -41520,8 +41837,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (s.tab !== tab) { s.tab = tab; s.stopArm = null; w.refresh(`tab-${tab}`); }
           return true;
         }
-        if (isArrow(e) && s.stopArm != null && sheet) {
+        if (isArrow(e) && (s.stopArm != null || s.leaveArm != null) && sheet) {
           s.stopArm = null;
+          s.leaveArm = null;
           move2d(sheet, e.key);
           w.refresh();
           return true;
@@ -41567,7 +41885,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               const curGen = (typeof sharedSettings !== "undefined" && sharedSettings && Number.isFinite(sharedSettings.generation)) ? sharedSettings.generation : 0;
               const curViewer = (typeof viewers !== "undefined" && viewers && typeof viewers.current === "function" && viewers.current()) ? viewers.current().id : "";
               const curPin = (typeof store !== "undefined" && store && typeof store.get === "function") ? store.get("parentPin", null) : undefined;
-              if (curGen !== openedGen || (openedViewer && curViewer && curViewer !== openedViewer) || (openedPin !== undefined && curPin !== openedPin)) {
+              const pinUpgraded = typeof openedPin === "string" && typeof curPin === "string" && !openedPin.startsWith("pbkdf2$") && curPin.startsWith("pbkdf2$");
+              if (curGen !== openedGen || (openedViewer && curViewer && curViewer !== openedViewer) || (openedPin !== undefined && curPin !== openedPin && !pinUpgraded)) {
                 T.toast("Account, profile, or PIN changed. Open Share your setup again.");
                 return;
               }
@@ -43026,9 +43345,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (!meta) return null;
       const now = Date.now();
       const vids = (meta.videos || [])
-        .filter((v) => v && v.released && (v.season || 0) > 0)
-        .map((v) => ({ id: v.id, t: Date.parse(v.released), s: v.season, e: v.episode, n: String(v.name || v.title || "").slice(0, 80), th: typeof v.thumbnail === "string" ? v.thumbnail : "" }))
-        .filter((v) => isFinite(v.t));
+        .filter((v) => v && v.released && Number(v.season) > 0)
+        .map((v) => ({ id: v.id, t: Date.parse(v.released), s: Number(v.season), e: Number(v.episode), n: String(v.name || v.title || "").slice(0, 80), th: typeof v.thumbnail === "string" ? v.thumbnail : "" }))
+        .filter((v) => isFinite(v.t) && Number.isFinite(v.s) && v.s > 0 && Number.isFinite(v.e));
       const past = vids.filter((v) => v.t <= now).sort((a, b) => b.t - a.t);
       const entry = {
         latest: past[0] || null,
@@ -43383,8 +43702,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             ${out ? '<span class="dxe-air-badge">NEW</span>' : ""}
             <span class="dxe-air-text">
               <b>${esc(e.name || "")}</b>
-              <span>S${ep.s} · E${ep.e}${title ? ` · ${esc(title)}` : ""}${more > 0 ? ` · +${more} more` : ""}</span>
-              <em>${esc(whenText(ep.t))} · <i data-t="${ep.t}">${esc(countdownText(ep.t))}</i></em>
+              <span>S${esc(ep.s)} · E${esc(ep.e)}${title ? ` · ${esc(title)}` : ""}${more > 0 ? ` · +${more} more` : ""}</span>
+              <em>${esc(whenText(ep.t))} · <i data-t="${esc(ep.t)}">${esc(countdownText(ep.t))}</i></em>
             </span>
           </button>`;
         }).join("")}</div>`;
@@ -44802,12 +45121,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       this.id = id;
       this.time = 0;
       frame.addEventListener("load", () => {
-        try { frame.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*"); } catch (_) { /* gone */ }
+        try { frame.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "https://www.youtube-nocookie.com"); } catch (_) { /* gone */ }
       });
     },
 
     command(func, args = []) {
-      try { this.frame && this.frame.contentWindow.postMessage(JSON.stringify({ event: "command", func, args }), "*"); } catch (_) { /* gone */ }
+      try { this.frame && this.frame.contentWindow.postMessage(JSON.stringify({ event: "command", func, args }), "https://www.youtube-nocookie.com"); } catch (_) { /* gone */ }
     },
 
     // (played hidden while it waited for the chosen delay: shown from the beginning)
@@ -44834,7 +45153,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     // Fade the trailer in only once it really plays (never show YouTube's spinner or errors)
     onMessage: (e) => {
       const t = trailer;
-      if (!t.frame || e.source !== t.frame.contentWindow) return;
+      if (!t.frame || e.source !== t.frame.contentWindow || e.origin !== "https://www.youtube-nocookie.com") return;
       let d;
       try { d = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch (_) { return; }
       const state = d && d.info && (typeof d.info === "object" ? d.info.playerState : d.info);
@@ -44933,7 +45252,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       this.state = { time: start, duration: 0, playing: false, muted: false };
       this.wantSound = true; // until the viewer mutes it themselves
       this.frame.addEventListener("load", () => {
-        try { this.frame.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 2, channel: "widget" }), "*"); } catch (_) { /* gone */ }
+        try { this.frame.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 2, channel: "widget" }), "https://www.youtube-nocookie.com"); } catch (_) { /* gone */ }
       });
       window.addEventListener("message", this.onMessage);
       window.addEventListener("keydown", this.onKey, true);
@@ -44979,12 +45298,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     },
 
     command(func, args = []) {
-      try { this.frame && this.frame.contentWindow.postMessage(JSON.stringify({ event: "command", func, args }), "*"); } catch (_) { /* gone */ }
+      try { this.frame && this.frame.contentWindow.postMessage(JSON.stringify({ event: "command", func, args }), "https://www.youtube-nocookie.com"); } catch (_) { /* gone */ }
     },
 
     onMessage: (e) => {
       const t = theatre;
-      if (!t.frame || e.source !== t.frame.contentWindow) return;
+      if (!t.frame || e.source !== t.frame.contentWindow || e.origin !== "https://www.youtube-nocookie.com") return;
       let d;
       try { d = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch (_) { return; }
       const info = d && d.info;
@@ -49147,6 +49466,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (!api || this.started) return;
       this.started = true;
       this.hookProbe();
+      const auth = typeof cloudSync !== "undefined" && typeof cloudSync.auth === "function" ? cloudSync.auth() : null;
+      if (auth && auth.id && typeof api.setAccount === "function") {
+        Promise.resolve(api.setAccount(auth.id)).catch(() => {});
+      }
       api.list().then((list) => { this.list = list || []; scheduleSync(); }).catch(() => { /* app too old */ });
       api.settings().then((p) => { this.prefs = p; }).catch(() => { /* app too old */ });
       api.onChange((list) => {
@@ -49339,6 +49662,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           size: item.d.size || 0,
           // (P0-A #7: what the download keeps about itself; offline with 18+ off only "clean" plays)
           veraAdult: veraAdultStored(veraAdultTitleClass(meta), veraStreamAdultMarked(st, meta)),
+          account: (typeof cloudSync !== "undefined" && typeof cloudSync.auth === "function" && cloudSync.auth()?.id) || "",
         },
       };
     },
@@ -49544,6 +49868,37 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "desktop" ? {
     async play(x) {
       if (!x || !x.play) return;
+      if (typeof viewers !== "undefined" && viewers.lockedNow && viewers.lockedNow()) return;
+      if (typeof restrict !== "undefined" && restrict && restrict.kidsAge && restrict.kidsAge() && !restrict.unlocked) {
+        const kidsOk = await restrict.decide(x.type, x.metaId).catch(() => false);
+        if (!kidsOk) {
+          await window.StremioEnhancedAPI?.showAlert?.("warning", "Not allowed", "This download isn't rated for this kids profile.", ["OK"]);
+          return;
+        }
+      }
+      if (typeof veraAdultVerdict === "function") {
+        const allowAdult = typeof viewers !== "undefined" && typeof viewers.allowAdult === "function" && viewers.allowAdult() === true;
+        if (!allowAdult) {
+          const fakeStream = { title: x.name || "", behaviorHints: { filename: x.filename || "" } };
+          const marked = veraStreamAdultMarked(fakeStream, null);
+          let verdict = x.veraAdult === "adult" || marked
+            ? "deny"
+            : x.veraAdult === "clean"
+              ? "allow"
+              : "unavailable";
+          if (verdict === "unavailable" && typeof veraAdultTitleLookup === "function") {
+            const meta = await veraAdultTitleLookup(x.type || "movie", x.metaId).catch(() => null);
+            verdict = veraStreamAdultVerdict(fakeStream, meta, { allowAdult: false });
+          }
+          if (verdict !== "allow") {
+            const msg = verdict === "deny"
+              ? "Turn on 18+ titles on this profile to play adult downloads."
+              : (typeof VERA_ADULT_VERIFY_MESSAGE === "string" ? VERA_ADULT_VERIFY_MESSAGE : "Connect once to verify this download");
+            await window.StremioEnhancedAPI?.showAlert?.("warning", "18+ blocked", msg, ["OK"]);
+            return;
+          }
+        }
+      }
       const stream = {
         url: x.play.url,
         name: "Vera",
@@ -49552,7 +49907,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         behaviorHints: { filename: x.filename || undefined, bingeGroup: `dxbi-download-${x.metaId}` },
       };
       const parts = [await this.encode(stream)];
-      if (x.link && x.link.streamTransportUrl && x.link.metaTransportUrl) parts.push(x.link.streamTransportUrl, x.link.metaTransportUrl, x.type, x.metaId, x.videoId);
+      if (x.link && x.link.metaTransportUrl && x.type && x.metaId && x.videoId) {
+        parts.push(x.link.streamTransportUrl || "https://vera.local/download", x.link.metaTransportUrl, x.type, x.metaId, x.videoId);
+      }
       const hash = `#/player/${parts.map((p) => encodeURIComponent(p)).join("/")}`;
       this.close();
       this.playing = { id: x.id, hash, told: false };
@@ -49866,8 +50223,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     // ---- The Downloads page ----------------------------------------------------------------------
 
-    open(tab) {
+    async open(tab) {
       if (!this.api) return;
+      if (typeof viewers !== "undefined" && viewers.lockedNow && viewers.lockedNow()) return;
+      if (typeof restrict !== "undefined" && restrict && restrict.kidsAge && restrict.kidsAge() && !restrict.unlocked) {
+        if (typeof parentPin === "undefined" || !parentPin || !(await parentPin.check("Downloads need the parental PIN on a kids profile."))) return;
+        restrict.unlocked = true;
+      }
       this.start();
       ensureExtrasStyle();
       this.ensureStyle();
@@ -53796,8 +54158,8 @@ function createMoodAi(deps = {}) {
   const KIDS_TV_BAN = new Set([10768, 80]);
   const TV_MAP = { 28: 10759, 12: 10759, 878: 10765, 14: 10765, 10752: 10768, 16: 16, 35: 35, 80: 80, 99: 99, 18: 18, 10751: 10751, 9648: 9648, 37: 37 };
   const ALLOWED_LANGS = new Set(["en", "ko", "ja", "zh", "cn", "fr", "es", "it", "de", "hi", "sv", "da", "no", "pl", "pt", "tr", "th", "ru", "ar"]);
-  const AL_KIDS_BLOCK_G = new Set(["Ecchi", "Hentai", "Horror", "Thriller", "Psychological"]);
-  const AL_KIDS_BLOCK_T = new Set(["Gore", "Nudity", "Suicide", "Drugs", "Torture"]);
+  const AL_KIDS_BLOCK_G = new Set(["ecchi", "hentai", "horror", "thriller", "psychological", "erotica"]);
+  const AL_KIDS_BLOCK_T = new Set(["gore", "nudity", "suicide", "drugs", "torture", "erotica", "sexual content"]);
   const ADULT_SUBGENRES = new Set(["noir", "whodunit", "heist", "folk-horror", "supernatural", "dark-comedy", "true-crime", "procedural", "courtroom", "espionage", "psychological", "revenge"]);
 
   const SUBGENRE_HINTS = [
@@ -54387,8 +54749,8 @@ function createMoodAi(deps = {}) {
       let anilist = null;
       const rawAl = ov.anilist || (raw && raw.anilist);
       if (rawAl && typeof rawAl === "object") {
-        const g = [...new Set((Array.isArray(rawAl.genres) ? rawAl.genres : []).map(String).filter((x) => x && (!effKids || !AL_KIDS_BLOCK_G.has(x))))].slice(0, 4);
-        const t = [...new Set((Array.isArray(rawAl.tags) ? rawAl.tags : []).map(String).filter((x) => x && (!effKids || !AL_KIDS_BLOCK_T.has(x))))].slice(0, 4);
+        const g = [...new Set((Array.isArray(rawAl.genres) ? rawAl.genres : []).map(String).filter((x) => x && (!effKids || !AL_KIDS_BLOCK_G.has(x.trim().toLowerCase()))))].slice(0, 4);
+        const t = [...new Set((Array.isArray(rawAl.tags) ? rawAl.tags : []).map(String).filter((x) => x && (!effKids || !AL_KIDS_BLOCK_T.has(x.trim().toLowerCase()))))].slice(0, 4);
         const e = [...new Set((Array.isArray(rawAl.excludeTags) ? rawAl.excludeTags : []).map(String).filter(Boolean))].slice(0, 4);
         if (g.length || t.length) anilist = { genres: g, tags: t, ...(e.length ? { excludeTags: e } : {}) };
       }
@@ -65834,10 +66196,10 @@ function createMoodSources(deps = {}) {
         if (Array.isArray(sp.anilistGenres)) subGenres.push(...sp.anilistGenres);
         if (Array.isArray(sp.anilistTags)) subTags.push(...sp.anilistTags);
       }
-      const blockedG = new Set(kids ? AL_BLOCKED_GENRES : []);
-      const blockedT = new Set(kids ? AL_BLOCKED_TAGS : []);
-      const genreIn = dedupStr([...(Array.isArray(al.genres) ? al.genres : []), ...subGenres]).filter((g) => !blockedG.has(g)).slice(0, 4);
-      const tagIn = dedupStr([...(Array.isArray(al.tags) ? al.tags : []), ...subTags]).filter((t) => !blockedT.has(t)).slice(0, 4);
+      const blockedG = new Set((kids ? [...AL_BLOCKED_GENRES, "Erotica"] : []).map((x) => String(x).trim().toLowerCase()));
+      const blockedT = new Set((kids ? [...AL_BLOCKED_TAGS, "Erotica", "Sexual Content", "Gore", "Nudity"] : []).map((x) => String(x).trim().toLowerCase()));
+      const genreIn = dedupStr([...(Array.isArray(al.genres) ? al.genres : []), ...subGenres]).filter((g) => !blockedG.has(String(g).trim().toLowerCase())).slice(0, 4);
+      const tagIn = dedupStr([...(Array.isArray(al.tags) ? al.tags : []), ...subTags]).filter((t) => !blockedT.has(String(t).trim().toLowerCase())).slice(0, 4);
       const genreNotIn = dedupStr([...(kids ? AL_BLOCKED_GENRES : []), ...(rules.rawExcludeGenres || mood?.excludeGenres || []).map((g) => TMDB_TO_ANILIST_GENRE[g])]);
       const tagNotIn = dedupStr([...(Array.isArray(al.excludeTags) ? al.excludeTags : []), ...(kids ? AL_BLOCKED_TAGS : [])]);
       const formatIn = rules.wantMedia === "movie"
@@ -66170,11 +66532,23 @@ function createMoodState(deps = {}) {
       return out;
     },
 
+    safeMoodColor(v, fallback = "#9ad5ca") {
+      return typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v.trim()) ? v.trim() : fallback;
+    },
+
+    sanitizeCustomMood(m) {
+      if (!m || typeof m !== "object") return m;
+      const out = { ...m };
+      if ("color" in out) out.color = this.safeMoodColor(out.color, "#9ad5ca");
+      if ("light" in out) out.light = this.safeMoodColor(out.light, out.color || "#9ad5ca");
+      return out;
+    },
+
     readMoodsRaw() {
       const key = host.viewer.key("veraMoods");
       const raw = key ? host.storage.get(key, null) : null;
       const custom = Array.isArray(raw && raw.custom)
-        ? raw.custom.filter((m) => m && typeof m.id === "string" && m.name).slice(0, MOOD_CUSTOM_CAP)
+        ? raw.custom.filter((m) => m && typeof m.id === "string" && m.name).slice(0, MOOD_CUSTOM_CAP).map((m) => this.sanitizeCustomMood(m))
         : [];
       const favorites = Array.isArray(raw && raw.favorites) ? [...new Set(raw.favorites.filter((x) => typeof x === "string"))] : [];
       const pinnedHome = this.dedupePins(raw && raw.pinnedHome, 8);
@@ -66186,7 +66560,7 @@ function createMoodState(deps = {}) {
       if (!key) return;
       host.storage.set(key, {
         v: 1,
-        custom: Array.isArray(st.custom) ? st.custom.slice(0, MOOD_CUSTOM_CAP) : [],
+        custom: Array.isArray(st.custom) ? st.custom.slice(0, MOOD_CUSTOM_CAP).map((m) => this.sanitizeCustomMood(m)) : [],
         favorites: Array.isArray(st.favorites) ? [...new Set(st.favorites)] : [],
         pinnedHome: this.dedupePins(st.pinnedHome, 8),
       });
@@ -68113,9 +68487,9 @@ function createMoods(deps = {}) {
     get endpoint() { return workerTransport.url("/share"); },
     // (the API keys that may go with it, vera/core/credentials.js: never the OpenRouter key, which costs its owner money)
     KEYS: SHAREABLE_CREDENTIAL_KEYS,
-    // (personal opt-ins never shared, either way: the AI stream check sends filename fragments to OpenRouter on the
-    // member's own key. They still sync between one account's own devices, through cloudSync)
-    PERSONAL: ["veraAiStreamCheck"],
+    // (personal opt-ins never shared, either way: AI settings bill the member's OpenRouter key.
+    // They still sync between one account's own devices, through cloudSync)
+    PERSONAL: ["veraAiStreamCheck", "veraAiModel", "veraAiBillboard", "veraAiPosterCheck", "veraAiRerank"],
     // (the Worker's answer to a setup it refuses: an older Worker refuses a newer setting with it)
     REFUSED: "That setup can't be shared.",
     // an older Worker's refusal of the newest settings: how many of cloudSync.newSettingTiers to leave out, and when
@@ -68335,7 +68709,41 @@ function createMoods(deps = {}) {
       }, waitForLock);
       this.check(session);
       const borrowed = new Set(added);
-      const addons = collection.filter(a => !borrowed.has(a.transportUrl));
+      const isLocalOrPrivateAddon = (rawUrl) => {
+        const s = String(rawUrl || "").trim();
+        let proto = "", hasCreds = false, h = "";
+        if (typeof URL === "function") {
+          try {
+            const u = new URL(s);
+            proto = u.protocol;
+            hasCreds = !!(u.username || u.password);
+            h = (u.hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+          } catch { return true; }
+        } else {
+          const pm = /^(https?:)\/\/([^/?#]+)/i.exec(s);
+          if (!pm) return true;
+          proto = pm[1].toLowerCase();
+          const auth = pm[2];
+          if (auth.includes("@")) return true;
+          const hm = /^(\[[0-9a-f:.]+\]|[^:]+)(?::\d{1,5})?$/i.exec(auth);
+          if (!hm) return true;
+          h = hm[1].toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+        }
+        if ((proto !== "https:" && proto !== "http:") || hasCreds || !h) return true;
+        if (h === "localhost" || h.endsWith(".localhost")) return true;
+        const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+        if (v4) {
+          const [a, b] = [Number(v4[1]), Number(v4[2])];
+          return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
+            (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+        }
+        if (h.includes(":")) {
+          return h === "::" || h === "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe8") ||
+            h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb") || h.includes("::ffff:");
+        }
+        return false;
+      };
+      const addons = collection.filter(a => !borrowed.has(a.transportUrl) && !isLocalOrPrivateAddon(a.transportUrl));
       if (!addons.length) throw new Error("You have no addons to share.");
       const o = this.options();
       if (o.settings && store.get("veraSettingsReset", false)) {
@@ -68757,6 +69165,16 @@ function createMoods(deps = {}) {
       })().catch((e) => ({ changed, ...this.failed(e) })).finally(() => { this.syncing = null; });
       this.syncing = { session, promise };
       return promise;
+    },
+
+    async leave(owner) {
+      try {
+        const session = this.session();
+        await this.ask("disconnect", { owner: String(owner || "") }, session);
+        const synced = await this.sync();
+        if (synced && synced.error) return synced;
+        return { ok: true, changed: !!(synced && synced.changed) };
+      } catch (e) { return this.failed(e); }
     },
 
     // What Share your setup shows: this account, its choices, who gets its setup and whose it gets
@@ -69874,6 +70292,7 @@ function createMoods(deps = {}) {
       veraShareCancel(code) { return veraShare.ask("cancel", { code: String(code || "") }).catch((e) => veraShare.failed(e)); },
       veraShareKeep(member, keep) { return veraShare.ask("keep", { member: String(member || ""), keep: !!keep }).catch((e) => veraShare.failed(e)); },
       veraShareStop(member) { return veraShare.ask("stop", { member: String(member || "") }).catch((e) => veraShare.failed(e)); },
+      veraShareLeave(owner) { return veraShare.leave(String(owner || "")); },
       veraSharePeek(code) { return veraShare.peek(String(code || "")); },
       veraShareTake(code) { return veraShare.take(String(code || "")); },
       veraShareStep(owner, step) { return veraShare.step(String(owner || ""), String(step || "")); },
@@ -69891,9 +70310,15 @@ function createMoods(deps = {}) {
       },
       // the parental PIN: { ok } with no PIN set or the right one, else { needPin } or { wrongPin }
       async veraPin(pin) {
-        if (!parentPin.isSet()) return { ok: true };
+        const saved = store.get("parentPin", null);
+        if (!saved) return { ok: true };
+        const wait = typeof parentPin.lockoutRemaining === "function" ? parentPin.lockoutRemaining() : 0;
+        if (wait > 0) return { wrongPin: true, locked: true, retryAfterMs: wait };
         if (pin == null || pin === "") return { needPin: true };
-        if ((await parentPin.hash(String(pin).replace(/\s/g, ""))) !== store.get("parentPin", null)) return { wrongPin: true };
+        const res = typeof parentPin.verify === "function"
+          ? await parentPin.verify(pin, saved)
+          : { ok: (await parentPin.hash(String(pin).replace(/\s/g, ""))) === saved };
+        if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
         return { ok: true };
       },
 /* VERA:END vera/phone/controls-bridge.js */
@@ -70936,7 +71361,8 @@ function createMoods(deps = {}) {
         // (the one already selected too), opens with the PIN at every start, Who's watching on or off, one viewer or
         // more (mustChoose: the picker can't be dismissed until a viewer is opened)
         const mustChoose = viewers.lockedNow();
-        return { show: (!!settings.whoIsWatching && v.list.length > 1) || (typeof veraStremio !== "undefined" && veraStremio.needsPin()) || mustChoose, mustChoose, pinSet: parentPin.isSet(), canAdd: veraStremio.on() ? v.list.length < veraStremio.max : v.list.length < 8 };
+        const kidsBlocked = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && !!restrict.kidsAge() && !restrict.unlocked;
+        return { show: (!!settings.whoIsWatching && v.list.length > 1) || (typeof veraStremio !== "undefined" && veraStremio.needsPin()) || mustChoose, mustChoose, pinSet: parentPin.isSet(), canAdd: !mustChoose && !kidsBlocked && (veraStremio.on() ? v.list.length < veraStremio.max : v.list.length < 8) };
       },
       async veraChooseViewer(id, pin) {
         // Vera (REV 195): what this choice started for (account and epoch), before anything is awaited: an answer
@@ -70950,9 +71376,10 @@ function createMoods(deps = {}) {
         const to = viewers.list().list.find((x) => x.id === id);
         if (!to) return { error: "That viewer isn't there any more." };
         let checked = false;
-        if (from.kids && id !== from.id && parentPin.isSet() && !(veraStremio.on() && to.stremioPin === "1")) {
+        if ((from.kids || Number(from.maxAge) > 0) && id !== from.id && parentPin.isSet() && !(veraStremio.on() && to.stremioPin === "1")) {
           if (pin == null || pin === "") return { needPin: true, why: `Switching away from ${from.name} needs the parental PIN.` };
-          if (!(await this.veraPinRight(pin))) return { wrongPin: true };
+          const res = await this.veraPinCheck(pin);
+          if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
           checked = true;
         }
         // Vera (REV 195): its Stremio PIN can't be checked here (Premium ended, or Stremio's page has no profiles for a
@@ -70963,7 +71390,8 @@ function createMoods(deps = {}) {
           if (!parentPin.isSet()) return { error: viewers.awayRefused(to), away: true };
           if (!checked) {
             if (pin == null || pin === "") return { needPin: true, why: `${to.name}'s Stremio PIN can't be checked right now. Type the parental PIN.` };
-            if (!(await this.veraPinRight(pin))) return { wrongPin: true };
+            const res = await this.veraPinCheck(pin);
+            if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
             checked = true;
           }
         }
@@ -70973,7 +71401,8 @@ function createMoods(deps = {}) {
         if (locked && !parentPin.isSet()) return { error: `${to.name} is locked, and this device hasn't the parental PIN yet. Try again in a moment.` };
         if (locked && !checked) {
           if (pin == null || pin === "") return { needPin: true, why: `Opening ${to.name} needs the parental PIN.` };
-          if (!(await this.veraPinRight(pin))) return { wrongPin: true };
+          const res = await this.veraPinCheck(pin);
+          if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
         }
         if (!parentPin.still(at)) return { error: "The account changed. Choose again." };
         if (!viewers.list().list.some((x) => x.id === id)) return { error: "That viewer isn't there any more." };
@@ -71033,23 +71462,29 @@ function createMoods(deps = {}) {
           admin: x.stremioMaster === "1", stremioPin: x.stremioPin === "1", manageAddons: x.stremioAddons !== "" }));
         // Vera (REV 195): a locked viewer in use shows the picker at start (mustChoose: it stays until one is opened)
         const mustChoose = viewers.lockedNow();
+        const kidsBlocked = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && !!restrict.kidsAge() && !restrict.unlocked;
         const show = (!!settings.whoIsWatching && v.list.length > 1) || (typeof veraStremio !== "undefined" && veraStremio.needsPin()) || mustChoose;
         const pinSet = parentPin.isSet();
         // Provably incapable of requiring a profile picker or PIN regardless of Stremio's profileLockTimeout.
         const instantHomeSafe = !show && !pinSet && list.length === 1 && list.every((p) => !p.pinToOpen && !p.stremioPin && !p.kids);
         return {
           current: viewers.current().id, show, mustChoose, instantHomeSafe, backdrop,
-          stremio: veraStremio.on(), canManage: !veraStremio.on() || veraStremio.adminNow(), avatars: veraStremio.on() ? veraStremio.avatars() : [], // Vera: section 23
-          pinSet, canAdd: veraStremio.on() ? v.list.length < veraStremio.max : v.list.length < 8, editNeedsPin: pinSet && (mustChoose || viewers.anyKids() || v.list.some((y) => viewers.pinLocked(y))),
+          stremio: veraStremio.on(), canManage: !mustChoose && (!veraStremio.on() || veraStremio.adminNow()), avatars: veraStremio.on() ? veraStremio.avatars() : [], // Vera: section 23
+          pinSet, canAdd: !mustChoose && !kidsBlocked && (veraStremio.on() ? v.list.length < veraStremio.max : v.list.length < 8), editNeedsPin: pinSet && (mustChoose || viewers.anyKids() || v.list.some((y) => viewers.pinLocked(y))),
           colours: VERA_COLOURS, pictures: VERA_PICTURES,
           accents: Object.entries(ACCENTS).map(([key, hex]) => ({ key, hex, label: veraAccentLabel(key) })),
           ages: KID_LEVELS.map((l) => ({ age: l.age, label: l.label })),
           list,
         };
       },
-      async veraPinRight(pin) {
+      async veraPinCheck(pin) {
         const saved = store.get("parentPin", null);
-        return !saved || (pin != null && pin !== "" && (await parentPin.hash(String(pin).replace(/\s/g, ""))) === saved);
+        if (!saved) return { ok: true };
+        if (pin == null || pin === "") return { ok: false };
+        return parentPin.verify(pin, saved);
+      },
+      async veraPinRight(pin) {
+        return !!(await this.veraPinCheck(pin)).ok;
       },
       // editing needs the PIN when there's one and a kids profile about (the computer's rule), and always
       // for a locked profile ("Ask for the PIN"), so unlocking it needs the PIN too
@@ -71064,7 +71499,9 @@ function createMoods(deps = {}) {
         if (lockedHere && !parentPin.isSet()) return { error: "Open a profile first: editing profiles needs the parental PIN, and this device hasn't one." };
         if (!(parentPin.isSet() && (locked || lockedHere || viewers.anyKids()))) return null;
         if (pin == null || pin === "") return { needPin: true, why: "Editing profiles needs the parental PIN." };
-        return (await this.veraPinRight(pin)) ? null : { wrongPin: true };
+        const res = await this.veraPinCheck(pin);
+        if (res.changed) return { error: "The account changed. Nothing was saved." };
+        return res.ok ? null : { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
       },
       // change: any of { name, avatarColour, icon, image, accent, kids (age or 0), pinToOpen, autoplay }; all checked before any is kept
       async veraSaveProfile(id, change, pin) {
@@ -71154,7 +71591,8 @@ function createMoods(deps = {}) {
         const at = parentPin.mark();
         if (parentPin.isSet()) {
           if (pin == null || pin === "") return { needPin: true, why: "Deleting a profile needs the parental PIN." };
-          if (!(await this.veraPinRight(pin))) return { wrongPin: true };
+          const res = await this.veraPinCheck(pin);
+          if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
         }
         if (!parentPin.still(at)) return { error: "The account changed. Nothing was deleted." };
         if (!viewers.list().list.some((y) => y.id === id)) return { error: "That profile isn't there any more." };
@@ -71172,6 +71610,7 @@ function createMoods(deps = {}) {
       // Vera: a Stremio profile's own PIN (4 digits; "" removes it), as in Stremio's settings (section 23)
       async veraStremioPin(id, pin) {
         if (!veraStremio.on()) return { error: "Stremio profiles aren't on." };
+        if (viewers.lockedNow()) return { error: "Open this profile first before changing its PIN." };
         if (!veraStremio.adminNow()) return { error: "Only the main profile can change profiles, as in Stremio." };
         const clean = String(pin || "").replace(/\s/g, "");
         if (clean && !/^\d{4}$/.test(clean)) return { error: "Use 4 digits." };
@@ -71202,15 +71641,30 @@ function createMoods(deps = {}) {
         try { return { list: await veraCharacters.search(clean) }; } catch (_) { return { error: "Couldn't search right now. Try again." }; }
       },
       veraIllustrated() { return VERA_ILLUSTRATED; },
-      veraAddViewer(name) {
-        const clean = String(name || "").trim().slice(0, 20);
-        if (!clean) return { error: "Type a name." };
-        // Vera: a Stremio profile (section 23)
-        if (veraStremio.on()) return veraStremio.adminNow() ? veraStremio.create(clean) : { error: "Only the main profile can add profiles, as in Stremio: open " + ((viewers.list().list.find((x) => x.stremioMaster === "1") || {}).name || "it") + " first." };
-        if (viewers.list().list.length >= 8) return { error: "There can be up to 8 viewers." };
-        const viewer = viewers.add(clean);
-        if (!viewer) return { error: `There's a profile called ${clean} already.` }; // Vera (REV 195): sync would join the two
-        return { ok: true, id: viewer.id };
+      veraAddViewer(name, pin) {
+        if (viewers.lockedNow()) return { error: "Open a profile first before adding a profile." };
+        const finish = () => {
+          const clean = String(name || "").trim().slice(0, 20);
+          if (!clean) return { error: "Type a name." };
+          // Vera: a Stremio profile (section 23)
+          if (veraStremio.on()) return veraStremio.adminNow() ? veraStremio.create(clean) : { error: "Only the main profile can add profiles, as in Stremio: open " + ((viewers.list().list.find((x) => x.stremioMaster === "1") || {}).name || "it") + " first." };
+          if (viewers.list().list.length >= 8) return { error: "There can be up to 8 viewers." };
+          const viewer = viewers.add(clean);
+          if (!viewer) return { error: `There's a profile called ${clean} already.` }; // Vera (REV 195): sync would join the two
+          return { ok: true, id: viewer.id };
+        };
+        const kidsBlocked = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && !!restrict.kidsAge() && !restrict.unlocked;
+        if (kidsBlocked || (parentPin.isSet() && viewers.anyKids())) {
+          if (!parentPin.isSet()) return { error: "Adding a profile isn't allowed on a kids profile." };
+          if (pin == null || pin === "") return { needPin: true, why: "Adding a profile needs the parental PIN." };
+          const at = parentPin.mark();
+          return this.veraPinCheck(pin).then((res) => {
+            if (res.changed || !parentPin.still(at)) return { error: "The account changed. Nothing was saved." };
+            if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
+            return finish();
+          });
+        }
+        return finish();
       },
       viewers() {
         const v = viewers.list();
@@ -71463,6 +71917,14 @@ function createMoods(deps = {}) {
       try { return (await veraPlayerLinkVerdict(link, { meta: phoneStreams ? veraReadyMeta(phoneStreams.state) : null })).verdict; }
       catch (_) { return "unavailable"; }
     },
+    veraIsKids: () => !!(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked),
+    veraKidsAllowed: async (type, id) => {
+      try {
+        if (typeof restrict === "undefined" || !restrict || typeof restrict.kidsAge !== "function") return true;
+        if (!restrict.kidsAge() || restrict.unlocked) return true;
+        return !!(await restrict.decide(type, id));
+      } catch (_) { return false; }
+    },
     veraTraitsOfLabel: (text) => veraTraitsOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
     // (P0-A HIGH 1) What a download of [stream] keeps about itself, as phone.download's spec stores it on Android
     // (AdultSafetySpec storedAtSave): "clean" | "adult" | "legacy" (the title isn't known: checked when connected).
@@ -71636,6 +72098,32 @@ function createMoods(deps = {}) {
   });
   core(); // Vera (P1-1): patch window.core immediately if already present
   window.__dxbi = api;
+  window.__veraCanPlayExternal = async ({ url, hash } = {}) => {
+    try {
+      if (typeof viewers !== "undefined" && viewers.lockedNow && viewers.lockedNow()) return false;
+      if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) return false;
+      const targetHash = typeof hash === "string" && /^#\/player\//.test(hash) ? hash : (typeof location !== "undefined" && /^#\/player\//.test(location.hash) ? location.hash : "");
+      if (targetHash && typeof veraPlayerLinkVerdict === "function") {
+        const ans = await veraPlayerLinkVerdict(targetHash, { meta: typeof phoneStreams !== "undefined" && phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
+        return ans && ans.verdict === "allow" ? "allow" : false;
+      }
+      const t = typeof restrict !== "undefined" && typeof restrict.titleOnScreen === "function" ? restrict.titleOnScreen() : null;
+      const meta = t && typeof coreMeta !== "undefined" && typeof coreMeta.get === "function" ? coreMeta.get(t.type, t.id) : null;
+      return typeof veraStreamAdultVerdict === "function" && veraStreamAdultVerdict({ url: String(url || "") }, meta) === "allow" ? "allow" : false;
+    } catch (_) {
+      return false;
+    }
+  };
+  accountSession.onAccountSwitch("desktopDownloads", () => {
+    if (typeof downloads !== "undefined" && downloads) {
+      if (typeof downloads.close === "function") downloads.close();
+      const api = downloads.api;
+      if (api && typeof api.setAccount === "function") {
+        const auth = typeof cloudSync !== "undefined" && typeof cloudSync.auth === "function" ? cloudSync.auth() : null;
+        Promise.resolve(api.setAccount((auth && auth.id) || "")).catch(() => {});
+      }
+    }
+  }, { phase: "views" });
 
   if (document.body) start();
   else document.addEventListener("DOMContentLoaded", start, { once: true });

@@ -793,7 +793,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (lastHomeViewerSig && lastHomeViewerSig !== vSig) {
         if (VERA_TV2.moodsUi) VERA_TV2.moodsUi.clearUndoTimer();
         moods.resetPinnedState(content, vSig);
-        if (document.querySelector(".vera-tv2-modal.vera-tv2-cm, .vera-tv2-modal.vera-tv2-hold, .vera-tv2-modal.vera-tv2-mood-undo")) {
+        if (document.querySelector(".vera-tv2-modal.vera-tv2-cm, .vera-tv2-modal.vera-tv2-hold, .vera-tv2-modal.vera-tv2-undo")) {
           VERA_TV2.closeAllModals();
         }
       }

@@ -1,10 +1,13 @@
 import { app, BrowserWindow, ipcMain, nativeImage, screen } from "electron";
+import { randomBytes } from "crypto";
 import { spawn, execFile, execFileSync, type ChildProcess } from "child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { connect, type Socket } from "net";
 import { join } from "path";
 import { IPC_CHANNELS } from "../constants";
 import { getLogger } from "../utils/logger";
+import { discardMpvLog, openMpvLog } from "../utils/MpvLog";
+import { mpvSocketPath, privateDir } from "../utils/PrivateDir";
 import { resolveContainedPath } from "../utils/Security";
 import { isTrustedIpcSender } from "../utils/IpcSender";
 import { validateMpvCommand, validateMpvObserveProp, validateMpvSetProp } from "../utils/MpvPolicy";
@@ -26,6 +29,9 @@ import TaskbarPreview from "./TaskbarPreview";
 // while a video plays Stremio makes the page background transparent, so the picture shows through.
 
 const logger = getLogger("MpvShell");
+
+/** In the names of this run's socket and pictures in the shared temp folder, so nothing can wait there for them */
+const RUN_ID = randomBytes(8).toString("hex");
 
 // Windows leaves owned windows out of the taskbar and Alt+Tab unless they carry WS_EX_APPWINDOW,
 // and Electron has no option for it, so it's set through user32 (koffi). The style stays when the
@@ -372,6 +378,7 @@ export default class MpvShell {
     /** Call once the main window exists */
     public static setup(mainWindow: BrowserWindow): void {
         this.mainWindow = mainWindow;
+        discardMpvLog(); // (one left by a crash, or by a Vera that kept it)
 
         const senderOpts = { getMainWindow: () => this.mainWindow, allowMini: false };
         ipcMain.on(IPC_CHANNELS.MPV_SHELL_SEND, (event, raw: string) => {
@@ -634,7 +641,7 @@ export default class MpvShell {
         if (!path || !target || target.isDestroyed()) return;
         const handle = target.getNativeWindowHandle();
         const wid = process.platform === "win32" && handle.length >= 8 ? handle.readBigUInt64LE(0).toString() : handle.readUInt32LE(0).toString();
-        const pipe = process.platform === "win32" ? `\\\\.\\pipe\\dxbi-mpv-${process.pid}` : join(app.getPath("temp"), `dxbi-mpv-${process.pid}.sock`);
+        const pipe = mpvSocketPath(`dxbi-mpv-${RUN_ID}`);
 
         const args = [
             `--wid=${wid}`,
@@ -663,8 +670,8 @@ export default class MpvShell {
             "--demuxer-max-bytes=300MiB",
             "--demuxer-readahead-secs=60",
             `--user-agent=dx.bi/${app.getVersion()}`,
-            // Kept for problem reports (replaced on every start)
-            `--log-file=${join(app.getPath("userData"), "mpv.log")}`,
+            // For problem reports, deleted when mpv closes (see MpvLog)
+            `--log-file=${openMpvLog()}`,
         ];
         // Development: no window at all (tests on a machine without a display to embed in)
         if (process.env.DXBI_MPV_HEADLESS === "1") args.splice(0, args.length, ...args.filter((a) => !/^--(wid|force-window|vo)=/.test(a)), "--vo=null", "--force-window=no");
@@ -672,8 +679,12 @@ export default class MpvShell {
         this.mpv = spawn(path, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
         this.mpv.stdout?.on("data", (d) => logger.info(`mpv: ${String(d).trim()}`));
         this.mpv.stderr?.on("data", (d) => logger.warn(`mpv: ${String(d).trim()}`));
+        const mpv = this.mpv;
         this.mpv.on("exit", (code) => {
             logger.warn(`mpv exited (${code})`);
+            if (this.mpv && this.mpv !== mpv) return; // a newer one is running
+            discardMpvLog(true);
+            if (process.platform !== "win32") rmSync(pipe, { force: true });
             this.stopFind();
             this.queue = [];
             for (const answer of this.answers.values()) {
@@ -759,6 +770,21 @@ export default class MpvShell {
         }
     }
 
+    // The next position goes to the page at once, after the one still waiting
+    private static restartTimePosThrottle(): void {
+        this.flushPendingTimePos();
+        this.lastTimePosSentAt = 0;
+        this.lastTimePosValue = -1;
+    }
+
+    // What the page knows as mpv's "path": the link it asked for itself, once mpv has started on it. mpv's own
+    // property isn't handed out (see ALLOWED_MPV_OBSERVE_PROPS): it can be a file or link the page never named.
+    private static requestedFile: string | null = null;
+    private static startedFile: string | null = null;
+    private static sendStartedFile(): void {
+        this.signal("mpv-prop-change", { name: "path", data: this.startedFile });
+    }
+
     private static onMpvLine(line: string): void {
         let msg: any;
         try { msg = JSON.parse(line); } catch { logger.warn(`mpv sent something unreadable: ${line.slice(0, 120)}`); return; }
@@ -789,12 +815,14 @@ export default class MpvShell {
                 } else {
                     this.clearTimePosThrottle();
                 }
-            } else if (msg.name === "pause" || msg.name === "seeking" || msg.name === "path") {
-                this.flushPendingTimePos();
-                this.lastTimePosSentAt = 0;
-                this.lastTimePosValue = -1;
+            } else if (msg.name === "pause" || msg.name === "seeking") {
+                this.restartTimePosThrottle();
             }
             this.signal("mpv-prop-change", { name: msg.name, data: val });
+        } else if (msg.event === "start-file") {
+            this.restartTimePosThrottle();
+            this.startedFile = this.requestedFile;
+            this.sendStartedFile();
         } else if (msg.event === "end-file") {
             this.flushPendingTimePos();
             this.clearTimePosThrottle();
@@ -807,6 +835,10 @@ export default class MpvShell {
                 reason: msg.reason,
                 error: failed ? { code: 3, message: `Stream failed to load${msg.file_error ? ` (${msg.file_error})` : ""}`, critical: true } : undefined,
             });
+            if (msg.reason !== "redirect") {
+                this.startedFile = null;
+                this.sendStartedFile();
+            }
         } else if (msg.event === "file-loaded") {
             this.setPlaying(true);
             this.taskbarPreview?.setPlaying(true);
@@ -872,6 +904,7 @@ export default class MpvShell {
                 }
                 this.ensureMpv();
                 if (args[0] === "loadfile") {
+                    this.requestedFile = String(args[1]);
                     this.taskbarPreview?.setPlaying(false);
                     this.setPlaying(true);
                 }
@@ -1064,7 +1097,7 @@ export default class MpvShell {
     }
 
     private static async previewFrame(): Promise<Electron.NativeImage | null> {
-        const file = join(app.getPath("temp"), `dxbi-taskbar-${process.pid}.jpg`);
+        const file = join(privateDir(), `dxbi-taskbar-${RUN_ID}.jpg`);
         try {
             // A minimized mpv window can shrink its render surface to 64x64. Capture the
             // source frame with subtitles so the taskbar keeps a useful picture in that state.
@@ -1079,7 +1112,7 @@ export default class MpvShell {
     // Black bars baked into the picture, as fractions of each side: from a small snapshot of the
     // frame mpv is showing (works with hardware decoding, unlike pixel reads in the page)
     private static async measureBars(): Promise<{ t: number; b: number; l: number; r: number } | null> {
-        const file = join(app.getPath("temp"), `dxbi-frame-${process.pid}.jpg`);
+        const file = join(privateDir(), `dxbi-frame-${RUN_ID}.jpg`);
         const done = await this.request(["screenshot-to-file", file, "video"]);
         if (!done) return null;
         const image = nativeImage.createFromPath(file);
@@ -1164,6 +1197,7 @@ export default class MpvShell {
         this.mpv = null;
         // gone at once: an update installing next must be able to replace mpv.exe
         if (mpv) { try { mpv.kill(); } catch { /* gone */ } }
+        discardMpvLog();
         this.stopDrag();
         if (this.handle && !this.handle.isDestroyed()) this.handle.destroy();
         this.handle = null;
