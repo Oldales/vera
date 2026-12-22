@@ -80,14 +80,8 @@ object VeraTokens {
     val BrandCopper = Color(0xFFDF863A)
     /** Canonical Lumi companion tokens (DESIGN.md §2). */
     val LumiBeamCore = Color(0xFFFFF4D2)
-    val LumiBodyCrown = Color(0xFFF2ECE2)
-    val LumiBodyMid = Color(0xFFC9C0B4)
-    val LumiBodyShadow = Color(0xFF7D756C)
-    val LumiOutline = Color(0xB8231D1F)
     val LumiEye = Color(0xFF0E0E12)
-    val LumiCatchlight = Color(0xFFFFF8EB)
     val LumiBlush = Color(0xFFE68A7E)
-    val LumiMouth = Color(0xFF191416)
     val LumiErrorAmber = Color(0xFFA68854)
     val LumiErrorCopper = Color(0xFF6B5233)
     val LumiAngerCoral = Color(0xFFE06B5E)
@@ -852,10 +846,7 @@ object VeraLook {
     )
 
     internal fun loadLumiAppearanceFrom(p: android.content.SharedPreferences): LumiAppearance {
-        // Reset used to persist all five defaults. Only translate that exact legacy value.
-        // A new explicit selection of Starry + Adventure must survive the next launch.
-        val saved = p.getString("lumiAppearanceV2", null)
-            ?: p.getString("lumiAppearance", null)?.takeUnless { it == "porcelain|amber|starry|adventure|none" }
+        val saved = p.getString("lumiAppearanceV2", null) ?: p.getString("lumiAppearance", null)
         return LumiAppearance.parse(saved)
     }
 

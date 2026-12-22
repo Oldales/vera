@@ -92,7 +92,8 @@ the proof before the code, and keep each file clean:
 - **Lumi** (the mascot) and its loading screens follow [DESIGN.md](DESIGN.md). `LumiLaunchTest` and `LumiPeekTest`
   pin the timings. Keep `LumiArtwork.kt`, `VeraLaunchIntro.kt`, `vera_splash_lumi.xml`, `ic_lumi_foreground.xml`,
   `ic_lumi_monochrome.xml`, and `vera/branding/make-mobile-icons.py` (`ic_lumi.png` / `lumi-banner-mark.png`) in step.
-  `LumiAppearance` reads both five-field and eight-field looks. Use `withHeadwear` and `withEars` to resolve
+  `LumiAppearance` reads both five-field and eight-field looks, and `LumiCatalog.currentId` maps removed options to
+  the ones that replaced them. Use `withHeadwear` and `withEars` to resolve
   overlaps. Eyewear stays independent. `LumiPortrait` shares the loading artwork with launch and Little Lumi.
   Check the five sizes and the compact gestures with `LumiWardrobeTest`, `LumiMarkPhysicsTest` and the matching
   proofs in `vera/proofs/LumiWardrobeSpec.lean` and `vera/proofs/LumiMarkSpec.lean`.

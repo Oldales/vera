@@ -17,8 +17,6 @@ import kotlin.math.sin
  * costume in drawWithCache. The body owns the ears and crown, the moving face owns the specs.
  */
 internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPreset = look.body) {
-    private val ink = Color(0xFF30212A)
-    private val cream = Color(0xFFFFF3D6)
     private val accessory = look.accessoryId
     private val headwear = look.accessory
     private val sides = look.earsId
@@ -43,6 +41,9 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
     private fun piece(data: String, fill: Color, edge: Color?, width: Float = 0f) =
         Shape(data, fill, edge, width)
     private fun paper(data: String, fill: Color) = Shape(data, fill, null, 0f)
+    /** An ear in the body colour, with the same edge as the dome. */
+    private fun skin(path: Path) = Shape(path, body.swatch, body.rim, LUMI_RIM)
+    private fun skin(data: String) = Shape(data, body.swatch, body.rim, LUMI_RIM)
     private fun line(data: String, color: Color, width: Float) = Shape(data, null, color, width)
     private fun dot(x: Float, y: Float, radius: Float, color: Color) =
         Shape(Path().apply { addCircle(x, y, radius, Path.Direction.CW) }, color, null, 0f)
@@ -135,10 +136,9 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
         piece("M-48 -54 Q-69 -36 -87 -37 L-80 -31 L-83 -25 Q-62 -25 -48 -42Z", Color(0xFFD25141), null),
     ) else emptyList()
 
-    private val frame = if (body.darkBody) Color(0xFFFFCF73) else ink
     private val specs = if (bookworm) listOf(
         line("M-41 -35 C-41 -44 -36 -49 -26.5 -49 C-17 -49 -12 -44.5 -12 -35 C-12 -25 -18 -19 -26.5 -19 C-35 -19 -41 -25 -41 -35Z",
-            if (body.darkBody) frame else Color(0xFF523F36), 2.8f),
+            body.glasses, 2.8f),
         line("M-40.7 -36.8 l-2.5 .1", Color(0xFFAD713B), 4.2f),
         line("M-35 -46.8 Q-32 -48.5 -28.6 -48.8", Color(0xFFD09351), 1.5f),
     ) else emptyList()
@@ -147,12 +147,12 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
         line("M-12 -35 Q0 -42 12 -35", Color(0xFFAD713B), 2.65f),
     ) else emptyList()
 
-    // Only one motif per cheek. A crown takes precedence over ears, then the body colour.
+    // Only one motif per cheek. A crown takes precedence over ears.
     private val motif = when (accessory) {
         "acorn", "seedling", "marigold" -> accessory
         else -> sides
     }
-    private val outfitMarks = when (motif) {
+    private val marks = when (motif) {
         "acorn" -> listOf(dot(37f, -17f, 1.6f, Color(0xFFBC8052)), dot(43f, -20f, 1.45f, Color(0xFFBC8052)))
         "seedling" -> listOf(
             dot(37f, -20f, 1.95f, Color(0xFFB47E59)), dot(44f, -23f, 1.7f, Color(0xFFB47E59)),
@@ -169,50 +169,6 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
         "biscuit" -> listOf(paper("M36 -20 Q42 -24 47 -20 Q43 -16 36 -20Z", Color(0xFFDE9D70)))
         else -> emptyList()
     }
-    private val marks = if (outfitMarks.isNotEmpty()) outfitMarks else when (look.bodyId) {
-        "blossom" -> listOf(piece("M44 -20 C39 -26 47 -31 49 -25 C52 -32 59 -27 54 -21 L49 -17Z", Color(0xFFED7986), null))
-        "matcha" -> listOf(line("M45 -22 l0.1 0 M51 -26 l0.1 0 M53 -20 l0.1 0", Color(0xFF719452), 3.6f))
-        "cloud" -> listOf(piece("M44 -19 C38 -20 41 -26 45 -25 C46 -32 54 -29 53 -25 C60 -25 58 -18 53 -19Z", cream, null))
-        "taro" -> listOf(line("M44 -19 L47 -25 M51 -19 L54 -25", Color(0xFFA279BB), 3.4f))
-        "charcoal" -> listOf(piece("M48 -29 Q49 -23 55 -22 Q49 -21 48 -15 Q47 -21 41 -22 Q47 -23 48 -29Z", Color(0xFFFFD780), null))
-        else -> emptyList()
-    }
-
-    private fun mouth(id: String, happy: Boolean): List<Shape> {
-        val lip = body.mouthInk
-        return when (id) {
-            "adventure" -> listOf(
-                piece(if (happy) "M-12 -28 Q0 -24 12 -30 C13 -10 -11 -9 -12 -28Z"
-                      else "M-11 -27 Q1 -25 11 -29 C10 -16 -8 -15 -11 -27Z", ink, if (body.darkBody) cream else ink, 1.5f),
-                piece("M-7 -26 L-2 -26 Q-2 -21 -6 -23Z M2 -26 L6 -27 Q6 -23 3 -23Z", cream, null),
-                piece(if (happy) "M-7 -19 Q1 -24 8 -20 Q1 -13 -7 -19Z" else "M-5 -21 Q0 -24 5 -22 Q1 -18 -5 -21Z", body.blush, null),
-            )
-            "cat" -> if (happy) listOf(
-                piece("M-9 -26 Q-4 -22 0 -28 Q5 -22 9 -26 Q7 -15 0 -15 Q-7 -15 -9 -26Z", ink, lip, 2f),
-                piece("M-5 -19 Q0 -22 5 -19 Q0 -14 -5 -19Z", body.blush, null),
-            ) else listOf(line("M-10 -27 Q-5 -18 0 -28 Q5 -18 10 -27", lip, 3.6f))
-            "bean" -> listOf(
-                piece(if (happy) "M-9 -28 Q0 -25 9 -28 C14 -22 6 -15 0 -15 C-8 -15 -12 -23 -9 -28Z"
-                      else "M-7 -27 C-5 -30 8 -29 8 -25 C8 -16 -9 -16 -7 -27Z", ink, lip, 1.7f),
-                piece(if (happy) "M-7 -20 Q0 -24 7 -20 Q0 -13 -7 -20Z" else "M-5 -22 Q0 -26 6 -22 Q0 -17 -5 -22Z", body.blush, null),
-            )
-            "tiny" -> listOf(line(if (happy) "M-6 -26 Q0 -16 6 -27" else "M-5 -24 Q2 -23 5 -27", lip, 3.4f))
-            else -> emptyList()
-        }
-    }
-
-    private val smile = mouth(look.smileId, false)
-    private val laugh = mouth(look.smileId, true)
-
-    init {
-        // Fit wide smiles between the lenses once, before stroking, so line weights stay even.
-        if (hasGlasses && look.smileId != "tiny") {
-            val fit = Matrix().apply { setScale(0.73f, 1f) }
-            smile.forEach { it.path.transform(fit) }
-            laugh.forEach { it.path.transform(fit) }
-        }
-    }
-
     private fun Canvas.drawRotated(shapes: List<Shape>, angle: Float, x: Float, y: Float) {
         val save = save()
         rotate(angle, x, y)
@@ -237,7 +193,7 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
     private val back = when (sides) {
         "catnap" -> {
             val ear = listOf(
-                paper("M-48 -10 C-62 -17 -63 -58 -57 -74 Q-51 -81 -30 -61 L-14 -53Z", body.swatch),
+                skin("M-48 -10 C-62 -17 -63 -58 -57 -74 Q-51 -81 -30 -61 L-14 -53Z"),
                 paper("M-57 -43 Q-58 -62 -53 -68 Q-51 -71 -36 -57 L-35 -47Z", Color(0xFFE9A18A)),
                 paper("M-53 -65 Q-47 -60 -46 -54 L-54 -49Z", Color(0xFFDF917C)),
             )
@@ -296,7 +252,8 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
         }
         "biscuit" -> {
             val ear = listOf(
-                dot(-45f, -57f, 18.7f, body.swatch), dot(-45f, -57f, 11.8f, Color(0xFFCA8B5A)),
+                skin(Path().apply { addCircle(-45f, -57f, 18.7f, Path.Direction.CW) }),
+                dot(-45f, -57f, 11.8f, Color(0xFFCA8B5A)),
                 paper("M-55 -58 Q-49 -68 -39 -63 Q-47 -71 -54 -63Z", Color(0xFFAC6D48)),
             )
             Layer { c, motion, _ ->
@@ -368,15 +325,15 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
     // edge of the turned flap and the contact shadow clipped to its pink lining.
     private inner class FoldedEar : Layer {
         private val tall = listOf(
-            paper("M24 -48 C26 -71 28 -102 40 -106 C56 -111 57 -76 47 -43Z", body.swatch),
+            skin("M24 -48 C26 -71 28 -102 40 -106 C56 -111 57 -76 47 -43Z"),
             paper("M32 -61 C34 -74 34 -96 42 -97 C49 -97 48 -76 42 -55Z", Color(0xFFE9AF9C)),
         )
         private val base = listOf(
-            paper("M-55 -34 C-51 -49 -62 -69 -54 -76 C-46 -85 -33 -73 -24 -49Z", body.swatch),
+            skin("M-55 -34 C-51 -49 -62 -69 -54 -76 C-46 -85 -33 -73 -24 -49Z"),
             paper("M-51 -45 C-52 -55 -49 -66 -44 -67 Q-39 -66 -36 -55 L-38 -48Z", Color(0xFFE9AF9C)),
         )
         private val contact = listOf(Shape(Path(), Color(0x4DAC6A48), null, 0f))
-        private val flap = listOf(Shape(Path(), body.swatch, null, 0f))
+        private val flap = listOf(skin(Path()))
         private val points = FloatArray(16)
 
         override fun draw(canvas: Canvas, motion: Float, hop: LumiSpiralChoreo.Pose?) {
@@ -573,7 +530,7 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
                         translate(51f, -19f)
                         scale(.66f, .8f)
                     }
-                    translate(if (outfitMarks.isEmpty()) -49f else -41f, 21f)
+                    translate(-41f, 21f)
                 }
                 draw(marks)
                 restoreToCount(mark)
@@ -588,7 +545,7 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
     // On Android the entire face follows the gaze. End each arm inside the narrowest
     // cheek, so a sideways glance never leaves the frame floating off the temple.
     private val arms = if (bookworm) listOf(
-        line("M-51 -36 Q-47 -37 -41 -36", if (body.darkBody) frame else Color(0xFF523F36), 2.3f),
+        line("M-51 -36 Q-47 -37 -41 -36", body.glasses, 2.3f),
     ) else emptyList()
 
     fun glasses(canvas: Canvas) {
@@ -601,5 +558,4 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
         }
         canvas.restoreToCount(save)
     }
-    fun smile(canvas: Canvas, happy: Boolean) = canvas.draw(if (happy) laugh else smile)
 }
