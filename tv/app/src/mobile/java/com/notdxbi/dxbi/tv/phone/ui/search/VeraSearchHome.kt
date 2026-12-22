@@ -105,6 +105,7 @@ import com.notdxbi.dxbi.tv.phone.Viewer
 import com.notdxbi.dxbi.tv.phone.objects
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.LocalBarSpace
+import com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraHoldLifted
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCardSwipe
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
@@ -557,8 +558,10 @@ private fun VeraMoodRow(m: VeraMood, actions: List<VeraHoldAction>, onOpen: () -
         shape = RectangleShape,
         onOpen = onOpen,
         onHold = onHold,
-        inner = Modifier.background(Dx.Background),
     ) {
+        // (only the lifted copy, over the menu's dim, needs a ground of its own. In the list the page's shows through:
+        // a flat fill here cut off the theme's gradient and the poster's colour at the first mood)
+        if (LocalVeraHoldLifted.current) Box(Modifier.matchParentSize().then(VeraLook.ground()))
         VeraHomeRow(
             lead = { VeraMoodDisc(m, VeraSize.iconSmall) },
             end = if (!m.favorited && !m.pinned) null else {
