@@ -1979,4 +1979,42 @@ theorem kept_under_the_older (ws : List Wipe) (kept other : Nat) :
     keep the row under another one. -/
 example : keptUnder [⟨1, 50⟩] 1 2 = 2 ∧ keptUnder [⟨1, 50⟩, ⟨2, 50⟩] 1 2 = 1 := by decide
 
+/-- The opinion of a row, and the id whose Delete all counts for it. -/
+structure Rated where
+  made : Nat
+  op : Option Op
+  deriving DecidableEq, Repr
+
+/-- What the Delete all of its id covers goes off a row (`removeBefore`). -/
+def cutRow (ws : List Wipe) (r : Rated) : Rated := { r with op := r.op.filter fun o => decide (cutFor ws r.made < o.at_) }
+
+/-- A pulled line next to the row here: the later opinion, and always the line's own id. -/
+def pullLine (mine theirs : Rated) : Rated := ⟨theirs.made, joinReg mine.op theirs.op⟩
+
+/-- Every Delete all of a pull first, then its lines: what is left is the Worker's, or came after the Delete all of the id
+    that it was given under. So the joined row needs no second look at a Delete all, and gets none next to a tombstone. -/
+theorem deletes_before_lines (ws : List Wipe) (mine theirs : Rated) (o : Op)
+    (h : (pullLine (cutRow ws mine) theirs).op = some o) :
+    theirs.op = some o ∨ (mine.op = some o ∧ cutFor ws mine.made < o.at_) := by
+  have one : ∀ a b : Option Op, joinReg a b = some o → a = some o ∨ b = some o := by
+    intro a b
+    cases a <;> cases b <;> simp only [joinReg, pick] <;> (try split) <;> simp_all
+  rcases one _ _ h with h | h
+  · right
+    simpa [cutRow, Option.filter_eq_some_iff] using h
+  · exact Or.inl h
+
+/-- In the order of the changes a line can come first: the record of viewer 1 has its Delete all at 100, and a hide moved it
+    behind the line, that was made under 2 and joined into 1. The rating of 90 goes to the other id, and stays. -/
+example : let ws : List Wipe := [⟨1, 100⟩]
+    let waiting : Rated := ⟨1, some ⟨90, .like, 1⟩⟩
+    let line : Rated := ⟨2, none⟩
+    cutRow ws (pullLine waiting line) = ⟨2, some ⟨90, .like, 1⟩⟩ ∧ pullLine (cutRow ws waiting) line = ⟨2, none⟩ := by decide
+
+/-- And a second look takes too much: the clear of a tombstone, that the Worker keeps. -/
+example : let ws : List Wipe := [⟨1, 100⟩]
+    let row : Rated := ⟨1, none⟩
+    let tombstone : Rated := ⟨1, some ⟨80, .clear, 2⟩⟩
+    cutRow ws (pullLine (cutRow ws row) tombstone) = ⟨1, none⟩ ∧ pullLine (cutRow ws row) tombstone = tombstone := by decide
+
 end Vera.WatchDiary

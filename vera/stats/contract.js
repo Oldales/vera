@@ -103,6 +103,8 @@
 //     and only here: its clock can have been set back, and then the watch is a real one
 //     a rating stays on the device when one of the rows it is read with is 18+ or not known to be clean: it goes to that one.
 //     When that one is clean after all, and was merged elsewhere by another device first, the rating goes there with it
+//     a like or dislike given again on a deleted line gets the delete's server time + 1. When the delete's request was slow,
+//     that can be later than a Delete all pressed seconds after the rating, which then outlives it
 //     a clear on a tombstone outlives a Delete all: it names nothing, and which id it was made under isn't known
 //
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
@@ -118,8 +120,12 @@
 //                                           markers: [{ viewer, device, name, at, seq }],
 //                                           cursor, more }. Every changed row has a seq of its own, or a page that ends
 //                                           between two equal ones would skip the second. A page is the next changes of all
-//                                           four lists together, in seq order, and cursor the last one's. A device applies
-//                                           them in that order too, as one list.
+//                                           four lists together, in seq order, and cursor the last one's. Every page also has
+//                                           all other viewer records past the cursor it was asked for, also those with a seq
+//                                           after the page's own cursor, which come again on their own page. For a device needs
+//                                           every Delete all before the first line: a hide gives a record a new seq, behind the
+//                                           lines that were joined since its Delete all (deletes_before_lines). After those a
+//                                           device applies the page in seq order too, as one list (store.js, apply).
 //                                           emptiedSeq: the seq of the viewer's last hard delete. It stays after a restore,
 //                                           so a device that was away for both still drops what went: that viewer's rows with
 //                                           a seq at or before it. A row with a deletedAt leaves its tombstone, and one with

@@ -18,10 +18,13 @@
 //                                                 was made for: the Worker applies the alias, after checking that id's
 //                                                 own Delete all. Lines are made by wireLine, and sentAt is stamped by
 //                                                 sync.js: both again on every attempt
-//   settle(sent, results) -> Promise<void>        the Worker's answers, results[i] to sent[i] (two can have one id and viewer).
+//   settle(sent, results, { sentAt, now, salt }) -> Promise<void>
+//                                                 the Worker's answers, results[i] to sent[i] (two can have one id and viewer).
+//                                                 It calls store.settle with the same, so sync.js only calls this one.
 //                                                 accepted leaves, unless the row was written to meanwhile; rejected is not
 //                                                 sent again (until: contract.js, rejected), unless it was written to
 //                                                 meanwhile too; full stays
+//                                                 An operation's answer goes to store.opDone
 //   quotaFull() -> boolean
 //   retryAt() -> number                           backoff after a failed send; 0 when there is none
 //   clear() -> void                               account switch: dropped, never sent to another account
@@ -30,7 +33,7 @@ export function createDiaryQueue(_host, _parts) {
     add(_viewer, _ids) {},
     addOp(_operation) {},
     async next() { return null; },
-    async settle(_sent, _results) {},
+    async settle(_sent, _results, _times) {},
     quotaFull() { return false; },
     retryAt() { return 0; },
     clear() {},

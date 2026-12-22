@@ -19,7 +19,8 @@
 //                                Delete all that wasn't answered yet is in the outbox, with its time on this device's clock.
 //                                Wherever an id's Delete all counts, it is the later of the two: a queued one with at
 //                                counts as at + skew, one with serverAt as it is
-//             marker:<viewer>:<name>[:<device>]    import, opinion-copy and cutover markers
+//             marker:<viewer>:<name>[:<device>]    when an import, opinion-copy or cutover marker was set. Like deletedAt: in
+//                                server time, written by an answer or a pull; one that wasn't answered yet is in the outbox
 //             open:<playbackId>  a session still playing, so a WebView restart can finish it
 //             alias:<from>       { to, heard }: the viewer it was merged into. heard: a pull brought it, so the Worker has made
 //                                its lines the kept viewer's. A merge made here isn't heard until then
@@ -137,8 +138,18 @@
 //                                           drops such a row, so that id is never hashed again and never makes a row
 //   apply(page) -> Promise<{ changed, more }>    a pull's whole answer, lines, viewers, aliases and markers as one list in
 //                                           seq order, and its cursor, all in one transaction: a cursor saved without its
-//                                           rows would skip them. changed: how many rows. more: pull again from the saved
-//                                           cursor, because the page says so or because the cursor went back to 0.
+//                                           rows would skip them. First the deletedAt of every viewer record in it (contract.js,
+//                                           pull), then that list, up to the page's cursor. changed: how many rows. more: pull
+//                                           again from the saved cursor, because the page says so or because the cursor went
+//                                           back to 0.
+//                                             a deletedAt    kept, and removeBefore with it, before any line: a line can have
+//                                                        been joined from another id since, and a waiting rating would go
+//                                                        under that id with it, where this Delete all doesn't count. When it
+//                                                        takes a session or an opinion that was unsent off a row with a
+//                                                        seq, the cursor goes back to 0 instead of to the page's: what
+//                                                        waited had won from the pulled one, which isn't here any more, and
+//                                                        the Worker can still have that. The next time nothing is left to
+//                                                        take, so this ends
 //                                             a line     through veraDiaryMerge.mergeLines with pulled, its server times as
 //                                                        they came. A row keeps the rawId it has; a new one gets the candidate
 //                                                        that matches, or null, and goes through mergeLines(null, …): a
@@ -146,12 +157,7 @@
 //                                                        that are read with it: each with something unsent becomes
 //                                                        settled(row, line, …), and when that leaves nothing unsent it gets
 //                                                        the higher of the two seqs
-//                                             a viewer   its record is kept, and removeBefore with its deletedAt. When that
-//                                                        takes a session or an opinion that was unsent off a row with a
-//                                                        seq, the cursor goes back to 0 instead of to the page's: what
-//                                                        waited had won from the pulled one, which isn't here any more, and
-//                                                        the Worker can still have that. Next time the Delete all is known
-//                                                        before the lines, so this ends. Then what emptiedSeq says went:
+//                                             a viewer   the rest of its record is kept. Then what emptiedSeq says went:
 //                                                        rows of that viewer with a seq at or before it. One with a
 //                                                        deletedAt leaves its tombstone. Rows with something unsent stay,
 //                                                        and so do rows without a seq: no server had them.
@@ -174,6 +180,14 @@
 //                                           what went can have hidden an older one that the Worker still has
 //                                           rejected: the reason is kept, unless a part was written since: every part's own
 //                                           stamp in the row's wireLine of now has to be the sent line's
+//                                           In the same transaction, with a Delete all still queued: the second one that
+//                                           sync.js (run) describes, right after it, and removeBefore with its time
+//   opDone(op, answer) -> Promise<void>     the Worker's 2xx answer to an operation of the outbox, all in one transaction.
+//                                           Nothing changes when the answer's salt isn't the stored one. Else the operation
+//                                           goes off the outbox, and: a Delete all: removeBefore(id, answer.deletedAt) for
+//                                           each of its ids, and the cursor goes back to 0. A hide or restore: the id's
+//                                           record says hidden or restored, until a pull brings the Worker's. A mark: the
+//                                           marker gets answer.at. An app killed before it sends the operation again
 //   remove(viewer, rawIds) -> Promise<boolean>    raw ids, like the patches: turns rows into tombstones, and writes one
 //                                           for an id with no row yet. The first is the deleted line, which can have
 //                                           several rows, the others what it covers (the estimated ids: import.js,
@@ -206,16 +220,23 @@
 //   merged(from, to) -> Promise<void>       two viewers merged on this device: the alias, not heard, and the queued
 //                                           rekeyViewer, in one transaction. No row changes. Nothing at all when from is
 //                                           merged already, or when to leads to it: the Worker does nothing then either
-//   rehash(salt) -> Promise<void>           every row under its new opaque id, old keys removed. The new server has nothing
-//                                           yet: rejected and every emptiedSeq go, and seq too, but it is 0 on a live row that
-//                                           isn't clean and had one: another device can send its clean copy there, and found
-//                                           18+ this one has to delete it. No alias is heard and each is queued
-//                                           again as a rekeyViewer, the cursor goes back to 0,
-//                                           and all parts a row has are unsent (no session on an opinion-only line). The
-//                                           server times and …After stay: they are the true times, on any server. The page
-//                                           that brought the new salt is never applied. The salt is saved in the same
-//                                           transaction, and it is no new generation: a local write begun under the old one
-//                                           is kept, under its new id (Two guards, above)
+//   rehash(salt) -> Promise<void>           a new server, or a pruned account: all of this in one transaction, so an app
+//                                           killed halfway does it again. Every row under its new opaque id, old keys
+//                                           removed. The new server has nothing yet: rejected and every emptiedSeq go, and
+//                                           seq too, but it is 0 on a live row that isn't clean and had one: another device
+//                                           can send its clean copy there, and found 18+ this one has to delete it. No alias
+//                                           is heard, the cursor goes back to 0, and all parts a row has are unsent (no
+//                                           session on an opinion-only line). The server times and …After stay: they are the
+//                                           true times, on any server. The page that brought the new salt is never applied.
+//                                           The salt is saved in the same transaction, and it is no new generation: a local
+//                                           write begun under the old one is kept, under its new id (Two guards, above).
+//                                           What else the server has to know goes in front of the outbox, in this order,
+//                                           because what is queued there already is newer. For each viewer:<id> with a
+//                                           deletedAt, a deleteAll for that id alone with it as serverAt; each alias, as a
+//                                           rekeyViewer; a hideViewer for each id whose record says hidden or deleted; each
+//                                           marker, as a mark with its time as serverAt. None that is queued as it is, and
+//                                           no alias whose rekeyViewer still is. Without the Delete alls the new server
+//                                           would take deleted lines from a device that never heard of them
 //   meta(key) -> Promise<any>, setMeta(key, value) -> Promise<boolean>
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
@@ -229,6 +250,7 @@ export function createDiaryStore(_host, _parts) {
     async patchOpinion(_viewer, _rawId, _fields) { return false; },
     async apply(_page) { return { changed: 0, more: false }; },
     async settle(_sent, _results, _times) {},
+    async opDone(_op, _answer) {},
     async remove(_viewer, _rawIds) { return false; },
     async reclassify(_viewer, _rawId, _adult) { return false; },
     async deleteAll(_viewer) { return false; },

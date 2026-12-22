@@ -173,6 +173,8 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
         const page = changes.slice(0, pullLines);
         const answer = { lines: [], viewers: [], aliases: [], markers: [], cursor: page.at(-1)?.[1].seq ?? from, more: page.length < changes.length };
         for (const [kind, row] of page) answer[kind].push(row);
+        // Every viewer record that is still to come, on every page: a device needs the Delete alls before the lines
+        answer.viewers.push(...changes.slice(page.length).filter(([kind]) => kind === "viewers").map(([, row]) => row));
         return answer;
       },
       deleteAll() {

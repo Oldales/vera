@@ -21,7 +21,8 @@
 //     The Delete all of the id the line was made under (madeUnder, else viewer) covers a session when start <= deletedAt,
 //     and an opinion when opinionAt <= deletedAt.
 //     cutOf(id): that id's own Delete all in server time, 0 when it has none. A tombstone is never checked against one: which
-//     id it was made under isn't known.
+//     id it was made under isn't known. Nor is what a row becomes next to a pulled tombstone: the row was checked before, and
+//     the tombstone's clear stays on the Worker.
 //     mine null: a pulled line with no row here, or a row whose server time was only learned now (store.js, apply and
 //     settle). Nothing is merged, only what a delete covers goes.
 //     madeUnder: a pulled line's always, also when it has none; mine stays only next to a pulled tombstone. On the Worker the

@@ -45,6 +45,21 @@ describe("the in-memory /diary", () => {
     assert.deepEqual(ask("pull", {}, "b").body.lines, []);
   });
 
+  test("every page has the Delete alls that are still to come, and its cursor doesn't skip their records", () => {
+    const { ask } = setup({ pullLines: 2 });
+    ask("deleteAll", { viewers: ["main"], at: T - 86400000 });
+    ask("upload", { lines: [line(1, { viewer: "old" }), line(2), line(3)] });
+    ask("rekeyViewer", { from: "old", to: "main" });
+    ask("hideViewer", { viewer: "main" }); // moves the record behind the line that was joined into it
+    const pages = [];
+    for (let cursor = 0, more = true; more; cursor = pages.at(-1).cursor) more = pages[pages.push(ask("pull", { cursor }).body) - 1].more;
+    assert.equal(pages.length, 3);
+    assert.ok(pages[0].viewers[0].seq > pages[0].cursor, "it isn't this page's own");
+    for (const page of pages) assert.deepEqual(page.viewers.map((v) => [v.viewer, v.state, v.deletedAt]), [["main", "hidden", T - 86400000]]);
+    assert.deepEqual(pages.map((p) => p.lines.length + p.aliases.length), [2, 2, 0], "and it takes no line's place");
+    assert.deepEqual(ask("pull", { cursor: pages.at(-1).cursor }).body.viewers, []);
+  });
+
   test("bad lines are refused one by one, with a reason", () => {
     const { ask, server } = setup();
     const answer = ask("upload", { lines: [line(1, { adult: "adult" }), line(2, { rawId: "x" }), line(3)] });

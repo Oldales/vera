@@ -14,7 +14,8 @@
 //     Ignored after that playbackId was closed.
 //   diaryClose({ playbackId, timeMs, durationMs, playedMs, ended, creditsAt, finished, resumed, streamMarked, retry })
 //     finished is veraFinished's answer. retry: a retry or quality switch, so the line stays open JOIN_MS for the next
-//     playbackId of the same video and viewer. resumed: restored after a WebView restart.
+//     playbackId of the same video and viewer. That one's entry takes the place of the old open:<playbackId> in one write.
+//     resumed: restored after a WebView restart.
 //   flush() -> void
 //     Saves the open session on this device. Never uploads, never throws, and returns before it is saved.
 //     store.patchSession answers:
@@ -32,9 +33,12 @@
 //     An answer for a line that was closed or replaced while the save was on its way starts nothing.
 //     Accepted: a line that wasn't saved yet when Delete all was pressed is only found to be over at its first save, so what
 //     was played until then isn't counted (MIN_WATCH_SECONDS at most, or the time between two flushes).
+//     Accepted: when the stream wasn't checked, a lookup that makes the row clean while it still plays is undone by the next
+//     save, and the line waits for the next lookup.
 //     When a stream turns out to be marked after the line was saved as clean, the save makes the row "legacy" at most
 //     (store.js, Class), so the recorder calls store.reclassify after it, with "adult". The next save is "over" then. The
 //     entry keeps that the line was marked, so an app killed in between does it at the next flush or closeStale.
+//     Accepted: that viewing is then two lines on this device, with the time split between them, and counts as two.
 //   closeStale() -> Promise<void>
 //     At startup: closes open sessions older than JOIN_MS, by their last saved tick.
 // A line exists from MIN_WATCH_SECONDS on, joined time included. Its numbers are rounded to whole ones. Nothing is
