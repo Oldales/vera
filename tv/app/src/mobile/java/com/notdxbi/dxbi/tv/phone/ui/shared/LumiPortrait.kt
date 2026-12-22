@@ -28,11 +28,10 @@ internal class LumiPortrait(
     } else null
     private val eyes = stage?.takeUnless { it.dotEyes }?.let { Eyes(look.eyeId, body, it.eyeRadius) }
     private val glasses = look.hasGlasses
-    val halo = stage?.halo == true
 
-    fun body(c: Canvas, p: LumiSpiralChoreo.Pose, timeS: Float, calm: Boolean, softness: Float = 1f) {
+    fun body(c: Canvas, p: LumiSpiralChoreo.Pose, calm: Boolean, softness: Float = 1f) {
         if (stage != null) {
-            stage.drawBodyPose(c, p, timeS, calm, softness)
+            stage.drawBodyPose(c, p, calm, softness)
         } else {
             original!!.drawSoftBody(
                 c, 13f + p.bend, -81f + p.wickDy, p.puff, p.tipAlpha, false,

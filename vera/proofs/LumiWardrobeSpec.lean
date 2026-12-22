@@ -19,15 +19,14 @@ theorem linked (s : Size) :
   cases s <;> decide
 
 -- Group artwork by the area occupied through the hop.
-inductive Crown | bare | halo | high | low | wide
+inductive Crown | bare | high | low | wide
   deriving DecidableEq
 inductive Sides | bare | ears | tall | low | gills
   deriving DecidableEq
 
 def fits : Crown → Sides → Bool
   | .bare, _ | _, .bare => true
-  | .halo, .tall => false
-  | .halo, _ | .high, .low | .high, .gills | .low, .low => true
+  | .high, .low | .high, .gills | .low, .low => true
   | _, _ => false
 
 structure Look where
@@ -62,10 +61,41 @@ def upgrade : Old → Look
   | .cat => ⟨.bare, .ears, false, .normal⟩
   | .glasses => ⟨.bare, .bare, true, .normal⟩
 
-def single (l : Look) : Old :=
-  if l.glasses then .glasses else if l.sides == .ears then .cat else .hat l.crown
+theorem legacy (o : Old) :
+    fits (upgrade o).crown (upgrade o).sides ∧ (upgrade o).size = .normal := by
+  cases o with
+  | hat c => cases c <;> exact ⟨rfl, rfl⟩
+  | cat => exact ⟨rfl, rfl⟩
+  | glasses => exact ⟨rfl, rfl⟩
 
-theorem legacy (o : Old) : single (upgrade o) = o ∧ (upgrade o).size = .normal := by
-  cases o <;> exact ⟨rfl, rfl⟩
+-- Headwear alone at the default size keeps the five-field save. Anything else writes all eight.
+inductive Saved | five (c : Crown) | eight (l : Look)
+
+def encode (l : Look) : Saved :=
+  if l.sides = .bare ∧ l.glasses = false ∧ l.size = .normal then .five l.crown else .eight l
+
+def decode : Saved → Look
+  | .five c => upgrade (.hat c)
+  | .eight l => l
+
+theorem roundTrip (l : Look) : decode (encode l) = l := by
+  cases l with | mk c s g z => cases s <;> cases g <;> cases z <;> simp [encode, decode, upgrade]
+
+-- Halo retired without a successor. Every other retired piece became one from its own group,
+-- so opening an older look never costs it another piece.
+inductive Retired | halo | kept (c : Crown)
+
+def oldFits : Retired → Sides → Bool
+  | .halo, s => s != .tall
+  | .kept c, s => fits c s
+
+def current : Retired → Crown
+  | .halo => .bare
+  | .kept c => c
+
+theorem retiredKeepsTheRest (r : Retired) (s : Sides) (h : oldFits r s) : fits (current r) s := by
+  cases r with
+  | halo => rfl
+  | kept c => exact h
 
 end LumiWardrobe

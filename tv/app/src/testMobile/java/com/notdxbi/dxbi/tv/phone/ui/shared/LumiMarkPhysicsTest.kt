@@ -9,8 +9,8 @@ class LumiMarkPhysicsTest {
 
     @Test
     fun savedCheeksAndFittedCrownsFollowTheHopEvenWhenTheThirdTapInterruptsIt() {
-        for (size in LumiBodySize.entries) for (id in listOf("none", "sailor", "acorn", "halo")) {
-            val look = LumiAppearance(sizeId = size.id, accessoryId = id, eyewearId = "glasses")
+        for (size in LumiBodySize.entries) for (id in listOf("none", "sailor", "acorn")) {
+            val look = LumiAppearance(sizeId = size.id, accessoryId = id, eyewearId = "bookworm")
             val mark = LumiMarkPhysics(LumiMood.Idle, look)
             val expected = LumiSpiralChoreo.Pose()
             repeat(3) { i ->
@@ -18,7 +18,7 @@ class LumiMarkPhysicsTest {
                 repeat(if (i == 2) 125 else 29) {
                     mark.step(.01f, LumiMood.Idle)
                     val p = mark.pose
-                    val tip = if (id == "halo") -110f else -81f + p.wickDy - look.accessory.liftAt(p.sy)
+                    val tip = -81f + p.wickDy - look.accessory.liftAt(p.sy)
                     assertTrue(p.starSize > 0f)
                     assertTrue(p.starY + 37f * p.starSize < tip * p.sy)
                     assertTrue(67.5f + p.bodyDy + p.starY - 37f * p.starSize >= -look.artworkWidth / 2)

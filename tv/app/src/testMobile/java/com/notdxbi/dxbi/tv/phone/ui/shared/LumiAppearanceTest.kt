@@ -131,7 +131,7 @@ class LumiAppearanceTest {
 
     @Test
     fun lumiCustomLooksKeepEverySavedSlot() {
-        for (accessory in listOf("none", "sprout", "cat_ears", "beret", "nightcap", "sailor", "acorn", "glasses", "halo", "bow")) {
+        for (accessory in listOf("none", "beret", "nightcap", "sailor", "acorn", "seedling", "matinee", "marigold")) {
             for (eye in listOf("dots", "starry", "button", "sparkle", "cozy")) {
                 for (mouth in listOf("simple", "adventure", "cat", "bean", "tiny")) {
                     val saved = "taro|sakura|$eye|$mouth|$accessory"

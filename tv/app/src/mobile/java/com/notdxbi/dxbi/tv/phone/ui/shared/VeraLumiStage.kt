@@ -883,7 +883,7 @@ fun VeraLumiStage(
                             rotate(degrees = rotDeg, pivot = pivot) {
                                 scale(scaleX = totalSX, scaleY = totalSY, pivot = pivot) {
 
-                                    art.drawBodyPose(drawContext.canvas.nativeCanvas, p, physics.clock, calm)
+                                    art.drawBodyPose(drawContext.canvas.nativeCanvas, p, calm)
                                     val faceDx = p.gazeX * 7f * art.unit + free * physics.faceX * 15f * u
                                     val faceDy = (p.gazeY + p.faceY) * art.unit +
                                         free * (physics.faceY * 10f + physics.faceLagY * 14f) * u
@@ -1032,7 +1032,7 @@ fun VeraLumiStage(
                                 }
                             }
                         }
-                        if (!art.halo && peek.alpha > 0f) {
+                        if (peek.alpha > 0f) {
                             translate(cx + p.starX * art.unit, baseY + p.starY * art.unit) {
                                 drawCircle(glow, glowR, Offset.Zero, peek.glow)
                                 val native = drawContext.canvas.nativeCanvas

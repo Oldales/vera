@@ -6,7 +6,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidPath
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.PathParser
 import kotlin.math.cos
@@ -20,7 +19,6 @@ import kotlin.math.sin
 internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPreset = look.body) {
     private val ink = Color(0xFF30212A)
     private val cream = Color(0xFFFFF3D6)
-    private val flame = look.flame
     private val accessory = look.accessoryId
     private val headwear = look.accessory
     private val sides = look.earsId
@@ -42,7 +40,7 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
             this(PathParser().parsePathString(data).toPath().asAndroidPath(), fill, edge, weight)
     }
 
-    private fun piece(data: String, fill: Color, edge: Color? = ink, width: Float = 2.2f) =
+    private fun piece(data: String, fill: Color, edge: Color?, width: Float = 0f) =
         Shape(data, fill, edge, width)
     private fun paper(data: String, fill: Color) = Shape(data, fill, null, 0f)
     private fun line(data: String, color: Color, width: Float) = Shape(data, null, color, width)
@@ -65,16 +63,6 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
             }
         }
     }
-
-    // One ear leans out. Its mate has a little fold.
-    private val earEdge = if (body.darkBody) body.outline else ink
-    private val ears = if (sides == "cat_ears") listOf(
-        piece("M-54 -33 Q-66 -81 -56 -82 Q-49 -85 -19 -58 L-26 -32Z", body.swatch, earEdge),
-        piece("M-50 -46 Q-56 -72 -52 -71 Q-47 -70 -33 -55Z", body.blush, null),
-        piece("M24 -54 Q48 -87 55 -80 Q62 -74 53 -32 L30 -38Z", body.swatch, earEdge),
-        piece("M35 -53 Q46 -69 51 -71 Q53 -61 48 -44Z", body.blush, null),
-        piece("M42 -71 Q54 -89 58 -75 L60 -65 Q51 -65 42 -71Z", lerp(body.swatch, body.crown, 0.3f), earEdge),
-    ) else emptyList()
 
     // Sheet 10. Attach the band to the dome and let only the loose fabric or leaf swing.
     // The saved "beret" ID is Director. Its pin and Sailor's anchor stay on the band.
@@ -147,43 +135,12 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
         piece("M-48 -54 Q-69 -36 -87 -37 L-80 -31 L-83 -25 Q-62 -25 -48 -42Z", Color(0xFFD25141), null),
     ) else emptyList()
 
-    private val crown = when (accessory) {
-        "sprout" -> listOf(
-            line("M-26 -60 Q-33 -71 -31 -83", ink, 5f),
-            line("M-26 -60 Q-33 -71 -31 -83", Color(0xFF79AD53), 2.2f),
-            piece("M-31 -77 C-46 -69 -59 -79 -60 -91 C-45 -94 -32 -90 -31 -77Z", Color(0xFF8FCE69)),
-            piece("M-31 -78 C-34 -94 -21 -102 -11 -101 Q-10 -80 -31 -78Z", Color(0xFFBADD69)),
-            line("M-50 -86 L-40 -81 M-25 -87 L-20 -93", Color(0xFF4F823E), 2f),
-            piece("M-52 -95 Q-56 -102 -52 -105 Q-46 -101 -48 -96 Q-49 -93 -52 -95Z", Color(0xFF94E6E5)),
-        )
-        "halo" -> listOf(
-            line("M-32 -96 C-32 -108 32 -108 32 -96 C32 -84 -32 -84 -32 -96Z", flame.outer, 6f),
-            line("M-32 -96 C-32 -108 32 -108 32 -96 C32 -84 -32 -84 -32 -96Z", flame.core, 2.6f),
-            piece("M22 -107 Q23 -99 30 -98 Q23 -97 22 -89 Q21 -97 14 -98 Q21 -99 22 -107Z", cream, null),
-            line("M-39 -102 L-44 -105 M-36 -108 L-38 -114", flame.inner, 2.5f),
-        )
-        "bow" -> listOf(
-            piece("M-37 -61 Q-49 -56 -56 -45 L-48 -46 L-44 -40 L-33 -60Z", Color(0xFFD03858)),
-            piece("M-32 -63 Q-21 -64 -11 -54 L-20 -54 L-23 -48Z", Color(0xFFD03858)),
-            piece("M-34 -63 C-58 -76 -65 -68 -55 -51 Q-49 -44 -34 -60Z", Color(0xFFFF7181)),
-            piece("M-34 -63 C-29 -85 -16 -88 -12 -68 Q-11 -59 -34 -60Z", Color(0xFFFF7181)),
-            line("M-46 -60 L-39 -61 M-29 -65 L-24 -70", Color(0xFFAF304C), 2.3f),
-            piece("M-40 -64 Q-35 -71 -30 -68 Q-25 -61 -30 -57 Q-39 -53 -40 -64Z", Color(0xFFFFCD69)),
-        )
-        else -> emptyList()
-    }
-
     private val frame = if (body.darkBody) Color(0xFFFFCF73) else ink
     private val specs = if (bookworm) listOf(
         line("M-41 -35 C-41 -44 -36 -49 -26.5 -49 C-17 -49 -12 -44.5 -12 -35 C-12 -25 -18 -19 -26.5 -19 C-35 -19 -41 -25 -41 -35Z",
             if (body.darkBody) frame else Color(0xFF523F36), 2.8f),
         line("M-40.7 -36.8 l-2.5 .1", Color(0xFFAD713B), 4.2f),
         line("M-35 -46.8 Q-32 -48.5 -28.6 -48.8", Color(0xFFD09351), 1.5f),
-    ) else if (hasGlasses) listOf(
-        line("M-41 -35 L-51 -37 M41 -35 L51 -37 M-11.5 -34 Q0 -40 11.5 -34", frame, 3.6f),
-        piece("M-40 -34 C-40 -54 -11.5 -54 -11.5 -34 C-11.5 -13 -40 -13 -40 -34Z", Color(0x164EBECF), frame, 3.2f),
-        piece("M11.5 -34 C11.5 -54 40 -54 40 -34 C40 -13 11.5 -13 11.5 -34Z", Color(0x164EBECF), frame, 3.2f),
-        line("M-37 -40 L-33 -44 M15 -40 L19 -44 M-51 -37 L-48 -36 M51 -37 L48 -36", cream, 2.4f),
     ) else emptyList()
 
     private val bridge = if (bookworm) listOf(
@@ -553,7 +510,6 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
 
     fun behind(canvas: Canvas, motion: Float, hop: LumiSpiralChoreo.Pose? = null) {
         back?.draw(canvas, motion, hop)
-        canvas.draw(ears)
         if (ribbon.isNotEmpty()) canvas.drawRotated(ribbon, motion * 7f, -51f, -48f)
     }
 
@@ -600,8 +556,7 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
     }
 
     fun front(
-        canvas: Canvas, clock: Float, calm: Boolean,
-        motion: Float, sx: Float, sy: Float, markOffset: Float = 0f,
+        canvas: Canvas, motion: Float, sx: Float, sy: Float, markOffset: Float = 0f,
         hop: LumiSpiralChoreo.Pose? = null,
     ) {
         if (marks.isNotEmpty()) {
@@ -628,14 +583,6 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
         outer?.draw(canvas, motion, hop)
         decoration?.draw(canvas, motion, hop)
         if (hat != null) canvas.drawHat(hat, motion, sx, sy)
-        if (crown.isEmpty()) return
-        val save = canvas.save()
-        if (!calm) when (accessory) {
-            "sprout" -> canvas.rotate(sin(clock * 2.6f) * 5.5f, -26f, -60f)
-            "halo" -> canvas.translate(0f, sin(clock * 2.2f) * 1.5f)
-        }
-        canvas.draw(crown)
-        canvas.restoreToCount(save)
     }
 
     // On Android the entire face follows the gaze. End each arm inside the narrowest
@@ -647,13 +594,11 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
     fun glasses(canvas: Canvas) {
         val save = canvas.save()
         if (lowBrim) canvas.scale(1f, .79f, 0f, -33f)
-        if (bookworm) {
-            canvas.draw(bridge)
-            canvas.mirrored {
-                draw(arms)
-                draw(specs)
-            }
-        } else canvas.draw(specs)
+        canvas.draw(bridge)
+        canvas.mirrored {
+            draw(arms)
+            draw(specs)
+        }
         canvas.restoreToCount(save)
     }
     fun smile(canvas: Canvas, happy: Boolean) = canvas.draw(if (happy) laugh else smile)
