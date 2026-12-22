@@ -72,7 +72,7 @@ object Phone {
                 .components { add(OkHttpNetworkFetcherFactory(callFactory = { VeraHttp.imageClient })) }
                 .decoderCoroutineContext(Dispatchers.Default.limitedParallelism(decodeConcurrency))
                 .memoryCache { MemoryCache.Builder().maxSizeBytes(maxMemBytes).build() }
-                .diskCache { DiskCache.Builder().directory(File(ctx.cacheDir, "coil_cache").toOkioPath()).maxSizeBytes(200L * 1024 * 1024).build() }
+                .diskCache { DiskCache.Builder().directory(File(ctx.cacheDir, "coil_cache").toOkioPath()).maxSizeBytes(500L * 1024 * 1024).build() }
                 .allowRgb565(true)
                 // Vera: pictures from memory or disk cache display immediately (0 ms); network loads fade in (180 ms),
                 // disabled under reduced motion.
@@ -158,6 +158,10 @@ object Phone {
         com.notdxbi.dxbi.tv.phone.VeraAddonLink.offer(link.toString())
         return true
     }
+
+    /** An addon's stream answer the page asks for, kept for ten minutes (VeraStreamsAhead); null leaves it to the page */
+    fun intercept(request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? =
+        if (engine == null) null else com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.intercept(request)
 
     /** The phone's own screens are over the page (not on a TV or other device without them) */
     fun nativeScreens() = engine != null

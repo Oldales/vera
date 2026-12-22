@@ -31,6 +31,8 @@ object Phone {
     fun pageScript(context: Context) = ""
     fun pageMessage(json: String) = Unit
     fun pageGone() = Unit
+    /** dx.bi TV leaves every request of the page to the page */
+    fun intercept(request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? = null
     fun detach(activity: MainActivity) = Unit
     fun addonLink(link: android.net.Uri) = false
     fun netBudget(context: Context): String = VeraNetSpeed.budgetJson(context)

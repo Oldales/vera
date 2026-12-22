@@ -79,6 +79,15 @@ class MainActivity : AppCompatActivity() {
                     if (value) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }
 
+        /**
+         * The page under the phone's screens is never seen: it isn't drawn (each scrolled frame drew both). It keeps
+         * its size, its timers and its place in the window, so its work goes on.
+         */
+        override fun draw(canvas: android.graphics.Canvas) {
+            if (coveredForAccessibility) return
+            super.draw(canvas)
+        }
+
         override fun getAccessibilityNodeProvider(): android.view.accessibility.AccessibilityNodeProvider? =
             if (coveredForAccessibility) null else super.getAccessibilityNodeProvider()
 
@@ -429,7 +438,7 @@ class MainActivity : AppCompatActivity() {
                         stream,
                     )
                 }
-                return super.shouldInterceptRequest(view, request)
+                return Phone.intercept(request) ?: super.shouldInterceptRequest(view, request)
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {

@@ -76,7 +76,9 @@ import com.notdxbi.dxbi.tv.phone.Continue
 import com.notdxbi.dxbi.tv.phone.Load
 import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.Title
+import androidx.lifecycle.repeatOnLifecycle
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraPrefetchOnScreen
+import com.notdxbi.dxbi.tv.phone.ui.detail.veraPrefetchPress
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraBillboard
 import com.notdxbi.dxbi.tv.phone.ui.home.veraRowMeta
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraBillboardCard
@@ -619,6 +621,19 @@ private fun ContinueAction(icon: androidx.compose.ui.graphics.vector.ImageVector
 private fun ContinueRow(items: List<Continue>, onOpen: (Continue) -> Unit, onResume: (Continue) -> Unit, onHold: (Continue) -> Unit = {}) {
     // (Vera: how far down the play circles end in this row: VeraBillboard.fit)
     val veraReach = remember { VeraBillboard.Reach() }
+    // The first title is the likeliest to be played: its streams are searched once Home has settled, on Wi-Fi only,
+    // and again when the app comes back (VeraStreamsAhead)
+    val veraFirst = items.firstOrNull()
+    val veraContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val veraLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(veraFirst?.title?.id, veraFirst?.videoId, veraLifecycle) {
+        val c = veraFirst ?: return@LaunchedEffect
+        veraLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            kotlinx.coroutines.delay(2_500)
+            while (!com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.ready) kotlinx.coroutines.delay(1_000)
+            com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.search(veraContext, c.title.type, c.title.id, c.videoId, light = false)
+        }
+    }
     Column(Modifier.padding(bottom = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.rowBottom).onGloballyPositioned { veraReach.row = it; veraReach.measure() }) {
         RowHeader("Continue Watching")
         LazyRow(contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap)) {
@@ -626,7 +641,7 @@ private fun ContinueRow(items: List<Continue>, onOpen: (Continue) -> Unit, onRes
                 // Vera: the card is held as a poster is, and its ⋮ opens the same menu (VeraHoldMenu.kt); a tap on it resumes
                 val veraHandle = remember { VeraHoldHandle() }
                 VeraPrefetchOnScreen(c.title)
-                VeraHoldBox(Modifier.width(veraPosterWidth()), RoundedCornerShape(VeraRadius.Poster), onOpen = { onResume(c) }, onHold = { onHold(c) }, openLabel = if (c.progress > 0f) "Resume" else "Play", handle = veraHandle) {
+                VeraHoldBox(Modifier.width(veraPosterWidth()).veraPrefetchPress(c.title, c.videoId), RoundedCornerShape(VeraRadius.Poster), onOpen = { onResume(c) }, onHold = { onHold(c) }, openLabel = if (c.progress > 0f) "Resume" else "Play", handle = veraHandle) {
                 // (the copy lifted over the menu is in the menu's own window: it doesn't measure the play circle)
                 val veraLifted = LocalVeraHoldLifted.current
                 Column {

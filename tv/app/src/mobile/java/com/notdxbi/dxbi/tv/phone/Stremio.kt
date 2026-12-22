@@ -599,7 +599,10 @@ class Stremio(
             var last: Pair<String, List<String>>? = null
             addonBundle.collect { b ->
                 if (b == null || !b.settled) return@collect
-                if (viewer.value?.id == b.viewer) com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch.setAddons(b.addons)
+                if (viewer.value?.id == b.viewer) {
+                    com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch.setAddons(b.addons)
+                    com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.setAddons(b.addons)
+                }
                 val now = b.viewer to b.addons.map { a -> a.transportUrl + "|" + a.catalogs.joinToString(",") { "${it.type}/${it.id}" } }
                 val was = last
                 last = now
@@ -1087,6 +1090,24 @@ class Stremio(
             nativeMetaState.value = null
             metaJob = session.launchForViewer {
                 val began = veraNow()
+                // (seen before: the page opens with what it showed last time, and changes only if the new answer differs)
+                val keep = net.metaKeep
+                val keepWho = viewer.value?.id
+                fun current() = viewer.value?.id == keepWho && openTarget.value?.let { it.type == type && it.id == id } == true
+                val saved = if (keep != null && keepWho != null) withContext(Dispatchers.IO) { keep.get(keepWho, type, id) } else null
+                if (saved != null && current()) {
+                    nativeMetaState.value = NativeMetaState(type, id, com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult(Load.Ready, saved, null))
+                }
+                suspend fun changed(res: com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.NativeMetaResult): Boolean {
+                    val meta = res.metaJson
+                    if (res.state != Load.Ready || meta == null) return saved == null
+                    return withContext(Dispatchers.IO) {
+                        val slim = com.notdxbi.dxbi.tv.phone.net.VeraMetaKeep.slim(meta)
+                        val differs = saved == null || !com.notdxbi.dxbi.tv.phone.net.VeraMetaKeep.same(saved, slim)
+                        if (keep != null && keepWho != null && viewer.value?.id == keepWho) keep.put(keepWho, type, id, slim)
+                        differs
+                    }
+                }
                 val slowJob = launch { delay(10_000); com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes.note("waiting", "title details", veraSince(began)) }
                 val res = try {
                     val bundle = kotlinx.coroutines.flow.combine(addonBundle, viewer) { b, v ->
@@ -1100,10 +1121,12 @@ class Stremio(
                         type = type,
                         id = id,
                         mergedParent = mergedParent,
-                        repairAsyncScope = this,
+                        // (with a saved page up, the answer comes with its pictures repaired: not blank first)
+                        repairAsyncScope = if (saved == null) this else null,
                         onRepaired = { repaired ->
                             if (viewer.value?.id == whoAtOpen && openTarget.value?.let { it.type == type && it.id == id } == true) {
                                 nativeMetaState.value = NativeMetaState(type, id, repaired)
+                                launch { changed(repaired) }
                             }
                         },
                     )
@@ -1114,7 +1137,7 @@ class Stremio(
                 if (res.asked && res.state == Load.Err) com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes.note("failed", "title details", veraSince(began))
                 res.metaJson?.takeIf { it.optBoolean(com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.MERGED_NAME_KEY, false) }
                     ?.text("name")?.let { net.seriesMerge.noteParentName(id, it) }
-                if (openTarget.value?.let { it.type == type && it.id == id } == true) {
+                if (changed(res) && openTarget.value?.let { it.type == type && it.id == id } == true) {
                     nativeMetaState.value = NativeMetaState(type, id, res)
                 }
             }
@@ -1145,6 +1168,7 @@ class Stremio(
      * drops Vera's own failed answer and asks again.
      */
     fun retryDetails(type: String, id: String, videoId: String?) {
+        com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.forget(id, videoId)
         session.launchForViewer {
             val coreFailed = details.value?.let { it.metaId == id && it.state == Load.Err } == true
             if (coreFailed) ask("unload", JSONObject().put("field", "meta_details"))
@@ -1923,6 +1947,9 @@ class Stremio(
         session.registerAccountCleanup("VeraPlayerPrefs") { com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs.clearAll(app) }
         session.registerAccountCleanup("stremio.profiles") { veraForgetProfiles() }
         session.registerKeyChangeCleanup("VeraNet") { net.onKeysChanged() }
+        // (the viewer's addons and what they answered: the next viewer's own list comes with the switch)
+        session.registerViewerCleanup("VeraStreamsAhead") { com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.onViewerSwitch() }
+        session.registerKeyChangeCleanup("VeraStreamsAhead") { com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear() }
     }
 
     private fun veraOnViewerSwitch() {
