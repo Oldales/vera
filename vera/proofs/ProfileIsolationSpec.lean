@@ -14,6 +14,17 @@
      viewer list and the viewers set aside (`veraOutside`); then a bare viewer minted for a profile gives way to a
      saved viewer of the same name; then the main profile falls back to the viewer "main". No viewer is taken twice.
      (Name normalisation, trim + lower case, is the JS boundary: modelled here as plain equality.)
+
+  And the watch diary (`vera/stats/sync.js`, `store.js`, `import.js`, `vera/sync/worker/diary.js`):
+
+  4. Per viewer: a line answers only for the viewer it was made for, or the one that viewer was merged into.
+  5. Merged viewers: `rekeyViewer` can be repeated, moves lines so that every device pulls them, and a late upload under
+     the old id ends where an early one would have.
+  6. Deleted viewers: hidden first and brought back whole if the deletion is overruled; gone after 30 days hidden,
+     never through an alias; lines for a gone viewer are refused.
+  7. Viewer records and aliases reach every device; a hide for a viewer still in the list ends in a restore.
+  8. Import: only this viewer's titles, from this account's (or this Stremio profile's) library copy.
+  9. Account switch: one database per account; what was queued or being written is dropped.
 -/
 
 namespace Vera.ProfileIsolation
@@ -333,5 +344,825 @@ theorem used_id_not_hijacked : matchAll [ownerV, usedSam, savedSam] [owner, sam]
 theorem two_sams_distinct :
     matchAll [ownerV, savedSam] [owner, { id := "s1", name := "Sam", master := false }, { id := "s2", name := "Sam", master := false }] =
       [some "o", some "vsam", none] := by decide
+
+-- ---------------------------------------------------------------------------
+-- 4. The watch diary on the server: one viewer's lines never answer for another
+-- ---------------------------------------------------------------------------
+
+/-- The `diary_viewers` record of a viewer. Whether lines show is read from it, never from a mark on each line. -/
+inductive VState
+  | shown
+  | hidden (since : Nat)
+  | gone
+  deriving DecidableEq, Repr
+
+/-- One accepted write. The stored line of `[viewer, key]` is the join of its writes (WatchDiarySpec, 2), so writes that
+    meet under one key after a merge are one line. `key` holds no viewer. `start` is in server time. -/
+structure Row where
+  viewer : Nat
+  key : Nat
+  start : Nat
+  edit : Nat
+  seq : Nat
+  deriving DecidableEq, Repr
+
+structure Server where
+  alias_ : Nat → Nat        -- `diary_alias`: the kept viewer, or the viewer itself
+  state : Nat → VState      -- `diary_viewers`
+  stateSeq : Nat → Nat      -- the change cursor of a viewer's record and alias
+  cut : Nat → Nat           -- `deletedAt`, by the id the lines were made under (0: never)
+  imported : Nat → Bool     -- the import marker
+  rows : List Row
+  seq : Nat
+
+def empty : Server :=
+  { alias_ := id, state := fun _ => .shown, stateSeq := fun _ => 0, cut := fun _ => 0,
+    imported := fun _ => false, rows := [], seq := 0 }
+
+/-- The Worker's check of one uploaded line, sent under the viewer it was made for: the viewer isn't deleted and the
+    line started after that viewer's own Delete all. -/
+def accepts (s : Server) (v start : Nat) : Bool :=
+  decide (s.state (s.alias_ v) ≠ .gone) && decide (s.cut v < start)
+
+def upload (s : Server) (v key start edit : Nat) : Server :=
+  if accepts s v start then
+    { s with rows := { viewer := s.alias_ v, key, start, edit, seq := s.seq + 1 } :: s.rows, seq := s.seq + 1 }
+  else s
+
+/-- `rekeyViewer(from, to)`. Does nothing when `from` was merged before, or when `to` already lives under `from` (two
+    devices merged the pair in opposite directions). The kept viewer is in use, so a record hiding it is undone. The
+    moved lines get a new `seq`. The import counts as done only when it was done for both. -/
+def rekey (s : Server) (f t : Nat) : Server :=
+  if s.alias_ f ≠ f ∨ s.alias_ t = f then s
+  else
+    { alias_ := fun v => if s.alias_ v = f then s.alias_ t else s.alias_ v
+      state := fun v => if v = s.alias_ t then .shown else s.state v
+      stateSeq := fun v => if s.alias_ v = f ∨ v = s.alias_ t then s.seq + 1 else s.stateSeq v
+      cut := s.cut
+      imported := fun v => if v = s.alias_ t then s.imported f && s.imported (s.alias_ t) else s.imported v
+      rows := s.rows.map fun r => if r.viewer = f then { r with viewer := s.alias_ t, seq := s.seq + 1 } else r
+      seq := s.seq + 1 }
+
+/-- `hideViewer(id)`: only a viewer that is shown and was not merged into another. -/
+def hideViewer (s : Server) (v now : Nat) : Server :=
+  if s.alias_ v = v ∧ s.state v = .shown then
+    { s with state := fun w => if w = v then .hidden now else s.state w
+             stateSeq := fun w => if w = v then s.seq + 1 else s.stateSeq w
+             seq := s.seq + 1 }
+  else s
+
+/-- `restoreViewer(id)`: the id is back in the list, after a hard delete too (it starts empty then). -/
+def restoreViewer (s : Server) (v : Nat) : Server :=
+  if s.state (s.alias_ v) = .shown then s
+  else
+    { s with state := fun w => if w = s.alias_ v then .shown else s.state w
+             stateSeq := fun w => if w = s.alias_ v then s.seq + 1 else s.stateSeq w
+             seq := s.seq + 1 }
+
+/-- Delete all: for the viewer and everyone merged into it, so a late upload under an old id is covered too. -/
+def deleteAll (s : Server) (v t : Nat) : Server :=
+  { s with cut := fun w => if s.alias_ w = s.alias_ v then max (s.cut w) t else s.cut w
+           rows := s.rows.filter fun r => !(r.viewer == s.alias_ v && decide (r.start ≤ t)) }
+
+/-- 30 days, in milliseconds. -/
+def keepHidden : Nat := 30 * 24 * 60 * 60 * 1000
+
+/-- The Worker's daily prune takes this viewer's lines for good. -/
+def due (s : Server) (now v : Nat) : Bool :=
+  match s.state v with
+  | .hidden since => decide (s.alias_ v = v) && decide (since + keepHidden ≤ now)
+  | _ => false
+
+def prune (s : Server) (now : Nat) : Server :=
+  { s with state := fun v => if due s now v then .gone else s.state v
+           stateSeq := fun v => if due s now v then s.seq + 1 else s.stateSeq v
+           rows := s.rows.filter fun r => !due s now r.viewer
+           seq := s.seq + 1 }
+
+/-- What the diary of viewer `v` is made from. -/
+def linesOf (s : Server) (v : Nat) : List Row :=
+  if s.state (s.alias_ v) = .shown then s.rows.filter fun r => r.viewer == s.alias_ v else []
+
+inductive Op
+  | upload (v key start edit : Nat)
+  | rekey (f t : Nat)
+  | hide (v now : Nat)
+  | restore (v : Nat)
+  | deleteAll (v t : Nat)
+  | prune (now : Nat)
+
+def step (s : Server) : Op → Server
+  | .upload v k st e => upload s v k st e
+  | .rekey f t => rekey s f t
+  | .hide v now => hideViewer s v now
+  | .restore v => restoreViewer s v
+  | .deleteAll v t => deleteAll s v t
+  | .prune now => prune s now
+
+/-- Aliases point straight at the kept viewer, no line is left under a merged id, and `seq` is the newest cursor. -/
+structure Settled (s : Server) : Prop where
+  flat : ∀ v, s.alias_ (s.alias_ v) = s.alias_ v
+  placed : ∀ r ∈ s.rows, s.alias_ r.viewer = r.viewer
+  rowSeq : ∀ r ∈ s.rows, r.seq ≤ s.seq
+  recSeq : ∀ v, s.stateSeq v ≤ s.seq
+
+theorem empty_settled : Settled empty :=
+  ⟨fun _ => rfl, by simp [empty], by simp [empty], fun _ => Nat.le_refl _⟩
+
+theorem upload_settled (s : Server) (h : Settled s) (v k st e : Nat) : Settled (upload s v k st e) := by
+  unfold upload
+  split
+  · refine ⟨h.flat, ?_, ?_, fun w => Nat.le_succ_of_le (h.recSeq w)⟩
+    · intro r hr
+      rcases List.mem_cons.mp hr with rfl | hr
+      · exact h.flat v
+      · exact h.placed r hr
+    · intro r hr
+      rcases List.mem_cons.mp hr with rfl | hr
+      · exact Nat.le_refl _
+      · exact Nat.le_succ_of_le (h.rowSeq r hr)
+  · exact h
+
+theorem rekey_settled (s : Server) (h : Settled s) (f t : Nat) : Settled (rekey s f t) := by
+  unfold rekey
+  split
+  · exact h
+  · rename_i hc
+    have hf : s.alias_ f = f := Classical.byContradiction fun x => hc (Or.inl x)
+    have ht : s.alias_ t ≠ f := fun x => hc (Or.inr x)
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · intro v
+      show (if s.alias_ (if s.alias_ v = f then s.alias_ t else s.alias_ v) = f then s.alias_ t
+        else s.alias_ (if s.alias_ v = f then s.alias_ t else s.alias_ v)) = (if s.alias_ v = f then s.alias_ t else s.alias_ v)
+      by_cases hv : s.alias_ v = f
+      · simp only [hv, ite_true, h.flat t, ht, ite_false]
+      · simp only [hv, ite_false, h.flat v]
+    · intro r hr
+      obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hr
+      show (if s.alias_ _ = f then s.alias_ t else s.alias_ _) = _
+      by_cases hv : q.viewer = f
+      · simp only [hv, ite_true, h.flat t, ht, ite_false]
+      · have := h.placed q hq
+        simp only [hv, ite_false, this]
+    · intro r hr
+      obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hr
+      by_cases hv : q.viewer = f
+      · simp only [hv, ite_true]; exact Nat.le_refl _
+      · simp only [hv, ite_false]; exact Nat.le_succ_of_le (h.rowSeq q hq)
+    · intro v
+      show (if s.alias_ v = f ∨ v = s.alias_ t then s.seq + 1 else s.stateSeq v) ≤ s.seq + 1
+      split
+      · exact Nat.le_refl _
+      · exact Nat.le_succ_of_le (h.recSeq v)
+
+theorem hide_settled (s : Server) (h : Settled s) (v now : Nat) : Settled (hideViewer s v now) := by
+  unfold hideViewer
+  split
+  · refine ⟨h.flat, h.placed, fun r hr => Nat.le_succ_of_le (h.rowSeq r hr), fun w => ?_⟩
+    show (if w = v then s.seq + 1 else s.stateSeq w) ≤ s.seq + 1
+    split
+    · exact Nat.le_refl _
+    · exact Nat.le_succ_of_le (h.recSeq w)
+  · exact h
+
+theorem restore_settled (s : Server) (h : Settled s) (v : Nat) : Settled (restoreViewer s v) := by
+  unfold restoreViewer
+  split
+  · exact h
+  · refine ⟨h.flat, h.placed, fun r hr => Nat.le_succ_of_le (h.rowSeq r hr), fun w => ?_⟩
+    show (if w = s.alias_ v then s.seq + 1 else s.stateSeq w) ≤ s.seq + 1
+    split
+    · exact Nat.le_refl _
+    · exact Nat.le_succ_of_le (h.recSeq w)
+
+theorem deleteAll_settled (s : Server) (h : Settled s) (v t : Nat) : Settled (deleteAll s v t) :=
+  ⟨h.flat, fun r hr => h.placed r (List.mem_filter.mp hr).1, fun r hr => h.rowSeq r (List.mem_filter.mp hr).1, h.recSeq⟩
+
+theorem prune_settled (s : Server) (h : Settled s) (now : Nat) : Settled (prune s now) := by
+  refine ⟨h.flat, fun r hr => h.placed r (List.mem_filter.mp hr).1,
+    fun r hr => Nat.le_succ_of_le (h.rowSeq r (List.mem_filter.mp hr).1), fun w => ?_⟩
+  show (if due s now w = true then s.seq + 1 else s.stateSeq w) ≤ s.seq + 1
+  split
+  · exact Nat.le_refl _
+  · exact Nat.le_succ_of_le (h.recSeq w)
+
+/-- Whatever the calls and their order, no line is stranded under a merged id. -/
+theorem no_line_stranded (ops : List Op) : Settled (ops.foldl step empty) := by
+  suffices ∀ s, Settled s → Settled (ops.foldl step s) from this _ empty_settled
+  induction ops with
+  | nil => exact fun _ h => h
+  | cons o os ih =>
+    intro s h
+    apply ih
+    cases o with
+    | upload v k st e => exact upload_settled s h v k st e
+    | rekey f t => exact rekey_settled s h f t
+    | hide v now => exact hide_settled s h v now
+    | restore v => exact restore_settled s h v
+    | deleteAll v t => exact deleteAll_settled s h v t
+    | prune now => exact prune_settled s h now
+
+/-- An upload for `v` changes no diary but that of the viewer `v` is kept as. -/
+theorem upload_stays_in_its_diary (s : Server) (v k st e u : Nat) (h : s.alias_ u ≠ s.alias_ v) :
+    linesOf (upload s v k st e) u = linesOf s u := by
+  unfold upload
+  split
+  · simp [linesOf, Ne.symm h]
+  · rfl
+
+/-- Two viewers never merged share no line. -/
+theorem diaries_apart (s : Server) (u v : Nat) (h : s.alias_ u ≠ s.alias_ v) (r : Row)
+    (hu : r ∈ linesOf s u) : r ∉ linesOf s v := by
+  intro hv
+  unfold linesOf at hu hv
+  split at hu
+  · split at hv
+    · have h1 := (List.mem_filter.mp hu).2
+      have h2 := (List.mem_filter.mp hv).2
+      simp only [beq_iff_eq] at h1 h2
+      exact h (h1.symm.trans h2)
+    · simp at hv
+  · simp at hu
+
+/-- Delete all for one viewer leaves everyone else's diary as it was. -/
+theorem delete_all_is_per_viewer (s : Server) (v t u : Nat) (h : s.alias_ u ≠ s.alias_ v) :
+    linesOf (deleteAll s v t) u = linesOf s u := by
+  simp only [linesOf, deleteAll, List.filter_filter]
+  split
+  · apply List.filter_congr
+    intro r _
+    by_cases hr : r.viewer = s.alias_ u
+    · simp [hr, h]
+    · simp [hr]
+  · rfl
+
+-- ---------------------------------------------------------------------------
+-- 5. Merged viewers (`rekeyViewer`)
+-- ---------------------------------------------------------------------------
+
+/-- Where every id ends up after a merge that isn't a repeat. -/
+theorem rekey_alias (s : Server) (f t v : Nat) (hf : s.alias_ f = f) (ht : s.alias_ t ≠ f) :
+    (rekey s f t).alias_ v = if s.alias_ v = f then s.alias_ t else s.alias_ v := by
+  have hc : ¬(s.alias_ f ≠ f ∨ s.alias_ t = f) := by simp [hf, ht]
+  simp only [rekey, hc, ite_false]
+
+/-- A second call, from another device or a retry after the app was killed, changes nothing. -/
+theorem rekey_twice (s : Server) (f t : Nat) : rekey (rekey s f t) f t = rekey s f t := by
+  by_cases hc : s.alias_ f ≠ f ∨ s.alias_ t = f
+  · have : rekey s f t = s := by simp only [rekey, hc, ite_true]
+    rw [this, this]
+  · have hf : s.alias_ f = f := Classical.byContradiction fun x => hc (Or.inl x)
+    have ht : s.alias_ t ≠ f := fun x => hc (Or.inr x)
+    have ha : (rekey s f t).alias_ f = s.alias_ t := by rw [rekey_alias s f t f hf ht]; simp only [hf, ite_true]
+    generalize rekey s f t = s' at ha
+    have hc' : s'.alias_ f ≠ f ∨ s'.alias_ t = f := Or.inl (by rw [ha]; exact ht)
+    simp only [rekey, hc', ite_true]
+
+/-- After a merge both ids are one viewer. -/
+theorem merged_is_one (s : Server) (f t : Nat) (hf : s.alias_ f = f) :
+    (rekey s f t).alias_ f = (rekey s f t).alias_ t := by
+  by_cases ht : s.alias_ t = f
+  · have : rekey s f t = s := by simp only [rekey, ht, or_true, ite_true]
+    rw [this, hf, ht]
+  · rw [rekey_alias s f t f hf ht, rekey_alias s f t t hf ht]
+    simp only [hf, ht, ite_true, ite_false]
+
+/-- Two devices merge the same pair in opposite directions: the first call decides and nothing goes round in circles. -/
+theorem opposite_merges_settle (s : Server) (f t : Nat) (hf : s.alias_ f = f) (ht : s.alias_ t = t) (hne : f ≠ t) :
+    rekey (rekey s f t) t f = rekey s f t := by
+  have ha : (rekey s f t).alias_ f = t := by
+    rw [rekey_alias s f t f hf (by rw [ht]; exact Ne.symm hne)]; simp only [hf, ht, ite_true]
+  generalize rekey s f t = s' at ha
+  have hc : s'.alias_ t ≠ t ∨ s'.alias_ f = t := Or.inr ha
+  simp only [rekey, hc, ite_true]
+
+/-- A viewer who isn't part of a merge keeps id, lines and state. -/
+theorem merge_spares_others (s : Server) (f t u : Nat) (h1 : s.alias_ u ≠ f) (h2 : s.alias_ u ≠ s.alias_ t) :
+    linesOf (rekey s f t) u = linesOf s u := by
+  unfold rekey
+  split
+  · rfl
+  · simp only [linesOf, h1, h2, ite_false]
+    split
+    · induction s.rows with
+      | nil => rfl
+      | cons r rs ih =>
+        simp only [List.map_cons, List.filter_cons, ih]
+        by_cases hr : r.viewer = f
+        · have a1 : (s.alias_ t == s.alias_ u) = false := by simpa using Ne.symm h2
+          have a2 : (r.viewer == s.alias_ u) = false := by rw [hr]; simpa using Ne.symm h1
+          simp only [hr, ite_true, a1]
+          simp [Ne.symm h1]
+        · simp only [hr, ite_false]
+    · rfl
+
+/-- A line without its accept order. -/
+def content (r : Row) : Nat × Nat × Nat × Nat := (r.viewer, r.key, r.start, r.edit)
+
+/-- A device that was offline during the merge: its upload under the old id ends exactly where it would have, had it
+    come before the merge. The Worker needs the id the line was made under, so that id's own Delete all is the one
+    asked. -/
+theorem late_upload_as_if_early (s : Server) (f t v k st e : Nat)
+    (h1 : s.state (s.alias_ v) ≠ .gone) (h2 : (rekey s f t).state ((rekey s f t).alias_ v) ≠ .gone) :
+    (upload (rekey s f t) v k st e).rows.map content = (rekey (upload s v k st e) f t).rows.map content := by
+  have hcut : (rekey s f t).cut = s.cut := by unfold rekey; split <;> rfl
+  by_cases hs : s.cut v < st
+  · have a1 : accepts s v st = true := by simp [accepts, h1, hs]
+    have a2 : accepts (rekey s f t) v st = true := by simp [accepts, h2, hcut, hs]
+    unfold upload
+    simp only [a1, a2, ite_true]
+    unfold rekey
+    by_cases hc : s.alias_ f ≠ f ∨ s.alias_ t = f
+    · simp only [hc, ite_true]
+    · simp only [hc, ite_false, List.map_cons, List.map_map]
+      congr 1
+      · by_cases hv : s.alias_ v = f <;> simp [content, hv]
+      · apply List.map_congr_left
+        intro r _
+        by_cases hr : r.viewer = f <;> simp [content, hr]
+  · have a1 : accepts s v st = false := by simp [accepts, hs]
+    have a2 : accepts (rekey s f t) v st = false := by simp [accepts, hcut, hs]
+    simp [upload, a1, a2]
+
+/-- A late upload under the old id is in the kept viewer's diary. -/
+theorem late_upload_lands (s : Server) (v k st e : Nat) (h : accepts s v st = true)
+    (hs : s.state (s.alias_ v) = .shown) :
+    ∃ r ∈ linesOf (upload s v k st e) v, r.key = k ∧ r.edit = e := by
+  refine ⟨{ viewer := s.alias_ v, key := k, start := st, edit := e, seq := s.seq + 1 }, ?_, rfl, rfl⟩
+  simp [linesOf, upload, h, hs]
+
+/-- Every moved line has a new `seq`, so every other device pulls it, whatever its cursor. -/
+theorem moved_lines_are_pulled (s : Server) (f t cursor : Nat) (hc : cursor ≤ s.seq)
+    (hf : s.alias_ f = f) (ht : s.alias_ t ≠ f) (r : Row) (hr : r ∈ s.rows) (hv : r.viewer = f) :
+    ∃ q ∈ (rekey s f t).rows, q.viewer = s.alias_ t ∧ q.key = r.key ∧ cursor < q.seq := by
+  have hn : ¬(s.alias_ f ≠ f ∨ s.alias_ t = f) := by simp [hf, ht]
+  refine ⟨{ r with viewer := s.alias_ t, seq := s.seq + 1 }, ?_, rfl, rfl, Nat.lt_succ_of_le hc⟩
+  simp only [rekey, hn, ite_false]
+  exact List.mem_map.mpr ⟨r, hr, by simp [hv]⟩
+
+/-- Changing only the viewer column (as item 17 has it) leaves the lines behind a device's cursor. -/
+theorem viewer_column_alone_is_never_pulled :
+    let rows : List Row := [{ viewer := 1, key := 7, start := 10, edit := 10, seq := 3 }]
+    let moved := rows.map fun r => if r.viewer = 1 then { r with viewer := 2 } else r
+    (moved.filter fun r => decide (3 < r.seq)) = [] := by decide
+
+/-- After a merge, Delete all covers late uploads under either id. -/
+theorem delete_all_covers_old_ids (s : Server) (v w t start : Nat) (h : s.alias_ w = s.alias_ v) (hs : start ≤ t) :
+    accepts (deleteAll s v t) w start = false := by
+  have : ¬ max (s.cut w) t < start := by omega
+  simp [accepts, deleteAll, h, this]
+
+/-- Each id keeps its own Delete all through a merge: neither is lowered, and neither covers the other's lines. -/
+theorem merge_keeps_each_cut (s : Server) (f t : Nat) : (rekey s f t).cut = s.cut := by
+  unfold rekey; split <;> rfl
+
+/-- Viewer 2 deleted everything at 100; viewer 1 is merged into 2 and holds a line of 50. -/
+def cutTwo : Server := { empty with cut := fun v => if v = 2 then 100 else 0 }
+
+/-- A client that writes the kept id into its lines before it uploads them loses the line; one that sends the id the
+    line was made under keeps it, as when it had uploaded before the merge. -/
+theorem rewriting_first_loses_the_line :
+    let s := rekey cutTwo 1 2
+    (upload s 2 7 50 50).rows.length = 0 ∧ (upload s 1 7 50 50).rows.length = 1 ∧
+    (rekey (upload cutTwo 1 7 50 50) 1 2).rows.length = 1 := by decide
+
+/-- Titles an import has still to add: those of its library with no line, deleted ones included. -/
+def importTodo (done : Bool) (library present : List Nat) : List Nat :=
+  if done then [] else library.filter fun t => !present.contains t
+
+/-- The import marker after a merge. Viewer 1 imported titles 10 and 11, viewer 2 (title 20) hadn't yet: moving 1's
+    marker over would leave 20 out for good. -/
+theorem moved_marker_loses_a_library :
+    importTodo (true || false) [10, 11, 20] [10, 11] = [] ∧
+    importTodo (true && false) [10, 11, 20] [10, 11] = [20] := by decide
+
+/-- Running it again adds no title twice and brings no deleted one back. -/
+theorem import_again_is_harmless (done : Bool) (library present : List Nat) (t : Nat) (h : t ∈ importTodo done library present) :
+    t ∈ library ∧ t ∉ present := by
+  unfold importTodo at h
+  split at h
+  · simp at h
+  · simpa using h
+
+-- ---------------------------------------------------------------------------
+-- 6. Deleted viewers: hidden first, gone after 30 days
+-- ---------------------------------------------------------------------------
+
+/-- Two devices each deleted one of the last two and this one was kept: every line comes back (ViewerSafetySpec's
+    `overruled_comes_back`, for the diary). -/
+theorem overruled_diary_comes_back (s : Server) (v now : Nat) (h : s.alias_ v = v) (hs : s.state v = .shown) :
+    linesOf (restoreViewer (hideViewer s v now) v) v = linesOf s v := by
+  simp [linesOf, restoreViewer, hideViewer, h, hs]
+
+/-- While hidden, nothing shows. -/
+theorem hidden_shows_nothing (s : Server) (v now : Nat) (h : s.alias_ v = v) (hs : s.state v = .shown) :
+    linesOf (hideViewer s v now) v = [] := by
+  simp [linesOf, hideViewer, h, hs]
+
+/-- A line uploaded while its viewer is hidden is kept, doesn't show, and is there after a restore. -/
+theorem upload_while_hidden (s : Server) (v k st e since : Nat) (h : s.alias_ v = v) (hs : s.state v = .hidden since)
+    (hc : s.cut v < st) :
+    linesOf (upload s v k st e) v = [] ∧
+    ∃ r ∈ linesOf (restoreViewer (upload s v k st e) v) v, r.key = k ∧ r.edit = e := by
+  have a : accepts s v st = true := by simp [accepts, h, hs, hc]
+  constructor
+  · simp [linesOf, upload, a, h, hs]
+  · refine ⟨{ viewer := v, key := k, start := st, edit := e, seq := s.seq + 1 }, ?_, rfl, rfl⟩
+    simp [linesOf, restoreViewer, upload, a, h, hs]
+
+/-- A late `hideViewer` for an id that was merged away hides nothing: the kept viewer is in use. -/
+theorem hide_spares_the_kept (s : Server) (v now : Nat) (h : s.alias_ v ≠ v) : hideViewer s v now = s := by
+  simp [hideViewer, h]
+
+/-- `purgeDeleted` asks again on every pull: the 30 days still run from the first time. -/
+theorem hide_again_keeps_the_date (s : Server) (v a b : Nat) : hideViewer (hideViewer s v a) v b = hideViewer s v a := by
+  by_cases h : s.alias_ v = v ∧ s.state v = .shown
+  · have : (hideViewer s v a).state v = .hidden a := by simp [hideViewer, h]
+    generalize hideViewer s v a = s' at this
+    simp [hideViewer, this]
+  · have : hideViewer s v a = s := by simp only [hideViewer, h, ite_false]
+    rw [this]
+    simp only [hideViewer, h, ite_false]
+
+theorem restore_twice (s : Server) (v : Nat) : restoreViewer (restoreViewer s v) v = restoreViewer s v := by
+  have hs : (restoreViewer s v).state ((restoreViewer s v).alias_ v) = .shown := by
+    unfold restoreViewer; split
+    · assumption
+    · simp
+  generalize restoreViewer s v = s' at hs
+  simp [restoreViewer, hs]
+
+/-- A line is only ever pruned when its viewer was hidden 30 days ago or more and isn't an id merged into another. -/
+theorem hard_delete_after_thirty_days (s : Server) (now : Nat) (r : Row) (hr : r ∈ s.rows) (hg : r ∉ (prune s now).rows) :
+    ∃ since, s.state r.viewer = .hidden since ∧ since + keepHidden ≤ now ∧ s.alias_ r.viewer = r.viewer := by
+  have hd : due s now r.viewer = true := by
+    cases hx : due s now r.viewer with
+    | true => rfl
+    | false => exact absurd (List.mem_filter.mpr ⟨hr, by simp [hx]⟩) hg
+  unfold due at hd
+  split at hd
+  · rename_i since hs
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hd
+    exact ⟨since, hs, hd.2, hd.1⟩
+  · simp at hd
+
+/-- Never through an alias: a deleted viewer that was merged into one still in use loses no line, however long ago it
+    was hidden. -/
+theorem merged_lines_survive_prune (s : Server) (f t now : Nat) (hf : s.alias_ f = f)
+    (ht : s.alias_ t ≠ f) (r : Row) (hr : r ∈ s.rows) (hv : r.viewer = f) :
+    ∃ q ∈ linesOf (prune (rekey s f t) now) t, q.key = r.key ∧ q.edit = r.edit := by
+  have hn : ¬(s.alias_ f ≠ f ∨ s.alias_ t = f) := by simp [hf, ht]
+  have hst : (rekey s f t).state (s.alias_ t) = .shown := by simp only [rekey, hn, ite_false, ite_true]
+  have hal : (rekey s f t).alias_ t = s.alias_ t := by rw [rekey_alias s f t t hf ht]; simp only [ht, ite_false]
+  have hmem : { r with viewer := s.alias_ t, seq := s.seq + 1 } ∈ (rekey s f t).rows := by
+    simp only [rekey, hn, ite_false]
+    exact List.mem_map.mpr ⟨r, hr, by simp [hv]⟩
+  generalize rekey s f t = s' at hst hal hmem
+  have hd : due s' now (s.alias_ t) = false := by simp [due, hst]
+  refine ⟨{ r with viewer := s.alias_ t, seq := s.seq + 1 }, ?_, rfl, rfl⟩
+  simp only [linesOf, prune, hal, hd, hst]
+  simp [hmem, hd]
+
+/-- Lines for a deleted viewer are refused. -/
+theorem gone_is_refused (s : Server) (v k st e : Nat) (h : s.state (s.alias_ v) = .gone) : upload s v k st e = s := by
+  simp [upload, accepts, h]
+
+/-- A viewer back in the list after its lines were deleted for good can record again. Without the restore every line it
+    ever makes would be refused. -/
+theorem back_after_gone_records (s : Server) (v start : Nat) (hc : s.cut v < start) :
+    accepts (restoreViewer s v) v start = true := by
+  unfold restoreViewer
+  split
+  · rename_i h; simp [accepts, h, hc]
+  · simp [accepts, hc]
+
+-- ---------------------------------------------------------------------------
+-- 7. What the server knows about viewers reaches every device
+-- ---------------------------------------------------------------------------
+
+/-- What a device keeps in `meta`: the records and aliases it pulled, and its cursor. Its own lines, device-only ones
+    too, show by these. -/
+structure Seen where
+  state : Nat → VState
+  alias_ : Nat → Nat
+  cursor : Nat
+
+def fresh : Seen := { state := fun _ => .shown, alias_ := id, cursor := 0 }
+
+/-- `/diary` pull: the records that changed after the cursor. -/
+def pull (d : Seen) (s : Server) : Seen :=
+  { state := fun v => if d.cursor < s.stateSeq v then s.state v else d.state v
+    alias_ := fun v => if d.cursor < s.stateSeq v then s.alias_ v else d.alias_ v
+    cursor := s.seq }
+
+/-- A record this device could already have is as the device has it. -/
+def InStep (d : Seen) (s : Server) : Prop :=
+  d.cursor ≤ s.seq ∧ ∀ v, s.stateSeq v ≤ d.cursor → d.state v = s.state v ∧ d.alias_ v = s.alias_ v
+
+/-- A record that changed is after every cursor given out before; one that didn't is as it was. -/
+def Moves (s s' : Server) : Prop :=
+  s.seq ≤ s'.seq ∧ ∀ v, s.seq < s'.stateSeq v ∨
+    (s'.stateSeq v = s.stateSeq v ∧ s'.state v = s.state v ∧ s'.alias_ v = s.alias_ v)
+
+theorem step_moves (s : Server) (o : Op) : Moves s (step s o) := by
+  cases o with
+  | upload v k st e =>
+    unfold step upload
+    dsimp only
+    split
+    · exact ⟨Nat.le_succ _, fun _ => Or.inr ⟨rfl, rfl, rfl⟩⟩
+    · exact ⟨Nat.le_refl _, fun _ => Or.inr ⟨rfl, rfl, rfl⟩⟩
+  | rekey f t =>
+    unfold step rekey
+    dsimp only
+    split
+    · exact ⟨Nat.le_refl _, fun _ => Or.inr ⟨rfl, rfl, rfl⟩⟩
+    · refine ⟨Nat.le_succ _, fun v => ?_⟩
+      by_cases h : s.alias_ v = f ∨ v = s.alias_ t
+      · left; simp only [h, ite_true]; exact Nat.lt_succ_self _
+      · right
+        have h1 : s.alias_ v ≠ f := fun x => h (Or.inl x)
+        have h2 : v ≠ s.alias_ t := fun x => h (Or.inr x)
+        simp only [h1, h2, or_self, ite_false, and_self]
+  | hide v now =>
+    unfold step hideViewer
+    dsimp only
+    split
+    · refine ⟨Nat.le_succ _, fun w => ?_⟩
+      by_cases h : w = v
+      · left; simp only [h, ite_true]; exact Nat.lt_succ_self _
+      · right; simp only [h, ite_false, and_self]
+    · exact ⟨Nat.le_refl _, fun _ => Or.inr ⟨rfl, rfl, rfl⟩⟩
+  | restore v =>
+    unfold step restoreViewer
+    dsimp only
+    split
+    · exact ⟨Nat.le_refl _, fun _ => Or.inr ⟨rfl, rfl, rfl⟩⟩
+    · refine ⟨Nat.le_succ _, fun w => ?_⟩
+      by_cases h : w = s.alias_ v
+      · left; simp only [h, ite_true]; exact Nat.lt_succ_self _
+      · right; simp only [h, ite_false, and_self]
+  | deleteAll v t => exact ⟨Nat.le_refl _, fun _ => Or.inr ⟨rfl, rfl, rfl⟩⟩
+  | prune now =>
+    refine ⟨Nat.le_succ _, fun w => ?_⟩
+    show s.seq < (if due s now w = true then s.seq + 1 else s.stateSeq w) ∨ _
+    by_cases h : due s now w = true
+    · left; simp only [h, ite_true]; exact Nat.lt_succ_self _
+    · right; simp only [step, prune, h]; simp
+
+theorem inStep_step (d : Seen) (s : Server) (o : Op) (h : InStep d s) : InStep d (step s o) := by
+  obtain ⟨m1, m2⟩ := step_moves s o
+  refine ⟨Nat.le_trans h.1 m1, fun v hv => ?_⟩
+  rcases m2 v with hm | ⟨a, b, c⟩
+  · exact absurd (Nat.lt_of_lt_of_le hm (Nat.le_trans hv h.1)) (Nat.lt_irrefl _)
+  · rw [b, c]; exact h.2 v (a ▸ hv)
+
+/-- However long a device was away, one pull gives it every hide, restore, delete and merge made on any other. -/
+theorem viewer_state_reaches_devices (d : Seen) (s : Server) (h : InStep d s) (ops : List Op) :
+    (pull d (ops.foldl step s)).state = (ops.foldl step s).state ∧
+    (pull d (ops.foldl step s)).alias_ = (ops.foldl step s).alias_ := by
+  have : ∀ (os : List Op) (s : Server), InStep d s → InStep d (os.foldl step s) := by
+    intro os
+    induction os with
+    | nil => exact fun _ h => h
+    | cons o os ih => exact fun s h => ih _ (inStep_step d s o h)
+  have hi := this ops s h
+  generalize ops.foldl step s = s' at hi
+  constructor <;> funext v <;> simp only [pull] <;> split
+  · rfl
+  · exact (hi.2 v (by omega)).1
+  · rfl
+  · exact (hi.2 v (by omega)).2
+
+theorem fresh_in_step (ops : List Op) : InStep fresh (ops.foldl step empty) := by
+  suffices ∀ s, InStep fresh s → InStep fresh (ops.foldl step s) from
+    this empty ⟨Nat.le_refl _, fun _ _ => ⟨rfl, rfl⟩⟩
+  induction ops with
+  | nil => exact fun _ h => h
+  | cons o os ih => exact fun s h => ih _ (inStep_step fresh s o h)
+
+/-- A line of the device's own shows by the record of the viewer it is kept under, device-only or not. -/
+def showsHere (d : Seen) (viewer : Nat) : Bool := decide (d.state (d.alias_ viewer) = .shown)
+
+/-- Hiding a viewer on one device hides the device-only lines on another once it pulls. -/
+theorem hide_reaches_device_only_lines (d : Seen) (s : Server) (h : InStep d s) (v now : Nat) (ha : s.alias_ v = v)
+    (hs : s.state v = .shown) : showsHere (pull d (hideViewer s v now)) v = false := by
+  have := viewer_state_reaches_devices d s h [.hide v now]
+  simp only [List.foldl_cons, List.foldl_nil, step] at this
+  unfold showsHere
+  rw [this.1, this.2]
+  simp [hideViewer, ha, hs]
+
+/-- Asked after every pull and after every merge of `viewers`, over the kept records and not just the ones that came
+    with this pull: a viewer in the list, once the list has synced, is wanted back. -/
+def wantsRestore (synced : Bool) (listed : Nat → Bool) (d : Seen) (v : Nat) : Bool :=
+  synced && listed v && !showsHere d v
+
+/-- A pulled hide (or hard delete) for a viewer still in the list ends in the viewer shown again. -/
+theorem listed_viewer_ends_shown (s : Server) (v : Nat) :
+    (restoreViewer s v).state ((restoreViewer s v).alias_ v) = .shown := by
+  unfold restoreViewer
+  split
+  · assumption
+  · simp
+
+theorem pulled_hide_asks_for_restore (d : Seen) (s : Server) (h : InStep d s) (v now : Nat) (listed : Nat → Bool)
+    (ha : s.alias_ v = v) (hs : s.state v = .shown) (hl : listed v = true) :
+    wantsRestore true listed (pull d (hideViewer s v now)) v = true := by
+  simp [wantsRestore, hl, hide_reaches_device_only_lines d s h v now ha hs]
+
+/-- Nothing is asked for a viewer not in the list, nor before the list has synced once. -/
+theorem no_restore_unasked (synced : Bool) (listed : Nat → Bool) (d : Seen) (v : Nat)
+    (h : synced = false ∨ listed v = false) : wantsRestore synced listed d v = false := by
+  rcases h with h | h <;> simp [wantsRestore, h]
+
+/-- The hide is pulled before the list first syncs. The next pull doesn't carry the record again, so a check of only
+    what this pull brought would leave the viewer hidden; the kept record still asks. -/
+theorem hide_before_first_list_sync :
+    let s := hideViewer empty 1 5
+    let d := pull fresh s
+    wantsRestore false (· == 1) d 1 = false ∧ decide (d.cursor < s.stateSeq 1) = false ∧
+    wantsRestore true (· == 1) (pull d s) 1 = true := by decide
+
+-- ---------------------------------------------------------------------------
+-- 8. "Before Vera" import: this viewer's titles from this account's library
+-- ---------------------------------------------------------------------------
+
+/-- A library copy in localStorage (`library`, `library_recent`), under the uid that wrote it. -/
+structure Copy where
+  uid : Option Nat
+  items : List Nat
+  deriving DecidableEq, Repr
+
+/-- `viewerLibrary.raw(uid)`: with no uid it reads the copy of `veraLibraryOwner()` (none signed out). -/
+def readLibrary (copies : List Copy) (owner want : Option Nat) : List Nat :=
+  (copies.filter fun c => match want with
+    | some u => c.uid == some u
+    | none => c.uid == owner).flatMap Copy.items
+
+/-- What the import reads for the current viewer. `none`: nothing this launch. -/
+def importRead (copies : List Copy) (owner : Option Nat) (stremioProfiles : Bool) (stremioId : Option Nat)
+    (mine : Nat → Bool) : Option (List Nat) :=
+  if stremioProfiles then
+    match stremioId with
+    | none => none
+    | some u => some (readLibrary copies owner (some u))
+  else some ((readLibrary copies owner none).filter mine)
+
+/-- With Stremio profiles on, only the viewer's own profile is read. -/
+theorem import_reads_own_profile (copies : List Copy) (owner : Option Nat) (u : Nat) (mine : Nat → Bool) (l : List Nat)
+    (h : importRead copies owner true (some u) mine = some l) (t : Nat) (ht : t ∈ l) :
+    ∃ c ∈ copies, c.uid = some u ∧ t ∈ c.items := by
+  simp only [importRead, ite_true, Option.some.injEq] at h
+  subst h
+  simp only [readLibrary, List.mem_flatMap, List.mem_filter, beq_iff_eq] at ht
+  obtain ⟨c, ⟨hc, hu⟩, hi⟩ := ht
+  exact ⟨c, hc, hu, hi⟩
+
+/-- Without them, only the signed-in account's copy, and of that only this viewer's titles. -/
+theorem import_reads_own_titles (copies : List Copy) (owner sid : Option Nat) (mine : Nat → Bool) (l : List Nat)
+    (h : importRead copies owner false sid mine = some l) (t : Nat) (ht : t ∈ l) :
+    mine t = true ∧ ∃ c ∈ copies, c.uid = owner ∧ t ∈ c.items := by
+  simp only [importRead, Bool.false_eq_true, ite_false, Option.some.injEq] at h
+  subst h
+  simp only [readLibrary, List.mem_flatMap, List.mem_filter, beq_iff_eq] at ht
+  obtain ⟨⟨c, ⟨hc, hu⟩, hi⟩, hm⟩ := ht
+  exact ⟨hm, c, hc, hu, hi⟩
+
+/-- And nothing of theirs is left out: every such title is read. -/
+theorem import_misses_nothing (copies : List Copy) (owner sid : Option Nat) (mine : Nat → Bool) (c : Copy)
+    (hc : c ∈ copies) (hu : c.uid = owner) (t : Nat) (ht : t ∈ c.items) (hm : mine t = true) :
+    ∃ l, importRead copies owner false sid mine = some l ∧ t ∈ l := by
+  refine ⟨_, by simp only [importRead, Bool.false_eq_true, ite_false]; rfl, ?_⟩
+  simp only [readLibrary, List.mem_flatMap, List.mem_filter, beq_iff_eq]
+  exact ⟨⟨c, ⟨hc, hu⟩, ht⟩, hm⟩
+
+/-- Another account's leftover library is never read. -/
+theorem leftover_library_ignored :
+    importRead [{ uid := some 9, items := [1, 2] }] (some 4) false none (fun _ => true) = some [] ∧
+    importRead [{ uid := some 9, items := [1, 2] }] (some 4) true (some 5) (fun _ => true) = some [] := by decide
+
+/-- Stremio profiles on but this viewer's id not known yet: nothing is read. Calling `raw` with the empty id would read
+    the owner's library into this viewer's diary. -/
+theorem no_profile_id_no_import (copies : List Copy) (owner : Option Nat) (mine : Nat → Bool) :
+    importRead copies owner true none mine = none := rfl
+example : readLibrary [{ uid := some 4, items := [1, 2] }] (some 4) none = [1, 2] := by decide
+
+/-- The import so far: its marker, and every title with a line (a deleted one keeps its tombstone, so it counts). -/
+structure Import where
+  done : Bool
+  present : List Nat
+  deriving DecidableEq, Repr
+
+/-- One launch: up to `cap` titles more. The marker is written when nothing is left over and Stremio's library had
+    finished loading for that uid. -/
+def launch (cap : Nat) (i : Import) (loaded : Bool) (library : List Nat) : Import :=
+  let todo := importTodo i.done library i.present
+  { done := i.done || (loaded && decide (todo.length ≤ cap)), present := i.present ++ todo.take cap }
+
+/-- When a launch writes the marker, the library was loaded and every title of it has its line. -/
+theorem marker_means_all_in (cap : Nat) (i : Import) (loaded : Bool) (library : List Nat) (h0 : i.done = false)
+    (h : (launch cap i loaded library).done = true) :
+    loaded = true ∧ ∀ t ∈ library, t ∈ (launch cap i loaded library).present := by
+  simp only [launch, h0, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+  refine ⟨h.1, fun t ht => ?_⟩
+  rw [List.take_of_length_le h.2]
+  by_cases hp : t ∈ i.present
+  · exact List.mem_append_left _ hp
+  · exact List.mem_append_right _ (by simp [importTodo, ht, hp])
+
+/-- A cold start that reads an empty library before Stremio has loaded it leaves the import to be done. -/
+example : launch 300 { done := false, present := [] } false [] = { done := false, present := [] } := by decide
+example : launch 300 { done := false, present := [] } true [] = { done := true, present := [] } := by decide
+
+/-- A capped import gets on at every launch: it is done, or fewer titles are left. -/
+theorem import_gets_on (cap : Nat) (hcap : 0 < cap) (i : Import) (library : List Nat) (h0 : i.done = false) :
+    (launch cap i true library).done = true ∨
+    (importTodo false library (launch cap i true library).present).length < (importTodo false library i.present).length := by
+  by_cases hl : (importTodo false library i.present).length ≤ cap
+  · left; simp [launch, h0, hl]
+  · right
+    have e : importTodo false library (launch cap i true library).present =
+        (importTodo false library i.present).filter
+          (fun t => !((importTodo false library i.present).take cap).contains t) := by
+      simp only [launch, h0]
+      generalize (importTodo false library i.present).take cap = l
+      simp only [importTodo, Bool.false_eq_true, ite_false, List.filter_filter]
+      apply List.filter_congr
+      intro t _
+      by_cases a : t ∈ i.present <;> by_cases b : t ∈ l <;> simp [a, b]
+    rw [e]
+    cases ht : importTodo false library i.present with
+    | nil => rw [ht] at hl; simp at hl
+    | cons x xs =>
+      obtain ⟨n, rfl⟩ : ∃ n, cap = n + 1 := ⟨cap - 1, by omega⟩
+      rw [List.length_filter_lt_length_iff_exists]
+      exact ⟨x, List.mem_cons_self, by simp⟩
+
+-- ---------------------------------------------------------------------------
+-- 9. Diary and account switch
+-- ---------------------------------------------------------------------------
+
+/-- The local database: the signed-in account's, else that of the `dxbi.syncAccount` marker (Stremio's profile is still
+    loading), else `none`, the guest's. -/
+def dbOf (auth marker : Option Nat) : Option Nat := auth <|> marker
+
+/-- `dbs` holds each database's lines, `queue` what waits to go up and for whom, `gen` the reset generation. -/
+structure DiaryStore where
+  dbs : Option Nat → List Nat
+  queue : List (Nat × Nat)
+  gen : Nat
+
+/-- A write that began under database `db` and generation `gen`. -/
+def write (s : DiaryStore) (now db : Option Nat) (gen line : Nat) : DiaryStore :=
+  if db = now ∧ gen = s.gen then
+    { s with dbs := fun d => if d = db then line :: s.dbs d else s.dbs d
+             queue := match db with | some a => (a, line) :: s.queue | none => s.queue }
+  else s
+
+/-- The account-switch hook: the database being left is wiped, the guest's too, and the queue is dropped. -/
+def leave (s : DiaryStore) (db : Option Nat) : DiaryStore :=
+  { dbs := fun d => if d = db ∨ d = none then [] else s.dbs d, queue := [], gen := s.gen + 1 }
+
+/-- What goes up with account `a` signed in. -/
+def sends (s : DiaryStore) (auth : Option Nat) : List Nat :=
+  match auth with
+  | some a => (s.queue.filter fun q => q.1 == a).map Prod.snd
+  | none => []
+
+/-- A cold start, before Stremio's profile has loaded, opens the database the account's lines are in. -/
+theorem cold_start_opens_the_same (a : Nat) : dbOf none (some a) = dbOf (some a) (some a) := rfl
+
+/-- Leaving takes the account's lines off the device, and a guest's never become the next account's. -/
+theorem leave_wipes (s : DiaryStore) (db : Option Nat) : (leave s db).dbs db = [] ∧ (leave s db).dbs none = [] := by
+  simp [leave]
+
+/-- Nothing queued before a switch is sent after it, to any account. -/
+theorem queue_dies_with_the_switch (s : DiaryStore) (db auth : Option Nat) : sends (leave s db) auth = [] := by
+  cases auth <;> simp [leave, sends]
+
+/-- What is sent was queued under the account it is sent to. -/
+theorem sent_to_its_own_account (s : DiaryStore) (a line : Nat) (h : line ∈ sends s (some a)) : (a, line) ∈ s.queue := by
+  simp only [sends, List.mem_map, List.mem_filter, beq_iff_eq] at h
+  obtain ⟨q, ⟨hq, ha⟩, rfl⟩ := h
+  rw [← ha]; exact hq
+
+/-- A write that began before a switch never lands after it, back in the same account too. -/
+theorem late_write_dropped (s : DiaryStore) (left now db : Option Nat) (line : Nat) :
+    write (leave s left) now db s.gen line = leave s left := by
+  have : ¬ s.gen = (leave s left).gen := by simp [leave]
+  simp only [write, this, and_false, ite_false]
+
+/-- Checking the account alone lets a write from before sign-out land after signing in to the same account again. -/
+theorem account_check_alone_is_not_enough :
+    let s := leave { dbs := fun _ => [], queue := [], gen := 0 } (some 1)
+    (write s (some 1) (some 1) s.gen 7).dbs (some 1) = [7] ∧ (write s (some 1) (some 1) 0 7).dbs (some 1) = [] := by decide
+
+/-- A write touches no other account's lines. -/
+theorem write_stays_in_its_account (s : DiaryStore) (now db other : Option Nat) (gen line : Nat) (h : other ≠ db) :
+    (write s now db gen line).dbs other = s.dbs other := by
+  unfold write; split
+  · simp [h]
+  · rfl
 
 end Vera.ProfileIsolation
