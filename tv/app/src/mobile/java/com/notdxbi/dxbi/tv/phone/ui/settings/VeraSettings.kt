@@ -105,7 +105,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             syncServerActive = syncInfo.optString("active").orEmpty()
         }
     }
-    // (this profile's 18+ opt-in, the same one Search's Moods sheet has: null while unknown and on kids profiles,
+    // (this viewer's 18+ opt-in; custom moods' per-mood 18+ switch depends on this being on: null while unknown and on kids viewers,
     // which can't turn it on, so the switch isn't shown there)
     var adultOn by remember(viewer) { mutableStateOf<Boolean?>(null) }
     var adultSaving by remember(viewer) { mutableStateOf(false) }
@@ -304,6 +304,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                     }
                     adultSaving = false
                     if (stremio.viewer.value?.id != who) return@launch
+                    if (state != null) com.notdxbi.dxbi.tv.phone.ui.search.VeraFirstSeen.moods(who, state)
                     val adult = state?.optJSONObject("adultContent")
                     val now = adult?.takeIf { it.optBoolean("available") }?.optBoolean("on")
                     // (Search's kept grids were made with the old choice)
@@ -494,10 +495,6 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                                 GroupHeading(title, first = n == 0)
                                 SettingsGroup { group.forEachIndexed { i, sec -> SectionRow(sec, i == 0, sectionChips[sec.name].orEmpty()) { section = sec.name } } }
                             }
-                        }
-                        item(key = "support") {
-                            GroupHeading("Support", first = false)
-                            SettingsGroup { SupportRow() }
                         }
                     } else if (found.isEmpty()) {
                         item(key = "none") {

@@ -870,7 +870,7 @@ fun VeraFilmPage(
                 )
             }
             item(key = "trailersRow", contentType = "trailersRow") {
-                LazyRow(itemMod, contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap + VeraSpace.hair)) {
+                LazyRow(itemMod, contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.md)) {
                     items(videos, key = { it.key }, contentType = { "trailer" }) { v ->
                         Column(
                             Modifier
@@ -929,7 +929,7 @@ fun VeraFilmPage(
                     state = rowState,
                     modifier = itemMod,
                     contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter),
-                    horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap + VeraSpace.hair),
+                    horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap),
                 ) {
                     items(colItems, key = { "col:${it.title.type}:${it.title.id}" }, contentType = { "collectionPoster" }) { entry ->
                         val t = entry.title
@@ -1003,7 +1003,7 @@ fun VeraFilmPage(
                 }
                 else -> item(key = "likeRow", contentType = "likeRow") {
                     val cardW = veraPosterWidth()
-                    LazyRow(itemMod, contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.md)) {
+                    LazyRow(itemMod, contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.posterGap)) {
                         items(like.take(20), key = { "${it.type}:${it.id}" }, contentType = { "likePoster" }) { t ->
                             Column(Modifier.width(cardW)) {
                                 VeraHoldBox(

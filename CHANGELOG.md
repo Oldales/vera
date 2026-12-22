@@ -6,6 +6,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## 2.38.623
 
+- **Android update reliability & post-update handoff (phone and tablet):** Fixed the automatic update cooldown timestamp bug (and shortened Vera Beta cold-start checks to 2 minutes, warm resumes to 5 minutes, with paginated beta release scanning), added a persistent update indicator dot on the **Profile** tab and **Update** badge on **Check for updates**, prevented the update sheet from colliding with **Who's watching?**, and added post-update notification/relaunch handoff (requesting notification permission once when updating on Android 13+) plus a one-shot `"Updated to Vera …"` confirmation and APK cache cleanup on first launch after updating.
+- **Support Vera (Android phone and tablet, GitHub):** Moved **Support Vera** (`https://ko-fi.com/oldales`) out of **Settings** to a centered outlined button with a mini Lumi at the bottom of **Profile** (a kids profile still needs the parental PIN), alongside `.github/FUNDING.yml` (GitHub's **Sponsor** button) and the README's Ko-fi badge and section.
 - **Lumi accessories (Android phone and tablet):** Removed the first Sprout, Cat ears, Ribbon, Glasses and Halo. Saved looks
   open with the newer piece instead: Seedling, Catnap, Matinée and Bookworm. Halo has no replacement, so those looks show
   Lumi's star again. The 16 accessories left all match the character guide.
@@ -17,8 +19,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   AI ranking and similar-story picks off, keeps its finished answers only while the app runs.) Each viewer's own rules still run on every open (`MoreLikeCacheSpec.lean`).
 - **Trailers first (Android phone and tablet):** Trailers & Extras load on their own and no longer wait for More Like This
   and the Collection shelf.
-- **Support Vera (Android phone and tablet, GitHub):** Added a **Support Vera** row at the bottom of **Settings** that opens the Ko-fi page (`https://ko-fi.com/oldales`) in the browser, plus `.github/FUNDING.yml` (GitHub's **Sponsor** button) and a Ko-fi badge and **Support Vera** section in the README.
 - **Luminous Lumi icon option (Android phone and tablet):** Restored the original Lumi-in-the-beam icon (`@mipmap/ic_luminous_lumi`) as **Luminous Lumi** before **Lumi** under **Settings → Look & sound → App logo**, alongside the ticket and roll colour pairs.
+- **Custom mood 18+ (Android phone and tablet):** A custom mood's **Fine-tune** now has only that mood's own **Adult (18+) only** switch. The profile-wide **Include adult (18+)** switch is no longer repeated there; it stays under **Settings → Home → This profile**. A saved mood switch is kept, but paused, while the profile has 18+ off.
+- **Home and poster spacing (Android phone and tablet):** The Home billboard is a little taller (`0.77`, was `0.80`) and sits `16dp` above Continue Watching (was `32dp`). Posters sit `8dp` apart (was `12dp`), so each one is slightly larger.
 
 ## 2.38.622
 

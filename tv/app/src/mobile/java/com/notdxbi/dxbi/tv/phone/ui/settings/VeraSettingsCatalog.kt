@@ -71,7 +71,7 @@ internal val SECTIONS = listOf(
 )
 
 /** The index's named groups: sections that belong together under one calm heading */
-/** Where Settings' "Support Vera" row goes: the owner's Ko-fi page (also in .github/FUNDING.yml) */
+/** Where Profile's "Support Vera" button goes: the owner's Ko-fi page (also in .github/FUNDING.yml) */
 internal const val VERA_SUPPORT_URL = "https://ko-fi.com/oldales"
 
 internal val INDEX_GROUPS = listOf(

@@ -222,10 +222,18 @@ fun VeraStartup(
     // (on a cold start it opens under the launch intro as usual, hidden until the intro's light has gone out,
     // then rises in out of the black; opened after the intro, it comes up as it always does)
     val pickerWanted = pickerProfiles != null && (!chosen || pickerHeld) && !offline
-    SideEffect { VeraLaunchIntro.pickerWaiting = pickerWanted }
+    SideEffect {
+        VeraLaunchIntro.pickerWaiting = pickerWanted
+        VeraLaunchIntro.pickerShowing = pickerWanted
+    }
     // (a picker closed, then wanted again, waits for its own first frame)
     LaunchedEffect(pickerWanted) { if (!pickerWanted) pickerDrawn = false }
-    DisposableEffect(Unit) { onDispose { VeraLaunchIntro.pickerWaiting = false } }
+    DisposableEffect(Unit) {
+        onDispose {
+            VeraLaunchIntro.pickerWaiting = false
+            VeraLaunchIntro.pickerShowing = false
+        }
+    }
     if (pickerWanted) {
         WhoIsWatching(stremio, initial = pickerProfiles, introEntrance = VeraLaunchIntro.holdsPicker, onCancel = { activity?.moveTaskToBack(true) }, onDrawn = { pickerDrawn = true }, onDone = {
             pickerHeld = true
