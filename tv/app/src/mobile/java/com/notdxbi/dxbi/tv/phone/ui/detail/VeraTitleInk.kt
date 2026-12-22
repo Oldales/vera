@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * A dark logo on a title's page, made white (VeraTitleInkRules.kt has the rules): one of the title's logos on TMDB
- * that is white already, else the logo itself painted, else the title in words. Decided while the title's card is on
+ * that is white already, else the logo itself: as it is, painted, or the title in words. Decided while the title's card is on
  * screen (VeraTitlePrefetch.kt) or as its page opens, and kept two weeks, so the page opens with it. Nothing here is
  * the viewer's.
  */
@@ -91,9 +91,9 @@ internal object VeraTitleInk {
         }
     }
 
-    /** What the logo itself allows, without asking anyone: painted, or the title in words */
+    /** What the logo itself allows, without asking anyone: as it is, painted, or the title in words */
     suspend fun own(bitmap: Bitmap): VeraLogoChoice = withContext(Dispatchers.Default) {
-        VeraLogoChoice.of(null, measure(bitmap)?.paints == true)
+        VeraLogoChoice(measure(bitmap)?.own ?: VeraLogoLook.Written)
     }
 
     /** Decides for the dark [logo], whose picture is [bitmap]: a white one of the title's, best first, else [own] */
@@ -119,7 +119,7 @@ internal object VeraTitleInk {
             white = pair.indices.firstOrNull { inks[it]?.white == true }?.let { veraFullLogo(pair[it]) }
             if (white != null) break
         }
-        val choice = VeraLogoChoice.of(white, own.paints)
+        val choice = VeraLogoChoice(own.own, white)
         // (kept for good only when every logo TMDB has was seen: else a later visit asks again)
         if (asked == generation) {
             if (white != null || !missed) save(context, key(t, logo), choice) else pass(key(t, logo), choice)

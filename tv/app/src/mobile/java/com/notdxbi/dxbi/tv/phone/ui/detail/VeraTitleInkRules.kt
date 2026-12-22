@@ -18,9 +18,10 @@ internal enum class VeraLogoLook {
     Written,
 }
 
-internal fun veraLogoLook(dark: Boolean, white: Boolean, paints: Boolean): VeraLogoLook = when {
+internal fun veraLogoLook(dark: Boolean, white: Boolean, edged: Boolean, paints: Boolean): VeraLogoLook = when {
     !dark -> VeraLogoLook.AsIs
     white -> VeraLogoLook.White
+    edged -> VeraLogoLook.AsIs
     paints -> VeraLogoLook.Painted
     else -> VeraLogoLook.Written
 }
@@ -32,11 +33,17 @@ internal fun veraLogoLook(dark: Boolean, white: Boolean, paints: Boolean): VeraL
  */
 internal data class VeraLogoInk(val light: Float, val cover: Float, val inner: Float) {
     /**
-     * Its shape alone still spells the title. Measured on 79 dark logos of popular titles: a filled box starts at .95
-     * (the fullest plain wordmark, Hen, is .82), and logos whose letters are drawn in colour over colour, which
-     * become one white blob, at .26 (Seven); plain ones stay under .12.
+     * Its letters are drawn by a second colour (Spider-Verse's red on black): they read as they are, and painted would
+     * become one white blob. Measured on 79 dark logos of popular titles: these start at .25 (NCIS), plain ones stay
+     * under .12.
      */
-    val paints: Boolean get() = cover < .9f && inner < .2f
+    val edged: Boolean get() = inner >= .2f
+
+    /** Its shape alone still spells the title: a filled box starts at .95, the fullest plain wordmark (Hen) is .82 */
+    val paints: Boolean get() = cover < .9f
+
+    /** How the logo itself is shown, being dark and with no white one in hand */
+    val own: VeraLogoLook get() = veraLogoLook(dark = true, white = false, edged = edged, paints = paints)
 
     /** A white logo: nearly all of it light, and letters rather than a white box */
     val white: Boolean get() = light >= .85f && cover < .9f
@@ -95,21 +102,23 @@ internal val veraPaintWhite: FloatArray = floatArrayOf(
 /** TMDB's own copy of one of its logos: the page draws it bigger than the 500 px copy it's chosen by */
 internal fun veraFullLogo(url: String): String = url.replace("/t/p/w500/", "/t/p/original/")
 
-/** What was decided for a dark logo: [url] is the white one's, [paints] what stands in should that one not load */
-internal data class VeraLogoChoice(val look: VeraLogoLook, val paints: Boolean, val url: String? = null) {
-    fun withoutWhite() = VeraLogoChoice(veraLogoLook(dark = true, white = false, paints = paints), paints)
+/** What was decided for a dark logo: [url] is the white one's, [own] what stands in without it (or should it not load) */
+internal data class VeraLogoChoice(val own: VeraLogoLook, val url: String? = null) {
+    val look: VeraLogoLook get() = if (url != null) VeraLogoLook.White else own
 
-    fun saved(at: Long): String = "$at|${if (paints) 1 else 0}|${url.orEmpty()}"
+    fun withoutWhite() = VeraLogoChoice(own)
+
+    fun saved(at: Long): String = "$at|${own.name}|${url.orEmpty()}"
 
     companion object {
-        fun of(white: String?, paints: Boolean) = VeraLogoChoice(veraLogoLook(dark = true, white = white != null, paints = paints), paints, white)
 
         /** [raw] as [saved] wrote it; null when it isn't, or is older than [ttlMs] */
         fun read(raw: String?, now: Long, ttlMs: Long): VeraLogoChoice? {
             val p = raw?.split('|', limit = 3)?.takeIf { it.size == 3 } ?: return null
             val at = p[0].toLongOrNull() ?: return null
             if (now - at !in 0..ttlMs) return null
-            return of(p[2].takeIf { it.startsWith("https://") }, p[1] == "1")
+            val own = VeraLogoLook.entries.firstOrNull { it.name == p[1] && it != VeraLogoLook.White } ?: return null
+            return VeraLogoChoice(own, p[2].takeIf { it.startsWith("https://") })
         }
     }
 }

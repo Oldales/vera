@@ -8,7 +8,6 @@ import com.notdxbi.dxbi.tv.phone.ui.detail.veraLogoLook
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraPaintWhite
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,6 +18,8 @@ class VeraTitleInkTest {
     private val white = 0xFFFFFFFF.toInt()
     private val red = 0xFFFF0000.toInt()
 
+    private val owns = listOf(VeraLogoLook.AsIs, VeraLogoLook.Painted, VeraLogoLook.Written)
+
     private fun ink(w: Int = 160, h: Int = 60, at: (Int, Int) -> Int) = veraLogoInk(IntArray(w * h) { at(it % w, it / w) }, w, h)
 
     /** Bars 10 wide, 10 apart: letters, near enough */
@@ -27,37 +28,39 @@ class VeraTitleInkTest {
     @Test
     fun looksMatchTheProof() {
         val both = listOf(false, true)
-        for (w in both) for (p in both) {
-            assertEquals(VeraLogoLook.AsIs, veraLogoLook(dark = false, white = w, paints = p))
-            assertNotEquals(VeraLogoLook.AsIs, veraLogoLook(dark = true, white = w, paints = p))
+        for (e in both) for (p in both) {
+            for (w in both) assertEquals(VeraLogoLook.AsIs, veraLogoLook(dark = false, white = w, edged = e, paints = p))
+            assertEquals(VeraLogoLook.White, veraLogoLook(dark = true, white = true, edged = e, paints = p))
         }
-        for (p in both) assertEquals(VeraLogoLook.White, veraLogoLook(dark = true, white = true, paints = p))
-        assertEquals(VeraLogoLook.Painted, veraLogoLook(dark = true, white = false, paints = true))
-        assertEquals(VeraLogoLook.Written, veraLogoLook(dark = true, white = false, paints = false))
+        for (p in both) assertEquals(VeraLogoLook.AsIs, veraLogoLook(dark = true, white = false, edged = true, paints = p))
+        assertEquals(VeraLogoLook.Painted, veraLogoLook(dark = true, white = false, edged = false, paints = true))
+        assertEquals(VeraLogoLook.Written, veraLogoLook(dark = true, white = false, edged = false, paints = false))
     }
 
     @Test
     fun plainLettersArePainted() {
         val m = ink { x, _ -> if (bar(x)) black else 0 }!!
-        assertTrue(m.paints)
+        assertEquals(VeraLogoLook.Painted, m.own)
         assertFalse(m.white)
     }
 
     @Test
     fun aSecondColourBesideTheLettersIsPainted() {
         // One Flew Over the Cuckoo's Nest: black words, a red glove apart from them
-        assertTrue(ink { x, _ -> if (!bar(x)) 0 else if (x > 120) red else black }!!.paints)
+        assertEquals(VeraLogoLook.Painted, ink { x, _ -> if (!bar(x)) 0 else if (x > 120) red else black }!!.own)
     }
 
     @Test
-    fun lettersOutlinedInAnotherColourAreNot() {
-        // Spider-Man: Across the Spider-Verse, red letters edged in black: painted, they run into one shape
-        assertFalse(ink { x, _ -> if (!bar(x)) 0 else if (x % 20 in 3..6) red else black }!!.paints)
+    fun lettersOutlinedInAnotherColourStayAsTheyAre() {
+        // Spider-Man: Across the Spider-Verse, black letters edged in red: painted, they'd run into one shape
+        assertEquals(VeraLogoLook.AsIs, ink { x, _ -> if (!bar(x)) 0 else if (x % 20 in 3..6) red else black }!!.own)
+        // (letters on a plate of their own, too)
+        assertEquals(VeraLogoLook.AsIs, ink { x, _ -> if (bar(x)) red else black }!!.own)
     }
 
     @Test
     fun aFilledBoxIsNeitherPaintedNorAWhiteLogo() {
-        assertFalse(ink { _, _ -> black }!!.paints)
+        assertEquals(VeraLogoLook.Written, ink { _, _ -> black }!!.own)
         assertFalse(ink { x, _ -> if (x < 10) black else white }!!.white)
     }
 
@@ -85,14 +88,17 @@ class VeraTitleInkTest {
 
     @Test
     fun aWhiteLogoThatDoesNotLoadFallsBack() {
-        assertEquals(VeraLogoLook.Painted, VeraLogoChoice.of("https://x/a.png", paints = true).withoutWhite().look)
-        assertEquals(VeraLogoLook.Written, VeraLogoChoice.of("https://x/a.png", paints = false).withoutWhite().look)
-        assertNull(VeraLogoChoice.of("https://x/a.png", paints = true).withoutWhite().url)
+        for (own in owns) {
+            val c = VeraLogoChoice(own, "https://x/a.png")
+            assertEquals(VeraLogoLook.White, c.look)
+            assertEquals(own, c.withoutWhite().look)
+            assertNull(c.withoutWhite().url)
+        }
     }
 
     @Test
     fun choicesAreReadBackAsSaved() {
-        for (c in listOf(VeraLogoChoice.of("https://x/a|b.png", true), VeraLogoChoice.of(null, true), VeraLogoChoice.of(null, false))) {
+        for (c in owns.flatMap { listOf(VeraLogoChoice(it), VeraLogoChoice(it, "https://x/a|b.png")) }) {
             assertEquals(c, VeraLogoChoice.read(c.saved(1_000), now = 1_500, ttlMs = 500))
             assertNull(VeraLogoChoice.read(c.saved(1_000), now = 1_501, ttlMs = 500))
             // (the clock went back)
@@ -100,6 +106,7 @@ class VeraTitleInkTest {
         }
         assertNull(VeraLogoChoice.read(null, 0, 1))
         assertNull(VeraLogoChoice.read("nonsense", 0, 1))
+        assertNull(VeraLogoChoice.read("0|White|", 0, 1))
     }
 
     @Test
