@@ -951,7 +951,7 @@ internal fun veraPosterColumns(widthDp: Int): Int = when {
 
 /**
  * Horizontal row poster width (dp): `(screenWidth - 2 * margin - (cols - 1) * gap) / cols`
- * with Vera's gutter and poster gap ([VeraSpace]). On a 411 dp phone: `(411 - 40 - 24) / 3 ≈ 116 dp`.
+ * with Vera's gutter and poster gap ([VeraSpace]). On a 411 dp phone: `(411 - 40 - 16) / 3 ≈ 118 dp`.
  */
 internal fun veraPosterWidthDp(
     widthDp: Int,
@@ -991,9 +991,9 @@ object VeraSpace {
     val tabsInset: Dp = gutter - md
     /** A heading row's end beside a text action that keeps its own 8 dp inset: the action's words end on the gutter */
     val actionEnd: Dp = gutter - sm
-    val posterGap: Dp = 12.dp
+    val posterGap: Dp = 8.dp
     val gridRowGap: Dp = 16.dp
-    val billboardGap: Dp = 32.dp
+    val billboardGap: Dp = 16.dp
     val rowBottom: Dp = 28.dp
     val rowHeadBottom: Dp = 12.dp
     val detailPlayTop: Dp = 16.dp

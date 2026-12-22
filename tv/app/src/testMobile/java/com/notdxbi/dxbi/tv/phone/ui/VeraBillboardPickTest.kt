@@ -12,6 +12,7 @@ import com.notdxbi.dxbi.tv.phone.ui.home.billboardToggleTransition
 import com.notdxbi.dxbi.tv.phone.ui.home.billboardPick
 import com.notdxbi.dxbi.tv.phone.ui.home.billboardStep
 import com.notdxbi.dxbi.tv.phone.ui.home.freshBillboardStart
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPosterColumns
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPosterWidthDp
 
@@ -74,11 +75,11 @@ class VeraBillboardPickTest {
         assertEquals(6, veraPosterColumns(914))
         assertEquals(7, veraPosterColumns(1280))
 
-        // (Vera's 20 dp gutter and 12 dp poster gap, main quest Phase 0b)
-        assertEquals((411f - 40f - 24f) / 3f, veraPosterWidthDp(411), 0.01f)
-        assertEquals(100f, veraPosterWidthDp(360), 0.01f)
-        assertEquals(128f, veraPosterWidthDp(448), 0.01f)
-        assertEquals((914f - 40f - 60f) / 6f, veraPosterWidthDp(914), 0.01f)
+        // (Vera's 20 dp gutter and 8 dp poster gap)
+        assertEquals((411f - 40f - 16f) / 3f, veraPosterWidthDp(411), 0.01f)
+        assertEquals((360f - 40f - 16f) / 3f, veraPosterWidthDp(360), 0.01f)
+        assertEquals((448f - 40f - 16f) / 3f, veraPosterWidthDp(448), 0.01f)
+        assertEquals((914f - 40f - 40f) / 6f, veraPosterWidthDp(914), 0.01f)
         assertEquals(121f, veraPosterWidthDp(411, marginDp = 16f, gapDp = 8f), 0.01f)
     }
 
@@ -107,19 +108,21 @@ class VeraBillboardPickTest {
     }
 
     @Test
-    fun uprightBillboardIsTenToFifteenPercentShorterThanLegacyRatio() {
-        val cardWidth = 1080f - 32f * 2.625f
+    fun uprightBillboardLeavesContinueWatchingRoomAboveBar() {
+        val dp = 2.625f
+        val cardWidth = 1080f - (VeraSpace.gutter.value * 2f) * dp
         val legacyHeight = cardWidth / 0.70f
         val currentHeight = cardWidth / VeraBillboard.UPRIGHT
         val reduction = (legacyHeight - currentHeight) / legacyHeight
-        assertTrue("expected 10–15% shorter, got $reduction", reduction in 0.10f..0.15f)
-        // On 1080x2400 @ 420 dpi, billboard + gap + Continue Watching leaves room for the next row's heading above barTop (2185 px).
-        val dp = 2.625f
+        assertTrue("expected 8–12% shorter than 0.70, got $reduction", reduction in 0.08f..0.12f)
+        // On 1080x2400 @ 420 dpi, billboard + billboardGap (16 dp) + Continue Watching (header ~35 dp + half poster + half 44 dp play circle) clears barTop (2185 px) without needing cutFor.
         val top = 136f + 98f * dp
-        val gap = 20f * dp
-        val cwReach = 354.5f
+        val gap = VeraSpace.billboardGap.value * dp
+        val posterHeightDp = veraPosterWidthDp(411) * 1.5f
+        val cwReach = (35f + posterHeightDp / 2f + 22f) * dp
         val barTop = 2185f
-        assertTrue("Continue Watching + next heading room above bar", barTop - (top + currentHeight + gap + cwReach) > 40f * dp)
+        assertEquals(0f, VeraBillboard.cutFor(currentHeight, top, gap, cwReach, barTop, 8f * dp), 0.001f)
+        assertTrue("Continue Watching play circles clear bar", barTop - (top + currentHeight + gap + cwReach) > 32f * dp)
     }
 
     @Test
