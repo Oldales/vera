@@ -20,7 +20,6 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
-import coil3.request.allowRgb565
 import coil3.request.transitionFactory
 import com.notdxbi.dxbi.tv.phone.Engine
 import com.notdxbi.dxbi.tv.phone.PhoneApp
@@ -65,15 +64,17 @@ object Phone {
         if (!isPhone(app)) return
         VeraHttp.init(app)
         SingletonImageLoader.setSafe { ctx ->
-            val maxMemBytes = minOf(96L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6)
             val am = ctx.getSystemService(android.app.ActivityManager::class.java)
+            // (pictures keep their full colours, 32 bits a pixel: 16-bit ones showed bands in dark skies and fades.
+            // Twice the room for them, so as many stay ready as before)
+            val maxMemBytes = if (am?.isLowRamDevice == true) minOf(96L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6)
+            else minOf(192L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 3)
             val decodeConcurrency = if (am?.isLowRamDevice == true) 2 else (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 4)
             ImageLoader.Builder(ctx)
                 .components { add(OkHttpNetworkFetcherFactory(callFactory = { VeraHttp.imageClient })) }
                 .decoderCoroutineContext(Dispatchers.Default.limitedParallelism(decodeConcurrency))
                 .memoryCache { MemoryCache.Builder().maxSizeBytes(maxMemBytes).build() }
                 .diskCache { DiskCache.Builder().directory(File(ctx.cacheDir, "coil_cache").toOkioPath()).maxSizeBytes(500L * 1024 * 1024).build() }
-                .allowRgb565(true)
                 // Vera: pictures from memory or disk cache display immediately (0 ms); network loads fade in (180 ms),
                 // disabled under reduced motion.
                 .transitionFactory(object : coil3.transition.Transition.Factory {

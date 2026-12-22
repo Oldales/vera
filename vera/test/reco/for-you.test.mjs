@@ -231,21 +231,23 @@ const android = (process.env.VERA_ANDROID_BUILD || _veraRepoRoot);
 const phone = android && join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone');
 test("the phone's Home: For you, then New for you (My List is Library's, REV 44); an unarranged Home's addon rows personal first", { skip: !phone }, () => {
   const home = readFileSync(join(phone, 'ui/HomeScreen.kt'), 'utf8');
-  const at = (s) => { const i = home.indexOf(s); assert.ok(i > 0, s); return i; };
+  const rows = readFileSync(join(phone, 'ui/home/VeraHomeRows.kt'), 'utf8');
+  const place = (text) => (s) => { const i = text.indexOf(s); assert.ok(i > 0, s); return i; };
+  const at = place(home), row = place(rows);
   // (REV 55 + REV 84: unified ordered Home rows — For you films/series, New for you, pinned Moods, and addon catalogs
   // via veraArrangeHome so unpositioned personalized rows stay first by default and can be reordered in Customise Home)
-  assert.ok(home.includes('val veraEntries = buildList<VeraHomeEntry>'));
+  assert.ok(rows.includes('val entries = buildList<VeraHomeEntry>') && home.includes('veraHomeRows(who, '));
   assert.ok(at('item(key = "continue"') < at('orderedHome,\n                key = { it.itemKey }'));
-  assert.ok(at('VeraHomeEntry.ForYouMovie(films)') < at('VeraHomeEntry.ForYouSeries(series)'));
-  assert.ok(at('VeraHomeEntry.ForYouSeries(series)') < at('VeraHomeEntry.NewForYou(row.name, items)'));
-  assert.ok(at('VeraHomeEntry.NewForYou(row.name, items)') < at('VeraHomeEntry.Catalog(row)'));
+  assert.ok(row('VeraHomeEntry.ForYouMovie(films)') < row('VeraHomeEntry.ForYouSeries(series)'));
+  assert.ok(row('VeraHomeEntry.ForYouSeries(series)') < row('VeraHomeEntry.NewForYou(row.name, items)'));
+  assert.ok(row('VeraHomeEntry.NewForYou(row.name, items)') < row('VeraHomeEntry.Catalog(row)'));
   // (REV 66: held, the shared hold menu; a title marked Not interested leaves the row at once; main quest phase 1: ⋮ on the title)
-  assert.ok(home.includes('PosterRow("Films for you", entry.items.veraShown(veraGone), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Films for you"), onOpen = onOpen)'));
-  assert.ok(home.includes('PosterRow("Series for you", entry.items.veraShown(veraGone), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Series for you"), onOpen = onOpen)'));
-  assert.ok(home.includes('val films = row.items.filter { it.type == "movie" && fits(it.type) }'));
+  assert.ok(home.includes('PosterRow("Films for you", entry.items.veraShown(veraGone).veraShown(veraHidden), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Films for you"), onOpen = onOpen)'));
+  assert.ok(home.includes('PosterRow("Series for you", entry.items.veraShown(veraGone).veraShown(veraHidden), onLongClick = { veraHeld = VeraHomeHeld(it, who = stremio.viewer.value?.id) }, options = veraOptions(entry, "Series for you"), onOpen = onOpen)'));
+  assert.ok(rows.includes('val films = row.items.filter { it.type == "movie" && fits(it.type) }'));
   assert.ok(!home.includes('item(key = "foryou")'), "no mixed row named after two titles");
   assert.ok(!home.includes('item(key = "list:'), "no My List row on Home (REV 44)");
-  assert.ok(home.includes('val orderedHome = remember(') && home.includes('veraArrangeHome(') && home.includes('items(\n                orderedHome,\n                key = { it.itemKey }'));
+  assert.ok(home.includes('val orderedHome = remember(') && rows.includes('veraArrangeHome(') && home.includes('items(\n                orderedHome,\n                key = { it.itemKey }'));
   const models = readFileSync(join(phone, 'Models.kt'), 'utf8');
   assert.ok(models.includes('if (order.isEmpty()) return visible.withIndex().sortedWith(compareBy({ veraRank(it.value.name) }, { it.index })).map { it.value }'));
   assert.ok(readFileSync(join(phone, 'Stremio.kt'), 'utf8').includes('veraCallForViewer(who, "phone.veraNewForYou")'));

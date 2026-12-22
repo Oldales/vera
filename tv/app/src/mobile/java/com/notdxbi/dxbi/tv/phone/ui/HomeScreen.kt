@@ -88,7 +88,7 @@ import com.notdxbi.dxbi.tv.phone.ui.home.VeraHomeEntry
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraRowOptions
 import com.notdxbi.dxbi.tv.phone.ui.home.veraMergeHomeOrder
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
-import com.notdxbi.dxbi.tv.phone.ui.home.veraArrangeHome
+import com.notdxbi.dxbi.tv.phone.ui.home.veraHomeRows
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraQuietHome
 import com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus
 import com.notdxbi.dxbi.tv.phone.ui.search.veraMoodGrid
@@ -181,34 +181,7 @@ fun HomeScreen(
     val catalogs = remember(rows, filter) { rows.filter { fits(it.type) && it.state != Load.Err && (it.type == "movie" || it.type == "series" || it.items.isNotEmpty()) } }
     val ambiguousCatalogNames = remember(catalogs) { catalogs.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys }
     val veraWanted = remember(forYou, veraFresh, veraMoodRows, catalogs, who, homeLayout, filter) {
-        val veraEntries = buildList<VeraHomeEntry> {
-            forYou.takeIf { it?.first == who }?.second?.let { row ->
-                val films = row.items.filter { it.type == "movie" && fits(it.type) }
-                val series = row.items.filter { it.type != "movie" && fits(it.type) }
-                if (films.isNotEmpty()) add(VeraHomeEntry.ForYouMovie(films))
-                if (series.isNotEmpty()) add(VeraHomeEntry.ForYouSeries(series))
-            }
-            veraFresh.takeIf { it?.first == who }?.second?.let { row ->
-                val items = row.items.filter { fits(it.type) }
-                if (items.isNotEmpty()) add(VeraHomeEntry.NewForYou(row.name, items))
-            }
-            veraMoodRows.takeIf { it?.first == who }?.second.orEmpty().forEach { mRow ->
-                val items = mRow.items.filter { fits(it.type) }
-                if (items.isNotEmpty()) add(VeraHomeEntry.Mood(mRow, items))
-            }
-            catalogs.forEach { row ->
-                if (row.state != Load.Ready || row.items.isNotEmpty()) add(VeraHomeEntry.Catalog(row))
-            }
-        }
-        val canonicalVera = veraEntries.filter { it.layoutKey.startsWith("vera:") }.map { it.layoutKey }
-        veraArrangeHome(
-            items = veraEntries,
-            layout = homeLayout,
-            keyOf = { it.layoutKey },
-            catalogRankOf = { _, i -> i },
-            canonicalVeraOrder = canonicalVera,
-            filterHidden = true,
-        )
+        veraHomeRows(who, forYou, veraFresh, veraMoodRows, catalogs, homeLayout, ::fits)
     }
     // Vera: rows that came while Home shows wait for the ones on screen to leave it, so nothing jumps
     // (VeraHomeQuiet.kt, vera/proofs/HomeQuietSpec.lean)

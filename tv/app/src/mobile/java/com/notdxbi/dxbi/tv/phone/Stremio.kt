@@ -564,6 +564,7 @@ class Stremio(
                     if (bb.isNotEmpty()) billboard.value = bb
                     veraBillboardReady.value = bb.isNotEmpty()
                 }
+                veraSavedHome.complete(rowsWho)
             }
         }
         // Vera: the ratings the page found before REV 106 moved the lookup here, once the page has sent
@@ -829,6 +830,8 @@ class Stremio(
 
     @Volatile private var extrasJob: Job? = null
     val veraBillboardReady = MutableStateFlow(false)
+    /** The Home saved last time is in place: whose it is (null: nothing saved) */
+    val veraSavedHome = kotlinx.coroutines.CompletableDeferred<String?>()
     @Volatile private var veraBillboardFetchJob: Job? = null
     @Volatile private var veraBillboardFetchViewer: String? = null
     @Volatile private var veraBillboardFetching = false

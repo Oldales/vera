@@ -23,6 +23,7 @@ import com.notdxbi.dxbi.tv.phone.ui.DownloadsScreen
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.Logo
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraBillboard
+import com.notdxbi.dxbi.tv.phone.ui.home.VeraHomeWarm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCinemaArc
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntro
@@ -118,6 +119,11 @@ fun VeraStartup(
         com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.isKidsProfile(profiles)
     LaunchedEffect(engineReady) {
         if (engineReady) VeraBillboard.warm(context, stremio.billboard.value)
+    }
+    // ...and as saved last time, with Home's first posters, already while the launch intro plays (VeraHomeRows.kt)
+    LaunchedEffect(stremio) {
+        VeraHomeWarm.warm(context, stremio)
+        if (!stremio.ready.value) VeraBillboard.warm(context, stremio.billboard.value)
     }
     LaunchedEffect(engineReady, profiles, fresh, offline) {
         if (engineReady && !selected && !offline && profiles != null) {
