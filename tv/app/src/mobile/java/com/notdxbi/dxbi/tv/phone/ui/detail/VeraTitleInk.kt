@@ -13,9 +13,6 @@ import com.notdxbi.dxbi.tv.phone.net.VeraNet
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraLogoPick
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 /**
@@ -24,13 +21,13 @@ import kotlinx.coroutines.withContext
  * screen (VeraTitlePrefetch.kt) or as its page opens, and kept two weeks, so the page opens with it. Nothing here is
  * the viewer's.
  */
-internal object VeraTitleInk {
+internal object VeraTitleInk : VeraLogoDesk {
     private const val FILE = "vera-title-ink"
     private const val MAX = 240
     private const val TTL_MS = 14L * 86_400_000L
 
     /** How long the page waits for a white logo before the logo itself decides */
-    const val WAIT_MS = 1_200L
+    override val waitMs = 1_200L
 
     /** How long a choice made without seeing every logo stands (no TMDB answer, a picture that didn't load) */
     private const val PASSING_MS = 10L * 60_000L
@@ -71,7 +68,7 @@ internal object VeraTitleInk {
     }
 
     /** The white logo decided for [logo] is gone from TMDB: forgotten, so a later visit looks again */
-    fun gone(context: Context, t: Title, logo: String, instead: VeraLogoChoice) {
+    override fun gone(context: Context, t: Title, logo: String, instead: VeraLogoChoice) {
         val k = key(t, logo)
         pass(k, instead)
         runCatching { file(context).edit().remove(k).apply() }
@@ -91,38 +88,30 @@ internal object VeraTitleInk {
         }
     }
 
+    override fun isDark(bitmap: Bitmap): Boolean = VeraLogoPick.hasDarkInk(bitmap)
+
     /** What the logo itself allows, without asking anyone: as it is, painted, or the title in words */
-    suspend fun own(bitmap: Bitmap): VeraLogoChoice = withContext(Dispatchers.Default) {
+    override suspend fun own(bitmap: Bitmap): VeraLogoChoice = withContext(Dispatchers.Default) {
         VeraLogoChoice(measure(bitmap)?.own ?: VeraLogoLook.Written)
     }
 
     /** Decides for the dark [logo], whose picture is [bitmap]: a white one of the title's, best first, else [own] */
-    suspend fun choose(context: Context, t: Title, logo: String, bitmap: Bitmap): VeraLogoChoice = withContext(Dispatchers.Default) {
+    override suspend fun choose(context: Context, t: Title, logo: String, bitmap: Bitmap): VeraLogoChoice = withContext(Dispatchers.Default) {
         known(context, t, logo)?.let { return@withContext it }
         val asked = generation
         val own = own(bitmap)
         val others = try {
-            VeraNet.get(context).tmdb.logos(t.type, t.id).filter { it != logo }
+            VeraNet.get(context).tmdb.logosOrNull(t.type, t.id)?.filter { it != logo }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            emptyList()
+            null
         }
-        // (two at a time, best first, and no more once a white one is found)
-        var white: String? = null
-        var missed = others.isEmpty()
-        for (pair in others.chunked(2)) {
-            val inks = coroutineScope {
-                pair.map { u -> async { VeraLogoPick.bitmap(context, u, 320)?.let(::measure) } }.awaitAll()
-            }
-            if (inks.any { it == null }) missed = true
-            white = pair.indices.firstOrNull { inks[it]?.white == true }?.let { veraFullLogo(pair[it]) }
-            if (white != null) break
-        }
-        val choice = VeraLogoChoice(own.own, white)
+        val white = veraFindWhite(others) { u -> VeraLogoPick.bitmap(context, u, 320)?.let { measure(it) ?: VeraLogoInk.NONE } }
+        val choice = VeraLogoChoice(own.own, white.url)
         // (kept for good only when every logo TMDB has was seen: else a later visit asks again)
         if (asked == generation) {
-            if (white != null || !missed) save(context, key(t, logo), choice) else pass(key(t, logo), choice)
+            if (white.seen) save(context, key(t, logo), choice) else pass(key(t, logo), choice)
         }
         choice
     }
@@ -131,7 +120,7 @@ internal object VeraTitleInk {
     suspend fun prepare(context: Context, t: Title, logo: String) {
         val choice = known(context, t, logo) ?: run {
             val b = VeraLogoPick.bitmap(context, logo, 320) ?: return
-            if (!VeraLogoPick.hasDarkInk(b)) return
+            if (!isDark(b)) return
             choose(context, t, logo, b)
         }
         val white = choice.url ?: return

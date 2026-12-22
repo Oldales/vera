@@ -1,5 +1,9 @@
 package com.notdxbi.dxbi.tv.phone.ui.detail
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+
 // What a title's page does with a dark logo (VeraTitleInk.kt), kept free of Android for the JVM tests
 // (VeraTitleInkTest.kt). Proved in vera/proofs/TitleLogoSpec.lean.
 
@@ -28,25 +32,39 @@ internal fun veraLogoLook(dark: Boolean, white: Boolean, edged: Boolean, paints:
 
 /**
  * A logo's ink, measured on a small copy without its clear margins. [light]: the share of it that is near white.
- * [cover]: how much of its own box it fills. [inner]: its edges between two colours inside the ink, next to its
- * edges against nothing.
+ * [strong]: the share painting leaves at half or more. [outline]: its edges against nothing, for its size, whatever
+ * its shape: a disc is 9. [inner]: its edges between two colours inside the ink, next to those against nothing.
  */
-internal data class VeraLogoInk(val light: Float, val cover: Float, val inner: Float) {
+internal data class VeraLogoInk(val light: Float, val strong: Float, val outline: Float, val inner: Float) {
     /**
      * Its letters are drawn by a second colour (Spider-Verse's red on black): they read as they are, and painted would
-     * become one white blob. Measured on 79 dark logos of popular titles: these start at .25 (NCIS), plain ones stay
-     * under .12.
+     * become one white blob. Measured on 79 dark logos of popular titles: these start at .20 (NCIS), plain ones stay
+     * under .11.
      */
-    val edged: Boolean get() = inner >= .2f
+    val edged: Boolean get() = inner >= .15f
 
-    /** Its shape alone still spells the title: a filled box starts at .95, the fullest plain wordmark (Hen) is .82 */
-    val paints: Boolean get() = cover < .9f
+    /**
+     * It has letters, not only a plate: a disc, a box or a pill is 9 to 12, a star 16, the plainest wordmark among
+     * the popular titles (Hen) 22
+     */
+    private val letters: Boolean get() = outline >= 18f
+
+    /**
+     * Its shape alone still spells the title, and is drawn firmly enough to be seen once painted (the thinnest
+     * strokes among those logos leave .53 of it strong)
+     */
+    val paints: Boolean get() = letters && strong >= .3f
 
     /** How the logo itself is shown, being dark and with no white one in hand */
     val own: VeraLogoLook get() = veraLogoLook(dark = true, white = false, edged = edged, paints = paints)
 
-    /** A white logo: nearly all of it light, and letters rather than a white box */
-    val white: Boolean get() = light >= .85f && cover < .9f
+    /** A white logo: nearly all of it near white (gold and yellow are bright too, but not white), and letters */
+    val white: Boolean get() = light >= .85f && letters
+
+    companion object {
+        /** A picture with nothing drawn in it */
+        val NONE = VeraLogoInk(0f, 0f, 0f, 0f)
+    }
 }
 
 /** The width a logo is measured at */
@@ -54,30 +72,41 @@ internal const val VERA_INK_WIDTH = 160
 
 private const val SOLID = 128
 
+/** The alpha [veraPaintWhite] leaves at half */
+private const val STRONG = 176
+
+/** Near white: no colour channel under this */
+private const val NEAR_WHITE = 190
+
 /** [px] (ARGB, [w] × [h], row by row, clear margins trimmed) measured; null when nothing is drawn */
 internal fun veraLogoInk(px: IntArray, w: Int, h: Int): VeraLogoInk? {
     val lum = FloatArray(w * h) { i -> if ((px[i] ushr 24) >= SOLID) veraLinearLum(px[i]) else -1f }
     var solid = 0
     var light = 0
-    for (l in lum) if (l >= 0f) {
+    var strong = 0
+    for (c in px) if ((c ushr 24) >= SOLID) {
         solid++
-        if (l > .5f) light++
+        if ((c ushr 24) >= STRONG) strong++
+        if (minOf((c shr 16) and 255, (c shr 8) and 255, c and 255) >= NEAR_WHITE) light++
     }
     if (solid == 0) return null
     var inner = 0
     var outer = 0
+    fun at(x: Int, y: Int) = if (x in 0 until w && y in 0 until h) lum[y * w + x] else -1f
     fun edge(a: Float, b: Float) {
         if (a < 0f && b < 0f) return
         if (a < 0f || b < 0f) outer++
         else if ((maxOf(a, b) + .05f) / (minOf(a, b) + .05f) >= 3f) inner++
     }
-    // (two apart: an edge between two colours is softened over the pixel in the middle)
-    for (y in 0 until h) for (x in 0 until w) {
-        val a = lum[y * w + x]
-        if (x + 2 < w) edge(a, lum[y * w + x + 2])
-        if (y + 2 < h) edge(a, lum[(y + 2) * w + x])
+    // (two apart: an edge between two colours is softened over the pixel in the middle. From outside the picture:
+    // letters touch its sides)
+    for (y in -2 until h) for (x in -2 until w) {
+        val a = at(x, y)
+        edge(a, at(x + 2, y))
+        edge(a, at(x, y + 2))
     }
-    return VeraLogoInk(light / solid.toFloat(), solid / (w * h).toFloat(), inner / maxOf(outer, 1).toFloat())
+    val n = solid.toFloat()
+    return VeraLogoInk(light / n, strong / n, outer / kotlin.math.sqrt(n), inner / outer.toFloat())
 }
 
 private val linear = FloatArray(256) { c ->
@@ -102,9 +131,27 @@ internal val veraPaintWhite: FloatArray = floatArrayOf(
 /** TMDB's own copy of one of its logos: the page draws it bigger than the 500 px copy it's chosen by */
 internal fun veraFullLogo(url: String): String = url.replace("/t/p/w500/", "/t/p/original/")
 
+/** The first white one of [logos] ([url], or null), and whether every logo that could have been it was [seen] */
+internal data class VeraWhiteSearch(val url: String?, val seen: Boolean)
+
+/**
+ * Looks for a white logo in [logos], best first and two at a time, no further than the first pair with one.
+ * Null [logos]: TMDB didn't answer. [measure] is null for a picture that didn't load.
+ */
+internal suspend fun veraFindWhite(logos: List<String>?, measure: suspend (String) -> VeraLogoInk?): VeraWhiteSearch {
+    var seen = logos != null
+    for (pair in logos.orEmpty().chunked(2)) {
+        val inks = coroutineScope { pair.map { u -> async { measure(u) } }.awaitAll() }
+        if (inks.any { it == null }) seen = false
+        pair.indices.firstOrNull { inks[it]?.white == true }?.let { return VeraWhiteSearch(veraFullLogo(pair[it]), true) }
+    }
+    return VeraWhiteSearch(null, seen)
+}
+
 /** What was decided for a dark logo: [url] is the white one's, [own] what stands in without it (or should it not load) */
 internal data class VeraLogoChoice(val own: VeraLogoLook, val url: String? = null) {
-    val look: VeraLogoLook get() = if (url != null) VeraLogoLook.White else own
+    val look: VeraLogoLook
+        get() = veraLogoLook(dark = true, white = url != null, edged = own == VeraLogoLook.AsIs, paints = own == VeraLogoLook.Painted)
 
     fun withoutWhite() = VeraLogoChoice(own)
 

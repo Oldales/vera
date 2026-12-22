@@ -1,11 +1,15 @@
 package com.notdxbi.dxbi.tv.phone.ui
 
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraLogoChoice
+import com.notdxbi.dxbi.tv.phone.ui.detail.VeraLogoInk
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraLogoLook
+import com.notdxbi.dxbi.tv.phone.ui.detail.VeraWhiteSearch
+import com.notdxbi.dxbi.tv.phone.ui.detail.veraFindWhite
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraFullLogo
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraLogoInk
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraLogoLook
 import com.notdxbi.dxbi.tv.phone.ui.detail.veraPaintWhite
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -58,9 +62,17 @@ class VeraTitleInkTest {
         assertEquals(VeraLogoLook.AsIs, ink { x, _ -> if (bar(x)) red else black }!!.own)
     }
 
+    private fun disc(x: Int, y: Int) = (x - 30) * (x - 30) + (y - 30) * (y - 30) < 900
+
     @Test
-    fun aFilledBoxIsNeitherPaintedNorAWhiteLogo() {
+    fun aPlateWithoutLettersGivesWayToTheWords() {
         assertEquals(VeraLogoLook.Written, ink { _, _ -> black }!!.own)
+        // (its soft shadow doesn't make it anything else)
+        assertEquals(VeraLogoLook.Written, ink { x, y -> if (x in 20..139 && y in 12..47) black else 0x40000000 }!!.own)
+        assertEquals(VeraLogoLook.Written, ink(60, 60) { x, y -> if (disc(x, y)) black else 0 }!!.own)
+        assertFalse(ink(60, 60) { x, y -> if (disc(x, y)) white else 0 }!!.white)
+        // (letters cut out of it do)
+        assertEquals(VeraLogoLook.Painted, ink { x, y -> if (y in 15..45 && bar(x)) 0 else black }!!.own)
         assertFalse(ink { x, _ -> if (x < 10) black else white }!!.white)
     }
 
@@ -68,6 +80,40 @@ class VeraTitleInkTest {
     fun whiteLogos() {
         assertTrue(ink { x, _ -> if (bar(x)) white else 0 }!!.white)
         assertFalse(ink { x, _ -> if (!bar(x)) 0 else if (x > 100) red else white }!!.white)
+        // cream is white enough; gold, yellow and cyan are only as bright
+        assertTrue(ink { x, _ -> if (bar(x)) 0xFFF5EEDC.toInt() else 0 }!!.white)
+        for (c in listOf(0xFFFFD700, 0xFFFFFF00, 0xFF00FFFF, 0xFFFFFF90)) {
+            assertFalse(ink { x, _ -> if (bar(x)) c.toInt() else 0 }!!.white)
+        }
+    }
+
+    @Test
+    fun aFaintLogoIsNotPainted() {
+        // half there, white would be a fifth there
+        assertEquals(VeraLogoLook.Written, ink { x, _ -> if (bar(x)) 0x88000000.toInt() else 0 }!!.own)
+        assertEquals(VeraLogoLook.Painted, ink { x, _ -> if (bar(x)) 0xC0000000.toInt() else 0 }!!.own)
+    }
+
+    private val whiteInk = VeraLogoInk(light = 1f, strong = 1f, outline = 40f, inner = 0f)
+    private val darkInk = whiteInk.copy(light = 0f)
+    private fun tmdb(n: Int) = "https://image.tmdb.org/t/p/w500/$n.png"
+
+    @Test
+    fun theFirstWhiteLogoIsTakenAndNoMoreAreLoaded() = runBlocking {
+        val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+        val r = veraFindWhite((1..6).map(::tmdb)) { u -> asked += u; if (u == tmdb(1)) null else if (u == tmdb(2)) darkInk else whiteInk }
+        // (one that didn't load before it doesn't matter)
+        assertEquals(VeraWhiteSearch("https://image.tmdb.org/t/p/original/3.png", seen = true), r)
+        assertEquals((1..4).map(::tmdb), asked.sorted())
+    }
+
+    @Test
+    fun noWhiteLogoIsOnlyCertainOnceAllWereSeen() = runBlocking {
+        assertEquals(VeraWhiteSearch(null, seen = true), veraFindWhite(listOf(tmdb(1), tmdb(2), tmdb(3))) { darkInk })
+        assertEquals(VeraWhiteSearch(null, seen = false), veraFindWhite(listOf(tmdb(1), tmdb(2))) { u -> darkInk.takeIf { u == tmdb(1) } })
+        // TMDB has none for it, or didn't answer
+        assertEquals(VeraWhiteSearch(null, seen = true), veraFindWhite(emptyList()) { darkInk })
+        assertEquals(VeraWhiteSearch(null, seen = false), veraFindWhite(null) { darkInk })
     }
 
     @Test

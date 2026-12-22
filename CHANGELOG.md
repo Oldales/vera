@@ -7,8 +7,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 ## Unreleased
 
 - **White titles instead of a glow (Android phone and tablet):** A dark logo on a title page no longer gets a white glow
-  behind it. Vera shows the title's own white logo when TMDB has one (needs a TMDB key) and paints the dark one white
-  otherwise. Logos you can already read keep their colours, like the red one of **Into the Spider-Verse** (`TitleLogoSpec.lean`).
+  behind it. Vera shows the title's own white logo when TMDB has one (needs a TMDB key). Otherwise a plain dark logo is
+  painted white, one with letters in a second colour stays as it is (the red **Into the Spider-Verse**), and a solid dark
+  box gives way to the title in white words. Logos you can already read keep their colours (`TitleLogoSpec.lean`).
 - **AI & API keys (Android phone and tablet):** Settings has one page for every key, encrypted key sync and the AI
   switches. Each key's row says whether it's added and what it's for. A new **Profile** page holds **Who's watching?**
   and **Include adult (18+)**, so **Home** only has what changes Home. **Forget learned speeds** and **Forget failed

@@ -12,7 +12,8 @@ one is painted white, and one with no letters to see gives way to the title in w
 * `dark` is the logo's own ink being too dark for the page.
 * `white` is having a white logo of the title in hand.
 * `edged` is the logo's letters being drawn by a second colour inside its ink.
-* `paints` is the logo's shape alone still spelling the title: it isn't a filled box.
+* `paints` is the logo's shape alone still spelling the title: it has letters, not only a
+  box or a disc, and isn't too faint to be seen in white.
 -/
 
 namespace TitleLogo
