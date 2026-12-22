@@ -23740,11 +23740,13 @@ const veraDiaryMerge = Object.freeze({
 //   transaction, so a late recorder flush can't erase an opinion given at the end of a video.
 // Deletes: a deleted row stays as a tombstone with its rawId, so a new server can be told about it.
 //
-// Eviction: this store is a cache that sync can refill, and must survive being emptied.
+// Eviction: this store is a cache that sync can refill, and must survive being emptied. Browsers document that storage
+//   is "best effort" (the least recently used origin goes first when the disk is short) and WebKit's 7-day rule; how each
+//   app shell applies them isn't documented, so the lines below are assumptions to test on a device:
 //   Android WebView  no quota prompt, "best effort" storage: Chromium may evict the whole origin (localStorage's
 //                    neighbours included) when the disk is nearly full; Clear data removes it
 //   WKWebView        the app's own data store. Script-writable storage of a site can be removed under Safari's rules
-//                    after 7 days without use; an app-bound origin is not, a web origin should be assumed to be
+//                    after 7 days without use; assume that applies here too
 //   Electron         best effort as well, and kept with the user data folder
 //   navigator.storage.persist() may be asked where it exists; the answer changes nothing the code relies on.
 //   So: lines are sent as soon as the limits allow, a missing cursor means a full pull, and an evicted device-only line
