@@ -720,6 +720,23 @@ object VeraLook {
         "copper" to "#df863a",
         "white" to "#f4f1ea",
     )
+    val ACCENT_COLORS: Map<String, Color> = mapOf(
+        "amber" to Color(0xFFE5A93C),
+        "red" to Color(0xFFD63D32),
+        "blue" to Color(0xFF4B8FE6),
+        "purple" to Color(0xFF9277F2),
+        "green" to Color(0xFF32B874),
+        "pink" to Color(0xFFE36C94),
+        "copper" to Color(0xFFDF863A),
+        "white" to Color(0xFFF4F1EA),
+    )
+
+    /** Swatch colour shown next to an accent option in Settings (null for dynamic "poster"). */
+    fun accentPreviewColor(key: String?, activeTheme: Theme = theme.value): Color? = when (key) {
+        "poster" -> null
+        null, "" -> activeTheme.accent ?: VeraTokens.BrandAmber
+        else -> ACCENT_COLORS[key]
+    }
 
     /**
      * Sonnenfeld-inspired cinema shadow grading for dynamic poster washes (Billboard & detail backdrop).

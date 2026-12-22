@@ -581,6 +581,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       root.setAttribute("role", "dialog");
       root.setAttribute("aria-modal", "true");
       root.setAttribute("aria-label", "Who's watching?");
+      root.setAttribute("data-no-focus-lock", "true"); // Stremio's news pop-up pulls the selection back to itself
       for (const type of ["keydown", "keyup", "keypress"]) {
         root.addEventListener(type, (e) => e.stopPropagation());
       }

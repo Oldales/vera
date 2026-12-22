@@ -181,11 +181,22 @@ internal fun ChoiceSheet(s: Setting, onDismiss: () -> Unit, onPick: (Any?) -> Un
         SheetHeading(nameOf(s), longText(s))
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
             items(s.options, key = { it.first?.toString() ?: "none" }) { (value, label) ->
-                if (s.key == "look.appIcon") {
-                    val option = VeraAppIcon.OPTIONS.first { it.id == value }
-                    ChoiceLine(label, value == s.value, leading = { AppLogoPreview(option) }) { onPick(value) }
-                } else {
-                    ChoiceLine(label, value == s.value) { onPick(value) }
+                when (s.key) {
+                    "look.appIcon" -> {
+                        val option = VeraAppIcon.OPTIONS.first { it.id == value }
+                        ChoiceLine(label, value == s.value, leading = { AppLogoPreview(option) }) { onPick(value) }
+                    }
+                    "look.accent" -> {
+                        ChoiceLine(
+                            label,
+                            value == s.value,
+                            leading = {
+                                VeraAccentSwatchDot(key = value as? String, size = 20.dp)
+                                Spacer(Modifier.width(VeraSpace.md))
+                            },
+                        ) { onPick(value) }
+                    }
+                    else -> ChoiceLine(label, value == s.value) { onPick(value) }
                 }
             }
         }

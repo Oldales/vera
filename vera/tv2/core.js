@@ -7,11 +7,17 @@ globalThis.VERA_TV2 = (() => {
   const coreParts = globalThis.__veraTv2CoreParts || {};
   delete globalThis.__veraTv2CoreParts;
 
+  const STREMIO_POPUP = '[class*="modal-container"]';
   const modules = new Map();
   const rowFocusMem = new Map();
   const pendingHolds = new Set();
   const holdUnbinds = new Set();
   let suppressOkUntilRelease = false;
+  let okDownAt = 0;
+  let avatarMenu = null; // { el, hash } while the avatar menu is open
+  let popupOn = null; // the page one of Stremio's own pop-ups is open on
+  let beforePopup = null; // what was selected last outside one
+  let syncTimer = null;
   let lastRowLeave = null;
   let styleEl = null;
   let bound = false;
@@ -290,14 +296,25 @@ globalThis.VERA_TV2 = (() => {
       }
       ensure();
     });
+    document.addEventListener("focusin", (e) => {
+      const t = e.target;
+      if (!isOn() || !t || !t.closest) return;
+      const old = t.closest(".dxe-modal");
+      if (old) old.setAttribute("data-no-focus-lock", "true"); // see who.js
+      if (!t.closest(STREMIO_POPUP)) beforePopup = t;
+    }, true);
     window.addEventListener("keyup", (e) => {
-      if (e.key === "Enter" || e.key === " " || e.keyCode === 23) suppressOkUntilRelease = false;
+      if (e.key === "Enter" || e.key === " " || e.keyCode === 23) {
+        suppressOkUntilRelease = false;
+        okDownAt = 0;
+      }
     }, true);
     // Capture on `window` so TV2 modals & screens run before dx.bi's `document`-capture keyNav
     window.addEventListener("keydown", (e) => {
       if (!isOn()) return;
       const isOk = e.key === "Enter" || e.key === " " || e.keyCode === 23;
       const isBack = e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || e.keyCode === 4;
+      if (isOk) okDownAt = Date.now();
       const { modalStack } = overlays;
       if (modalStack.length) {
         const top = modalStack[modalStack.length - 1];
@@ -519,6 +536,57 @@ globalThis.VERA_TV2 = (() => {
     }
   }
 
+  // OK counts as held while its repeats keep coming. The native player can take the release away, so it also expires.
+  const isOkDown = () => okDownAt > 0 && Date.now() - okDownAt < 1000;
+
+  // Tries again once OK is up: its repeats would press what gets selected
+  function syncLater() {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => { syncAvatarMenu(); syncPopup(); }, 60);
+  }
+
+  const nothingSelected = (active) => !active || active === document.body || !active.isConnected;
+
+  // Stremio's pop-ups close without giving the selection back. Home looks for its own place (home/focus.js)
+  function syncPopup() {
+    const route = currentRoute();
+    if (theme.pickVisible(STREMIO_POPUP)) { popupOn = route; return; }
+    if (popupOn === null) return;
+    if (isOkDown()) { syncLater(); return; }
+    const left = popupOn !== route; // still open on the page that was left, which Stremio hides
+    popupOn = null;
+    if (left || route === "board" || !nothingSelected(document.activeElement) || overlays.hasModal()) return;
+    const key = beforePopup && beforePopup.dataset && beforePopup.dataset.k;
+    const target = beforePopup && beforePopup.isConnected ? beforePopup // else its screen was drawn again meanwhile
+      : (key && document.querySelector(`.vera-tv2-added [data-k="${CSS.escape(key)}"]`)) || theme.pickVisible(".vera-tv2-added [data-k]");
+    if (target) target.focus({ preventScroll: true });
+  }
+
+  // The avatar menu opens with its first option selected, and closing it goes back to the avatar
+  function syncAvatarMenu() {
+    const el = theme.pickVisible(".vera-tv2-menu");
+    const active = document.activeElement;
+    if (el) {
+      if (avatarMenu && avatarMenu.el === el && avatarMenu.entered) return;
+      if (!avatarMenu || avatarMenu.el !== el) avatarMenu = { el, hash: location.hash, entered: false };
+      if (el.contains(active)) { avatarMenu.entered = true; return; }
+      if (isOkDown()) { syncLater(); return; }
+      const order = (item) => Number(getComputedStyle(item).order) || 0;
+      const items = [...el.querySelectorAll(".vera-tv2-item:not(.vera-tv2-hide)")].sort((a, b) => order(a) - order(b));
+      if (!items.length) return;
+      avatarMenu.entered = true;
+      items[0].focus({ preventScroll: true });
+      return;
+    }
+    if (!avatarMenu) return;
+    if (isOkDown()) { syncLater(); return; }
+    const stayed = avatarMenu.hash === location.hash;
+    avatarMenu = null;
+    if (!stayed || !nothingSelected(active) || overlays.hasModal()) return;
+    const avatar = theme.pickVisible('#app [class*="horizontal-nav-bar"] [class*="nav-menu-popup-label"]');
+    if (avatar) avatar.focus({ preventScroll: true });
+  }
+
   // Native Android Back (`MainActivity.goBack -> __dxbiTv.back()`) invokes this
   function handleBack() {
     if (!isOn()) return false;
@@ -571,6 +639,11 @@ globalThis.VERA_TV2 = (() => {
       overlays.hideFinding();
       theme.clearAccentProps();
       suppressOkUntilRelease = false;
+      okDownAt = 0;
+      avatarMenu = null;
+      popupOn = null;
+      beforePopup = null;
+      clearTimeout(syncTimer);
       for (const unbind of [...holdUnbinds]) { try { unbind(); } catch (_) {} }
       holdUnbinds.clear();
       for (const t of pendingHolds) clearTimeout(t);
@@ -589,11 +662,13 @@ globalThis.VERA_TV2 = (() => {
     bindGlobalEvents();
     for (const tabs of document.querySelectorAll('#app nav[class*="vertical-nav-bar"]')) ensureTabs(tabs);
     for (const buttons of document.querySelectorAll('#app [class*="horizontal-nav-bar"] [class*="buttons-container"]')) ensureButtons(buttons);
+    syncAvatarMenu();
     for (const mod of modules.values()) {
       if (typeof mod.ensure === "function") {
         try { mod.ensure(); } catch (err) { log("tv2 module ensure err", err); }
       }
     }
+    syncPopup();
   }
 
   return {
@@ -614,6 +689,7 @@ globalThis.VERA_TV2 = (() => {
     closeTopModal: overlays.closeTopModal,
     closeAllModals: overlays.closeAllModals,
     handleBack,
+    isOkDown,
     hasModal: overlays.hasModal,
     showFinding: overlays.showFinding,
     hideFinding: overlays.hideFinding,

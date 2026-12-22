@@ -65,6 +65,8 @@ test("Dynamic Home poster accent and Accent billboard glow are wired cleanly and
   const look = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraLook.kt");
   const billboard = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraBillboard.kt");
   const settings = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettings.kt") + "\n" + read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt");
+  const settingsSheets = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsSheets.kt");
+  const settingsComponents = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsComponents.kt");
   const who = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraProfileEditor.kt");
   const stremio = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/Stremio.kt");
   const plugin = read("../../../dxbi.plugin.js");
@@ -84,11 +86,16 @@ test("Dynamic Home poster accent and Accent billboard glow are wired cleanly and
   assert.match(billboard, /"accent" -> VeraLook\.accentGlow\(baseAccent\)/);
   assert.match(billboard, /Dx\.veraPosterAccent\.value = if \(accentKey == "poster"\) posterUiAccent else null/);
 
-  // Settings -> Look & sound exposes Accent colour directly, plus Profile Edit has Home's poster
+  // Accent colour is consolidated in Settings -> Look & sound with colour swatches next to each choice (removed from Edit profile)
   assert.match(settings, /"look\.accent"/);
   assert.match(settings, /stremio\.veraSetAccent\(it\)/);
-  assert.match(who, /Text\("Home's poster"/);
+  assert.match(settingsSheets, /"look\.accent"\s*->[\s\S]{0,400}?VeraAccentSwatchDot/);
+  assert.match(settingsComponents, /s\.key == "look\.accent"[\s\S]{0,500}?VeraAccentSwatchDot/);
+  assert.doesNotMatch(who, /Label\("Accent colour"\)/);
+  assert.doesNotMatch(who, /Text\("Home's poster"/);
   assert.match(stremio, /fun veraSetAccent\(key: String\)/);
+  assert.match(stremio, /dx\("phone\.veraSaveProfile",\s*id,\s*JSONObject\(\)\.put\("accent",\s*key\),\s*null/);
+  assert.doesNotMatch(stremio, /dx\("phone\.veraSaveProfile",\s*listOf\(/);
 
   // Plugin accepts "poster" accent key and returns accentKey in phone.viewers
   assert.match(plugin, /c\.accent !== "poster"/);

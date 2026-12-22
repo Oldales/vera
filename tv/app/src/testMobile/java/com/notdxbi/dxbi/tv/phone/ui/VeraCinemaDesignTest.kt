@@ -2,6 +2,9 @@ package com.notdxbi.dxbi.tv.phone.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
@@ -75,5 +78,21 @@ class VeraCinemaDesignTest {
             assertTrue("Muted text contrast $muted < 6.0 on $surface", muted >= 6.0f)
             assertTrue("Quiet text contrast $quiet < 4.5 on $surface", quiet >= 4.5f)
         }
+    }
+
+    @Test
+    fun accentPreviewColorsMatchHexTableAndThemeFallback() {
+        val fixedKeys = VeraLook.ACCENT_CHOICES.map { it.first }.filter { it.isNotEmpty() && it != "poster" }
+        assertEquals(VeraLook.ACCENT_HEX.keys, fixedKeys.toSet())
+        assertEquals(VeraLook.ACCENT_HEX.keys, VeraLook.ACCENT_COLORS.keys)
+        for (key in fixedKeys) {
+            val hex = VeraLook.ACCENT_HEX.getValue(key).removePrefix("#").toInt(16) or 0xFF000000.toInt()
+            val preview = VeraLook.accentPreviewColor(key)
+            assertEquals("ACCENT_COLORS mismatch for $key", hex, preview?.toArgb())
+        }
+        assertNull(VeraLook.accentPreviewColor("poster"))
+        assertEquals(VeraTokens.BrandAmber, VeraLook.accentPreviewColor("", VeraLook.VERA))
+        val blueberry = VeraLook.THEMES.first { it.id == "blueberry" }
+        assertEquals(blueberry.accent, VeraLook.accentPreviewColor("", blueberry))
     }
 }

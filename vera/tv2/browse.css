@@ -307,6 +307,9 @@ html.vera-tv2.vera-tv2-on-browse #app [class*="main-nav-bars-container"] > nav[c
   color: var(--tv2-t2);
   font-size: 15px;
 }
+.vera-tv2-gridempty .vera-tv2-btn {
+  margin-top: 14px;
+}
 
 /* Dwell details card beside the poster */
 .vera-tv2-dwell {

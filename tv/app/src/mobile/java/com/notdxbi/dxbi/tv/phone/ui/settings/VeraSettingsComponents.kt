@@ -56,6 +56,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.notdxbi.dxbi.tv.phone.Setting
@@ -285,6 +286,34 @@ internal fun SectionRow(sec: Section, top: Boolean, chips: List<String> = emptyL
     }
 }
 
+private val POSTER_SWATCH_COLORS = listOf(
+    Color(0xFFE5A93C),
+    Color(0xFFE36C94),
+    Color(0xFF9277F2),
+    Color(0xFF4B8FE6),
+    Color(0xFF32B874),
+    Color(0xFFE5A93C),
+)
+
+/** Circular colour indicator shown next to Accent colour in Settings and its picker sheet. */
+@Composable
+internal fun VeraAccentSwatchDot(key: String?, size: Dp = 18.dp, modifier: Modifier = Modifier) {
+    val activeTheme = VeraLook.theme.value
+    val solid = VeraLook.accentPreviewColor(key, activeTheme)
+    val fill = if (key == "poster") {
+        Modifier.background(Brush.sweepGradient(POSTER_SWATCH_COLORS), CircleShape)
+    } else {
+        Modifier.background(solid ?: VeraTokens.BrandAmber, CircleShape)
+    }
+    Box(
+        modifier
+            .size(size)
+            .clip(CircleShape)
+            .then(fill)
+            .border(1.dp, VeraTokens.BorderSubtle, CircleShape),
+    )
+}
+
 /**
  * A setting's row, the same for every kind: its name, a line under it (what a switch does, what a choice is
  * set to), and at the end a switch, or › for what opens a sheet or a page. The whole row takes the tap.
@@ -308,7 +337,20 @@ internal fun SettingRow(s: Setting, top: Boolean, blocked: String?, status: Pair
                 if (status != null) VeraStatusChip(status.first, ok = status.second)
             }
             val line = blocked ?: summary(s)
-            if (line.isNotBlank()) Text(line, color = Dx.Muted, style = LineStyle, modifier = Modifier.padding(top = VeraSpace.hair))
+            if (line.isNotBlank()) {
+                if (s.key == "look.accent" && blocked == null) {
+                    Row(
+                        modifier = Modifier.padding(top = VeraSpace.hair),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(VeraSpace.xs),
+                    ) {
+                        VeraAccentSwatchDot(key = s.value as? String, size = 10.dp)
+                        Text(line, color = Dx.Muted, style = LineStyle)
+                    }
+                } else {
+                    Text(line, color = Dx.Muted, style = LineStyle, modifier = Modifier.padding(top = VeraSpace.hair))
+                }
+            }
             if (blocked == null && !note.isNullOrBlank()) Text(note, color = Dx.Faint, style = LineStyle, modifier = Modifier.padding(top = VeraSpace.hair))
         }
         if (hasMore(s)) IconButton(onClick = onInfo, modifier = Modifier.veraPress(0.92f).size(40.dp)) {

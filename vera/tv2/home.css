@@ -226,8 +226,8 @@ html.vera-tv2 .dx-hero.vera-tv2-fading .dx-hero-content > :not(.dx-hero-actions)
 }
 
 /* ---------- Home rows (headings & tracks) ---------- */
-html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) > [class*="board-row"],
-html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"],
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) > [class*="board-row"]:not(.dx-row-off),
+html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) [class*="meta-row"]:not(.dx-row-off),
 html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) > .dxe-airing,
 html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) > .vera-tv2-moods-row,
 html.vera-tv2 #app [class*="board-content-"]:not([class*="board-content-container"]) > .vera-tv2-added {

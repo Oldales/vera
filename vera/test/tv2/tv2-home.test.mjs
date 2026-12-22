@@ -767,6 +767,48 @@ test("Back ladder: rows -> billboard Play -> header Home tab -> Leave Vera? conf
   assert.equal(doc.activeElement, homeTab);
 });
 
+test("A billboard that comes in late leaves the selection where Down or Back put it", () => {
+  const start = () => {
+    const env = setupEnv({ autoEnsure: false });
+    const hero = env.doc.querySelector(".dx-hero");
+    hero.remove();
+    const lateHero = () => {
+      env.content.children[0].before(hero);
+      env.VERA_TV2.ensure();
+      env.clock.advance(500);
+      return hero.querySelector(".dx-hero-slide.is-active .dx-btn-primary");
+    };
+    return { ...env, lateHero, homeTab: env.doc.querySelector('nav[class*="vertical-nav-bar"] a[href="#/"]') };
+  };
+
+  // nobody pressed anything: the billboard gets the selection
+  let e = start();
+  e.VERA_TV2.ensure();
+  e.clock.advance(2500);
+  assert.equal(e.home.getHomeRows()[0].contains(e.doc.activeElement), true, "the first title stands in");
+  assert.ok(e.lateHero() === e.doc.activeElement, "Play");
+
+  // Android's Back sends no key
+  e = start();
+  e.VERA_TV2.ensure();
+  e.clock.advance(2500);
+  assert.equal(e.VERA_TV2.handleBack(), true);
+  assert.ok(e.doc.activeElement === e.homeTab);
+  e.lateHero();
+  assert.ok(e.doc.activeElement === e.homeTab);
+
+  // Down from the header selects the first title itself
+  e = start();
+  e.homeTab.focus();
+  e.VERA_TV2.ensure();
+  e.clock.advance(2500);
+  e.pressKey("ArrowDown");
+  const title = e.doc.activeElement;
+  assert.equal(e.home.getHomeRows()[0].contains(title), true);
+  e.lateHero();
+  assert.ok(e.doc.activeElement === title);
+});
+
 // ---------------------------------------------------------------------------
 // 8. Teardown cleans up everything
 // ---------------------------------------------------------------------------
@@ -1657,6 +1699,22 @@ test("Customise Home parity in home.js: clears canonical style.order on customOr
   delete popRow.dataset.veraTv2Row;
   home.ensure();
   assert.equal(popRow.dataset.veraTv2Row, "popular-films", "prefers dataset.dxName over renamed textContent");
+
+  // Another row is named after its title, not its place, and a second row with the same name gets its own
+  const rowLike = (name) => {
+    const row = popRow.cloneNode(true);
+    delete row.dataset.veraTv2Row;
+    const title = row.querySelector('[class*="title-container"] > [class*="title-"]');
+    title.dataset.dxName = name;
+    content.appendChild(row);
+    return row;
+  };
+  const [first, second] = [rowLike("Top Picks"), rowLike("Top Picks")];
+  home.ensure();
+  assert.equal(first.dataset.veraTv2Row, "cat-top-picks");
+  assert.equal(second.dataset.veraTv2Row, "cat-top-picks-2");
+  first.remove();
+  second.remove();
 
   // Enabling custom home order clears canonical style.order and veraTv2Order, and invokes apply + filterRows
   layoutActive = true;

@@ -18,8 +18,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     let dxePrevFocus = null;
 
+    // Stremio keeps the page you came from in the document, hidden, with whatever was open on it
+    const pickShown = (s) => (typeof VERA_TV2.pickVisible === "function" ? VERA_TV2.pickVisible(s) : document.querySelector(s));
+
     function focusAvatarButton() {
-      const pick = typeof VERA_TV2.pickVisible === "function" ? VERA_TV2.pickVisible : (s) => document.querySelector(s);
+      const pick = pickShown;
       const av = pick('#app [class*="horizontal-nav-bar"] [class*="nav-menu-popup-label"]')
         || pick('#app [class*="horizontal-nav-bar"] [class*="avatar"]');
       if (av && typeof av.focus === "function") {
@@ -162,6 +165,46 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       return topRow[0].el;
     }
 
+    const SETTINGS_SIDE = 'nav[class*="menu-"], [class*="side-menu"]';
+    const SETTINGS_PANE = '[class*="pane-"], [class*="sections-container"]';
+    const isTextField = (el) => (el.tagName === "INPUT" && !/^(checkbox|radio|button|submit|range|color)$/i.test(el.type || "text"))
+      || el.tagName === "TEXTAREA" || el.isContentEditable;
+    let settingsLeft = null; // the option Left was pressed on, and the section that was open
+
+    // Settings has its sections on the left: Left goes there once nothing in the option's own row is further left
+    function settingsSectionLeftOf(cur) {
+      const pane = cur.closest && cur.closest(`#app [class*="settings-container"] :is(${SETTINGS_PANE})`);
+      if (!pane || (isTextField(cur) && cur.value)) return null;
+      const box = cur.getBoundingClientRect();
+      const y = box.top + box.height / 2;
+      for (const el of pane.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')) {
+        if (el === cur || el.contains(cur) || cur.contains(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.top <= y && r.bottom >= y && r.right <= box.left + 1) return null;
+      }
+      const side = cur.closest('[class*="settings-container"]').querySelector(SETTINGS_SIDE);
+      const section = side && side.querySelector('[class*="selected"]');
+      settingsLeft = { option: cur, section };
+      return section || (side && side.querySelector('a[href], button, [tabindex="0"]'));
+    }
+
+    // and Right goes back to that option, or to the first one showing after another section was opened
+    function settingsOptionRightOf(cur) {
+      const side = cur.closest && cur.closest(`#app [class*="settings-container"] :is(${SETTINGS_SIDE})`);
+      if (!side || (isTextField(cur) && cur.value)) return null;
+      const pane = side.closest('[class*="settings-container"]').querySelector(SETTINGS_PANE);
+      if (!pane) return null;
+      const from = settingsLeft;
+      settingsLeft = null;
+      if (from && pane.contains(from.option) && from.section === side.querySelector('[class*="selected"]')) return from.option;
+      const box = pane.getBoundingClientRect();
+      return [...pane.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+        .find((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.top >= box.top && r.bottom <= box.bottom;
+        }) || null;
+    }
+
     function onKeyDown(e) {
       if (!VERA_TV2.on() || VERA_TV2.hasModal()) return false;
       const isBack = e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || e.keyCode === 4;
@@ -226,7 +269,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           e.stopPropagation();
           return true;
         }
-        const stremioModal = document.querySelector('[class*="modal-container"]');
+        const stremioModal = pickShown('[class*="modal-container"]');
         if (stremioModal) {
           const close = stremioModal.querySelector('[class*="close-button"], button[aria-label="Close"]');
           if (close && typeof close.click === "function") close.click();
@@ -243,6 +286,16 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         || !!(cur.closest && cur.closest('.vera-tv2-menu, [class*="popup-menu-container"], [class*="menu-container"]'));
       if (inNav && !menuOpen && e.key === "ArrowDown" && cur.closest && cur.closest('[class*="horizontal-nav-bar"]')) {
         const target = firstContentFocusable(route, cur);
+        if (target) {
+          focusEl(target);
+          e.preventDefault();
+          e.stopPropagation();
+          return true;
+        }
+      }
+
+      if (route === "settings" && !inNav && !menuOpen && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !pickShown('[role="listbox"], [class*="modal-container"]')) {
+        const target = e.key === "ArrowLeft" ? settingsSectionLeftOf(cur) : settingsOptionRightOf(cur);
         if (target) {
           focusEl(target);
           e.preventDefault();
@@ -283,6 +336,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     function teardown() {
       dxePrevFocus = null;
+      settingsLeft = null;
       document.documentElement.classList.remove("vera-tv2-on-addons", "vera-tv2-on-settings");
       cleanupSignedOut();
     }
