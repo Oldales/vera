@@ -232,6 +232,7 @@ object VeraUpdatePrompt {
 /** Parsed line of GitHub release notes for native darkroom rendering. */
 internal sealed class ReleaseNoteLine {
     data class Heading(val text: String) : ReleaseNoteLine()
+    data class Item(val title: String, val body: String) : ReleaseNoteLine()
     data class Bullet(val text: String) : ReleaseNoteLine()
     data class Paragraph(val text: String) : ReleaseNoteLine()
 }
@@ -244,11 +245,12 @@ internal data class ParsedReleaseNotes(
 private val MARKDOWN_LINK_RE = Regex("""\[([^\]]+)]\([^)]+\)""")
 private val HEADING_PREFIX_RE = Regex("""^#{1,6}\s+""")
 private val BULLET_PREFIX_RE = Regex("""^(?:[-*+]\s+|\d+\.\s+)""")
+private val TITLED_BULLET_RE = Regex("""^\*\*([^*]+)\*\*\s*(?:[—–:]|--)\s*(.+)$""")
 private val CODE_TICK_RE = Regex("""`([^`]+)`""")
 
 /**
- * Parses markdown release notes into clean headings, bullets, and paragraphs, stripping raw
- * markdown links and backticks while preserving **bold** markers for inline styling.
+ * Parses markdown release notes into clean headings, titled items, bullets, and paragraphs,
+ * stripping raw markdown links and backticks while preserving **bold** markers for inline styling.
  */
 internal fun parseReleaseNotes(raw: String?, maxLines: Int = 120): ParsedReleaseNotes {
     if (raw.isNullOrBlank()) return ParsedReleaseNotes(emptyList(), truncated = false)
@@ -269,7 +271,18 @@ internal fun parseReleaseNotes(raw: String?, maxLines: Int = 120): ParsedRelease
             }
             BULLET_PREFIX_RE.containsMatchIn(cleaned) -> {
                 val text = cleaned.replaceFirst(BULLET_PREFIX_RE, "").trim()
-                if (text.isNotEmpty()) ReleaseNoteLine.Bullet(text) else null
+                if (text.isEmpty()) {
+                    null
+                } else {
+                    val titled = TITLED_BULLET_RE.matchEntire(text)
+                    val title = titled?.groupValues?.get(1)?.trim().orEmpty()
+                    val body = titled?.groupValues?.get(2)?.trim().orEmpty()
+                    if (title.isNotEmpty() && body.isNotEmpty()) {
+                        ReleaseNoteLine.Item(title, body)
+                    } else {
+                        ReleaseNoteLine.Bullet(text)
+                    }
+                }
             }
             else -> ReleaseNoteLine.Paragraph(cleaned)
         } ?: continue
@@ -444,7 +457,13 @@ fun VeraUpdateHost() {
     }
 }
 
-/** One heading, bullet or paragraph of release notes, as the update offer and the What's new sheet show them */
+private fun noteListSpacing(lines: List<ReleaseNoteLine>): Dp = when {
+    lines.isEmpty() -> VeraSpace.xs
+    lines.any { it is ReleaseNoteLine.Item } -> VeraSpace.lg
+    else -> VeraSpace.md
+}
+
+/** One heading, titled item, bullet or paragraph of release notes, as the update offer and the What's new sheet show them */
 @Composable
 private fun ReleaseNoteRow(line: ReleaseNoteLine) {
     when (line) {
@@ -456,6 +475,24 @@ private fun ReleaseNoteRow(line: ReleaseNoteLine) {
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(top = VeraSpace.xs),
             )
+        }
+        is ReleaseNoteLine.Item -> {
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(VeraSpace.xs),
+            ) {
+                Text(
+                    line.title,
+                    color = Dx.Text,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    formatInlineBold(line.body),
+                    color = VeraTokens.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
         }
         is ReleaseNoteLine.Bullet -> {
             Row(
@@ -536,7 +573,7 @@ private fun VeraWhatsNewSheet(whatsNew: VeraUpdatePrompt.WhatsNew) {
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState())
                     .padding(vertical = VeraSpace.lg),
-                verticalArrangement = Arrangement.spacedBy(VeraSpace.sm),
+                verticalArrangement = Arrangement.spacedBy(noteListSpacing(notes.lines)),
             ) {
                 notes.lines.forEach { ReleaseNoteRow(it) }
             }
@@ -705,7 +742,7 @@ private fun VeraUpdateSheetContent(
                     PhaseBodyState.Available -> {
                         Column(
                             Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(if (parsedNotes.lines.isEmpty()) VeraSpace.xs else VeraSpace.sm),
+                            verticalArrangement = Arrangement.spacedBy(noteListSpacing(parsedNotes.lines)),
                         ) {
                             if (parsedNotes.lines.isNotEmpty()) {
                                 parsedNotes.lines.forEach { ReleaseNoteRow(it) }

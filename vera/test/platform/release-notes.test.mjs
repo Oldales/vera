@@ -90,6 +90,77 @@ describe("vera/release-notes.mjs generator and validator", () => {
         assert.doesNotMatch(rendered, /forked from/i);
     });
 
+    test("validates 2.38.624.md as concise, scannable, and free of internal security jargon", () => {
+        for (const version of ["2.38.621", "2.38.622", "2.38.623", "2.38.624"]) {
+            const { rel, content } = readNotesForVersion(version);
+            const rendered = renderReleaseBody(content, rel, { version });
+            assert.ok(rendered.startsWith("## What's new\n"), `${version} renders cleanly`);
+        }
+    });
+
+    test("enforces scannable format, per-device limits, and plain language on 2.38.624+", () => {
+        assert.throws(
+            () => validateReleaseNotes("## What's new\n\n### All devices\n- Just a plain untitled sentence.\n", "vera/notes/2.38.625.md"),
+            /must use "- \*\*Short title\*\* — One short plain sentence\." format/,
+        );
+        assert.throws(
+            () => validateReleaseNotes(
+                "## What's new\n\n### All devices\n- **This title is way too long to scan quickly on a phone screen** — Short body.\n",
+                "vera/notes/2.38.625.md",
+            ),
+            /max 45/i,
+        );
+        assert.throws(
+            () => validateReleaseNotes(
+                `## What's new\n\n### All devices\n- **Long note** — ${"a".repeat(185)}.\n`,
+                "vera/notes/2.38.625.md",
+            ),
+            /max 180/i,
+        );
+        assert.throws(
+            () => validateReleaseNotes(
+                "## What's new\n\n### All devices\n- **Safer keys** — Encrypted with Android Keystore.\n",
+                "vera/notes/2.38.625.md",
+            ),
+            /technical or security-plumbing jargon \("Keystore"\)/i,
+        );
+        assert.throws(
+            () => validateReleaseNotes(
+                "## What's new\n\n### All devices\n- **Bug fix** — Fixed crash in `Updates.kt`.\n",
+                "vera/notes/2.38.625.md",
+            ),
+            /inline code backticks/i,
+        );
+        const sevenForPhone = [
+            "## What's new",
+            "",
+            "### All devices",
+            "- **One** — Short note.",
+            "- **Two** — Short note.",
+            "- **Three** — Short note.",
+            "- **Four** — Short note.",
+            "",
+            "### Android phone and tablet",
+            "- **Five** — Short note.",
+            "- **Six** — Short note.",
+            "- **Seven** — Short note.",
+        ].join("\n");
+        assert.throws(
+            () => validateReleaseNotes(sevenForPhone, "vera/notes/2.38.625.md"),
+            /Android phone and tablet gets 7 bullets.*max of 6/i,
+        );
+        const tooManyChars = [
+            "## What's new",
+            "",
+            "### All devices",
+            ...Array.from({ length: 5 }, (_, i) => `- **Item ${i + 1}** — ${"word ".repeat(30).trim()}.`),
+        ].join("\n");
+        assert.throws(
+            () => validateReleaseNotes(tooManyChars, "vera/notes/2.38.625.md"),
+            /max 700/i,
+        );
+    });
+
     test("rejects missing, empty, unknown-heading, duplicate, or empty-section notes", () => {
         assert.throws(() => readNotesForVersion("9.99.999"), /Missing release notes file/);
         assert.throws(() => validateReleaseNotes(""), /empty/i);

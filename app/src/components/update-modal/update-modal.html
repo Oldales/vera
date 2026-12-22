@@ -15,7 +15,14 @@
                         </div>
                     </div>
 
-                    <div class="section-container-N6QHW" style="overflow-y: auto; max-height: 45vh; line-height: 1.5;">
+                    <div class="section-container-N6QHW vera-update-notes" style="overflow-y: auto; max-height: 45vh; line-height: 1.5;">
+                        <style>
+                            .vera-update-notes ul:has(.vera-note-item) { list-style: none; padding-left: 0; margin: 0; }
+                            .vera-update-notes .vera-note-item { list-style: none; margin: 0 0 14px; }
+                            .vera-update-notes .vera-note-item:last-child { margin-bottom: 0; }
+                            .vera-update-notes .vera-note-title { color: #fff; font-weight: 600; margin-bottom: 2px; }
+                            .vera-update-notes .vera-note-body { opacity: .82; }
+                        </style>
                         {{ releaseNotes }}
                     </div>
                 </div>

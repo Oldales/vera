@@ -14793,6 +14793,10 @@ const partyRules = {
   .dxe-news { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: .2rem 1.4rem .2rem 2.5rem; list-style: disc; color: rgba(255,255,255,.75); }
   .dxe-news li { margin: 0 0 .7rem; list-style: inherit; overflow: visible; font: 500 .92rem/1.55 Inter, system-ui, sans-serif !important; }
   .dxe-news b { color: #fff; font-weight: 700 !important; }
+  .dxe-news.is-items { padding: .2rem 1.4rem; list-style: none; }
+  .dxe-news-item { margin: 0 0 1rem !important; list-style: none !important; }
+  .dxe-news-title { color: #fff; font: 600 .95rem/1.35 Inter, system-ui, sans-serif !important; margin: 0 0 .2rem; }
+  .dxe-news-body { color: rgba(255,255,255,.72); font: 400 .88rem/1.5 Inter, system-ui, sans-serif !important; }
   [data-dx-needs-app] { opacity: .65; }
   [data-dx-needs-app] .dxv-top::after { content: "Needs the app or debrid"; margin-left: .5rem; padding: .1rem .45rem; border-radius: .3rem; background: rgba(255,255,255,.14); color: #fff; font: 700 .7rem/1.4 Inter, system-ui, sans-serif; white-space: nowrap; }
   .dx-row-off { display: none !important; }
@@ -34497,6 +34501,10 @@ function createWhatsNew({ api, doc, route, esc, ensureStyle, wait, report }) {
 
     const quiet = () => doc.visibilityState === "visible" && !["player", "intro"].includes(route()) && !doc.querySelector(COVERS);
 
+    function inline(text) {
+        return esc(text).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "$1");
+    }
+
     function listHtml(notes) {
         const items = [];
         for (const raw of String(notes).split(/\r?\n/)) {
@@ -34505,7 +34513,18 @@ function createWhatsNew({ api, doc, route, esc, ensureStyle, wait, report }) {
             if (/^[-*]\s+/.test(line)) items.push(line.replace(/^[-*]\s+/, ""));
             else if (items.length) items[items.length - 1] += " " + line;
         }
-        return items.map((t) => `<li>${esc(t).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "$1")}</li>`).join("");
+        let allTitled = items.length > 0;
+        const html = items.map((t) => {
+            const m = /^\*\*([^*]+)\*\*\s*(?:[—–:]|--)\s*(.+)$/.exec(t);
+            const title = m ? m[1].trim() : "";
+            const body = m ? m[2].trim() : "";
+            if (title && body) {
+                return `<li class="dxe-news-item"><div class="dxe-news-title">${esc(title)}</div><div class="dxe-news-body">${inline(body)}</div></li>`;
+            }
+            allTitled = false;
+            return `<li>${inline(t)}</li>`;
+        }).join("");
+        return { html, allTitled };
     }
 
     function close() {
@@ -34543,12 +34562,13 @@ function createWhatsNew({ api, doc, route, esc, ensureStyle, wait, report }) {
         ensureStyle();
         close();
         hadFocus = doc.activeElement;
+        const { html, allTitled } = listHtml(notes);
         el = doc.createElement("div");
         el.className = "dxe-modal";
         el.innerHTML = `
         <div class="dxe-sheet" role="dialog" aria-modal="true" aria-label="What's new in Vera ${esc(version)}">
           <div class="dxe-head"><b>What's new in Vera ${esc(version)}</b></div>
-          <ul class="dxe-news">${listHtml(notes)}</ul>
+          <ul class="dxe-news${allTitled ? " is-items" : ""}">${html}</ul>
           <div class="dxe-foot"><span class="dxe-spacer"></span><button class="dxe-btn is-primary" data-act="close">Got it</button></div>
         </div>`;
         for (const type of KEYS) doc.addEventListener(type, onKey, true);

@@ -1489,7 +1489,7 @@ object Updates {
         latest: String,
         notes: String?,
         maxBullets: Int = 6,
-        maxChars: Int = 420,
+        maxChars: Int = 700,
     ): String {
         val header = "$current → $latest"
         val list = formatTvNotes(notes.orEmpty(), maxBullets, maxChars)
