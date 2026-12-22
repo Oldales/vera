@@ -747,7 +747,10 @@ fun VeraSearchFirstFor(
     // (no saved copy yet, the first open after install or sign-in: plain ground until the viewer's moods answer,
     // so the built-in order never shows and then reshuffles)
     var moodsAsked by remember(viewerId) { mutableStateOf(moodsState != null) }
-    SideEffect { VeraFirstSeen.moods(viewerId, moodsState) }
+    fun updateMoodsState(forViewer: String?, state: JSONObject) {
+        moodsState = state
+        VeraFirstSeen.moods(forViewer, state)
+    }
     var createOpen by remember(viewerId) { mutableStateOf(false) }
     var editingMood by remember(viewerId) { mutableStateOf<JSONObject?>(null) }
     var creating by remember(viewerId) { mutableStateOf(false) }
@@ -772,7 +775,7 @@ fun VeraSearchFirstFor(
                         null
                     }
                     if (stremio.viewer.value?.id != v) return@ask
-                    if (answer != null) { moodsState = answer; break }
+                    if (answer != null) { updateMoodsState(v, answer); break }
                     if (attempt < 1) delay(1000)
                 }
             }
@@ -864,7 +867,7 @@ fun VeraSearchFirstFor(
                         val res = stremio.veraCallForViewer(who, "phone.veraMoodFavorite", m.id) as? JSONObject
                         if (stremio.viewer.value?.id != who) return@launch
                         if (res == null || !res.optBoolean("ok")) snackbar?.showSnackbar("Couldn't update favorite")
-                        else res.optJSONObject("state")?.let { moodsState = it }
+                        else res.optJSONObject("state")?.let { updateMoodsState(who, it) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -887,7 +890,7 @@ fun VeraSearchFirstFor(
                     try {
                         val res = stremio.veraCallForViewer(who, "phone.veraMoodPin", m.id) as? JSONObject
                         if (stremio.viewer.value?.id != who) return@launch
-                        res?.optJSONObject("state")?.let { moodsState = it }
+                        res?.optJSONObject("state")?.let { updateMoodsState(who, it) }
                         if (res?.optBoolean("ok") == true) {
                             stremio.veraRefreshLayoutQuiet()
                             stremio.refreshMoodRows()
@@ -909,7 +912,7 @@ fun VeraSearchFirstFor(
                         val res = stremio.veraCallForViewer(who, "phone.veraMoodDelete", m.id) as? JSONObject
                         if (stremio.viewer.value?.id != who) return@launch
                         if (res?.optBoolean("ok") == true) {
-                            res.optJSONObject("state")?.let { moodsState = it }
+                            res.optJSONObject("state")?.let { updateMoodsState(who, it) }
                             val undo = res.optJSONObject("undo")
                             if (m.pinned) stremio.veraRefreshLayoutQuiet()
                             stremio.refreshMoodRows()
@@ -920,7 +923,7 @@ fun VeraSearchFirstFor(
                                 ) {
                                     val restored = stremio.veraCallForViewer(who, "phone.veraMoodRestore", undo) as? JSONObject
                                     if (stremio.viewer.value?.id == who && restored?.optBoolean("ok") == true) {
-                                        restored.optJSONObject("state")?.let { moodsState = it }
+                                        restored.optJSONObject("state")?.let { updateMoodsState(who, it) }
                                         if (m.pinned) stremio.veraRefreshLayoutQuiet()
                                         stremio.refreshMoodRows()
                                     }
@@ -970,7 +973,22 @@ fun VeraSearchFirstFor(
             )
         }
     }
-    if (createOpen || editingMood != null) {
+    val moodEditorOpen = createOpen || editingMood != null
+    LaunchedEffect(viewerId, moodEditorOpen) {
+        if (!moodEditorOpen) return@LaunchedEffect
+        val v = viewerId ?: return@LaunchedEffect
+        if (!stremio.ready.value) stremio.ready.first { it }
+        if (stremio.viewer.value?.id != v) return@LaunchedEffect
+        val fresh = try {
+            stremio.veraCallForViewer(v, "phone.veraMoodsState") as? JSONObject
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (stremio.viewer.value?.id == v && fresh != null) updateMoodsState(v, fresh)
+    }
+    if (moodEditorOpen) {
         val suggestionPairs = remember(moodsState) {
             moodsState?.optJSONArray("suggestions").objects().mapNotNull { o ->
                 val l = o.optString("label")
@@ -1004,7 +1022,7 @@ fun VeraSearchFirstFor(
                     try {
                         val state = stremio.veraCallForViewer(who, "phone.veraMoodSearchConsent", on) as? JSONObject
                         if (stremio.viewer.value?.id != who) return@launch
-                        if (state != null) moodsState = state
+                        if (state != null) updateMoodsState(who, state)
                         SearchGridKept.clear()
                         createError = if (state?.optJSONObject("descriptionSearch")?.optBoolean("on") == on) null else failed
                     } catch (e: CancellationException) {
@@ -1015,23 +1033,6 @@ fun VeraSearchFirstFor(
                 }
             },
             adultContent = moodsState?.optJSONObject("adultContent")?.takeIf { it.optBoolean("available") }?.optBoolean("on"),
-            onAdultContent = { on ->
-                val who = viewerId
-                if (who != null) scope.launch {
-                    val failed = "Couldn't change Include adult (18+). Try again."
-                    try {
-                        val state = stremio.veraCallForViewer(who, "phone.veraAdultContent", on) as? JSONObject
-                        if (stremio.viewer.value?.id != who) return@launch
-                        if (state != null) moodsState = state
-                        SearchGridKept.clear()
-                        createError = if (state?.optJSONObject("adultContent")?.optBoolean("on") == on) null else failed
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        createError = failed
-                    }
-                }
-            },
             onDismiss = { createOpen = false; editingMood = null; createError = null },
             onCreate = { prompt, name, pickedType, opts ->
                 val who = viewerId ?: return@VeraCreateMoodSheet
@@ -1042,7 +1043,7 @@ fun VeraSearchFirstFor(
                         val res = stremio.veraCallForViewer(who, "phone.veraMoodCreate", prompt, name, pickedType, kids, opts) as? JSONObject
                         if (stremio.viewer.value?.id != who) return@launch
                         if (res?.optBoolean("ok") == true) {
-                            res.optJSONObject("state")?.let { moodsState = it }
+                            res.optJSONObject("state")?.let { updateMoodsState(who, it) }
                             val created = res.optJSONObject("mood")
                             createOpen = false
                             if (created != null) onPreset(veraCustomMood(created).apply)
@@ -1067,7 +1068,7 @@ fun VeraSearchFirstFor(
                         val res = stremio.veraCallForViewer(who, "phone.veraMoodUpdate", editId, patch) as? JSONObject
                         if (stremio.viewer.value?.id != who) return@launch
                         if (res?.optBoolean("ok") == true) {
-                            res.optJSONObject("state")?.let { moodsState = it }
+                            res.optJSONObject("state")?.let { updateMoodsState(who, it) }
                             SearchGridKept.clear()
                             stremio.refreshMoodRows()
                             val updated = res.optJSONObject("mood")
@@ -1107,7 +1108,7 @@ fun VeraSearchFirstFor(
                         val opts = JSONObject().put("type", pickedType).put("sort", pickedSort)
                         val res = stremio.veraCallForViewer(who, "phone.veraMoodPin", pm.id, opts) as? JSONObject
                         if (stremio.viewer.value?.id != who) return@launch
-                        res?.optJSONObject("state")?.let { moodsState = it }
+                        res?.optJSONObject("state")?.let { updateMoodsState(who, it) }
                         pinMood = null
                         if (res?.optBoolean("ok") == true) {
                             stremio.veraRefreshLayoutQuiet()

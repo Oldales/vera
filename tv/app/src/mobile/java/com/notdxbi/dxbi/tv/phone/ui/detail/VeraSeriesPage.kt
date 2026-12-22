@@ -247,7 +247,7 @@ fun VeraSeriesPage(
                     val cardW = veraPosterWidth()
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter),
-                        horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap + VeraSpace.hair),
+                        horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap),
                     ) {
                         items(seasons, key = { it }, contentType = { "season" }) { s ->
                             val epList = allVideos.filter { it.season == s }
