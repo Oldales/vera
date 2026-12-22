@@ -26,8 +26,8 @@ class LumiWardrobeTest {
     }
 
     @Test
-    fun compactMarksKeepContextualColoursAndTheSelectedFlame() {
-        val look = LumiAppearance(bodyId = "charcoal", flameId = "amethyst", earsId = "luna")
+    fun compactMarksKeepContextualColoursAndTheSelectedStar() {
+        val look = LumiAppearance(bodyId = "sky", flameId = "blue", earsId = "luna")
         val ivory = VeraTokens.Ivory
         val muted = VeraTokens.LumiEye.copy(alpha = .6f)
         val dim = VeraTokens.BrandAmber.copy(alpha = .35f)
@@ -46,7 +46,7 @@ class LumiWardrobeTest {
 
     @Test
     fun olderLooksKeepTheirMeaningAndTheirEncoding() {
-        val base = "charcoal|amethyst|starry|adventure|"
+        val base = "sky|blue|cozy|tiny|"
         for (id in listOf("none", "beret", "sailor", "acorn", "nightcap")) {
             val look = LumiAppearance.parse(base + id)
             assertEquals(base + id, look.serialize())
@@ -60,8 +60,8 @@ class LumiWardrobeTest {
         assertEquals("none", partial.earsId)
         assertTrue(partial.hasGlasses)
         assertEquals(LumiBodySize.DEFAULT, partial.bodySize)
-        assertEquals("charcoal", partial.bodyId)
-        assertEquals("starry", partial.eyeId)
+        assertEquals("sky", partial.bodyId)
+        assertEquals("cozy", partial.eyeId)
         assertFalse(partial.isDefault)
     }
 
@@ -71,8 +71,8 @@ class LumiWardrobeTest {
         for (id in listOf("sprout", "bow", "halo", "cat_ears", "glasses")) assertFalse(id, id in ids)
 
         // Five fields: one slot held every kind of accessory.
-        val base = "charcoal|amethyst|starry|adventure|"
-        val bare = LumiAppearance("charcoal", "amethyst", "starry", "adventure")
+        val base = "sky|blue|cozy|tiny|"
+        val bare = LumiAppearance("sky", "blue", "cozy", "tiny")
         for ((saved, look) in mapOf(
             "sprout" to bare.copy(accessoryId = "seedling"),
             "bow" to bare.copy(accessoryId = "matinee"),
@@ -102,8 +102,39 @@ class LumiWardrobeTest {
     }
 
     @Test
+    fun theFirstColoursEyesAndSmilesAreGoneAndOpenAsTheirSuccessors() {
+        assertEquals(
+            listOf("porcelain", "pink", "peach", "honey", "sage", "mint", "sky", "periwinkle", "charcoal"),
+            LumiCatalog.BODIES.map { it.id },
+        )
+        assertEquals(listOf("amber", "coral", "rose", "tangerine", "lemon", "blue"), LumiCatalog.FLAMES.map { it.id })
+        assertEquals(listOf("dots", "cozy", "smug"), LumiCatalog.EYES.map { it.id })
+        assertEquals(listOf("simple", "cat", "bean", "tiny"), LumiCatalog.SMILES.map { it.id })
+
+        val base = LumiAppearance("honey", "coral", "cozy", "bean", "beret", "fullest", eyewearId = "bookworm")
+        fun opens(retired: Map<String, String>, set: LumiAppearance.(String) -> LumiAppearance) {
+            for ((old, now) in retired) assertEquals(old, base.set(now), LumiAppearance.parse(base.set(old).serialize()))
+        }
+        opens(
+            mapOf("blossom" to "pink", "matcha" to "sage", "cloud" to "sky", "taro" to "periwinkle"),
+        ) { copy(bodyId = it) }
+        opens(mapOf("sakura" to "rose", "glacier" to "blue", "aurora" to "amber", "amethyst" to "amber")) {
+            copy(flameId = it)
+        }
+        opens(mapOf("starry" to "dots", "button" to "dots", "sparkle" to "dots")) { copy(eyeId = it) }
+        opens(mapOf("adventure" to "simple")) { copy(smileId = it) }
+
+        val offered = listOf(
+            LumiCatalog.BODIES.map { it.id }, LumiCatalog.FLAMES.map { it.id }, LumiCatalog.EYES.map { it.id },
+            LumiCatalog.SMILES.map { it.id }, LumiCatalog.ACCESSORIES.map { it.id }, LumiCatalog.EARS.map { it.id },
+            LumiCatalog.EYEWEAR.map { it.id },
+        ).flatten()
+        for (id in offered) assertEquals(id, LumiCatalog.currentId(id))
+    }
+
+    @Test
     fun hatsEarsAndEyewearAreIndependentExceptForConflicts() {
-        val base = LumiAppearance("blossom", "sakura", "cozy", "cat")
+        val base = LumiAppearance("pink", "rose", "cozy", "cat")
         for (size in LumiBodySize.entries) for (specs in LumiCatalog.EYEWEAR) {
             val look = base.copy(sizeId = size.id, eyewearId = specs.id)
             for (hat in LumiCatalog.ACCESSORIES) for (ears in LumiCatalog.EARS) {

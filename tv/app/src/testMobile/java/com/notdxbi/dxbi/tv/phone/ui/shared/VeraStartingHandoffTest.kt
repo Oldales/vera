@@ -438,22 +438,21 @@ class VeraStartingHandoffTest {
         assertEquals("Default", def.summaryLabel())
         assertEquals("porcelain|amber|dots|simple|none", def.serialize())
         val previous = "porcelain|amber|starry|adventure|none"
-        assertEquals(previous, LumiAppearance.parse(previous).serialize())
-        assertFalse(LumiAppearance.parse(previous).isDefault)
+        assertEquals(def, LumiAppearance.parse(previous))
         assertEquals(def, LumiAppearance.parse(def.serialize()))
         assertEquals(def, LumiAppearance.parse(null))
         assertEquals(def, LumiAppearance.parse("bogus|nope|nah|zilch|none"))
 
         val custom = LumiAppearance(
-            bodyId = "matcha",
-            flameId = "glacier",
-            eyeId = "button",
+            bodyId = "sage",
+            flameId = "blue",
+            eyeId = "cozy",
             smileId = "cat",
             accessoryId = "beret",
         )
         assertFalse(custom.isDefault)
         assertEquals(custom, LumiAppearance.parse(custom.serialize()))
-        assertEquals("Matcha · Glacier · Button", custom.summaryLabel())
+        assertEquals("Sage · Blue · Cozy", custom.summaryLabel())
 
         val before = VeraLook.lumiAppearance.value
         try {
@@ -468,9 +467,9 @@ class VeraStartingHandoffTest {
             store["lumiAppearance"] = previous
             assertEquals(def, VeraLook.loadLumiAppearanceFrom(fakePrefs))
             store["lumiAppearance"] = previous.replace("none", "beret")
-            assertEquals(LumiAppearance.parse(previous).copy(accessoryId = "beret"), VeraLook.loadLumiAppearanceFrom(fakePrefs))
-            VeraLook.saveLumiAppearanceTo(fakePrefs, LumiAppearance.parse(previous))
-            assertEquals(previous, VeraLook.loadLumiAppearanceFrom(fakePrefs).serialize())
+            assertEquals(def.copy(accessoryId = "beret"), VeraLook.loadLumiAppearanceFrom(fakePrefs))
+            store["lumiAppearanceV2"] = "matcha|glacier|button|cat|beret"
+            assertEquals(custom.copy(eyeId = "dots"), VeraLook.loadLumiAppearanceFrom(fakePrefs))
             for (b in LumiCatalog.BODIES) {
                 for (fl in LumiCatalog.FLAMES) {
                     val sample = LumiAppearance(

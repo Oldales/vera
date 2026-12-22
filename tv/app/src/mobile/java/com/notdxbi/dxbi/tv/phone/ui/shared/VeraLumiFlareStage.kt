@@ -21,7 +21,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -570,92 +569,9 @@ fun VeraLumiFlareStage(
                         domeHitBounds[3] = domeH
 
                     val eyeR = art.eyeRadius
-                    val eyeYBase = art.eyeY
                     val leftEyeC = Offset(cx - art.eyeOffset, art.eyeY)
                     val rightEyeC = Offset(cx + art.eyeOffset, art.eyeY)
-                    val leftEyeClip = Path().apply {
-                        addOval(Rect(leftEyeC.x - eyeR, leftEyeC.y - eyeR, leftEyeC.x + eyeR, leftEyeC.y + eyeR))
-                    }
-                    val rightEyeClip = Path().apply {
-                        addOval(Rect(rightEyeC.x - eyeR, rightEyeC.y - eyeR, rightEyeC.x + eyeR, rightEyeC.y + eyeR))
-                    }
-                    val angryLeftClip = Path().apply {
-                        moveTo(leftEyeC.x - eyeR - 4f * u, leftEyeC.y - 16f * u)
-                        lineTo(leftEyeC.x + eyeR + 4f * u, leftEyeC.y + 4f * u)
-                        lineTo(leftEyeC.x + eyeR + 4f * u, leftEyeC.y + eyeR + 6f * u)
-                        lineTo(leftEyeC.x - eyeR - 4f * u, leftEyeC.y + eyeR + 6f * u)
-                        close()
-                    }
-                    val angryRightClip = Path().apply {
-                        moveTo(rightEyeC.x - eyeR - 4f * u, rightEyeC.y + 4f * u)
-                        lineTo(rightEyeC.x + eyeR + 4f * u, rightEyeC.y - 16f * u)
-                        lineTo(rightEyeC.x + eyeR + 4f * u, rightEyeC.y + eyeR + 6f * u)
-                        lineTo(rightEyeC.x - eyeR - 4f * u, rightEyeC.y + eyeR + 6f * u)
-                        close()
-                    }
-                    val sadLeftClip = Path().apply {
-                        moveTo(leftEyeC.x - eyeR - 4f * u, leftEyeC.y + 3f * u)
-                        lineTo(leftEyeC.x + eyeR + 4f * u, leftEyeC.y - 15f * u)
-                        lineTo(leftEyeC.x + eyeR + 4f * u, leftEyeC.y + eyeR + 6f * u)
-                        lineTo(leftEyeC.x - eyeR - 4f * u, leftEyeC.y + eyeR + 6f * u)
-                        close()
-                    }
-                    val sadRightClip = Path().apply {
-                        moveTo(rightEyeC.x - eyeR - 4f * u, rightEyeC.y - 15f * u)
-                        lineTo(rightEyeC.x + eyeR + 4f * u, rightEyeC.y + 3f * u)
-                        lineTo(rightEyeC.x + eyeR + 4f * u, rightEyeC.y + eyeR + 6f * u)
-                        lineTo(rightEyeC.x - eyeR - 4f * u, rightEyeC.y + eyeR + 6f * u)
-                        close()
-                    }
-                    val happyLeftArc = Path().apply {
-                        val r = 23f * u
-                        moveTo(leftEyeC.x - r, leftEyeC.y + r * 0.24f)
-                        cubicTo(leftEyeC.x - r * 0.45f, leftEyeC.y - r * 0.64f, leftEyeC.x + r * 0.45f, leftEyeC.y - r * 0.64f, leftEyeC.x + r, leftEyeC.y + r * 0.24f)
-                    }
-                    val happyRightArc = Path().apply {
-                        val r = 23f * u
-                        moveTo(rightEyeC.x - r, rightEyeC.y + r * 0.24f)
-                        cubicTo(rightEyeC.x - r * 0.45f, rightEyeC.y - r * 0.64f, rightEyeC.x + r * 0.45f, rightEyeC.y - r * 0.64f, rightEyeC.x + r, rightEyeC.y + r * 0.24f)
-                    }
-                    val surprisedBrowLeft = Path().apply {
-                        val wideR = eyeR * 1.16f
-                        moveTo(leftEyeC.x - 12f * u, eyeYBase - wideR - 3f * u)
-                        quadraticTo(leftEyeC.x + 2f * u, eyeYBase - wideR - 11f * u, leftEyeC.x + 15f * u, eyeYBase - wideR - 5f * u)
-                    }
-                    val surprisedBrowRight = Path().apply {
-                        val wideR = eyeR * 1.16f
-                        moveTo(rightEyeC.x - 15f * u, eyeYBase - wideR - 5f * u)
-                        quadraticTo(rightEyeC.x - 2f * u, eyeYBase - wideR - 11f * u, rightEyeC.x + 12f * u, eyeYBase - wideR - 3f * u)
-                    }
-                    val hidingLeftEye = Path().apply {
-                        moveTo(leftEyeC.x - 18f * u, eyeYBase - 12f * u)
-                        lineTo(leftEyeC.x + 12f * u, eyeYBase)
-                        lineTo(leftEyeC.x - 18f * u, eyeYBase + 12f * u)
-                    }
-                    val hidingRightEye = Path().apply {
-                        moveTo(rightEyeC.x + 18f * u, eyeYBase - 12f * u)
-                        lineTo(rightEyeC.x - 12f * u, eyeYBase)
-                        lineTo(rightEyeC.x + 18f * u, eyeYBase + 12f * u)
-                    }
-                    val hidingEyeStroke = Stroke(width = (7.4f * u).coerceAtLeast(2.4f), cap = StrokeCap.Round, join = StrokeJoin.Round)
-
-                    val mCx = cx
-                    val mCy = art.mouthY
-                    val mouthIrritated = Path().apply {
-                        moveTo(mCx - 20f * u, mCy + 6f * u)
-                        cubicTo(mCx - 10f * u, mCy - 4f * u, mCx - 4f * u, mCy + 6f * u, mCx, mCy + 2f * u)
-                        cubicTo(mCx + 4f * u, mCy + 6f * u, mCx + 10f * u, mCy - 4f * u, mCx + 20f * u, mCy + 6f * u)
-                    }
-                    val mouthSad = Path().apply {
-                        moveTo(mCx - 17f * u, mCy + 11f * u)
-                        quadraticTo(mCx, mCy - 2f * u, mCx + 17f * u, mCy + 11f * u)
-                    }
-
-                    val mouthHiding = Path().apply {
-                        moveTo(mCx - 14f * u, mCy + 6f * u)
-                        quadraticTo(mCx - 7f * u, mCy - 1f * u, mCx, mCy + 4f * u)
-                        quadraticTo(mCx + 7f * u, mCy - 1f * u, mCx + 14f * u, mCy + 6f * u)
-                    }
+                    val moodFace = LumiMoodFace(art, cx, u)
 
                     // 6 settled wavy side rays (rippling softly outward like warm light waves)
                     val rTop = 118f * u
@@ -823,10 +739,6 @@ fun VeraLumiFlareStage(
                     val bufRX = FloatArray(48)
                     val bufRY = FloatArray(48)
 
-                    val happyStroke = Stroke(width = (8.8f * u).coerceAtLeast(2.6f), cap = StrokeCap.Round)
-                    val browStroke = Stroke(width = (4.2f * u).coerceAtLeast(1.6f), cap = StrokeCap.Round)
-                    val lidStrokeW = (6.8f * u).coerceAtLeast(2.2f)
-                    val mouthStroke = Stroke(width = (6.0f * u).coerceAtLeast(2.0f), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     val rayStrokeW = (1.7f * s).coerceAtLeast(1.3f)
                     val rayStroke = Stroke(width = rayStrokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
                     val angerStrokeW = (4.2f * u).coerceAtLeast(1.6f)
@@ -1167,105 +1079,19 @@ fun VeraLumiFlareStage(
                                     val faceDx = physics.faceX * 14f * u * live
                                     val faceDy = lerpF((5f * LumiFlarePose.gaze(t) + pose.faceY) * art.unit,
                                         (physics.faceY * 12.5f - 3.5f) * u, live)
-                                    val eyeDx = if (calm) 0f else (physics.eyeX - physics.faceX * 0.40f) * 10f * u
-                                    val eyeDy = if (calm) -7.5f * u else ((physics.eyeY - physics.faceY * 0.40f) * 10.5f - 3.0f) * u
 
                                     art.drawFlareBody(drawContext.canvas.nativeCanvas, pose, calm, faceDy / art.unit, totalSX, totalSY)
                                     translate(left = faceDx, top = appearance.faceOffsetY(faceDy, art.unit)) {
-                                        val isHappy = react == LumiStageReaction.Happy || (!useInteractiveMood && pose.joy > 0.5f)
-                                        val isSurprised = !useInteractiveMood && pose.wonder > 0.85f
-                                        val isHiding = !useInteractiveMood && pose.lids > 0.62f && !isHappy
-                                        val isCurious = !useInteractiveMood && pose.wonder in 0.3f..0.85f
-                                        val useArt = react == LumiStageReaction.Awe || isHappy
+                                        val moody = react == LumiStageReaction.Irritated || react == LumiStageReaction.Sad
                                         if (!useInteractiveMood) {
                                             art.drawFlareFace(drawContext.canvas.nativeCanvas, pose)
-                                        } else if (useArt) {
-                                            art.drawFace(drawContext.canvas.nativeCanvas, physics.blinkClose, isHappy)
+                                        } else if (moody) {
+                                            moodFace.draw(this, react == LumiStageReaction.Sad, physics.blinkClose, bodyPreset.eyeInk)
+                                        } else {
+                                            art.drawFace(drawContext.canvas.nativeCanvas, physics.blinkClose, react == LumiStageReaction.Happy)
                                         }
-
-                                        if (!useArt || !art.dotEyes) {
-                                            if (isHappy) {
-                                                drawPath(happyLeftArc, color = bodyPreset.eyeInk, style = happyStroke)
-                                                drawPath(happyRightArc, color = bodyPreset.eyeInk, style = happyStroke)
-                                            } else if (isHiding) {
-                                                drawPath(hidingLeftEye, color = bodyPreset.eyeInk, style = hidingEyeStroke)
-                                                drawPath(hidingRightEye, color = bodyPreset.eyeInk, style = hidingEyeStroke)
-                                            } else if (isSurprised) {
-                                                val wideR = eyeR * 1.16f
-                                                val irisCol = if (bodyPreset.darkBody) Color(0xFF0A0A0F) else bodyPreset.eyeInk
-                                                drawPath(surprisedBrowLeft, color = bodyPreset.eyeInk, style = browStroke)
-                                                drawPath(surprisedBrowRight, color = bodyPreset.eyeInk, style = browStroke)
-                                                drawCircle(irisCol, wideR, leftEyeC)
-                                                drawCircle(VeraTokens.LumiBeamCore, 10.0f * u, Offset(leftEyeC.x - 7f * u, leftEyeC.y - 11f * u))
-                                                drawCircle(VeraTokens.LumiCatchlight, 4.6f * u, Offset(leftEyeC.x + 9f * u, leftEyeC.y + 9f * u))
-                                                drawCircle(irisCol, wideR, rightEyeC)
-                                                drawCircle(VeraTokens.LumiBeamCore, 10.0f * u, Offset(rightEyeC.x - 7f * u, rightEyeC.y - 11f * u))
-                                                drawCircle(VeraTokens.LumiCatchlight, 4.6f * u, Offset(rightEyeC.x + 9f * u, rightEyeC.y + 9f * u))
-                                            } else {
-                                                val lidProgress = if (useInteractiveMood) physics.blinkClose else pose.lids
-                                                val glisten = useInteractiveMood && react == LumiStageReaction.Sad
-                                                val leftMoodClip = if (!useInteractiveMood) null else when (react) {
-                                                    LumiStageReaction.Irritated -> angryLeftClip
-                                                    LumiStageReaction.Sad -> sadLeftClip
-                                                    else -> null
-                                                }
-                                                val rightMoodClip = if (!useInteractiveMood) null else when (react) {
-                                                    LumiStageReaction.Irritated -> angryRightClip
-                                                    LumiStageReaction.Sad -> sadRightClip
-                                                    else -> null
-                                                }
-                                                drawLumiModularEye(
-                                                    eyeId = appearance.eyeId, body = bodyPreset, center = leftEyeC, radius = eyeR,
-                                                    eyeClip = leftEyeClip, moodClip = leftMoodClip, lookX = eyeDx, lookY = eyeDy,
-                                                    lidProgress = lidProgress, glisten = glisten, beamAlpha = beamAlpha, u = u,
-                                                    lidStrokeW = lidStrokeW, scratch = scratchPath,
-                                                )
-                                                drawLumiModularEye(
-                                                    eyeId = appearance.eyeId, body = bodyPreset, center = rightEyeC, radius = eyeR,
-                                                    eyeClip = rightEyeClip, moodClip = rightMoodClip, lookX = eyeDx, lookY = eyeDy,
-                                                    lidProgress = lidProgress, glisten = glisten, beamAlpha = beamAlpha, u = u,
-                                                    lidStrokeW = lidStrokeW, scratch = scratchPath,
-                                                )
-                                                if (useInteractiveMood && react == LumiStageReaction.Irritated) {
-                                                    drawLine(bodyPreset.eyeInk, Offset(leftEyeC.x - eyeR - 3f * u, leftEyeC.y - 16f * u), Offset(leftEyeC.x + eyeR + 2f * u, leftEyeC.y + 4f * u), strokeWidth = lidStrokeW, cap = StrokeCap.Round)
-                                                    drawLine(bodyPreset.eyeInk, Offset(rightEyeC.x - eyeR - 2f * u, rightEyeC.y + 4f * u), Offset(rightEyeC.x + eyeR + 3f * u, rightEyeC.y - 16f * u), strokeWidth = lidStrokeW, cap = StrokeCap.Round)
-                                                } else if (useInteractiveMood && react == LumiStageReaction.Sad) {
-                                                    drawLine(bodyPreset.eyeInk, Offset(leftEyeC.x - eyeR - 3f * u, leftEyeC.y + 3f * u), Offset(leftEyeC.x + eyeR + 2f * u, leftEyeC.y - 15f * u), strokeWidth = lidStrokeW, cap = StrokeCap.Round)
-                                                    drawLine(bodyPreset.eyeInk, Offset(rightEyeC.x - eyeR - 2f * u, rightEyeC.y - 15f * u), Offset(rightEyeC.x + eyeR + 3f * u, rightEyeC.y + 3f * u), strokeWidth = lidStrokeW, cap = StrokeCap.Round)
-                                                }
-                                            }
-                                        }
-
                                         if (appearance.hasGlasses) {
                                             art.drawGlasses(drawContext.canvas.nativeCanvas)
-                                        }
-
-                                        if (!useArt || !art.simpleSmile) {
-                                            when {
-                                                isCurious -> {
-                                                    drawOval(bodyPreset.mouthInk, Offset(mCx - 11f * u, mCy - 7.5f * u), Size(22f * u, 19f * u))
-                                                    drawOval(bodyPreset.blush, Offset(mCx - 6f * u, mCy + 2.9f * u), Size(12f * u, 7.2f * u))
-                                                }
-                                                isHiding -> {
-                                                    drawPath(mouthHiding, color = bodyPreset.mouthInk, style = mouthStroke)
-                                                }
-                                                isSurprised -> {
-                                                    drawOval(bodyPreset.mouthInk, Offset(mCx - 14.5f * u, mCy - 14.5f * u), Size(29f * u, 37f * u))
-                                                    drawOval(bodyPreset.blush, Offset(mCx - 8.5f * u, mCy + 8.8f * u), Size(17f * u, 10.4f * u))
-                                                }
-                                                isHappy -> {
-                                                    art.drawSmile(drawContext.canvas.nativeCanvas, true)
-                                                }
-                                                useInteractiveMood && react == LumiStageReaction.Irritated -> {
-                                                    drawPath(mouthIrritated, color = bodyPreset.mouthInk, style = mouthStroke)
-                                                }
-                                                useInteractiveMood && react == LumiStageReaction.Sad -> {
-                                                    drawPath(mouthSad, color = bodyPreset.mouthInk, style = mouthStroke)
-                                                }
-                                                else -> {
-                                                    art.drawSmile(drawContext.canvas.nativeCanvas, false)
-                                                }
-                                            }
                                         }
 
                                         if (useInteractiveMood && propReact == LumiStageReaction.Sad && propAlpha > 0.02f) {

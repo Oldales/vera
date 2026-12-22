@@ -719,7 +719,7 @@ internal class LaunchIntro(
         c.scale(star.stretch.toFloat(), (1 / star.stretch).toFloat())
         c.rotate((angle - star.dir).toFloat())
         c.scale(size.toFloat(), size.toFloat())
-        // Return a custom flame to Cinema Amber before the star fills the display
+        // Return a custom star to Cinema Amber before the star fills the display
         // and the launch dimmer takes over.
         val amber = if (portrait === saved && appearance.flameId != LumiCatalog.DEFAULT_FLAME) {
             ease(t, 1600.0, PATH_END)

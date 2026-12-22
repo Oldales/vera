@@ -36,9 +36,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -57,7 +54,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.LumiBodySize
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiCatalog
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiStageArt
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiStagePhysics
-import com.notdxbi.dxbi.tv.phone.ui.shared.drawLumiModularEye
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiStageReaction
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
@@ -71,7 +67,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 
 private enum class LumiSlot(val label: String) {
     Colour("Body"), Size("Size"), Head("Headwear"), Sides("Ears & wings"),
-    Specs("Eyewear"), Flame("Flame"), Eyes("Eyes"), Smile("Smile");
+    Specs("Eyewear"), Star("Star"), Eyes("Eyes"), Smile("Smile");
 
     // Crop the selected part in the row. The stage above always shows the complete look.
     fun samples(look: LumiAppearance): List<Pair<String, LumiAppearance>> {
@@ -79,7 +75,7 @@ private enum class LumiSlot(val label: String) {
         return when (this) {
             Colour -> LumiCatalog.BODIES.map { it.label to bare.copy(bodyId = it.id) }
             Size -> LumiBodySize.entries.map { it.label to bare.copy(sizeId = it.id) }
-            Flame -> LumiCatalog.FLAMES.map { it.label to bare.copy(flameId = it.id) }
+            Star -> LumiCatalog.FLAMES.map { it.label to bare.copy(flameId = it.id) }
             Eyes -> LumiCatalog.EYES.map { it.label to bare.copy(eyeId = it.id) }
             Smile -> LumiCatalog.SMILES.map { it.label to bare.copy(smileId = it.id) }
             Head -> LumiCatalog.ACCESSORIES.map { it.label to bare.copy(accessoryId = it.id) }
@@ -91,7 +87,7 @@ private enum class LumiSlot(val label: String) {
     fun applyTo(look: LumiAppearance, sample: LumiAppearance) = when (this) {
         Colour -> look.copy(bodyId = sample.bodyId)
         Size -> look.copy(sizeId = sample.sizeId)
-        Flame -> look.copy(flameId = sample.flameId)
+        Star -> look.copy(flameId = sample.flameId)
         Eyes -> look.copy(eyeId = sample.eyeId)
         Smile -> look.copy(smileId = sample.smileId)
         Head -> look.withHeadwear(sample.accessoryId)
@@ -125,7 +121,7 @@ internal fun LumiCustomizerSheet(
 
     // Replay the preview when the viewer changes the light palette.
     LaunchedEffect(appearance.flameId) {
-        if (!calm && activeTab == LumiSlot.Flame) {
+        if (!calm && activeTab == LumiSlot.Star) {
             previewPhysics.replayIntro()
         }
     }
@@ -420,14 +416,9 @@ private fun Modifier.lumiSample(sample: LumiAppearance, slot: LumiSlot) = drawWi
         else -> size.height - 2.dp.toPx()
     }
     val art = LumiStageArt(sample, width, cx, size.height, density, baseLine = baseline)
-    val scratch = Path()
-    val eyes = if (art.dotEyes) emptyList() else listOf(-1, 1).map { side ->
-        val center = Offset(cx + side * art.eyeOffset, art.eyeY)
-        center to Path().apply { addOval(Rect(center, art.eyeRadius)) }
-    }
     onDrawBehind {
         val canvas = drawContext.canvas.nativeCanvas
-        if (slot == LumiSlot.Flame) {
+        if (slot == LumiSlot.Star) {
             val save = canvas.save()
             canvas.translate(cx, size.height / 2f)
             val scale = size.height / 86f
@@ -438,15 +429,6 @@ private fun Modifier.lumiSample(sample: LumiAppearance, slot: LumiSlot) = drawWi
         } else {
             art.drawBody(canvas, starPop = 0f, calm = true)
             art.drawFace(canvas, blink = 0f, happy = false, showEyes = slot != LumiSlot.Smile)
-            if (!art.simpleSmile) art.drawSmile(canvas, false)
-            val u = width / 320f
-            for ((center, clip) in eyes) {
-                drawLumiModularEye(
-                    sample.eyeId, sample.body, center, art.eyeRadius, clip, null, 0f, 0f, 0f,
-                    glisten = false, beamAlpha = 0f, u = u, lidStrokeW = 6.8f * u,
-                    scratch = scratch, overheadRim = false,
-                )
-            }
             if (sample.hasGlasses) art.drawGlasses(canvas)
         }
     }

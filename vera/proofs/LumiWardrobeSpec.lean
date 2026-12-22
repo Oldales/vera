@@ -98,4 +98,54 @@ theorem retiredKeepsTheRest (r : Retired) (s : Sides) (h : oldFits r s) : fits (
   | halo => rfl
   | kept c => exact h
 
+-- The first colours, eyes and mouths retired later. A saved look keeps the nearest option that is left,
+-- in the same slot, so opening it never changes a part whose option still exists.
+inductive Slot | body | star | eyes | mouth
+  deriving DecidableEq
+
+inductive Choice
+  | porcelain | pink | peach | honey | sage | mint | sky | periwinkle
+  | charcoal | blossom | matcha | cloud | taro
+  | amber | coral | rose | tangerine | lemon | blue
+  | sakura | glacier | aurora | amethyst
+  | dots | cozy | smug | starry | button | sparkle
+  | simple | cat | bean | tiny | adventure
+  deriving DecidableEq
+
+def slot : Choice → Slot
+  | .porcelain | .pink | .peach | .honey | .sage | .mint | .sky | .periwinkle
+  | .blossom | .matcha | .cloud | .taro | .charcoal => .body
+  | .amber | .coral | .rose | .tangerine | .lemon | .blue
+  | .sakura | .glacier | .aurora | .amethyst => .star
+  | .dots | .cozy | .smug | .starry | .button | .sparkle => .eyes
+  | .simple | .cat | .bean | .tiny | .adventure => .mouth
+
+def offered : Choice → Bool
+  | .blossom | .matcha | .cloud | .taro
+  | .sakura | .glacier | .aurora | .amethyst
+  | .starry | .button | .sparkle | .adventure => false
+  | _ => true
+
+def successor : Choice → Choice
+  | .blossom => .pink
+  | .matcha => .sage
+  | .cloud => .sky
+  | .taro => .periwinkle
+  | .sakura => .rose
+  | .glacier => .blue
+  | .aurora | .amethyst => .amber
+  | .starry | .button | .sparkle => .dots
+  | .adventure => .simple
+  | c => c
+
+theorem successorOffered (c : Choice) : offered (successor c) := by cases c <;> rfl
+
+theorem successorSlot (c : Choice) : slot (successor c) = slot c := by cases c <;> rfl
+
+theorem offeredUnchanged (c : Choice) (h : offered c) : successor c = c := by
+  cases c <;> first | rfl | exact absurd h (by decide)
+
+theorem successorOnce (c : Choice) : successor (successor c) = successor c :=
+  offeredUnchanged _ (successorOffered c)
+
 end LumiWardrobe

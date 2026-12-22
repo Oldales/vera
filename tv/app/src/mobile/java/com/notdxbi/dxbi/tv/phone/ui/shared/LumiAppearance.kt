@@ -1,13 +1,8 @@
 package com.notdxbi.dxbi.tv.phone.ui.shared
 
 import androidx.compose.runtime.Immutable
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import kotlin.math.pow
 
@@ -107,17 +102,15 @@ data class LumiAppearance(
 data class LumiBodyPreset(
     val id: String,
     val label: String,
-    val crown: Color,
-    val mid: Color,
-    val shadow: Color,
-    val outline: Color,
-    val blush: Color,
-    val eyeInk: Color,
-    val mouthInk: Color,
     val swatch: Color,
-    val darkBody: Boolean = false,
+    val shadow: Color,
+    val eyeInk: Color = VeraTokens.LumiEye,
+    /** A thin edge that keeps a dark body readable on the dark app. */
+    val rim: Color? = null,
+    val glasses: Color = Color(0xFF523F36),
 )
 
+/** The star is always the flat [swatch]. The other tones light the stage around it. */
 @Immutable
 data class LumiFlamePreset(
     val id: String,
@@ -131,7 +124,21 @@ data class LumiFlamePreset(
     val deepGlow: Color,
     val peachWash: Color,
     val swatch: Color,
-)
+) {
+    /** A star from the character guide. Its stage light comes from the one colour. */
+    constructor(id: String, label: String, star: Color) : this(
+        id, label,
+        outer = star,
+        inner = lerp(star, Color.White, 0.4f),
+        core = lerp(star, Color.White, 0.7f),
+        rim = star,
+        pale = lerp(star, Color.White, 0.55f),
+        soft = lerp(star, Color.White, 0.2f),
+        deepGlow = lerp(star, Color.Black, 0.6f),
+        peachWash = lerp(star, Color.White, 0.5f),
+        swatch = star,
+    )
+}
 
 @Immutable
 data class LumiEyePreset(
@@ -170,85 +177,26 @@ object LumiCatalog {
     const val DEFAULT_SMILE = "simple"
     const val DEFAULT_ACCESSORY = "none"
 
+    // Colours, stars and shading follow the character guide (vera/design/lumi-model/index.html).
     val BODIES = listOf(
+        LumiBodyPreset(DEFAULT_BODY, "Porcelain", VeraTokens.Ivory, Color(0xFF7B654F)),
+        LumiBodyPreset("pink", "Pink", Color(0xFFF8CDD0), Color(0xFFB45065)),
+        LumiBodyPreset("peach", "Peach", Color(0xFFF6D6C5), Color(0xFF985139)),
+        LumiBodyPreset("honey", "Honey", Color(0xFFF5D7AE), Color(0xFF835031)),
+        LumiBodyPreset("sage", "Sage", Color(0xFFD4E3C6), Color(0xFF526840)),
+        LumiBodyPreset("mint", "Mint", Color(0xFFBCE0CE), Color(0xFF4D927C)),
+        LumiBodyPreset("sky", "Sky", Color(0xFFC4E0EE), Color(0xFF437698)),
+        LumiBodyPreset("periwinkle", "Periwinkle", Color(0xFFD3DBF1), Color(0xFF516283)),
+        // Vera's own dark body, not in the guide.
         LumiBodyPreset(
-            id = "porcelain",
-            label = "Porcelain",
-            crown = VeraTokens.LumiBodyCrown,
-            mid = VeraTokens.LumiBodyMid,
-            shadow = VeraTokens.LumiBodyShadow,
-            outline = VeraTokens.LumiOutline,
-            blush = VeraTokens.LumiBlush,
-            eyeInk = VeraTokens.LumiEye,
-            mouthInk = VeraTokens.LumiMouth,
-            swatch = VeraTokens.Ivory,
-        ),
-        LumiBodyPreset(
-            id = "blossom",
-            label = "Blossom",
-            crown = Color(0xFFFCECEF),
-            mid = Color(0xFFE3C2CB),
-            shadow = Color(0xFFB55268),
-            outline = Color(0xB82D1C22),
-            blush = Color(0xFFE8788E),
-            eyeInk = Color(0xFF1A1216),
-            mouthInk = Color(0xFF24161B),
-            swatch = Color(0xFFFFBAC1),
-        ),
-        LumiBodyPreset(
-            id = "matcha",
-            label = "Matcha",
-            crown = Color(0xFFEBF2E4),
-            mid = Color(0xFFBDCEB2),
-            shadow = Color(0xFF56774A),
-            outline = Color(0xB81E261C),
-            blush = Color(0xFFE68F7E),
-            eyeInk = Color(0xFF131914),
-            mouthInk = Color(0xFF1B221C),
-            swatch = Color(0xFFC5E59A),
-        ),
-        LumiBodyPreset(
-            id = "cloud",
-            label = "Cloud",
-            crown = Color(0xFFEAF2FA),
-            mid = Color(0xFFBACCE0),
-            shadow = Color(0xFF446599),
-            outline = Color(0xB81B222C),
-            blush = Color(0xFFE58692),
-            eyeInk = Color(0xFF11151C),
-            mouthInk = Color(0xFF181D26),
-            swatch = Color(0xFFAEDDF5),
-        ),
-        LumiBodyPreset(
-            id = "taro",
-            label = "Taro",
-            crown = Color(0xFFF1ECFA),
-            mid = Color(0xFFC7BBE0),
-            shadow = Color(0xFF674784),
-            outline = Color(0xB8221D2D),
-            blush = Color(0xFFE8869C),
-            eyeInk = Color(0xFF16131E),
-            mouthInk = Color(0xFF1E1928),
-            swatch = Color(0xFFD4BCFA),
-        ),
-        LumiBodyPreset(
-            id = "charcoal",
-            label = "Charcoal",
-            crown = Color(0xFF5A5A6A),
-            mid = Color(0xFF3B3B48),
-            shadow = Color(0xFF100E23),
-            outline = Color(0xD88E8EA4),
-            blush = Color(0xFFE8917D),
-            eyeInk = Color(0xFFF5F1E8),
-            mouthInk = Color(0xFFF2ECE2),
-            swatch = Color(0xFF444258),
-            darkBody = true,
+            "charcoal", "Charcoal", Color(0xFF444258), Color(0xFF100E23),
+            eyeInk = Color(0xFFF5F1E8), rim = Color(0xD88E8EA4), glasses = Color(0xFFFFCF73),
         ),
     )
 
     val FLAMES = listOf(
         LumiFlamePreset(
-            id = "amber",
+            id = DEFAULT_FLAME,
             label = "Tungsten",
             outer = Color(0xFFF5911E),
             inner = Color(0xFFFFD63B),
@@ -260,71 +208,21 @@ object LumiCatalog {
             peachWash = Color(0xFFFEC486),
             swatch = VeraTokens.BrandAmber,
         ),
-        LumiFlamePreset(
-            id = "sakura",
-            label = "Rose",
-            outer = Color(0xFFFF6982),
-            inner = Color(0xFFFFA8BF),
-            core = Color(0xFFFFD2DF),
-            rim = Color(0xFFFF7D9E),
-            pale = Color(0xFFFFC2D2),
-            soft = Color(0xFFE595AB),
-            deepGlow = Color(0xFF7D2440),
-            peachWash = Color(0xFFFFB2C8),
-            swatch = Color(0xFFFF6982),
-        ),
-        LumiFlamePreset(
-            id = "glacier",
-            label = "Glacier",
-            outer = Color(0xFF4EC5EF),
-            inner = Color(0xFF8BE5FF),
-            core = Color(0xFFD0F6FF),
-            rim = Color(0xFF56CCFF),
-            pale = Color(0xFFB3EEFF),
-            soft = Color(0xFF7CCCE6),
-            deepGlow = Color(0xFF184C6E),
-            peachWash = Color(0xFF9EE4FA),
-            swatch = Color(0xFF4EC5EF),
-        ),
-        LumiFlamePreset(
-            id = "aurora",
-            label = "Aurora",
-            outer = Color(0xFF4ADBA2),
-            inner = Color(0xFF90F2BE),
-            core = Color(0xFFD6FFE8),
-            rim = Color(0xFF5AE09F),
-            pale = Color(0xFFB8F7D6),
-            soft = Color(0xFF7FD4AA),
-            deepGlow = Color(0xFF18583B),
-            peachWash = Color(0xFFA6F2CA),
-            swatch = Color(0xFF4ADBA2),
-        ),
-        LumiFlamePreset(
-            id = "amethyst",
-            label = "Amethyst",
-            outer = Color(0xFFB589FF),
-            inner = Color(0xFFD0B2FF),
-            core = Color(0xFFECE0FF),
-            rim = Color(0xFFB388FF),
-            pale = Color(0xFFDFCCFF),
-            soft = Color(0xFFB699E8),
-            deepGlow = Color(0xFF472578),
-            peachWash = Color(0xFFD2BAFA),
-            swatch = Color(0xFFB589FF),
-        ),
+        LumiFlamePreset("coral", "Coral", Color(0xFFE99476)),
+        LumiFlamePreset("rose", "Rose", Color(0xFFEB8786)),
+        LumiFlamePreset("tangerine", "Tangerine", Color(0xFFE99B53)),
+        LumiFlamePreset("lemon", "Lemon", Color(0xFFECC867)),
+        LumiFlamePreset("blue", "Blue", Color(0xFF83C3DC)),
     )
 
     val EYES = listOf(
         LumiEyePreset(DEFAULT_EYE, "Dots"),
-        LumiEyePreset("starry", "Starry"),
-        LumiEyePreset("button", "Button"),
-        LumiEyePreset("sparkle", "Sparkle"),
         LumiEyePreset("cozy", "Cozy"),
+        LumiEyePreset("smug", "Smug"),
     )
 
     val SMILES = listOf(
         LumiSmilePreset(DEFAULT_SMILE, "Simple"),
-        LumiSmilePreset("adventure", "Adventure"),
         LumiSmilePreset("cat", "Cat :3"),
         LumiSmilePreset("bean", "Soft bean"),
         LumiSmilePreset("tiny", "Tiny"),
@@ -364,12 +262,24 @@ object LumiCatalog {
         LumiAccessoryPreset("bookworm", "Bookworm"),
     )
 
-    /** Saved looks may still name the first accessories. Halo has no successor and falls back to none. */
+    /**
+     * Saved looks may still name an option that has been retired. Each opens as the nearest one in the same slot
+     * (LumiWardrobeSpec). Halo has no successor and falls back to none.
+     */
     fun currentId(id: String): String = when (id) {
         "sprout" -> "seedling"
         "bow" -> "matinee"
         "cat_ears" -> "catnap"
         "glasses" -> "bookworm"
+        "blossom" -> "pink"
+        "matcha" -> "sage"
+        "cloud" -> "sky"
+        "taro" -> "periwinkle"
+        "sakura" -> "rose"
+        "glacier" -> "blue"
+        "aurora", "amethyst" -> DEFAULT_FLAME
+        "starry", "button", "sparkle" -> DEFAULT_EYE
+        "adventure" -> DEFAULT_SMILE
         else -> id
     }
 
@@ -402,27 +312,26 @@ internal class LumiStageArt(
     private val tiltedHat = headwear.wickInFront
     private val costume = LumiCostume(appearance, body)
     val unit = width / 136f
-    private val amber = appearance.flameId == LumiCatalog.DEFAULT_FLAME
     private val art = LumiArtwork(
         bodySize = bodySize,
         showWick = !headwear.coversWick,
         closeUp = closeUp,
         ivory = body.swatch.toArgb(),
         widthDp = width / density,
-        shadow = if (appearance.bodyId == LumiCatalog.DEFAULT_BODY) 0x7B654F else body.shadow.toArgb(),
-        starCore = if (amber || glint != null) null else appearance.flame.core.toArgb(),
-        amber = (glint ?: if (amber) VeraTokens.BrandAmber else appearance.flame.outer).toArgb(),
+        shadow = body.shadow.toArgb(),
+        amber = (glint ?: appearance.flame.swatch).toArgb(),
         ink = body.eyeInk.toArgb(),
-        outline = if (body.darkBody) body.outline.toArgb() else null,
+        rim = body.rim?.toArgb(),
+        eyes = appearance.eyeId,
+        smile = appearance.smileId,
+        glasses = appearance.hasGlasses,
     )
-    val dotEyes = appearance.eyeId == LumiCatalog.DEFAULT_EYE
-    val simpleSmile = appearance.smileId == LumiCatalog.DEFAULT_SMILE
     val baseY = baseLine
     val bodyHeight = 81f * unit
     val crownY = baseY - 66f * unit
     val eyeY = baseY - 33f * unit
     val eyeOffset = 25f * unit
-    val eyeRadius = if (dotEyes || appearance.lowBrim) 8.35f * unit else 25f * width / 320f
+    val eyeRadius = 8.35f * unit
     val mouthY = eyeY + 6.4f * unit
 
     fun drawBody(
@@ -433,12 +342,11 @@ internal class LumiStageArt(
         canvas.translate(cx, baseY)
         canvas.scale(unit, unit)
         val swing = if (calm) 0f else motion
-        val warmth = if (amber) starPop else 0f
         costume.behind(canvas, swing)
-        if (bodySize == LumiBodySize.DEFAULT) art.drawBody(canvas, tipAlpha = warmth, tiltedHat = tiltedHat)
-        else art.drawSoftBody(canvas, 13f, -81f, 1f, warmth, tiltedHat)
+        if (bodySize == LumiBodySize.DEFAULT) art.drawBody(canvas, tipAlpha = starPop, tiltedHat = tiltedHat)
+        else art.drawSoftBody(canvas, 13f, -81f, 1f, starPop, tiltedHat)
         costume.front(canvas, swing, sx, sy)
-        if (tiltedHat) art.drawFrontWick(canvas, 13f, -81f, warmth)
+        if (tiltedHat) art.drawFrontWick(canvas, 13f, -81f, starPop)
         if (starPop > 0f) {
             canvas.translate(LumiSpiralChoreo.REST_X, LumiSpiralChoreo.REST_Y - headwear.liftAt(sy))
             canvas.rotate(-6f)
@@ -448,70 +356,55 @@ internal class LumiStageArt(
         canvas.restoreToCount(save)
     }
 
-    fun drawFace(canvas: android.graphics.Canvas, blink: Float, happy: Boolean, wonder: Float = 0f, showEyes: Boolean = true) {
-        if (!dotEyes && !simpleSmile) return
-        val save = canvas.save()
-        canvas.translate(cx, eyeY)
-        canvas.scale(unit, unit)
-        art.drawFace(
-            canvas, lids = if (happy) 1f else blink, joy = if (happy) 1f else 0f,
-            wonder = wonder, drawEyes = showEyes && dotEyes, drawMouth = simpleSmile,
+    fun drawFace(canvas: android.graphics.Canvas, blink: Float, happy: Boolean, showEyes: Boolean = true) =
+        drawFacePose(
+            canvas, cheeks = 0f, lids = if (happy) 1f else blink, joy = if (happy) 1f else 0f,
+            wonder = 0f, gazeX = 0f, frown = false, showEyes = showEyes,
         )
-        canvas.restoreToCount(save)
-    }
 
     fun drawFlareBody(
         canvas: android.graphics.Canvas, pose: LumiFlarePose, calm: Boolean, faceOffset: Float,
         sx: Float, sy: Float,
     ) {
-        val tipAlpha = if (amber) pose.tip else 0f
         val motion = if (calm) 0f else pose.flop
         // The model sheet places freckles relative to the face, below the rising cheeks.
         val markOffset = faceOffset - 5f * pose.cheeks - 1.7f * bodySize.cheeks
         onFace(canvas) {
             costume.behind(canvas, motion)
-            art.drawSoftBody(canvas, pose.wickX, pose.wickY, pose.puff, tipAlpha, tiltedHat)
+            art.drawSoftBody(canvas, pose.wickX, pose.wickY, pose.puff, pose.tip, tiltedHat)
             costume.front(canvas, motion, sx, sy, markOffset)
-            if (tiltedHat) art.drawFrontWick(canvas, pose.wickX, pose.wickY, tipAlpha)
+            if (tiltedHat) art.drawFrontWick(canvas, pose.wickX, pose.wickY, pose.tip)
         }
     }
 
-    fun drawFlareFace(canvas: android.graphics.Canvas, pose: LumiFlarePose) {
-        if (!dotEyes && !simpleSmile) return
-        val save = canvas.save()
-        canvas.translate(cx, eyeY)
-        canvas.scale(unit, unit)
-        art.drawFlareFace(canvas, pose, drawEyes = dotEyes, drawMouth = simpleSmile)
-        canvas.restoreToCount(save)
-    }
+    fun drawFlareFace(canvas: android.graphics.Canvas, pose: LumiFlarePose) =
+        drawFacePose(canvas, pose.cheeks, pose.lids, pose.joy, pose.wonder, gazeX = 0f, frown = false)
 
     /** Spiral shares the model sheet contour with Flare. The star has its own transform. */
     fun drawBodyPose(canvas: android.graphics.Canvas, pose: LumiSpiralChoreo.Pose, calm: Boolean, softness: Float = 1f) {
         val swing = if (calm) 0f else pose.hatMotion
-        val warmth = if (amber) pose.tipAlpha else 0f
         val x = 13f + pose.bend
         val y = -81f + pose.wickDy
         onFace(canvas) {
             val hop = if (calm) null else pose
             costume.behind(canvas, swing, hop)
-            art.drawSoftBody(canvas, x, y, pose.puff, warmth, tiltedHat, pose.round, pose.drop, pose.flick, softness)
+            art.drawSoftBody(canvas, x, y, pose.puff, pose.tipAlpha, tiltedHat, pose.round, pose.drop, pose.flick, softness)
             costume.front(canvas, swing, pose.sx, pose.sy, pose.faceY - 5f * pose.cheeks - 1.7f * bodySize.cheeks, hop)
-            if (tiltedHat) art.drawFrontWick(canvas, x, y, warmth, pose.flick)
+            if (tiltedHat) art.drawFrontWick(canvas, x, y, pose.tipAlpha, pose.flick)
         }
     }
 
-    /** Lumi spiral: the face moved by ([dx], [dy]) artwork units, with partial lids and joy and the v10 gaze squash. */
+    /** Every stage and mark draws the chosen eyes and mouth here, with partial lids and joy and the v10 gaze squash. */
     fun drawFacePose(
         canvas: android.graphics.Canvas, cheeks: Float, lids: Float, joy: Float, wonder: Float,
         gazeX: Float, frown: Boolean,
         settled: Float = 0f, concern: Float = 0f, curious: Boolean = false,
-        drawEyes: Boolean = dotEyes, drawMouth: Boolean = simpleSmile,
+        showEyes: Boolean = true,
     ) {
-        if (!drawEyes && !drawMouth) return
         val save = canvas.save()
         canvas.translate(cx, eyeY)
         canvas.scale(unit, unit)
-        art.drawSoftFace(canvas, lids, joy, wonder, cheeks, gazeX, frown, drawEyes, drawMouth, settled, concern, curious)
+        art.drawSoftFace(canvas, lids, joy, wonder, cheeks, gazeX, frown, settled, concern, curious, showEyes)
         canvas.restoreToCount(save)
     }
 
@@ -524,117 +417,8 @@ internal class LumiStageArt(
     }
 
     fun drawGlasses(canvas: android.graphics.Canvas) = onFace(canvas) { costume.glasses(canvas) }
-    fun drawSmile(canvas: android.graphics.Canvas, happy: Boolean) = onFace(canvas) { costume.smile(canvas, happy) }
 
     /** The star alone, centred on the canvas origin in artwork units (callers place, spin and scale it). */
     fun drawStarShape(canvas: android.graphics.Canvas) = art.drawStar(canvas)
     fun drawStarShape(canvas: android.graphics.Canvas, color: Int, alpha: Float) = art.drawStar(canvas, color, alpha)
-}
-
-/**
- * Custom eye presets and mood-specific eyelid masks. The normal dot eyes use [LumiArtwork].
- */
-internal fun DrawScope.drawLumiModularEye(
-    eyeId: String,
-    body: LumiBodyPreset,
-    center: Offset,
-    radius: Float,
-    eyeClip: Path,
-    moodClip: Path?,
-    lookX: Float,
-    lookY: Float,
-    lidProgress: Float,
-    glisten: Boolean,
-    beamAlpha: Float,
-    u: Float,
-    lidStrokeW: Float,
-    scratch: Path,
-    overheadRim: Boolean = true,
-) {
-    val irisInk = if (body.darkBody) Color(0xFF0A0A0F) else body.eyeInk
-    val lineInk = body.eyeInk
-    val catchlight = VeraTokens.LumiCatchlight
-
-    fun DrawScope.renderInterior() {
-        when (eyeId) {
-            LumiCatalog.DEFAULT_EYE -> {
-                // The sad and irritated poses clip the dot against the angled lid.
-                drawCircle(lineInk, radius, center)
-                return
-            }
-            "button" -> {
-                // Two little vertical ink dashes, with enough room to follow a finger.
-                val dx = center.x + lookX * 0.6f
-                val dy = center.y + lookY * 0.5f
-                drawOval(lineInk, Offset(dx - radius * 0.42f, dy - radius * 0.68f), Size(radius * 0.84f, radius * 1.36f))
-            }
-            "sparkle" -> {
-                drawCircle(irisInk, radius, center)
-                drawStageStar(scratch, center + Offset(lookX, lookY) * 0.46f, radius * 0.78f, catchlight, -9f)
-                drawCircle(catchlight, radius * 0.12f, center + Offset(radius, radius) * 0.5f)
-            }
-            "cozy" -> {
-                // Sleepy half moons. A shaped lower half avoids painting a patch over the dome.
-                val y = center.y - radius * 0.16f
-                scratch.rewind()
-                scratch.moveTo(center.x - radius * 0.8f, y)
-                scratch.cubicTo(center.x - radius * 0.7f, y + radius * 1.23f,
-                    center.x + radius * 0.7f, y + radius * 1.23f, center.x + radius * 0.8f, y)
-                scratch.close()
-                drawPath(scratch, lineInk)
-                drawLine(lineInk, Offset(center.x - radius, y), Offset(center.x + radius, y),
-                    strokeWidth = lidStrokeW, cap = StrokeCap.Round)
-            }
-            else -> {
-                drawCircle(irisInk, radius, center)
-                val glint = center + Offset(lookX, lookY) * 0.48f
-                drawCircle(catchlight, radius * 0.39f, glint - Offset(radius * 0.26f, radius * 0.29f))
-                drawCircle(catchlight, radius * 0.16f, glint + Offset(radius * 0.42f, radius * 0.13f))
-                drawOval(body.blush, center + Offset(-radius * 0.35f, radius * 0.45f), Size(radius * 0.7f, radius * 0.27f))
-            }
-        }
-
-        if (glisten) {
-            drawCircle(
-                VeraTokens.LumiGloomBlue.copy(alpha = 0.55f),
-                radius * 0.22f,
-                Offset(center.x - radius * 0.10f, center.y + radius * 0.44f),
-            )
-        }
-        // Warm overhead rim reflection on Starry/Sparkle eyes (flare stage only; subtle cool rim on Charcoal)
-        if (overheadRim && !body.darkBody && (eyeId == "starry" || eyeId == "sparkle") && lidProgress < 0.35f && moodClip == null) {
-            val rimA = (0.24f * (1f - lidProgress / 0.35f) * (0.45f + 0.55f * beamAlpha)).coerceIn(0f, 0.30f)
-            drawOval(
-                color = Color(0xFFFFE49E).copy(alpha = rimA),
-                topLeft = Offset(center.x - 16f * u + lookX * 0.25f, center.y - radius - 3f * u),
-                size = Size(32f * u, 13f * u),
-            )
-        }
-        if (lidProgress > 0.01f) {
-            val lidBottom = (center.y - radius - 2f * u) + (radius * 2.02f) * lidProgress
-            drawRect(
-                color = body.swatch,
-                topLeft = Offset(center.x - radius - 2f * u, center.y - radius - 4f * u),
-                size = Size(radius * 2f + 4f * u, (lidBottom - (center.y - radius - 4f * u)).coerceAtLeast(0f)),
-            )
-            drawLine(
-                color = lineInk,
-                start = Offset(center.x - radius * 0.92f, lidBottom),
-                end = Offset(center.x + radius * 0.92f, lidBottom),
-                strokeWidth = lidStrokeW * 0.85f,
-                cap = StrokeCap.Round,
-            )
-        }
-    }
-
-    if (body.darkBody && (eyeId == "starry" || eyeId == "sparkle")) {
-        drawCircle(body.eyeInk, radius + 1.4f * u, center)
-    }
-    clipPath(eyeClip) {
-        if (moodClip != null) {
-            clipPath(moodClip) { renderInterior() }
-        } else {
-            renderInterior()
-        }
-    }
 }
