@@ -40,6 +40,9 @@
   14. Reset floor (store.markReset / store.load): a clear marks a time later than every entry it cleared, and a
       later clear never lowers it (signing out and in again in one millisecond), so a disk copy an interrupted write
       left behind never brings a cleared entry back under the next account.
+  15. Watch stats per viewer: a title counts for a viewer only on a plain yes from that viewer's own check. Not known
+      yet, or a failed lookup, is a no on a Kids profile, and what is kept out changes no number. An answer judged
+      partly under another viewer is dropped. No yes or no is stored; the shared facts about a title only fill gaps.
 -/
 
 namespace Vera.ViewerSafety
@@ -616,5 +619,237 @@ theorem cleared_stays (clock : Nat) (entries : List Nat) (t : Nat) (h : t ∈ en
 example : revived ([874].foldl markReset (clearAt 874 [874])) 874 = false := by decide
 -- without markReset's max the second clear lowered the floor to 874 and A's copy came back
 example : revived 874 874 = true := by decide
+
+-- ---------------------------------------------------------------------------
+-- 15. Watch stats per viewer (restrict.verdict / restrict.decide, every veraStats list method)
+-- ---------------------------------------------------------------------------
+
+/-- What `ages` knows about a title: never asked, a source didn't answer, looked up without a rating, or an age. -/
+inductive Age where
+  | unasked | failed | unrated | rated (age : Nat)
+  deriving DecidableEq, Repr
+
+/-- KID_GENRES, GROWN_GENRES, anything else. -/
+inductive Genre where
+  | kid | grown | other
+  deriving DecidableEq, Repr
+
+/-- What is known about a title. The same for every viewer. -/
+structure Facts where
+  age : Age := .unasked
+  core : List Genre := []           -- coreMeta's genres; empty says nothing
+  asked : Option (List Genre) := none -- restrict.genres: some [] = looked up, none found
+  deriving DecidableEq, Repr
+
+/-- "type:id". -/
+abbrev Title := Nat × Nat
+
+/-- The current viewer as `restrict` reads it. `limit` 0 is no Kids or age limit. -/
+structure Looker where
+  id : Nat
+  limit : Nat := 0
+  hidden : List Title := []
+  statsHidden : List Title := []
+  deriving DecidableEq, Repr
+
+def genresOf (f : Facts) : Option (List Genre) := if f.core.isEmpty then f.asked else some f.core
+
+/-- restrict.verdict: some true shows, some false keeps out, none isn't known yet. `allowed` is kidsAllow. -/
+def verdict (allowed : List Title) (f : Facts) (v : Looker) (t : Title) : Option Bool :=
+  if v.hidden.contains t then some false
+  else if v.limit == 0 || allowed.contains t then some true
+  else match f.age with
+    | .unasked => none
+    | .rated n => some (decide (n ≤ v.limit))
+    | .failed => some false
+    | .unrated => (genresOf f).map fun g => g.contains .kid && !g.contains .grown
+
+/-- The stats filter: only a plain yes counts, and never a title under Hide from stats. -/
+def statsShow (allowed : List Title) (f : Facts) (v : Looker) (t : Title) : Bool :=
+  verdict allowed f v t == some true && !v.statsHidden.contains t
+
+/-- A diary line, a watch day or a listed title: anything about one title. -/
+structure Item where
+  title : Title
+  secs : Nat := 0
+  deriving DecidableEq, Repr
+
+/-- What History, totals, people, streaks, slides and lists are worked out from. -/
+def visible (allowed : List Title) (facts : Title → Facts) (v : Looker) (items : List Item) : List Item :=
+  items.filter fun i => statsShow allowed (facts i.title) v i.title
+
+theorem unknown_is_excluded (allowed : List Title) (f : Facts) (v : Looker) (t : Title)
+    (h : verdict allowed f v t = none) : statsShow allowed f v t = false := by simp [statsShow, h]
+
+/-- Only a viewer with a limit ever has to wait for a lookup, so only Kids stats can miss a title for that. -/
+theorem no_limit_never_waits (allowed : List Title) (f : Facts) (v : Looker) (t : Title) (h : v.limit = 0) :
+    verdict allowed f v t = some (!v.hidden.contains t) := by
+  unfold verdict
+  cases v.hidden.contains t <;> simp [h]
+
+/-- A title in a Kids viewer's stats was let through by a parent, is rated within the limit, or has no rating, a
+kids genre and no grown-up one. A failed lookup is none of these. -/
+theorem kids_see_only (allowed : List Title) (f : Facts) (v : Looker) (t : Title) (hk : v.limit ≠ 0)
+    (h : statsShow allowed f v t = true) :
+    v.hidden.contains t = false ∧ v.statsHidden.contains t = false ∧
+    (allowed.contains t = true ∨ (∃ n, f.age = .rated n ∧ n ≤ v.limit) ∨
+      (f.age = .unrated ∧ ∃ g, genresOf f = some g ∧ g.contains .kid = true ∧ g.contains .grown = false)) := by
+  simp only [statsShow, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h
+  obtain ⟨hv, hs⟩ := h
+  unfold verdict at hv
+  cases hh : v.hidden.contains t with
+  | true => simp only [hh, ite_true] at hv; simp at hv
+  | false =>
+    refine ⟨rfl, hs, ?_⟩
+    cases ha : allowed.contains t with
+    | true => exact Or.inl rfl
+    | false =>
+      have hl : (v.limit == 0) = false := by simp [hk]
+      rw [hh, ha, hl] at hv
+      simp only [Bool.false_or, Bool.false_eq_true, ite_false] at hv
+      cases hage : f.age with
+      | unasked => simp [hage] at hv
+      | failed => simp [hage] at hv
+      | rated n => simp only [hage, Option.some.injEq, decide_eq_true_eq] at hv; exact Or.inr (Or.inl ⟨n, rfl, hv⟩)
+      | unrated =>
+        simp only [hage, Option.map_eq_some_iff, Bool.and_eq_true, Bool.not_eq_true'] at hv
+        obtain ⟨g, hg, hkid, hgrown⟩ := hv
+        exact Or.inr (Or.inr ⟨rfl, g, hg, hkid, hgrown⟩)
+
+/-- The viewer's own Hide wins over a parent's allow list. -/
+theorem hidden_beats_allowed (allowed : List Title) (f : Facts) (v : Looker) (t : Title)
+    (h : v.hidden.contains t = true) : statsShow allowed f v t = false := by
+  unfold statsShow verdict
+  rw [h]
+  rfl
+
+/-- A title kept out changes no number, whatever is counted from the lines. -/
+theorem excluded_changes_nothing {α : Type} (count : List Item → α) (allowed : List Title) (facts : Title → Facts)
+    (v : Looker) (a b : List Item) (x : Item) (h : statsShow allowed (facts x.title) v x.title = false) :
+    count (visible allowed facts v (a ++ x :: b)) = count (visible allowed facts v (a ++ b)) := by
+  simp [visible, List.filter_append, h]
+
+/-- A younger limit never shows a title an older one keeps out. -/
+theorem younger_sees_no_more (allowed : List Title) (f : Facts) (v : Looker) (young : Nat) (t : Title)
+    (hy : young ≠ 0) (hle : young ≤ v.limit) (h : statsShow allowed f { v with limit := young } t = true) :
+    statsShow allowed f v t = true := by
+  have hv : v.limit ≠ 0 := by omega
+  have e1 : (young == 0) = false := by simp [hy]
+  have e2 : (v.limit == 0) = false := by simp [hv]
+  revert h
+  simp only [statsShow, verdict, e1, e2]
+  cases v.hidden.contains t <;> cases allowed.contains t <;> cases f.age <;> simp
+  intro h1 h2
+  exact ⟨by omega, h2⟩
+
+-- Whose verdict ----------------------------------------------------------------
+
+/-- One stats answer. A title's facts can take seconds to arrive, and `restrict` reads whoever is current when it is
+asked, so each item carries the viewer it was judged under. Anything not judged under the asking viewer, as that
+viewer still is, drops the whole answer. -/
+def statsAnswer (allowed : List Title) (facts : Title → Facts) (asker : Looker) (judged : List (Looker × Item)) :
+    Option (List Item) :=
+  if judged.all (fun p => p.1 == asker) then
+    some ((judged.filter fun p => statsShow allowed (facts p.2.title) p.1 p.2.title).map (·.2))
+  else none
+
+theorem answer_is_the_askers (allowed : List Title) (facts : Title → Facts) (asker : Looker)
+    (judged : List (Looker × Item)) (out : List Item) (h : statsAnswer allowed facts asker judged = some out) :
+    out = visible allowed facts asker (judged.map (·.2)) := by
+  unfold statsAnswer at h
+  split at h
+  · rename_i hall
+    rw [← Option.some.inj h]
+    clear h
+    induction judged with
+    | nil => rfl
+    | cons p ps ih =>
+      simp only [List.all_cons, Bool.and_eq_true, beq_iff_eq] at hall
+      have := ih hall.2
+      simp only [visible, List.map_cons, List.filter_cons, hall.1] at this ⊢
+      split <;> simp [this]
+  · exact absurd h (by simp)
+
+private def film : Title := (0, 1)
+private def grown : Facts := { age := .rated 17 }
+private def parent : Looker := { id := 1 }
+private def child : Looker := { id := 2, limit := 7 }
+
+/-- A switch while an answer is worked out drops it. -/
+theorem switch_drops_the_answer (allowed : List Title) (facts : Title → Facts) (a b : Looker) (x y : Item)
+    (h : a ≠ b) : statsAnswer allowed facts a [(a, x), (b, y)] = none := by
+  simp [statsAnswer, Ne.symm h]
+
+example : statsAnswer [] (fun _ => grown) parent [(parent, ⟨film, 60⟩)] = some [⟨film, 60⟩] := by decide
+example : statsAnswer [] (fun _ => grown) child [(child, ⟨film, 60⟩)] = some [] := by decide
+
+/-- Why no verdict is stored: `cache` as "title -> yes or no" hands the parent's yes to the child... -/
+def fromCache (cache : List (Title × Bool)) (fresh : Bool) (t : Title) : Bool :=
+  ((cache.find? fun p => p.1 == t).map (·.2)).getD fresh
+
+theorem stored_verdict_leaks :
+    ∃ (p c : Looker) (f : Facts) (t : Title), statsShow [] f c t = false ∧
+      fromCache [(t, statsShow [] f p t)] (statsShow [] f c t) t = true :=
+  ⟨parent, child, grown, film, by decide, by decide⟩
+
+/-- ...and one stored per viewer is wrong as soon as a parent lowers that viewer's limit. -/
+theorem stored_per_viewer_goes_stale :
+    ∃ (before after : Looker) (f : Facts) (t : Title), before.id = after.id ∧ statsShow [] f after t = false ∧
+      fromCache [(t, statsShow [] f before t)] (statsShow [] f after t) t = true :=
+  ⟨{ child with limit := 17 }, child, grown, film, rfl, by decide, by decide⟩
+
+-- Warming the facts ------------------------------------------------------------
+
+/-- `ages.get`: a title already looked up isn't asked again. -/
+def withAge (gotAge : Age) (f : Facts) : Facts := if f.age = .unasked then { f with age := gotAge } else f
+
+/-- restrict.decide: nothing when the viewer already has an answer; else the age, then the genres if that wasn't
+enough. `gotGenres` none is a failed details lookup, stored like "no genres". -/
+def warm (allowed : List Title) (v : Looker) (t : Title) (gotAge : Age) (gotGenres : Option (List Genre))
+    (f : Facts) : Facts :=
+  if (verdict allowed f v t).isSome then f
+  else
+    if (verdict allowed (withAge gotAge f) v t).isSome then withAge gotAge f
+    else { withAge gotAge f with asked := some (gotGenres.getD []) }
+
+/-- After it a title is a yes or a no, so nothing stays excluded for being unknown. -/
+theorem warm_answers (allowed : List Title) (v : Looker) (t : Title) (a : Age) (g : Option (List Genre)) (f : Facts)
+    (ha : a ≠ .unasked) : (verdict allowed (warm allowed v t a g f) v t).isSome = true := by
+  unfold warm
+  split
+  · assumption
+  · split
+    · assumption
+    · have hw : (withAge a f).age ≠ .unasked := by
+        unfold withAge
+        split
+        · exact ha
+        · assumption
+      generalize withAge a f = k at hw ⊢
+      unfold verdict genresOf
+      cases v.hidden.contains t <;> cases (v.limit == 0 || allowed.contains t) <;> cases hk : k.age <;>
+        cases hc : k.core.isEmpty <;> simp_all
+
+/-- The facts are shared, the answers aren't: one viewer's lookup only fills gaps, it never turns another viewer's
+yes or no around. -/
+theorem warming_spares_other_viewers (allowed : List Title) (v w : Looker) (t : Title) (a : Age)
+    (g : Option (List Genre)) (f : Facts) (b : Bool) (h : verdict allowed f w t = some b) :
+    verdict allowed (warm allowed v t a g f) w t = some b := by
+  unfold warm
+  split
+  · exact h
+  · rename_i h1
+    revert h h1
+    unfold withAge verdict genresOf
+    cases v.hidden.contains t <;> cases w.hidden.contains t <;> cases allowed.contains t <;>
+      cases (v.limit == 0) <;> cases (w.limit == 0) <;> cases hf : f.age <;> cases hc : f.core.isEmpty <;>
+      cases ho : f.asked <;> simp_all
+
+/-- A details lookup that failed is stored as "no genres", and that is an answer: `decide` never asks again, so a
+children's film without a rating stays out of Kids stats until the app restarts. Safe, but the totals stay short. -/
+theorem failed_details_stick (g : Option (List Genre)) :
+    let f := warm [] child film .unrated none {}
+    verdict [] f child film = some false ∧ warm [] child film .unrated g f = f := by
+  exact ⟨rfl, rfl⟩
 
 end Vera.ViewerSafety
