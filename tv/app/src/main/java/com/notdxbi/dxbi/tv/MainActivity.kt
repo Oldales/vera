@@ -324,6 +324,7 @@ class MainActivity : AppCompatActivity() {
             Phone.attach(this, root, ::js)
         }
 
+        Updates.onAppStarted(this)
         Updates.checkPlugin(this)
         Updates.checkApp(this)
     }
@@ -471,8 +472,8 @@ class MainActivity : AppCompatActivity() {
             if (!BuildConfig.PHONE_UI) {
                 web.evaluateJavascript("window.__veraResumeSync&&window.__veraResumeSync()", null)
             }
-            Updates.onResume(this)
         }
+        Updates.onResume(this)
     }
 
     private data class PlayerLaunch(val json: String, val fallback: Boolean)

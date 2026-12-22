@@ -1,7 +1,14 @@
 package com.notdxbi.dxbi.tv.phone.ui.shared
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.unit.Dp
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -25,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -59,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.notdxbi.dxbi.tv.MainActivity
+import com.notdxbi.dxbi.tv.Phone
 import com.notdxbi.dxbi.tv.Updates
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import kotlinx.coroutines.delay
@@ -87,6 +96,28 @@ object VeraUpdatePrompt {
 
     private val _offer = MutableStateFlow<Offer?>(null)
     val offer: StateFlow<Offer?> = _offer.asStateFlow()
+
+    /** Non-null when an unskipped newer version is known, so Profile and the tab bar can show a badge. */
+    private val _availableVersion = MutableStateFlow<String?>(null)
+    val availableVersion: StateFlow<String?> = _availableVersion.asStateFlow()
+
+    /** One-shot version string queued when Vera launches right after finishing an in-app update. */
+    private val _justUpdatedVersion = MutableStateFlow<String?>(null)
+    val justUpdatedVersion: StateFlow<String?> = _justUpdatedVersion.asStateFlow()
+
+    fun setAvailableVersion(version: String?) {
+        _availableVersion.value = version?.takeIf { it.isNotBlank() }
+    }
+
+    fun setJustUpdated(version: String) {
+        if (version.isNotBlank()) _justUpdatedVersion.value = version
+    }
+
+    fun consumeJustUpdated(): String? {
+        val v = _justUpdatedVersion.value ?: return null
+        _justUpdatedVersion.value = null
+        return v
+    }
 
     fun show(
         currentVersion: String,
@@ -174,6 +205,12 @@ object VeraUpdatePrompt {
 
     fun clear() {
         _offer.value = null
+    }
+
+    internal fun clearAllForTest() {
+        _offer.value = null
+        _availableVersion.value = null
+        _justUpdatedVersion.value = null
     }
 }
 
@@ -272,7 +309,13 @@ internal fun shouldShowUpdateSheet(
     playbackCurtainShowing: Boolean,
     launchIntroHolding: Boolean,
     activityFinishing: Boolean,
-): Boolean = offer != null && offer.visible && !playbackCurtainShowing && !launchIntroHolding && !activityFinishing
+    profilePickerWaiting: Boolean = false,
+): Boolean = offer != null &&
+    offer.visible &&
+    !playbackCurtainShowing &&
+    !launchIntroHolding &&
+    !profilePickerWaiting &&
+    !activityFinishing
 
 private const val INSTALL_CANCEL_GRACE_MS = 6_000L
 
@@ -297,16 +340,54 @@ private fun formatInlineBold(text: String): AnnotatedString = buildAnnotatedStri
     }
 }
 
+/** Small neutral indicator dot shared by the floating Profile tab circle and landscape TabRail. */
+@Composable
+internal fun VeraUpdateBadgeDot(modifier: Modifier = Modifier, size: Dp = 10.dp) {
+    Box(
+        modifier
+            .size(size)
+            .background(VeraTokens.ObsidianGround, CircleShape)
+            .padding(1.5.dp)
+            .background(VeraTokens.Ivory, CircleShape),
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VeraUpdateHost() {
     val offer by VeraUpdatePrompt.offer.collectAsState()
+    val justUpdated by VeraUpdatePrompt.justUpdatedVersion.collectAsState()
     val startingText by VeraStarting.text.collectAsState()
     val introHolding = VeraLaunchIntro.holdsPicker
+    val pickerShowing = VeraLaunchIntro.pickerShowing
     val activity = LocalContext.current as? MainActivity ?: return
-    if (!shouldShowUpdateSheet(offer, startingText != null, introHolding, activity.isFinishing)) return
+    val askUpdateNotif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // Download proceeds whether the viewer allows or declines the post-update notification.
+        Updates.startDownload(activity)
+    }
+    LaunchedEffect(justUpdated, introHolding, pickerShowing) {
+        if (justUpdated != null && !introHolding && !pickerShowing) {
+            VeraUpdatePrompt.consumeJustUpdated()?.let { version ->
+                VeraNotice.say(activity, "Updated to Vera $version")
+            }
+        }
+    }
+    if (!shouldShowUpdateSheet(offer, startingText != null, introHolding, activity.isFinishing, pickerShowing)) return
     val shown = offer ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    fun startUpdate() {
+        val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !Phone.hasPostNotificationsPermission(activity) &&
+            !prefs.getBoolean("veraAskedUpdateNotif", false)
+        ) {
+            prefs.edit().putBoolean("veraAskedUpdateNotif", true).apply()
+            askUpdateNotif.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        Updates.startDownload(activity)
+    }
 
     ModalBottomSheet(
         onDismissRequest = { VeraUpdatePrompt.dismiss() },
@@ -317,7 +398,7 @@ fun VeraUpdateHost() {
     ) {
         VeraUpdateSheetContent(
             offer = shown,
-            onUpdate = { Updates.startDownload(activity) },
+            onUpdate = { startUpdate() },
             onOpenSettings = { Updates.openInstallPermissionSettings(activity) },
             onOpenReleasePage = { url ->
                 tryOpenReleasePage(url) { allowed ->
@@ -824,13 +905,19 @@ private fun UpdateProgressSection(phase: Updates.Phase, calm: Boolean) {
                 )
             }
             Updates.Phase.Installing -> {
+                val context = LocalContext.current
+                val notifyReady = remember(context, phase) { Phone.canPostUpdateNotifications(context) }
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(barShape),
                     color = VeraTokens.BrandAmber,
                     trackColor = VeraTokens.ButtonRaised,
                 )
                 Text(
-                    "Vera will close to finish updating. Open it again after that.",
+                    if (notifyReady) {
+                        "Vera will close to install the update, then notify you when it's ready to reopen."
+                    } else {
+                        "Vera will close to install the update. Reopen it from your home screen when it finishes."
+                    },
                     color = VeraTokens.TextSecondary,
                     style = MaterialTheme.typography.bodySmall,
                 )

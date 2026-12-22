@@ -36,8 +36,9 @@ object Updates {
     private const val REPO = BuildConfig.UPDATE_REPO
     private const val PLUGIN_URL = "https://github.com/$REPO/releases/latest/download/dxbi.plugin.js"
     private const val RELEASES_URL = "https://api.github.com/repos/$REPO/releases/latest"
-    private const val BETA_RELEASES_URL = "https://api.github.com/repos/$REPO/releases?per_page=30"
+    private const val BETA_RELEASES_URL = "https://api.github.com/repos/$REPO/releases?per_page=100"
     private val BETA_TAG = Regex("""beta-\d+\.\d+\.\d+\.(\d+)""")
+    internal const val MAX_BETA_RELEASE_PAGES = 2
     private const val LATEST_PAGE = "https://github.com/$REPO/releases/latest"
     // A debug build runs the plugin it was built with: a released one fetched over it would hide the work being tested
     private val ENABLED = BuildConfig.SELF_UPDATE
@@ -70,7 +71,12 @@ object Updates {
     // (assets/vera-update-token, added when the release is signed). Only GitHub's API gets it: GitHub
     // sends the file itself from another host, and OkHttp drops the token when it follows it there.
     private const val VERA_CHECK_MS = 24 * 60 * 60 * 1000L
-    private const val BETA_CHECK_MS = 15 * 60 * 1000L
+    private const val BETA_COLD_CHECK_MS = 2 * 60 * 1000L
+    private const val BETA_CHECK_MS = 5 * 60 * 1000L
+    private const val PREF_AVAILABLE_VERSION = "veraAvailableVersion"
+    private const val PREF_PENDING_SESSION_ID = "veraPendingSessionId"
+    private const val PREF_PENDING_TARGET_VERSION = "veraPendingTargetVersion"
+    private const val PREF_PENDING_RELAUNCH_DONE = "veraPendingRelaunchDone"
     private const val VERA_PRIVATE = false
     // Separate from VERA_PRIVATE so public app updates never turn on remote dxbi.plugin.js self-updates.
     private const val PLUGIN_SELF_UPDATE = false
@@ -288,6 +294,200 @@ object Updates {
         } catch (_: Exception) { /* offline: try again next launch */ }
     }
 
+    internal fun autoCheckCooldownMs(isBeta: Boolean, isColdStart: Boolean): Long =
+        if (isBeta) (if (isColdStart) BETA_COLD_CHECK_MS else BETA_CHECK_MS) else VERA_CHECK_MS
+
+    /** Matches `vera/proofs/UpdateSheetSpec.lean` (`shouldAutoCheck`). */
+    internal fun shouldRunAutoCheck(
+        nowMs: Long,
+        lastPersistedMs: Long,
+        isBeta: Boolean,
+        isColdStart: Boolean,
+    ): Boolean {
+        if (lastPersistedMs <= 0L || nowMs < lastPersistedMs) return true
+        return (nowMs - lastPersistedMs) >= autoCheckCooldownMs(isBeta, isColdStart)
+    }
+
+    /** Matches `vera/proofs/UpdateSheetSpec.lean` (`effectiveLastCheck`). */
+    internal fun effectiveLastCheckMs(nowMs: Long, lastPersistedMs: Long, ran: Boolean): Long =
+        if (ran) nowMs else lastPersistedMs
+
+    /** Matches `vera/proofs/UpdateSheetSpec.lean` (`showUpdateBadge`). */
+    internal fun showUpdateBadge(availableNewer: Boolean, skipped: Boolean): Boolean =
+        availableNewer && !skipped
+
+    internal data class PersistedUpdate(
+        val pendingSessionId: Int? = null,
+        val targetVersion: String? = null,
+        val relaunchDone: Boolean = false,
+    ) {
+        val hasPendingTarget: Boolean get() = !targetVersion.isNullOrBlank()
+    }
+
+    internal sealed class PostUpdateEvent {
+        data class Commit(val sessionId: Int?, val targetVersion: String) : PostUpdateEvent()
+        data class ReceiveSuccess(val sessionId: Int) : PostUpdateEvent()
+        data class ReceiveFailureOrAbort(val sessionId: Int) : PostUpdateEvent()
+        data object ReceivePackageReplaced : PostUpdateEvent()
+        data class AppLaunched(val versionMatches: Boolean, val sessionStillAlive: Boolean) : PostUpdateEvent()
+    }
+
+    internal data class PostUpdateResult(
+        val state: PersistedUpdate,
+        val triggerRelaunchAndNotify: Boolean = false,
+        val cancelNotifyAndShowUpdated: Boolean = false,
+    )
+
+    /** Pure post-update handoff across process death; matches `vera/proofs/UpdateInstallSpec.lean` (`postUpdateStep`). */
+    internal fun postUpdateStep(p: PersistedUpdate, e: PostUpdateEvent): PostUpdateResult = when (e) {
+        is PostUpdateEvent.Commit ->
+            PostUpdateResult(PersistedUpdate(e.sessionId, e.targetVersion, relaunchDone = false))
+        is PostUpdateEvent.ReceiveSuccess ->
+            if (p.pendingSessionId != null && p.pendingSessionId == e.sessionId && !p.relaunchDone) {
+                PostUpdateResult(
+                    state = p.copy(pendingSessionId = null, relaunchDone = true),
+                    triggerRelaunchAndNotify = true,
+                )
+            } else {
+                PostUpdateResult(p)
+            }
+        is PostUpdateEvent.ReceiveFailureOrAbort ->
+            if (p.pendingSessionId != null && p.pendingSessionId == e.sessionId) {
+                PostUpdateResult(PersistedUpdate())
+            } else {
+                PostUpdateResult(p)
+            }
+        PostUpdateEvent.ReceivePackageReplaced ->
+            if (p.hasPendingTarget && !p.relaunchDone) {
+                PostUpdateResult(
+                    state = p.copy(pendingSessionId = null, relaunchDone = true),
+                    triggerRelaunchAndNotify = true,
+                )
+            } else {
+                PostUpdateResult(p)
+            }
+        is PostUpdateEvent.AppLaunched ->
+            if (p.hasPendingTarget && e.versionMatches) {
+                PostUpdateResult(
+                    state = PersistedUpdate(),
+                    cancelNotifyAndShowUpdated = true,
+                )
+            } else if (p.hasPendingTarget && !e.sessionStillAlive) {
+                PostUpdateResult(PersistedUpdate())
+            } else {
+                PostUpdateResult(p)
+            }
+    }
+
+    private val postUpdateLock = Any()
+
+    private fun readPersistedUpdate(context: Context): PersistedUpdate {
+        val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        val rawSid = prefs.getInt(PREF_PENDING_SESSION_ID, -1)
+        val target = prefs.getString(PREF_PENDING_TARGET_VERSION, null)?.takeIf { it.isNotBlank() }
+        val relaunchDone = prefs.getBoolean(PREF_PENDING_RELAUNCH_DONE, false)
+        return PersistedUpdate(
+            pendingSessionId = rawSid.takeIf { it >= 0 },
+            targetVersion = target,
+            relaunchDone = relaunchDone,
+        )
+    }
+
+    private fun writePersistedUpdate(context: Context, state: PersistedUpdate, synchronous: Boolean) {
+        val editor = context.getSharedPreferences("updates", Context.MODE_PRIVATE).edit()
+        if (state.pendingSessionId != null) editor.putInt(PREF_PENDING_SESSION_ID, state.pendingSessionId)
+        else editor.remove(PREF_PENDING_SESSION_ID)
+        if (!state.targetVersion.isNullOrBlank()) editor.putString(PREF_PENDING_TARGET_VERSION, state.targetVersion)
+        else editor.remove(PREF_PENDING_TARGET_VERSION)
+        if (state.relaunchDone) editor.putBoolean(PREF_PENDING_RELAUNCH_DONE, true)
+        else editor.remove(PREF_PENDING_RELAUNCH_DONE)
+        if (synchronous) editor.commit() else editor.apply()
+    }
+
+    internal fun recordPendingUpdate(context: Context, sessionId: Int?, targetVersion: String) {
+        synchronized(postUpdateLock) {
+            val res = postUpdateStep(readPersistedUpdate(context), PostUpdateEvent.Commit(sessionId, targetVersion))
+            // Synchronous commit: Android may kill this process immediately after session.commit().
+            writePersistedUpdate(context, res.state, synchronous = true)
+        }
+    }
+
+    internal fun clearPendingUpdate(context: Context) {
+        synchronized(postUpdateLock) {
+            writePersistedUpdate(context, PersistedUpdate(), synchronous = false)
+        }
+    }
+
+    private fun handlePostUpdateBroadcast(context: Context, event: PostUpdateEvent) {
+        val targetToNotify: String? = synchronized(postUpdateLock) {
+            val cur = readPersistedUpdate(context)
+            val res = postUpdateStep(cur, event)
+            if (res.state != cur) {
+                writePersistedUpdate(context, res.state, synchronous = res.triggerRelaunchAndNotify)
+            }
+            if (res.triggerRelaunchAndNotify) cur.targetVersion ?: BuildConfigVersion.name(context) else null
+        }
+        if (targetToNotify != null) {
+            Phone.onUpdateInstalledRelaunch(context, targetToNotify)
+        }
+    }
+
+    internal fun onInstallSuccessBroadcast(context: Context, sessionId: Int) =
+        handlePostUpdateBroadcast(context, PostUpdateEvent.ReceiveSuccess(sessionId))
+
+    internal fun onInstallFailureOrAbortBroadcast(context: Context, sessionId: Int) =
+        handlePostUpdateBroadcast(context, PostUpdateEvent.ReceiveFailureOrAbort(sessionId))
+
+    internal fun onPackageReplaced(context: Context) =
+        handlePostUpdateBroadcast(context, PostUpdateEvent.ReceivePackageReplaced)
+
+    /** Called once from MainActivity.onCreate before checkApp: confirms a completed update and hydrates the Profile badge. */
+    fun onAppStarted(activity: MainActivity) {
+        val current = BuildConfigVersion.name(activity)
+        val completed = synchronized(postUpdateLock) {
+            val cur = readPersistedUpdate(activity)
+            val target = cur.targetVersion
+            val matches = target != null && !isNewer(target, current)
+            val sessionStillAlive = cur.pendingSessionId != null && Phone.isInstallSessionAlive(activity, cur.pendingSessionId)
+            val res = postUpdateStep(cur, PostUpdateEvent.AppLaunched(versionMatches = matches, sessionStillAlive = sessionStillAlive))
+            if (res.state != cur) {
+                writePersistedUpdate(activity, res.state, synchronous = false)
+            }
+            res.cancelNotifyAndShowUpdated
+        }
+        if (completed) {
+            Phone.cancelUpdatedNotification(activity)
+            activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
+                .edit()
+                .remove(PREF_AVAILABLE_VERSION)
+                .apply()
+            Phone.setAvailableUpdate(null)
+            thread(name = "vera-update-cleanup") {
+                runCatching { File(activity.cacheDir, "updates").deleteRecursively() }
+            }
+            Phone.showJustUpdated(activity, current)
+        } else {
+            Phone.cancelUpdatedNotification(activity)
+            refreshAvailableBadge(activity)
+        }
+    }
+
+    internal fun refreshAvailableBadge(context: Context) {
+        val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        val saved = prefs.getString(PREF_AVAILABLE_VERSION, null)?.takeIf { it.isNotBlank() }
+        val current = BuildConfigVersion.name(context)
+        val newer = saved != null && isNewer(saved, current)
+        val skipped = saved != null && prefs.getString("skipped", null) == saved
+        if (showUpdateBadge(newer, skipped)) {
+            Phone.setAvailableUpdate(saved)
+        } else {
+            if (!newer && saved != null) {
+                prefs.edit().remove(PREF_AVAILABLE_VERSION).apply()
+            }
+            Phone.setAvailableUpdate(null)
+        }
+    }
+
     /** A TV app is rarely closed: it comes back from Home for days, so look again when it does */
     fun onResume(activity: MainActivity) {
         reconcileInstallOnResume(activity)
@@ -485,6 +685,7 @@ object Updates {
         if (cur is InstallState.SessionActive && cur.sessionId == sessionId) {
             installTracker.reset()
         }
+        clearPendingUpdate(context)
         Phone.abandonInstallSession(context, sessionId)
     }
 
@@ -499,8 +700,7 @@ object Updates {
         val res = installTracker.step(
             InstallEvent.BroadcastPendingUserAction(sessionId, inForeground, launchSucceeded),
         )
-        res.abandonSession?.let { Phone.abandonInstallSession(context, it) }
-        applyInstallPhaseEffect(res.phase)
+        applyInstallStep(context, res)
         return true
     }
 
@@ -510,21 +710,30 @@ object Updates {
         status: Int,
         statusMessage: String?,
     ): Boolean {
+        if (status == android.content.pm.PackageInstaller.STATUS_SUCCESS) {
+            val cur = installTracker.state
+            if (cur is InstallState.SessionActive && cur.sessionId == sessionId) {
+                installTracker.step(InstallEvent.BroadcastSuccess(sessionId))
+            }
+            onInstallSuccessBroadcast(context, sessionId)
+            return true
+        }
         val before = installTracker.state
-        if (before !is InstallState.SessionActive || before.sessionId != sessionId) return false
+        if (before !is InstallState.SessionActive || before.sessionId != sessionId) {
+            // Process may have died while the installer prompt was up; clear any matching persisted pending update.
+            onInstallFailureOrAbortBroadcast(context, sessionId)
+            return false
+        }
         val event = when (status) {
-            android.content.pm.PackageInstaller.STATUS_SUCCESS -> InstallEvent.BroadcastSuccess(sessionId)
             android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED -> InstallEvent.BroadcastAborted(sessionId)
             else -> InstallEvent.BroadcastFailed(sessionId)
         }
         val res = installTracker.step(event)
-        if (status != android.content.pm.PackageInstaller.STATUS_SUCCESS &&
-            status != android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED
-        ) {
+        if (status != android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED) {
             logWarn("PackageInstaller status=$status msg=${statusMessage ?: "(none)"}")
             VeraCrashLog.record(context, "update", "install", installStatusTag(status), status)
         }
-        applyInstallPhaseEffect(res.phase, status = status, statusMessage = statusMessage)
+        applyInstallStep(context, res, status = status, statusMessage = statusMessage)
         return true
     }
 
@@ -538,7 +747,7 @@ object Updates {
             InstallState.Idle -> return
             InstallState.ExternalView -> {
                 val res = installTracker.step(InstallEvent.OnResume(sessionExists = false, deferredLaunchSucceeded = true))
-                applyInstallPhaseEffect(res.phase)
+                applyInstallStep(activity, res)
             }
             is InstallState.SessionActive -> {
                 val alive = Phone.isInstallSessionAlive(activity, cur.sessionId)
@@ -548,11 +757,10 @@ object Updates {
                     true
                 }
                 val res = installTracker.step(InstallEvent.OnResume(sessionExists = alive, deferredLaunchSucceeded = deferredOk))
-                res.abandonSession?.let { Phone.abandonInstallSession(activity, it) }
                 if (res.state is InstallState.SessionActive && res.state.resumedWhileAlive) {
                     Phone.setInstallResumed(true)
                 }
-                applyInstallPhaseEffect(res.phase)
+                applyInstallStep(activity, res)
             }
         }
     }
@@ -561,14 +769,25 @@ object Updates {
         val cur = installTracker.state as? InstallState.SessionActive ?: return
         if (!Phone.isInstallSessionAlive(context, cur.sessionId)) {
             val res = installTracker.step(InstallEvent.OnResume(sessionExists = false, deferredLaunchSucceeded = true))
-            applyInstallPhaseEffect(res.phase)
+            applyInstallStep(context, res)
         }
     }
 
     internal fun cancelInstall(activity: MainActivity) {
         val res = installTracker.step(InstallEvent.UserCancel)
-        res.abandonSession?.let { Phone.abandonInstallSession(activity, it) }
-        applyInstallPhaseEffect(res.phase)
+        applyInstallStep(activity, res)
+    }
+
+    /** Shared exit point for non-success [UpdateInstallMachine] steps: abandons sessions, clears persisted pending state on Idle, and updates UI phase. (STATUS_SUCCESS intentionally skips clearing persisted state so the post-update receiver and next launch can notify and confirm.) */
+    private fun applyInstallStep(
+        context: Context,
+        res: InstallStepResult,
+        status: Int? = null,
+        statusMessage: String? = null,
+    ) {
+        if (res.state == InstallState.Idle) clearPendingUpdate(context)
+        res.abandonSession?.let { Phone.abandonInstallSession(context, it) }
+        applyInstallPhaseEffect(res.phase, status = status, statusMessage = statusMessage)
     }
 
     private fun applyInstallPhaseEffect(
@@ -660,28 +879,7 @@ object Updates {
             return null
         }
         if (BuildConfig.IS_BETA) {
-            val list = org.json.JSONArray(get(BETA_RELEASES_URL, client) ?: return null)
-            // (runs on different branches can publish out of order: highest build with an uploaded APK wins)
-            val best = (0 until list.length()).asSequence().mapNotNull { i ->
-                val r = list.getJSONObject(i)
-                val build = BETA_TAG.matchEntire(r.optString("tag_name"))?.groupValues?.get(1)?.toIntOrNull()
-                if (build == null || !r.optBoolean("prerelease") || r.optBoolean("draft")) return@mapNotNull null
-                val version = sanitizeVersion(r.optString("tag_name").removePrefix("beta-")) ?: return@mapNotNull null
-                val assets = r.optJSONArray("assets") ?: return@mapNotNull null
-                val asset = pickAsset(assets) ?: return@mapNotNull null
-                val assetUrl = asset.optString("url").takeIf { isAllowedUpdateUrl(it) } ?: return@mapNotNull null
-                val latest = Latest(
-                    version = version,
-                    url = assetUrl,
-                    size = asset.optLong("size", -1),
-                    assetName = asset.optString("name").ifEmpty { null },
-                    sha256SumsUrl = findSha256SumsUrl(assets),
-                    notes = releaseNotesFor(r.optString("body"), device),
-                    releasePageUrl = r.optString("html_url").takeIf { isAllowedUpdateUrl(it) },
-                )
-                build to latest
-            }.maxByOrNull { it.first } ?: return null
-            return best.second
+            return fromBetaApi(client, device)
         }
         val release = JSONObject(get(RELEASES_URL, client) ?: return null)
         val version = sanitizeVersion(release.optString("tag_name").removePrefix("v")) ?: return null
@@ -698,6 +896,46 @@ object Updates {
             notes = releaseNotesFor(release.optString("body"), device),
             releasePageUrl = release.optString("html_url").takeIf { isAllowedUpdateUrl(it) },
         )
+    }
+
+    /**
+     * Scans GitHub's releases pages (up to [MAX_BETA_RELEASE_PAGES] pages of 100) because GitHub
+     * orders non-prereleases ahead of prereleases; highest beta build with an uploaded APK wins.
+     */
+    internal fun fromBetaApi(
+        client: OkHttpClient = http,
+        device: NotesDevice = notesDevice(),
+        baseName: String = APK_ASSET,
+        supportedAbis: Array<String>? = Build.SUPPORTED_ABIS,
+    ): Latest? {
+        var best: Pair<Int, Latest>? = null
+        for (page in 1..MAX_BETA_RELEASE_PAGES) {
+            val url = if (page == 1) BETA_RELEASES_URL else "$BETA_RELEASES_URL&page=$page"
+            val body = get(url, client) ?: return best?.second
+            val list = org.json.JSONArray(body)
+            for (i in 0 until list.length()) {
+                val r = list.optJSONObject(i) ?: continue
+                val build = BETA_TAG.matchEntire(r.optString("tag_name"))?.groupValues?.get(1)?.toIntOrNull()
+                if (build == null || !r.optBoolean("prerelease") || r.optBoolean("draft")) continue
+                val version = sanitizeVersion(r.optString("tag_name").removePrefix("beta-")) ?: continue
+                val assets = r.optJSONArray("assets") ?: continue
+                val asset = pickAsset(assets, baseName, supportedAbis) ?: continue
+                val assetUrl = asset.optString("url").takeIf { isAllowedUpdateUrl(it) } ?: continue
+                val candidate = Latest(
+                    version = version,
+                    url = assetUrl,
+                    size = asset.optLong("size", -1),
+                    assetName = asset.optString("name").ifEmpty { null },
+                    sha256SumsUrl = findSha256SumsUrl(assets),
+                    notes = releaseNotesFor(r.optString("body"), device),
+                    releasePageUrl = r.optString("html_url").takeIf { isAllowedUpdateUrl(it) },
+                )
+                if (best == null || build > best.first) best = build to candidate
+            }
+            val lastIsPrerelease = list.length() == 100 && list.optJSONObject(99)?.optBoolean("prerelease") == true
+            if ((best != null && !lastIsPrerelease) || list.length() < 100) break
+        }
+        return best?.second
     }
 
     /** GitHub's API allows few checks per home connection. The releases page has no such limit: it redirects to the latest tag */
@@ -768,22 +1006,37 @@ object Updates {
             }
         }
         if (!ENABLED) { veraSay("This build doesn't update itself."); return }
-        lastCheck = System.currentTimeMillis()
         val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
-        // Vera: looks for a new release at most once a day (every 15 minutes on Vera Beta); a failed look tries next start
-        val since = System.currentTimeMillis() - prefs.getLong("veraLastCheck", 0L)
-        val checkMs = if (BuildConfig.IS_BETA) BETA_CHECK_MS else VERA_CHECK_MS
-        if (!asked() && since in 0 until checkMs) return
+        val now = System.currentTimeMillis()
+        val isColdStart = lastCheck == 0L
+        val lastPersisted = prefs.getLong("veraLastCheck", 0L)
+        // Vera: looks for a new release at most once a day (2 min on beta cold start, 5 min on beta resume); a failed look tries next start
+        if (!asked() && !shouldRunAutoCheck(now, lastPersisted, BuildConfig.IS_BETA, isColdStart)) {
+            lastCheck = effectiveLastCheckMs(now, lastPersisted, ran = false)
+            refreshAvailableBadge(activity)
+            return
+        }
+        lastCheck = effectiveLastCheckMs(now, lastPersisted, ran = true)
         veraSay("Looking for an update…")
         if (veraToken == null) veraToken = readToken(activity)
         try {
-            val found = try { fromApi() } catch (e: Exception) { synchronized(veraLock) { lastApiError = e.javaClass.simpleName }; null } ?: fromPage()
-                ?: run { VeraCrashLog.record(activity, "update", "noRelease", lastApiError, lastApiCode); veraSay("Couldn't check for updates right now. Try again in a moment."); return }
-            prefs.edit().putLong("veraLastCheck", System.currentTimeMillis()).apply()
-            val latest = found.version
             val current = BuildConfigVersion.name(activity)
-            if (!isNewer(latest, current)) { veraSay("You have the latest: Vera $current"); return }
-            if (!asked() && prefs.getString("skipped", null) == latest) return
+            val cachedOffer = offeredRelease?.takeIf { isNewer(it.version, current) }
+            val live = try { fromApi() } catch (e: Exception) { synchronized(veraLock) { lastApiError = e.javaClass.simpleName }; null } ?: fromPage()
+            if (live != null) prefs.edit().putLong("veraLastCheck", System.currentTimeMillis()).apply()
+            val found = live ?: (if (asked()) cachedOffer else null)
+                ?: run { VeraCrashLog.record(activity, "update", "noRelease", lastApiError, lastApiCode); veraSay("Couldn't check for updates right now. Try again in a moment."); return }
+            val latest = found.version
+            if (!isNewer(latest, current)) {
+                prefs.edit().remove(PREF_AVAILABLE_VERSION).apply()
+                Phone.setAvailableUpdate(null)
+                veraSay("You have the latest: Vera $current")
+                return
+            }
+            prefs.edit().putString(PREF_AVAILABLE_VERSION, latest).apply()
+            val isSkipped = prefs.getString("skipped", null) == latest
+            Phone.setAvailableUpdate(if (showUpdateBadge(availableNewer = true, skipped = isSkipped)) latest else null)
+            if (!asked() && isSkipped) return
             if (!asked() && veraOffered == latest) return
             activity.runOnUiThread {
                 if (activity.isFinishing || offering || (!asked() && veraOffered == latest)) return@runOnUiThread
@@ -845,6 +1098,7 @@ object Updates {
             .edit()
             .putString("skipped", version)
             .apply()
+        Phone.setAvailableUpdate(null)
         if (!downloading.get()) offering = false
         Phone.updateNotice(activity, "Skipped Vera $version")
     }
@@ -945,7 +1199,7 @@ object Updates {
                 if (fromPhoneSheet) Phone.updatePhase(Phase.Installing)
                 // Release before handing off to Android's installer so a synchronous failure or cancel can retry immediately.
                 releaseDownloadGuard()
-                install(activity, apk, fromPhoneSheet)
+                install(activity, apk, safeVersion, fromPhoneSheet)
             } catch (e: Exception) {
                 releaseDownloadGuard()
                 logWarn("Update download failed: ${e.message ?: e.javaClass.simpleName}")
@@ -1074,13 +1328,15 @@ object Updates {
     }
 
     /** Hands the downloaded update to Android's installer (the phone app installs it itself where it can: its Phone.install) */
-    private fun install(activity: MainActivity, apk: File, fromPhoneSheet: Boolean = false) {
-        if (Phone.install(activity, apk)) return
+    private fun install(activity: MainActivity, apk: File, targetVersion: String, fromPhoneSheet: Boolean = false) {
+        if (Phone.install(activity, apk, targetVersion)) return
+        recordPendingUpdate(activity, sessionId = null, targetVersion = targetVersion)
         if (fromPhoneSheet) installTracker.step(InstallEvent.BeginExternal)
         val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.updates", apk)
         activity.runOnUiThread {
             if (activity.isFinishing) {
                 if (installTracker.state is InstallState.ExternalView) installTracker.reset()
+                clearPendingUpdate(activity)
                 return@runOnUiThread
             }
             try {
@@ -1089,6 +1345,7 @@ object Updates {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (e: Exception) {
                 if (installTracker.state is InstallState.ExternalView) installTracker.reset()
+                clearPendingUpdate(activity)
                 logWarn("Failed to open Android app installer: ${e.javaClass.simpleName}")
                 VeraCrashLog.record(activity, "update", "installOpen", e.javaClass.simpleName)
                 if (fromPhoneSheet) {

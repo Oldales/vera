@@ -22,7 +22,7 @@ class VeraUpdateSheetTest {
 
     @After
     fun tearDown() {
-        VeraUpdatePrompt.clear()
+        VeraUpdatePrompt.clearAllForTest()
         Updates.installTracker.reset()
     }
 
@@ -98,6 +98,7 @@ class VeraUpdateSheetTest {
         assertFalse(shouldShowUpdateSheet(visible, playbackCurtainShowing = true, launchIntroHolding = false, activityFinishing = false))
         assertFalse(shouldShowUpdateSheet(visible, playbackCurtainShowing = false, launchIntroHolding = true, activityFinishing = false))
         assertFalse(shouldShowUpdateSheet(visible, playbackCurtainShowing = false, launchIntroHolding = false, activityFinishing = true))
+        assertFalse(shouldShowUpdateSheet(visible, playbackCurtainShowing = false, launchIntroHolding = false, activityFinishing = false, profilePickerWaiting = true))
     }
 
     @Test
@@ -444,5 +445,175 @@ class VeraUpdateSheetTest {
         // Now dismissing clears the offer cleanly
         VeraUpdatePrompt.dismiss()
         assertNull(VeraUpdatePrompt.offer.value)
+    }
+
+    @Test
+    fun autoCheckCooldownAndEffectiveTimestampMatchLeanSpec() {
+        val t0 = 1_700_000_000_000L
+        // First check or clock rollback always runs
+        assertTrue(Updates.shouldRunAutoCheck(t0, 0L, isBeta = true, isColdStart = true))
+        assertTrue(Updates.shouldRunAutoCheck(t0 - 1_000L, t0, isBeta = true, isColdStart = false))
+        assertTrue(Updates.shouldRunAutoCheck(t0 - 1_000L, t0, isBeta = false, isColdStart = false))
+
+        // Beta cold start checks after 2 min; warm resume waits 5 min
+        assertFalse(Updates.shouldRunAutoCheck(t0 + 119_000L, t0, isBeta = true, isColdStart = true))
+        assertTrue(Updates.shouldRunAutoCheck(t0 + 120_000L, t0, isBeta = true, isColdStart = true))
+        assertFalse(Updates.shouldRunAutoCheck(t0 + 120_000L, t0, isBeta = true, isColdStart = false))
+        assertTrue(Updates.shouldRunAutoCheck(t0 + 300_000L, t0, isBeta = true, isColdStart = false))
+
+        // Release waits 24 h
+        assertFalse(Updates.shouldRunAutoCheck(t0 + 120_000L, t0, isBeta = false, isColdStart = true))
+        assertTrue(Updates.shouldRunAutoCheck(t0 + 86_400_000L, t0, isBeta = false, isColdStart = true))
+
+        // Skipped check preserves persisted timestamp so onResume does not wait an extra window
+        assertEquals(t0, Updates.effectiveLastCheckMs(t0 + 30_000L, t0, ran = false))
+        assertEquals(t0 + 120_000L, Updates.effectiveLastCheckMs(t0 + 120_000L, t0, ran = true))
+
+        // Badge visibility
+        assertTrue(Updates.showUpdateBadge(availableNewer = true, skipped = false))
+        assertFalse(Updates.showUpdateBadge(availableNewer = true, skipped = true))
+        assertFalse(Updates.showUpdateBadge(availableNewer = false, skipped = false))
+    }
+
+    @Test
+    fun postUpdateHandoffRelaunchesOnceAcrossProcessDeathAndConfirmsOnce() {
+        val committed = Updates.postUpdateStep(
+            Updates.PersistedUpdate(),
+            Updates.PostUpdateEvent.Commit(sessionId = 77, targetVersion = "2.38.622.303"),
+        ).state
+
+        // Wrong session id is ignored
+        val stale = Updates.postUpdateStep(committed, Updates.PostUpdateEvent.ReceiveSuccess(sessionId = 99))
+        assertFalse(stale.triggerRelaunchAndNotify)
+        assertEquals(committed, stale.state)
+
+        // STATUS_SUCCESS triggers relaunch once, then MY_PACKAGE_REPLACED does not double-fire
+        val afterSuccess = Updates.postUpdateStep(committed, Updates.PostUpdateEvent.ReceiveSuccess(sessionId = 77))
+        assertTrue(afterSuccess.triggerRelaunchAndNotify)
+        assertTrue(afterSuccess.state.relaunchDone)
+        val afterReplaced = Updates.postUpdateStep(afterSuccess.state, Updates.PostUpdateEvent.ReceivePackageReplaced)
+        assertFalse(afterReplaced.triggerRelaunchAndNotify)
+
+        // Reverse order (MY_PACKAGE_REPLACED first, then STATUS_SUCCESS) also relaunches at most once
+        val revFirst = Updates.postUpdateStep(committed, Updates.PostUpdateEvent.ReceivePackageReplaced)
+        assertTrue(revFirst.triggerRelaunchAndNotify)
+        val revSecond = Updates.postUpdateStep(revFirst.state, Updates.PostUpdateEvent.ReceiveSuccess(sessionId = 77))
+        assertFalse(revSecond.triggerRelaunchAndNotify)
+
+        // Launching on the older version while the session is still alive keeps persisted state
+        val stillInstalling = Updates.postUpdateStep(
+            committed,
+            Updates.PostUpdateEvent.AppLaunched(versionMatches = false, sessionStillAlive = true),
+        )
+        assertFalse(stillInstalling.cancelNotifyAndShowUpdated)
+        assertEquals(committed, stillInstalling.state)
+
+        // Launching on the older version after the session died clears stale state so future manual installs don't fire
+        val oldDeadSession = Updates.postUpdateStep(
+            committed,
+            Updates.PostUpdateEvent.AppLaunched(versionMatches = false, sessionStillAlive = false),
+        )
+        assertFalse(oldDeadSession.cancelNotifyAndShowUpdated)
+        assertFalse(oldDeadSession.state.hasPendingTarget)
+        assertFalse(Updates.postUpdateStep(oldDeadSession.state, Updates.PostUpdateEvent.ReceivePackageReplaced).triggerRelaunchAndNotify)
+
+        // Failure/abort broadcast arriving in a fresh process clears matching persisted state
+        val afterAbort = Updates.postUpdateStep(committed, Updates.PostUpdateEvent.ReceiveFailureOrAbort(sessionId = 77))
+        assertFalse(afterAbort.state.hasPendingTarget)
+        assertFalse(Updates.postUpdateStep(afterAbort.state, Updates.PostUpdateEvent.ReceivePackageReplaced).triggerRelaunchAndNotify)
+
+        // External-installer path (sessionId = null): MY_PACKAGE_REPLACED triggers once, STATUS_SUCCESS never matches, launch confirms once
+        val externalCommitted = Updates.postUpdateStep(
+            Updates.PersistedUpdate(),
+            Updates.PostUpdateEvent.Commit(sessionId = null, targetVersion = "2.38.622.303"),
+        ).state
+        assertFalse(Updates.postUpdateStep(externalCommitted, Updates.PostUpdateEvent.ReceiveSuccess(sessionId = 77)).triggerRelaunchAndNotify)
+        val externalReplaced = Updates.postUpdateStep(externalCommitted, Updates.PostUpdateEvent.ReceivePackageReplaced)
+        assertTrue(externalReplaced.triggerRelaunchAndNotify)
+        val externalLaunched = Updates.postUpdateStep(
+            externalReplaced.state,
+            Updates.PostUpdateEvent.AppLaunched(versionMatches = true, sessionStillAlive = false),
+        )
+        assertTrue(externalLaunched.cancelNotifyAndShowUpdated)
+        assertFalse(externalLaunched.state.hasPendingTarget)
+
+        // Launching on the new version confirms once and clears persisted state
+        val launchedNew = Updates.postUpdateStep(
+            afterSuccess.state,
+            Updates.PostUpdateEvent.AppLaunched(versionMatches = true, sessionStillAlive = false),
+        )
+        assertTrue(launchedNew.cancelNotifyAndShowUpdated)
+        assertFalse(launchedNew.state.hasPendingTarget)
+
+        val secondLaunch = Updates.postUpdateStep(
+            launchedNew.state,
+            Updates.PostUpdateEvent.AppLaunched(versionMatches = true, sessionStillAlive = false),
+        )
+        assertFalse(secondLaunch.cancelNotifyAndShowUpdated)
+    }
+
+    @Test
+    fun fromBetaApiPaginatesPastRegularReleasesToFindPrerelease() {
+        val regularPage1 = (1..100).joinToString(",") { idx ->
+            """{"tag_name":"v2.38.${700 - idx}","prerelease":false,"draft":false,"assets":[]}"""
+        }
+        val page2 = """
+            [
+              {
+                "tag_name": "beta-2.38.622.303",
+                "prerelease": true,
+                "draft": false,
+                "html_url": "https://github.com/Oldales/vera/releases/tag/beta-2.38.622.303",
+                "body": "Vera Beta 2.38.622.303",
+                "assets": [
+                  {
+                    "name": "Vera-Beta-arm64-v8a.apk",
+                    "state": "uploaded",
+                    "size": 34000000,
+                    "url": "https://api.github.com/repos/Oldales/vera/releases/assets/999"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val seenUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                seenUrls += url
+                val payload = if (url.contains("page=2")) page2 else "[$regularPage1]"
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val found = Updates.fromBetaApi(
+            client = client,
+            device = NotesDevice.PHONE,
+            baseName = "Vera-Beta.apk",
+            supportedAbis = arrayOf("arm64-v8a"),
+        )
+        assertNotNull(found)
+        assertEquals("2.38.622.303", found!!.version)
+        assertEquals("Vera-Beta-arm64-v8a.apk", found.assetName)
+        assertEquals(2, seenUrls.size)
+    }
+
+    @Test
+    fun promptAvailableVersionAndOneShotJustUpdatedNoticeWorkCleanly() {
+        assertNull(VeraUpdatePrompt.availableVersion.value)
+        VeraUpdatePrompt.setAvailableVersion("2.38.622.303")
+        assertEquals("2.38.622.303", VeraUpdatePrompt.availableVersion.value)
+        VeraUpdatePrompt.setAvailableVersion(null)
+        assertNull(VeraUpdatePrompt.availableVersion.value)
+
+        VeraUpdatePrompt.setJustUpdated("2.38.622.303")
+        assertEquals("2.38.622.303", VeraUpdatePrompt.consumeJustUpdated())
+        assertNull(VeraUpdatePrompt.consumeJustUpdated())
     }
 }

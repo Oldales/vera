@@ -125,6 +125,7 @@ class VeraBarTab(
     val profile: Boolean,
     val hold: (() -> Unit)? = null,
     val actions: List<Pair<String, () -> Unit>> = emptyList(),
+    val badge: Boolean = false,
 )
 
 /** A spring by Compose's numbers (stiffness, damping ratio; mass 1), stepped by the bar's own frame loop */
@@ -880,7 +881,8 @@ fun VeraBar(
                                 if (picking) return@clearAndSetSemantics
                                 role = Role.Tab
                                 selected = profileOn
-                                contentDescription = if (m != null && m.name.isNotEmpty()) "${tab.label}, ${m.name}" else tab.label
+                                val baseDesc = if (m != null && m.name.isNotEmpty()) "${tab.label}, ${m.name}" else tab.label
+                                contentDescription = if (tab.badge) "$baseDesc, update available" else baseDesc
                                 collectionItemInfo = CollectionItemInfo(0, 1, pill.size, 1)
                                 onClick(label = tab.label) { select(profileIndex); true }
                                 onLongClick(label = "Switch profile") { VeraMe.openWho(); true }
@@ -897,6 +899,15 @@ fun VeraBar(
                         Box(Modifier.graphicsLayer { val k = (1f - .1f * circleLens.value) * pickLook.avatarScale; scaleX = k; scaleY = k; alpha = pickLook.avatar }, contentAlignment = Alignment.Center) {
                             if (m != null) VeraRoundPicture(m.name, m.colour, m.icon, m.image, VeraSize.barPicture)
                             else Icon(if (profileOn) tab.on else tab.off, contentDescription = null, tint = if (profileOn) Color.White else VeraTokens.TextSecondary, modifier = Modifier.size(VeraSize.icon))
+                        }
+                        if (tab.badge && !picking) {
+                            VeraUpdateBadgeDot(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 7.dp, end = 7.dp)
+                                    .graphicsLayer { alpha = pickLook.avatar },
+                                size = 10.dp,
+                            )
                         }
                         // (a switch under way: it waits for Stremio's answer, a moment or, on a slow network, longer)
                         if (busy != null) CircularProgressIndicator(color = Dx.Text, strokeWidth = VeraSize.ring, modifier = Modifier.requiredSize(with(density) { lensH.toDp() }))

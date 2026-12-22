@@ -68,6 +68,10 @@ object VeraLaunchIntro {
     /** Set by VeraStartup: the picker is open (hidden while [holdsPicker]) */
     @Volatile var pickerWaiting = false
 
+    /** Compose-observable mirror of [pickerWaiting] so startup sheets wait until the picker closes. */
+    var pickerShowing by mutableStateOf(false)
+        internal set
+
     // Android 12+: the system splash covers the first frame until the main thread takes it off; the intro's
     // clock starts then, not while it's still hidden (main thread only)
     private var splashUp = false
