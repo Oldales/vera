@@ -2,7 +2,7 @@
 //
 // createDiaryQueue(host, parts). Backed by the store, so it survives a restart.
 //   add(viewer, ids) -> void                      lines to send, by their opaque id. Only what wireLine has an answer for is
-//                                                 handed out: clean lines, and tombstones of lines that were sent
+//                                                 handed out: clean lines, and tombstones that aren't local
 //   addOp({ op, … }) -> void                      the operation as the Worker takes it (contract.js), without v and sentAt:
 //                                                 { op: "deleteAll", viewers, at }, { op: "rekeyViewer", from, to },
 //                                                 { op: "hideViewer" | "restoreViewer", viewer },
@@ -12,8 +12,9 @@
 //   next() -> Promise<{ ops, lines } | null>      operations first, then at most UPLOAD_LINES lines, each under the id it
 //                                                 was made for: the Worker applies the alias, after checking that id's
 //                                                 own Delete all. sentAt is stamped by sync.js, again on every attempt
-//   settle(results) -> Promise<void>              the Worker's per-line answer: accepted leaves, rejected is not sent
-//                                                 again, full stays. A result's viewer is the one the line was sent under
+//   settle(results) -> Promise<void>              the Worker's per-line answer: accepted leaves, unless the row was written
+//                                                 to meanwhile; rejected is not sent again (until: contract.js, rejected);
+//                                                 full stays. A result's viewer is the one the line was sent under
 //                                                 (madeUnder), not always the row's
 //   quotaFull() -> boolean
 //   retryAt() -> number                           backoff after a failed send; 0 when there is none

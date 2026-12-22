@@ -626,8 +626,8 @@ theorem round_trip (now sent t skew : Int) (h : t ≤ now) (hs : now ≤ sent) :
 example : toServer 5000 (5000 - 3600) 100 = 3700 := by decide
 
 /-- A line's own `start` is the recorder's reading: the id and the day come from it, so it is never rewritten. What puts
-    it on another device's clock is kept beside it (`shift`), and `start + shift` is what is sent. With `srv` the start
-    the server gave the line, a device that pulled it can send it to a new server and it starts at `srv` there too. -/
+    it on the sender's clock is kept beside it (`shift`), and `start + shift` is what is sent. With `srv` the start the
+    server gave the line, a device that pulled it can send it to a new server and it starts at `srv` there too. -/
 def shiftFor (srv now here start : Int) : Int := (srv - start) + (here - now)
 
 theorem shifted_start_round_trips (now sent start srv skew : Int) (h : srv ≤ now) (hs : now ≤ sent) :
@@ -639,7 +639,8 @@ theorem shift_keeps_length (start fin sh : Int) : (fin + sh) - (start + sh) = fi
 
 /-- Sending the recorder's reading as it is: a phone whose clock is an hour fast starts a line at 1000 (it reads 4600,
     the server says 1000). A tablet with a right clock sends that 4600 to a new server at 9000, so the line starts an
-    hour late, after a Delete all of 2000 that covered it. With the shift it is 1000 again. -/
+    hour late, after a Delete all of 2000 that covered it. With the shift it is 1000 again. The tablet may be that same
+    phone, its clock put right since: a device's own lines need the shift as well. -/
 example : toServer 9000 9000 4600 = 4600 ∧ ¬ toServer 9000 9000 4600 ≤ 2000 ∧
     toServer 9000 9000 (4600 + shiftFor 1000 5000 5000 4600) = 1000 := by decide
 

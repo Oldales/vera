@@ -111,7 +111,7 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
     for (const [viewer, v] of account.viewers) {
       if (v.state !== "hidden" || time - v.stateAt < NUMBERS.HARD_DELETE_MS) continue;
       for (const [key, line] of account.lines) if (line.viewer === viewer) account.lines.delete(key);
-      record(viewer, { state: "deleted", stateAt: time });
+      record(viewer, { state: "deleted", stateAt: time, emptiedSeq: account.seq + 1 }); // the seq this record gets
     }
 
     const ops = {
@@ -159,7 +159,7 @@ export function createDiaryFake({ now = Date.now, quotaBytes = NUMBERS.QUOTA_BYT
         const from = body.cursor || 0;
         const changes = [
           ...[...account.lines.values()].map((line) => ["lines", line]),
-          ...[...account.viewers.values()].map((v) => ["viewers", { state: null, stateAt: null, deletedAt: null, ...v }]),
+          ...[...account.viewers.values()].map((v) => ["viewers", { state: null, stateAt: null, deletedAt: null, emptiedSeq: null, ...v }]),
           ...[...account.aliases.values()].map((alias) => ["aliases", alias]),
           ...[...account.markers.values()].map((marker) => ["markers", marker]),
         ].filter(([, row]) => row.seq > from).sort(([, a], [, b]) => a.seq - b.seq);

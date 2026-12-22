@@ -22,7 +22,8 @@
      the old id ends where an early one would have. Every line keeps the id it was made under, so it can be sent again,
      to a new server too; Delete all covers the ids it is sent with and no others.
   6. Deleted viewers: hidden first and brought back whole if the deletion is overruled; gone after 30 days hidden on that
-     server, never through an alias; lines for a gone viewer are refused.
+     server, never through an alias; lines for a gone viewer are refused. A device that was away from the hide to the
+     restore drops exactly the lines that went (`emptiedSeq`).
   7. Viewer records and aliases reach every device; a hide for a viewer still in the list ends in a restore.
   8. Import: only this viewer's titles, from this account's (or this Stremio profile's) library copy.
   9. Account switch: one database per account; what was queued or being written is dropped.
@@ -967,6 +968,71 @@ theorem back_after_gone_records (s : Server) (v start : Nat) (hc : s.cut v < sta
   split
   · rename_i h; simp [accepts, h, hc]
   · simp [accepts, hc]
+
+/-! A device that was offline from the hide to the restore only ever pulls "restored", so the state alone never tells it
+that its copies are gone from the server. The record keeps the `seq` of the hard delete (`emptiedSeq`), and the device
+drops the rows of that viewer whose `seq` is at or before it. -/
+
+/-- Every line the server had then is at or before it, whatever `seq` a device holds it with... -/
+theorem emptied_covers_what_went (s : Server) (now : Nat) (h : Settled s) (r : Row) (hr : r ∈ s.rows) :
+    r.seq ≤ (prune s now).seq :=
+  Nat.le_succ_of_le (h.rowSeq r hr)
+
+/-- ...and every line the viewer has got since is after it, moved ones too, so none is dropped by mistake, however many
+    pages the pull takes and in whatever order the record and the lines come. -/
+theorem lines_since_are_spared (s : Server) (now v : Nat) (hd : due s now v = true) (ops : List Op) (r : Row)
+    (hr : r ∈ (ops.foldl step (prune s now)).rows) (hv : r.viewer = v) : (prune s now).seq < r.seq := by
+  have one : ∀ (t : Server) (e : Nat) (o : Op), e ≤ t.seq → (∀ q ∈ t.rows, q.viewer = v → e < q.seq) →
+      e ≤ (step t o).seq ∧ ∀ q ∈ (step t o).rows, q.viewer = v → e < q.seq := by
+    intro t e o he ht
+    cases o with
+    | upload w k st ed =>
+      unfold step upload
+      dsimp only
+      split
+      · refine ⟨Nat.le_succ_of_le he, fun q hq hqv => ?_⟩
+        rcases List.mem_cons.mp hq with rfl | hq
+        · exact Nat.lt_succ_of_le he
+        · exact ht q hq hqv
+      · exact ⟨he, ht⟩
+    | rekey f g =>
+      unfold step rekey
+      dsimp only
+      split
+      · exact ⟨he, ht⟩
+      · refine ⟨Nat.le_succ_of_le he, fun q hq hqv => ?_⟩
+        obtain ⟨p, hp, hpq⟩ := List.mem_map.mp hq
+        by_cases hf : p.viewer = f
+        · simp only [hf, ite_true] at hpq
+          subst hpq
+          exact Nat.lt_succ_of_le he
+        · simp only [hf, ite_false] at hpq
+          subst hpq
+          exact ht p hp hqv
+    | hide w at_ =>
+      unfold step hideViewer
+      dsimp only
+      split
+      · exact ⟨Nat.le_succ_of_le he, ht⟩
+      · exact ⟨he, ht⟩
+    | restore w =>
+      unfold step restoreViewer
+      dsimp only
+      split
+      · exact ⟨he, ht⟩
+      · exact ⟨Nat.le_succ_of_le he, ht⟩
+    | deleteAll vs at_ => exact ⟨he, fun q hq => ht q (List.mem_filter.mp hq).1⟩
+    | prune at_ => exact ⟨Nat.le_succ_of_le he, fun q hq => ht q (List.mem_filter.mp hq).1⟩
+  have all : ∀ (os : List Op) (t : Server) (e : Nat), e ≤ t.seq → (∀ q ∈ t.rows, q.viewer = v → e < q.seq) →
+      ∀ q ∈ (os.foldl step t).rows, q.viewer = v → e < q.seq := by
+    intro os
+    induction os with
+    | nil => exact fun _ _ _ ht => ht
+    | cons o os ih => exact fun t e he ht => ih _ e (one t e o he ht).1 (one t e o he ht).2
+  refine all ops (prune s now) _ (Nat.le_refl _) (fun q hq hqv => ?_) r hr hv
+  have := (List.mem_filter.mp hq).2
+  rw [hqv, hd] at this
+  exact absurd this (by decide)
 
 -- ---------------------------------------------------------------------------
 -- 7. What the server knows about viewers reaches every device

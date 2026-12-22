@@ -335,13 +335,15 @@ CREATE TABLE IF NOT EXISTS diary_accounts (
 
 -- state: 'hidden', 'restored' or 'deleted'. deleted_at: Delete all, lines started at or before it are
 -- refused. Merged ids keep their own row here: a line is checked against the id it was made under, and Delete all
--- names every id it is for
+-- names every id it is for. emptied_seq: the row's seq at the last hard delete. Never cleared, so a device that was away
+-- until after a restore still learns which of its lines went
 CREATE TABLE IF NOT EXISTS diary_viewers (
   account TEXT NOT NULL,
   viewer TEXT NOT NULL,
   state TEXT,
   state_at INTEGER,
   deleted_at INTEGER,
+  emptied_seq INTEGER,
   seq INTEGER NOT NULL,
   PRIMARY KEY (account, viewer)
 ) WITHOUT ROWID;

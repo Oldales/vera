@@ -15,9 +15,10 @@
 //   viewersSeen(ids)       every viewer id present after each `viewers` merge, the first pull included
 //   viewersPurged(ids)     purgeDeleted's `sure` ids, after its early returns
 //   viewersMerged(aliases) { from: to } when profiles merge
-//   endpointChanged()      migrateForEndpoint: forget the cursor, re-hash, then send all of it again: every clean row and
-//                          tombstone held here, pulled ones too, and each id's deletedAt (a deleteAll for that id alone),
-//                          the aliases, which viewers are hidden, and the markers. Deletes and aliases go before lines
+//   endpointChanged()      migrateForEndpoint: forget the cursor, re-hash, then send all of it again: every row held here
+//                          that wireLine has an answer for, pulled ones and tombstones too, each id's deletedAt (a
+//                          deleteAll for that id alone), the aliases, which viewers are hidden, and the markers. Deletes
+//                          and aliases go before lines
 //   syncToggled(on)        Cloud sync switched
 //   accountReady()         after reconcileAccount(): the sweep and the first run may start
 //   reset()                account switch: synchronous

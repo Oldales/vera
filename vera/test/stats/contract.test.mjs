@@ -41,6 +41,8 @@ describe("the diary's line", () => {
     for (const extra of [{ device: "ab12" }, { source: "vera" }, { adult: "clean" }]) {
       assert.equal(contract.validateLine({ ...gone, ...extra }, { upload: true }).reason, REJECT.BAD, "and it says nothing else");
     }
+    assert.equal(contract.validateLine({ ...gone, madeUnder: "old" }).ok, false, "nor which id it was made under");
+    assert.equal(contract.wireLine({ ...LINE, deletedAt: T, madeUnder: "old" }).viewer, "main");
   });
 
   test("an opinion that brought a deleted line back keeps the delete's time", () => {
@@ -83,7 +85,14 @@ describe("the diary's line", () => {
     for (const streamStubs of ["x", ["x"], [null], [{ text: "x".repeat(301) }], [{ text: "x", cut: 1 }], Array.from({ length: 11 }, () => ({ text: "x" }))]) {
       assert.equal(check({ streamStubs }, {}), REJECT.BAD, JSON.stringify(streamStubs));
     }
-    const wire = contract.wireLine({ ...LINE, rawId: "r", classPending: true, streamStubs: [{ text: "s" }], rejected: "x", seq: 1, serverStart: 2 });
+    assert.equal(check({ unsent: ["session", "opinion"] }, {}), "ok");
+    for (const unsent of ["session", ["all"], ["session", "session"]]) assert.equal(check({ unsent }, {}), REJECT.BAD, JSON.stringify(unsent));
+    const gone = { id: LINE.id, viewer: "main", deletedAt: T, rawId: "import:tt1", unsent: ["delete"] };
+    assert.equal(contract.validateLine({ ...gone, local: true }).ok, true);
+    assert.equal(contract.wireLine({ ...gone, local: true }), null, "the delete of a line no server had");
+    assert.deepEqual(contract.wireLine(gone), { id: LINE.id, viewer: "main", deletedAt: T });
+    assert.equal(check({ local: true }, {}), REJECT.BAD, "only a tombstone is marked so");
+    const wire = contract.wireLine({ ...LINE, rawId: "r", unsent: ["session"], classPending: true, streamStubs: [{ text: "s" }], rejected: "x", seq: 1, serverStart: 2 });
     assert.deepEqual(wire, LINE);
     assert.equal(check({ madeUnder: "old" }, {}), "ok");
     assert.equal(check({ madeUnder: "a b" }, {}), REJECT.BAD);
@@ -123,9 +132,11 @@ describe("the diary's line", () => {
     const id = await contract.opaqueId("salt", raws.vera);
     assert.equal(id, createHash("sha256").update(`salt${raws.vera}`).digest("hex"));
     assert.notEqual(id, await contract.opaqueId("", raws.vera));
-    assert.deepEqual(contract.rawIdCandidates({ ...LINE, id }), [raws.vera]);
-    assert.deepEqual(contract.rawIdCandidates({ source: "estimated", titleId: "kitsu:1" }), [raws.estimated, "legacy:kitsu:1"]);
-    assert.deepEqual(contract.rawIdCandidates({ source: "opinion", titleId: "tt0386676" }), [raws.opinion]);
+    // Each also as the new id of a line that was taken back for its class and is clean after all
+    assert.deepEqual(contract.rawIdCandidates({ ...LINE, id }), [raws.vera, `again-${raws.vera}`]);
+    assert.deepEqual(contract.rawIdCandidates({ source: "estimated", titleId: "kitsu:1" }), [raws.estimated, "legacy:kitsu:1", "again-import:kitsu:1", "again-legacy:kitsu:1"]);
+    assert.deepEqual(contract.rawIdCandidates({ source: "opinion", titleId: "tt0386676" }), [raws.opinion, `again-${raws.opinion}`]);
+    assert.equal(contract.rawAgain(raws.vera), `again-${raws.vera}`);
     assert.deepEqual(contract.rawIdCandidates({ deletedAt: T, source: "vera" }), []);
   });
 

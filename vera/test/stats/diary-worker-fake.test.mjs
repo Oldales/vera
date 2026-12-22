@@ -153,6 +153,26 @@ describe("the in-memory /diary", () => {
     assert.deepEqual([kept.start, kept.serverStart, kept.serverEnd, kept.shift], [held.start, serverStart, serverEnd, undefined]);
   });
 
+  test("so does a device's own line after its clock was put right", () => {
+    const { ask, server } = setup();
+    const fast = 3600000;
+    const mine = line(1, { start: T - 7200000 + fast, end: T - 5400000 + fast, editedAt: T - 5400000 + fast });
+    ask("upload", { sentAt: T + fast, lines: [mine] });
+    const [{ serverStart }] = ask("pull").body.lines;
+    assert.equal(serverStart, T - 7200000);
+    // A new server hears of a Delete all from just before the line, then of the line itself, from a clock that is right now
+    const send = (at, one) => {
+      server.forget("a");
+      ask("deleteAll", { viewers: ["main"], at });
+      return statuses(ask("upload", { lines: [one] }));
+    };
+    const shifted = { ...mine, shift: serverStart - mine.start };
+    assert.deepEqual(send(T - 7000000, mine), ["accepted"], "without a shift it seems to have started after the delete");
+    assert.deepEqual(send(T - 7000000, shifted), [contract.REJECT.BEFORE_DELETE]);
+    assert.deepEqual(send(T - 7300000, shifted), ["accepted"]);
+    assert.equal(server.lines("main", "a")[0].serverStart, serverStart);
+  });
+
   test("a full diary keeps nothing new, but still deletes", () => {
     const { ask, server } = setup({ quotaBytes: 700 });
     assert.equal(ask("upload", { lines: [line(1)] }).body.quota, "ok");
@@ -327,6 +347,24 @@ describe("the in-memory /diary", () => {
     assert.deepEqual(statuses(ask("upload", next)), [contract.REJECT.VIEWER_DELETED]);
     ask("restoreViewer", { viewer: "main" });
     assert.deepEqual(statuses(ask("upload", next)), ["accepted"], "it starts empty, and takes new lines");
+  });
+
+  test("a device that was away from the hide to the restore can tell which of its lines went", () => {
+    const { ask, at } = setup();
+    ask("upload", { lines: [line(1), line(2, { viewer: "kid" })] });
+    const away = ask("pull").body;
+    assert.equal(away.viewers.length, 0);
+    ask("hideViewer", { viewer: "main" });
+    at(T + contract.NUMBERS.HARD_DELETE_MS);
+    ask("restoreViewer", { viewer: "main" });
+    ask("upload", { lines: [line(3)] });
+    ask("deleteAll", { viewers: ["main"], at: T - 86400000 }); // moves the record behind the new line
+    const back = ask("pull", { cursor: away.cursor }).body;
+    const [{ state, emptiedSeq }] = back.viewers;
+    assert.equal(state, "restored", "the state alone says nothing");
+    const held = [...away.lines, ...back.lines].filter((l) => l.viewer === "main");
+    assert.deepEqual(held.filter((l) => l.seq > emptiedSeq).map((l) => l.id), [id(3)]);
+    assert.deepEqual(held.filter((l) => l.seq <= emptiedSeq).map((l) => l.id), [id(1)]);
   });
 
   test("over HTTP the key is the account, and a failure lasts one request", async () => {

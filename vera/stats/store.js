@@ -11,9 +11,10 @@
 //             salt               the account's salt from the last answer. "" before the first one and while Cloud sync
 //                                has never been on: rows are keyed with it, and rehash() gives them their real ids later
 //             cursor             the change cursor of the last pull
-//             viewer:<id>        { state, stateAt, deletedAt }: the Worker's record, and this device's own copy of
-//                                deletedAt, so a device offline past the prune can't send old lines again. One for each
-//                                id, merged ones too
+//             viewer:<id>        { state, stateAt, deletedAt, emptiedSeq }: the Worker's record, and this device's own copy
+//                                of deletedAt, so a device offline past the prune can't send old lines again. One for each
+//                                id, merged ones too. deletedAt is on this device's clock, a pulled one turned over like
+//                                a line's stamps
 //             marker:<viewer>:<name>[:<device>]    import, opinion-copy and cutover markers
 //             open:<playbackId>  a session still playing, so a WebView restart can finish it
 //             alias:<from>       the viewer it was merged into
@@ -43,8 +44,11 @@
 //   transaction, so a late recorder flush can't erase an opinion given at the end of a video.
 // Deletes: a deleted row stays as a tombstone with its rawId, so a new server can be told about it. A pulled tombstone
 //   for a line this device never held has no rawId: a new salt drops it, and the device that deleted it sends its own.
-// A line whose copy on the server was removed (found adult later) and is clean after all is sent under a new id: the old
-//   one is a tombstone there, and stays one.
+//   A tombstone is sent when its line was clean, sent before or not, and so are those of the estimated ids that a clean
+//   line's delete covers, or another device would count the estimate again. Any other is local: true.
+// A line that was sent clean and turns out not to be: remove() takes its id off the server and the other devices first, then
+//   the line is written again under rawAgain(rawId) with its real class, so it stays here. Clean after all, it is sent
+//   under that id, as the old one is a tombstone for good.
 //
 // Eviction: this store is a cache that sync can refill, and must survive being emptied. Browsers document that storage
 //   is "best effort" (the least recently used origin goes first when the disk is short) and WebKit's 7-day rule; how each
@@ -63,20 +67,31 @@
 //   get(viewer, id) -> Promise<line | null>
 //   lines(viewer) -> Promise<line[]>        tombstones included
 //   patchSession(viewer, rawId, fields) -> Promise<boolean>    false: refused by a guard, or the row is a tombstone
-//   patchOpinion(viewer, rawId, fields) -> Promise<boolean>
+//   patchOpinion(viewer, rawId, fields) -> Promise<boolean>    Both add their part to unsent and clear rejected
 //   apply(lines, now) -> Promise<number>    pulled lines, through veraDiaryMerge.mergeLines. opinionAt, editedAt and
 //                                           deletedAt are first turned into this device's clock (now: the answer's), and
-//                                           a line this device didn't record gets its shift (contract.js)
+//                                           every dated line gets its shift, this device's own too (contract.js). A row
+//                                           keeps the rawId it has; a new one gets the candidate that matches, or null
+//   settle(sent, results) -> Promise<void>  the Worker's answers to the lines as they were sent. accepted: the row keeps
+//                                           the seq, and unsent loses the parts whose stamp is still the one sent (a write
+//                                           made meanwhile stays unsent). rejected: the reason is kept
 //   remove(viewer, rawIds) -> Promise<boolean>    raw ids, like the patches: turns rows into tombstones, and writes one
 //                                           for an id with no row yet (the estimated ids a deleted line covers:
-//                                           import.js, tombsForLine)
+//                                           import.js, tombsForLine). One call is one deleted line with what it covers:
+//                                           if any row in it is clean none is local, and a local one there already stops
+//                                           being so; else all of them are
 //   removeBefore(id, deletedAt) -> Promise<number>    the lines made under that id (madeUnder, else viewer), wherever they
 //                                           are now: sessions started at or before it (start + shift) and opinions given
-//                                           until then. Tombstones stay
-//   rekey(from, to) -> Promise<void>        rows only, and each gets madeUnder = from unless it has one: every id keeps its
-//                                           own markers and deletedAt
-//   rehash(salt) -> Promise<void>           every row under its new opaque id, old keys removed. Also a new generation, so
-//                                           a write begun under the old salt can't leave a row with an old id
+//                                           until then. deletedAt is on this device's clock. Tombstones stay
+//   removeEmptied(viewer, seq) -> Promise<number>    a hard delete this device wasn't there for (emptiedSeq): the viewer's
+//                                           rows with a seq at or before it, except tombstones and rows with something
+//                                           unsent. Not one without a seq: no server had it
+//   rekey(from, to) -> Promise<void>        rows only, and each but a tombstone gets madeUnder = from unless it has one:
+//                                           every id keeps its own markers and deletedAt
+//   rehash(salt) -> Promise<void>           every row under its new opaque id, old keys removed. The new server has nothing
+//                                           yet: seq, rejected and every emptiedSeq go, and all parts a row has are unsent.
+//                                           Also a new generation, so a write begun under the old salt can't leave a row
+//                                           with an old id
 //   meta(key) -> Promise<any>, setMeta(key, value) -> Promise<boolean>
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
@@ -88,8 +103,10 @@ export function createDiaryStore(_host, _parts) {
     async patchSession(_viewer, _rawId, _fields) { return false; },
     async patchOpinion(_viewer, _rawId, _fields) { return false; },
     async apply(_lines, _now) { return 0; },
+    async settle(_sent, _results) {},
     async remove(_viewer, _rawIds) { return false; },
     async removeBefore(_id, _deletedAt) { return 0; },
+    async removeEmptied(_viewer, _seq) { return 0; },
     async rekey(_from, _to) {},
     async rehash(_salt) {},
     async meta(_key) { return null; },
