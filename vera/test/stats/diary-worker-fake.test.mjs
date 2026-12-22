@@ -198,7 +198,7 @@ describe("the in-memory /diary", () => {
       return contract.stamped(sent, { sentAt, now: body.now });
     };
     const pull = () => ask("pull").body.lines.at(-1);
-    return { send, pull, server, hear: (row, theirs) => contract.settled(row, theirs, "phone") };
+    return { send, pull, server, hear: (row, theirs) => contract.settled(row, theirs, { device: "phone", skew: 0 }) };
   };
   const write = (row, part, now, fields) => contract.written(row, part, { now, device: "phone", fields });
 
@@ -234,6 +234,36 @@ describe("the in-memory /diary", () => {
         for (const key of times) assert.equal(settled[key], kept[key], `${name} ${key}`);
       }
     }
+  });
+
+  test("a write that this device takes for newer than another's is the newer one on the server too", () => {
+    // The TV's like took 30 s to arrive. The phone rated later by its own clock, with a skew from that slow a request
+    const { send, server } = device();
+    const like = write(line(1), "opinion", T, { opinion: "like" });
+    send(like, T, 30);
+    const pulled = send({ ...like, opinionBy: "tv", opinion: "dislike", opinionAt: T + 100 }, T + 100, 30000);
+    assert.equal(pulled.serverOpinionAt, T + 30100);
+    const cleared = write(like, "opinion", T + 200, { opinion: "" });
+    const plain = contract.stamped(contract.wireLine(cleared), { sentAt: T + 30200, now: T + 30210 });
+    assert.ok(plain.serverOpinionAt < pulled.serverOpinionAt, "without what it has to beat it would lose there");
+    const waiting = contract.settled(cleared, pulled, { device: "phone", skew: 30000 });
+    send(waiting, T + 30200, 10);
+    assert.equal(server.lines("main", "a")[0].opinion, "");
+  });
+
+  test("a rating that was on its way at the press of Delete all goes with a second one", () => {
+    const { ask, at, server } = setup();
+    const row = contract.written(line(1), "opinion", { now: T, device: "phone", fields: { opinion: "like" } });
+    const sent = contract.wireLine(row);
+    // Sent at T, pressed at T + 1000, heard by the server at T + 9000
+    at(T + 9000);
+    ask("upload", { sentAt: T, lines: [sent] });
+    const { serverOpinionAt } = contract.stamped(sent, { sentAt: T, now: T + 9000 });
+    at(T + 9100);
+    ask("deleteAll", { viewers: ["main"], at: T + 1000 });
+    assert.equal(server.lines("main", "a")[0].opinion, "like", "it got a later time than the press");
+    ask("deleteAll", { viewers: ["main"], serverAt: serverOpinionAt });
+    assert.deepEqual(server.lines("main", "a"), []);
   });
 
   test("a write after the clock was put back an hour still wins over the ones a server has", () => {

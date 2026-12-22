@@ -79,7 +79,9 @@
 //                                           would skip them. How many rows changed.
 //                                             a line     through veraDiaryMerge.mergeLines with pulled, its server times as
 //                                                        they came. A row keeps the rawId it has; a new one gets the candidate
-//                                                        that matches, or null
+//                                                        that matches, or null. A line of a viewer that was merged away
+//                                                        here already (the Worker hadn't heard) goes in under the kept
+//                                                        one, with madeUnder, as in rekey
 //                                             a viewer   its record is kept, then removeBefore, then what emptiedSeq says went
 //                                             an alias   what its emptiedSeq says went, then rekey(from, to)
 //                                           What emptiedSeq says went: rows of that viewer with a seq at or before it. One
@@ -87,8 +89,8 @@
 //                                           rows without a seq: no server had them
 //   settle(sent, results, { sentAt, now }) -> Promise<void>    the Worker's answers to the lines as they were sent. accepted:
 //                                           the row keeps the seq and becomes veraDiaryContract.settled(row,
-//                                           stamped(sent, { sentAt, now }), device): a part written again meanwhile stays
-//                                           unsent, and newer than the one that was sent. rejected: the reason is kept,
+//                                           stamped(sent, { sentAt, now }), { device, skew }): a part written again meanwhile
+//                                           stays unsent, and newer than the one that was sent. rejected: the reason is kept,
 //                                           unless a part was written since (its own stamp isn't the one sent)
 //   remove(viewer, rawIds) -> Promise<boolean>    raw ids, like the patches: turns rows into tombstones, and writes one
 //                                           for an id with no row yet. The first is the deleted line, the others what it

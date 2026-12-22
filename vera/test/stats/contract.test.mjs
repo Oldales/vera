@@ -220,6 +220,15 @@ describe("the diary's line", () => {
       opinion: "", opinionAt: T + 9, opinionBy: "ab12", opinionAfter: T + 61, unsent: ["opinion"],
     });
     assert.equal(validateLine(cleared).ok, true);
+    // A delete that nothing had to know of (local): a clean rating on that line goes out, so its delete does too
+    const kept = written({ ...LINE, adult: "legacy" }, "delete", { now: T, device: "ab12" });
+    const hidden = { ...kept, local: true };
+    const shown = written(hidden, "opinion", { now: T + 5, device: "ab12", fields });
+    assert.deepEqual([shown.local, shown.unsent, validateLine(shown).ok], [undefined, ["delete", "opinion"], true]);
+    assert.equal(contract.wireLine(shown).opinion, "like");
+    const settledDelete = written({ ...hidden, unsent: undefined }, "opinion", { now: T + 5, device: "ab12", fields });
+    assert.deepEqual(settledDelete.unsent, ["delete", "opinion"], "also when it wasn't named");
+    assert.equal(written(hidden, "opinion", { now: T + 5, device: "ab12", fields: { ...fields, adult: "legacy" } }).local, true);
     // On a line that wasn't deleted a clear takes nothing else away, and a stamp that is given is kept
     const live = written({ ...LINE, opinion: "like", opinionAt: T }, "opinion", { now: T + 1, device: "ab12", fields: { opinion: "", opinionAt: T + 40 } });
     assert.deepEqual([live.titleId, live.opinion, live.opinionAt], [LINE.titleId, "", T + 40]);
@@ -230,24 +239,60 @@ describe("the diary's line", () => {
     const times = { sentAt: T + 100, now: T + 20100 };
     const row = { ...LINE, opinion: "like", opinionAt: T, unsent: ["session", "opinion"], rawId: "r" };
     const theirs = stamped(contract.wireLine(row), times);
-    const done = settled(row, theirs, "ab12");
+    const me = { device: "ab12", skew: 0 };
+    const done = settled(row, theirs, me);
     assert.deepEqual(done, { ...theirs, rawId: "r" }, "everything it sent is accepted");
-    assert.deepEqual(settled(done, theirs, "ab12"), done, "hearing it twice changes nothing");
+    assert.deepEqual(settled(done, theirs, me), done, "hearing it twice changes nothing");
     // Cleared while the like was on its way: that stays unsent, and will be later than the like
     const cleared = written(row, "opinion", { now: T + 50, device: "ab12", fields: { opinion: "" } });
-    const waiting = settled(cleared, theirs, "ab12");
+    const waiting = settled(cleared, theirs, me);
     assert.deepEqual([waiting.unsent, waiting.opinion, waiting.opinionAfter, waiting.serverOpinionAt], [["opinion"], "", theirs.serverOpinionAt, undefined]);
     assert.equal(waiting.serverEditedAt, theirs.serverEditedAt);
     assert.ok(stamped(contract.wireLine(waiting), { sentAt: T + 20200, now: T + 20210 }).serverOpinionAt > theirs.serverOpinionAt);
-    // What another device wrote is no older write of this one: the merge decides
-    assert.equal(settled(cleared, { ...theirs, opinionBy: "tv" }, "ab12").opinionAfter, undefined);
-    assert.deepEqual(settled(cleared, { ...theirs, opinionBy: "tv", opinionAt: T + 50 }, "ab12").unsent, ["opinion"], "the same moment, another writer");
+    // Only a waiting part is raised, only by an older write, and never down again
+    assert.equal(settled({ ...cleared, unsent: ["session"] }, theirs, me).opinionAfter, undefined);
+    assert.equal(settled({ ...cleared, opinionAt: T - 1 }, theirs, me).opinionAfter, undefined);
+    assert.equal(settled({ ...cleared, opinionAfter: T + 90000 }, theirs, me).opinionAfter, T + 90000);
+    assert.deepEqual(settled(cleared, { ...theirs, opinionBy: "tv", opinionAt: T + 50 }, me).unsent, ["opinion"], "the same moment, another writer");
     // A rating given while the delete below it was on its way: later than that delete, here as well
     const gone = { id: LINE.id, viewer: "main", deletedAt: T + 60, unsent: ["delete"] };
     const back = { ...cleared, source: "opinion", opinion: "like", opinionAt: T + 61, deletedAt: T + 60, unsent: ["delete", "opinion"] };
-    const after = settled(back, stamped(contract.wireLine(gone), times), "ab12");
+    const after = settled(back, stamped(contract.wireLine(gone), times), me);
     assert.deepEqual([after.serverDeletedAt, after.opinionAfter, after.unsent], [T + 20060, T + 20060, ["opinion"]]);
     assert.equal(cleared.serverOpinionAt, undefined, "and the rows given are never changed");
+  });
+
+  test("a waiting write that is taken for newer than another device's is sent as newer than it", () => {
+    const { settled, isTombstone } = contract;
+    const skew = 1000;
+    const mine = { ...LINE, opinion: "like", opinionAt: T, unsent: ["opinion"] };
+    const pulled = (at, more) => ({ ...LINE, opinion: "dislike", opinionAt: 5, opinionBy: "tv", serverOpinionAt: at, ...more });
+    const after = (row, theirs) => {
+      const { opinionAfter, deletedAfter, editedAfter } = settled(row, theirs, { device: "ab12", skew });
+      return [editedAfter, opinionAfter, deletedAfter];
+    };
+    assert.deepEqual(after(mine, pulled(T + 999)), [undefined, T + 999, undefined]);
+    assert.deepEqual(after(mine, pulled(T + 1000)), [undefined, T + 1000, undefined], "a tie goes to the waiting one");
+    assert.deepEqual(after(mine, pulled(T + 1001)), [undefined, undefined, undefined], "theirs is newer: the merge takes it");
+    assert.deepEqual(after({ ...mine, opinionAfter: T + 2000 }, pulled(T + 2001)), [undefined, T + 2001, undefined], "a known floor counts too");
+    // Whoever's clock says what: the writer's own stamp says nothing about another device's
+    assert.deepEqual(after(mine, pulled(T + 1001, { opinionAt: T - 9 })), [undefined, undefined, undefined]);
+    // A delete and an opinion have to beat each other, a session only a session
+    const gone = { id: LINE.id, viewer: "main", deletedAt: T, unsent: ["delete"] };
+    assert.deepEqual(after(gone, pulled(T + 900)), [undefined, undefined, T + 900]);
+    assert.deepEqual(after(gone, pulled(T + 1001)), [undefined, undefined, undefined]);
+    const theirDelete = (at) => ({ id: LINE.id, viewer: "main", deletedAt: 5, serverDeletedAt: at });
+    assert.equal(isTombstone(theirDelete(1)), true);
+    assert.deepEqual(after(mine, theirDelete(T + 900)), [undefined, T + 900, undefined]);
+    assert.deepEqual(after(mine, theirDelete(T + 1001)), [undefined, undefined, undefined], "nor does a delete's own stamp, against an opinion");
+    assert.deepEqual(after({ ...gone, deletedAt: T - 5000 }, theirDelete(T - 4100)), [undefined, undefined, T - 4100]);
+    const edited = { ...LINE, unsent: ["session"] };
+    const theirEdit = { ...LINE, editedAt: 5, editedBy: "tv", serverEditedAt: T + 900, serverEnd: 0 };
+    assert.deepEqual(after(edited, theirEdit), [T + 900, undefined, undefined]);
+    assert.deepEqual(after(edited, pulled(T + 900)), [undefined, undefined, undefined]);
+    // This device's own writes go by its own stamps alone: this one is the later of the two, whatever the guess says
+    assert.deepEqual(after(mine, { ...LINE, opinion: "dislike", opinionAt: T + 1, serverOpinionAt: T + 900 }),
+      [undefined, undefined, undefined]);
   });
 
   test("the numbers the plan settles", () => {

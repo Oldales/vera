@@ -18,6 +18,7 @@
   11. Old stats: the cutover day, old titles, estimated lines and their tombstones.
   12. Filters come before counting.
   13. Upload queue: answers other than 2xx, refused lines, Cloud sync turned back on.
+  14. The 18+ class of two copies that meet.
 
   Ids, titles, videos, viewers and devices are numbers here; the JS compares strings the same way (one total order).
 
@@ -699,9 +700,36 @@ example : (1000 : Int) < (2000 - 3600) + 3600 := by decide
     The pulled copy names its writer, so the waiting one gets the pulled stamp as its floor. -/
 example : ¬ (130 : Int) < 105 + 1 ∧ (130 : Int) < stampAfter 107 106 105 130 := by decide
 
+/-- What a device compares a waiting write by: its own stamp plus the difference it measured, or its floor if that is later. -/
+def guess (t skew after : Int) : Int := max (t + skew) (after + 1)
+
+/-- Two devices could keep different rows for good: this one takes its write (100, difference 40) for newer than a pulled one
+    of another device (130), and the Worker stamps it 106. -/
+example : ¬ guess 100 40 0 < 130 ∧ stampAfter 107 106 105 0 < 130 := by decide
+
+/-- So a waiting write that isn't before the pulled one gets it as its floor, and the Worker agrees with the device. -/
+theorem winner_here_wins_there (now sentAt t after theirs : Int) :
+    theirs < stampAfter now sentAt t (max after theirs) := by unfold stampAfter; omega
+
+/-- That floor changes nothing about what the write beats on the device: it still isn't before anything it wasn't before,
+    and a tie with that pulled write is now won. -/
+theorem floor_keeps_guess (t skew after theirs : Int) (h : theirs < guess t skew after) :
+    guess t skew (max after theirs) = guess t skew after := by unfold guess at *; omega
+
+theorem floor_wins_tie (t skew after : Int) :
+    guess t skew after < guess t skew (max after (guess t skew after)) := by unfold guess; omega
+
 -- ---------------------------------------------------------------------------
 -- 5. Delete all
 -- ---------------------------------------------------------------------------
+
+/-- A rating at `t`, whose slow upload (sent `s1`, heard `n1`) was on its way at the press `p`, can get a later time than the
+    Delete all (sent `s2`, heard `n2`): 0 → 9000 against 1000 → 1100. -/
+example : ¬ toServer 9000 0 0 ≤ toServer 9200 9100 1000 := by decide
+
+/-- A second Delete all, at the time that rating got, takes it. The later of the two counts, so the first one loses
+    nothing. -/
+theorem second_delete_takes_it (n1 s1 t first : Int) : toServer n1 s1 t ≤ max first (toServer n1 s1 t) := by omega
 
 /-- A Delete all made at `td` with no connection: applied here at once (`deleteAll` on this device's clock) and
     queued with its device time. When it is sent, the server gets the delete's own time plus the delay, not the time
@@ -1655,5 +1683,31 @@ theorem turned_on_uploads (w : Option Nat) (rows : List Item) (i : Item) :
 
 example : uploadable (some 10) [⟨1, 1, true, true, 11⟩, ⟨2, 1, false, false, 11⟩, ⟨3, 1, true, false, 10⟩] =
     [⟨1, 1, true, true, 11⟩] := by decide
+
+-- ---------------------------------------------------------------------------
+-- 14. The class of two copies that meet
+-- ---------------------------------------------------------------------------
+
+inductive Class
+  | clean | legacy | adult
+  deriving DecidableEq, Repr
+
+/-- `none`: a tombstone, which has no class. -/
+def joinClass : Option Class → Option Class → Option Class
+  | none, c | c, none => c
+  | some .adult, _ | _, some .adult => some .adult
+  | some .legacy, _ | _, some .legacy => some .legacy
+  | some .clean, some .clean => some .clean
+
+/-- Only a line that every copy with a class calls clean may be sent: another device's answer never lets one out. -/
+theorem clean_only_if_all (a b : Option Class) :
+    joinClass a b = some .clean ↔ (a = some .clean ∨ a = none) ∧ (b = some .clean ∨ b = none) ∧ ¬(a = none ∧ b = none) := by
+  rcases a with _ | (_ | _ | _) <;> rcases b with _ | (_ | _ | _) <;> decide
+
+theorem joinClass_comm (a b : Option Class) : joinClass a b = joinClass b a := by
+  rcases a with _ | (_ | _ | _) <;> rcases b with _ | (_ | _ | _) <;> rfl
+
+theorem joinClass_assoc (a b c : Option Class) : joinClass (joinClass a b) c = joinClass a (joinClass b c) := by
+  rcases a with _ | (_ | _ | _) <;> rcases b with _ | (_ | _ | _) <;> rcases c with _ | (_ | _ | _) <;> rfl
 
 end Vera.WatchDiary

@@ -1858,7 +1858,9 @@ async function keepLogs(request, env, account) {
 //   (merges, Delete all, overlaps, countOnce) and never for anything that is sent. A part without a server time counts
 //   there as the later of its own stamp + skew and its …After + 1; a start without one as start + skew.
 //   Still wrong, and accepted: a stamp that no server has seen when the clock is put right; what is played or rated while a
-//   Delete all is on its way can go with it; a request that the device gave up on, and that arrives after its next pull.
+//   Delete all is on its way can go with it; a rating whose upload was on its way at the press of a Delete all, and whose
+//   answer got lost, can outlive it (sync.js, run); a Delete all for one viewer, pressed where a merge isn't known yet, can
+//   leave the other one's lines, on one device or on all; a request that the device gave up on, and that arrives after its next pull.
 //
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
 //   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq? }], quota: "ok" | "full" }
@@ -2090,8 +2092,8 @@ const veraDiaryContract = (() => {
 
   // The row after a write made on this device, `device`: `fields` (what was written), the part's stamp and writer, its
   // …After, unsent, and no rejected. A delete leaves the tombstone, and so does a clear on a row with a deletedAt. An
-  // opinion that brings a tombstone back needs all of an opinion-only line in fields. A stamp in fields is kept: one rating
-  // on two rows has one stamp (opinions.js).
+  // opinion that brings a tombstone back needs all of an opinion-only line in fields; with class "clean" the row loses
+  // local, and its delete is sent too. A stamp in fields is kept: one rating on two rows has one stamp (opinions.js).
   const written = (line, part, { now, device, fields = {} }) => {
     const { own, server, after, by, newerThan } = PARTS[part];
     const floor = Math.max(...newerThan.map((other) => least(line, PARTS[other])));
@@ -2103,25 +2105,39 @@ const veraDiaryContract = (() => {
     out[own] = nextStamp(line, part, now);
     if (floor) out[after] = floor;
     Object.assign(out, fields);
+    const shared = out.local && out.adult === "clean";
+    if (shared) delete out.local;
     if (by && device === out.device) delete out[by];
     else if (by) out[by] = device;
-    out.unsent = part === "delete" ? [part] : [...new Set([...(line.unsent || []), part])];
+    out.unsent = part === "delete" ? [part] : [...new Set([...(line.unsent || []), ...(shared ? ["delete"] : []), part])];
     return out;
   };
 
   // The row once the Worker is known to have `theirs`: a line this device sent, as stamped by its answer, or a pulled one
   // (the answer to an upload can get lost). For each part of theirs:
   //   the row's own write     it is accepted: it gets the server time, and isn't unsent any more
-  //   an older one of this device, while the row's is still waiting: the row's gets its server time as …After. Older by its
-  //                           own stamp: nextStamp makes that true for all that no server had stamped
-  // Waiting: unsent names it. An opinion counts for a waiting delete like that too, and the row's delete for its waiting
-  // opinion. What another device wrote is for mergeLines. Nothing else of the row changes.
-  const settled = (row, theirs, device) => {
+  //   an older one, while a part of the row that has to beat it (newerThan) is still waiting: that part gets its server
+  //                           time as …After. What this device wrote is older by its own stamp: nextStamp makes that true
+  //                           for all that no server had stamped. What another one wrote is older when the waiting part,
+  //                           compared as in TIMES, isn't before it. That is only a guess, but once this device has shown
+  //                           its write as the newer one the Worker has to agree, or the two keep different rows for good
+  // Waiting: unsent names it. The row's own delete counts for its waiting opinion too. Nothing else of the row changes, and
+  // which parts of theirs the row takes is for mergeLines: the …After never changes that, but for a tie, which the waiting
+  // part wins.
+  const settled = (row, theirs, { device, skew }) => {
     const out = { ...row };
     const writer = (line, by) => line[by] || line.device;
     const raise = (part, floor) => {
       const { server, after } = PARTS[part];
       if (floor && out.unsent?.includes(part) && missing(out[server])) out[after] = Math.max(out[after] || 0, floor);
+    };
+    const beats = (part, other) => {
+      const [{ own }, { own: theirOwn, server, by }] = [PARTS[part], PARTS[other]];
+      if (missing(row[own])) return false;
+      // A delete doesn't say who wrote it: between two of them either sign will do
+      const mine = by ? writer(theirs, by) === device : part === other;
+      return (mine && theirs[theirOwn] < row[own])
+        || ((!mine || !by) && Math.max(row[own] + skew, least(row, PARTS[part])) >= theirs[server]);
     };
     for (const [part, { own, server, after, by }] of Object.entries(PARTS)) {
       if (missing(theirs[own]) || missing(theirs[server])) continue;
@@ -2130,9 +2146,8 @@ const veraDiaryContract = (() => {
         delete out[after];
         if (part === "session") out.serverEnd = theirs.serverEnd;
         if (out.unsent) out.unsent = out.unsent.filter((one) => one !== part);
-      } else if (!by || writer(theirs, by) === device) {
-        if (theirs[own] < row[own]) raise(part, theirs[server]);
-        if (part === "opinion" && theirs[own] < row.deletedAt) raise("delete", theirs[server]);
+      } else {
+        for (const mine of UNSENT) if (PARTS[mine].newerThan.includes(part) && beats(mine, part)) raise(mine, theirs[server]);
       }
     }
     if (out.unsent && !out.unsent.length) delete out.unsent;
@@ -2233,22 +2248,35 @@ const veraDiaryContract = (() => {
 //       then            a row with a deletedAt has no session, however late one arrives. A like or dislike strictly newer
 //                       than the delete makes it an opinion-only line; else it is a tombstone (contract.js, isTombstone),
 //                       which keeps a clear newer than the delete
+//     An opinion-only line made of a session: source "opinion", device the opinion's writer (so no opinionBy), day "", start,
+//     end, seconds and serverEnd 0, finished false, editedAt = opinionAt, serverEditedAt = serverOpinionAt when it has one,
+//     serverStart as it was (0 without). It keeps titleId, type, name and adult, and what isn't merged: id, viewer,
+//     madeUnder, seq, rawId, local. No other session field stays, and "session" is never unsent.
 //     The Delete all of the id the line was made under (madeUnder, else viewer) covers a session when start <= deletedAt,
 //     and an opinion when opinionAt <= deletedAt.
 //     cutOf(id): that id's own Delete all in server time, 0 when it has none. Two rows of one id that met in a viewer
-//     merge keep as madeUnder the id with the older one (contract.js).
+//     merge keep as madeUnder the id with the older one (contract.js). A pulled row after which nothing is unsent keeps
+//     the pulled madeUnder, or a later Delete all takes the line there and not here.
 //     Times are always compared in server time: a part's own, or the guess that contract.js (TIMES) makes for one that has
 //     none (on the Worker every part has it). The winner brings its stamps along, all kinds. serverStart is
 //     the one accepted first: a pulled row's, else the one there is, else the earlier. seq is never compared, the answer
 //     keeps the higher.
 //     pulled: theirs is the Worker's answer, which has merged every part it accepted from here already. First of all
-//     mine = veraDiaryContract.settled(mine, theirs, device): the answer to an upload can have been lost, and then the
-//     guess alone could take this device's older write for the newer one. After that a session or an
-//     opinion is compared only when mine.unsent names it; any other takes theirs, also when theirs has none.
+//     mine = veraDiaryContract.settled(mine, theirs, { device, skew }): the answer to an upload can have been lost, and then
+//     the guess alone could take this device's older write for the newer one. It also makes sure that what wins here wins
+//     on the Worker. After that a session or an opinion is compared only when mine.unsent names it; any other takes theirs,
+//     also when theirs has none.
 //     deletedAt is always compared, or a delete the server lost would be lost here too: when mine is the later one,
 //     "delete" is unsent again. The answer's unsent names the parts where mine won.
-//     Two rows of the device: every part is compared, and is unsent when the winner's was. Equal ones are unsent only when
-//     both were: the server has that write then, under one of the two viewers.
+//     Two rows of the device: first each is settled with the other as it was, for the same two reasons. Then every part is
+//     compared, and is unsent when the winner's was, before settled: that takes it that the Worker has the other row, and
+//     a new server has neither. Equal ones are unsent only when both were: else the server has that write, under one of
+//     the two viewers. The Worker never calls settled (no device is given): it has every time.
+//     adult: the row is "clean" only when both copies are, else "adult" beats "legacy". So a like that has to stay here
+//     isn't sent because another device found the title clean. A tombstone has no class: the other copy's counts.
+//     classPending and streamStubs stay as mine has them; two rows of the device: classPending when either has it, and all
+//     the stubs of both (over STUBS: "legacy" for good). Nothing is moved to a new id for it (that is reclassify's).
+//     rejected: with a pulled row it stays while something is still unsent. Two rows of the device: it goes.
 //     local (contract.js) stays only when no server can have either row: neither is pulled or clean, and neither has a
 //     deletedAt without local. Otherwise the delete is unsent, and sent.
 //     name and type are labels, not merged: the session's, else the opinion's; a device takes the pulled ones. cast,

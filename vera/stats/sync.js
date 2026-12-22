@@ -6,6 +6,15 @@
 //                                                 The pull comes before the lines, so a new salt is noticed before a line
 //                                                 goes out under an old id, and an upload whose answer was lost before a
 //                                                 newer write goes out (veraDiaryContract.settled)
+//                                                 An upload can be on its way when Delete all is pressed, and get a later
+//                                                 time than the press. So when its answer comes and the Delete all is still
+//                                                 queued, the lines that were sent under its ids are looked at as stamped():
+//                                                 of the ones with an opinionAt or a start at or before its `at`, the
+//                                                 latest serverOpinionAt or serverStart goes into a second Delete all for
+//                                                 the same ids, { viewers, serverAt }, queued right after it
+//                                                 When a rekeyViewer from here is answered the cursor goes back to 0: two
+//                                                 rows were made one here, maybe before a Delete all of one id was heard
+//                                                 of, and the Worker's may be the other one, with a seq already passed
 //                                                 why: "start" | "video-end" | "timer" | "page" | "sync-on" | "server"
 //                                                 At most one upload every UPLOAD_EVERY_MS, except on "video-end"
 //   marker(viewer, name, device?) -> Promise<number>
