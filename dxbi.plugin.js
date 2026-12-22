@@ -23683,6 +23683,7 @@ function veraLogText(kind, code, details) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
+  /* VERA:BEGIN vera/stats/legacy.js */
   function hoursText(sec) {
     const s = Math.round(sec || 0);
     if (s < 60) return s ? "<1m" : "0m";
@@ -24000,6 +24001,7 @@ function veraLogText(kind, code, details) {
     stats.sharedAt = 0;
     stats.load();
   });
+/* VERA:END vera/stats/legacy.js */
 
   // Stremio's own record of what you've watched (titles, not hours), for the "all time" part
   function stremioLibrary() {
@@ -24025,6 +24027,7 @@ function veraLogText(kind, code, details) {
     return a ? a.self || a.id : null;
   }
 
+  /* VERA:BEGIN vera/stats/desktop.js */
   const statsPanel = typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile" ? {
     el: null,
 
@@ -24143,6 +24146,7 @@ function veraLogText(kind, code, details) {
         </div>`;
     },
   } : { close() {} };
+/* VERA:END vera/stats/desktop.js */
 
   /* VERA:BEGIN vera/tv2/core.js */
 /* VERA:SUBMODULE vera/tv2/core/theme.js */
@@ -67374,6 +67378,7 @@ function createMoods(deps = {}) {
           },
         };
       },
+/* VERA:BEGIN vera/stats/phone-bridge.js */
       // Your stats, for the app's own screen (null when Watch stats is off). Vera: [opts] from the Android app
       // ({ v: 2, weekStart: 0 Sunday … 6 }): Watch stats off is { off: true }, so the screen can tell it from a
       // call that failed (the iPhone app, which passes nothing, still gets null)
@@ -67398,6 +67403,7 @@ function createMoods(deps = {}) {
           series: x.series,
         };
       },
+/* VERA:END vera/stats/phone-bridge.js */
       // The cast with their photos: TMDB's (with a TMDB key in Vera settings), and Wikipedia's for anyone
       // TMDB has none of, or for everyone without a key. [names]: the title's cast and directors as Stremio
       // lists them ({name, role}), used when TMDB has nothing

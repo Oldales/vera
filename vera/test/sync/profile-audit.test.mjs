@@ -40,12 +40,13 @@ const slice = (from, to, extra = 0) => {
 };
 const bridge = readFileSync(resolve(repoRoot, "vera/phone/profiles-bridge.js"), "utf8");
 const extra = [
-  slice("  const stats = {", "  // Stremio's own record of what you've watched"),
+  slice("  const stats = {", "\n/* VERA:END vera/stats/legacy.js */"),
   "this.realStats=stats;const dayKey=d=>d.toISOString().slice(0,10),deviceClock={wall:d=>({h:d.getHours()})};",
   slice("  const parentPin = {", "\n  };", 5) + ";this.pin=parentPin;",
   slice("  const viewerProgress = {", "  viewerLibrary._stdMine ="),
   "this.lib=viewerLibrary;this.prog=viewerProgress;viewerLibrary.switched=()=>{};viewerLibrary.refresh=()=>{};this.recent=stremioLibrary;",
-  slice("  function stremioLibrary()", "  const statsPanel ="),
+  slice("  function stremioLibrary()", "  function veraLibraryOwner()"),
+  slice("  function veraLibraryOwner()", "\n  }\n", 4),
   slice("  const KID_LEVELS =", "  ];", 4),
   'const veraColour=x=>x.colour,veraPicture=()=>null,veraImage=()=>null,veraAccentKey=()=>"",ACCENTS={},VERA_COLOURS=[],VERA_PICTURES=[];this.phone={' + bridge + "};",
 ].join("\n");

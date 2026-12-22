@@ -1,4 +1,4 @@
-// Syncs Vera's modular source files (vera/{ai,bridge,core,desktop,party,phone,picker,playback,profiles,reco,search,sync,tv2}/*)
+// Syncs Vera's modular source files (vera/{ai,bridge,core,desktop,party,phone,picker,playback,profiles,reco,search,stats,sync,tv2}/*)
 // into the committed artifacts (dxbi.plugin.js, tools/profile-sync/worker.js, tools/profile-sync/schema.sql,
 // tv/app/src/main/assets/dxbi-tv.js, tv/app/src/mobile/assets/dxbi-engine.js).
 //
@@ -82,6 +82,8 @@ const pluginModules = [
     ["vera/core/episode-pictures.js"],
     ["vera/sync/log-redact.js"],
     ["vera/sync/log-client.js"],
+    ["vera/stats/legacy.js"],
+    ["vera/stats/desktop.js"],
     ["vera/tv2/core.js", () => joinTv2Screen("core")],
     ...(TV2_SCREEN_FILES.moodsUi ? [["vera/tv2/moods-ui.js", () => joinTv2Screen("moodsUi")]] : []),
     ["vera/tv2/who.js", () => joinTv2Screen("who")],
@@ -107,6 +109,7 @@ const pluginModules = [
     ["vera/reco/passive-signals.js"],
     ["vera/profiles/library-categories.js"],
     ["vera/playback/up-next.js"],
+    ["vera/stats/phone-bridge.js"],
     ["vera/phone/posters.js"],
     ["vera/phone/home-bridge.js"],
     ["vera/phone/controls-bridge.js"],
