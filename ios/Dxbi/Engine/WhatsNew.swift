@@ -39,4 +39,43 @@ enum WhatsNew {
             return String(line.dropFirst(2))
         }
     }
+
+    /** Splits a "**Title** — Body" (or en-dash / colon) bullet into a scannable title and body */
+    static func splitItem(_ line: String) -> (title: String, body: String)? {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("**") else { return nil }
+        let afterOpen = trimmed.dropFirst(2)
+        guard let closeRange = afterOpen.range(of: "**") else { return nil }
+        let title = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+        var rest = afterOpen[closeRange.upperBound...].drop(while: { $0 == " " || $0 == "\t" })
+        if rest.hasPrefix("—") || rest.hasPrefix("–") || rest.hasPrefix(":") {
+            rest = rest.dropFirst()
+        } else if rest.hasPrefix("--") {
+            rest = rest.dropFirst(2)
+        } else {
+            return nil
+        }
+        let body = String(rest).trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty, !body.isEmpty else { return nil }
+        return (title, body)
+    }
+
+    /** Plain-text summary for native iOS alerts (no raw **bold** or `code` markers) */
+    static func plainAlertText(_ notes: String) -> String {
+        notes.components(separatedBy: "\n").compactMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return nil }
+            let withoutBullet: String
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                withoutBullet = String(trimmed.dropFirst(2))
+            } else {
+                withoutBullet = trimmed
+            }
+            let plain = withoutBullet
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "`", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            return plain.isEmpty ? nil : "• \(plain)"
+        }.joined(separator: "\n")
+    }
 }
