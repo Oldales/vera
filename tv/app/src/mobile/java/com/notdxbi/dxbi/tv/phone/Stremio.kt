@@ -633,10 +633,7 @@ class Stremio(
             var last: Pair<String, List<String>>? = null
             addonBundle.collect { b ->
                 if (b == null || !b.settled) return@collect
-                if (viewer.value?.id == b.viewer) {
-                    com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch.setAddons(b.addons)
-                    com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.setAddons(b.addons)
-                }
+                if (viewer.value?.id == b.viewer) veraPreloadFrom(b.addons)
                 val now = b.viewer to b.addons.map { a -> a.transportUrl + "|" + a.catalogs.joinToString(",") { "${it.type}/${it.id}" } }
                 val was = last
                 last = now
@@ -866,6 +863,12 @@ class Stremio(
         }
     }
 
+    /** The settled addons of the viewer on screen, for what is fetched before it's asked for */
+    private fun veraPreloadFrom(addons: List<com.notdxbi.dxbi.tv.phone.net.AddonDescriptor>) {
+        com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch.setAddons(addons)
+        com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.setAddons(addons)
+    }
+
     fun refreshExtras() {
         if (!veraBrowsingStarted) return // no Home artwork or recommendations behind the startup picker
         veraBillboardUpgradeJob?.cancel()
@@ -908,9 +911,8 @@ class Stremio(
             }
             if (eWho != null) {
                 refreshLibraryIds(eWho)
-                addonBundle.value?.takeIf { it.settled && it.viewer == eWho }?.let {
-                    com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch.setAddons(it.addons)
-                }
+                // (the addons may have come before the viewer did)
+                addonBundle.value?.takeIf { it.settled && it.viewer == eWho }?.let { veraPreloadFrom(it.addons) }
             }
             val layoutGenAtStart = veraLayoutGen.get()
             launch {
