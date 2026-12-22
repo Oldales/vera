@@ -5109,7 +5109,8 @@ function createTvShell({
     if (window.__dxbi && typeof window.__dxbi.closePreview === "function" && window.__dxbi.closePreview()) return true;
     const who = window.__dxbi && window.__dxbi.whoIsWatching;
     if (who && who.el) { who.back(); return true; }
-    const stremioModal = document.querySelector('[class*="modal-container"]');
+    // (not one on the page underneath, which Stremio keeps in the document, hidden)
+    const stremioModal = [...document.querySelectorAll('[class*="modal-container"]')].find((el) => el.getClientRects().length);
     if (stremioModal) {
       const close = stremioModal.querySelector('[class*="close-button"]');
       if (close) { close.click(); return true; }

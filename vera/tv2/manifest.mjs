@@ -20,6 +20,7 @@ export const TV2_SCREEN_FILES = {
     "vera/tv2/home/moods.js",
     "vera/tv2/home/cards.js",
     "vera/tv2/home/billboard.js",
+    "vera/tv2/home/focus.js",
     "vera/tv2/home.js",
   ],
   title: [

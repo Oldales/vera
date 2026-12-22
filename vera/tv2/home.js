@@ -173,7 +173,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (/anime\s+airing|airing\s+now.*anime|anime.*airing/i.test(title)) return { order: 70, id: "anime-airing" };
       if (/^popular\s*(?:[-–—]\s*)?(?:films?|movies?)\b/i.test(title)) return { order: 80, id: "popular-films" };
       const slug = title.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `row-${domIndex}`;
-      return { order: 100 + domIndex, id: `cat-${slug}-${domIndex}` };
+      return { order: 100 + domIndex, id: `cat-${slug}` };
     }
 
     function applyCanonicalOrder(content) {
@@ -191,7 +191,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const isRow = isAiringRow(child) || isCwRow(child) || isMoodsRow(child) || (child.matches && child.matches('[class*="board-row"], [class*="meta-row"]'));
         if (!isRow) return;
         const slot = canonicalRowSlot(child, idx);
-        if (!child.dataset.veraTv2Row) child.dataset.veraTv2Row = slot.id;
+        if (!child.dataset.veraTv2Row) {
+          // Two addons can have a row with the same name. The place on the page isn't used: it changes between visits
+          let id = slot.id;
+          for (let n = 2; children.some((c) => c.dataset.veraTv2Row === id); n++) id = `${slot.id}-${n}`;
+          child.dataset.veraTv2Row = id;
+        }
         if (customOrder) {
           if (isAiringRow(child)) { child.style.order = "-9"; child.dataset.veraTv2Order = "-9"; }
           else if (isCwRow(child)) { child.style.order = "-8"; child.dataset.veraTv2Order = "-8"; }
@@ -473,6 +478,23 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       openMood: moods.openMood,
     });
 
+    const homeFocus = VERA_TV2._parts.createHomeFocus({
+      routeIsBoard,
+      boardContent,
+      currentViewerSig,
+      hasBlockingOverlay,
+      getHomeRows,
+      trackOf,
+      trackItems,
+      itemOfFocus,
+      focusTargetOf,
+      focusHomeItem,
+      focusBillboardButton,
+      heroElement: billboard.heroElement,
+      activeHeroButton: billboard.activeHeroButton,
+      getLastHeroBtnKind: billboard.getLastHeroBtnKind,
+    });
+
     function focusHomeItem(target, instant = false) {
       if (!target) return;
       const item = itemOfFocus(target);
@@ -485,6 +507,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       suppressFocusIn = true;
       try { safeFocus(target); } finally { suppressFocusIn = false; }
       lastHomeFocus = target;
+      homeFocus.note(target);
       billboard.setInRows(true);
       if (item) cards.hydrateWithNeighbours(item);
       if (track && item) placeTrack(track, item, instant);
@@ -500,6 +523,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       billboard.setLastHeroBtnKind(btn.classList && btn.classList.contains("dx-btn-secondary") ? "secondary" : "primary");
       safeFocus(btn);
       lastHomeFocus = btn;
+      homeFocus.note(btn);
       scrollBoardTo(0, instant);
       billboard.setInRows(false);
     }
@@ -533,6 +557,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     function onBack() {
       if (!VERA_TV2.on() || !routeIsBoard() || hasBlockingOverlay()) return false;
+      homeFocus.pressed(); // the native Back sends no key
       const active = document.activeElement;
       const inHeader = isInHeader(active);
       const item = itemOfFocus(active);
@@ -609,6 +634,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function handleKeyDown(e) {
       if (!e || handledEvents.has(e)) return false;
       if (!VERA_TV2.on() || !routeIsBoard()) return false;
+      homeFocus.pressed();
       if (VERA_TV2.hasModal && VERA_TV2.hasModal()) return handleHomeModalKey(e);
       if (hasBlockingOverlay()) return false;
       if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return false;
@@ -642,7 +668,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (lastHomeFocus && lastHomeFocus.isConnected && !isInHeader(lastHomeFocus)) {
             if (h && h.contains(lastHomeFocus)) focusBillboardButton(lastHomeFocus, false);
             else focusHomeItem(lastHomeFocus, false);
-          } else {
+          } else if (!homeFocus.goToSpot(true)) {
             const play = billboard.activeHeroButton("primary");
             if (play) focusBillboardButton(play, false);
             else if (rows[0]) enterRow(rows[0], false);
@@ -724,9 +750,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (!active || active === document.body || active === document.documentElement) {
         handledEvents.add(e);
         stopEvent(e);
-        const btn = billboard.activeHeroButton("primary");
-        if (btn) focusBillboardButton(btn, true);
-        else if (rows[0]) enterRow(rows[0], true);
+        homeFocus.goToSpot(true);
         return true;
       }
 
@@ -742,6 +766,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (target.classList && target.classList.contains("dx-btn-secondary")) billboard.setLastHeroBtnKind("secondary");
         else if (target.classList && target.classList.contains("dx-btn-primary")) billboard.setLastHeroBtnKind("primary");
         lastHomeFocus = target;
+        homeFocus.note(target);
         clearOpenPosters(null);
         billboard.setInRows(false);
         return;
@@ -750,6 +775,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (item && boardContent() && boardContent().contains(item)) {
         const track = item.parentElement;
         lastHomeFocus = target;
+        homeFocus.note(target);
         clearOpenPosters(item);
         billboard.setInRows(true);
         cards.hydrateWithNeighbours(item);
@@ -783,6 +809,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (!VERA_TV2.on()) return;
       bindListeners();
       if (!routeIsBoard()) {
+        homeFocus.stop();
         billboard.stopHeroTimer();
         billboard.setInRows(false);
         return;
@@ -796,6 +823,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (document.querySelector(".vera-tv2-modal.vera-tv2-cm, .vera-tv2-modal.vera-tv2-hold, .vera-tv2-modal.vera-tv2-undo")) {
           VERA_TV2.closeAllModals();
         }
+        homeFocus.forget();
+        lastHomeFocus = null;
       }
       lastHomeViewerSig = vSig;
       content.classList.add("vera-tv2-home");
@@ -808,6 +837,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (typeof homeLayout.apply === "function") homeLayout.apply();
         if (typeof filterRows === "function") filterRows();
       }
+      homeFocus.settle();
       billboard.syncHeroTimer();
     }
 
@@ -824,6 +854,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     function teardown() {
       billboard.cleanup();
+      homeFocus.forget();
       unbindListeners();
       if (VERA_TV2.moodsUi) VERA_TV2.moodsUi.clearUndoTimer();
       moods.resetPinnedState(null, "");

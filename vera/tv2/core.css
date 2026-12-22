@@ -70,6 +70,12 @@ html.vera-tv2 .vera-tv2-menu {
   animation: vera-tv2-popin 0.22s var(--tv2-out);
 }
 
+/* Discover, Library and Search sit on top of Stremio's page, so the page has to come forward for its open menu and pop-ups.
+   Stremio keeps the page you came from in the document, hidden, with whatever was open on it: that one doesn't count */
+html.vera-tv2:is(.vera-tv2-on-browse, .vera-tv2-on-lib, .vera-tv2-on-search) #app:has(:is([class*="nav-menu-container"], [class*="modal-container"]):not(.route-container:not(:last-child) *)) {
+  z-index: 90010 !important;
+}
+
 /* Shared TV2 modals, anchored windows, right filter drawer, toasts */
 @keyframes vera-tv2-scrimin {
   from { background-color: rgba(0, 0, 0, 0); }

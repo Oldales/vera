@@ -193,6 +193,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const prevFocus = typeof document !== "undefined" ? document.activeElement : null;
       const el = document.createElement("div");
       el.className = "vera-tv2-finding vera-tv2-added";
+      el.setAttribute("data-no-focus-lock", "true"); // see who.js
       el.setAttribute("role", "dialog");
       el.setAttribute("aria-modal", "true");
 
@@ -275,6 +276,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       backdrop.className = `vera-tv2-modal vera-tv2-modal-${kind}${still ? " still" : ""}${className ? " " + className : ""}`;
       backdrop.setAttribute("role", "dialog");
       backdrop.setAttribute("aria-modal", "true");
+      backdrop.setAttribute("data-no-focus-lock", "true"); // see who.js
 
       const sheet = document.createElement("div");
       sheet.className = "vera-tv2-sheet";
@@ -299,12 +301,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             try { onClose(); } catch (err) { log("tv2 modal close err", err); }
           }
           if (restoreFocus) {
-            const target = (anchorEl && anchorEl.isConnected)
-              ? anchorEl
-              : (restoreSelector && typeof document.querySelector === "function" ? document.querySelector(restoreSelector) : null)
-                || (prevFocus && prevFocus.isConnected ? prevFocus : null);
-            if (target && typeof target.focus === "function") {
-              try { target.focus({ preventScroll: true }); } catch (_) { try { target.focus(); } catch (__) {} }
+            // the button it was opened from first; one that is gone or can't be selected passes it on
+            const spots = [anchorEl, prevFocus, restoreSelector && typeof document.querySelector === "function" ? document.querySelector(restoreSelector) : null];
+            for (const spot of spots) {
+              if (!spot || spot === document.body || !spot.isConnected || typeof spot.focus !== "function") continue;
+              try { spot.focus({ preventScroll: true }); } catch (_) { try { spot.focus(); } catch (__) {} }
+              if (document.activeElement === spot) break;
             }
           }
         },

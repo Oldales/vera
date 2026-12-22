@@ -1,5 +1,8 @@
 /* Vera TV2: Library (Step 6) — 1280x720 CSS px (1920x1080 ÷ 1.5) */
-html.vera-tv2.vera-tv2-on-lib #app [class*="library-container"] [class*="library-content"] {
+html.vera-tv2.vera-tv2-on-lib #app [class*="library-container"] [class*="library-content"],
+html.vera-tv2.vera-tv2-on-lib #app [class*="library-container"] [class*="library-content"] *,
+html.vera-tv2.vera-tv2-on-lib #app [class*="library-container"] [class*="placeholder"],
+html.vera-tv2.vera-tv2-on-lib #app [class*="library-container"] [class*="placeholder"] * {
   visibility: hidden !important;
   pointer-events: none !important;
 }
