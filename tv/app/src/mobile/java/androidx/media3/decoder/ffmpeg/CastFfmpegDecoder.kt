@@ -51,8 +51,10 @@ class CastFfmpegDecoder(private val format: Format) : CastDecoder {
     fun release() = decoder.release()
 
     private fun free(): androidx.media3.decoder.DecoderInputBuffer {
+        val until = System.nanoTime() + 5_000_000_000
         while (true) {
             decoder.dequeueInputBuffer()?.let { return it }
+            if (System.nanoTime() > until) throw IOException("the sound decoder is stuck")
             drain()
             Thread.sleep(1)
         }

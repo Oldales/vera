@@ -80,6 +80,7 @@ object Cast {
     private var endCast: CastContext? = null
     // Vera: the phone's part in the cast being played, when it changes the sound
     private var relay: CastRelay? = null
+    private var look: CastRelay.Look? = null
     /** How long a file is looked into before it's cast as it is, and how long the TV has to ask the phone for it */
     private const val LOOK_MS = 15_000L
     private const val UNASKED_MS = 15_000L
@@ -282,7 +283,9 @@ object Cast {
             savedSubtitles = savedSubtitles,
         )
         val probeSeq = ++veraProbeSeq
-        var told = false // (that it's starting)
+        var told = stream.has("veraLooked") // (that it's starting)
+        look?.cancel()
+        look = null
         /** What was looked up for this cast is here (main thread): the device, unless this cast is over by now */
         fun still(): RemoteMediaClient? {
             if (probeSeq != veraProbeSeq) return null
@@ -313,6 +316,7 @@ object Cast {
                 tv = tv,
                 agent = "dxbi-tv/${BuildConfigVersion.name(context)}",
             )
+            this.look = look
             val late = Runnable { look.cancel() }
             handler.postDelayed(late, LOOK_MS)
             Thread({
@@ -441,7 +445,8 @@ object Cast {
                 CastLoad.Step.DIRECT -> {
                     Downloads.toast(context, "The TV couldn't play this through your phone. Trying it as it is…", long = true)
                     CastControls.close()
-                    sendToRemote(context.applicationContext, remote, stream, spec)
+                    // (from where it got to, when it had begun)
+                    sendToRemote(context.applicationContext, remote, stream.put("startMs", lastMs), spec)
                 }
                 CastLoad.Step.WITHOUT_SUBTITLES -> {
                     Downloads.toast(context, "The TV couldn't start this with subtitles. Trying without them…", long = true)

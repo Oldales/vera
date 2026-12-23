@@ -1,7 +1,7 @@
 /- One load sent to a Cast device (CastLoad.kt). With a subtitle attached, the device refuses a video whose host sends
    no CORS headers, so a load that never played is sent once more without subtitles. A video whose sound the phone
-   converts (CastRelaySpec) that never played is sent once more straight from its own link. What the device still says
-   about the load before this one must not end this one. -/
+   converts (CastRelaySpec) is sent once more straight from its own link when that fails, from where it got to: the phone
+   can lose the Wi-Fi half-way. What the device still says about the load before this one must not end this one. -/
 namespace CastLoad
 
 inductive Event
@@ -30,7 +30,7 @@ structure Load where
 
 def fail (l : Load) : Load × Step :=
   ({ l with over := true },
-    if l.played then .failed else if l.converted then .direct else if l.subtitles then .withoutSubtitles else .failed)
+    if l.converted then .direct else if l.played then .failed else if l.subtitles then .withoutSubtitles else .failed)
 
 def step (l : Load) (e : Event) : Load × Step :=
   if l.over then (l, .none) else
@@ -60,12 +60,20 @@ theorem triesRunOut (l : Load) (e : Event) (l' : Load) (h : again l (step l e).2
   cases s <;> cases c <;> cases a <;> cases b <;> cases p <;> cases o <;> rcases e with _ | _ | _ | pl | _ | _ | _ | _ | _ <;>
     simp [step, fail, again] at h <;> subst h <;> decide
 
-/-- A video that played is never started again from its beginning. -/
-theorem noRetryOncePlayed (l : Load) (e : Event) (h : l.played = true) : again l (step l e).2 = none := by
+/-- A video that played from its own link isn't tried again. -/
+theorem noRetryOncePlayed (l : Load) (e : Event) (h : l.played = true) (hc : l.converted = false) :
+    again l (step l e).2 = none := by
+  obtain ⟨s, c, a, b, p, o⟩ := l
+  simp only at h hc
+  subst h hc
+  cases s <;> cases a <;> cases b <;> cases o <;> cases e <;> simp [step, fail, again]
+
+/-- One through the phone that fails, before it played or half-way, still has its own link to go on from. -/
+theorem convertedNeverJustFails (l : Load) (e : Event) (h : l.converted = true) : (step l e).2 ≠ .failed := by
   obtain ⟨s, c, a, b, p, o⟩ := l
   simp only at h
   subst h
-  cases s <;> cases c <;> cases a <;> cases b <;> cases o <;> cases e <;> simp [step, fail, again]
+  cases s <;> cases a <;> cases b <;> cases p <;> cases o <;> rcases e with _ | _ | _ | pl | _ | _ | _ | _ | _ <;> simp [step, fail]
 
 /-- Before this load is answered or seen, an idle status is about the one before it. -/
 theorem staleStatusIgnored (s c : Bool) :

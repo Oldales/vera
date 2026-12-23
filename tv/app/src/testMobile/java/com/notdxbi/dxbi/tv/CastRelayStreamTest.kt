@@ -24,10 +24,13 @@ class CastRelayStreamTest {
     private class Sound(override val timeUs: Long) : Block()
 
     /** 24 pictures a second in the order they're decoded (I P B B…, a keyframe every [gop]), and 32 ms packets of sound [soundLate] behind */
-    private class File(seconds: Int, gop: Int, soundLate: Long, silentFrom: Long = Long.MAX_VALUE, open: Boolean = false) : CastRelayInput {
+    private class File(
+        seconds: Int, gop: Int, soundLate: Long, silentFrom: Long = Long.MAX_VALUE, open: Boolean = false, override val soundBehind: Int = 0,
+        begins: Int = 0,
+    ) : CastRelayInput {
         fun at(n: Int) = n * 1_000_000L / 24
         val durationUs = seconds * 1_000_000L
-        val keys = (0 until seconds * 24 step gop).map(::at)
+        val keys = (begins * 24 until seconds * 24 step gop).map(::at)
         val blocks: List<Block>
         var from = 0
         var seeks = 0
@@ -36,7 +39,7 @@ class CastRelayStreamTest {
         init {
             val pictures = ArrayList<Picture>()
             val count = seconds * 24
-            for (start in 0 until count step gop) {
+            for (start in begins * 24 until count step gop) {
                 val end = minOf(start + gop, count)
                 pictures += Picture(at(start), true)
                 // (open: the two before a keyframe are stored after it, and shown before it)
@@ -62,7 +65,7 @@ class CastRelayStreamTest {
         /** To the first thing stored from then on (pictures of the part before can still come first) */
         override fun seek(cutUs: Long) {
             seeks++
-            from = blocks.indexOfFirst { if (it is Picture) it.key && it.timeUs == cutUs else it.timeUs + 32_000 > cutUs }
+            from = blocks.indexOfFirst { if (it is Picture) it.key && it.timeUs >= cutUs else it.timeUs + 32_000 > cutUs }
         }
 
         override fun read(to: CastRelaySamples): Boolean {
@@ -210,6 +213,18 @@ class CastRelayStreamTest {
     @Test fun soundStoredLateIsWaitedFor() = play(File(40, 48, soundLate = 700_000))
     @Test fun soundStoredEarlyIsKept() = play(File(40, 60, soundLate = -900_000))
     @Test fun picturesShownBeforeTheirKeyframe() = play(File(40, 48, soundLate = 100_000, open = true))
+    /** An MP4 whose sound is stored far from its picture: 20 kB a picture, so 3 seconds are 1.4 MB */
+    @Test fun soundStoredFarBehind() = play(File(40, 48, soundLate = 3_000_000, soundBehind = 2_000_000))
+
+    @Test fun soundBeforeTheFirstPictureIsKept() {
+        val file = File(40, 48, 0, begins = 3)
+        val plan = CastRelayPlan.of(file.keys.toLongArray(), file.durationUs, 0)!!
+        val got = stream(file, plan).part(0)
+        assertEquals(3_000_000L, got.pictures.first().first)
+        assertEquals((0 until plan.firstFrame(rate, 1)).toList(), got.frames.keys.toList())
+        heard(got.frames, 0, plan.firstFrame(rate, 1))
+    }
+
     @Test fun keyframesFarApart() = play(File(60, 240, soundLate = 0))
 
     @Test fun aFileWithoutSoundFromSomewhereIsSilentThere() {

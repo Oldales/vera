@@ -96,13 +96,14 @@ class CastRelay private constructor(
         }
         Thread({
             runCatching { server.stop() }
-            turn.withLock { stream.release(); decoder.release() }
+            turn.withLock { stream.release(); decoder.release(); file.release() }
         }, "vera-cast-stop").start()
     }
 
     /** A part on its way to the TV */
     private inner class Part(private val part: Int) : InputStream() {
-        private val ask = queue.ask(part)
+        // (a link that is slow to answer isn't waited for: the TV gives up on a skip that takes too long)
+        private val ask = queue.ask(part, file::hurry)
         private var piece = START
         private var at = 0
         private var began = false
@@ -129,7 +130,7 @@ class CastRelay private constructor(
                 // (asked again: it can have been given up while the one before it was still being read)
                 if (stopped || !queue.turn(ask)) throw IOException("the TV asked for something else")
                 try {
-                    if (!began) { stream.begin(part); began = true }
+                    if (!began) { file.again(); stream.begin(part); began = true }
                     stream.piece()
                 } catch (e: Exception) {
                     Log.w(TAG, "part $part", e)
@@ -187,8 +188,8 @@ class CastRelay private constructor(
             var sound = ""
             var container: String? = null
             try {
-                if (!file.open()) return Found(null, sound, container).also { file.close() }
-                container = if (file.mkv) "video/x-matroska" else "video/mp4"
+                if (!file.open()) return Found(null, sound, container).also { file.close(); file.release() }
+                container = file.container
                 val tracks = file.sounds.map { t ->
                     val f = t.format!!
                     t to CastRelayPlan.Companion.Track(f.id, f.language, f.label, f.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0, CastSound.ofMime(f.sampleMimeType))
@@ -204,6 +205,7 @@ class CastRelay private constructor(
                 Log.w(TAG, "not converted", e)
             }
             file.close()
+            file.release()
             return Found(null, sound, container)
         }
 
@@ -231,12 +233,15 @@ class CastRelay private constructor(
 
         private fun addresses(): List<Pair<Inet4Address, Int>> = NetworkInterface.getNetworkInterfaces().toList()
             .filter { it.isUp && !it.isLoopback && !it.isPointToPoint }
+            // (when the TV's own isn't known: mobile data can have a home-like address too)
+            .sortedBy { i -> WIFI.none(i.name::startsWith) }
             .flatMap { i -> i.interfaceAddresses.mapNotNull { a -> (a.address as? Inet4Address)?.let { it to a.networkPrefixLength.toInt() } } }
     }
 
     private companion object {
         const val TAG = "VeraCast"
         const val MP4 = "video/mp4"
+        val WIFI = listOf("wlan", "swlan", "eth", "ap")
         /** Sent at once, so the TV sees its answer has begun while the phone gets the rest */
         val START: ByteArray = CastFmp4.start()
     }

@@ -106,18 +106,24 @@ describe("after the next episode was played", () => {
   const videos = [1, 2, 3].map((episode) => ({ id: `tt0903747:1:${episode}`, season: 1, episode }));
   function engine(state) {
     const loads = [];
+    const played = [];
     const core = {
       getState: async (field) => (field === "meta_details" ? state.now : null),
       dispatch: async (action, field) => {
         if (action.action !== "Load" || field !== "meta_details") return;
         loads.push(action.args.args);
-        state.now = { selected: action.args.args, metaItem: { content: { type: "Loading" } } };
+        state.now = { selected: action.args.args, metaItem: null }; // (nothing at all for a moment, then on its way)
+        setTimeout(() => { state.now = { ...state.now, metaItem: { content: { type: "Loading" } } }; }, 5);
         setTimeout(() => { state.now = { ...state.now, metaItem: { content: { type: "Ready", content: { id: "tt0903747", videos } } } }; }, 20);
       },
     };
-    const window = { core, location: { hash: "#/dxbi" }, addEventListener() {}, setTimeout, clearTimeout };
+    const window = {
+      core, location: { hash: "#/dxbi" }, addEventListener() {}, setTimeout, clearTimeout,
+      __dxbi: { veraViewer: () => "me", phone: { veraLinkHidden: () => new Promise((r) => setTimeout(r, 60, false)) } },
+      __dxbiTv: { playCalledOff: () => false, playHash: (link) => link, playRoute: (link) => played.push(link) },
+    };
     const rpc = createEngineRpc({ win: window, send() {}, coreReady: Promise.resolve() });
-    return { rpc, loads };
+    return { rpc, loads, played };
   }
   const title = { type: "series", id: "tt0903747", videoId: "tt0903747:1:2" };
 
@@ -139,6 +145,15 @@ describe("after the next episode was played", () => {
     const { rpc, loads } = engine({ now: { selected: null, metaItem: null } });
     await rpc.afterPlaying("tt0111161", true, { type: "movie", id: "tt0111161", videoId: "tt0111161" });
     assert.equal(loads.length, 0);
+  });
+
+  test("what the viewer plays next isn't called off by it", async () => {
+    const { rpc, loads, played } = engine({ now: { selected: null, metaItem: null } });
+    const resumed = rpc.handle({ op: "veraResume", args: { link: "#/player/next", type: "movie", id: "tt1", videoId: "tt1", nextToken: 0, viewer: "me" } });
+    await rpc.afterPlaying("tt0903747:1:2", true, title);
+    await resumed;
+    assert.deepEqual(played, ["#/player/next"]);
+    assert.equal(loads.length, 2);
   });
 
   test("another title opened meanwhile is left alone", async () => {

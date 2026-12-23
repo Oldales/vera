@@ -36,6 +36,7 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
     private lateinit var data: ExtractorInput
     private var index: SeekMap? = null
     private var listed = false
+    private var webm = false
     private val tracks = LinkedHashMap<Int, Track>()
     private var to: CastRelaySamples? = null
 
@@ -88,6 +89,12 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
         reader = listOf(MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED, 0), Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED, 0)).firstOrNull {
             try { it.sniff(data) } catch (_: EOFException) { false } finally { data.resetPeekPosition() }
         } ?: return false
+        if (mkv) {
+            val head = ByteArray(64)
+            val got = data.peek(head, 0, head.size)
+            data.resetPeekPosition()
+            webm = got > 0 && "webm" in String(head, 0, got, Charsets.ISO_8859_1)
+        }
         reader.init(this)
         while (index == null || !listed || tracks.values.any { it.format == null }) {
             if (!step()) return false
@@ -98,7 +105,8 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
 
     val bytes get() = link.length
     val durationUs get() = index?.durationUs?.takeIf { it != C.TIME_UNSET } ?: 0L
-    val mkv get() = reader.underlyingImplementation is MatroskaExtractor
+    private val mkv get() = reader.underlyingImplementation is MatroskaExtractor
+    val container get() = if (webm) "video/webm" else if (mkv) "video/x-matroska" else "video/mp4"
     val pictures get() = tracks.values.filter { it.type == C.TRACK_TYPE_VIDEO }
     val sounds get() = tracks.values.filter { it.type == C.TRACK_TYPE_AUDIO }
 
@@ -118,16 +126,27 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
     }
 
     private var picture: Track? = null
+    private var sound: Track? = null
+
+    // (the MP4 reader lets the sound fall 10 MB behind before it asks the link for it)
+    override val soundBehind get() = if (mkv) 0 else 12_000_000
 
     fun use(picture: Track, sound: Track) {
         this.picture = picture
+        this.sound = sound
         for (track in tracks.values) track.wanted = track === picture || track === sound
     }
 
     override fun seek(cutUs: Long) {
         val index = index!!
         val points = if (index is TrackAwareSeekMap) index.getSeekPoints(cutUs, picture!!.id) else index.getSeekPoints(cutUs)
-        val position = points.first.position
+        val position = when {
+            // (an MKV's index begins at the first keyframe it names: sound, or a picture, can come before that)
+            mkv -> if (points.first.timeUs > cutUs) 0L else points.first.position
+            // (an MP4's reader doesn't go back for the sound just before the picture until it's far past it)
+            index is TrackAwareSeekMap -> minOf(points.first.position, index.getSeekPoints(cutUs, sound!!.id).first.position)
+            else -> points.first.position
+        }
         for (track in tracks.values) track.clear()
         reader.seek(position, cutUs)
         go(position)
@@ -151,6 +170,13 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
 
     fun close() = link.stop()
 
+    /** Whoever reads now is no longer waited for: it stops where it is. Until [again]. */
+    fun hurry() = link.leave()
+    fun again() = link.back()
+
+    /** After [close], by the thread that read last */
+    fun release() = link.hangUp()
+
     /** The link's bytes from [go] on. One that stops (the TV was paused, the Wi-Fi blinked) is opened again where it was. */
     private inner class Link : DataReader {
         var length = C.LENGTH_UNSET.toLong()
@@ -162,6 +188,7 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
         private val lock = Any()
         private var call: Call? = null
         private var stopped = false
+        private var left = false
 
         fun go(position: Long) {
             if (position != next) hangUp()
@@ -169,8 +196,10 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
         }
 
         fun stop() = synchronized(lock) { stopped = true; call?.cancel() }
+        fun leave() = synchronized(lock) { left = true; call?.cancel() }
+        fun back() { if (synchronized(lock) { left.also { left = false } }) hangUp() }
 
-        private fun hangUp() {
+        fun hangUp() {
             synchronized(lock) { call?.cancel(); call = null }
             runCatching { body?.close() }
             body = null
@@ -181,7 +210,7 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
             val target = led ?: url
             val request = Request.Builder().url(target).header("User-Agent", agent).header("Accept-Encoding", "identity").header("Range", "bytes=$next-").build()
             val asked = synchronized(lock) {
-                if (stopped) throw IOException("closed")
+                if (stopped || left) throw IOException("closed")
                 http.newCall(request).also { call = it }
             }
             val answer = try { asked.execute() } catch (e: IOException) { led = null; throw e }
@@ -213,7 +242,7 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
                     throw EOFException("the link stopped early")
                 } catch (e: IOException) {
                     hangUp()
-                    if (e is Refused || synchronized(lock) { stopped } || ++tries > RETRIES) throw e
+                    if (e is Refused || synchronized(lock) { stopped || left } || ++tries > RETRIES) throw e
                     Thread.sleep(250L shl tries)
                 }
             }

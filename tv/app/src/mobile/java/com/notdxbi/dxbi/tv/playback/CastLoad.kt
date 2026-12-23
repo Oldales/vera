@@ -4,7 +4,7 @@ package com.notdxbi.dxbi.tv.playback
  * One load sent to a Cast device: what its answers and statuses mean for the cast (`CastLoadSpec.lean`).
  * With a subtitle attached, a Cast device refuses a video whose host sends no CORS headers, so a load that never
  * played is sent once more without subtitles. One the phone converts (CastRelay.kt) is sent once more from its own link
- * first. A status about the load before this one says nothing about this one.
+ * first, also when it fails half-way: the phone can lose the Wi-Fi. A status about the load before this one says nothing about this one.
  */
 class CastLoad(private val subtitles: Boolean, private val converted: Boolean = false) {
     enum class Event {
@@ -43,8 +43,8 @@ class CastLoad(private val subtitles: Boolean, private val converted: Boolean = 
     }
 
     private fun failure() = when {
-        played -> Step.FAILED
         converted -> Step.DIRECT
+        played -> Step.FAILED
         subtitles -> Step.WITHOUT_SUBTITLES
         else -> Step.FAILED
     }

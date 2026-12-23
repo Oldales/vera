@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.playback
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import java.io.IOException
 import java.nio.ByteOrder
 
 /** The phone's own AAC encoder, for the sound of a video being cast */
@@ -32,9 +33,14 @@ class CastAacEncoder(private val rate: Int) : CastEncoder {
     override val delay get() = DELAY
 
     override fun put(frame: ShortArray) {
+        val until = System.nanoTime() + STUCK_NS
         while (true) {
             val free = codec.dequeueInputBuffer(2_000)
-            if (free < 0) { drain(0); continue }
+            if (free < 0) {
+                if (System.nanoTime() > until) throw IOException("the sound encoder is stuck")
+                drain(0)
+                continue
+            }
             codec.getInputBuffer(free)!!.order(ByteOrder.nativeOrder()).asShortBuffer().put(frame)
             codec.queueInputBuffer(free, 0, frame.size * 2, put++ * CastRelayPlan.FRAME_SAMPLES * 1_000_000 / rate, 0)
             return
@@ -71,6 +77,7 @@ class CastAacEncoder(private val rate: Int) : CastEncoder {
         const val BITRATE = 192_000
         /** Android's encoder gives a sound back two frames later than it took it */
         private const val DELAY = 2048
+        private const val STUCK_NS = 5_000_000_000L
 
         /** Android's own is on every phone, and its delay is known. A phone maker's own can come first when only the type is asked for. */
         private fun made(): MediaCodec = listOf("c2.android.aac.encoder", "OMX.google.aac.encoder")

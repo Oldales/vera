@@ -409,6 +409,12 @@ export function createEngineRpc({
     const start = window.veraLog?.startOperation;
     veraStreams = id && start ? { id, first: start("first stream"), all: start("streams ready") } : null;
   }
+  // The title just played, shown again: not something the viewer opened, so a play they asked for since goes on
+  async function veraShowAfterPlaying(args) {
+    veraTimeStreams(args.streamPath?.id);
+    await core().dispatch({ action: "Load", args: { model: "MetaDetails", args } }, "meta_details");
+    push("meta_details");
+  }
   function veraReadStreams(state) {
     const groups = Array.isArray(state?.streams) ? state.streams : [];
     if (!veraStreams || state?.selected?.streamPath?.id !== veraStreams.id) return;
@@ -923,10 +929,11 @@ export function createEngineRpc({
         // the title itself.)
         if (title?.type && title.id && title.id !== videoId && s && !s.selected) {
           const request = (resource, id) => ({ resource, type: title.type, id, extra: [] });
-          await ops.load({ field: "meta_details", model: "MetaDetails", args: { metaPath: request("meta", title.id), streamPath: finished ? null : request("stream", videoId), guessStream: false } });
+          await veraShowAfterPlaying({ metaPath: request("meta", title.id), streamPath: finished ? null : request("stream", videoId), guessStream: false });
           for (let i = 0; finished && i < 40; i++) {
             s = await core().getState("meta_details");
-            if (s?.selected?.metaPath?.id !== title.id || s.metaItem?.content?.type !== "Loading") break;
+            const type = s?.metaItem?.content?.type;
+            if (s?.selected?.metaPath?.id !== title.id || type === "Ready" || type === "Err") break;
             await new Promise((r) => setTimeout(r, 250));
           }
         }
@@ -942,7 +949,7 @@ export function createEngineRpc({
         log?.info?.("[dx.bi engine] after playing", videoId, finished, "→", target && target.id, "(picked:", sel.streamPath && sel.streamPath.id, ")");
         if (!target || (sel.streamPath && sel.streamPath.id === target.id)) return;
         const streamPath = { resource: "stream", type: sel.metaPath.type, id: target.id, extra: [] };
-        await ops.load({ field: "meta_details", model: "MetaDetails", args: { metaPath: sel.metaPath, streamPath, guessStream: false } });
+        await veraShowAfterPlaying({ metaPath: sel.metaPath, streamPath, guessStream: false });
       } catch (err) {
         log?.warn?.("[dx.bi engine] couldn't pick the next episode", err);
       }

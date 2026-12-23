@@ -47,15 +47,50 @@ class CastRelayQueueTest {
     }
 
     @Test
-    fun `a seek, or the same part again, ends those before it`() {
-        for (again in listOf(4, 5, 20, 0)) {
-            val first = queue.ask(4)
-            val second = queue.ask(5)
-            val ended = waits(second)
-            val newest = queue.ask(again)
-            assertEquals("$again", listOf(false, false, true), listOf(queue.turn(first), ended.now(), queue.turn(newest)))
+    fun `a skip ends those before it`() {
+        for (to in listOf(3, 7, 20, 0)) {
+            var ended = 0
+            val first = queue.ask(4) { ended++ }
+            val second = queue.ask(5) { ended++ }
+            val waiting = waits(second)
+            assertEquals(0, ended)
+            val newest = queue.ask(to) { ended++ }
+            assertEquals("$to", listOf(false, false, true), listOf(queue.turn(first), waiting.now(), queue.turn(newest)))
+            assertEquals(1, ended)
             queue.done(newest)
         }
+    }
+
+    /** The TV gave up on a part too early, while the one before it was still on its way */
+    @Test
+    fun `asking again for a part that waits leaves the one being sent alone`() {
+        var ended = 0
+        val first = queue.ask(4) { ended++ }
+        val second = waits(queue.ask(5) { ended++ })
+        val third = queue.ask(6) { ended++ }
+        val again = queue.ask(5) { ended++ }
+        assertFalse(second.now())
+        assertTrue(queue.turn(first))
+        assertEquals(0, ended)
+        val turn = waits(again)
+        assertTrue(turn.stillWaits())
+        queue.done(first)
+        assertTrue(turn.now())
+        queue.done(again)
+        assertTrue(queue.turn(third))
+    }
+
+    @Test
+    fun `the part being sent, asked for again, begins again`() {
+        var ended = 0
+        val first = queue.ask(4) { ended++ }
+        val second = queue.ask(5) { ended++ }
+        val again = queue.ask(4) { ended++ }
+        assertEquals(1, ended)
+        assertFalse(queue.turn(first))
+        assertTrue(queue.turn(again))
+        queue.done(again)
+        assertTrue(queue.turn(second))
     }
 
     @Test

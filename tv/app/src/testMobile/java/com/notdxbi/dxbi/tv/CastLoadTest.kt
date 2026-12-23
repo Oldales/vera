@@ -28,7 +28,9 @@ class CastLoadTest {
         assertEquals(listOf(Step.DIRECT), converted(Event.REFUSED))
         assertEquals(listOf(Step.NONE, Step.DIRECT), converted(Event.ACCEPTED, Event.ERROR))
         assertEquals(listOf(Step.DIRECT, Step.NONE), converted(Event.UNASKED, Event.ERROR))
-        assertEquals(listOf(Step.NONE, Step.NONE, Step.NONE, Step.FAILED), converted(Event.ACCEPTED, Event.PLAYING, Event.UNASKED, Event.ERROR))
+        // (half-way: the phone lost the Wi-Fi)
+        assertEquals(listOf(Step.NONE, Step.NONE, Step.NONE, Step.DIRECT), converted(Event.ACCEPTED, Event.PLAYING, Event.UNASKED, Event.ERROR))
+        assertEquals(listOf(Step.NONE, Step.NONE, Step.ENDED), converted(Event.ACCEPTED, Event.PLAYING, Event.FINISHED))
         assertEquals(listOf(Step.NONE), steps(true, Event.UNASKED))
     }
 

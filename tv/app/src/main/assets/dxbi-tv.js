@@ -652,7 +652,7 @@ function markEpisodePages(window) {
   const { history, location } = window;
   if (!history || !location) return;
   const hashOf = (url) => {
-    const at = url == null ? location.hash : String(url);
+    const at = url == null || url === "" ? location.hash : String(url);
     return at.includes("#") ? at.slice(at.indexOf("#")) : "";
   };
   const replace = history.replaceState;

@@ -10,6 +10,9 @@ interface CastRelayInput {
 
     /** Reads on a little, giving what it finds to [to]; false at the video's end */
     fun read(to: CastRelaySamples): Boolean
+
+    /** How many bytes of picture can come before the sound that goes with the first of them */
+    val soundBehind: Int
 }
 
 interface CastRelaySamples {
@@ -63,6 +66,7 @@ class CastRelayStream(
     private var decodedLast = 0L
     private var readPart = NONE
     private var readTo = 0L
+    private var readPast = 0 // (bytes of picture from after the part)
     private var ended = false
     private var usual = 3_750 // (1/24 s, until two pictures are seen)
 
@@ -80,6 +84,7 @@ class CastRelayStream(
         if (!whole || next != n) beginAgain(n)
         whole = false
         part = n
+        readPast = (ready + waiting).sumOf { if (it.part > n) it.bytes.size else 0 }
     }
 
     private fun beginAgain(n: Int) {
@@ -101,7 +106,7 @@ class CastRelayStream(
         grid = CastSoundGrid(rate, (first - 1) * size + made.delay % size) { made.put(it) }
         frameNext = first - 1 - made.delay / size
         frameFirst = first
-        input.seek(plan.cuts[n])
+        input.seek(if (n == 0) 0 else plan.cuts[n]) // (what comes before the first keyframe is part of the first)
     }
 
     fun release() {
@@ -120,6 +125,7 @@ class CastRelayStream(
         }
         if (readPart == NONE) return // (from before the part's first keyframe: nothing to decode it with)
         waiting += Shown(readPart, timeUs, key, if (nals) CastFmp4.withLengths(bytes) else bytes)
+        if (readPart > part) readPast += bytes.size
         shownNext += timeUs
         readTo = maxOf(readTo, timeUs)
         if (waiting.size > OUT_OF_ORDER) decodeNext()
@@ -143,7 +149,7 @@ class CastRelayStream(
     private fun hear() {
         while (true) {
             val pcm = decoder.take() ?: return
-            if (pcm.channels <= 0 || pcm.samples.isEmpty()) continue
+            if (pcm.channels <= 0 || pcm.rate <= 0 || pcm.samples.isEmpty()) continue
             val kind = pcm.rate to pcm.channels
             val mix = stereo?.takeIf { stereoOf == kind } ?: CastStereo(pcm.rate, pcm.channels, rate).also { stereo = it; stereoOf = kind }
             grid.put(pcm.timeUs, mix.mix(pcm.samples))
@@ -182,7 +188,7 @@ class CastRelayStream(
             if (read) {
                 if (collect(3)) continue
                 // sound is stored near its picture: past this, there is none here
-                if (ended || readTo > plan.cuts[part + 1] + SOUND_LATE_US) {
+                if (ended || readTo > plan.cuts[part + 1] + SOUND_LATE_US && readPast >= input.soundBehind) {
                     if (++idle > 400) throw IOException("the sound encoder gave nothing")
                     grid.silence(maxOf(grid.next + CastRelayPlan.FRAME_SAMPLES, lastFrame * CastRelayPlan.FRAME_SAMPLES))
                     continue
