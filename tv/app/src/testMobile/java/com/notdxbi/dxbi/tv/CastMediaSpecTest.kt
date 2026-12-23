@@ -111,13 +111,13 @@ class CastMediaSpecTest {
         assertEquals("https://subs.example/late-es.vtt", lateVtt.tracks[2].url)
         assertArrayEquals(longArrayOf(3L), lateVtt.activeTrackIds)
 
-        // Cast.takeOver when user turned subtitles off sends tracks available but no active track
+        // Cast.takeOver when user turned subtitles off sends none: one listed can keep the video from starting (CORS)
         val subsOff = CastMediaSpec.build(
             stream,
             selectedSubtitle = null,
             hasExplicitSubtitleSelection = true,
         )
-        assertEquals(2, subsOff.tracks.size)
+        assertTrue(subsOff.tracks.isEmpty())
         assertArrayEquals(longArrayOf(), subsOff.activeTrackIds)
 
         // Cast.takeOver when user had an SRT selected leaves activeTrackIds empty (never sends SRT)
@@ -126,7 +126,7 @@ class CastMediaSpecTest {
             selectedSubtitle = SelectedSubtitle("https://subs.example/en.srt", "eng", "English SRT"),
             hasExplicitSubtitleSelection = true,
         )
-        assertEquals(2, selectedSrt.tracks.size)
+        assertTrue(selectedSrt.tracks.isEmpty())
         assertArrayEquals(longArrayOf(), selectedSrt.activeTrackIds)
     }
 
@@ -174,10 +174,12 @@ class CastMediaSpecTest {
         fun sub(file: String, lang: String, label: String, source: String = "addon") = JSONObject()
             .put("url", "https://subs.example/$file").put("lang", lang).put("label", label).put("source", source)
         fun stream(vararg subs: JSONObject) = JSONObject().put("url", "https://cdn.example/movie.mp4").put("subtitles", JSONArray(subs.toList()))
-        /** The file a cast starts with (null: none); every castable one is listed whatever that is */
+        /** The file a cast starts with (null: none); every castable one is listed with it, and none without */
         fun starts(stream: JSONObject, saved: String?): String? {
             val spec = CastMediaSpec.build(stream, savedSubtitles = saved)
-            assertEquals(CastMediaSpec.build(stream).tracks, spec.tracks)
+            val castable = (0 until stream.getJSONArray("subtitles").length()).map { stream.getJSONArray("subtitles").getJSONObject(it).getString("url") }
+                .filter { it.endsWith(".vtt") }
+            assertEquals(if (spec.activeTrackIds.isEmpty()) emptyList<String>() else castable, spec.tracks.map { it.url })
             assertEquals(spec, CastMediaSpec.build(stream, savedSubtitles = saved, probed = true))
             return spec.activeTrackIds.singleOrNull()?.let { id -> spec.tracks.single { it.id == id }.url.substringAfterLast('/') }
         }

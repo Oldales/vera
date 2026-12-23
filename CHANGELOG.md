@@ -9,6 +9,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Casting no longer crashes (Android phone and tablet):** Vera closed as soon as it connected to a Chromecast or
   Google TV, before the video started. It opened Google's cast controls by a class Android can't create; Vera now has
   its own (`CastControls` in `Cast.kt`), and `ManifestScreensTest` checks every screen in the manifest can be opened.
+- **Subtitles no longer keep a cast from starting (Android phone and tablet):** A Cast device refuses a video with
+  subtitles attached when the video's host doesn't allow it (no CORS headers). Vera now sends subtitles only when one is
+  on, and tries once more without them if the video doesn't start (`CastLoadSpec.lean`). A load the device refuses
+  outright now ends the cast with a message instead of leaving Vera waiting, and failed casts are in the problem log.
 
 ## 2.38.626
 

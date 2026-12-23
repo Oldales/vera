@@ -1,0 +1,57 @@
+package com.notdxbi.dxbi.tv
+
+import com.notdxbi.dxbi.tv.playback.CastLoad
+import com.notdxbi.dxbi.tv.playback.CastLoad.Event
+import com.notdxbi.dxbi.tv.playback.CastLoad.Step
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The same rules as `CastLoadSpec.lean` */
+class CastLoadTest {
+
+    private fun steps(subtitles: Boolean, vararg events: Event) = CastLoad(subtitles).let { load -> events.map(load::on) }
+
+    @Test
+    fun aVideoTheDeviceCantStartWithSubtitlesIsTriedOnceWithout() {
+        assertEquals(listOf(Step.WITHOUT_SUBTITLES), steps(true, Event.REFUSED))
+        assertEquals(listOf(Step.NONE, Step.WITHOUT_SUBTITLES), steps(true, Event.ACCEPTED, Event.ERROR))
+        assertEquals(listOf(Step.FAILED), steps(false, Event.REFUSED))
+        assertEquals(listOf(Step.NONE, Step.FAILED), steps(false, Event.ACCEPTED, Event.ERROR))
+    }
+
+    @Test
+    fun aVideoThatPlayedIsNotStartedAgain() {
+        assertEquals(Step.FAILED, steps(true, Event.ACCEPTED, Event.PLAYING, Event.ERROR).last())
+    }
+
+    @Test
+    fun whatIsSaidAboutTheLoadBeforeDoesNotEndThisOne() {
+        val load = CastLoad(subtitles = false)
+        for (stale in listOf(Event.ERROR, Event.FINISHED, Event.CANCELED, Event.INTERRUPTED)) assertEquals(Step.NONE, load.on(stale))
+        // The same video cast again while it plays: the one before is interrupted
+        assertEquals(Step.NONE, load.on(Event.PLAYING))
+        assertFalse(load.played)
+        assertEquals(Step.NONE, load.on(Event.INTERRUPTED))
+        load.on(Event.ACCEPTED)
+        load.on(Event.PLAYING)
+        assertTrue(load.played)
+        assertEquals(Step.ENDED, load.on(Event.FINISHED))
+    }
+
+    @Test
+    fun aLostAnswerStillLetsTheStatusesDecide() {
+        assertEquals(Step.ENDED, steps(false, Event.ACTIVE, Event.FINISHED).last())
+        assertEquals(Step.STOPPED, steps(false, Event.NO_ANSWER, Event.CANCELED).last())
+    }
+
+    @Test
+    fun aLoadEndsOnlyOnce() {
+        for (first in listOf(Event.REFUSED, Event.ERROR, Event.FINISHED, Event.CANCELED, Event.INTERRUPTED)) {
+            val load = CastLoad(subtitles = true).apply { on(Event.ACCEPTED) }
+            assertTrue(load.on(first) != Step.NONE)
+            for (next in Event.entries) assertEquals(Step.NONE, load.on(next))
+        }
+    }
+}
