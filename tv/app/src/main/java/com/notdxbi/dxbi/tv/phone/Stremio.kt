@@ -669,6 +669,8 @@ class Stremio(
             // Code creation may also be queued behind a background offer on this page.
             "phone.veraShareCode" -> 210_000
             "phone.veraShareSync" -> 240_000
+            // (the addons of setups from others come off too, one setup at a time)
+            "phone.veraDeleteData" -> if (args.firstOrNull() == "delete") 300_000 else 20_000
             "phone.veraShareState", "phone.veraSharePeek", "phone.veraShareTake" -> 90_000
             "phone.veraShareOptions" -> 120_000
             "phone.billboard", "phone.veraUpgradeBillboard" -> 35_000

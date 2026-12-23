@@ -364,7 +364,8 @@ async function share(request, env, account, email) {
         const code = typeof body.code === "string" ? body.code : "";
         const [c] = SHARE_CODE.test(code) ? await rows("SELECT c.used_by, c.used_at, c.expires, l.name, l.email FROM share_codes c " +
           "LEFT JOIN share_links l ON l.owner = c.owner AND l.member = c.used_by WHERE c.code = ? AND c.owner = ?", code, account) : [];
-        if (!c) return reply(request, 200, { state: "ended", now });
+        // ('': whoever used it deleted their data since, see erase.js)
+        if (!c || c.used_by === "") return reply(request, 200, { state: "ended", now });
         if (c.used_by) return reply(request, 200, { state: "used", member: { id: c.used_by, name: c.name || "", email: c.email || "", at: c.used_at }, now });
         return reply(request, 200, { state: c.expires > now ? "waiting" : "ended", expires: c.expires, now });
       }

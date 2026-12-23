@@ -58,8 +58,9 @@ internal val SECTIONS = listOf(
         Group("Keys", listOf("tmdbKey", "tvdbKey", "mdblistKey", "veraOpenRouterKey", "go.syncVault")),
         Group("AI", listOf("veraAiModel", "veraAiRerank", "veraAiBillboard", "veraAiPosterCheck", "veraAiStreamCheck", "look.searchAi")),
         Group("Similar story & taste", listOf("veraVectorMoods", "veraVectorMoreLike", "veraVectorForYou"))),
-    Section("Privacy & sync", VeraUiIcons.Lock, "Cloud sync, sync server, watch stats, problem logs",
-        Group(null, listOf("profileSync", "go.syncServer", "watchStats", "veraProblemLog"))),
+    Section("Privacy & sync", VeraUiIcons.Lock, "Cloud sync, sync server, problem logs, delete my data",
+        Group(null, listOf("profileSync", "go.syncServer", "watchStats", "veraProblemLog")),
+        Group("Your data", listOf("go.deleteData"))),
 )
 
 /** Where Profile's "Support Vera" button goes: the owner's Ko-fi page (also in .github/FUNDING.yml) */
@@ -116,6 +117,7 @@ internal val SHORT = mapOf(
     "go.customise" to "Order and hide Home's rows",
     "go.libraryCategories" to "Order, rename and delete categories",
     "go.syncServer" to "Built-in default, custom self-hosted URL, or local-only",
+    "go.deleteData" to "Everything the sync server keeps for your account",
     "go.syncVault" to "Off: each device keeps its own keys",
     "go.forgetSpeeds" to "Start fresh: learn each network again from your next videos",
     "go.forgetFails" to "Play again the kinds of stream this phone couldn't decode",

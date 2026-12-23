@@ -38,10 +38,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -525,6 +527,42 @@ internal fun VaultSheet(
         }) {
             SheetButton("Cancel", enabled = !busy, onClick = onDismiss)
             SheetButton(if (busy) "Saving…" else "Save", primary = true, enabled = !busy && key.isNotBlank(), onClick = onSave)
+        }
+    }
+}
+
+/** Delete my data: what goes, then what happened. It stays open while the server is asked. */
+@Composable
+internal fun DeleteDataDialog(
+    text: String,
+    error: String,
+    done: String,
+    busy: Boolean,
+    ready: Boolean,
+    onDismiss: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val finished = done.isNotEmpty()
+    VeraDialog(
+        title = if (finished) "Data deleted" else "Delete my data",
+        onDismiss = onDismiss,
+        confirmLabel = if (finished) "Done" else if (busy) "Deleting…" else "Delete",
+        onConfirm = { if (finished) onDismiss() else onDelete() },
+        dismissLabel = if (finished || busy) null else "Cancel",
+        confirmColor = if (finished) VeraTokens.Ivory else VeraTokens.DestructiveSoft,
+        confirmEnabled = finished || (ready && !busy),
+    ) {
+        // (large text: the whole warning can be read)
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            if (finished) Text(done)
+            else {
+                if (text.isNotEmpty()) Text(text)
+                if (error.isNotEmpty()) Text(
+                    error,
+                    color = VeraTokens.DestructiveSoft,
+                    modifier = Modifier.padding(top = if (text.isEmpty()) 0.dp else VeraSpace.md),
+                )
+            }
         }
     }
 }

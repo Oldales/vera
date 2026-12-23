@@ -81,6 +81,11 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     var syncServerDraft by remember(viewer) { mutableStateOf("") }
     var syncServerError by remember(viewer) { mutableStateOf("") }
     var syncServerBusy by remember(viewer) { mutableStateOf(false) }
+    var deleteText by remember(viewer) { mutableStateOf("") }
+    var deleteAccount by remember(viewer) { mutableStateOf("") }
+    var deleteError by remember(viewer) { mutableStateOf("") }
+    var deleteDone by remember(viewer) { mutableStateOf("") }
+    var deleteBusy by remember(viewer) { mutableStateOf(false) }
     val directSection = remember(initialSection) { initialSection?.ifBlank { null } }
     var section by rememberSaveable { mutableStateOf<String?>(directSection) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -260,6 +265,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
         key == "go.syncServer" -> Setting(key, "link", "Sync server",
             "Use the built-in default, enter your own https:// self-hosted sync server, or turn Cloud sync off for local-only use.",
             "", emptyList(), null)
+        key == "go.deleteData" -> Setting(key, "link", "Delete my data", "Deletes everything the sync server keeps for your Stremio account.", "", emptyList(), null)
         key == "go.syncVault" -> Setting(key, "link", "Encrypted API-key sync", "Use the same recovery key on each device. Keep a safe copy; Cloudflare never receives it.", "", emptyList(), vaultConfigured)
         key == "go.server" -> Setting(key, "link", "Streaming server",
             (stremioValue("streamingServerUrl") as? String)?.ifBlank { null }?.let {
@@ -373,6 +379,19 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                         syncServerActive = result.optString("active").orEmpty()
                         syncServerDraft = syncServerStored
                     }
+                }
+            }
+            "go.deleteData" -> {
+                sheet = s.key
+                deleteText = ""
+                deleteAccount = ""
+                deleteError = ""
+                deleteDone = ""
+                scope.launch {
+                    val result = stremio.veraCall("phone.veraDeleteData", "show") as? JSONObject
+                    deleteText = result?.optString("text").orEmpty()
+                    deleteAccount = result?.optString("account").orEmpty()
+                    deleteError = if (result == null) "Vera isn't ready yet. Try again in a moment." else result.optString("error")
                 }
             }
             "go.syncVault" -> {
@@ -603,6 +622,30 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                     onDismiss = close,
                 ) { url -> setStremio("streamingServerUrl", url.trim()); sheet = null }
             }
+            open.key == "go.deleteData" -> DeleteDataDialog(
+                text = deleteText,
+                error = deleteError,
+                done = deleteDone,
+                busy = deleteBusy,
+                ready = deleteAccount.isNotEmpty(),
+                onDismiss = { if (!deleteBusy) sheet = null },
+                onDelete = {
+                    deleteBusy = true
+                    deleteError = ""
+                    scope.launch {
+                        val result = stremio.veraCall("phone.veraDeleteData", "delete", deleteAccount) as? JSONObject
+                        // (Cloud sync is off now, also when the server's answer never came)
+                        val fresh = stremio.settings().filter { it.key !in NOT_ON_PHONE }
+                        if (fresh.isNotEmpty()) {
+                            list = fresh
+                            if (VeraSettingsMemory.viewer == viewer) VeraSettingsMemory.list = fresh
+                        }
+                        deleteBusy = false
+                        if (result?.optBoolean("deleted") == true) deleteDone = result.optString("text")
+                        else deleteError = result?.optString("error").orEmpty().ifEmpty { "Vera didn't hear back. Check Cloud sync, then try again." }
+                    }
+                },
+            )
             open.key == "go.syncServer" -> SyncServerSheet(
                 url = syncServerDraft,
                 onUrl = { syncServerDraft = it; syncServerError = "" },

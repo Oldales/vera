@@ -11,6 +11,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   the TV shows one native test screen. The phone app and the released TV app work as before.
 - **Accent colour in Settings (Android phone and tablet):** Consolidated accent colour selection into **Settings → Look & sound → Accent colour** (removing the duplicate picker from **Edit profile**), fixed the save call that reverted Settings' pick back to the profile's previous colour, and added a matching colour swatch next to each accent option.
 
+## 2.38.626
+
+- **Delete my data (all devices):** Deletes everything the sync server stores for the Stremio account in one transaction
+  (`POST /delete`) and turns Cloud sync off on that device. Uploads already on their way finish first, so nothing lands
+  after the delete. Once the server has deleted, the addons and API keys of a setup shared by someone else come off too.
+  If the server refuses, nothing changes and Cloud sync comes back on. If no answer comes, Cloud sync stays off. The sync
+  Worker has to be redeployed first (`DeleteDataSpec.lean`).
+
 ## 2.38.625
 
 - **Remote fixes (TV):**
