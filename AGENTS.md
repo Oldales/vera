@@ -67,6 +67,20 @@ cd tv && ./gradlew testMobileDebugUnitTest testTvDebugUnitTest
 `./gradlew assembleMobilePreview` builds a quick universal phone APK (`com.oldales.vera.dev`). Release builds use full
 R8 optimization; pass `-PveraR8Optimize=true` to check that locally.
 
+### Checking the phone app on an emulator
+
+Always check a phone change in the running app: some crashes only show up there. Keep it to few runs:
+
+- Use `python tools/phone-check.py --device <agent-device.cmd> "Hacks" "Sicario" …` instead of a new script. One app
+  start covers every title, and `--help` lists the options (second visit, restart, Streams, sideways, clips, install).
+  It opens titles only through Search → More Info and never taps Play.
+- Batch the fixes, then do one before/after run at the end, not one per fix.
+- Don't measure scrolling or dropped frames on the emulator: the numbers vary too much to compare builds. Use a real
+  phone, or say it wasn't measured.
+- If a case doesn't show up in two tries, stop and report it as not seen. Cover it with a unit test if you can.
+- Run reviews, `npm test` and the Gradle tests in the background while you keep working. Never run Gradle and an
+  emulator check at the same time: the app stops responding and the result means nothing.
+
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,

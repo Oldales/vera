@@ -4,6 +4,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
+## Unreleased
+
+- **Development (nothing changes in the apps):** `tools/phone-check.py` checks many titles on the phone emulator in one
+  app start, Kotlin gets 4 GB when building, and the security tests run on Windows.
+
 ## 2.38.627
 
 - **Casting no longer crashes (Android phone and tablet):** Vera closed as soon as it connected to a Chromecast or

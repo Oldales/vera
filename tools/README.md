@@ -18,6 +18,12 @@ This folder houses Vera's backend Cloudflare Workers, offline catalog/vector pip
 - **Built-in theme:** After editing `dxbi.theme.css`, embed it into `dxbi.plugin.js` with `node tools/bundle-theme.mjs`.
 - **Upstream dx.bi test suite:** Run via `node vera/test/dxbi-tests.mjs` from the repo root (invokes the `tools/*-test.mjs` scripts).
 
+## Phone Check
+
+`python tools/phone-check.py --device <agent-device.cmd> "Hacks" "Sicario"` opens titles in the dev phone app on the
+emulator, prints one line per title and saves a sheet of pictures. It exits 1 if a title failed, the app crashed or the
+player opened. `--help` lists the options. Needs Pillow; `--record` also needs `ffmpeg` and `numpy`.
+
 ## Icons & TV Banner
 
 - **Search icons:** `tools/icons/vera-icons.js` holds the Mood & Genre icon paths (24-unit grid). After editing it,
