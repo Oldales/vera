@@ -46,6 +46,10 @@ internal class LumiMarkPhysics(
     private val bounce = Spring(190f, .54f)
     private val pop = Spring(210f, .58f)
 
+    private companion object {
+        const val GLANCE_END = 3440f
+    }
+
     val pose = LumiSpiralChoreo.Pose()
     private val hop = LumiSpiralChoreo.Pose()
     var faceX = 0f
@@ -102,6 +106,9 @@ internal class LumiMarkPhysics(
         petReward = wasPetted
     }
 
+    private fun glances(mood: LumiMood) =
+        mood != LumiMood.Error && mood != LumiMood.Loading && mood != LumiMood.Party
+
     private fun period(mood: LumiMood) = when (mood) {
         LumiMood.Loading -> 3200f
         LumiMood.Error -> 3970f
@@ -122,7 +129,7 @@ internal class LumiMarkPhysics(
         val end = when (mood) {
             LumiMood.Error -> 2770f
             LumiMood.Party -> 2590f
-            else -> 3440f
+            else -> GLANCE_END
         }
         return when {
             t < start -> (start - t) / 1000f
@@ -143,6 +150,8 @@ internal class LumiMarkPhysics(
         } else releaseAge += dt * 1000f
         if (comboTimer > 0f) {
             comboTimer = (comboTimer - dt).coerceAtLeast(0f)
+            // Come down from the cheer upright: the next glance, which tilts Lumi, waits for the next idle loop.
+            if (comboTimer == 0f && glances(mood)) ambient = GLANCE_END
             val h = dt.coerceAtMost(.04f)
             spin.step(h)
             bounce.step(h)
@@ -189,9 +198,9 @@ internal class LumiMarkPhysics(
         joy = lerpF(previousJoy, delight, blend) * (1f - settled)
         val quiet = (1f - maxOf(joy, stroke, settled)) * (if (combo) 0f else 1f)
         val empty = mood == LumiMood.Empty
-        val curious = mood != LumiMood.Error && mood != LumiMood.Loading && mood != LumiMood.Party
+        val curious = glances(mood)
         val glance = if (curious) quiet * pulse(t, 1720f, 2040f, 2800f, 3280f) else 0f
-        val turn = if (curious) quiet * pulse(t, 1860f, 2200f, 2880f, 3440f) else 0f
+        val turn = if (curious) quiet * pulse(t, 1860f, 2200f, 2880f, GLANCE_END) else 0f
         val look = if (mood == LumiMood.Loading) quiet * (.5f - .5f * cos(2f * PI.toFloat() * t / 3200f)) else 0f
         concern = if (mood == LumiMood.Error) quiet * (.62f + .38f * pulse(t, 760f, 1260f, 2090f, 2770f)) else 0f
         wonder = when {

@@ -16,8 +16,6 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -419,13 +417,8 @@ fun VeraLumiSpiralStage(
                         val domeW = 136f * unitPx
                         val art = LumiStageArt(appearance, domeW, cx, h, density, baseLine = baseLine)
                         val baseY = art.baseY
-                        val crownY = art.crownY
                         val u = domeW / 320f
                         val pivot = Offset(cx, baseY)
-
-                        val scratchPath = Path()
-                        val angerStrokeW = (4.2f * u).coerceAtLeast(1.6f)
-                        val gloomStrokeW = (4.4f * u).coerceAtLeast(1.7f)
 
                         val light = if (isDefaultAmber) VeraTokens.BrandAmber else flamePreset.outer
                         val lightCore = if (isDefaultAmber) VeraTokens.LumiBeamCore else flamePreset.core
@@ -451,9 +444,6 @@ fun VeraLumiSpiralStage(
                             @Suppress("UNUSED_EXPRESSION")
                             frameTick.longValue
 
-                            val react = if (calm) LumiStageReaction.Awe else physics.reaction
-                            val propReact = if (calm) LumiStageReaction.Awe else physics.propReaction
-                            val propAlpha = if (calm) 0f else smoothstep(physics.reactionBlend)
                             val dip = if (!calm && physics.replayDipRemaining > 0f) {
                                 smoothstep(1f - physics.replayDipRemaining / LumiStagePhysics.REPLAY_DIP_S)
                             } else {
@@ -519,11 +509,10 @@ fun VeraLumiSpiralStage(
                                         val gazeX = lerpF(if (calm) 0f else physics.eyeX * 0.8f, pose.gazeX, gw)
                                         val gazeY = lerpF(if (calm) -0.4f else physics.eyeY * 0.8f, pose.gazeY, gw)
                                         val blink = if (calm) 0f else physics.blinkClose * (1f - gw)
-                                        val happy = react == LumiStageReaction.Happy
                                         val mood = if (calm) null else physics.mood
                                         val own = mood?.rest ?: 1f
-                                        val joy = if (happy) 1f else pose.joy * own
-                                        val lids = if (happy) 1f else max(pose.lids * own, blink)
+                                        val joy = pose.joy * own
+                                        val lids = max(pose.lids * own, blink)
                                         val faceDx = gazeX * 7f * unitPx
                                         val faceDy = (gazeY * 5f * (1f - (mood?.sad?.lift ?: 0f)) + pose.faceY + (mood?.drop ?: 0f)) * unitPx
                                         val faceC = Offset(cx, art.eyeY)
@@ -536,39 +525,6 @@ fun VeraLumiSpiralStage(
                                                 if (appearance.hasGlasses) {
                                                     art.drawGlasses(drawContext.canvas.nativeCanvas)
                                                 }
-                                            }
-                                        }
-
-                                        // Reaction props ride with the body.
-                                        if (propReact != LumiStageReaction.Awe && propAlpha > 0.02f) {
-                                            val re = physics.reactionElapsed
-                                            when (propReact) {
-                                                LumiStageReaction.Happy -> {
-                                                    drawFloatingHeart(scratchPath, cx - 72f * u, crownY - 16f * u, re, 0f, u, VeraTokens.LumiAngerCoral, propAlpha)
-                                                    drawFloatingHeart(scratchPath, cx + 68f * u, crownY - 24f * u, re, 0.45f, u, VeraTokens.LumiBeamCore, propAlpha)
-                                                }
-                                                LumiStageReaction.Irritated -> {
-                                                    val pulse = 0.88f + 0.16f * sin(physics.clock * 14f)
-                                                    drawAngerMark(cx + 106f * u, crownY - 22f * u, 12.5f * u * pulse, angerStrokeW, VeraTokens.LumiAngerCoral.copy(alpha = propAlpha))
-                                                    drawSteamCloud(scratchPath, cx - 90f * u, crownY - 20f * u, re, 0f, -1f, u, VeraTokens.LumiSteam, propAlpha)
-                                                }
-                                                LumiStageReaction.Sad -> {
-                                                    val drop = (re % 1.4f) / 1.4f
-                                                    val gloomAlpha = (0.76f * sin(drop * PI.toFloat()).coerceAtLeast(0.28f)) * propAlpha
-                                                    val gx = cx + 96f * u
-                                                    val gy = crownY - 46f * u + drop * 18f * u
-                                                    for (i in 0 until 3) {
-                                                        val lx = gx + i * 11f * u
-                                                        drawLine(
-                                                            VeraTokens.LumiGloomBlue.copy(alpha = gloomAlpha),
-                                                            Offset(lx, gy),
-                                                            Offset(lx, gy + (32f - i * 4f) * u),
-                                                            strokeWidth = gloomStrokeW,
-                                                            cap = StrokeCap.Round,
-                                                        )
-                                                    }
-                                                }
-                                                LumiStageReaction.Awe -> Unit
                                             }
                                         }
                                     }
