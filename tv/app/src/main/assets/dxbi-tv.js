@@ -621,6 +621,56 @@ function createHostAdapter(bridge, token, {
     raw: bridge,
   };
 }
+  /* VERA:MODULE vera/bridge/page-history.js */
+// Keeps Stremio's own router on the page Vera opened (PageHistorySpec.lean).
+
+// A page Stremio opens with a view transition is drawn by the transition's callback, some frames later. One for a page
+// the browser has left by then would put that page back over the newer one: an episode's page over the player, which
+// closed the player in Stremio's core and lost the place in the episode.
+function keepNewestPage(document, location) {
+  const native = document?.startViewTransition;
+  if (typeof native !== "function" || !location) return;
+  document.startViewTransition = function (update, ...rest) {
+    if (typeof update !== "function") return native.call(document, update, ...rest);
+    const href = location.href;
+    return native.call(document, () => (location.href === href ? update() : undefined), ...rest);
+  };
+}
+
+const EPISODE_PAGE = /^#\/(?:detail|metadetails)\/[^/?]+\/[^/?]+\/[^/?]+/;
+
+// An episode's page opened by its address: Stremio's router slips the show's page in under it, unless its entry says
+// `fromVideos`. That can happen after the player opened (over it), and Back then stops at the same title page again.
+function episodeState(hash, state) {
+  if (!EPISODE_PAGE.test(String(hash || "")) || state?.usr?.fromVideos === true) return state;
+  return { ...(state || { idx: null }), usr: { ...state?.usr, fromVideos: true } };
+}
+
+// Every app but Windows (Vera draws the pages itself there, so the show's page is never wanted under an episode's). Runs
+// before Stremio's scripts: its router reads the state in its own popstate listener, after this one.
+function markEpisodePages(window) {
+  const { history, location } = window;
+  if (!history || !location) return;
+  const hashOf = (url) => {
+    const at = url == null || url === "" ? location.hash : String(url);
+    return at.includes("#") ? at.slice(at.indexOf("#")) : "";
+  };
+  const replace = history.replaceState;
+  for (const method of ["pushState", "replaceState"]) {
+    const original = history[method];
+    if (typeof original !== "function") continue;
+    history[method] = function (state, title, url) {
+      const marked = episodeState(hashOf(url), state);
+      return url === undefined ? original.call(this, marked, title) : original.call(this, marked, title, url);
+    };
+  }
+  const mark = () => {
+    const state = episodeState(location.hash, history.state);
+    if (state !== history.state && typeof replace === "function") replace.call(history, state, "");
+  };
+  window.addEventListener("popstate", mark, true);
+  mark();
+}
   /* VERA:MODULE vera/bridge/core-hub.js */
 // Deep Core Event Hub & Readiness Seam for Stremio's WASM Core (window.core / window.onCoreEvent).
 // Shared by dxbi-tv.js, dxbi-engine.js, and future headless /engine.html (Track B Phase 2/3).
@@ -1962,7 +2012,7 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
     viewOf: (field, state) => eng()?.veraViewOf?.(field, state),
     verdict: (type, id) => eng()?.veraVerdict?.(type, id),
     hasAfterPlaying: () => typeof eng()?.afterPlaying === "function",
-    afterPlaying: (videoId, finished) => eng()?.afterPlaying?.(videoId, finished),
+    afterPlaying: (videoId, finished, title) => eng()?.afterPlaying?.(videoId, finished, title),
     hasPickFailed: () => typeof eng()?.veraPickFailed === "function",
     pickFailed: (videoId) => eng()?.veraPickFailed?.(videoId),
     hasResumeFailed: () => typeof eng()?.veraResumeFailed === "function",
@@ -3983,7 +4033,7 @@ function createRetryCloseController({
         loc.replace(veraExpectedDetail);
       } else if (loc.hash === hash) hist?.back();
       if (phone && api.engine.hasAfterPlaying() && !(link && /^#\/player\//.test(link))) {
-        setTimeout(() => api.engine.afterPlaying(videoId, finished), 1200);
+        setTimeout(() => api.engine.afterPlaying(videoId, finished, parseDetailRoute(veraExpectedDetail)), 1200);
       }
       closing._veraExpectedDetail = veraExpectedDetail;
 
@@ -5218,6 +5268,10 @@ function bootBridgeRuntime({
     native.veraProblemsQueued(account, queued);
   };
   window.__veraProblemAccount = (account) => native.veraProblemAccount(account);
+
+  // (before the wrap below, so the page it tells is the entry as Stremio's router reads it)
+  keepNewestPage(document, window.location);
+  markEpisodePages(window);
 
   // Stremio's router changes the address with pushState, which fires no event: dx.bi listens for hashchange
   if (window.history) {

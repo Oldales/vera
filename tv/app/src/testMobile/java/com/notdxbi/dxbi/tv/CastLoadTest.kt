@@ -21,6 +21,19 @@ class CastLoadTest {
         assertEquals(listOf(Step.NONE, Step.FAILED), steps(false, Event.ACCEPTED, Event.ERROR))
     }
 
+    /** One the phone converts goes from its own link next, with its subtitles, and is left alone once it plays */
+    @Test
+    fun aConvertedVideoThatDoesntStartIsTriedAsItIs() {
+        fun converted(vararg events: Event) = CastLoad(subtitles = true, converted = true).let { load -> events.map(load::on) }
+        assertEquals(listOf(Step.DIRECT), converted(Event.REFUSED))
+        assertEquals(listOf(Step.NONE, Step.DIRECT), converted(Event.ACCEPTED, Event.ERROR))
+        assertEquals(listOf(Step.DIRECT, Step.NONE), converted(Event.UNASKED, Event.ERROR))
+        // (half-way: the phone lost the Wi-Fi)
+        assertEquals(listOf(Step.NONE, Step.NONE, Step.NONE, Step.DIRECT), converted(Event.ACCEPTED, Event.PLAYING, Event.UNASKED, Event.ERROR))
+        assertEquals(listOf(Step.NONE, Step.NONE, Step.ENDED), converted(Event.ACCEPTED, Event.PLAYING, Event.FINISHED))
+        assertEquals(listOf(Step.NONE), steps(true, Event.UNASKED))
+    }
+
     @Test
     fun aVideoThatPlayedIsNotStartedAgain() {
         assertEquals(Step.FAILED, steps(true, Event.ACCEPTED, Event.PLAYING, Event.ERROR).last())

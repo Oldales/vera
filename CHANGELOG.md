@@ -6,6 +6,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Sound when casting, for every file (Android phone and tablet):** A video whose sound the TV may not play (Dolby, DTS,
+  TrueHD) is now cast through the phone, which leaves the picture as it is and turns the sound into stereo AAC on the way
+  (`CastRelay.kt`, `CastRelaySpec.lean`). It starts, skips and subtitles as before. The phone has to stay on the same
+  Wi-Fi, and says it's busy in a notification. A video that can't be served like this, or that the TV can't get from the
+  phone, is cast straight from its link as before (`CastLoadSpec.lean`), and Vera says its sound may not play.
+- **Playing the next episode keeps your place (Android phone and tablet), and the first press on Play works (TV):**
+  Stremio's page changes pages a moment late, and could put the title page back over a player that had just opened. The
+  next episode's place was then never saved, so the title went back to the start of the one before; on TV the first press
+  on Play could do nothing, and Back had to be pressed several times after watching. A page change that comes too late is
+  now dropped (`vera/bridge/page-history.js`, `PageHistorySpec.lean`).
 - **Lumi's angry and sad faces follow the character guide (Android phone and tablet):** poke Lumi on a loading
   screen and the lids now cut across the eyes, with the guide's small mouths, instead of the first set's eyebrow
   lines, and no tears. All three Lumi loading screens share them, and they ease in and out on the guide's times
