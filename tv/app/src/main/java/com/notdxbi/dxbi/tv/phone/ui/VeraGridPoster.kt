@@ -25,3 +25,7 @@ internal fun veraGridPoster(url: String?): String? =
             else -> it
         }
     }
+
+/** An addon's own "no poster" picture (AIOMetadata's missing_poster.png…): loads fine, but isn't a poster */
+internal val veraPosterPlaceholder =
+    Regex("missing|placeholder|no[-_]?(poster|image|img|art)|default[-_]?poster", RegexOption.IGNORE_CASE)

@@ -226,12 +226,12 @@ class VeraLibraryGroupsTest {
 
     @Test fun addToCategoryIsOfferedOnlyForFilmsAndSeriesOfAProfile() {
         fun t(type: String, id: String = "tt1") = com.notdxbi.dxbi.tv.phone.Title(id = id, type = type, name = "x")
-        assertTrue(VeraCategoryPick.canAsk(t("movie"), "me"))
-        assertTrue(VeraCategoryPick.canAsk(t("series"), "me"))
-        assertFalse(VeraCategoryPick.canAsk(t("tv"), "me"))
-        assertFalse(VeraCategoryPick.canAsk(t("channel"), "me"))
-        assertFalse(VeraCategoryPick.canAsk(t("movie", id = ""), "me"))
-        assertFalse(VeraCategoryPick.canAsk(t("movie"), null))
+        assertTrue(veraCanCategorise(t("movie"), "me"))
+        assertTrue(veraCanCategorise(t("series"), "me"))
+        assertFalse(veraCanCategorise(t("tv"), "me"))
+        assertFalse(veraCanCategorise(t("channel"), "me"))
+        assertFalse(veraCanCategorise(t("movie", id = ""), "me"))
+        assertFalse(veraCanCategorise(t("movie"), null))
     }
 
     @Test fun aTitleStillTickedInACategoryChangesNoCategoriesSoOnlyMyListIsLeftToDo() {
