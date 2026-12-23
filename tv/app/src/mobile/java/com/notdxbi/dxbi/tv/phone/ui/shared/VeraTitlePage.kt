@@ -491,6 +491,27 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
         }
     }
 
+    /**
+     * Back held: the page [id] and those under it, [steps] screens, go in one step. The poster it grew out of is on a
+     * page that goes too, so the screens step back as they do for a page without one.
+     */
+    fun leaveAll(id: String, steps: Int) {
+        if (steps <= 1) { leave(id); return }
+        if (nav.currentBackStackEntry?.id != id) return
+        val p = pages[id]
+        // (in the hand, or already on its way out)
+        if (p != null && p.phase != FlightPhase.Rest && p.phase != FlightPhase.Opening) return
+        val gone = nav.currentBackStack.value.takeLast(steps).map { it.id }
+        // (held while it still opened: no flight, and no poster to keep a place for)
+        if (flying === p) flying = null
+        VeraPosters.forget()
+        // (one by one: the same search can be on the stack twice, so its route doesn't say how far)
+        var left = steps
+        while (left > 0 && nav.popBackStack()) left--
+        // (the one on the screen is forgotten as it leaves it)
+        for (it in gone) if (it !in framed) forget(it)
+    }
+
     private fun close(p: VeraTitlePage, entry: NavBackStackEntry, speed: Pair<Float, Float>?) {
         p.closes()
         p.flight.beginClose(calm)

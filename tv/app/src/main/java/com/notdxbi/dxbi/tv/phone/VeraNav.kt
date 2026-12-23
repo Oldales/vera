@@ -164,6 +164,26 @@ private val VERA_IMDB_ID = Regex("^tt\\d+$")
 internal fun veraActiveResumeId(resumeVideoId: String?, consumed: Boolean): String? =
     resumeVideoId?.takeIf { !consumed }
 
+/**
+ * Back held on a title page (`steps` in HoldBackSpec.lean): how many screens it takes off, for [routes], the back stack
+ * from its bottom up to that page. Titles opened from other titles (More Like This, an actor's search) stack up; a hold
+ * goes to the screen the first of them was opened from. 1: the first title's page, where it's an ordinary Back. 0: no
+ * title page, or nothing under it.
+ */
+internal fun veraHoldBackSteps(routes: List<String?>): Int {
+    val first = routes.indexOfFirst(::veraIsTitleRoute)
+    return if (first <= 0) 0 else routes.size - first
+}
+
+/** How many title pages deep the tip about holding Back comes up */
+private const val VERA_HOLD_BACK_TIP_TITLES = 3
+
+/** Whether to say that Back can be held (`tip`): on the third title page of a stack, until it was said or done once ([seen]) */
+internal fun veraHoldBackTip(routes: List<String?>, seen: Boolean): Boolean =
+    !seen && routes.count(::veraIsTitleRoute) >= VERA_HOLD_BACK_TIP_TITLES
+
+private fun veraIsTitleRoute(route: String?): Boolean = route?.startsWith("title/") == true
+
 /** What a tap on a tab in the bar does (main quest phase 1; double taps phase 4) */
 internal enum class VeraBarTap {
     /** Another tab: switch to it */
