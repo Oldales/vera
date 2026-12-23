@@ -91,12 +91,30 @@ class TvHomeRulesTest {
     // ---- words ----
 
     @Test
-    fun `continue line says only what's known`() {
+    fun `continue line says time left when runtime is known, else percent watched`() {
         val show = Title("tt9", "series", "Show")
         assertEquals("S2 · E4 · 37% watched", tvContinueLine(Continue(show, .37f, "tt9:2:4", 0)))
         assertEquals("S2 · E4", tvContinueLine(Continue(show, 0f, "tt9:2:4", 0)))
         assertEquals("80% watched", tvContinueLine(Continue(t("tt1"), .8f, null, 0)))
         assertEquals("", tvContinueLine(Continue(t("tt1"), 0f, null, 0)))
+        val ep = Title("tt9", "series", "Show", runtime = "50 min")
+        assertEquals("S2 · E4 · 30 min left", tvContinueLine(Continue(ep, .4f, "tt9:2:4", 0)))
+        val film = Title("tt1", "movie", "Film", runtime = "2h 6m")
+        assertEquals("1h 3m left", tvContinueLine(Continue(film, .5f, null, 0)))
+        val hour = Title("tt2", "movie", "Hour", runtime = "2h")
+        assertEquals("1h left", tvContinueLine(Continue(hour, .5f, null, 0)))
+    }
+
+    @Test
+    fun `runtime minutes parser handles common formats`() {
+        assertEquals(126, tvRuntimeMinutes("2h 6m"))
+        assertEquals(120, tvRuntimeMinutes("2h"))
+        assertEquals(48, tvRuntimeMinutes("48 min"))
+        assertEquals(48, tvRuntimeMinutes("48m"))
+        assertEquals(95, tvRuntimeMinutes("95"))
+        assertNull(tvRuntimeMinutes(null))
+        assertNull(tvRuntimeMinutes(""))
+        assertNull(tvRuntimeMinutes("unknown"))
     }
 
     @Test

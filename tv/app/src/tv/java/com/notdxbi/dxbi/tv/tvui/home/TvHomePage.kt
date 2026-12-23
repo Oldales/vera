@@ -184,17 +184,18 @@ private fun Rows(route: TvRoute, shell: TvShell, who: String?, kids: Boolean) {
     val airRow = remember(air) { TvRowOf("air", air) { it.id } }
     val moodRow = remember(moods) { TvRowOf("mood", moods.orEmpty()) { it.id } }
     val listRow = remember(mine) { TvRowOf("list", mine.orEmpty(), all = true) { it.id } }
-    val theirs = remember(entries, gone, hidden) {
+    val theirs = remember(entries, gone, hidden, kids) {
         entries.map { entry ->
             val id = tvHomeRowId(entry)
             val items = entry.titles.veraShown(gone).veraShown(hidden)
-            Line(entry, TvRowOf(id, items, all = seeAll(entry) != null) { it.id })
+            val all = if (kids) null else seeAll(entry)
+            Line(entry, TvRowOf(id, items, all = all != null) { it.id }, all)
         }
     }
     val empty = library?.isEmpty() == true && going.isEmpty()
 
     // ---- the billboard: there at once, or waited for a moment before the rows take its place ----
-    val slides = billboard
+    val slides = remember(billboard, gone, hidden) { billboard.veraShown(gone).veraShown(hidden) }
     var waited by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(BILLBOARD_WAIT_MS)
@@ -222,7 +223,8 @@ private fun Rows(route: TvRoute, shell: TvShell, who: String?, kids: Boolean) {
     // (when a key was last pressed on Home: the billboard waits for a quiet moment)
     var touched by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(host) { snapshotFlow { host.nav }.collect { touched = SystemClock.elapsedRealtime() } }
-    val atTop by remember(state) { derivedStateOf { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset <= 40 } }
+    val topPx = with(LocalDensity.current) { 40.px.roundToPx() }
+    val atTop by remember(state, topPx) { derivedStateOf { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset <= topPx } }
     if (hasBillboard) TvClearBar { atTop }
 
     // ---- Back: Play first, or without a billboard the row's first card, then the bar (tvHomeBack) ----
@@ -282,14 +284,14 @@ private fun Rows(route: TvRoute, shell: TvShell, who: String?, kids: Boolean) {
             }
             val catalogNames = theirs.mapNotNull { (it.entry as? VeraHomeEntry.Catalog)?.row?.name }
             for (line in theirs) theirRow(shell, who, line, catalogNames)
-            if (entries.isEmpty() && rows.isEmpty()) plain("coming") { Coming("") }
+            if (entries.isEmpty() && catalogs.isEmpty()) plain("coming") { Coming("") }
             if (empty) part("find", TvGroup("find", TvAxis.X, listOf(TvItem("find")))) { Empty(shell, kids) }
         }
     }
 }
 
 /** One of the viewer's rows, and its list of names */
-private class Line(val entry: VeraHomeEntry, val of: TvRowOf<Title>)
+private class Line(val entry: VeraHomeEntry, val of: TvRowOf<Title>, val all: (() -> org.json.JSONObject?)?)
 
 /** What a row's last card ("See all") opens on Discover; null: the row has none */
 private fun seeAll(entry: VeraHomeEntry): (() -> org.json.JSONObject?)? = when (entry) {
@@ -322,11 +324,10 @@ private fun TvColumnScope.theirRow(shell: TvShell, who: String?, line: Line, nam
         return
     }
     if (line.of.items.isEmpty()) return
-    val all = seeAll(entry)
     part(entry.itemKey, line.of.group) {
         if (entry !is VeraHomeEntry.Catalog) Seen(shell, who, line.of)
         TvSection(name, sub) {
-            TvPosterRow(line.of, shell::openTitle, { shell.hold(it) }, all = all?.let { grid -> { shell.discover(grid()) } })
+            TvPosterRow(line.of, shell::openTitle, { shell.hold(it) }, all = line.all?.let { grid -> { shell.discover(grid()) } })
         }
     }
 }
@@ -406,7 +407,7 @@ private fun Empty(shell: TvShell, kids: Boolean) {
 }
 
 /** The controls of TvNoConnection (kids/), which Home draws in its place */
-private val TvNoConnectionIds = setOf("retry", "err-lib")
+private val TvNoConnectionIds = setOf("retry", "err-lib", "err-add")
 
 /** How long Home waits for the billboard before its rows take the top */
 private const val BILLBOARD_WAIT_MS = 2_000L

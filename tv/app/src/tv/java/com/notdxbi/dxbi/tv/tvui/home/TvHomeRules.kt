@@ -75,11 +75,41 @@ internal fun tvCatalogName(name: String, type: String, names: Collection<String>
         else -> ""
     }
 
-/** Under a Continue watching card: the episode, and how much of it is watched. Only what's known. */
-internal fun tvContinueLine(c: Continue): String = listOfNotNull(
-    c.veraEpisode()?.let { (season, episode) -> "S$season · E$episode" },
-    (c.progress * 100).roundToInt().takeIf { it in 1..99 }?.let { "$it% watched" },
-).joinToString(" · ")
+/** Parses a title's runtime string ("2h 6m", "126 min", "48m", "2h") into total minutes, or null when unknown. */
+internal fun tvRuntimeMinutes(runtime: String?): Int? {
+    val raw = runtime?.trim()?.lowercase()?.ifEmpty { null } ?: return null
+    val hm = Regex("""^(?:(\d+)\s*h)?\s*(?:(\d+)\s*(?:m|min|mins|minutes))?$""").matchEntire(raw)
+    if (hm != null && (hm.groupValues[1].isNotEmpty() || hm.groupValues[2].isNotEmpty())) {
+        val h = hm.groupValues[1].toIntOrNull() ?: 0
+        val m = hm.groupValues[2].toIntOrNull() ?: 0
+        return (h * 60 + m).takeIf { it > 0 }
+    }
+    return raw.toIntOrNull()?.takeIf { it > 0 }
+}
+
+/** Under a Continue watching card: the episode, and time left (or % watched when runtime is unknown). Only what's known. */
+internal fun tvContinueLine(c: Continue): String {
+    val pct = (c.progress * 100).roundToInt().takeIf { it in 1..99 }
+    val remaining = if (pct != null) {
+        val total = tvRuntimeMinutes(c.title.runtime)
+        if (total != null) {
+            val left = ((1f - c.progress) * total).roundToInt().coerceAtLeast(1)
+            val h = left / 60
+            val m = left % 60
+            when {
+                h > 0 && m > 0 -> "${h}h ${m}m left"
+                h > 0 -> "${h}h left"
+                else -> "$left min left"
+            }
+        } else {
+            "$pct% watched"
+        }
+    } else null
+    return listOfNotNull(
+        c.veraEpisode()?.let { (season, episode) -> "S$season · E$episode" },
+        remaining,
+    ).joinToString(" · ")
+}
 
 /** Under an Airing this week card: the episode and when it comes */
 internal fun tvAiringLine(a: Airing): String = listOfNotNull(
