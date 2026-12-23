@@ -14,9 +14,12 @@ internal enum class VeraPrefetchLevel { Seen, Likely, Pressed }
 
 /**
  * The titles whose pages are fetched ahead while their cards are on screen. A few at a time, the likeliest first,
- * then the ones that came on screen first; one that has left the screen waits (unless a finger is on it). A title off
- * screen for [graceMs] is dropped, and its fetch stops if it's still going (what it already fetched stays in the caches). [work] returns false when it left something for later
- * (pictures on mobile data): it runs again if the title becomes likelier.
+ * then the ones that came on screen first. One under a finger starts at once, one more than the others may be at a
+ * time: every scroll starts with a finger on some card, so the next such title takes that place, and the one it had
+ * been given to waits its turn again (vera/proofs/PrefetchQueueSpec.lean). One that has left the screen waits (unless a
+ * finger is on it). A title off screen for [graceMs] is dropped, and its fetch stops if it's still going (what it
+ * already fetched stays in the caches). [work] returns false when it left something for later (pictures on mobile
+ * data): it runs again if the title becomes likelier.
  */
 internal class VeraPrefetchQueue(
     private val scope: CoroutineScope,
@@ -36,9 +39,19 @@ internal class VeraPrefetchQueue(
         var tried: VeraPrefetchLevel? = null
         var triedLikely = false
         var complete = false
+        /** Going in the place kept for a finger */
+        var extra = false
         // (a title starts only while it's on screen, or under a finger: typing goes through titles in a blink)
         val pending get() = asked && job == null && !complete && (tried == null || level > tried!! || (likely && !triedLikely)) &&
             (onScreen > 0 || level == VeraPrefetchLevel.Pressed)
+    }
+
+    /** What [next] decided under [lock], done outside it */
+    private class Turn(val stop: List<Job>, val start: List<Job>) {
+        fun go() {
+            stop.forEach { it.cancel() }
+            start.forEach { it.start() }
+        }
     }
 
     private val lock = Any()
@@ -48,13 +61,12 @@ internal class VeraPrefetchQueue(
 
     /** A card for [key] came on screen */
     fun show(key: String) {
-        val start = synchronized(lock) {
+        synchronized(lock) {
             val w = wants.getOrPut(key) { Want(key) }
             w.onScreen++
             w.leftAt = null
             next()
-        }
-        start.forEach { it.start() }
+        }.go()
     }
 
     /** A card for [key] left the screen: dropped after [graceMs] unless it's back by then */
@@ -73,7 +85,7 @@ internal class VeraPrefetchQueue(
 
     /** Fetch [key] ahead, at least as [level] (a card on screen long enough, the banner's title, a finger on it) */
     fun want(key: String, level: VeraPrefetchLevel) {
-        val start = synchronized(lock) {
+        synchronized(lock) {
             val w = wants.getOrPut(key) { Want(key).also { it.leftAt = clock() } }
             if (level == VeraPrefetchLevel.Likely) w.likely = true
             if (!w.asked || level > w.level) {
@@ -82,8 +94,7 @@ internal class VeraPrefetchQueue(
                 w.seq = nextSeq++
             }
             next()
-        }
-        start.forEach { it.start() }
+        }.go()
         // (asked for with no card counted on screen: dropped as one off screen would be)
         if (synchronized(lock) { wants[key]?.onScreen == 0 }) scope.launch {
             delay(graceMs)
@@ -139,12 +150,26 @@ internal class VeraPrefetchQueue(
         job?.cancel()
     }
 
-    /** The jobs to start (under [lock]; started outside it) */
-    private fun next(): List<Job> {
+    /** What to start, and what makes way for it (under [lock]) */
+    private fun next(): Turn {
         val out = ArrayList<Job>()
-        while (running < parallel) {
+        val stop = ArrayList<Job>()
+        while (true) {
             val w = wants.values.filter { it.pending }
                 .maxWithOrNull(compareBy<Want> { it.level }.thenByDescending { it.seq }) ?: break
+            w.extra = running >= parallel
+            if (w.extra) {
+                if (w.level != VeraPrefetchLevel.Pressed) break
+                // (the earliest makes way, and only when the extra place is really taken)
+                if (running > parallel) wants.values.filter { it !== w && it.extra && it.job != null }.minByOrNull { it.seq }?.let { before ->
+                    before.job?.let { stop += it }
+                    before.extra = false
+                    // (back in the queue as the card it is; what it already fetched stays in the caches)
+                    before.level = if (before.likely) VeraPrefetchLevel.Likely else VeraPrefetchLevel.Seen
+                    before.tried = null
+                    before.triedLikely = false
+                }
+            }
             val likely = w.likely
             w.tried = w.level
             w.triedLikely = likely
@@ -161,17 +186,16 @@ internal class VeraPrefetchQueue(
             }
             // (on completion, not in the job: a job cancelled before it started never runs its body)
             job.invokeOnCompletion {
-                val more = synchronized(lock) {
+                synchronized(lock) {
                     running--
                     if (w.job === job) w.job = null
                     if (ok[0]) w.complete = true
                     next()
-                }
-                more.forEach { it.start() }
+                }.go()
             }
             w.job = job
             out += job
         }
-        return out
+        return Turn(stop, out)
     }
 }

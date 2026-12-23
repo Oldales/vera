@@ -11,6 +11,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   after the delete. Once the server has deleted, the addons and API keys of a setup shared by someone else come off too.
   If the server refuses, nothing changes and Cloud sync comes back on. If no answer comes, Cloud sync stays off. The sync
   Worker has to be redeployed first. Only the account's main Stremio profile can use it (`DeleteDataSpec.lean`).
+- **Title pages fill in sooner (Android phone and tablet):** the title no longer waits for the big picture: it comes in as
+  the poster finishes growing, about half a second to a second earlier when the page wasn't loaded ahead. The title under
+  your finger starts loading at once, where it could wait for the posters around it (`PrefetchQueueSpec.lean`). On Wi-Fi
+  the page's likeliest picture downloads while Vera checks that it isn't the poster you tapped, and the page uses what
+  the tap already started loading (`VeraPrefetchQueue.kt`, `VeraHeroImage.kt`, `TitleFlightSpec.lean`).
 - **Screens fade with *Remove animations* on (Android phone and tablet):** switching tabs, opening a screen or a Settings
   section, and Back used to jump. They now fade into each other in 0.12 s, with nothing moving, and Settings no longer
   shows two pages on top of each other for a moment (`VeraCalmFade.kt`, `CalmFadeSpec.lean`). Needs Android 10 or later;
