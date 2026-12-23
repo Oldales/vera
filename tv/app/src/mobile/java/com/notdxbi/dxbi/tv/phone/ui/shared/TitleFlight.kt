@@ -188,7 +188,7 @@ internal class TitleFlight(var width: Float, var height: Float) {
     /** Grew out of a poster (or is doing it) */
     var grew = false
         private set
-    /** The page's top picture isn't there yet: the poster stands in for it, and holds the logo back (its title is printed on it) */
+    /** The page's top picture isn't there yet: the poster stands in for it, its foot shaded under the logo (its title is often printed there) */
     var waiting = false
         private set
     private var calm = false
@@ -239,10 +239,8 @@ internal class TitleFlight(var width: Float, var height: Float) {
         set(FlightValue.Tab, 0f)
         set(FlightValue.Facts, 1f)
         set(FlightValue.Rise, 0f)
-        if (!waiting) {
-            if (!at.moving(FlightValue.Poster)) set(FlightValue.Poster, 0f)
-            if (!at.moving(FlightValue.Logo)) set(FlightValue.Logo, 1f)
-        }
+        if (!waiting && !at.moving(FlightValue.Poster)) set(FlightValue.Poster, 0f)
+        if (!at.moving(FlightValue.Logo)) set(FlightValue.Logo, 1f)
     }
 
     /** The screen changed its size (a rotation, a split window): a page at rest just fills the new one */
@@ -266,6 +264,7 @@ internal class TitleFlight(var width: Float, var height: Float) {
         set(FlightValue.Tab, 1f)
         if (calm) {
             Geometry.forEach { set(it, full(it)) }
+            set(FlightValue.Logo, 1f)
             set(FlightValue.Facts, 1f)
             set(FlightValue.Rise, 0f)
             // (with Android's animations off the screen under it goes at once: fading in would be over black)
@@ -284,22 +283,21 @@ internal class TitleFlight(var width: Float, var height: Float) {
         to(FlightValue.Tab, 0f, 0, 120, VeraMotion.Accelerate)
         to(FlightValue.Facts, 1f, 64, 160, VeraMotion.EaseOut)
         to(FlightValue.Rise, 0f, 64, 192, VeraMotion.EaseOut)
+        to(FlightValue.Logo, 1f, NAME, 160, LinearEasing)
     }
 
-    /** The page's top picture is drawn (or there won't be one): the poster and the logo change places */
+    /** The page's top picture is drawn (or there won't be one): the poster makes way for it */
     fun pictureReady() {
         if (!waiting) return
         waiting = false
         if (phase == FlightPhase.Closing || phase == FlightPhase.Landed) return
         if (calm) {
             to(FlightValue.Poster, 0f, 0, CALM, LinearEasing)
-            to(FlightValue.Logo, 1f, 0, CALM, LinearEasing)
             return
         }
         val gone = (at.clock - openedAt).toInt()
         if (gone <= 32) to(FlightValue.Poster, 0f, 32 - gone, 120, LinearEasing)
         else to(FlightValue.Poster, 0f, 0, LATE, LinearEasing)
-        to(FlightValue.Logo, 1f, max(0, 112 - gone), 160, LinearEasing)
     }
 
     /** Leaving: the logo and the facts go at once, the page itself once [fly] says where to */
@@ -394,7 +392,7 @@ internal class TitleFlight(var width: Float, var height: Float) {
         if (phase == FlightPhase.Held || phase == FlightPhase.Landed || !x.isFinite() || !y.isFinite()) return
         val size = at[FlightValue.W] / width
         if (phase == FlightPhase.Closing) {
-            to(FlightValue.Logo, if (waiting) 0f else 1f, 0, 120, LinearEasing)
+            to(FlightValue.Logo, 1f, 0, 120, LinearEasing)
             to(FlightValue.Facts, 1f, 0, 120, LinearEasing)
             to(FlightValue.Poster, if (waiting) 1f else 0f, 0, 120, LinearEasing)
             set(FlightValue.Rise, 0f)
@@ -497,6 +495,8 @@ internal class TitleFlight(var width: Float, var height: Float) {
         const val GROW = 256
         const val SHRINK = 208
         const val LATE = 160
+        /** When the logo comes in, whether the page's picture is there or not */
+        const val NAME = 112
         const val CALM = VeraMotion.Dur.Calm
         const val RISE = 12f
         const val CORNER = 28f

@@ -139,9 +139,7 @@ internal object VeraTitlePrefetch {
                 metaJob?.join()
                 return@coroutineScope resolvedAbout
             }
-            // Choose the hero poster concurrently while meta/reviews finish, then warm hero, logo, ambient palette, and face framing in parallel.
-            val card = veraGridPoster(t.art)
-            val hero = VeraHeroPick.choose(context, VeraHeroPick.key(t.type, t.id, card), card, resolvedAbout.heroPosters)
+            // The logo, and the hero poster with its ambient palette and face framing, while meta/reviews finish.
             val loader = SingletonImageLoader.get(context)
             val logoUrl = t.logo ?: resolvedAbout.logo
             if (logoUrl != null) {
@@ -154,13 +152,11 @@ internal object VeraTitlePrefetch {
                     } catch (ce: kotlinx.coroutines.CancellationException) { throw ce } catch (_: Exception) {}
                 }
             }
+            val card = veraGridPoster(t.art)
+            // (a finger on it: the likeliest poster is downloaded while they're compared)
+            val hero = VeraHeroPick.ready(context, VeraHeroPick.key(t.type, t.id, card), card, resolvedAbout.heroPosters, ahead = pressed && !onMetered)
             if (hero != null) {
                 launch {
-                    try {
-                        loader.execute(
-                            ImageRequest.Builder(context).data(hero).size(96).memoryCachePolicy(CachePolicy.DISABLED).build(),
-                        )
-                    } catch (ce: kotlinx.coroutines.CancellationException) { throw ce } catch (_: Exception) {}
                     // Hero is now on disk: extract dual ambient palette and face crop concurrently so Detail opens with both ready.
                     launch {
                         try { VeraDetailBlur.extract(context, hero) }

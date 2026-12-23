@@ -870,8 +870,8 @@ internal fun VeraPosterStandIn(page: VeraTitlePage, inHero: Boolean, sharp: Stri
                         }
                     }
                     this@drawWithContent.drawContent()
-                    // (its foot melts into the page as the picture's own does)
-                    val foot = page[FlightValue.Grown].coerceIn(0f, 1f) * (1f - page[FlightValue.Logo].coerceIn(0f, 1f))
+                    // (its foot melts into the page as the picture's own does, for as long as it's there: the logo lies on it)
+                    val foot = page[FlightValue.Grown].coerceIn(0f, 1f)
                     if (foot > 0f) drawRect(
                         Brush.verticalGradient(listOf(Color.Transparent, VeraTokens.ObsidianGround), startY = region * (1f - FOOT), endY = region),
                         alpha = foot,

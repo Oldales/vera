@@ -73,13 +73,35 @@ class TitleFlightTest {
         val f = opened(ready = false)
         assertFull(f)
         assertEquals(1f, f[FlightValue.Poster], 0f)
-        assertEquals(0f, f[FlightValue.Logo], 0f)
         f.pictureReady()
         f.run(80)
         assertEquals(.5f, f[FlightValue.Poster], .01f)
         f.run(88)
         assertEquals(0f, f[FlightValue.Poster], 0f)
         assertEquals(1f, f[FlightValue.Logo], 0f)
+    }
+
+    @Test fun theNameDoesNotWaitForThePicture() {
+        val late = flight()
+        val quick = flight()
+        late.open(poster, calm = false)
+        quick.open(poster, calm = false)
+        quick.pictureReady()
+        repeat(272 / 8) {
+            late.step(8f)
+            quick.step(8f)
+            assertEquals(quick[FlightValue.Logo], late[FlightValue.Logo], 0f)
+        }
+        assertEquals(1f, late[FlightValue.Logo], 0f)
+        assertEquals(1f, late[FlightValue.Poster], 0f)
+        // Nor does it start again once the picture comes
+        late.pictureReady()
+        late.step(8f)
+        assertEquals(1f, late[FlightValue.Logo], 0f)
+        // With Remove animations on it is there from the first frame
+        val calm = flight()
+        calm.open(poster, calm = true)
+        assertEquals(1f, calm[FlightValue.Logo], 0f)
     }
 
     @Test fun backLandsOnThePoster() {
@@ -221,7 +243,7 @@ class TitleFlightTest {
         f.run(800)
         assertFull(f)
         assertEquals(1f, f[FlightValue.Poster], 0f)
-        assertEquals(0f, f[FlightValue.Logo], 0f)
+        assertEquals(1f, f[FlightValue.Logo], 0f)
     }
 
     @Test fun androidsBackSwipeKeepsThePageNearFull() {
