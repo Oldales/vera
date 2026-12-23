@@ -172,18 +172,18 @@ internal fun TvLine(
     }
 }
 
-/** A round button; its [name] shows under it while the ring is on it. [lit]: what it does is on. */
+/** A round button; its [name] shows under it while the ring is on it, unless it's only [named] to a screen reader. [lit]: what it does is on. */
 @Composable
-internal fun TvCircle(id: String, icon: ImageVector, name: String, press: () -> Unit, modifier: Modifier = Modifier, lit: Boolean = false, first: Boolean = false, hold: (() -> Unit)? = null) {
+internal fun TvCircle(id: String, icon: ImageVector, name: String, press: () -> Unit, modifier: Modifier = Modifier, lit: Boolean = false, first: Boolean = false, hold: (() -> Unit)? = null, named: Boolean = true) {
     TvTarget(id, press, modifier.size(68.px), hold = hold, first = first, selected = lit, label = name) { touch ->
         val on by touch.on
         val back = tvColour(if (on) TvColour.Lift else TvColour.Raised2)
         val ink = tvColour(if (on || lit) TvColour.Ivory else TvColour.Text)
-        val named = animateFloatAsState(if (on) 1f else 0f, tween(if (VeraCalm.current()) 0 else COLOUR_MS, easing = VeraMotion.EaseOut), label = "tvCircle")
+        val shown = animateFloatAsState(if (on && named) 1f else 0f, tween(if (VeraCalm.current()) 0 else COLOUR_MS, easing = VeraMotion.EaseOut), label = "tvCircle")
         // (its name isn't part of its size: beside it is the next button, not the name's end)
         Box(Modifier.tvScaled(tvScale(touch)), contentAlignment = Alignment.Center) {
             Box(Modifier.size(68.px).tvRing(touch.on).tvFill(back), contentAlignment = Alignment.Center) { TvIcon(icon, 30.px, { ink.value }, Modifier.tvIconLift(on)) }
-            TvText(name, TvType.ui(20), TvColour.Text2, Modifier.graphicsLayer { alpha = named.value }.wrapContentSize(unbounded = true).offset(y = 64.px), maxLines = 1)
+            if (named) TvText(name, TvType.ui(20), TvColour.Text2, Modifier.graphicsLayer { alpha = shown.value }.wrapContentSize(unbounded = true).offset(y = 64.px), maxLines = 1)
         }
     }
 }
