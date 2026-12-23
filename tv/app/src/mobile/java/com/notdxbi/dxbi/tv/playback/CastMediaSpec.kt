@@ -206,7 +206,9 @@ data class CastMediaSpec(
             return CastMediaSpec(
                 url = url,
                 contentType = effectiveContentType,
-                tracks = tracks,
+                // Any subtitle listed makes the device ask the video's host for CORS headers, and many send none: the
+                // video then never starts. So they go along only when one is on (CastLoad tries again without them)
+                tracks = if (activeIds.isEmpty()) emptyList() else tracks,
                 activeTrackIds = activeIds,
                 refusalReason = null,
             )
