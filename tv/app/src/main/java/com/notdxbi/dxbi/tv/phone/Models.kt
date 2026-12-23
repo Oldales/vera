@@ -199,6 +199,8 @@ data class StreamOption(
     // (REV 146: a film's trailer, sample or extra, by its length or size: never Play's pick, shown to play by hand)
     val clip: Boolean = false,
     val canHideFile: Boolean = false,
+    // (REV 229: what its name says its sound is, the plugin's veraSoundOf: "dts", "dolby", "plain" or "")
+    val sound: String = "",
 ) {
     val quality: String get() = when (res) { 2160 -> "4K"; 1440 -> "1440p"; 1080 -> "1080p"; 720 -> "720p"; 0 -> "?"; else -> "SD" }
     val sizeText: String? get() = if (size <= 0) null else if (size >= 1e9) "%.1f GB".format(size / 1e9) else "%.0f MB".format(size / 1e6)
@@ -220,6 +222,7 @@ data class StreamOption(
             o.optBoolean("veraPrefer"),
             clip = o.optBoolean("clip"),
             canHideFile = o.optBoolean("canHideFile"),
+            sound = o.optString("sound"),
         )
     }
 }

@@ -248,6 +248,10 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     var choicesFromStart by remember(type, id, details?.videoId) { mutableStateOf<Boolean?>(null) }
     var choicesResuming by remember(type, id, details?.videoId) { mutableStateOf(false) }
     var streamRevision by remember(type, id) { mutableStateOf(0) }
+    // Vera: connecting to a TV (or leaving it) picks again: the pick depends on the sound the TV plays. A list picked
+    // for the other isn't used meanwhile, and a download is always the phone's.
+    val casting = rememberCasting() && !downloadMode
+    var choicesCasting by remember(type, id) { mutableStateOf(casting) }
     val hideWrong: suspend (StreamOption) -> Boolean = { option ->
         val saved = stremio.veraWrongVideo(veraViewer?.id, option)
         if (saved) {
@@ -258,16 +262,18 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         saved
     }
     // dx.bi's reading of them, again as more addons answer
-    LaunchedEffect(details, isDirect, waitingFromStart, waitingResuming, streamRevision) {
+    LaunchedEffect(details, isDirect, waitingFromStart, waitingResuming, streamRevision, casting) {
         val d = details ?: return@LaunchedEffect
         if (d.videoId == null) return@LaunchedEffect
-        val detailsChanged = d !== lastFetchedDetails
+        val detailsChanged = d !== lastFetchedDetails || casting != choicesCasting
         if (!detailsChanged && !isDirect) return@LaunchedEffect
-        lastFetchedDetails = d
         val fromStart = waitingFromStart
         val resuming = waitingResuming
-        val fetched = stremio.streams(immediate = isDirect, fromStart = fromStart, resuming = resuming)
+        val fetched = stremio.streams(immediate = isDirect, fromStart = fromStart, resuming = resuming, casting = casting)
+        // (only once answered: one called off by a TV connecting is asked again)
+        lastFetchedDetails = d
         choices = fetched
+        choicesCasting = casting
         choicesFromStart = if (fetched != null && fetched.videoId == d.videoId) fromStart else null
         choicesResuming = fetched != null && fetched.videoId == d.videoId && resuming
     }
@@ -281,7 +287,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         if (d.videoId != null) veraSeasonFor = d.videoId
         if (follow) d.videos.firstOrNull { it.id == d.videoId }?.season?.let { season = it }
     }
-    val current = choices?.takeIf { details?.videoId != null && it.videoId == details.videoId }
+    val current = choices?.takeIf { details?.videoId != null && it.videoId == details.videoId && choicesCasting == casting }
     // (series merge, REV 205: an episode of a merged show with no streams under the show's own id is asked again, once
     // per opening of that episode, with the split series' own episode id; Stremio.openSplitStreams does nothing for
     // episodes no split covers, or when that retry is already the one on screen)
@@ -545,7 +551,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         androidx.compose.runtime.key(wide) {
             val streamsPane: (@Composable () -> Unit)? = if (!wide) null else {
                 {
-                    StreamPicker(pickerChoices, if (episodic) episodeLine else "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = if (!episodic) movieReleaseBadge else null, onWrongVideo = hideWrong)
+                    StreamPicker(pickerChoices, if (episodic) episodeLine else "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = if (!episodic) movieReleaseBadge else null, onWrongVideo = hideWrong, casting = casting)
                 }
             }
             if (!episodic) {
@@ -608,6 +614,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                 downloading = downloadMode,
                 releaseBadge = if (!episodic) movieReleaseBadge else null,
                 onWrongVideo = hideWrong,
+                casting = casting,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp),
                 bottom = 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
             )

@@ -1382,9 +1382,11 @@ class Stremio(
     }
 
     /** The open title's streams, described by dx.bi, with Just press Play's pick */
-    suspend fun streams(immediate: Boolean = false, fromStart: Boolean = false, resuming: Boolean = false): StreamChoices? {
+    // ([casting]: the list is for a TV, which plays fewer kinds of sound than the phone)
+    suspend fun streams(immediate: Boolean = false, fromStart: Boolean = false, resuming: Boolean = false, casting: Boolean = false): StreamChoices? {
         val raw = dx("phone.streams", "meta_details", JSONObject().put("direct", immediate)
             .put("fromStart", fromStart).put("resuming", resuming)
+            .put("casting", casting)
             .apply { veraStreamsAlias(openTarget.value)?.let { put("alias", it) } })
         val choices = (raw as? JSONObject)?.let(StreamChoices::from) ?: return null
         // (series merge, REV 205: streams asked with a split's episode id belong to the parent's episode on screen)

@@ -234,6 +234,7 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
     "veraStreamTraits",
     "veraStreamRates",
     "veraTraitsOfLabel",
+    "veraSoundOfLabel",
     "veraResolvedUrl",
     "veraStreamMime",
     "veraQualityLink",
@@ -1766,6 +1767,7 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
     traitsOfLabel: (label) => {
       try { return window.__dxbi?.veraTraitsOfLabel?.(label) || []; } catch (_) { return []; }
     },
+    soundOfLabel: (label) => window.__dxbi?.veraSoundOfLabel?.(label) || "",
     resolvedUrl: (url) => {
       const dx = window.__dxbi;
       return dx && typeof dx.veraResolvedUrl === "function" ? dx.veraResolvedUrl(url) : "";
@@ -2964,6 +2966,9 @@ function createPayloadHelper({
       playbackId: Date.now().toString(36) + ":" + Math.random().toString(36).slice(2),
       nextToken: pending.nextToken || 0,
       ...(pending.target ? { veraTarget: pending.target } : {}),
+      // (REV 229: what its sound says it is, veraSoundOf: a cast device can't play every kind)
+      veraSound: typeof api.streams.soundOfLabel === "function"
+        ? api.streams.soundOfLabel([stream.name, stream.description || stream.title, stream.behaviorHints?.filename].filter(Boolean).join("\n")) : "",
       ...(pending.savedReplay ? { veraSavedReplay: pending.savedReplay } : {}),
       party: !!pInfo,
       partyHost: !!(pInfo && pInfo.host),

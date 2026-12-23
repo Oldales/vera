@@ -5,7 +5,7 @@
 import { veraOut, veraNextUp, veraFirstOut, veraNextCardWindowSec, veraNextTriggerSec, veraSameFile } from "../core/episodes.js";
 import {
   veraFold, isUsableStream, veraRate, veraRuntimeSec, veraClipOf, veraRateInfo, veraExtra,
-  VERA_LANG_MAP, veraDesiredLangs, veraTraitsOf, TRUSTED_GROUPS,
+  VERA_LANG_MAP, veraDesiredLangs, veraTraitsOf, veraSoundOf, TRUSTED_GROUPS,
   createStreamPicker, veraStreamRules, veraPick, selectPlaybackStreams,
 } from "./core.js";
 import {
@@ -438,7 +438,7 @@ export {
   veraStreamPicker,
   veraOut, veraNextUp, veraFirstOut, veraNextCardWindowSec, veraNextTriggerSec, veraSameFile,
   veraFold, isUsableStream, veraRate, veraRuntimeSec, veraClipOf, veraRateInfo, veraExtra,
-  VERA_LANG_MAP, veraDesiredLangs, veraTraitsOf, TRUSTED_GROUPS,
+  VERA_LANG_MAP, veraDesiredLangs, veraTraitsOf, veraSoundOf, TRUSTED_GROUPS,
   createStreamPicker, veraStreamRules, veraPick, selectPlaybackStreams,
   veraEpTags, veraSeparateEps, veraIsMultiEp, veraCredLabelled, veraPercentDecoded, veraTokenLike,
   veraRawFragUnsafe, veraMovieYearAllowed, veraAcceptedMovieYears, veraMovieHasYearMismatch,

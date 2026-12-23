@@ -234,6 +234,7 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
     "veraStreamTraits",
     "veraStreamRates",
     "veraTraitsOfLabel",
+    "veraSoundOfLabel",
     "veraResolvedUrl",
     "veraStreamMime",
     "veraQualityLink",

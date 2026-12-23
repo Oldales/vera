@@ -5670,6 +5670,17 @@ function veraRateInfo(text, size, extra) {
   return { rate: stated, rateEst: false, clip };
 }
 
+// (REV 229) What a stream says its sound is, for a cast device (PickerSpec.lean's Sound): "dts" (DTS or TrueHD, not in
+// Google's list for cast devices), "dolby" (only where the TV or its receiver decodes it), "plain" (every cast device
+// plays it) or "" when it doesn't say. The hardest to play wins when it names several.
+function veraSoundOf(text) {
+  const t = String(text || "").replace(/_/g, " ");
+  if (/\bdts(?![a-z])|\bdts[ .:-]?(?:hd|x|ma|es)(?![a-z])|\btrue[ .-]?hd/i.test(t)) return "dts";
+  if (/\be?-?ac-?[34](?![a-z0-9])|\bddp(?:a|lus)?(?![a-z])|\bdd\+|\bdd(?:[ .-]?ex)?[ .-]?[257][ .]?[01](?![0-9])|\bdolby[ .-]?(?:digital|atmos|audio|[257][ .][01])|\batmos\b/i.test(t)) return "dolby";
+  if (/\b(?:he-?)?aac(?![a-z])|\bopus(?![a-z])|\bmp3\b|\bflac(?![a-z])|\bvorbis\b/i.test(t)) return "plain";
+  return "";
+}
+
 // Extra stream traits read with optional filename + runtime metadata (REV 91):
 // - webRip: distinguishes re-encoded WEBRip from untouched WEB-DL while letting explicit filename WEB-DL override
 //   mislabeled addon badges (e.g. MediaFusion/Peerflix tagging AMZN.WEB-DL-NTb as WEBRip).
@@ -5689,7 +5700,7 @@ function veraExtra(text, size, source, res, extra) {
   const audioText = fname ? text + "\n" + fname : text;
   const losslessAudio = /\b(?:true[ .-]?hd|dts[ .-]?hd|dts[ .-]?(?:ma|x))\b/i.test(audioText);
   const info = veraRateInfo(text, size, ex ? { ...ex, res } : { res });
-  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, clip: info.clip };
+  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, sound: veraSoundOf(audioText), clip: info.clip };
 }
 
 // Map ISO audio language codes (Stremio profile settings) or language names to describeStream's canonical names
@@ -5941,11 +5952,12 @@ function createStreamPicker(deps = {}) {
       return bestItem;
     },
     // PickerSpec §9. Keep weaker names available for manual selection. A playable match
-    // wins before language, cache, preferences and quality, even if it later fails.
+    // wins before language, cache, preferences and quality, even if it later fails. (REV 229: whatever its sound while
+    // casting, film_pool_right_film: a sound the TV can't play never lets another film in.)
     filmPool(list, torrents) {
       if (!list.some((x) => x?.d?.offTitle)) return list;
       const named = list.filter((x) => !x?.d?.offTitle);
-      return named.some((x) => isUsableStream(x, torrents) && this.playable(x.d)) ? named : list;
+      return named.some((x) => isUsableStream(x, torrents) && this.decodes(x.d)) ? named : list;
     },
     // items: [{ hint, d, torrent }]. memory: what this viewer chose last. Returns { item, how } or null.
     choose(items, memory, rawOpts = {}) {
@@ -6169,8 +6181,34 @@ function createStreamPicker(deps = {}) {
       const info = this.info();
       return !!(info && info.phone === true);
     },
-    // Whether this device can decode the stream's picture.
+    // (REV 229) On only while a list for a cast device is picked (withCasting): what plays there counts then
+    casting: false,
+    withCasting(on, pick) {
+      const was = this.casting;
+      this.casting = !!on;
+      try { return pick(); } finally { this.casting = was; }
+    },
+    // PickerSpec.lean's castTier: 2 for every stream with nothing cast
+    castTier(d) {
+      if (!this.casting) return 2;
+      const s = (d && d.sound) || "";
+      return s === "plain" ? 2 : s ? 0 : 1;
+    },
+    // Whether this device can play the stream and, while casting, the TV its sound (PickerSpec's playableOn)
     playable(d) {
+      return !(this.casting && d.sound === "dts") && this.decodes(d);
+    },
+    // (PickerSpec.lean's castChoose: how good a pick's language is, 0 for another film, for leaving torrents out)
+    castLang(x, memory, options) {
+      if (x.d.offTitle) return 0;
+      const spoken = memory ? this.spokenLangs(memory.langs, options, PICKER_NOT_LISTED) : [];
+      const own = this.desiredLangs(options);
+      const foreign = spoken.filter((l) => !own.some((w) => this.langMatch(l, w)));
+      if ((x.d.langs || []).some((l) => foreign.some((f) => this.langMatch(l, f)))) return 3;
+      return this.langFit(x.d, options).tier + 1;
+    },
+    // Whether this device itself can decode it
+    decodes(d) {
       const dev = this.device();
       if (!dev) return true;
       if (this.failsHere(d)) return false;
@@ -6216,7 +6254,7 @@ function createStreamPicker(deps = {}) {
         preferred = rules && veraStreamRules.preferred(x);
       } catch (_) { rules = false; }
       if (rules && !preferred) return false;
-      if (this.capTier(d, this.netOf(options)) !== 2) return false;
+      if (this.capTier(d, this.netOf(options)) !== 2 || this.castTier(d) !== 2) return false;
       return this.settledRes(d.res || 0, limit, options && options._target !== undefined ? options._target : undefined);
     },
     earlySeen: null,
@@ -6337,7 +6375,7 @@ function createStreamPicker(deps = {}) {
       if (head) return head;
       return this.compareTail(a, b, options);
     },
-    // (REV 144) PickerSpec.lean's headKey: every eligibility step, not a lesser copy, target/resolution, netTier.
+    // (REV 144) PickerSpec.lean's headKey: every eligibility step, not a lesser copy, target/resolution, netTier, castTier.
     compareHead(a, b, options) {
       const da = (a && a.d) || {}, db = (b && b.d) || {};
       const torrents = !options || options.torrents !== false;
@@ -6345,9 +6383,12 @@ function createStreamPicker(deps = {}) {
       const ub = isUsableStream(b, torrents, { allowMissingD: true });
       let diff = (ub ? 1 : 0) - (ua ? 1 : 0);
       if (diff) return diff;
-      diff = (this.playable(db) ? 1 : 0) - (this.playable(da) ? 1 : 0);
+      // (REV 229, castFilmKey: the right film before a sound the TV plays; with nothing cast the third step always ties)
+      diff = (this.decodes(db) ? 1 : 0) - (this.decodes(da) ? 1 : 0);
       if (diff) return diff;
       diff = (da.offTitle ? 1 : 0) - (db.offTitle ? 1 : 0);
+      if (diff) return diff;
+      diff = (this.playable(db) ? 1 : 0) - (this.playable(da) ? 1 : 0);
       if (diff) return diff;
       const la = this.langFit(da, options), lb = this.langFit(db, options);
       if (lb.tier !== la.tier) return lb.tier - la.tier;
@@ -6383,7 +6424,8 @@ function createStreamPicker(deps = {}) {
       diff = this.targetDist(target, db.res || 0) - this.targetDist(target, da.res || 0);
       if (diff) return diff;
       const net = this.netOf(options);
-      return net ? this.capTier(db, net) - this.capTier(da, net) : 0;
+      diff = net ? this.capTier(db, net) - this.capTier(da, net) : 0;
+      return diff || this.castTier(db) - this.castTier(da);
     },
     netOf(options) { return options && options._net !== undefined ? options._net : this.net(); },
     headTie(x, top, options) {
@@ -6453,6 +6495,7 @@ function createStreamPicker(deps = {}) {
       const rate = d.rate > 0 ? d.rate : 0;
       return {
         usable: isUsableStream(x, ctx.torrents, { allowMissingD: true }) ? 1 : 0,
+        decodes: this.decodes(d) ? 1 : 0,
         playable: this.playable(d) ? 1 : 0,
         langTier: lf.tier,
         inLimit: ctx.limit ? (res <= ctx.limit ? 1 : 0) : 1,
@@ -6466,6 +6509,7 @@ function createStreamPicker(deps = {}) {
         tGroup: this.targetGroup(ctx.target, res),
         tDist: this.targetDist(ctx.target, res),
         netTier: ctx.net ? this.capTier(d, ctx.net) : 0,
+        castTier: this.castTier(d),
         look: this.look(d),
         srcScore: this.sourceScore(d),
         epTitled: d.epTitled ? 1 : 0,
@@ -6482,8 +6526,9 @@ function createStreamPicker(deps = {}) {
     },
     _cmpKeys(a, b, ctx) {
       let diff = b.usable - a.usable; if (diff) return diff;
-      diff = b.playable - a.playable; if (diff) return diff;
+      diff = b.decodes - a.decodes; if (diff) return diff;
       diff = a.offTitle - b.offTitle; if (diff) return diff;
+      diff = b.playable - a.playable; if (diff) return diff;
       diff = b.langTier - a.langTier; if (diff) return diff;
       if (ctx.limit) {
         diff = b.inLimit - a.inLimit; if (diff) return diff;
@@ -6497,6 +6542,7 @@ function createStreamPicker(deps = {}) {
       diff = b.tGroup - a.tGroup; if (diff) return diff;
       diff = b.tDist - a.tDist; if (diff) return diff;
       if (ctx.net) { diff = b.netTier - a.netTier; if (diff) return diff; }
+      diff = b.castTier - a.castTier; if (diff) return diff;
       diff = b.look - a.look; if (diff) return diff;
       diff = b.srcScore - a.srcScore; if (diff) return diff;
       diff = b.epTitled - a.epTitled; if (diff) return diff;
@@ -6555,9 +6601,11 @@ function createStreamPicker(deps = {}) {
       const opts = options || {};
       const torrents = opts.torrents !== false;
       let usable = (list || []).filter((x) => isUsableStream(x, torrents));
+      const decoded = usable.filter((x) => this.decodes(x.d));
+      if (decoded.length) usable = decoded;
+      usable = this.filmPool(usable, torrents);
       const playable = usable.filter((x) => this.playable(x.d));
       if (playable.length) usable = playable;
-      usable = this.filmPool(usable, torrents);
       const tiers = usable.map((x) => this.langFit(x.d, opts).tier);
       const topLang = tiers.length ? Math.max(...tiers) : 0;
       const langPool = usable.filter((_, i) => tiers[i] === topLang);
@@ -6621,8 +6669,9 @@ function createStreamPicker(deps = {}) {
       const torrents = !options || options.torrents !== false;
       const ua = isUsableStream(a, torrents), ub = isUsableStream(b, torrents);
       if (!!da.clip !== !!db.clip && ua !== ub) return "clip";
-      if (ua !== ub || this.playable(da) !== this.playable(db)) return "playable";
+      if (ua !== ub || this.decodes(da) !== this.decodes(db)) return "playable";
       if (!!da.offTitle !== !!db.offTitle) return "offTitle";
+      if (this.playable(da) !== this.playable(db)) return "playable";
       if (this.langFit(da, options).tier !== this.langFit(db, options).tier) return "lang";
       const limit = options && Number.isFinite(options.limit) && options.limit > 0 ? options.limit : 0;
       if (limit && ((da.res || 0) > limit || (db.res || 0) > limit) && (da.res || 0) !== (db.res || 0)) return "limit";
@@ -6639,6 +6688,7 @@ function createStreamPicker(deps = {}) {
       }
       const net = this.netOf(options);
       if (net && this.capTier(da, net) !== this.capTier(db, net)) return "net";
+      if (this.castTier(da) !== this.castTier(db)) return "playable";
       if (this.look(da) !== this.look(db) || this.sourceScore(da) !== this.sourceScore(db)) return "quality";
       if (!!da.epTitled !== !!db.epTitled) return "epTitled";
       return this.compare(a, b, options) ? "quality" : "none";
@@ -6732,10 +6782,23 @@ function createStreamPicker(deps = {}) {
     fromStart = false,
     torrents,
     hints = {},
+    casting = false,
   } = {}) {
     const list = Array.isArray(items) ? items : [];
     const h = hints && typeof hints === "object" ? hints : {};
     const mode = h.mode || "playback";
+    if (casting && !veraPick.casting) {
+      const asked = arguments[0];
+      return veraPick.withCasting(true, () => {
+        const all = selectPlaybackStreams(asked);
+        if (!all.item) return all;
+        // (a torrent plays on the phone, never on the TV: the pick without them, when it's no worse, PickerSpec's castChoose)
+        const tv = selectPlaybackStreams({ ...asked, torrents: false });
+        const memo = asked.isMovie ? null : asked.memory;
+        const langOf = (x) => veraPick.castLang(x, memo, all.options);
+        return tv.item && (veraPick.decodes(tv.item.d) || !veraPick.decodes(all.item.d)) && langOf(all.item) <= langOf(tv.item) ? tv : all;
+      });
+    }
     const useTorrents = typeof torrents === "boolean" ? torrents : (options && options.torrents !== undefined ? !!options.torrents : true);
     const hasNamesake = veraPick.hasNamesakeOf(options, list);
     const baseOpts = { ...(options || {}), torrents: useTorrents, hasNamesake };
@@ -6835,6 +6898,8 @@ function createStreamPicker(deps = {}) {
         && (effResuming || !choice || !veraStreamRules.preferred(choice.item) || veraStreamRules.preferred(mineRaw) || (mineRaw.d && mineRaw.d.instant && choice.item.d && !choice.item.d.instant))
         && veraPick.mineFitsEligible(mineRaw, healthy, opts)
         && (effResuming || !choice || veraPick.headTie(mineRaw, choice.item, opts))
+        // (while casting, resuming too: last time's stream may only have been heard on the phone)
+        && (!choice || veraPick.castTier(mineRaw.d) >= veraPick.castTier(choice.item.d))
         ? mineRaw : null;
       const limit = Number.isFinite(opts.limit) && opts.limit > 0 ? opts.limit : Infinity;
       const mineOk = !!mine
@@ -21867,7 +21932,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
   // ---------------------------------------------------------------------------
 
   // (Vera: never to dx.bi's report relay; vera/sync/log-client.js sends them)
-  const VERA_LOG_VERSION = "2.38.628";
+  const VERA_LOG_VERSION = "2.38.629";
 /* VERA:BEGIN vera/sync/log-redact.js */
 // Shared by the page and Worker. Redact before shortening any diagnostic.
 const VERA_LOG_SECRET_FIELD = /(?:authorization|cookie|key|token|secret|password|passphrase|passwd|credentials?|config)$|^(?:pass|pwd|pw)$/i;
@@ -71427,6 +71492,8 @@ function createMoods(deps = {}) {
         const veraResuming = !veraFromStart && !!(veraLibSt && (veraFilm || veraLibSt.video_id === veraShownId) &&
           veraLibSt.timeOffset >= 60000 && (!veraLibSt.duration || veraLibSt.timeOffset < veraLibSt.duration * 0.9)) ||
           (!veraFromStart && !!arguments[1]?.resuming);
+        const veraCasting = !!(arguments[1] && arguments[1].casting);
+        const forTv = (pick) => (veraCasting ? veraPick.withCasting(true, pick) : pick());
         const sel = veraStreamPicker.selectStreams({
           items,
           videoId: veraShownId,
@@ -71437,6 +71504,7 @@ function createMoods(deps = {}) {
           resuming: veraResuming,
           fromStart: veraFromStart,
           hints: { useLastStream: true },
+          casting: veraCasting,
         });
         const choice = sel.choice;
         const options = sel.options;
@@ -71448,8 +71516,8 @@ function createMoods(deps = {}) {
         const veraRankMap = new Map(veraOrdered.map((x, i) => [x, veraOrdered.length - i]));
         const veraDirect = !!(arguments[1] && arguments[1].direct);
         // (Track A: "[vera:pick]" in Vera's own log when the phone's pick changes, never on every identical refresh)
-        veraPick.trace("phone", veraShownId, choice ? choice.how : null, veraOrdered, choice ? choice.item : null, options, { ordered: true, pickIdx: choice ? items.indexOf(choice.item) : -1 });
-        phoneStreams = { items, options, library, state: veraShownState, veraPick: choice ? choice.item : null, veraHow: choice ? choice.how : null, veraCap: veraCapNow, veraTarget: sel.target, videoId: veraShownId };
+        forTv(() => veraPick.trace("phone", veraShownId, choice ? choice.how : null, veraOrdered, choice ? choice.item : null, options, { ordered: true, pickIdx: choice ? items.indexOf(choice.item) : -1 }));
+        phoneStreams = { items, options, library, state: veraShownState, veraPick: choice ? choice.item : null, veraHow: choice ? choice.how : null, veraCap: veraCapNow, veraTarget: sel.target, videoId: veraShownId, casting: veraCasting };
         // (REV 143: what each recent answer picked, kept under the answer's own number, which the screen hands back with a
         // Play started from it (its veraWant): a Play from an older answer is still logged as that answer's pick, with
         // the options, limit and target it was made under, even when a newer answer picked the same link under others)
@@ -71556,14 +71624,18 @@ function createMoods(deps = {}) {
           // (M4: a confirmed dead route is never a spare; one the viewer taps in the list still plays as it is)
           // (P0-A #8: nor one the viewer may not play now)
           const veraSparePool = (list) => list.filter((x) => !veraIsDead(x) && veraItemAdultVerdict(x, veraMetaNow) === "allow");
-          let spares = veraPick.spares(veraSparePool(veraPs.items), item, veraPs.options);
+          const veraSparesOf = (list, picked) => {
+            const pick = () => veraPick.spares(veraSparePool(list), picked, veraPs.options);
+            return veraPs.casting ? veraPick.withCasting(true, pick) : pick();
+          };
+          let spares = veraSparesOf(veraPs.items, item);
           if (!veraManual && item === veraPs.veraPick && typeof veraStreamPicker !== "undefined") {
             const veraBad = new Set();
             const good = await veraStreamPicker.probeFirst([item, ...spares], { bad: veraBad, live: current, budgetMs: 12000 });
             if (!current()) return null;
             if (good) {
               veraItem = good;
-              spares = veraPick.spares(veraSparePool(veraPs.items.filter((x) => !veraBad.has(x))), good, veraPs.options);
+              spares = veraSparesOf(veraPs.items.filter((x) => !veraBad.has(x)), good);
             }
           }
           quickPlay.from = from;
@@ -71580,7 +71652,8 @@ function createMoods(deps = {}) {
             const veraHowPlayed = veraManual || !veraAt ? "manual" : veraItem !== item ? "fallback" : veraAt.how || "best";
             const veraPlayedEarly = veraEarly === true && veraHowPlayed !== "manual" && veraHowPlayed !== "fallback";
             if (veraPlayedEarly && typeof veraPick.noteEarly === "function") veraPick.noteEarly("phone", veraVid, veraItem);
-            veraPick.logPlay("phone.play", veraVid, veraHowPlayed, veraItem, veraPs.items, veraAt ? veraAt.options : veraPs.options, { early: veraPlayedEarly, cap: veraAt ? veraAt.cap : veraPs.veraCap, target: veraAt ? veraAt.target : veraPs.veraTarget });
+            const veraLogPlay = () => veraPick.logPlay("phone.play", veraVid, veraHowPlayed, veraItem, veraPs.items, veraAt ? veraAt.options : veraPs.options, { early: veraPlayedEarly, cap: veraAt ? veraAt.cap : veraPs.veraCap, target: veraAt ? veraAt.target : veraPs.veraTarget });
+            if (veraPs.casting) veraPick.withCasting(true, veraLogPlay); else veraLogPlay();
           }
           quickPlay.play(veraItem);
           // Vera: a stream tapped in the list plays as it is, with no spares (the app opens the list again when
@@ -72628,6 +72701,7 @@ function createMoods(deps = {}) {
       } catch (_) { return false; }
     },
     veraTraitsOfLabel: (text) => veraTraitsOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
+    veraSoundOfLabel: (text) => veraSoundOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
     // (P0-A HIGH 1) What a download of [stream] keeps about itself, as phone.download's spec stores it on Android
     // (AdultSafetySpec storedAtSave): "clean" | "adult" | "legacy" (the title isn't known: checked when connected).
     // The iPhone's downloads keep the play payload, which carries it.

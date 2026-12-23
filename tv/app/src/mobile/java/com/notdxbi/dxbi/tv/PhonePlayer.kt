@@ -56,9 +56,11 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     private fun handOff() {
         val exo = exo ?: return
         if (castHandOff || veraSavedId != null || offlineId != null) return // (Vera: a download stays on the phone)
+        // (the sound it plays now, surer than what the file's name says)
+        val sound = com.notdxbi.dxbi.tv.playback.CastSound.ofMime(exo.audioFormat?.sampleMimeType)
         Cast.takeOver(
             activity,
-            stream,
+            if (sound.isEmpty()) stream else JSONObject(stream.toString()).put("veraSound", sound),
             exo.currentPosition,
             selectedSubtitle = host.activeExternalSubtitle(),
             positionProvider = { this.exo?.currentPosition ?: -1L },
