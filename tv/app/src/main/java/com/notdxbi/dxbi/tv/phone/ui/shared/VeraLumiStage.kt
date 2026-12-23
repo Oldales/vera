@@ -21,8 +21,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -89,6 +87,13 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         const val REPLAY_DIP_S = 0.18f
         const val BREATH_PERIOD_S = 3.6f
 
+        private const val TOUCH_EASE_S = 0.24f
+
+        // The guide's blink: quick down, a short hold, a slower lift.
+        private const val BLINK_SHUT_S = 0.060f
+        private const val BLINK_LIFT_S = 0.084f
+        private const val BLINK_END_S = 0.190f
+
         private const val EYE_K = 180f
         private const val EYE_ZETA = 0.72f
         private const val FACE_K = 65f
@@ -120,7 +125,7 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
     val beamGain: Float get() = pos[BEAM_GAIN]
     val moodTiltDeg: Float get() = pos[MOOD_TILT]
 
-    // Smooth cross-fade weights (0..1) for GPU beam layers & cheek/prop tints (zero hard cuts!)
+    // Smooth cross-fade weights (0..1) for GPU beam layers & cheek tints (zero hard cuts!)
     var normalBeamW: Float = 1f
         private set
     var irritatedBeamW: Float = 0f
@@ -136,14 +141,7 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         private set
     var reaction: LumiStageReaction = LumiStageReaction.Awe
         private set
-    /** Last non-Awe reaction kept visible during smooth fade-out back to Awe. */
-    var propReaction: LumiStageReaction = LumiStageReaction.Awe
-        private set
-    var reactionElapsed: Float = 0f
-        private set
     var reactionRemain: Float = 0f
-        private set
-    var reactionBlend: Float = 0f
         private set
     var shakeTimer: Float = 0f
         private set
@@ -157,7 +155,13 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
     var pointerX: Float = 0f
     var pointerY: Float = -0.55f
 
-    /** The guide's Irritated and Sad faces, eased in and out. */
+    /** 0..1: a finger or a mood brings Lumi's own movement in before the entrance is over, eased so nothing jumps. */
+    private var touched = 0f
+
+    /** How far Lumi's own movement has taken over from an entrance that hands over at [scripted] (0..1). */
+    internal fun live(scripted: Float): Float = maxOf(scripted, smoothstep(touched))
+
+    /** The guide's Happy, Irritated and Sad faces, eased in and out. */
     internal val mood = LumiMoodFace()
 
     /** Continuous integrated phase for ambient embers (smoothly reverses into rising heat cinders on Irritated with zero vertical teleport). */
@@ -255,10 +259,8 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         }
         replayDipRemaining = 0f
         reaction = LumiStageReaction.Awe
-        propReaction = LumiStageReaction.Awe
-        reactionElapsed = 0f
         reactionRemain = 0f
-        reactionBlend = 0f
+        touched = 0f
         mood.set(LumiStageReaction.Awe)
         shakeTimer = 0f
         blinkClose = 0f
@@ -298,10 +300,7 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
             LumiStageReaction.Irritated -> LumiStageReaction.Sad
             LumiStageReaction.Sad -> LumiStageReaction.Happy
         }
-        propReaction = reaction
-        reactionElapsed = 0f
         reactionRemain = REACTION_CALM_S
-        reactionBlend = 0f
         when (reaction) {
             LumiStageReaction.Happy -> {
                 vel[POKE_SX] = 2.6f
@@ -326,7 +325,7 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
     }
 
     /** Helper for tests & dev gallery previews to jump directly into a settled reaction state. */
-    internal fun setPreviewState(target: LumiStageReaction, elapsedSec: Float = 0.85f) {
+    internal fun setPreviewState(target: LumiStageReaction) {
         introElapsed = when {
             flareMode -> FLARE_INTRO_DURATION_S + 1.0f
             spiralMode -> LumiSpiralChoreo.REST_S
@@ -334,10 +333,8 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         }
         replayDipRemaining = 0f
         reaction = target
-        propReaction = target
-        reactionElapsed = elapsedSec
         reactionRemain = if (target == LumiStageReaction.Awe) 0f else REACTION_CALM_S
-        reactionBlend = if (target == LumiStageReaction.Awe) 0f else 1f
+        touched = if (target == LumiStageReaction.Awe) 0f else 1f
         mood.set(target)
         normalBeamW = if (target == LumiStageReaction.Awe || target == LumiStageReaction.Happy) 1f else 0f
         irritatedBeamW = if (target == LumiStageReaction.Irritated) 1f else 0f
@@ -392,26 +389,15 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         }
 
         if (reaction != LumiStageReaction.Awe) {
-            reactionElapsed += dt
             reactionRemain -= dt
-            reactionBlend = (reactionBlend + dt / 0.18f).coerceIn(0f, 1f)
             if (reactionRemain <= 0f) {
                 reaction = LumiStageReaction.Awe
                 reactionRemain = 0f
             }
-        } else {
-            if (propReaction != LumiStageReaction.Awe) {
-                // Keep props drifting smoothly while fading out instead of freezing mid-air
-                reactionElapsed += dt
-            }
-            reactionBlend = (reactionBlend - dt / 0.24f).coerceIn(0f, 1f)
-            if (reactionBlend <= 0.001f) {
-                propReaction = LumiStageReaction.Awe
-                reactionElapsed = 0f
-            }
         }
 
         mood.step(reaction, dt)
+        touched = moveToward(touched, if (pointerActive || reaction != LumiStageReaction.Awe) 1f else 0f, dt / TOUCH_EASE_S)
 
         // Smoothly cross-fade GPU beam color weights over ~240ms (zero hard color cuts!)
         val wRate = dt / 0.24f
@@ -527,18 +513,18 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         }
         stepChannel(BEAM_GAIN, introBeamTarget * moodBeamTarget, BEAM_K, BEAM_ZETA, dt)
 
-        // Natural single & double eyelid blinks (paused during anticipation squash or happy squint)
-        if (reaction == LumiStageReaction.Happy || (flareMode && introElapsed < FLARE_INTRO_DURATION_S) ||
+        // Natural single & double eyelid blinks (paused during anticipation squash). None starts in Happy, whose eyes
+        // are shut already, but one under way finishes under the arcs instead of popping open.
+        if ((flareMode && introElapsed < FLARE_INTRO_DURATION_S) ||
             (replayDipRemaining <= 0f && introElapsed in 0.26f..0.50f)
         ) {
             blinkClose = 0f
             blinkPhase = -1f
         } else if (blinkPhase >= 0f) {
             blinkPhase += dt
-            val half = 0.070f
             blinkClose = when {
-                blinkPhase < half -> smoothstep(blinkPhase / half)
-                blinkPhase < half * 2f -> smoothstep(1f - (blinkPhase - half) / half)
+                blinkPhase < BLINK_END_S -> smoothstep(blinkPhase / BLINK_SHUT_S) *
+                    (1f - smoothstep((blinkPhase - BLINK_LIFT_S) / (BLINK_END_S - BLINK_LIFT_S)))
                 else -> {
                     blinkPhase = -1f
                     if (doubleBlinkPending) {
@@ -551,12 +537,14 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
                 }
             }
         } else {
-            blinkTimer -= dt
-            if (blinkTimer <= 0f) {
-                blinkPhase = 0f
-                doubleBlinkPending = nextRand() < 0.18f
-            }
             blinkClose = 0f
+            if (reaction != LumiStageReaction.Happy) {
+                blinkTimer -= dt
+                if (blinkTimer <= 0f) {
+                    blinkPhase = 0f
+                    doubleBlinkPending = nextRand() < 0.18f
+                }
+            }
         }
     }
 
@@ -626,7 +614,6 @@ internal fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
  * The "Lumi" loading screen. Peek and Catch leads into live touch reactions.
  * - Replay dips below the frame over 180 ms. Three cached beam layers crossfade with mood.
  * - Live 120Hz touch/drag 2.5D eye/face/dome parallax with leak-proof pointer cleanup.
- * - Body-attached cartoon props (hearts, unified steam clouds, anger mark, gloom lines).
  * - Zero per-frame allocations (`drawWithCache` + non-capturing draw helpers) and isolated GPU layers.
  */
 @Composable
@@ -744,7 +731,7 @@ fun VeraLumiStage(
             },
         )
 
-        // Layer B: Isolated GPU layer for sharp character rig, spark, and attached cartoon props
+        // Layer B: Isolated GPU layer for sharp character rig and spark
         // (graphicsLayer() prevents 120Hz redraws from re-recording the parent's title/status/Back button!)
         key(appearance) {
             val flamePreset = appearance.flame
@@ -765,17 +752,12 @@ fun VeraLumiStage(
                     val art = LumiStageArt(appearance, domeW, cx, h, density)
                     val domeH = art.bodyHeight
                     val baseY = art.baseY
-                    val crownY = art.crownY
                     val u = domeW / 320f // canonical local design unit (320 = dome width)
 
                     domeHitBounds[0] = cx
                     domeHitBounds[1] = baseY - domeH
                     domeHitBounds[2] = domeW * 0.5f
                     domeHitBounds[3] = domeH
-
-                    val scratchPath = Path()
-                    val angerStrokeW = (4.2f * u).coerceAtLeast(1.6f)
-                    val gloomStrokeW = (4.4f * u).coerceAtLeast(1.7f)
 
                     val peek = LumiPeek(appearance.accessory, appearance.bodySize)
                     val spark = LumiPeekSpark(appearance)
@@ -791,15 +773,7 @@ fun VeraLumiStage(
                         frameTick.longValue
 
                         val t = if (calm) LumiStagePhysics.INTRO_DURATION_S + 1f else physics.introElapsed
-                        val react = if (calm) LumiStageReaction.Awe else physics.reaction
-                        val propReact = if (calm) LumiStageReaction.Awe else physics.propReaction
-                        val propAlpha = if (calm) 0f else smoothstep(physics.reactionBlend)
-
-                        val free = when {
-                            calm || physics.freezePreview -> 0f
-                            react != LumiStageReaction.Awe || physics.pointerActive -> 1f
-                            else -> smoothstep((t - 1.575f) / 0.245f)
-                        }
+                        val free = if (calm || physics.freezePreview) 0f else physics.live(smoothstep((t - 1.575f) / 0.245f))
                         val breath = free * (0.5f - 0.5f * cos(physics.clock * (2.0 * PI / LumiStagePhysics.BREATH_PERIOD_S)).toFloat())
                         val shake = sin(physics.clock * 58f) * 6.5f * (physics.shakeTimer / 0.42f).coerceIn(0f, 1f)
                         peek.sample(
@@ -835,7 +809,7 @@ fun VeraLumiStage(
                                     translate(left = faceDx, top = appearance.faceOffsetY(faceDy, art.unit)) {
                                         val mood = if (calm) null else physics.mood
                                         val own = mood?.rest ?: 1f
-                                        val joy = if (react == LumiStageReaction.Happy) 1f else p.joy * own
+                                        val joy = p.joy * own
                                         art.drawFacePose(
                                             drawContext.canvas.nativeCanvas, p.cheeks,
                                             lids = maxOf(joy, p.lids * own, physics.blinkClose * free), joy = joy,
@@ -846,43 +820,6 @@ fun VeraLumiStage(
                                         }
                                     }
 
-                                    // Body-attached 1-minute Japanese-cartoon crown props (shake, lean, tilt & squish WITH Lumi!)
-                                    if (propReact != LumiStageReaction.Awe && propAlpha > 0.02f) {
-                                        val re = physics.reactionElapsed
-                                        when (propReact) {
-                                            LumiStageReaction.Happy -> {
-                                                // Two crisp high-contrast staggered hearts (coral-rose + luminous warm cream-gold)
-                                                drawFloatingHeart(scratchPath, cx - 72f * u, crownY - 16f * u, re, 0f, u, VeraTokens.LumiAngerCoral, propAlpha)
-                                                drawFloatingHeart(scratchPath, cx + 68f * u, crownY - 24f * u, re, 0.45f, u, VeraTokens.LumiBeamCore, propAlpha)
-                                            }
-                                            LumiStageReaction.Irritated -> {
-                                                // Pulsing 4-corner anime anger mark cleanly clear of dome outline + unified cloud steam puffs
-                                                val pulse = 0.88f + 0.16f * sin(physics.clock * 14f)
-                                                drawAngerMark(cx + 106f * u, crownY - 22f * u, 12.5f * u * pulse, angerStrokeW, VeraTokens.LumiAngerCoral.copy(alpha = propAlpha))
-                                                drawSteamCloud(scratchPath, cx - 90f * u, crownY - 20f * u, re, 0f, -1f, u, VeraTokens.LumiSteam, propAlpha)
-                                                drawSteamCloud(scratchPath, cx + 82f * u, crownY - 38f * u, re, 0.38f, 1f, u, VeraTokens.LumiSteam, propAlpha)
-                                            }
-                                            LumiStageReaction.Sad -> {
-                                                // Classic anime vertical slate-blue ||| gloom lines attached above crown
-                                                val drop = ((re % 1.4f) / 1.4f)
-                                                val gloomAlpha = (0.76f * sin(drop * PI.toFloat()).coerceAtLeast(0.28f)) * propAlpha
-                                                val gx = cx + 96f * u
-                                                val gy = crownY - 46f * u + drop * 18f * u
-                                                for (i in 0 until 3) {
-                                                    val lx = gx + i * 11f * u
-                                                    val len = (32f - i * 4f) * u
-                                                    drawLine(
-                                                        VeraTokens.LumiGloomBlue.copy(alpha = gloomAlpha),
-                                                        Offset(lx, gy),
-                                                        Offset(lx, gy + len),
-                                                        strokeWidth = gloomStrokeW,
-                                                        cap = StrokeCap.Round,
-                                                    )
-                                                }
-                                            }
-                                            LumiStageReaction.Awe -> Unit
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -1094,73 +1031,4 @@ internal fun StageBeamLayer(
         )
         }
     }
-}
-
-internal fun DrawScope.drawFloatingHeart(
-    scratch: Path,
-    baseX: Float,
-    baseY: Float,
-    elapsed: Float,
-    delay: Float,
-    u: Float,
-    color: Color,
-    masterAlpha: Float,
-) {
-    val t = elapsed - delay
-    if (t < 0f) return
-    val cyc = (t % 1.35f) / 1.35f
-    val alpha = (sin(cyc * PI.toFloat()) * 0.94f * masterAlpha).coerceIn(0f, 1f)
-    val s = (11.5f * u) * (0.76f + 0.34f * sin(cyc * PI.toFloat()))
-    val x = baseX + sin(cyc * PI.toFloat() * 2f) * 8f * u
-    val y = baseY - cyc * 46f * u
-    scratch.rewind()
-    scratch.moveTo(x, y + s * 0.65f)
-    scratch.cubicTo(x - s * 1.1f, y - s * 0.1f, x - s * 0.85f, y - s * 1.05f, x, y - s * 0.35f)
-    scratch.cubicTo(x + s * 0.85f, y - s * 1.05f, x + s * 1.1f, y - s * 0.1f, x, y + s * 0.65f)
-    scratch.close()
-    drawPath(scratch, color = color.copy(alpha = alpha))
-}
-
-internal fun DrawScope.drawAngerMark(cx: Float, cy: Float, r: Float, strokeW: Float, color: Color) {
-    val g = r * 0.38f
-    drawLine(color, Offset(cx - r, cy - g), Offset(cx - g, cy - g), strokeWidth = strokeW, cap = StrokeCap.Round)
-    drawLine(color, Offset(cx - g, cy - g), Offset(cx - g, cy - r), strokeWidth = strokeW, cap = StrokeCap.Round)
-
-    drawLine(color, Offset(cx + g, cy - r), Offset(cx + g, cy - g), strokeWidth = strokeW, cap = StrokeCap.Round)
-    drawLine(color, Offset(cx + g, cy - g), Offset(cx + r, cy - g), strokeWidth = strokeW, cap = StrokeCap.Round)
-
-    drawLine(color, Offset(cx - r, cy + g), Offset(cx - g, cy + g), strokeWidth = strokeW, cap = StrokeCap.Round)
-    drawLine(color, Offset(cx - g, cy + g), Offset(cx - g, cy + r), strokeWidth = strokeW, cap = StrokeCap.Round)
-
-    drawLine(color, Offset(cx + g, cy + r), Offset(cx + g, cy + g), strokeWidth = strokeW, cap = StrokeCap.Round)
-    drawLine(color, Offset(cx + g, cy + g), Offset(cx + r, cy + g), strokeWidth = strokeW, cap = StrokeCap.Round)
-}
-
-/** Single unified 3-lobed cartoon steam cloud contour filled once (zero translucent overlap seams). */
-internal fun DrawScope.drawSteamCloud(
-    scratch: Path,
-    baseX: Float,
-    baseY: Float,
-    elapsed: Float,
-    delay: Float,
-    driftDir: Float,
-    u: Float,
-    color: Color,
-    masterAlpha: Float,
-) {
-    val t = elapsed - delay
-    if (t < 0f) return
-    val cyc = (t % 1.05f) / 1.05f
-    val alpha = (sin(cyc * PI.toFloat()) * 0.78f * masterAlpha).coerceIn(0f, 1f)
-    val x = baseX + driftDir * cyc * 11f * u
-    val y = baseY - cyc * 40f * u
-    val s = (9.5f + cyc * 6.5f) * u
-    scratch.rewind()
-    // Seamless scalloped cloud outline (bottom flat-ish cushion -> left puff -> crown puff -> right puff -> close)
-    scratch.moveTo(x - s * 1.15f, y + s * 0.55f)
-    scratch.cubicTo(x - s * 1.65f, y + s * 0.55f, x - s * 1.65f, y - s * 0.35f, x - s * 0.88f, y - s * 0.42f)
-    scratch.cubicTo(x - s * 0.75f, y - s * 1.25f, x + s * 0.75f, y - s * 1.25f, x + s * 0.88f, y - s * 0.42f)
-    scratch.cubicTo(x + s * 1.65f, y - s * 0.35f, x + s * 1.65f, y + s * 0.55f, x + s * 1.15f, y + s * 0.55f)
-    scratch.close()
-    drawPath(scratch, color = color.copy(alpha = alpha))
 }

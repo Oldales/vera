@@ -16,6 +16,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   screen and the lids now cut across the eyes, with the guide's small mouths, instead of the first set's eyebrow
   lines, and no tears. All three Lumi loading screens share them, and they ease in and out on the guide's times
   (`LumiMoodFace.kt`, `LumiMoodSpec.lean`).
+- **Lumi's happy face and blink follow the character guide too (Android phone and tablet):** on the loading screens the
+  happy eyes now ease shut and open instead of snapping, each mood turns straight into the next, and blinks close fast
+  and open slower. The hearts, anger mark, steam and gloom lines are gone: the face says it alone.
+  Touching Lumi during the Peek or Flare entrance no longer shifts the whole face in one frame.
+- **Triple-tap cheer:** Lumi comes down from it upright, without the tilt that could follow straight after.
 - **The first title page opens sooner (Android phone and tablet):** the first title opened from a poster or Search after
   starting Vera waited for Google Cast to start. Cast now starts once the page is up, mostly in the background, and its
   button fades in when it's ready: about 0.17 s from tap to page instead of 0.35 s on the test emulator

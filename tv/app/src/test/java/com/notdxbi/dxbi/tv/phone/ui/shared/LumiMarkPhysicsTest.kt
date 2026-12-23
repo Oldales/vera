@@ -99,6 +99,29 @@ class LumiMarkPhysicsTest {
     }
 
     @Test
+    fun lumiStaysUprightAfterTheCheerWhereverTheIdleLoopWas() {
+        for (mood in listOf(LumiMood.Idle, LumiMood.Empty, LumiMood.Welcome)) for (before in 0..41) {
+            val p = LumiMarkPhysics(mood)
+            p.skipIdle(before * .1f)
+            repeat(3) { p.onTap((10_000 + it * 200) * ms) }
+            while (p.comboTimer > 0f) p.step(.01f, mood)
+            repeat(240) {
+                assertEquals("$mood, $before", 0f, p.pose.leanDeg, .001f)
+                assertEquals(0f, p.faceX, .001f)
+                p.step(.01f, mood)
+            }
+            repeat(70) { p.step(.01f, mood) }
+            assertTrue("the idle glance still comes back", p.faceX > 0f)
+        }
+        // The Party greeting must not play again.
+        val party = LumiMarkPhysics(LumiMood.Party)
+        party.skipIdle(5f)
+        repeat(3) { party.onTap((10_000 + it * 200) * ms) }
+        repeat(200) { party.step(.01f, LumiMood.Party) }
+        assertEquals(0f, party.spark, 0f)
+    }
+
+    @Test
     fun tapSoftensInFlightAndLandsBeforeTheSmileFades() {
         val p = LumiMarkPhysics()
         p.onTap()
