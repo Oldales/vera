@@ -569,12 +569,12 @@ class PhoneControls(
         }
 
         Box(Modifier.fillMaxSize()) {
-            // Exit (140ms) strictly faster than enter (180ms) per DESIGN.md §7.
+            // Exit strictly faster than enter per DESIGN.md §7.
             val controlsIn = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut))
             val controlsOut = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate))
 
             // Identical shared VeraPreVideoCurtain composable continuing seamlessly from VeraStarting (same backdrop,
-            // aperture, BrandAmber arc, typography, on-screen Back exit, and 40s timeout recovery), dissolving out in 180ms
+            // aperture, BrandAmber arc, typography, on-screen Back exit, and 40s timeout recovery), dissolving out in 150ms
             // the exact millisecond ExoPlayer commits frame 1.
             AnimatedVisibility(
                 visible = !firstFrameRendered && transitionLabel == null,

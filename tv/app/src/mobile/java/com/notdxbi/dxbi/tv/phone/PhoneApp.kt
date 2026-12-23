@@ -414,7 +414,13 @@ private fun ScreensNav(
         val veraCalm = com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm.current()
         val veraTabRoutes = remember { setOf(Tab.Home.route, Tab.Library.route, Tab.Profile.route) }
         CompositionLocalProvider(
-            LocalBarSpace provides if ((tab ?: under) != null && !sideways) BarSpace + bottom else 0.dp,
+            // (by the screen that asks: one being left keeps its room, or its list would jump on its way out;
+            // a window of its own, a dialog or a popup, isn't in a screen and goes by the one in front)
+            LocalBarSpace providesComputed {
+                val asks = androidx.lifecycle.compose.LocalLifecycleOwner.currentValue as? androidx.navigation.NavBackStackEntry
+                val has = if (asks == null) (tab ?: under) != null else tabs.any { it.route == asks.destination.route?.substringBefore('?') }
+                if (has && !sideways) BarSpace + bottom else 0.dp
+            },
             motion.rememberBacks(),
         ) {
             NavHost(
@@ -748,7 +754,7 @@ private fun ScreensNav(
         })
         if (!sideways) androidx.compose.animation.AnimatedVisibility(
             barShown != null || calmFade.keepsBar,
-            Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = flying?.get(FlightValue.Tab)?.coerceIn(0f, 1f) ?: if (flew) 0f else calmFade.bar(barShown != null) },
+            Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = flying?.get(FlightValue.Tab)?.coerceIn(0f, 1f) ?: if (flew && !calmFade.on) 0f else calmFade.bar(barShown != null) },
             enter = if (veraCalm || flying != null) androidx.compose.animation.EnterTransition.None
                 else androidx.compose.animation.slideInVertically(tween(VeraMotion.Dur.Move, easing = com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion.Decelerate)) { it } + fadeIn(tween(VeraMotion.Dur.Ui)),
             exit = if (veraCalm || flew) androidx.compose.animation.ExitTransition.None
