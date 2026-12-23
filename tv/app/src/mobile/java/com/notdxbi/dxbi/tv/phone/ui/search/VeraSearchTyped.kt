@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.notdxbi.dxbi.tv.phone.ui.veraUniqueKeys
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -662,7 +664,8 @@ internal fun SearchTypedResults(
                             }
                         }
                     }
-                items(posterRows, key = { row -> row.joinToString("|") { it.type + ":" + it.id } }, contentType = { "posterRow" }) { row ->
+                val posterRowKeys = veraUniqueKeys(posterRows) { row -> "pr:" + row.joinToString("|") { it.type + ":" + it.id } }
+                itemsIndexed(posterRows, key = { i, _ -> posterRowKeys[i] }, contentType = { _, _ -> "posterRow" }) { _, row ->
                     Row(
                         faded.padding(horizontal = VeraSpace.gutter, vertical = VeraSpace.gridRowGap / 2),
                         horizontalArrangement = Arrangement.spacedBy(VeraSpace.posterGap),
@@ -822,7 +825,7 @@ internal fun rememberTypedSearchState(
     }
     val recoverNow by rememberUpdatedState(@androidx.compose.runtime.DontMemoize { recover() })
 
-    val searchFailed = query.trim().length >= 2 && results.isNotEmpty() && results.all { it.state == Load.Err }
+    val searchFailed = query.trim().length >= 2 && SearchAnswer.watchesOnline(answerView)
     DisposableEffect(searchFailed, query, viewerId) {
         val cm = appContext.getSystemService(ConnectivityManager::class.java)
         val online = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }

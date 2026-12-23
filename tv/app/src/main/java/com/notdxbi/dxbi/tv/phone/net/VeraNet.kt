@@ -35,6 +35,7 @@ class VeraNet private constructor(
         tvdb.clearMemory()
         moreLike.clearMemory()
         about.clearMemory()
+        ageLookup.onKeysChanged()
     }
 
     /** Clears all in-memory, Tier-1 disk, and OkHttp API response caches on account switch or sign-out. */
@@ -162,6 +163,7 @@ class VeraNet private constructor(
                 cinemetaBase = cinemetaBaseUrl,
                 clientOverride = clientOverride,
                 userAgent = userAgent,
+                hasTmdbKey = { settings().tmdbKey.isNotBlank() },
             )
             val addons = VeraAddonClient(
                 ageLookup = ageLookup,

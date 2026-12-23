@@ -74,7 +74,7 @@ class Bridge(private val activity: MainActivity) {
         synchronized(this) {
             val value: Any? = try { JSONObject("{\"v\":$valueJson}").opt("v") } catch (_: Exception) { valueJson }
             if (VeraPluginSecrets.isSecretKey(plugin, key)) {
-                VeraPluginSecrets.saveSecret(activity, key, value)
+                if (!VeraPluginSecrets.saveSecret(activity, key, value)) keyNotSaved(key, value)
                 settingsCache.remove(plugin)
                 return
             }
@@ -90,6 +90,22 @@ class Bridge(private val activity: MainActivity) {
             settingsCache[plugin] = serialized to all
             val save = { prefs.edit().putString(plugin, serialized).apply() }
             if (plugin == "dxbi" && key == "veraProblemLog") VeraCrashLog.saveSwitch(activity, save) else save()
+        }
+    }
+
+    // (several keys can arrive together, from the viewer's other devices: said once)
+    private var keyNoticeAt = 0L
+
+    private fun keyNotSaved(key: String, value: Any?) {
+        android.util.Log.w("Vera", "$key wasn't saved")
+        if (!VeraPluginSecrets.tellsUnsaved(key, VeraPluginSecrets.isRemoval(value))) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (keyNoticeAt > 0L && now - keyNoticeAt < 10_000L) return
+        keyNoticeAt = now
+        activity.runOnUiThread {
+            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            val device = if (isPhone()) "phone" else "TV"
+            Phone.updateNotice(activity, "Your key couldn't be saved on this $device. Restart the $device, then enter it again.")
         }
     }
 

@@ -38,7 +38,7 @@ const data = {
   "progress:main": { t, v: { tt1: { v: "tt1", t: 5, d: 10, at: t } } },
   "hidden:main": { t, v: [{ key: "movie:tt2", id: "tt2" }] },
 };
-const local = new Map([["profile", JSON.stringify({ auth: { key: "key-u1", user: { _id: "u1" } } })], ["dxbi.syncAccount", "u1"], ["vera.syncSince:u1", "1"]]);
+const local = new Map([["profile", JSON.stringify({ auth: { key: "key-u1", user: { _id: "u1" } } })], ["dxbi.syncAccount", "u1"], ["vera.syncSince:u1", String(Date.now() - 60000)]]);
 const ctx = {
   __VERA_SYNC_ENDPOINT__: "https://sync.example.test/sync",
   store: { data, put: (k, e) => { data[k] = e; }, saveLocal() {}, get: (k, f) => (data[k] ? data[k].v : f) },
@@ -85,7 +85,7 @@ console.log("PASS a refused key isn't sent again this session");
     viewers: { t, v: { list: [{ id: "main", name: "A" }], current: "main" } },
     settings: { t, v: { forYou: { v: false, at: t }, tvdbKey: { v: "tvdb-secret", at: t } } },
   };
-  const local2 = new Map([["profile", JSON.stringify({ auth: { key: "key-u2", user: { _id: "u2" } } })], ["dxbi.syncAccount", "u2"], ["vera.syncSince:u2", "1"]]);
+  const local2 = new Map([["profile", JSON.stringify({ auth: { key: "key-u2", user: { _id: "u2" } } })], ["dxbi.syncAccount", "u2"], ["vera.syncSince:u2", String(Date.now() - 60000)]]);
   const ctx2 = {
     ...ctx,
     store: { data: data2, put: (k, e) => { data2[k] = e; }, saveLocal() {}, get: (k, f) => (data2[k] ? data2[k].v : f) },
@@ -156,7 +156,7 @@ for (const [field, value] of [["veraUpNextCard", "50"], ["veraAiStreamCheck", fa
     viewers: { t, v: { list: [{ id: "main", name: "A" }], current: "main" } },
     settings: { t, v: { forYou: { v: false, at: t }, [field]: { v: value, at: t } } },
   };
-  const local3 = new Map([["profile", JSON.stringify({ auth: { key: "key-u3", user: { _id: "u3" } } })], ["dxbi.syncAccount", "u3"], ["vera.syncSince:u3", "1"]]);
+  const local3 = new Map([["profile", JSON.stringify({ auth: { key: "key-u3", user: { _id: "u3" } } })], ["dxbi.syncAccount", "u3"], ["vera.syncSince:u3", String(Date.now() - 60000)]]);
   const ctx3 = {
     ...ctx,
     store: { data: data3, put: (k, e) => { data3[k] = e; }, saveLocal() {}, get: (k, f) => (data3[k] ? data3[k].v : f) },
@@ -207,7 +207,7 @@ for (const [field, value] of [["veraUpNextCard", "50"], ["veraAiStreamCheck", fa
     viewers: { t, v: { list: [{ id: "main", name: "A" }], current: "main" } },
     settings: { t, v: { forYou: { v: false, at: t }, veraUpNextCard: { v: "50", at: t }, veraSkipCredits: { v: true, at: t }, veraAiStreamCheck: { v: false, at: t } } },
   };
-  const local4 = new Map([["profile", JSON.stringify({ auth: { key: "key-u4", user: { _id: "u4" } } })], ["dxbi.syncAccount", "u4"], ["vera.syncSince:u4", "1"]]);
+  const local4 = new Map([["profile", JSON.stringify({ auth: { key: "key-u4", user: { _id: "u4" } } })], ["dxbi.syncAccount", "u4"], ["vera.syncSince:u4", String(Date.now() - 60000)]]);
   const ctx4 = {
     ...ctx,
     store: { data: data4, put: (k, e) => { data4[k] = e; }, saveLocal() {}, get: (k, f) => (data4[k] ? data4[k].v : f) },
@@ -373,7 +373,7 @@ for (const [field, value] of [["veraUpNextCard", "50"], ["veraAiStreamCheck", fa
     "libraryCategories:main": { t: t5, v: cats },
     "hidden:main": { t: t5, v: [{ key: "movie:tt3", id: "tt3" }] },
   };
-  const local5 = new Map([["profile", JSON.stringify({ auth: { key: "key-u5", user: { _id: "u5" } } })], ["dxbi.syncAccount", "u5"], ["vera.syncSince:u5", "1"]]);
+  const local5 = new Map([["profile", JSON.stringify({ auth: { key: "key-u5", user: { _id: "u5" } } })], ["dxbi.syncAccount", "u5"], ["vera.syncSince:u5", String(Date.now() - 60000)]]);
   const ctx5 = {
     ...ctx, fetch: fetch5,
     store: { data: data5, put: (k, e) => { data5[k] = e; }, saveLocal() {}, get: (k, f) => (data5[k] ? data5[k].v : f) },
@@ -415,7 +415,7 @@ for (const [field, value] of [["veraUpNextCard", "50"], ["veraAiStreamCheck", fa
     "hidden:main": { t: t6, v: [{ key: "movie:tt3", id: "tt3" }] },
     "progress:main": { t: t6, v: {} },
   };
-  const local6 = new Map([["profile", JSON.stringify({ auth: { key: "key-u6", user: { _id: "u6" } } })], ["dxbi.syncAccount", "u6"], ["vera.syncSince:u6", "1"]]);
+  const local6 = new Map([["profile", JSON.stringify({ auth: { key: "key-u6", user: { _id: "u6" } } })], ["dxbi.syncAccount", "u6"], ["vera.syncSince:u6", String(Date.now() - 60000)]]);
   const ctx6 = {
     ...ctx, fetch: fetch6,
     store: { data: data6, put: (k, e) => { data6[k] = e; }, saveLocal() {}, get: (k, f) => (data6[k] ? data6[k].v : f) },

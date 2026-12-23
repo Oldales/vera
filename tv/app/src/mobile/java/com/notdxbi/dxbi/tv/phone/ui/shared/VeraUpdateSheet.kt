@@ -1016,11 +1016,7 @@ private fun UpdateProgressSection(phase: Updates.Phase, calm: Boolean) {
                         )
                     }
                 } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(barShape),
-                        color = VeraTokens.BrandAmber,
-                        trackColor = VeraTokens.ButtonRaised,
-                    )
+                    UpdateIndeterminateBar(calm = calm, barShape = barShape)
                     Text(
                         progressText,
                         color = VeraTokens.TextSecondary,
@@ -1029,11 +1025,7 @@ private fun UpdateProgressSection(phase: Updates.Phase, calm: Boolean) {
                 }
             }
             Updates.Phase.Verifying -> {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(barShape),
-                    color = VeraTokens.BrandAmber,
-                    trackColor = VeraTokens.ButtonRaised,
-                )
+                UpdateIndeterminateBar(calm = calm, barShape = barShape)
                 Text(
                     "Checking the download…",
                     color = VeraTokens.TextSecondary,
@@ -1043,11 +1035,7 @@ private fun UpdateProgressSection(phase: Updates.Phase, calm: Boolean) {
             Updates.Phase.Installing -> {
                 val context = LocalContext.current
                 val notifyReady = remember(context, phase) { Phone.canPostUpdateNotifications(context) }
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(barShape),
-                    color = VeraTokens.BrandAmber,
-                    trackColor = VeraTokens.ButtonRaised,
-                )
+                UpdateIndeterminateBar(calm = calm, barShape = barShape)
                 Text(
                     if (notifyReady) {
                         "Vera will close to install the update, then notify you when it's ready to reopen."
@@ -1060,5 +1048,24 @@ private fun UpdateProgressSection(phase: Updates.Phase, calm: Boolean) {
             }
             else -> Unit
         }
+    }
+}
+
+@Composable
+private fun UpdateIndeterminateBar(calm: Boolean, barShape: RoundedCornerShape) {
+    if (calm) {
+        LinearProgressIndicator(
+            progress = { 0.35f },
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(barShape),
+            color = VeraTokens.BrandAmber,
+            trackColor = VeraTokens.ButtonRaised,
+            drawStopIndicator = {},
+        )
+    } else {
+        LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(barShape),
+            color = VeraTokens.BrandAmber,
+            trackColor = VeraTokens.ButtonRaised,
+        )
     }
 }

@@ -74,13 +74,22 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     var vaultKey by remember(viewer) { mutableStateOf("") }
     var vaultAccount by remember(viewer) { mutableStateOf("") }
     var vaultError by remember(viewer) { mutableStateOf("") }
+    var vaultNote by remember(viewer) { mutableStateOf("") }
     var vaultBusy by remember(viewer) { mutableStateOf(false) }
+    var vaultLoading by remember(viewer) { mutableStateOf(false) }
+    var vaultEdited by remember(viewer) { mutableStateOf(false) }
+    val vaultLoadSeq = remember(viewer) { java.util.concurrent.atomic.AtomicInteger() }
     var syncServerStored by remember(viewer) { mutableStateOf("") }
     var syncServerBuiltIn by remember(viewer) { mutableStateOf("") }
     var syncServerActive by remember(viewer) { mutableStateOf("") }
+    // (the account's room on the sync server is used up: what waits here, in words)
+    var syncServerFull by remember(viewer) { mutableStateOf("") }
     var syncServerDraft by remember(viewer) { mutableStateOf("") }
     var syncServerError by remember(viewer) { mutableStateOf("") }
     var syncServerBusy by remember(viewer) { mutableStateOf(false) }
+    var syncServerLoading by remember(viewer) { mutableStateOf(false) }
+    var syncServerEdited by remember(viewer) { mutableStateOf(false) }
+    val syncServerLoadSeq = remember(viewer) { java.util.concurrent.atomic.AtomicInteger() }
     val directSection = remember(initialSection) { initialSection?.ifBlank { null } }
     var section by rememberSaveable { mutableStateOf<String?>(directSection) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -119,6 +128,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             syncServerStored = syncInfo.optString("stored").orEmpty()
             syncServerBuiltIn = syncInfo.optString("builtIn").orEmpty()
             syncServerActive = syncInfo.optString("active").orEmpty()
+            syncServerFull = syncInfo.optString("full")
         }
     }
     // (this viewer's 18+ opt-in; custom moods' per-mood 18+ switch depends on this being on: null while unknown and on kids viewers,
@@ -367,26 +377,44 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                 sheet = s.key
                 syncServerError = ""
                 syncServerDraft = syncServerStored
+                syncServerEdited = false
+                syncServerLoading = true
+                val seq = syncServerLoadSeq.incrementAndGet()
                 scope.launch {
-                    val result = stremio.veraCall("phone.veraSyncServer", "show") as? JSONObject
-                    if (result != null) {
-                        syncServerStored = result.optString("stored").orEmpty()
-                        syncServerBuiltIn = result.optString("builtIn").orEmpty()
-                        syncServerActive = result.optString("active").orEmpty()
-                        syncServerDraft = syncServerStored
+                    try {
+                        val result = stremio.veraCall("phone.veraSyncServer", "show") as? JSONObject
+                        if (syncServerLoadSeq.get() != seq) return@launch
+                        if (result != null) {
+                            syncServerStored = result.optString("stored").orEmpty()
+                            syncServerBuiltIn = result.optString("builtIn").orEmpty()
+                            syncServerActive = result.optString("active").orEmpty()
+                            syncServerFull = result.optString("full")
+                            if (!syncServerEdited) syncServerDraft = syncServerStored
+                        }
+                    } finally {
+                        if (syncServerLoadSeq.get() == seq) syncServerLoading = false
                     }
                 }
             }
             "go.syncVault" -> {
                 sheet = s.key
                 vaultError = ""
+                vaultNote = ""
                 vaultKey = ""
                 vaultAccount = ""
+                vaultEdited = false
+                vaultLoading = true
+                val seq = vaultLoadSeq.incrementAndGet()
                 scope.launch {
-                    val result = stremio.veraCall("phone.veraSyncVault", "show") as? JSONObject
-                    vaultKey = result?.optString("key").orEmpty()
-                    vaultAccount = result?.optString("account").orEmpty()
-                    vaultError = result?.optString("error").orEmpty()
+                    try {
+                        val result = stremio.veraCall("phone.veraSyncVault", "show") as? JSONObject
+                        if (vaultLoadSeq.get() != seq) return@launch
+                        if (!vaultEdited) vaultKey = result?.optString("key").orEmpty()
+                        vaultAccount = result?.optString("account").orEmpty()
+                        vaultError = result?.optString("error").orEmpty()
+                    } finally {
+                        if (vaultLoadSeq.get() == seq) vaultLoading = false
+                    }
                 }
             }
             else -> sheet = s.key
@@ -422,6 +450,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             "go.lumiCustomise" -> lumiAppearance.summaryLabel() to !lumiAppearance.isDefault
             "go.syncServer" -> when {
                 syncServerStored.equals("off", ignoreCase = true) || byKey["profileSync"]?.value == false -> "Off" to false
+                syncServerFull.isNotEmpty() -> "Full" to false
                 syncServerStored.isNotEmpty() -> "Custom" to true
                 syncServerActive.isNotEmpty() -> "Default" to true
                 else -> "Local only" to false
@@ -607,12 +636,13 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             }
             open.key == "go.syncServer" -> SyncServerSheet(
                 url = syncServerDraft,
-                onUrl = { syncServerDraft = it; syncServerError = "" },
+                onUrl = { syncServerDraft = it; syncServerEdited = true; syncServerError = "" },
                 stored = syncServerStored,
                 builtIn = syncServerBuiltIn,
                 active = syncServerActive,
-                error = syncServerError,
+                error = syncServerError.ifEmpty { syncServerFull },
                 busy = syncServerBusy,
+                loading = syncServerLoading,
                 onDismiss = { if (!syncServerBusy) sheet = null },
                 onReset = {
                     syncServerBusy = true
@@ -644,27 +674,61 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                 },
             )
             open.key == "go.syncVault" -> VaultSheet(
-                vaultKey, { vaultKey = it }, vaultError, vaultBusy,
+                vaultKey, { vaultKey = it; vaultEdited = true }, vaultError, vaultBusy, vaultLoading,
                 onDismiss = { if (!vaultBusy) sheet = null },
                 onCreate = {
+                    if (vaultBusy || vaultLoading) return@VaultSheet
+                    vaultBusy = true
+                    vaultError = ""
                     scope.launch {
-                        val result = stremio.veraCall("phone.veraSyncVault", "generate", "", vaultAccount) as? JSONObject
-                        vaultKey = result?.optString("key").orEmpty()
-                        vaultError = result?.optString("error").orEmpty()
+                        try {
+                            val result = stremio.veraCall("phone.veraSyncVault", "generate", "", vaultAccount) as? JSONObject
+                            vaultKey = result?.optString("key").orEmpty()
+                            vaultEdited = vaultKey.isNotEmpty()
+                            vaultError = result?.optString("error").orEmpty()
+                        } finally {
+                            vaultBusy = false
+                        }
                     }
                 },
                 onSave = {
+                    if (vaultBusy || vaultLoading) return@VaultSheet
                     vaultBusy = true
                     scope.launch {
-                        val result = stremio.veraCall("phone.veraSyncVault", "save", vaultKey.trim(), vaultAccount) as? JSONObject
-                        vaultBusy = false
-                        if (result?.optBoolean("saved") == true) {
-                            vaultConfigured = true
-                            VeraSettingsMemory.vaultConfigured = true
-                            sheet = null
-                        } else vaultError = result?.optString("error").orEmpty().ifEmpty { "Sync did not answer. Try again." }
+                        try {
+                            val result = stremio.veraCall("phone.veraSyncVault", "save", vaultKey.trim(), vaultAccount) as? JSONObject
+                            if (result?.optBoolean("saved") == true) {
+                                vaultConfigured = true
+                                VeraSettingsMemory.vaultConfigured = true
+                                sheet = null
+                            } else vaultError = result?.optString("error").orEmpty().ifEmpty { "Sync did not answer. Try again." }
+                        } finally {
+                            vaultBusy = false
+                        }
                     }
                 },
+                // (the sheet stays open, with the new key in it to copy)
+                onStartOver = {
+                    if (vaultBusy || vaultLoading) return@VaultSheet
+                    vaultBusy = true
+                    vaultError = ""
+                    vaultNote = ""
+                    scope.launch {
+                        try {
+                            val result = stremio.veraCall("phone.veraSyncVault", "startOver", "", vaultAccount) as? JSONObject
+                            if (result?.optBoolean("saved") == true) {
+                                vaultKey = result.optString("key")
+                                vaultEdited = true
+                                vaultConfigured = true
+                                VeraSettingsMemory.vaultConfigured = true
+                                vaultNote = "New recovery key in use. Save a copy of it, then enter it on your other devices."
+                            } else vaultError = result?.optString("error").orEmpty().ifEmpty { "Sync did not answer. Try again." }
+                        } finally {
+                            vaultBusy = false
+                        }
+                    }
+                },
+                note = vaultNote,
             )
             open.type == "select" && open.key != "look.appIcon" && open.options.size > 12 -> VeraLanguagePickerSheet(open, onDismiss = close) { v -> pick(open, v); sheet = null }
             open.type == "select" -> ChoiceSheet(open, onDismiss = close) { v -> pick(open, v); sheet = null }

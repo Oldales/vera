@@ -549,7 +549,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           } else if (typeof target.scrollIntoView === "function") {
             try { target.scrollIntoView({ block: "nearest" }); } catch (_) {}
           }
-        }
+        } else if (VERA_TV2.focusLost()) focusTarget(kbEntryTarget()); // (nothing left on the right: back to the keyboard)
       }
     }
 
@@ -714,53 +714,72 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
     }
 
+    function focusTarget(el) {
+      if (!el || typeof el.focus !== "function") return false;
+      try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); }
+      return document.activeElement === el;
+    }
+
+    function kbEntryTarget() {
+      if (!state.root) return null;
+      return (state.mem.kb && state.root.querySelector(`[data-zone="kb"][data-k="${CSS.escape(state.mem.kb)}"]`))
+        || state.root.querySelector('[data-k="k-a"]')
+        || state.root.querySelector('[data-zone="kb"]');
+    }
+
     function focusHeaderTab() {
       const pick = typeof VERA_TV2.pickVisible === "function" ? VERA_TV2.pickVisible : (s) => document.querySelector(s);
       const tab = pick('#app nav[class*="vertical-nav-bar"] a.vera-tv2-search')
         || pick('#app nav[class*="vertical-nav-bar"] a.selected');
-      if (tab && typeof tab.focus === "function") tab.focus();
+      return focusTarget(tab);
     }
 
     function onKeyDown(e) {
       if (!state.mounted || !state.root || VERA_TV2.hasModal()) return false;
       const cur = document.activeElement;
+      const isBack = e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || e.keyCode === 4;
       const inNav = !!(cur && cur.closest && cur.closest('nav[class*="vertical-nav-bar"], [class*="horizontal-nav-bar"]'));
       const menuOpen = !!(typeof VERA_TV2.hasNavMenu === "function" && VERA_TV2.hasNavMenu())
         || !!(cur && cur.closest && cur.closest('.vera-tv2-menu, [class*="popup-menu-container"], [class*="menu-container"]'));
 
-      if (inNav && !menuOpen && e.key === "ArrowDown") {
-        e.preventDefault();
-        e.stopPropagation();
+      // The top bar, or nothing selected: a press is only taken when it selects something here
+      const lost = VERA_TV2.focusLost();
+      if ((inNav && !menuOpen && e.key === "ArrowDown") || (lost && /^Arrow/.test(e.key))) {
         const wantRight = state.activeZone === "sres" && state.mem.sres;
         const target = (wantRight && state.root.querySelector(`[data-zone="sres"][data-k="${CSS.escape(state.mem.sres)}"]`))
           || (wantRight && state.root.querySelector('[data-zone="sres"]'))
-          || state.root.querySelector(`[data-k="${CSS.escape(state.mem.kb)}"]`)
-          || state.root.querySelector('[data-k="k-a"]');
-        if (target) target.focus();
+          || kbEntryTarget();
+        if (!focusTarget(target)) return false;
+        e.preventDefault();
+        e.stopPropagation();
         return true;
       }
 
-      if (!cur || !state.root.contains(cur)) return false;
+      if (!lost && (!cur || !state.root.contains(cur))) return false;
 
       if (e.key === "Backspace") {
+        if (state.q.length) {
+          if (lost) focusTarget(kbEntryTarget());
+          updateQuery(state.q.slice(0, -1));
+        } else if (!focusHeaderTab()) return false;
         e.preventDefault();
         e.stopPropagation();
-        if (state.q.length) updateQuery(state.q.slice(0, -1));
-        else focusHeaderTab();
         return true;
       }
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && /[a-z0-9 ]/i.test(e.key)) {
         e.preventDefault();
         e.stopPropagation();
+        if (lost) focusTarget(kbEntryTarget());
         updateQuery(state.q + e.key);
         return true;
       }
-      if (e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || e.keyCode === 4) {
+      if (isBack) {
+        if (!focusHeaderTab()) return false;
         e.preventDefault();
         e.stopPropagation();
-        focusHeaderTab();
         return true;
       }
+      if (lost) return false;
 
       const zone = cur.dataset.zone;
       if (zone === "kb") {

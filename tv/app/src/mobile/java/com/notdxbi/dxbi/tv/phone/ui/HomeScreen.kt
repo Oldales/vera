@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -614,10 +615,15 @@ private fun ContinueRow(items: List<Continue>, onOpen: (Continue) -> Unit, onRes
             com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.search(veraContext, c.title.type, c.title.id, c.videoId, light = false)
         }
     }
+    val itemKeys = remember(items) {
+        veraUniqueKeys(items) {
+            if (it.title.type.isBlank() || it.title.id.isBlank()) "" else "${it.title.type}:${it.title.id}"
+        }
+    }
     Column(Modifier.padding(bottom = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.rowBottom).onGloballyPositioned { veraReach.row = it; veraReach.measure() }) {
         RowHeader("Continue Watching")
         LazyRow(contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap)) {
-            items(items, key = { it.title.id }, contentType = { "continueCard" }) { c ->
+            itemsIndexed(items, key = { i, _ -> itemKeys[i] }, contentType = { _, _ -> "continueCard" }) { _, c ->
                 // Vera: the card is held as a poster is, and its ⋮ opens the same menu (VeraHoldMenu.kt); a tap on it resumes
                 val veraHandle = remember { VeraHoldHandle() }
                 VeraPrefetchOnScreen(c.title)
@@ -657,10 +663,11 @@ private fun ContinueRow(items: List<Continue>, onOpen: (Continue) -> Unit, onRes
 
 @Composable
 private fun AiringRow(items: List<Airing>, onOpen: (Airing) -> Unit) {
+    val itemKeys = remember(items) { veraUniqueKeys(items) { it.id } }
     Column(Modifier.padding(bottom = VeraSpace.lg)) {
         RowHeader("Airing This Week")
         LazyRow(contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm)) {
-            items(items, key = { it.id }, contentType = { "airingCard" }) { a ->
+            itemsIndexed(items, key = { i, _ -> itemKeys[i] }, contentType = { _, _ -> "airingCard" }) { _, a ->
                 val veraPage = rememberVeraPoster(Title(a.id, "series", a.name))
                 Column(Modifier.width(240.dp).clickable { if (veraPage != null) veraPage.open { onOpen(a) } else onOpen(a) }) {
                     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).veraPoster(veraPage)) {

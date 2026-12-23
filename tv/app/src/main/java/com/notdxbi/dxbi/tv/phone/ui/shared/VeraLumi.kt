@@ -143,8 +143,9 @@ fun LumiMark(
         var lastNs = 0L
         while (true) {
             val waitS = physics.idleWaitS(mood)
-            // Gone: no frames until it's back. A star that stays finishes its move first.
-            if (!presence.here && presence.value <= 0f && (waitS > 0f || !starStays)) {
+            // Gone (off-screen or hidden behind a newer Lumi): no frames until it's back.
+            // An on-screen Frame star finishes its move first.
+            if (!presence.here && (!presence.onScreen || (presence.value <= 0f && (waitS > 0f || !starStays)))) {
                 lastNs = 0L
                 snapshotFlow { presence.here }.first { it }
                 continue
@@ -281,7 +282,7 @@ fun LumiMark(
 
                     if (unit <= 0f) return@onDrawBehind
                     val there = presence.value
-                    val starThere = if (starStays) 1f else there
+                    val starThere = if (starStays && presence.onScreen) 1f else there
                     if (starThere <= 0f) return@onDrawBehind
                     val p = physics.pose
                     val isCombo = physics.comboTimer > 0f

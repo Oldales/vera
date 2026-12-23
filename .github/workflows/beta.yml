@@ -60,9 +60,10 @@ jobs:
           cache-dependency-path: package-lock.json
       - name: Install bundler dependencies
         run: npm ci
-      - name: Verify Vera modules and version are in sync
+      - name: Verify Vera modules, icons, and version are in sync
         run: |
           node vera/sync-modules.mjs --check
+          python3 tools/icons/icons2kt.py --check
           node vera/version.mjs --check
           node vera/build-bundles.mjs --check
       - name: Run JS tests

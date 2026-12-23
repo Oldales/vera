@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import vm from "node:vm";
-import { repoRoot } from "../repo.mjs";
+import { repoRoot, sliceBetween } from "../repo.mjs";
 
 const source = readFileSync(join(repoRoot, "dxbi.plugin.js"), "utf8").replaceAll("\r\n", "\n");
 const tvPage = readFileSync(join(repoRoot, "tv/app/src/main/assets/dxbi-tv.js"), "utf8").replaceAll("\r\n", "\n");
@@ -150,7 +150,7 @@ describe("the remembered stream keeps to the quality limit and what this device 
 
 describe("only a stream that showed a picture and played 10 s is kept (dxbi-tv.js closeHandoff)", () => {
   test("rendered and its played time, not the close position", () => {
-    const body = tvPage.slice(tvPage.indexOf("  function recordCloseOutcome("));
+    const body = sliceBetween(tvPage, "  function recordCloseOutcome(");
     // (REV 124: the TV also counts the native player's own played time; the phone only the page's, as before)
     assert.match(body, /const veraPlayedMs = Math\.max\(\(closing\.veraPlayedMs \|\| 0\) \+ veraSince, !PHONE \? closing\.veraNativePlayedMs \|\| 0 : 0\);/);
     // (REV 142 review M1 / REV 143 review L5: classifyCloseOutcome rules in playback-session.js)
@@ -159,6 +159,6 @@ describe("only a stream that showed a picture and played 10 s is kept (dxbi-tv.j
     assert.match(tvPage, /const played10 = \(!error \|\| lateDrop\) && !!veraRendered && playedMs >= 10000;/);
     assert.match(tvPage, /const closeFailed = !!error && !lateDrop;/);
     assert.match(body, /api\.streams\.played\(outcome\.played10, outcome\.closeFailed, \.\.\./);
-    assert.doesNotMatch(body.slice(0, body.indexOf("api.streams.played(") + 60), /veraPlayed\(!error && timeMs >= 10000/);
+    assert.doesNotMatch(sliceBetween(body, 0, "api.streams.played("), /veraPlayed\(!error && timeMs >= 10000/);
   });
 });

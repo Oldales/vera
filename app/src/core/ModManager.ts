@@ -69,9 +69,17 @@ class ModManager {
         });
     }
 
+    /** The links the registry listed when it was last fetched. Nothing else is downloaded: the page could ask for any link. */
+    private static listed: Record<"plugin" | "theme", Set<string>> | null = null;
+
     public static async fetchMods(): Promise<{ plugins: unknown[]; themes: unknown[] }> {
         const response = await fetch(URLS.REGISTRY);
-        return response.json();
+        const mods = await response.json();
+        const links = (list: unknown): Set<string> => new Set((Array.isArray(list) ? list : [])
+            .map((mod) => sanitizeHttpsUrl(mod?.download))
+            .filter((link): link is string => !!link));
+        this.listed = { plugin: links(mods?.plugins), theme: links(mods?.themes) };
+        return mods;
     }
 
     public static async downloadMod(modLink: string, type: "plugin" | "theme"): Promise<string> {
@@ -84,6 +92,11 @@ class ModManager {
         if (!hasExpectedModExtension(rawFilename, type)) {
             const ext = type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME;
             throw new Error(`Refusing to save ${type} with invalid extension (expected ${ext}): ${rawFilename}`);
+        }
+        // (the list the page shows can be from before Vera restarted)
+        if (!this.listed) await this.fetchMods();
+        if (!this.listed?.[type].has(safeUrl)) {
+            throw new Error(`Refusing to download a ${type} the registry doesn't list.`);
         }
         if (!existsSync(saveDir)) mkdirSync(saveDir, { recursive: true });
         const filePath = resolveContainedPath(saveDir, rawFilename);

@@ -343,6 +343,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
 
     val failedDirectResumeIds = remember(type, id, resumeVideoId) { setOfNotNull(resumeVideoId) }
     var pendingDirectFallback by remember(type, id) { mutableStateOf<String?>(null) }
+    val timeoutRetry = remember(type, id) { com.notdxbi.dxbi.tv.phone.ui.detail.DetailTimeoutRetry() }
 
     fun start(videoId: String?, fromStart: Boolean = false, allowDirect: Boolean = true) {
         if (resumeLookup || !isCurrent()) return // (nothing starts once the page is leaving)
@@ -401,7 +402,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                 instant = VeraStarting.isCurrent(resumeToken),
                 titleName = title.name.ifBlank { null },
                 backdropUrl = title.background ?: title.poster,
-                onRetry = { start(videoId, fromStart = fromStart, allowDirect = false) },
+                onRetry = { timeoutRetry.trigger(videoId, fromStart) },
             )
         }
     }
@@ -435,48 +436,36 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         if (resolved != null) waitingFor = resolved
     }
 
-    // Just press Play: dx.bi's pick plays as soon as it's sure (the stream chosen last time at once,
-    // anything else once every addon has answered, or after 4 seconds: Vera)
-    var veraLate by remember { mutableStateOf(false) }
-    LaunchedEffect(waitingFor, current, veraLate, choicesFromStart, waitingFromStart) {
-        val c = current ?: return@LaunchedEffect
-        if (!waitingMatches(c) || !c.justPlay || choicesFromStart != waitingFromStart) return@LaunchedEffect
-        if (!VeraStarting.isCurrent(waitingCover)) return@LaunchedEffect
-        val pick = c.picked ?: return@LaunchedEffect
-        // (REV 143: started early only when the answer's early start, not last time's stream or the 4 s wait, is why)
-        if (c.sameAsLastTime || c.settled || veraLate) play(pick, fromStart = waitingFromStart, veraEarly = c.early && !c.sameAsLastTime && !veraLate)
-    }
-    val veraCurrent by androidx.compose.runtime.rememberUpdatedState(current)
-    val veraChoicesFromStart by androidx.compose.runtime.rememberUpdatedState(choicesFromStart)
-    LaunchedEffect(waitingFor, waitingFromStart) {
-        veraLate = false
-        if (waitingFor == null) return@LaunchedEffect
-        delay(4000)
-        veraLate = true
-        val c = veraCurrent
-        if (c != null && c.justPlay && waitingMatches(c) && veraChoicesFromStart == waitingFromStart &&
-            VeraStarting.isCurrent(waitingCover)) c.picked?.let { play(it, fromStart = waitingFromStart) }
-    }
-
-    // Vera: the screen between Play and the player goes when the viewer is to pick (Just press Play
-    // off) or there's nothing to pick; Back there stops waiting for the pick
-    LaunchedEffect(waitingFor, current?.justPlay, current?.settled, current?.picked, choicesFromStart, waitingFromStart) {
-        val c = current ?: return@LaunchedEffect
-        if (waitingFor != null && waitingMatches(c) && choicesFromStart == waitingFromStart && (!c.justPlay || (c.settled && c.picked == null)) && VeraStarting.isCurrent(waitingCover)) {
-            com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.end()
-            if (!wide) sheet = true
-        }
-    }
-    val veraCancels by com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.cancels.collectAsState()
-    val veraCancelsAtOpen = remember { veraCancels }
-    LaunchedEffect(veraCancels) {
-        if (veraCancels != veraCancelsAtOpen) {
+    com.notdxbi.dxbi.tv.phone.ui.detail.DetailWaitingEffects(
+        waitingFor = waitingFor,
+        waitingCover = waitingCover,
+        waitingFromStart = waitingFromStart,
+        current = current,
+        choicesFromStart = choicesFromStart,
+        wide = wide,
+        allowed = veraViewer != null && (details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") == "no",
+        waitingMatches = @androidx.compose.runtime.DontMemoize { waitingMatches(it) },
+        onPlay = @androidx.compose.runtime.DontMemoize { option, fromStart, early -> play(option, fromStart = fromStart, veraEarly = early) },
+        onOpenSheet = { sheet = true },
+        onCancelled = {
             waitingFor = null
+            waitingCover = 0
             waitingFromStart = false
             waitingResuming = false
             sheet = false
-        }
-    }
+        },
+        retry = timeoutRetry,
+        onTimeoutRetry = @androidx.compose.runtime.DontMemoize { videoId, fromStart ->
+            choices = null
+            lastFetchedDetails = null
+            choicesFromStart = null
+            choicesResuming = false
+            streamRevision++
+            // (a film's own video isn't known yet: null, so the core works it out as it did the first time)
+            stremio.retryStreams(type, id, videoId ?: details?.videoId)
+            start(videoId, fromStart = fromStart, allowDirect = false)
+        },
+    )
     // Vera: Restart is for the pick it was pressed for: with the list closed and nothing waiting (Back on the
     // sheet, the side list closed, Starting called off), the next stream picked resumes again
     LaunchedEffect(waitingFor, sheet, paneStreams) {
@@ -582,7 +571,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
             } else {
                 VeraSeriesPage(
                     logos, stremio, title, shown, scores, listState,
-                    details?.let { nextVideo(it) }, season, { season = it; veraSeasonTapped = true }, ::savedOf, downloader.busy, ::downloadVideos,
+                    details?.let { nextVideo(it) }, season, { season = it; veraSeasonTapped = true }, @androidx.compose.runtime.DontMemoize { savedOf(it) }, downloader.busy, @androidx.compose.runtime.DontMemoize { ids, detail -> downloadVideos(ids, detail) },
                     openSeason = openSeason,
                     reviewsOpen, { reviewsOpen = !reviewsOpen }, { start(it) }, { start(it, fromStart = true) },
                     onStreams = {

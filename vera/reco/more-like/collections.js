@@ -1,7 +1,7 @@
 // Vera: franchise & collection resolution for More Like This (extracted from more-like.js).
 // Pure 1:1 CollectionSpec.lean windowing/merging plus catalog, TheTVDB v4 (via shared tvdb adapter),
 // and AniList (via shared anilist adapter with rate budget & 429 cooldown) franchise loaders.
-import { resolveHost } from "../host.js";
+import { resolveHost, isAdultMetaRow } from "../host.js";
 import { tmdbImageUrl } from "../providers/tmdb-img.js";
 import { createAnilistClient } from "../providers/anilist.js";
 import { createTvdbClient } from "../providers/tvdb.js";
@@ -219,6 +219,7 @@ export function createMoreLikeCollections(deps = {}) {
           poster: typeof e.poster === "string" && e.poster.startsWith("https://") ? e.poster : null,
           current: type === currentType && id === currentId,
           upcoming: !!(releaseDate && releaseDate.length === 10 && releaseDate > today),
+          ...(isAdultMetaRow(e) ? { adult: true } : {}),
         });
       }
       items.sort(chronoCompare);
@@ -265,6 +266,7 @@ export function createMoreLikeCollections(deps = {}) {
         year: it.year || null,
         releaseDate: it.releaseDate || null,
         poster: it.poster || null,
+        ...(isAdultMetaRow(it) ? { adult: true } : {}),
       }));
       return this.buildCollection(
         anchorCol.name,
@@ -324,6 +326,7 @@ export function createMoreLikeCollections(deps = {}) {
           year: (bestDate && bestDate.slice(0, 4)) || (tm && tm.year) || it.year || null,
           releaseDate: bestDate,
           poster: (tm && tm.poster) || it.poster || null,
+          ...((isAdultMetaRow(it) || (tm && isAdultMetaRow(tm))) ? { adult: true } : {}),
         });
       }
       for (const tm of tmdbCol.items || []) {
@@ -335,6 +338,7 @@ export function createMoreLikeCollections(deps = {}) {
             year: tm.year || null,
             releaseDate: tm.releaseDate || null,
             poster: tm.poster || null,
+            ...(isAdultMetaRow(tm) ? { adult: true } : {}),
           });
         }
       }
@@ -427,6 +431,11 @@ export function createMoreLikeCollections(deps = {}) {
           tmdbColByKey.set(`${itType}:${iid}`, tc);
           if (itType === type && iid === imdbId) curTmdbCol = tc;
         }
+        const includeAdult = opts && typeof opts.includeAdult === "boolean"
+          ? opts.includeAdult
+          : !!(host.viewer.allowAdult && host.viewer.allowAdult());
+        const itAdult = isAdultMetaRow(it);
+        if (itAdult && !includeAdult && !(itType === type && iid === imdbId)) continue;
         const poster = tmdbImageUrl(it.posterPath, "w342", { validate: true })
           || (typeof it.posterUrl === "string" && it.posterUrl.startsWith("https://") ? it.posterUrl : null);
         raw.push({
@@ -436,6 +445,7 @@ export function createMoreLikeCollections(deps = {}) {
           year: it.year ? String(it.year) : null,
           releaseDate: it.releaseDate || null,
           poster,
+          ...(itAdult ? { adult: true } : {}),
         });
       }
       const isExtraPinned = curTmdbCol ? (x) => tmdbColByKey.get(`${x.type}:${x.id}`) === curTmdbCol : null;
@@ -465,6 +475,11 @@ export function createMoreLikeCollections(deps = {}) {
     // TheTVDB v4 official franchise list via shared tvdb adapter (zero access to private _tvdbJwt).
     async tvdbCollection(type, imdbId, tmdbDetails, today, valid, until, opts = null) {
       const officialOnly = !!(opts && opts.officialOnly);
+      const allowAdult = opts && typeof opts.includeAdult === "boolean"
+        ? opts.includeAdult
+        : (opts && typeof opts.allowAdult === "boolean"
+          ? opts.allowAdult
+          : !!(host.viewer.allowAdult && host.viewer.allowAdult()));
       if (!tvdb || !tvdb.key()) {
         return { collection: null, tmdbIds: new Set(), tmdbByImdb: new Map(), complete: true };
       }
@@ -545,7 +560,14 @@ export function createMoreLikeCollections(deps = {}) {
           const eid = isSeries ? Number(ent.seriesId) : Number(ent.movieId);
           const eType = isSeries ? "series" : "movie";
           if (eType === type && eid === curTvdbId) {
-            return { id: imdbId, type: eType, name: curName, releaseDate: curDate, poster: curPoster };
+            return {
+              id: imdbId,
+              type: eType,
+              name: curName,
+              releaseDate: curDate,
+              poster: curPoster,
+              ...(isAdultMetaRow(tmdbDetails) ? { adult: true } : {}),
+            };
           }
           const detail = await getJson(`${isSeries ? "series" : "movies"}/${eid}/extended?short=true`, 2500);
           if (!detail.ok || !detail.data) return null;
@@ -553,6 +575,8 @@ export function createMoreLikeCollections(deps = {}) {
           const tt = tvdb.imdbOf(d);
           if (!tt) return null;
           const date = d.firstAired || (d.first_release && d.first_release.date) || (d.year ? String(d.year) : null);
+          const dAdult = isAdultMetaRow(d);
+          if (dAdult && !allowAdult) return null;
           return {
             id: tt,
             type: eType,
@@ -560,6 +584,7 @@ export function createMoreLikeCollections(deps = {}) {
             year: d.year ? String(d.year) : null,
             releaseDate: date,
             poster: tvdb.posterUrl(d.image),
+            ...(dAdult ? { adult: true } : {}),
           };
         }));
         for (const item of res) if (item) entries.push(item);
@@ -598,6 +623,10 @@ export function createMoreLikeCollections(deps = {}) {
               if (!found || found.success === false) { okAll = false; continue; }
               const hitRes = ((item.type === "movie" ? found.movie_results : found.tv_results) || [])[0];
               if (!hitRes || !hitRes.id) continue;
+              if (isAdultMetaRow(hitRes)) {
+                item.adult = true;
+                if (!allowAdult) continue;
+              }
               if (item.type === type) {
                 tmdbIds.add(hitRes.id);
                 tmdbByImdb.set(item.id, hitRes.id);
@@ -625,6 +654,12 @@ export function createMoreLikeCollections(deps = {}) {
         ]).finally(() => { clearTimeout(enrichTimer); enrichDone = true; });
       } else if (built.items.some((it) => !(it.type === type && it.id === imdbId))) {
         okAll = false;
+      }
+      if (!allowAdult) {
+        built.items = built.items.filter((x) => x && !isAdultMetaRow(x));
+        if (built.items.length < 2 || !built.items.some((x) => x.current)) {
+          return { collection: null, tmdbIds: new Set(), tmdbByImdb: new Map(), complete: okAll };
+        }
       }
       built.items.sort(chronoCompare);
       const shownIds = new Set();
@@ -719,12 +754,15 @@ export function createMoreLikeCollections(deps = {}) {
         if (nType === type) tmdbByKey.set(`${nType}:${tt}`, pick.id);
         const poster = tmdbImageUrl(pick.poster_path, "w342", { validate: true })
           || (n.coverImage && n.coverImage.large) || null;
+        const pickAdult = isAdultMetaRow(pick) || !!n.isAdult;
+        if (pickAdult && !allowAdult) return null;
         return {
           id: tt,
           type: nType,
           name: String(pick.title || pick.name || nName),
           releaseDate: pick.release_date || pick.first_air_date || fmtDate(n.startDate),
           poster,
+          ...(pickAdult ? { adult: true } : {}),
         };
       }));
       for (const item of resolved) if (item) entries.push(item);

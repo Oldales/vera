@@ -520,7 +520,8 @@ export function buildAnimeRollups(anilistMedia, fribbByAnilistId, fribbByMalId =
   }
 
   const byTmdb = new Map(); // "movie:<id>" | "tv:<id>" -> rolled-up anime object
-  const byImdb = new Map(); // "tt..." -> rolled-up anime object
+  const byImdb = new Map(); // "tt..." -> rolled-up anime object (legacy/test lookup)
+  const byMediaImdb = new Map(); // "movie:tt..." | "tv:tt..." -> rolled-up anime object (avoids cross-media IMDb collisions)
 
   for (const grp of groups.values()) {
     const rolled = rollupAnimeSeasons(grp.seasons);
@@ -612,8 +613,11 @@ export function buildAnimeRollups(anilistMedia, fribbByAnilistId, fribbByMalId =
     };
 
     if (grp.tmdbId) byTmdb.set(`${grp.media}:${grp.tmdbId}`, record);
-    if (grp.imdbId) byImdb.set(grp.imdbId, record);
+    if (grp.imdbId) {
+      byMediaImdb.set(`${grp.media}:${grp.imdbId}`, record);
+      if (!byImdb.has(grp.imdbId)) byImdb.set(grp.imdbId, record);
+    }
   }
 
-  return { byTmdb, byImdb };
+  return { byTmdb, byImdb, byMediaImdb };
 }

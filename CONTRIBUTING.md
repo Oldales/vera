@@ -12,10 +12,14 @@ Before you open a pull request, run from the repo root:
 ```bash
 npm ci                                    # once per checkout
 node vera/sync-modules.mjs --check        # run without --check after editing vera/ modules
+python3 tools/icons/icons2kt.py --check   # run without --check after editing tools/icons/vera-icons.js
 node vera/version.mjs --check
+node vera/build-bundles.mjs --check
 npm test
 node vera/test/dxbi-tests.mjs
-cd tv && ./gradlew testMobileDebugUnitTest testTvDebugUnitTest   # if you touched Android code
+node --test "tools/catalog-builder/test/*.test.mjs" "tools/catalog-worker/test/*.test.mjs" "tools/catalog-eval/test/*.test.mjs"
+(cd app && npm ci && npx tsc --noEmit && node --test test/desktop-security.test.mjs test/security-hardening.test.mjs)   # if you touched app/
+cd tv && ./gradlew testMobileDebugUnitTest testTvDebugUnitTest lintMobileDebug lintTvDebug   # if you touched Android code
 ```
 
 If you change a rule that has a Lean proof in `vera/proofs/`, update the proof first and check it with

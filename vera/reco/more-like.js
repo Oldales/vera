@@ -420,7 +420,7 @@ export function createMoreLike(deps = {}) {
           let tvdbExpired = false, tvdbTimer;
           const tvdbValid = () => colValid() && !tvdbExpired && Date.now() < tvdbUntil;
           const tvdbP = Promise.race([
-            this.tvdbCollection(type, imdbId, d, today, tvdbValid, tvdbUntil, { officialOnly: true })
+            this.tvdbCollection(type, imdbId, d, today, tvdbValid, tvdbUntil, { officialOnly: true, includeAdult: allowAdult })
               .catch(() => ({ collection: null, tmdbIds: new Set(), tmdbByImdb: new Map(), complete: false })),
             new Promise((resolve) => {
               tvdbTimer = setTimeout(() => {
@@ -455,7 +455,7 @@ export function createMoreLike(deps = {}) {
         if (hasTvdb && /^tt\d+$/.test(imdbId || "")) {
           const tvdbUntil = isAnime ? Math.min(colUntil, Date.now() + Math.max(1500, Math.floor((colUntil - Date.now()) * 0.6))) : colUntil;
           const tvdbValid = () => colValid() && Date.now() < tvdbUntil;
-          const tvdbRes = await this.tvdbCollection(type, imdbId, d, today, tvdbValid, tvdbUntil)
+          const tvdbRes = await this.tvdbCollection(type, imdbId, d, today, tvdbValid, tvdbUntil, { includeAdult: allowAdult })
             .catch(() => ({ collection: null, tmdbIds: new Set(), tmdbByImdb: new Map(), complete: false }));
           if (!tvdbRes.complete) colComplete = false;
           if (tvdbRes.collection) return { collection: tvdbRes.collection, tmdbIds: tvdbRes.tmdbIds || new Set(), tmdbByImdb: tvdbRes.tmdbByImdb || new Map(), complete: colComplete };
@@ -744,7 +744,7 @@ export function createMoreLike(deps = {}) {
                       poster_path: rawAnchor && rawAnchor.poster_path ? rawAnchor.poster_path : null,
                     };
                     const anchorTvdb = await awaitBounded(
-                      this.tvdbCollection("series", earliest.id, anchorDetails, today, extraValid, extraDeadline)
+                      this.tvdbCollection("series", earliest.id, anchorDetails, today, extraValid, extraDeadline, { includeAdult: allowAdult })
                         .catch(() => ({ collection: null, tmdbIds: new Set(), tmdbByImdb: new Map(), complete: false })),
                     );
                     if (!anchorTvdb || !anchorTvdb.complete) complete = false;

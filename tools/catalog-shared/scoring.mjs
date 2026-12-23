@@ -394,8 +394,8 @@ export function computeKidsMeta({
 
   const kidsBlocked = !!isAdult || !!anilistBlocked || hasBanned;
   const unratedKidsSafe = !kidsBlocked && !hasGrown && hasKidEvidence;
-  const hasAge = ageRating !== null && ageRating !== undefined && Number.isInteger(Number(ageRating)) && Number(ageRating) >= 0;
-  const age = hasAge ? Number(ageRating) : null;
+  const hasAge = typeof ageRating === "number" && Number.isInteger(ageRating) && ageRating >= 0;
+  const age = hasAge ? ageRating : null;
   const kidsSafe = !kidsBlocked && (age !== null ? age <= 12 : unratedKidsSafe);
 
   return {
@@ -408,7 +408,7 @@ export function computeKidsMeta({
 
 export function allowedForKidsAge(maxAge, kidsMeta) {
   if (!kidsMeta || kidsMeta.kidsBlocked) return false;
-  if (kidsMeta.ageRating !== null && kidsMeta.ageRating !== undefined) {
+  if (typeof kidsMeta.ageRating === "number" && Number.isInteger(kidsMeta.ageRating) && kidsMeta.ageRating >= 0) {
     return kidsMeta.ageRating <= maxAge;
   }
   return !!kidsMeta.unratedKidsSafe;

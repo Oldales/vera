@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.phone.ui.detail
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.SystemClock
 import androidx.core.graphics.scale
 import coil3.SingletonImageLoader
@@ -213,7 +214,9 @@ private object VeraLogoPictures : VeraLogoSource {
     override suspend fun ink(bitmap: Bitmap): VeraLogoInk? = withContext(Dispatchers.Default) { measure(bitmap) }
 
     private fun measure(bitmap: Bitmap): VeraLogoInk? {
-        if (bitmap.config == Bitmap.Config.HARDWARE || bitmap.width <= 0 || bitmap.height <= 0) return null
+        // (Android 7 has no HARDWARE pictures, nor the name)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) return null
+        if (bitmap.width <= 0 || bitmap.height <= 0) return null
         val row = IntArray(bitmap.width)
         val box = veraInkBoundsByRow(bitmap.width, bitmap.height) { y ->
             bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)

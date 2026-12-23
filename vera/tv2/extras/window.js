@@ -209,6 +209,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (signedOutEl) signedOutEl.remove();
         signedOutEl = document.createElement("div");
         signedOutEl.className = "vera-tv2-signedout vera-tv2-added";
+        signedOutEl.setAttribute("role", "dialog");
+        signedOutEl.setAttribute("aria-modal", "true");
+        signedOutEl.setAttribute("data-no-focus-lock", "true");
         signedOutEl.innerHTML = `
           <div class="wm">VERA</div>
           <h1>Signed out</h1>

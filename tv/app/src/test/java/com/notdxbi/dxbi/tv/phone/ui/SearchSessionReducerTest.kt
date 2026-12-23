@@ -23,6 +23,7 @@ import com.notdxbi.dxbi.tv.phone.ui.search.veraSpotFilters
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -419,5 +420,52 @@ class SearchSessionReducerTest {
         assertEquals("all", searchLaunchType(JSONObject().put("type", "all").put("sort", "popular")))
         assertEquals("series", searchLaunchType(JSONObject().put("type", "series").put("preset", "Cozy")))
         assertEquals("series", searchLaunchType(JSONObject().put("type", "anime")))
+    }
+
+    @Test
+    fun cancelledBrowseLoadDoesNotClearLoadingForNewerSameKeyLoad() = runBlocking {
+        val firstStarted = CompletableDeferred<Unit>()
+        val firstGate = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val secondGate = CompletableDeferred<Unit>()
+        var call = 0
+        val port = FakeSearchPort(
+            browseHandler = { _, _, _ ->
+                when (++call) {
+                    1 -> {
+                        firstStarted.complete(Unit)
+                        firstGate.await()
+                        JSONObject().put("items", JSONArray().put(itemJson("ttFirst"))).put("more", false)
+                    }
+                    else -> {
+                        secondStarted.complete(Unit)
+                        secondGate.await()
+                        JSONObject().put("items", JSONArray().put(itemJson("ttSecond"))).put("more", false)
+                    }
+                }
+            },
+        )
+        val engine = SearchSessionEngine(port, SearchSessionState(viewerId = "v1", filters = movieGrid(), page = 1))
+
+        val firstJob = launch { engine.loadBrowsePage(nameSearch = false) }
+        firstStarted.await()
+        assertTrue(engine.state.loading)
+
+        // Start a retry for the exact same cacheKey before cancelling the older load.
+        engine.dispatch(SearchSessionAction.Retry)
+        val secondJob = launch { engine.loadBrowsePage(nameSearch = false) }
+        secondStarted.await()
+
+        firstJob.cancel()
+        firstJob.join()
+
+        // The cancelled older load's finally must NOT clear loading while the newer load is in flight.
+        assertTrue("newer same-key browse load stays loading", engine.state.loading)
+
+        secondGate.complete(Unit)
+        secondJob.join()
+
+        assertFalse(engine.state.loading)
+        assertEquals(listOf("ttSecond"), engine.state.rows.map { it.optString("id") })
     }
 }

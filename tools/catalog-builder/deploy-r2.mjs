@@ -7,8 +7,27 @@
 //   node tools/catalog-builder/deploy-r2.mjs --bucket=vera-catalog-blobs --dir=out/r2 --manifest=out/r2-manifest.json [--prev-manifest=cache/r2-manifest.json] [--concurrency=16] [--dry-run]
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// What to upload: shards that are new or changed, and "{}" over one the last full build had and this one hasn't (its
+// titles all left the catalog; the Worker reads that as not found).
+export function planR2Uploads({ nextManifest = {}, prevManifest = {}, dir = "", prefix = "" } = {}) {
+  const uploads = [];
+  for (const [rel, hash] of Object.entries(nextManifest)) {
+    if (prefix && !rel.startsWith(prefix)) continue;
+    if (prevManifest[rel] === hash) continue;
+    if (dir && !existsSync(join(dir, rel))) continue;
+    uploads.push({ rel, empty: false });
+  }
+  for (const rel of Object.keys(prevManifest)) {
+    if (prefix && !rel.startsWith(prefix)) continue;
+    if (Object.prototype.hasOwnProperty.call(nextManifest, rel)) continue;
+    uploads.push({ rel, empty: true });
+  }
+  return uploads;
+}
 
 function parseArgs(argv) {
   const opts = { bucket: "vera-catalog-blobs", dir: "", manifest: "", prevManifest: "", prefix: "", concurrency: 6, dryRun: false };
@@ -84,16 +103,15 @@ async function main() {
     ? JSON.parse(readFileSync(opts.prevManifest, "utf8"))
     : {};
 
-  const changed = Object.entries(nextManifest)
-    .filter(([rel, hash]) => (!opts.prefix || rel.startsWith(opts.prefix)) && prevManifest[rel] !== hash)
-    .map(([rel]) => rel)
-    .filter((rel) => existsSync(join(opts.dir, rel)));
+  const uploads = planR2Uploads({ nextManifest, prevManifest, dir: opts.dir, prefix: opts.prefix });
+  const emptied = uploads.filter((u) => u.empty).length;
+  const changed = uploads.length - emptied;
 
-  console.log(`R2 shards: ${Object.keys(nextManifest).length} total, ${changed.length} changed`);
-  if (!changed.length) return;
+  console.log(`R2 shards: ${Object.keys(nextManifest).length} total, ${changed} changed, ${emptied} emptied`);
+  if (!uploads.length) return;
 
   if (opts.dryRun) {
-    for (const rel of changed) console.log(`[dry-run] put ${opts.bucket}/${rel}`);
+    for (const u of uploads) console.log(`[dry-run] put ${opts.bucket}/${u.rel}${u.empty ? " ({})" : ""}`);
     return;
   }
 
@@ -103,27 +121,31 @@ async function main() {
   if (accountId && apiToken) {
     let cursor = 0;
     let done = 0;
-    const workers = Math.min(opts.concurrency, changed.length);
+    const workers = Math.min(opts.concurrency, uploads.length);
     await Promise.all(Array.from({ length: workers }, async () => {
       while (true) {
         const idx = cursor++;
-        if (idx >= changed.length) break;
-        const rel = changed[idx];
-        const body = readFileSync(join(opts.dir, rel));
-        await putViaRestApi(accountId, apiToken, opts.bucket, rel, body);
+        if (idx >= uploads.length) break;
+        const u = uploads[idx];
+        const body = u.empty ? Buffer.from("{}") : readFileSync(join(opts.dir, u.rel));
+        await putViaRestApi(accountId, apiToken, opts.bucket, u.rel, body);
         done++;
-        if (done % 250 === 0 || done === changed.length) {
-          console.log(`R2 REST uploaded ${done}/${changed.length}`);
+        if (done % 250 === 0 || done === uploads.length) {
+          console.log(`R2 REST uploaded ${done}/${uploads.length}`);
         }
       }
     }));
     return;
   }
 
-  for (const rel of changed) {
-    const localPath = join(opts.dir, rel);
+  for (const u of uploads) {
+    const localPath = join(opts.dir, u.rel);
+    if (u.empty) {
+      mkdirSync(dirname(localPath), { recursive: true });
+      writeFileSync(localPath, "{}");
+    }
     execFileSync("npx", [
-      "wrangler@4.154.0", "r2", "object", "put", `${opts.bucket}/${rel}`,
+      "wrangler@4.154.0", "r2", "object", "put", `${opts.bucket}/${u.rel}`,
       "--file", localPath,
       "--content-type", "application/json",
       "--remote",
@@ -131,7 +153,10 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

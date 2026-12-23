@@ -44,6 +44,8 @@ describe("shared verdict (AdultSafetySpec.verdict)", () => {
     assert.equal(veraAdultTitleClass(ARRIVAL), "clean");
     assert.equal(veraAdultTitleClass(ADULT), "adult");
     assert.equal(veraAdultTitleClass({ ...ARRIVAL, rated: "XXX" }), "adult");
+    assert.equal(veraAdultTitleClass({ ...ARRIVAL, genres: [{ id: 40, name: "Adult" }] }), "adult");
+    assert.equal(veraAdultTitleClass({ ...ARRIVAL, genres: [{ id: 18, name: "Drama" }] }), "clean");
     assert.equal(veraAdultTitleClass({ id: "tt1", type: "movie", name: "" }), "unknown");
     assert.equal(veraAdultTitleClass(null), "unknown");
   });

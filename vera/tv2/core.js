@@ -8,6 +8,7 @@ globalThis.VERA_TV2 = (() => {
   delete globalThis.__veraTv2CoreParts;
 
   const STREMIO_POPUP = '[class*="modal-container"]';
+  const OVER_SCREEN = `.vera-tv2-who, .dxe-theatre, .dxe-who, .dxe-modal, .dxtv-modal, ${STREMIO_POPUP}`;
   const modules = new Map();
   const rowFocusMem = new Map();
   const pendingHolds = new Set();
@@ -278,6 +279,19 @@ globalThis.VERA_TV2 = (() => {
     }
   }
 
+  function pruneDisconnectedHolds() {
+    for (const unbind of [...holdUnbinds]) if (!unbind._el.isConnected) unbind();
+  }
+
+  const signedOutOverlay = () => document.querySelector(".vera-tv2-signedout");
+
+  function focusSignIn(signedOut) {
+    const btn = signedOut.querySelector('[data-act="signin"]');
+    if (btn) btn.focus({ preventScroll: true });
+  }
+
+  const hasModal = () => overlays.hasModal() || !!signedOutOverlay();
+
   function register(name, mod) {
     if (!name || !mod) return;
     modules.set(name, mod);
@@ -414,6 +428,18 @@ globalThis.VERA_TV2 = (() => {
         }
         return;
       }
+      // The signed-out screen has one button: arrows and Back stay on it, OK presses it
+      const signedOut = signedOutOverlay();
+      if (signedOut) {
+        if (isOk || isBack || e.key === "Backspace" || e.key === "Tab" || /^Arrow/.test(e.key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+          if (!isOk) focusSignIn(signedOut);
+          else if (!e.repeat && !suppressOkUntilRelease) signedOut.querySelector('[data-act="signin"]').click();
+        }
+        return;
+      }
       const whoMod = modules.get("who");
       if (whoMod && typeof whoMod.isOpen === "function" && whoMod.isOpen()) {
         if (typeof whoMod.onKeyDown === "function" && whoMod.onKeyDown(e) === true) {
@@ -547,6 +573,10 @@ globalThis.VERA_TV2 = (() => {
 
   const nothingSelected = (active) => !active || active === document.body || !active.isConnected;
 
+  // Nothing is selected, and nothing open over the screen should get the selection instead
+  const focusLost = () => (nothingSelected(document.activeElement) || document.activeElement === document.documentElement)
+    && !hasModal() && !theme.hasNavMenu() && !theme.pickVisible(OVER_SCREEN);
+
   // Stremio's pop-ups close without giving the selection back. Home looks for its own place (home/focus.js)
   function syncPopup() {
     const route = currentRoute();
@@ -596,6 +626,11 @@ globalThis.VERA_TV2 = (() => {
     }
     if (overlays.isFinding()) {
       overlays.cancelFinding();
+      return true;
+    }
+    const signedOut = signedOutOverlay();
+    if (signedOut) {
+      focusSignIn(signedOut);
       return true;
     }
     const whoMod = modules.get("who");
@@ -660,6 +695,7 @@ globalThis.VERA_TV2 = (() => {
     }
     theme.syncAccent();
     bindGlobalEvents();
+    pruneDisconnectedHolds();
     for (const tabs of document.querySelectorAll('#app nav[class*="vertical-nav-bar"]')) ensureTabs(tabs);
     for (const buttons of document.querySelectorAll('#app [class*="horizontal-nav-bar"] [class*="buttons-container"]')) ensureButtons(buttons);
     syncAvatarMenu();
@@ -690,7 +726,8 @@ globalThis.VERA_TV2 = (() => {
     closeAllModals: overlays.closeAllModals,
     handleBack,
     isOkDown,
-    hasModal: overlays.hasModal,
+    hasModal,
+    focusLost,
     showFinding: overlays.showFinding,
     hideFinding: overlays.hideFinding,
     isFinding: overlays.isFinding,

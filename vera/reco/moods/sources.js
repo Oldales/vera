@@ -532,12 +532,14 @@ export function createMoodSources(deps = {}) {
       if (!cleanTerms.length) return [];
       const cache = readLocalJson(KW_CACHE_KEY) || { v: 1, items: {} };
       if (!cache.items || typeof cache.items !== "object") cache.items = {};
+      const KW_EMPTY_TTL = 6 * 3600e3;
       const now = Date.now();
       const out = [];
       const toFetch = [];
       for (const term of cleanTerms) {
         const hit = cache.items[term];
-        if (hit && now - Number(hit.at || 0) <= KW_CACHE_TTL && Array.isArray(hit.ids)) {
+        const ttl = hit && Array.isArray(hit.ids) && hit.ids.length === 0 ? KW_EMPTY_TTL : KW_CACHE_TTL;
+        if (hit && now - Number(hit.at || 0) <= ttl && Array.isArray(hit.ids)) {
           out.push(...hit.ids);
         } else {
           toFetch.push(term);
@@ -548,9 +550,9 @@ export function createMoodSources(deps = {}) {
         const fetched = await Promise.all(toFetch.map(async (term) => {
           if (Date.now() >= deadline - 150) return [];
           const res = await veraSearch.get("search/keyword", { query: term, page: 1 }).catch(() => null);
-          const rows = Array.isArray(res && res.results) ? res.results : [];
+          if (!res || !Array.isArray(res.results)) return [];
           const ids = [];
-          for (const r of rows) {
+          for (const r of res.results) {
             if (!r || !Number.isInteger(r.id) || !r.name) continue;
             const nm = String(r.name).toLowerCase().trim();
             if (nm === term) {

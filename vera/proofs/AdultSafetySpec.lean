@@ -15,6 +15,8 @@ handoffs that act on its answer (`Stremio.kt` / `Stremio.swift` phone.play, `Ver
 * A denial (`deny`) and a lookup failure (`unavailable`) are different answers, and neither plays.
 * A watch diary line (`vera/stats/`) leaves the device only when its title is known clean and no stream it was watched
   on is marked; with 18+ off the others are kept and hidden (Section 8).
+* A marker word in the title's own words is no marker. For an episode of a clean title those are its show's names and
+  that episode's own title, the same ones for the stream list and for Play (Section 9).
 -/
 
 namespace AdultSafety
@@ -626,5 +628,127 @@ theorem off_hides_the_rest {α : Type} (v : Viewer) (h : v.kids = true ∨ v.opt
 theorem back_on_shows_all {α : Type} (v : Viewer) (hk : v.kids = false) (lines : List (α × Stored)) :
     diaryShown { v with optIn := true } lines = lines := by
   simp [diaryShown, allowAdult, hk]
+
+/-! ## Section 9: the title's own words (`veraTitleOwnNorm`), one rule for the stream list and for the last check before
+Play. The list let "30.Rock.S02E11.MILF.Island" through on its episode's title, and Play then refused it. -/
+
+/-- A title with its episodes' own titles (their aliases included), by video id. -/
+structure EpisodeMeta where
+  title : FullMeta
+  episodes : List (Nat × List Nat)
+  deriving DecidableEq, Repr
+
+/-- The words of the wanted episode's title: only that episode's, and only on a title known to be clean. -/
+def episodeWords (m : EpisodeMeta) (want : Option Nat) : List Nat :=
+  if titleClass m.title.info == .clean then
+    match want with
+    | none => []
+    | some id => (m.episodes.filter (·.1 == id)).flatMap (·.2)
+  else []
+
+/-- `veraTitleOwnNorm(meta, { videoId })`: the title as `streamMarked` reads it for [want]. -/
+def forEpisode (m : EpisodeMeta) (want : Option Nat) : FullMeta :=
+  { m.title with name := m.title.name ++ episodeWords m want }
+
+/-- An unmarked stream's every marker word is really in the title's names or in the wanted episode's own title. -/
+theorem excused_word_is_own (mk : Nat → Bool) (text : List Nat) (m : EpisodeMeta) (want : Option Nat)
+    (h : streamMarked mk text (forEpisode m want) = false) (w : Nat) (hw : w ∈ text) (hm : mk w = true) :
+    w ∈ m.title.name ∨ (titleClass m.title.info = .clean ∧ ∃ id ws, want = some id ∧ (id, ws) ∈ m.episodes ∧ w ∈ ws) := by
+  have h1 : (mk w && !(forEpisode m want).name.contains w) = false := by
+    have := List.any_eq_false.mp h w hw
+    simpa using this
+  have h2 : w ∈ (forEpisode m want).name := by simpa [hm] using h1
+  simp only [forEpisode, List.mem_append] at h2
+  rcases h2 with h2 | h2
+  · exact .inl h2
+  · refine .inr ?_
+    unfold episodeWords at h2
+    split at h2
+    · rename_i hc
+      refine ⟨by simpa using hc, ?_⟩
+      cases want with
+      | none => simp at h2
+      | some id =>
+        simp only [List.mem_flatMap, List.mem_filter, beq_iff_eq] at h2
+        obtain ⟨⟨i, ws⟩, ⟨hin, hid⟩, hws⟩ := h2
+        exact ⟨id, ws, rfl, by simpa [← hid] using hin, hws⟩
+    · simp at h2
+
+/-- No episode's title excuses anything on an adult or unknown title. -/
+theorem only_clean_titles_excuse (m : EpisodeMeta) (want : Option Nat) (h : titleClass m.title.info ≠ .clean) :
+    forEpisode m want = m.title := by
+  simp [forEpisode, episodeWords, h]
+
+/-- An episode's own title never makes a stream marked that wasn't. -/
+theorem own_words_never_mark (mk : Nat → Bool) (text : List Nat) (m : EpisodeMeta) (want : Option Nat)
+    (h : streamMarked mk text m.title = false) : streamMarked mk text (forEpisode m want) = false := by
+  simp only [streamMarked, forEpisode, List.any_eq_false, List.contains_append] at h ⊢
+  intro w hw
+  have := h w hw
+  cases hk : mk w <;> cases hc : m.title.name.contains w <;> simp_all
+
+/-- What the list keeps for its adult check, Play allows: both read `forEpisode` with the same video. -/
+theorem listed_is_played (allow : Bool) (mk : Nat → Bool) (text : List Nat) (m : EpisodeMeta) (want : Option Nat)
+    (hc : titleClass m.title.info = .clean) (h : streamMarked mk text (forEpisode m want) = false) :
+    verdict allow (titleClass (forEpisode m want).info) (streamMarked mk text (forEpisode m want)) = .allow := by
+  have : (forEpisode m want).info = m.title.info := rfl
+  rw [this, hc, h]; cases allow <;> rfl
+
+/-- "MILF Island" (word 18) is episode 11 of a clean show; 19 is a second marker word. -/
+def rock : EpisodeMeta := { title := cleanFilm, episodes := [(11, [18, 5]), (12, [6])] }
+def isMark2 (w : Nat) : Bool := w == 18 || w == 19
+
+example : streamMarked isMark2 [1, 2, 18, 5] (forEpisode rock (some 11)) = false := by decide
+-- another episode, no episode, a second marker word, an adult show: none is excused
+example : streamMarked isMark2 [1, 2, 18, 5] (forEpisode rock (some 12)) = true := by decide
+example : streamMarked isMark2 [1, 2, 18, 5] (forEpisode rock none) = true := by decide
+example : streamMarked isMark2 [1, 2, 18, 5, 19] (forEpisode rock (some 11)) = true := by decide
+example : forEpisode { rock with title := { cleanFilm with info := { cleanFilm.info with marked := true } } } (some 11) =
+    { cleanFilm with info := { cleanFilm.info with marked := true } } := by decide
+
+/-! ## Section 10: a marked stream whose title isn't loaded. The marker may be the title's own word, so the title is
+looked up before anything but `allow` is answered; only a found clean title that has the word lets it play. -/
+
+/-- [marked0]: with no title known; [found]: the title's class and the marker read again with its own words. -/
+def lookedUp (allow marked0 : Bool) (found : Option (TitleClass × Bool)) : Verdict :=
+  match verdict allow .unknown marked0 with
+  | .allow => .allow
+  | v => match found with
+    | none => v
+    | some (t, marked) => verdict allow t marked
+
+/-- With 18+ off nothing plays without a found, clean title and no marker left. -/
+theorem looked_up_off_needs_clean (marked0 : Bool) (found : Option (TitleClass × Bool))
+    (h : lookedUp false marked0 found = .allow) : found = some (.clean, false) := by
+  cases marked0 <;> rcases found with _ | ⟨t, m⟩ <;> (try cases t) <;> (try cases m) <;> simp_all [lookedUp, verdict]
+
+/-- A failed lookup leaves the answer as it was: never `allow`. -/
+theorem failed_lookup_never_allows (marked0 : Bool) : lookedUp false marked0 none ≠ .allow := by
+  cases marked0 <;> decide
+
+example : lookedUp false true (some (.clean, false)) = .allow := by decide   -- "MILF Island", xXx
+example : lookedUp false true (some (.clean, true)) = .deny := by decide
+example : lookedUp false true (some (.adult, false)) = .deny := by decide
+
+/-- A saved file whose title can't be looked up counts as `unavailable`, marked or not: what it was saved as decides. -/
+def savedOnline (allow marked0 : Bool) (s : Stored) (found : Option (TitleClass × Bool)) : Online :=
+  match lookedUp allow marked0 found with
+  | .allow => .allow
+  | .unavailable => .unavailable
+  | .deny => if found.isNone && s == .clean then .unavailable else .deny
+
+/-- With 18+ off a saved file plays only when it was saved as clean, or a found clean title has every marker in it. -/
+theorem saved_off_needs_clean (marked0 : Bool) (s : Stored) (found : Option (TitleClass × Bool))
+    (h : savedOutcome false s (savedOnline false marked0 s found) = .playOnline ∨
+      savedOutcome false s (savedOnline false marked0 s found) = .playOffline) :
+    s = .clean ∨ found = some (.clean, false) := by
+  cases marked0 <;> cases s <;> rcases found with _ | ⟨t, m⟩ <;> (try cases t) <;> (try cases m) <;>
+    simp_all [savedOnline, lookedUp, verdict, savedOutcome]
+
+/-- A title found adult, or a marker that isn't its own, still blocks a file saved as clean. -/
+theorem found_adult_blocks_saved (marked0 m : Bool) :
+    savedOutcome false .clean (savedOnline false marked0 .clean (some (.adult, m))) = .block ∧
+    savedOutcome false .clean (savedOnline false marked0 .clean (some (.clean, true))) = .block := by
+  cases marked0 <;> cases m <;> decide
 
 end AdultSafety

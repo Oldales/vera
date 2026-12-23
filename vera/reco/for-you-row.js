@@ -63,7 +63,7 @@
       const saved = list.filter((i) => !i.removed && !i.temp && !dismissed(i) && !(i.state && i.state.lastWatched && veraWatch.unmarked(i, marks))).sort((a, b) => savedTime(b) - savedTime(a))[0];
       if (saved) return saved;
       // RecSys v3: allow a brand-new profile's first explicit "More like this vibe" likes to bootstrap For You
-      if (sigs && !cur.kids && typeof veraSearch !== "undefined" && typeof veraSearch.activeLikedIds === "function") {
+      if (sigs && !this.isKidsViewer(cur) && typeof veraSearch !== "undefined" && typeof veraSearch.activeLikedIds === "function") {
         let bestLike = null, bestAt = 0;
         const likedIds = veraSearch.activeLikedIds(cur.id, cur.stremioId || null, sigs);
         for (const id of likedIds) {
@@ -90,22 +90,54 @@
       return cap([...hits.values()].sort((a, b) => b.n - a.n).map((h) => h.m)).slice(0, this.MAX);
     },
 
+    isKidsViewer(cur = null) {
+      const v = cur || (typeof viewers !== "undefined" && viewers && typeof viewers.current === "function" ? viewers.current() : null);
+      const fromRestrict = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" ? (Number(restrict.kidsAge()) || 0) : 0;
+      if (typeof viewerIsRestricted === "function") return viewerIsRestricted(v, fromRestrict);
+      if (fromRestrict > 0) return true;
+      if (!v || typeof v !== "object") return false;
+      const maxAge = typeof v.maxAge === "boolean" ? 0 : Number(v.maxAge);
+      return !!v.kids || (Number.isFinite(maxAge) && maxAge > 0);
+    },
+
+    allowAdultNow() {
+      if (this.isKidsViewer()) return false;
+      return typeof veraSearch !== "undefined" && veraSearch && typeof veraSearch.allowAdult === "function" && veraSearch.allowAdult() === true;
+    },
+
+    isAdultRow(row) {
+      if (typeof isAdultMetaRow === "function") return isAdultMetaRow(row);
+      if (typeof veraSearch !== "undefined" && veraSearch && typeof veraSearch.isAdultItem === "function") return veraSearch.isAdultItem(row);
+      if (!row || typeof row !== "object") return false;
+      if (row.adult === true || row.isAdult === true) return true;
+      if (row.behaviorHints && typeof row.behaviorHints === "object" && row.behaviorHints.adult === true) return true;
+      if (Array.isArray(row.genres) && row.genres.some((g) => /^(?:adult|hentai|porn|xxx)$/i.test(String(g || "").trim()))) return true;
+      return /^(?:xxx|rx)$/i.test(String(row.certification || row.rated || "").trim());
+    },
+
     // With a TMDB key: TMDB's real "people who watched this also watched" list
     async recommended(seed) {
       if (!apiKey("tmdbKey")) return null;
       // Vera (REV 127): through Search's TMDB client (one key resolver, bearer or v3 key, no key in errors).
       // Its paths have no leading "/": it builds https://api.themoviedb.org/3/<path>
       if (typeof veraSearch === "undefined" || !veraSearch || typeof veraSearch.get !== "function") return null;
+      const allowAdult = this.allowAdultNow();
       const get = (path, params) => Promise.resolve().then(() => veraSearch.get(path, params || {})).catch(() => null);
       const kind = seed.type === "movie" ? "movie" : "tv";
       const found = await get(`find/${encodeURIComponent(seed._id)}`, { external_source: "imdb_id" });
       const first = found && found[`${kind}_results`] && found[`${kind}_results`][0];
       if (!first) return null;
       const recs = await get(`${kind}/${first.id}/recommendations`);
-      const results = ((recs && recs.results) || []).slice(0, this.MAX + 10);
+      const results = ((recs && recs.results) || []).filter((r) => r && r.id && (allowAdult || !this.isAdultRow(r))).slice(0, this.MAX + 10);
       if (!results.length) return null;
       const ids = await Promise.all(results.map((r) => get(`${kind}/${r.id}/external_ids`)));
-      return results.map((r, i) => ({ id: ids[i] && ids[i].imdb_id, name: r.title || r.name, poster: r.poster_path ? `https://image.tmdb.org/t/p/w342${r.poster_path}` : "", year: String(r.release_date || r.first_air_date || "").slice(0, 4) })).filter((m) => m.id);
+      return results.map((r, i) => ({
+        id: ids[i] && ids[i].imdb_id,
+        name: r.title || r.name,
+        poster: r.poster_path ? `https://image.tmdb.org/t/p/w342${r.poster_path}` : "",
+        year: String(r.release_date || r.first_air_date || "").slice(0, 4),
+        ...(this.isAdultRow(r) ? { adult: true } : {}),
+      })).filter((m) => m.id && (allowAdult || !this.isAdultRow(m)));
     },
 
     async load(seed, sig) {
@@ -178,7 +210,16 @@
         const capped = typeof veraTaste !== "undefined" && typeof veraTaste.tasteCapFranchises === "function"
           ? (ms) => veraTaste.tasteCapFranchises(ms, new Set(history.filter((i) => i.state && i.state.lastWatched).map((i) => veraTaste.tasteStem(i.name)).filter(Boolean)), (m) => m.name)
           : undefined;
-        const list = this.pick(real && real.length ? [real] : lists.map((l) => (l && l.metas) || []), skip, capped).map((m) => ({ _id: m.id, type: seed.type, name: m.name, poster: m.poster, year: String(m.year || m.releaseInfo || "").slice(0, 4) }));
+        const list = this.pick(real && real.length ? [real] : lists.map((l) => (l && l.metas) || []), skip, capped)
+          .filter((m) => startAdultOn || !this.isAdultRow(m))
+          .map((m) => ({
+            _id: m.id,
+            type: seed.type,
+            name: m.name,
+            poster: m.poster,
+            year: String(m.year || m.releaseInfo || "").slice(0, 4),
+            ...(this.isAdultRow(m) ? { adult: true } : {}),
+          }));
         // (REV 127: with no TMDB key this is the list there is, for every device; with one, TMDB failed: tried again in 10 minutes)
         const keyless = !apiKey("tmdbKey");
         finish({ name: seed.name, list, source: "fallback", keyless }, keyless ? 0 : 10 * 60e3);
@@ -226,9 +267,17 @@
     // (savedRaw) without the titles dismissed since it was made, which a list kept for hours would still show
     saved(sig) {
       const data = this.savedRaw(sig);
-      if (!data || typeof veraSearch === "undefined" || typeof veraSearch.withoutDismissed !== "function") return data;
+      if (!data) return data;
+      const allowAdult = this.allowAdultNow();
+      let out = data;
+      if (!allowAdult) {
+        const cleanList = Array.isArray(out.list) ? out.list.filter((x) => !this.isAdultRow(x)) : out.list;
+        const cleanFresh = Array.isArray(out.fresh) ? out.fresh.filter((x) => !this.isAdultRow(x)) : out.fresh;
+        if (cleanList !== out.list || cleanFresh !== out.fresh) out = { ...out, list: cleanList, fresh: cleanFresh };
+      }
+      if (typeof veraSearch === "undefined" || typeof veraSearch.withoutDismissed !== "function") return out;
       const cur = viewers.current();
-      try { return veraSearch.withoutDismissed(data, cur.id, cur.stremioId || null, () => this.history()); } catch (_) { return data; }
+      try { return veraSearch.withoutDismissed(out, cur.id, cur.stremioId || null, () => this.history()); } catch (_) { return out; }
     },
 
     // Vera (REV 167, shownAfterPull): whether a list was made after the viewer's last pull (a list from before REV 167
@@ -251,11 +300,12 @@
 
     savedRaw(sig) {
       const cur = viewers.current();
+      const allowAdult = this.allowAdultNow();
       // (REV 127: a fallback made for want of a TMDB key is made again once there's one; one made because TMDB failed
       // with a key is kept for its 10 minutes)
       const hasTmdb = !!apiKey("tmdbKey");
       const ok = (data) => {
-        const valid = data && data.sig === sig && data.profile === (cur.stremioId || null) && data.vera === this.VERSION && Date.now() - data.t < this.KEEP &&
+        const valid = data && data.sig === sig && (allowAdult || !/(?:^|\|)ad(?:\||$)/.test(String(data.sig || ""))) && data.profile === (cur.stremioId || null) && data.vera === this.VERSION && Date.now() - data.t < this.KEEP &&
           this.afterPull(cur.id, data) ? data : null;
         if (valid && hasTmdb && !this.isVera(valid) && valid.keyless !== false) return null;
         return valid;
@@ -276,7 +326,7 @@
     ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile" ? {
     ensure() {
       const content = document.querySelector('[class*="board-content-"]:not([class*="board-content-container"])');
-      const off = !settings.forYou || lite.on || viewers.current().kids;
+      const off = !settings.forYou || lite.on || this.isKidsViewer();
       if (off) this.remove();
       if (off || !content || currentRoute() !== "board") return;
       if (typeof veraSearch !== "undefined" && typeof veraSearch.libraryState === "function" &&

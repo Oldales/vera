@@ -508,24 +508,54 @@ internal fun ServerSheet(
     }
 }
 
+/** Copies a secret (e.g. recovery key) with Android's sensitive-clipboard flag so overlays and history hide it. */
+internal fun copySensitiveText(context: android.content.Context, label: String, text: String) {
+    val cm = context.getSystemService(android.content.ClipboardManager::class.java) ?: return
+    val clip = android.content.ClipData.newPlainText(label, text).apply {
+        description.extras = android.os.PersistableBundle().apply {
+            val extra = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                android.content.ClipDescription.EXTRA_IS_SENSITIVE
+            } else {
+                "android.content.extra.IS_SENSITIVE"
+            }
+            putBoolean(extra, true)
+        }
+    }
+    cm.setPrimaryClip(clip)
+}
+
 /** The encrypted key sync: the recovery key (made here, or typed from another device), Copy, Save */
 @Composable
 internal fun VaultSheet(
-    key: String, onKey: (String) -> Unit, error: String, busy: Boolean,
-    onDismiss: () -> Unit, onCreate: () -> Unit, onSave: () -> Unit,
+    key: String, onKey: (String) -> Unit, error: String, busy: Boolean, loading: Boolean,
+    onDismiss: () -> Unit, onCreate: () -> Unit, onSave: () -> Unit, onStartOver: () -> Unit, note: String = "",
 ) {
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var confirmStartOver by remember { mutableStateOf(false) }
     SettingSheet(onDismiss) {
         SheetHeading("Encrypted API-key sync", "Create a recovery key on your first device, keep a safe copy, then enter it on your other devices. Cloudflare never receives it. Losing every copy means re-entering your API keys.")
-        SheetField(key, onKey, label = "Recovery key", enabled = !busy, modifier = Modifier.padding(horizontal = VeraSpace.xl))
+        SheetField(key, onKey, label = "Recovery key", enabled = !busy && !loading, modifier = Modifier.padding(horizontal = VeraSpace.xl))
         if (error.isNotEmpty()) Text(error, color = com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens.DestructiveSoft, style = LineStyle, modifier = Modifier.padding(horizontal = VeraSpace.xl).padding(top = VeraSpace.sm))
+        if (note.isNotEmpty()) Text(note, color = Dx.Text, style = LineStyle, modifier = Modifier.padding(horizontal = VeraSpace.xl).padding(top = VeraSpace.sm))
         SheetButtons(start = {
-            if (key.isEmpty()) SheetButton("Create key", enabled = !busy, onClick = onCreate)
-            else SheetButton("Copy", enabled = !busy) { clipboard.setText(AnnotatedString(key)) }
+            if (key.isEmpty()) SheetButton("Create key", enabled = !busy && !loading, onClick = onCreate)
+            else SheetButton("Copy", enabled = !busy && !loading) { copySensitiveText(context, "Recovery key", key) }
         }) {
             SheetButton("Cancel", enabled = !busy, onClick = onDismiss)
-            SheetButton(if (busy) "Saving…" else "Save", primary = true, enabled = !busy && key.isNotBlank(), onClick = onSave)
+            SheetButton(if (busy) "Saving…" else "Save", primary = true, enabled = !busy && !loading && key.isNotBlank(), onClick = onSave)
         }
+        SheetButtons {
+            SheetButton("Lost the key? Start over", enabled = !busy && !loading) { confirmStartOver = true }
+        }
+    }
+    if (confirmStartOver) VeraDialog(
+        title = "Start over with a new recovery key?",
+        onDismiss = { confirmStartOver = false },
+        confirmLabel = "Start over",
+        onConfirm = { confirmStartOver = false; onStartOver() },
+        confirmColor = VeraTokens.DestructiveSoft,
+    ) {
+        Text("The old key stops working on every device. API keys saved on this phone are kept; any others have to be typed again. You then enter the new key on your other devices.")
     }
 }
 
@@ -539,6 +569,7 @@ internal fun SyncServerSheet(
     active: String,
     error: String,
     busy: Boolean,
+    loading: Boolean,
     onDismiss: () -> Unit,
     onReset: () -> Unit,
     onSave: (String) -> Unit,
@@ -557,7 +588,7 @@ internal fun SyncServerSheet(
             onValue = onUrl,
             label = "Sync server URL",
             placeholder = "https://your-sync.workers.dev/sync",
-            enabled = !busy,
+            enabled = !busy && !loading,
             keyboard = KeyboardType.Uri,
             modifier = Modifier.padding(horizontal = VeraSpace.xl),
         )
@@ -569,9 +600,9 @@ internal fun SyncServerSheet(
                 modifier = Modifier.padding(horizontal = VeraSpace.xl).padding(top = VeraSpace.sm),
             )
         }
-        SheetButtons(start = if (stored.isNotEmpty()) { { SheetButton("Use default", enabled = !busy, onClick = onReset) } } else null) {
+        SheetButtons(start = if (stored.isNotEmpty()) { { SheetButton("Use default", enabled = !busy && !loading, onClick = onReset) } } else null) {
             SheetButton("Cancel", enabled = !busy, onClick = onDismiss)
-            SheetButton(if (busy) "Saving…" else "Save", primary = true, enabled = !busy && url.trim() != stored.trim()) {
+            SheetButton(if (busy) "Saving…" else "Save", primary = true, enabled = !busy && !loading && url.trim() != stored.trim()) {
                 val trimmed = url.trim()
                 if (trimmed.isEmpty() || trimmed.equals("off", ignoreCase = true)) {
                     onSave(trimmed)
