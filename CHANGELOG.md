@@ -12,6 +12,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   from Home, Search, Library, Stats and More Like This. With *Remove animations* on it only fades, and with the phone on
   its side pages open as before (`TitleFlight.kt`, `VeraTitlePage.kt`, `TitleFlightSpec.lean`). Home's Series, Films and
   Browse chips no longer flash when you come back to a scrolled Home.
+- **Home's billboard rests when you can't see it (Android phone and tablet):** With Vera in the background on Home, the
+  big card at the top went on turning, and with **Don't rotate** on it still woke every 5 seconds to look at the
+  setting. It now turns only while Home is on screen, has no timer when there is nothing to turn to, and follows a
+  change to **Billboard rotation** at once (`BillboardTurnSpec.lean`).
+- **Problem log (nothing changes in the apps):** a title Vera's catalog doesn't have no longer counts as a failed
+  request.
 - **Sound when casting, for every file (Android phone and tablet):** A video whose sound the TV may not play (Dolby, DTS,
   TrueHD) is now cast through the phone, which leaves the picture as it is and turns the sound into stereo AAC on the way
   (`CastRelay.kt`, `CastRelaySpec.lean`). It starts, skips and subtitles as before. The phone has to stay on the same

@@ -92,6 +92,19 @@ internal fun billboardEffectiveInterval(
 }
 
 /**
+ * The seconds the billboard waits before it turns by itself; null: nothing to wait for, so no timer at all (it starts
+ * again when one of these changes). Never 0. Only asked while Home is on screen (vera/proofs/BillboardTurnSpec.lean).
+ */
+internal fun billboardTurnWait(
+    turns: Boolean,
+    slideCount: Int,
+    rawSeconds: Int,
+    sessionResume: Boolean,
+    lastPositiveSeconds: Int,
+): Int? = billboardEffectiveInterval(rawSeconds, sessionResume, lastPositiveSeconds)
+    .takeIf { turns && slideCount > 1 && it > 0 }
+
+/**
  * Outcome of a single tap on the billboard Pause/Play toggle given the live saved interval ([liveSeconds]):
  * - When currently still ([billboardStill]): always clears [paused] and enables
  *   [sessionResume] iff [liveSeconds] <= 0 (so resuming never takes two taps even if the setting became 0 while paused).
