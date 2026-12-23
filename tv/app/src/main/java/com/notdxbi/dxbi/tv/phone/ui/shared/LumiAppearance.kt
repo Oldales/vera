@@ -359,22 +359,54 @@ internal class LumiStageArt(
 
     fun drawFlareBody(
         canvas: android.graphics.Canvas, pose: LumiFlarePose, calm: Boolean, faceOffset: Float,
-        sx: Float, sy: Float,
+        sx: Float, sy: Float, scene: LumiBodyLight? = null,
     ) {
         val motion = if (calm) 0f else pose.flop
+        costume.scene = scene
         // The model sheet places freckles relative to the face, below the rising cheeks.
         val markOffset = faceOffset - 5f * pose.cheeks - 1.7f * bodySize.cheeks
         onFace(canvas) {
             costume.behind(canvas, motion)
-            art.drawSoftBody(canvas, pose.wickX, pose.wickY, pose.puff, pose.tip, tiltedHat)
+            art.drawSoftBody(canvas, pose.wickX, pose.wickY, pose.puff, pose.tip, tiltedHat, scene = scene)
             costume.front(canvas, motion, sx, sy, markOffset)
-            if (tiltedHat) art.drawFrontWick(canvas, pose.wickX, pose.wickY, pose.tip)
+            if (tiltedHat) art.drawFrontWick(canvas, pose.wickX, pose.wickY, pose.tip, scene = scene)
         }
     }
 
-    fun drawFlareFace(canvas: android.graphics.Canvas, pose: LumiFlarePose, blink: Float, mood: LumiMoodFace?) {
-        val own = mood?.rest ?: 1f
-        drawFacePose(canvas, pose.cheeks, maxOf(pose.lids * own, blink), pose.joy * own, pose.wonder, gazeX = 0f, mood = mood)
+    private val playFace = LumiPlayFace()
+
+    /**
+     * The face on the three loading screens: the entrance's own, then whatever the mood, the hand, the star, the nap and
+     * the goodbye ([bye]) make of it. [physics] is null in Calm. [blink] is how much of a blink the stage lets through.
+     */
+    fun drawStageFace(
+        canvas: android.graphics.Canvas, physics: LumiStagePhysics?, cheeks: Float, lids: Float, joy: Float, wonder: Float,
+        blink: Float, gazeX: Float = 0f, startled: Float = 0f, bye: Float = 0f, eyeDx: Float = 0f, eyeDy: Float = 0f,
+    ) {
+        if (physics == null) {
+            drawFacePose(canvas, cheeks, maxOf(lids, joy), joy, wonder * (1f - joy), gazeX)
+            return
+        }
+        val mood = physics.mood
+        val pet = physics.petting
+        val nap = physics.nap
+        val star = physics.star
+        val own = mood.rest
+        val start = maxOf(startled, nap.startled)
+        val cheer = maxOf(pet.cheer, star.cheer, bye)
+        val settled = maxOf(pet.settled, nap.doze * (1f - start) * (1f - bye))
+        val glad = maxOf(joy, cheer * (1f - pet.settled)) * own
+        playFace.giggle = pet.giggle
+        playFace.laugh = pet.laugh
+        playFace.startled = start * (1f - bye)
+        playFace.sleepy = nap.sleepy * (1f - start) * (1f - bye)
+        playFace.yawn = nap.yawn * (1f - start) * (1f - bye)
+        drawFacePose(
+            canvas, maxOf(cheeks, 0.47f * pet.stroke, 0.24f * cheer),
+            lids = maxOf(maxOf(lids, joy, cheer) * own, blink * (1f - star.gasp), settled), joy = glad,
+            wonder = maxOf(wonder, star.gasp * own) * (1f - glad), gazeX = gazeX, mood = mood, settled = settled, play = playFace,
+            eyeDx = eyeDx, eyeDy = eyeDy,
+        )
     }
 
     /** Spiral shares the model sheet contour with Flare. The star has its own transform. */
@@ -396,12 +428,12 @@ internal class LumiStageArt(
         canvas: android.graphics.Canvas, cheeks: Float, lids: Float, joy: Float, wonder: Float,
         gazeX: Float, mood: LumiMoodFace? = null,
         settled: Float = 0f, concern: Float = 0f, curious: Boolean = false,
-        showEyes: Boolean = true,
+        showEyes: Boolean = true, play: LumiPlayFace? = null, eyeDx: Float = 0f, eyeDy: Float = 0f,
     ) {
         val save = canvas.save()
         canvas.translate(cx, eyeY)
         canvas.scale(unit, unit)
-        art.drawSoftFace(canvas, lids, joy, wonder, cheeks, gazeX, mood, settled, concern, curious, showEyes)
+        art.drawSoftFace(canvas, lids, joy, wonder, cheeks, gazeX, mood, settled, concern, curious, showEyes, play, eyeDx, eyeDy)
         canvas.restoreToCount(save)
     }
 

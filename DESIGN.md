@@ -49,6 +49,53 @@ Vera uses a **split identity** so browsing stays quiet and adult while touchpoin
 
 Eyes are **Dots**, **Cozy** (the same dot under an arched lid, lower on the outside, because a flat or sagging lid looks bored) or **Smug** (a flat, heavy lid that reaches past the dot, for that unbothered look). Mouths are **Simple**, **Cat** (the guide's Catnap mouth), **Soft bean** and **Tiny**. All are flat `#0E0E12` ink (cream on Charcoal), keep their character through blinks, wonder and joy, and stay one stroke or shape. On the three loading screens a poke plays sheet 05's **Happy** (the guide's Delight), **Irritated** and **Sad** (`LumiMoodFace`). Happy shuts the look's own eyes into arcs. For Irritated and Sad, in every look, the lid cuts across the plain dot over the guide's own mouth. They arrive and leave on the guide's times, each turns straight into the next (`LumiMoodSpec.lean`), and the face says it alone: no hearts, anger marks, steam, gloom lines, eyebrow lines or tears. Blinks there are the guide's too: 60 ms down, 24 ms shut, 106 ms up. After little Lumi's triple-tap cheer it stands upright until the next idle loop's glance. Add new options in the guide's style. A removed option opens as the closest one left (`LumiCatalog.currentId`, proved in `LumiWardrobeSpec.lean`).
 
+**How Lumi moves on the loading screens (Android phone and tablet).** Lumi is soft and has weight, and so does the star.
+
+- **Flare's entrance:** Lumi stretches toward the light as it brakes, sinks and holds its breath, then starts with the
+  burst (the guide's *Startled*). The scene's light falls on Lumi's own skin, never as a glow around it. The star lands
+  hard enough to squash Lumi, then bounces once, `9.5` units (`LumiFlareSpec.lean`).
+- **One blow** (`LumiLife.kt`, `LumiLifeSpec.lean`): the star's landing travels. First the tuft, then the body, the
+  face, and last the cheeks, each starting while the one before still moves. It lands right of the middle, so it tips
+  Lumi, and it bounces once. Peek and Spiral share one landing, a little lighter than Flare's long fall.
+- **The tuft is loose:** it trails the head, swings past and settles, and the star rides on it. Under a hat that covers it,
+  it doesn't move.
+- **Eyes first:** the eyes go ahead of the face and the face ahead of the body. They stay inside the face (`3.8` units to
+  the side, `3` up or down), dart a little, and blink with a big look. On Flare and Peek, Lumi looks up at the star once
+  its first smile is over.
+- **Never quite still:** in, a longer breath out, a short rest, every `3.8 s` (`5.4 s` and deeper under a hand). The face
+  follows the chest about `0.2 s` later.
+- **Spiral:** no two loops in a row are alike. Five of them differ in direction, size and how glad Lumi is after, then
+  they start again. The first is the full one, and none is larger.
+- **Touch**, the same on Flare, Peek and Spiral (`LumiTouch.kt`, `LumiTouchSpec.lean`): the body gives as the finger lands
+  and leans away from that side. A tap brings the next mood when it lifts. Holding still for `400 ms` pets: eyes shut, a
+  small press, the hand followed, a cross Lumi calmed, Delight after. Three quick strokes bring the guide's *Giggle*. A
+  pull stretches Lumi, less and less the further it goes. One touch has one meaning. One that starts early in the
+  entrance (Peek: before `0.74 s`; Flare: until just after the star lands) only squashes, lightly.
+- **The star** leans about the tip it rests on when the tuft moves. A tap throws it for one turn. Lumi watches with an open
+  mouth, and is glad when it lands. In the Spiral it is always home before its loop.
+- **A long wait** (Flare and Peek): two glances up, a yawn, heavy lids, then a doze after about `16 s` of quiet. The next
+  touch only wakes Lumi. Lumi never dozes while it is being dressed.
+- **Goodbye:** when the video is ready everything else fades in the same `180 ms` as before, while Lumi ducks off the
+  bottom of the screen, glad unless it was cross or sad. The picture waits for nothing.
+- Vibration only answers a finger: a press, a hold, a giggle, letting go of a pull, a caught star. With *Remove
+  animations* on, none of this runs.
+
+**How little Lumi moves (Android phone and tablet).** The same rules, for the small Lumi on Home, empty pages, errors and
+sheets (`LumiMarkLife.kt`, `LumiMarkSpec.lean`). The TV keeps its simple loops for now (`lively = false`).
+
+- **A look with a reason:** right, left, up at its star, a double blink, all the way across, with uneven rests between
+  (`1.5` to `4 s`). No two in a row are alike. On an empty page it searches side to side. The eyes go first, the face
+  follows, the body tips last. It sleeps between looks to save the battery, so it does not breathe.
+- **Loading:** it keeps its star up, a small toss to each side, and every fourth one turns.
+- **Something went wrong:** a sigh. The eyes drop, a breath in, a longer one out, the tuft droops. The next one goes the
+  other way.
+- **Touch:** the body gives as the finger lands, and a scroll lets it go again without a hop. A tap in mid-hop flows into
+  the next hop. The tuft trails, and the star comes down a moment after Lumi. The star always fits its slot.
+- **The cheer** (three quick taps) and petting are as they were. Lumi stands upright for `2.48 s` after a cheer.
+- **Launch:** the eyes keep up with the star, the face is a moment behind, the body turns last. Both landings travel up to
+  the cheeks and the tuft. Everything after the first landing (`650 ms`) runs `1.28` times as fast as it was drawn, so the
+  light is out after `1.93 s`: people see this at every cold start.
+
 The system splash always shows the default look. Fade in the saved look between 95 and 210 ms. Headwear,
 ears or wings, and glasses occupy separate layers. Keep glasses below low brims and fit the whole silhouette
 inside compact marks. When two pieces overlap, show which one will be removed before applying the new choice.

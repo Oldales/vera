@@ -133,6 +133,13 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **Lumi** (the mascot) and its loading screens follow [DESIGN.md](DESIGN.md). `LumiLaunchTest` and `LumiPeekTest`
   pin the timings. Keep `LumiArtwork.kt`, `VeraLaunchIntro.kt`, `vera_splash_lumi.xml`, `ic_lumi_foreground.xml`,
   `ic_lumi_monochrome.xml`, and `vera/branding/make-mobile-icons.py` (`ic_lumi.png` / `lumi-banner-mark.png`) in step.
+  Touch on the three loading screens is shared: `LumiTouch.kt` (the finger), `LumiStagePlay.kt` (star, petting, nap,
+  goodbye), all owned by `LumiStagePhysics` so it survives the handover to the player. Rules in `LumiTouchSpec.lean`,
+  checked by `LumiTouchTest`; Flare's numbers by `LumiFlarePoseTest`. `LumiLife.kt` has the landing blow, the loose tuft
+  and the leading eyes (`LumiLifeSpec.lean`, `LumiLifeTest`). After a touch change, check all three screens.
+  Little Lumi's looks, tosses, sighs and springs are in `LumiMarkLife.kt`, under `LumiMarkPhysics` (`LumiMarkLifeTest`).
+  It asks for no frames while it rests: anything new that moves must keep it awake (`idleWaitS`). The TV shares this code
+  and the launch, and passes `lively = false` to keep its simple loops.
   `LumiAppearance` reads both five-field and eight-field looks, and `LumiCatalog.currentId` maps removed options to
   the ones that replaced them. Use `withHeadwear` and `withEars` to resolve
   overlaps. Eyewear stays independent. `LumiPortrait` shares the loading artwork with launch and Little Lumi.

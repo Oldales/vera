@@ -99,5 +99,6 @@ internal class LumiMoodFace {
         /** Half width, inner handle, start, first handle, second handle, end, stroke: the same order as the smiles. */
         val IRRITATED_MOUTH = floatArrayOf(5.3f, 2f, 8f, 8.6f, 8.6f, 8f, 4.25f)
         val SAD_MOUTH = floatArrayOf(7f, 3f, 11f, 4.5f, 4.5f, 11f, 4.25f)
+        val GIGGLE_MOUTH = floatArrayOf(5.5f, 3f, 6f, 10f, 10f, 6f, 7.15f)
     }
 }

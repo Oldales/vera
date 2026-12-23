@@ -116,6 +116,7 @@ internal fun LumiCustomizerSheet(
         LumiStagePhysics(flareMode = !previewClassic && !previewSpiral, spiralMode = previewSpiral).apply {
             // Start settled so the user immediately sees Lumi clearly while editing, and can tap Replay anytime
             setPreviewState(LumiStageReaction.Awe)
+            naps = false
         }
     }
 

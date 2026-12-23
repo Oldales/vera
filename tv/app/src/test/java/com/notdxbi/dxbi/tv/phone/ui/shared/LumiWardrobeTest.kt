@@ -190,8 +190,11 @@ class LumiWardrobeTest {
                 if (ms in 311..689) assertTrue("$size at $ms", gap > 0f)
                 else assertEquals(0f, gap, .001f)
                 assertEquals(pose.drop, peek.pose.drop, .001f)
-                assertEquals(pose.sx, peek.pose.sx, .001f)
-                assertEquals(pose.cheeks, peek.pose.cheeks, .001f)
+                // In Peek the star is caught in the air, so from there on it has the catch as well.
+                if (ms < 517) {
+                    assertEquals(pose.sx, peek.pose.sx, .001f)
+                    assertEquals(pose.cheeks, peek.pose.cheeks, .001f)
+                }
                 spread = maxOf(spread, pose.sx)
             }
             assertTrue("$size spread $spread", spread > lastSpread)
