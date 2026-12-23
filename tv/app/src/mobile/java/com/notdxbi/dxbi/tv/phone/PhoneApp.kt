@@ -2,6 +2,15 @@ package com.notdxbi.dxbi.tv.phone
 
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
+import com.notdxbi.dxbi.tv.phone.ui.shared.FlightValue
+import com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraPageOnTop
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraPosters
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTitleFrame
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTitleMotion
+import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraTitleMotion
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraHoldIn
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraHoldOut
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraTitleRoot
 import android.net.Uri
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.ui.platform.LocalConfiguration
@@ -195,7 +204,7 @@ fun PhoneApp(engine: Engine) {
  * Opens a title's page. Vera: a double tap, or a tap while the page slides in, opens it once (the page
  * on top is already that title's); [replaceSame] replaces it instead, so a play=true page takes over.
  */
-private fun NavHostController.openTitle(t: Title, play: Boolean = false, stremio: Stremio? = null, replaceSame: Boolean = false, resumeToken: Int = 0, resumeVideoId: String? = null) {
+private fun NavHostController.openTitle(t: Title, motion: VeraTitleMotion, play: Boolean = false, stremio: Stremio? = null, replaceSame: Boolean = false, resumeToken: Int = 0, resumeVideoId: String? = null) {
     val here = currentBackStackEntry
     val same = here?.destination?.route?.startsWith("title/") == true &&
         here.arguments?.getString("type") == t.type && here.arguments?.getString("id") == t.id
@@ -215,6 +224,8 @@ private fun NavHostController.openTitle(t: Title, play: Boolean = false, stremio
     navigate("title/${Uri.encode(t.type)}/${Uri.encode(t.id)}?play=$play&resumeToken=$resumeToken$resumeArg$seasonArg$savedArg") {
         if (same) popUpTo(here.destination.id) { inclusive = true }
     }
+    // (from a poster: the page grows out of it; a page that plays at once has its own cover)
+    if (!play) motion.opened(VeraPosters.tapped)
 }
 
 /** Vera: a screen pushed once, however fast it's tapped (a second tap, or one during the slide, isn't a second copy) */
@@ -267,11 +278,15 @@ private fun ScreensNav(
     onSnackbarBarInset: (androidx.compose.ui.unit.Dp) -> Unit,
 ) {
     val nav = rememberNavController()
+    // Vera: the poster a title page grows out of and goes back into (VeraTitlePage.kt)
+    val motion = rememberVeraTitleMotion(nav)
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty()
     // Vera: Library always in the tab bar, where Addons was; Addons is in Profile
     val tabs = Tab.entries.filter { it != Tab.Addons }
     val tab = tabs.firstOrNull { route.substringBefore('?') == it.route }
+    // (the tab a title page lies over: that screen keeps its room for the bar, and the bar comes and goes with the page)
+    val under = if (tab == null && route.startsWith("title/")) nav.previousBackStackEntry?.destination?.route?.substringBefore('?')?.let { r -> tabs.firstOrNull { it.route == r } } else null
     val haze = remember { HazeState() }
     // Vera (main quest phase 1): Search tapped again while it shows: its box takes the keyboard (SearchScreen's focusTap)
     var searchFocusTap by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -359,7 +374,8 @@ private fun ScreensNav(
     LaunchedEffect(nav) {
         stremio.veraResumeFailed.collect {
             stremio.veraResumeFallbackTaken(it)
-            nav.openTitle(it.title, play = true, stremio = stremio, replaceSame = true, resumeToken = it.startingToken, resumeVideoId = it.videoId)
+            motion.settle()
+            nav.openTitle(it.title, motion, play = true, stremio = stremio, replaceSame = true, resumeToken = it.startingToken, resumeVideoId = it.videoId)
         }
     }
     // Vera: a stremio:// addon link: the Addons screen, which offers to install it (VeraAddonLink);
@@ -374,12 +390,13 @@ private fun ScreensNav(
                         }
                     },
                 ) {
+                    motion.settleNow()
                     nav.navigate(Tab.Addons.route) { launchSingleTop = true }
                 }
             }
         }
     }
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().veraTitleRoot(motion, sideways)) {
     Row(Modifier.fillMaxSize().then(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground())) {
     if (tab != null && sideways) TabRail(tabs, tab, onHold, tabActions, hasProfileUpdate = hasUpdateBadge) { onTab(it) }
     // (the rail has already kept clear of the camera on its side: a screen that did too started that much further in)
@@ -392,15 +409,20 @@ private fun ScreensNav(
         androidx.compose.runtime.SideEffect { onSnackbarBarInset(barInset) }
         val veraCalm = com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm.current()
         val veraTabRoutes = remember { setOf(Tab.Home.route, Tab.Library.route, Tab.Profile.route) }
-        CompositionLocalProvider(LocalBarSpace provides if (tab != null && !sideways) BarSpace + bottom else 0.dp) {
+        CompositionLocalProvider(
+            LocalBarSpace provides if ((tab ?: under) != null && !sideways) BarSpace + bottom else 0.dp,
+            androidx.activity.compose.LocalOnBackPressedDispatcherOwner provides motion.rememberOwner(),
+        ) {
             NavHost(
                 nav,
                 startDestination = Tab.Home.route,
                 modifier = Modifier.fillMaxSize().haze(haze),
                 // Vera: tabs cross-dissolve; pushed routes step along a shared X axis, the two screens overlapping
                 // (veraStepIn/veraStepOut: VeraMotion.kt); nothing moves under reduced motion (VeraCalm)
+                // (a title page grows out of its poster over a screen that stays where it is: VeraTitlePage.kt)
                 enterTransition = {
                     when {
+                        motion.flysIn(targetState.id) -> veraHoldIn()
                         veraCalm -> androidx.compose.animation.EnterTransition.None
                         targetState.destination.route.orEmpty().substringBefore('?') !in veraTabRoutes -> com.notdxbi.dxbi.tv.phone.ui.shared.veraStepIn(forward = true)
                         else -> veraFadeIn()
@@ -408,6 +430,7 @@ private fun ScreensNav(
                 },
                 exitTransition = {
                     when {
+                        motion.flysIn(targetState.id) -> veraHoldOut()
                         veraCalm -> androidx.compose.animation.ExitTransition.None
                         targetState.destination.route.orEmpty().substringBefore('?') !in veraTabRoutes -> com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut(forward = true)
                         else -> veraFadeOut()
@@ -415,6 +438,7 @@ private fun ScreensNav(
                 },
                 popEnterTransition = {
                     when {
+                        motion.flysOut(initialState.id) -> veraHoldIn()
                         veraCalm -> androidx.compose.animation.EnterTransition.None
                         initialState.destination.route.orEmpty().substringBefore('?') !in veraTabRoutes -> com.notdxbi.dxbi.tv.phone.ui.shared.veraStepIn(forward = false)
                         else -> veraFadeIn()
@@ -422,6 +446,7 @@ private fun ScreensNav(
                 },
                 popExitTransition = {
                     when {
+                        motion.flysOut(initialState.id) -> veraHoldOut()
                         veraCalm -> androidx.compose.animation.ExitTransition.None
                         initialState.destination.route.orEmpty().substringBefore('?') !in veraTabRoutes -> com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut(forward = false)
                         else -> veraFadeOut()
@@ -431,9 +456,9 @@ private fun ScreensNav(
                 composable(Tab.Home.route) {
                     HomeScreen(
                         stremio,
-                        onOpen = { nav.openTitle(it) },
-                        onPlay = { nav.openTitle(it, play = true, stremio = stremio) },
-                        onResume = { if (!stremio.veraResume(it)) nav.openTitle(it.title, play = true, stremio = stremio) }, // Vera: last time's stream at once
+                        onOpen = { nav.openTitle(it, motion) },
+                        onPlay = { nav.openTitle(it, motion, play = true, stremio = stremio) },
+                        onResume = { if (!stremio.veraResume(it)) nav.openTitle(it.title, motion, play = true, stremio = stremio) }, // Vera: last time's stream at once
                         // Vera: a row's See all and Categories open on Search's own grid (VeraSearchFocus.open); Back: Home
                         onSeeAll = { link ->
                             com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus.open.value =
@@ -464,8 +489,8 @@ private fun ScreensNav(
                         focusTap = searchFocusTap - focusFrom,
                         initial = e.arguments?.getString("q").orEmpty(),
                         focus = e.arguments?.getBoolean("focus") == true,
-                        onOpen = { nav.openTitle(it) },
-                        onPlay = { nav.openTitle(it, play = true, stremio = stremio) },
+                        onOpen = { nav.openTitle(it, motion) },
+                        onPlay = { nav.openTitle(it, motion, play = true, stremio = stremio) },
                         onDownloads = { veraGate { nav.push("downloads") } },
                     )
                 }
@@ -499,7 +524,7 @@ private fun ScreensNav(
                         navArgument("openSeason") { type = NavType.BoolType; defaultValue = false },
                         navArgument("savedVideoId") { type = NavType.StringType; defaultValue = "" },
                     ),
-                ) { e ->
+                ) { e -> VeraTitleFrame(motion, e.id, transition) {
                     val type = e.arguments?.getString("type").orEmpty()
                     val id = e.arguments?.getString("id").orEmpty()
                     val play = e.arguments?.getBoolean("play") == true
@@ -537,13 +562,14 @@ private fun ScreensNav(
                         nav.navigate("title/series/${Uri.encode(v.parentId)}?play=false&resumeToken=0&resumeVideoId=${Uri.encode(video)}&openSeason=true") {
                             popUpTo(e.destination.id) { inclusive = true }
                         }
+                        motion.handOver(e.id)
                     }
                     if (splitOpen == VeraSplitOpen.Redirect.name) {
                         val v = remember(e.id) { stremio.seriesMerge.verdict(id) }
                         if (v != null) {
                             LaunchedEffect(e.id) { if (nav.currentBackStackEntry?.id == e.id) openMerged(v) }
                             Box(Modifier.fillMaxSize().background(Dx.Background))
-                            return@composable
+                            return@VeraTitleFrame
                         }
                     }
                     if (splitOpen == VeraSplitOpen.OpenAndJudge.name) {
@@ -617,7 +643,11 @@ private fun ScreensNav(
                             }
                         }
                     }
-                    DetailScreen(
+                    // (Back, from the arrow or from Android, also calls off a Play still looking up its saved route)
+                    val leave = { stremio.cancelDetailResume(); motion.leave(e.id) }
+                    val onTop = entry?.id == e.id || nav.currentBackStackEntry?.id == e.id
+                    if (onTop) androidx.compose.runtime.SideEffect { motion.pageBack = leave; motion.callOff = stremio::cancelDetailResume }
+                    CompositionLocalProvider(LocalBarSpace provides 0.dp, LocalVeraPageOnTop provides onTop) { DetailScreen(
                         stremio,
                         type = type,
                         id = id,
@@ -628,17 +658,17 @@ private fun ScreensNav(
                         openSeason = openSeason,
                         // (M5: Back calls off a Play still looking up its saved route, and the page answers to it only while
                         // it's the screen on top, not while it slides out)
-                        onBack = { stremio.cancelDetailResume(); nav.popBackStack() },
-                        isCurrent = { nav.currentBackStackEntry?.id == e.id },
+                        onBack = leave,
+                        isCurrent = { nav.currentBackStackEntry?.id == e.id && !motion.leaving(e.id) },
                         onSearch = { name -> com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus.named = true; nav.navigate("search?q=${Uri.encode(name)}") },
                         onOpenSearchGrid = { grid ->
                             com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus.open.value = grid
                             nav.navigate("search?focus=false")
                         },
-                        onOpen = { nav.openTitle(it) }, // Vera: More Like This
+                        onOpen = { nav.openTitle(it, motion) }, // Vera: More Like This
                         onDownloads = { veraGate { nav.push("downloads") } }, // (main quest #24: the failed page's second button)
-                    )
-                }
+                    ) }
+                } }
                 composable("downloads") {
                     com.notdxbi.dxbi.tv.phone.ui.DownloadsScreen(
                         onBack = { nav.popBackStack() },
@@ -655,7 +685,7 @@ private fun ScreensNav(
                 // person or genre picked in its search opens Search over it, so Back comes back to Library)
                 composable("library") { e ->
                     val veraTab = remember(e) { nav.veraTabLevel(e) }
-                    LibraryScreen(stremio, onBack = if (veraTab) null else ({ nav.popBackStack() }), onOpen = { nav.openTitle(it) }, onPlay = { nav.openTitle(it, play = true, stremio = stremio) }, onSearch = { nav.push("search?focus=false") }, onEditCategories = { nav.push("libraryCategories") })
+                    LibraryScreen(stremio, onBack = if (veraTab) null else ({ nav.popBackStack() }), onOpen = { nav.openTitle(it, motion) }, onPlay = { nav.openTitle(it, motion, play = true, stremio = stremio) }, onSearch = { nav.push("search?focus=false") }, onEditCategories = { nav.push("libraryCategories") })
                 }
                 composable("customise") { com.notdxbi.dxbi.tv.phone.ui.home.VeraCustomiseHomeScreen(stremio, onBack = { nav.popBackStack() }) }
                 // Vera: Library's categories (Group › Edit categories, or Settings › Library)
@@ -672,7 +702,7 @@ private fun ScreensNav(
                         onLibraryCategories = { nav.push("libraryCategories") },
                     )
                 }
-                composable("stats") { com.notdxbi.dxbi.tv.phone.ui.StatsScreen(stremio, onBack = { nav.popBackStack() }, onOpen = { nav.openTitle(it) }) }
+                composable("stats") { com.notdxbi.dxbi.tv.phone.ui.StatsScreen(stremio, onBack = { nav.popBackStack() }, onOpen = { nav.openTitle(it, motion) }) }
                 // Vera: the December story. Nothing leads here yet
                 composable("story") { com.notdxbi.dxbi.tv.phone.ui.story.StoryRoute(stremio, onBack = { nav.popBackStack() }) }
             }
@@ -684,23 +714,27 @@ private fun ScreensNav(
         com.notdxbi.dxbi.tv.phone.ui.library.VeraCategoryPickHost(stremio)
         // (it slides away under a pushed screen and back up on return, showing the last tab it had while it goes;
         // turning the phone swaps it for the rail at once: a new AnimatedVisibility starts shown, with no slide)
+        // (over a page that flies it stays where it is and fades as the page says)
+        val flying = motion.flying
+        val flew = tab == null && motion.known(entry?.id)?.flew == true
+        val barShown = tab ?: under.takeIf { flying != null }
         val barTab = remember { arrayOf(tab ?: Tab.Home) }
-        androidx.compose.runtime.SideEffect { if (tab != null) barTab[0] = tab }
+        androidx.compose.runtime.SideEffect { if (barShown != null) barTab[0] = barShown }
         // (the screen dims under the bar's open profile capsule; drawn, not composed, as it grows)
         if (!sideways) Box(Modifier.fillMaxSize().drawBehind {
             val d = com.notdxbi.dxbi.tv.phone.ui.shared.VeraBarEdge.dim.floatValue
             if (d > 0f) drawRect(com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens.BarDim, alpha = d)
         })
         if (!sideways) androidx.compose.animation.AnimatedVisibility(
-            tab != null,
-            Modifier.align(Alignment.BottomCenter),
-            enter = if (veraCalm) androidx.compose.animation.EnterTransition.None
+            barShown != null,
+            Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = flying?.get(FlightValue.Tab)?.coerceIn(0f, 1f) ?: if (flew) 0f else 1f },
+            enter = if (veraCalm || flying != null) androidx.compose.animation.EnterTransition.None
                 else androidx.compose.animation.slideInVertically(tween(VeraMotion.Dur.Move, easing = com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion.Decelerate)) { it } + fadeIn(tween(VeraMotion.Dur.Ui)),
-            exit = if (veraCalm) androidx.compose.animation.ExitTransition.None
+            exit = if (veraCalm || flew) androidx.compose.animation.ExitTransition.None
                 else androidx.compose.animation.slideOutVertically(tween(VeraMotion.Dur.Ui, easing = com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion.Accelerate)) { it } + fadeOut(tween(VeraMotion.Dur.Exit)),
         ) {
             // Vera (main quest phase 1): the glass pill (Home, Search, Library) and Profile's circle (VeraBar.kt)
-            val shown = tab ?: barTab[0]
+            val shown = barShown ?: barTab[0]
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraBar(stremio, tabs.map { com.notdxbi.dxbi.tv.phone.ui.shared.VeraBarTab(it.label, it.on, it.off, it == Tab.Profile, hold = if (it == Tab.Search) ({ onHold(it) }) else null, actions = tabActions(it), badge = it == Tab.Profile && hasUpdateBadge) }, tabs.indexOf(shown), haze, bottom, Modifier) { i -> onTab(tabs[i]) }
         }
     }

@@ -119,7 +119,8 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     val episodic = type == "series" || type == "other"
     // (the name and logo the tapped poster showed stay once the title loads: swapping them for the loaded
     // title's flashed another name or logo, and the new logo was picked again)
-    val title = remember(details?.title, preview, id, type) { veraKeepPreview(details?.title, preview?.takeIf { it.id == id }) ?: Title(id, type, "") }
+    val shown = com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraSeen(details, kids = stremio.viewer.collectAsState().value?.kids != false)
+    val title = remember(shown?.title, preview, id, type) { veraKeepPreview(shown?.title, preview?.takeIf { it.id == id }) ?: Title(id, type, "") }
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val wide = config.screenWidthDp > config.screenHeightDp && config.screenWidthDp >= 600
@@ -139,7 +140,8 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     var resumeLookup by remember(type, id) { mutableStateOf(false) }
     // (M5: the system's Back while Play looks up its saved route calls the lookup off before the page goes, so its late
     // answer can't put up the cover or start the player behind the screen Back went to)
-    androidx.activity.compose.BackHandler(enabled = resumeLookup) {
+    // (a page that flies has every Back come to [onBack], which does the same: VeraTitlePage.kt)
+    androidx.activity.compose.BackHandler(enabled = resumeLookup && com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraTitlePage.current == null) {
         stremio.cancelDetailResume()
         onBack()
     }
@@ -157,7 +159,10 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     // again, finished by now, with every addon asked again: veraActiveResumeId)
     var resumeConsumed by rememberSaveable(type, id, resumeVideoId) { mutableStateOf(false) }
     val activeResumeId = remember(type, id, resumeVideoId) { com.notdxbi.dxbi.tv.phone.veraActiveResumeId(resumeVideoId, resumeConsumed) }
-    LaunchedEffect(type, id, activeResumeId) {
+    // (under a title page being pulled down, this one is only looked at: the model still holds the page on top)
+    val onTop = com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraPageOnTop.current
+    LaunchedEffect(type, id, activeResumeId, onTop) {
+        if (!onTop) return@LaunchedEffect
         if (activeResumeId != null) {
             resumeConsumed = true
             stremio.open(type, id, activeResumeId, refreshStreams = true)
@@ -536,6 +541,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     // cast buttons (they floated over the episodes before)
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     var activeListState by remember(listState) { mutableStateOf(listState) }
+    com.notdxbi.dxbi.tv.phone.ui.shared.VeraTitlePageList(activeListState)
     val veraBarClearPx = with(androidx.compose.ui.platform.LocalDensity.current) { WindowInsets.safeDrawing.getTop(this) + 185.dp.toPx() }
     val pastHeader by remember(veraBarClearPx) { androidx.compose.runtime.derivedStateOf { activeListState.firstVisibleItemIndex > 0 || activeListState.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.offset + it.size <= veraBarClearPx } == true } }
     // (under reduced motion the bar comes and goes at once)
@@ -557,7 +563,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
             if (!episodic) {
                 // Vera: a film's page (VeraFilmPage.kt)
                 VeraFilmPage(
-                    logos, stremio, title, details, scores, listState,
+                    logos, stremio, title, shown, scores, listState,
                     VeraFilmDownload(savedOf(id), downloader.busy) { downloadVideos(listOf(id), "Film") },
                     reviewsOpen, onReviews = { reviewsOpen = !reviewsOpen }, onPlay = { start(null) },
                     onRestart = { start(null, fromStart = true) },
@@ -575,7 +581,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                 }
             } else {
                 VeraSeriesPage(
-                    logos, stremio, title, details, scores, listState,
+                    logos, stremio, title, shown, scores, listState,
                     details?.let { nextVideo(it) }, season, { season = it; veraSeasonTapped = true }, ::savedOf, downloader.busy, ::downloadVideos,
                     openSeason = openSeason,
                     reviewsOpen, { reviewsOpen = !reviewsOpen }, { start(it) }, { start(it, fromStart = true) },
@@ -693,7 +699,7 @@ private fun VeraDetailBar(name: String, alpha: () -> Float, wide: Boolean, onBac
     val barAlpha = alpha()
     // (TalkBack: the bar is drawn over the page but read first, Back before the title's details, not after Try again)
     Row(
-        Modifier.semantics { isTraversalGroup = true; traversalIndex = -1f }.fillMaxWidth().then(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground(barAlpha)).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(start = 0.dp, end = VeraSpace.sm, top = VeraSpace.sm, bottom = VeraSpace.sm), // (Back: ScreenTitle's place)
+        com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraFacts(rises = false).semantics { isTraversalGroup = true; traversalIndex = -1f }.fillMaxWidth().then(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground(barAlpha)).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(start = 0.dp, end = VeraSpace.sm, top = VeraSpace.sm, bottom = VeraSpace.sm), // (Back: ScreenTitle's place)
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // (the circle inside the button: around it, the button's 48 dp of touch draws it bigger than Cast's and off its place)

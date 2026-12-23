@@ -190,6 +190,9 @@ fun VeraHoldBox(
     inner: Modifier = Modifier,
     openLabel: String = "Open",
     handle: VeraHoldHandle? = null,
+    /** The title a tap opens the page of, when it does: the page grows out of this box (VeraTitlePage.kt) */
+    page: com.notdxbi.dxbi.tv.phone.Title? = null,
+    pageRadius: Dp = VeraRadius.Poster,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -205,6 +208,7 @@ fun VeraHoldBox(
     val drawn by rememberUpdatedState(content)
     val innerNow by rememberUpdatedState(inner)
     val view = LocalView.current
+    val poster = rememberVeraPoster(page, pageRadius)
     val lift: () -> Unit = {
         // (Compose 1.7's long click has no haptic of its own: Library's)
         VeraHaptics.hold(view)
@@ -213,7 +217,7 @@ fun VeraHoldBox(
     }
     handle?.hold = lift
     Box(
-        modifier.onGloballyPositioned { at[0] = it }.graphicsLayer { scaleX = press; scaleY = press }.clip(shape).then(inner)
+        modifier.onGloballyPositioned { at[0] = it }.veraPoster(poster).graphicsLayer { scaleX = press; scaleY = press }.clip(shape).then(inner)
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
@@ -221,10 +225,9 @@ fun VeraHoldBox(
                 role = Role.Button,
                 onLongClickLabel = "More options",
                 onLongClick = lift,
-                onClick = { open() },
+                onClick = { if (poster != null) poster.open { open() } else open() },
             ),
-        content = content,
-    )
+    ) { CompositionLocalProvider(LocalVeraPosterHere provides poster) { content() } }
 }
 
 /** One line of a hold menu */

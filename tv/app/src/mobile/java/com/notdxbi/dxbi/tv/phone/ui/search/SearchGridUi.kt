@@ -388,6 +388,7 @@ internal fun SearchGrid(
                         RoundedCornerShape(VeraRadius.Poster),
                         onOpen = { onOpen(art.preview(t)) },
                         onHold = { onHold(o) },
+                        page = t,
                     ) {
                         SearchPoster(t, art)
                         if (t.watched) {

@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Posters open into their title page (Android phone and tablet):** the poster you tap grows into the title page, and
+  Back shrinks the page into the same poster. Swipe down from the top of a title page to leave it: the page follows your
+  finger, and can be caught and pushed back while it's leaving. Android's back swipe moves the page the same way. Works
+  from Home, Search, Library, Stats and More Like This. With *Remove animations* on it only fades, and with the phone on
+  its side pages open as before (`TitleFlight.kt`, `VeraTitlePage.kt`, `TitleFlightSpec.lean`). Home's Series, Films and
+  Browse chips no longer flash when you come back to a scrolled Home.
 - **Lumi's angry and sad faces follow the character guide (Android phone and tablet):** poke Lumi on a loading
   screen and the lids now cut across the eyes, with the guide's small mouths, instead of the first set's eyebrow
   lines, and no tears. All three Lumi loading screens share them, and they ease in and out on the guide's times

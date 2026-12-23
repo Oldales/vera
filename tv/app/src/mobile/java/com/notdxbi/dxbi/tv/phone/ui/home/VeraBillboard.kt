@@ -89,6 +89,9 @@ import com.notdxbi.dxbi.tv.phone.ui.detail.VeraPrefetchLevel
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraPrefetchOnScreen
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcome
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraBarEdge
+import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraPoster
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPoster
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPosterWords
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCardSwipe
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
@@ -327,6 +330,9 @@ fun VeraBillboardCard(
     val shape = BillboardShape
     val raisedFallback = Dx.Raised
     val steadyEnd = lerp(target ?: VeraTokens.ObsidianGround, VeraTokens.ObsidianGround, 0.34f)
+    // (the page grows out of the card: VeraTitlePage.kt)
+    val page = rememberVeraPoster(t, VeraRadius.Hero)
+    val openPage: (Title) -> Unit = { s -> if (page != null && s.id == t.id) page.open { onOpen(s) } else onOpen(s) }
     Box(
         Modifier.fillMaxWidth()
             // the card's colour behind it: from the top of the screen, solid to the card's middle, then
@@ -361,7 +367,7 @@ fun VeraBillboardCard(
             },
     ) {
         Box(
-            Modifier.padding(horizontal = VeraSpace.gutter).fillMaxWidth().then(if (wide) Modifier.aspectRatio(3.2f) else VeraBillboard.fit(inset))
+            Modifier.padding(horizontal = VeraSpace.gutter).fillMaxWidth().then(if (wide) Modifier.aspectRatio(3.2f) else VeraBillboard.fit(inset)).veraPoster(page)
                 .clip(shape)
                 .drawBehind {
                     drawn[0] = true
@@ -398,7 +404,7 @@ fun VeraBillboardCard(
                         }
                     }
                 }
-                .clickable { onOpen(t) },
+                .clickable { openPage(t) },
         ) {
             AnimatedContent(
                 targetState = billboardKey(shown),
@@ -438,13 +444,15 @@ fun VeraBillboardCard(
                             }
                         },
                     )
-                    CardWords(s, wide, steadyEnd, onOpen, onPlay, Modifier.align(if (wide) Alignment.BottomStart else Alignment.BottomCenter))
+                    Box(Modifier.fillMaxSize().veraPosterWords(page)) {
+                        CardWords(s, wide, steadyEnd, openPage, onPlay, Modifier.align(if (wide) Alignment.BottomStart else Alignment.BottomCenter))
+                    }
                 }
             }
             // Top right: which title of how many ("2 / 5", read as "Title 2 of 5", UX audit #1), then the Pause/Play
             // button (D5). The button hides when Android's "Remove animations" (calm) stops rotation, so it's never a
             // dead control; the page stays.
-            Row(Modifier.align(Alignment.TopEnd).padding(VeraSpace.xs), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.fillMaxSize().veraPosterWords(page, part = 1)) { Row(Modifier.align(Alignment.TopEnd).padding(VeraSpace.xs), verticalAlignment = Alignment.CenterVertically) {
                 billboardPage(pick.at, slides.size)?.let { page ->
                     Text(
                         "$page / ${slides.size}",
@@ -539,7 +547,7 @@ fun VeraBillboardCard(
                         }
                     }
                 }
-            }
+            } }
         }
     }
 }

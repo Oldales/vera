@@ -1,6 +1,9 @@
 package com.notdxbi.dxbi.tv.phone.ui
 
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraFade
+import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraPoster
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPoster
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPosterWords
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.ui.semantics.Role
@@ -151,10 +154,11 @@ fun HomeScreen(
     val scrolled by remember { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 40 } }
     // the chips step aside while Home scrolls down and come back on the way up: more
     // of the rows on screen
-    var chips by remember { mutableStateOf(true) }
+    var chips by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(list) {
-        var lastIndex = 0
-        var lastOffset = 0
+        // (Home coming back scrolled, under a title page: the chips stay as they were)
+        var lastIndex = list.firstVisibleItemIndex
+        var lastOffset = list.firstVisibleItemScrollOffset
         androidx.compose.runtime.snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { (i, o) ->
             val moved = i != lastIndex || kotlin.math.abs(o - lastOffset) > 24
             if (i == 0 && o < 40) chips = true
@@ -620,9 +624,12 @@ private fun ContinueRow(items: List<Continue>, onOpen: (Continue) -> Unit, onRes
                 VeraHoldBox(Modifier.width(veraPosterWidth()).veraPrefetchPress(c.title, c.videoId), RoundedCornerShape(VeraRadius.Poster), onOpen = { onResume(c) }, onHold = { onHold(c) }, openLabel = if (c.progress > 0f) "Resume" else "Play", handle = veraHandle) {
                 // (the copy lifted over the menu is in the menu's own window: it doesn't measure the play circle)
                 val veraLifted = LocalVeraHoldLifted.current
+                // (Details grows the page out of the card's picture: VeraTitlePage.kt)
+                val veraPage = rememberVeraPoster(c.title)
                 Column {
-                    Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(VeraRadius.Poster)).background(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.card())) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).veraPoster(veraPage).clip(RoundedCornerShape(VeraRadius.Poster)).background(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.card())) {
                         Art(veraGridPoster(c.title.art), c.title.name, Modifier.fillMaxSize(), RoundedCornerShape(ZeroCornerSize))
+                        Box(Modifier.fillMaxSize().veraPosterWords(veraPage).clip(RoundedCornerShape(VeraRadius.Poster))) {
                         // a play button over the art
                         Box(Modifier.align(Alignment.Center).size(44.dp).onGloballyPositioned { if (!veraLifted) { veraReach.circle = it; veraReach.measure() } }.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).border(1.5.dp, Color.White, CircleShape), contentAlignment = Alignment.Center) {
                             Icon(VeraUiIcons.Play, contentDescription = if (c.progress > 0f) "Resume" else "Play", tint = Color.White, modifier = Modifier.size(28.dp))
@@ -635,10 +642,11 @@ private fun ContinueRow(items: List<Continue>, onOpen: (Continue) -> Unit, onRes
                         )
                         // (main quest phase 1: on the art's foot, inside its rounded clip, not under it)
                         ProgressLine(c.progress, Modifier.align(Alignment.BottomCenter).fillMaxWidth())
+                        }
                     }
                     // Info and ⋮ each take half the card's width as in the beta, 48 dp tall (UX audit #10)
                     Row(Modifier.fillMaxWidth().height(VeraSize.touch), verticalAlignment = Alignment.CenterVertically) {
-                        ContinueAction(VeraUiIcons.Info, "Details: ${c.title.name}", Modifier.weight(1f)) { onOpen(c) }
+                        ContinueAction(VeraUiIcons.Info, "Details: ${c.title.name}", Modifier.weight(1f)) { if (veraPage != null) veraPage.open { onOpen(c) } else onOpen(c) }
                         ContinueAction(VeraUiIcons.MoreVert, "More for ${c.title.name}", Modifier.weight(1f)) { veraHandle.open() }
                     }
                 } }
@@ -653,10 +661,12 @@ private fun AiringRow(items: List<Airing>, onOpen: (Airing) -> Unit) {
         RowHeader("Airing This Week")
         LazyRow(contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm)) {
             items(items, key = { it.id }, contentType = { "airingCard" }) { a ->
-                Column(Modifier.width(240.dp).clickable { onOpen(a) }) {
-                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                val veraPage = rememberVeraPoster(Title(a.id, "series", a.name))
+                Column(Modifier.width(240.dp).clickable { if (veraPage != null) veraPage.open { onOpen(a) } else onOpen(a) }) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).veraPoster(veraPage)) {
                         Art(a.still ?: a.background, a.name, Modifier.fillMaxSize())
                         Box(Modifier.fillMaxSize().clip(RoundedCornerShape(VeraRadius.Poster)).background(bottomScrim()))
+                        Box(Modifier.fillMaxSize().veraPosterWords(veraPage)) {
                         if (a.out) Text(
                             "NEW EPISODE",
                             color = VeraTokens.OnLight,
@@ -665,6 +675,7 @@ private fun AiringRow(items: List<Airing>, onOpen: (Airing) -> Unit) {
                         )
                         Text(a.name, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.align(Alignment.BottomStart).padding(VeraSpace.sm))
+                        }
                     }
                     Spacer(Modifier.height(VeraSpace.sm))
                     Text("S${a.season} · E${a.episode}${if (a.title.isNotEmpty()) " · ${a.title}" else ""}", color = Dx.Text, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

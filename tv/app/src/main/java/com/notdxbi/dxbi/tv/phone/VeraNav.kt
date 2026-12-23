@@ -83,16 +83,16 @@ internal fun veraSplitTarget(v: com.notdxbi.dxbi.tv.ranking.VeraSeriesMerge.Verd
  */
 internal fun veraOpenEpisode(resumeVideoId: String?, openVideoId: String?): String? = resumeVideoId ?: openVideoId
 
-/** How long a late split verdict waits for its page to finish sliding in at normal speed (a title page's enter is 320 ms) */
+/** How long a late split verdict waits for its page to come to rest at normal speed (a title page's way in is held at most 720 ms: VeraTitlePage.kt) */
 internal const val SPLIT_REST_WAIT_MS = 1_000L
 
 /** The longest that wait gets with slowed animations */
-internal const val SPLIT_REST_WAIT_MAX_MS = 4_000L
+internal const val SPLIT_REST_WAIT_MAX_MS = 8_000L
 
 /**
  * Series merge (REV 206, `restWait` in SeriesMergeSpec.lean): the rest wait for an animator duration scale of
- * [scaleTenths] / 10 (Developer options or accessibility slow the title page's slide by that much): 1 s at normal
- * speed or with animations off, longer when slowed, at most 4 s, which still covers the slide at 10x.
+ * [scaleTenths] / 10 (Developer options or accessibility slow the title page's way in by that much): 1 s at normal
+ * speed or with animations off, longer when slowed, at most 8 s, which still covers it at 10x.
  */
 internal fun veraSplitRestWaitMs(scaleTenths: Int): Long =
     minOf(SPLIT_REST_WAIT_MAX_MS, maxOf(SPLIT_REST_WAIT_MS, SPLIT_REST_WAIT_MS * scaleTenths.coerceAtLeast(0) / 10))

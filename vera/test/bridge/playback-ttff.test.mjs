@@ -428,7 +428,7 @@ describe("REV 101 playback TTFF improvements", () => {
     assert.match(titleSwift, /if key == lastStreamsKey && !direct \{ return \}/);
     assert.match(titleSwift, /lastStreamsKey = key/);
 
-    assert.match(phoneAppKt, /composable\("library"\) \{ (?:e ->\s*val veraTab = [^\n]*\n\s*)?LibraryScreen\([^\n]*onPlay = \{ nav\.openTitle\(it, play = true, stremio = stremio\) \}/);
+    assert.match(phoneAppKt, /composable\("library"\) \{ (?:e ->\s*val veraTab = [^\n]*\n\s*)?LibraryScreen\([^\n]*onPlay = \{ nav\.openTitle\(it, motion, play = true, stremio = stremio\) \}/);
     assert.match(stremioKt, /if \(!ok\) synchronized\(this@Stremio\) \{\s*if \(lastOpenKey == key\) \{\s*lastOpenKey = ""\s*lastOpenAt = 0L\s*\}\s*\}/);
   });
 });
