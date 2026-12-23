@@ -6,6 +6,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Lumi's angry and sad faces follow the character guide (Android phone and tablet):** poke Lumi on a loading
+  screen and the lids now cut across the eyes, with the guide's small mouths, instead of the first set's eyebrow
+  lines, and no tears. All three Lumi loading screens share them, and they ease in and out on the guide's times
+  (`LumiMoodFace.kt`, `LumiMoodSpec.lean`).
 - **Development (nothing changes in the apps):** `tools/phone-check.py` checks many titles on the phone emulator in one
   app start, Kotlin gets 4 GB when building, and the security tests run on Windows.
 

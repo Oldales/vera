@@ -1,0 +1,107 @@
+package com.notdxbi.dxbi.tv.phone.ui.shared
+
+/**
+ * Irritated and Sad from sheet 05 of the character guide, shared by every look. The guide's timing table sets how
+ * each one arrives and leaves; the stage decides how long it stays. Irritated gives way to Sad exactly as fast as Sad
+ * arrives, so the smile never shows in between. A poke back to Happy clears the lids and mouth at once, and the face
+ * eases back up (LumiMoodSpec.lean).
+ */
+internal class LumiMoodFace {
+    /** How far one mood has arrived (0..1). The eyes lead, then the whole face moves, then the mouth. */
+    class Part(private val enterMs: Float, private val releaseMs: Float) {
+        var eye = 0f
+            private set
+        var lift = 0f
+            private set
+        var mouth = 0f
+            private set
+        private var on = false
+        private var next: Part? = null
+        private var ms = 0f
+        private var fromEye = 0f
+        private var fromLift = 0f
+        private var fromMouth = 0f
+
+        /** [to] is the mood taking over, already stepped; without one this mood leaves on its own release time. */
+        fun step(active: Boolean, dtMs: Float, to: Part? = null) {
+            if (active != on || to !== next) {
+                on = active
+                next = to
+                ms = 0f
+                fromEye = eye
+                fromLift = lift
+                fromMouth = mouth
+            }
+            ms = (ms + dtMs).coerceAtMost(1000f)
+            eye = ease(fromEye, 0f, to)
+            lift = ease(fromLift, LIFT_LAG, to)
+            mouth = ease(fromMouth, MOUTH_LAG, to)
+        }
+
+        private fun ease(from: Float, lag: Float, to: Part?): Float = when {
+            on -> lerpF(from, 1f, arrival(lag))
+            to != null -> from * (1f - to.arrival(lag))
+            else -> from * (1f - smoothstep(ms / releaseMs))
+        }
+
+        /** Progress since this mood took over, which starts at 0 even when some of its last visit is still showing. */
+        private fun arrival(lag: Float): Float = smoothstep((ms / enterMs - lag) / (1f - lag))
+
+        /** Happy's own eyes and smile take over now; only the face's position is left to ease out. */
+        fun clearFeatures() {
+            eye = 0f
+            mouth = 0f
+            fromEye = 0f
+            fromMouth = 0f
+        }
+
+        fun set(active: Boolean) {
+            on = active
+            next = null
+            ms = 1000f
+            eye = if (active) 1f else 0f
+            lift = eye
+            mouth = eye
+            fromEye = eye
+            fromLift = eye
+            fromMouth = eye
+        }
+    }
+
+    val irritated = Part(enterMs = 145f, releaseMs = 280f)
+    val sad = Part(enterMs = 355f, releaseMs = 390f)
+
+    /** What is left of the look's own eyes, smile and joy. */
+    val rest: Float get() = (1f - irritated.eye - sad.eye).coerceIn(0f, 1f)
+
+    /** What is left of the stage's own height for the face. */
+    val height: Float get() = (1f - irritated.lift - sad.lift).coerceIn(0f, 1f)
+
+    /** How far the face sinks, in artwork units. */
+    val drop: Float get() = irritated.lift + 4f * sad.lift
+
+    fun step(reaction: LumiStageReaction, dt: Float) {
+        val toSad = reaction == LumiStageReaction.Sad
+        sad.step(toSad, dt * 1000f)
+        irritated.step(reaction == LumiStageReaction.Irritated, dt * 1000f, if (toSad) sad else null)
+        if (reaction == LumiStageReaction.Happy) {
+            irritated.clearFeatures()
+            sad.clearFeatures()
+        }
+    }
+
+    /** Jumps straight to a settled face. */
+    fun set(reaction: LumiStageReaction) {
+        irritated.set(reaction == LumiStageReaction.Irritated)
+        sad.set(reaction == LumiStageReaction.Sad)
+    }
+
+    companion object {
+        private const val LIFT_LAG = 0.12f
+        private const val MOUTH_LAG = 0.28f
+
+        /** Half width, inner handle, start, first handle, second handle, end, stroke: the same order as the smiles. */
+        val IRRITATED_MOUTH = floatArrayOf(5.3f, 2f, 8f, 8.6f, 8.6f, 8f, 4.25f)
+        val SAD_MOUTH = floatArrayOf(7f, 3f, 11f, 4.5f, 4.5f, 11f, 4.25f)
+    }
+}

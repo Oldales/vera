@@ -330,9 +330,6 @@ internal class LumiStageArt(
     val bodyHeight = 81f * unit
     val crownY = baseY - 66f * unit
     val eyeY = baseY - 33f * unit
-    val eyeOffset = 25f * unit
-    val eyeRadius = 8.35f * unit
-    val mouthY = eyeY + 6.4f * unit
 
     fun drawBody(
         canvas: android.graphics.Canvas, starPop: Float, calm: Boolean,
@@ -356,10 +353,13 @@ internal class LumiStageArt(
         canvas.restoreToCount(save)
     }
 
-    fun drawFace(canvas: android.graphics.Canvas, blink: Float, happy: Boolean, showEyes: Boolean = true) =
+    fun drawFace(
+        canvas: android.graphics.Canvas, blink: Float, happy: Boolean, showEyes: Boolean = true,
+        mood: LumiMoodFace? = null,
+    ) =
         drawFacePose(
             canvas, cheeks = 0f, lids = if (happy) 1f else blink, joy = if (happy) 1f else 0f,
-            wonder = 0f, gazeX = 0f, frown = false, showEyes = showEyes,
+            wonder = 0f, gazeX = 0f, mood = mood, showEyes = showEyes,
         )
 
     fun drawFlareBody(
@@ -378,7 +378,7 @@ internal class LumiStageArt(
     }
 
     fun drawFlareFace(canvas: android.graphics.Canvas, pose: LumiFlarePose) =
-        drawFacePose(canvas, pose.cheeks, pose.lids, pose.joy, pose.wonder, gazeX = 0f, frown = false)
+        drawFacePose(canvas, pose.cheeks, pose.lids, pose.joy, pose.wonder, gazeX = 0f)
 
     /** Spiral shares the model sheet contour with Flare. The star has its own transform. */
     fun drawBodyPose(canvas: android.graphics.Canvas, pose: LumiSpiralChoreo.Pose, calm: Boolean, softness: Float = 1f) {
@@ -397,14 +397,14 @@ internal class LumiStageArt(
     /** Every stage and mark draws the chosen eyes and mouth here, with partial lids and joy and the v10 gaze squash. */
     fun drawFacePose(
         canvas: android.graphics.Canvas, cheeks: Float, lids: Float, joy: Float, wonder: Float,
-        gazeX: Float, frown: Boolean,
+        gazeX: Float, mood: LumiMoodFace? = null,
         settled: Float = 0f, concern: Float = 0f, curious: Boolean = false,
         showEyes: Boolean = true,
     ) {
         val save = canvas.save()
         canvas.translate(cx, eyeY)
         canvas.scale(unit, unit)
-        art.drawSoftFace(canvas, lids, joy, wonder, cheeks, gazeX, frown, settled, concern, curious, showEyes)
+        art.drawSoftFace(canvas, lids, joy, wonder, cheeks, gazeX, mood, settled, concern, curious, showEyes)
         canvas.restoreToCount(save)
     }
 

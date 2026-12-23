@@ -22,7 +22,7 @@ internal class LumiPortrait(
         c: Canvas, p: LumiSpiralChoreo.Pose, settled: Float = 0f, concern: Float = 0f,
         curious: Boolean = false,
     ) = fromBelly(c) {
-        stage.drawFacePose(c, p.cheeks, p.lids, p.joy, p.wonder, p.gazeX, false, settled, concern, curious)
+        stage.drawFacePose(c, p.cheeks, p.lids, p.joy, p.wonder, p.gazeX, null, settled, concern, curious)
         if (glasses) stage.drawGlasses(c)
     }
 
