@@ -34,6 +34,8 @@ import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.phone.Engine
 import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntro
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
 import com.notdxbi.dxbi.tv.tvui.TvApp
 import com.notdxbi.dxbi.tv.tvui.TvPageLoad
 import com.notdxbi.dxbi.tv.tvui.focus.TvHost
@@ -151,7 +153,9 @@ object Phone {
     internal fun updatePhase(phase: Updates.Phase) = Unit
     internal fun setInstallResumed(resumed: Boolean) = Unit
     internal fun reopenUpdate() = false
-    internal fun setAvailableUpdate(version: String?) = Unit
+    internal fun setAvailableUpdate(version: String?) {
+        VeraUpdatePrompt.setAvailableVersion(version)
+    }
     internal fun showJustUpdated(activity: MainActivity, version: String) {
         activity.runOnUiThread {
             android.widget.Toast.makeText(activity, "Updated to Vera $version", android.widget.Toast.LENGTH_LONG).show()
@@ -196,7 +200,8 @@ object Phone {
     internal fun abandonInstallSession(context: Context, sessionId: Int) = Unit
     internal fun launchDeferredInstallConfirm(activity: MainActivity, sessionId: Int) = false
     internal fun updateNotice(activity: MainActivity, text: String) {
-        android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_LONG).show()
+        if (engine != null) VeraNotice.say(activity, text)
+        else android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_LONG).show()
     }
     fun offerOtherApp(activity: android.app.Activity, stream: JSONObject, reason: String, close: (openedElsewhere: Boolean) -> Unit) = false
 }
