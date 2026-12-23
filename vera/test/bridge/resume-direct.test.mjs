@@ -1364,11 +1364,16 @@ test("Back on the title page calls off a Play still looking up its saved route (
   const detail = kt("ui/DetailScreen.kt");
   // (the screen check goes to the resume; what it does with it runs in VeraResumeRoutesTest.kt)
   assert.ok(between(detail, "            resumeLookup = true", "            return\n").includes("tryVeraResumeFromDetail(title, target, isCurrent)"));
-  const back = between(detail, "BackHandler(enabled = resumeLookup)", "    }\n");
+  const back = between(detail, "BackHandler(enabled = resumeLookup && ", "    }\n");
   assert.ok(back.includes("stremio.cancelDetailResume()") && back.includes("onBack()"), "the system's Back cancels first");
-  const app = between(kt("PhoneApp.kt"), "                    DetailScreen(", "                composable(\"downloads\")");
-  assert.ok(app.includes("stremio.cancelDetailResume()") && app.includes("nav.popBackStack()"), "the page's own Back too");
-  assert.ok(app.includes("isCurrent = { nav.currentBackStackEntry?.id == e.id }"), "only the page on top answers");
+  const app = between(kt("PhoneApp.kt"), "                    val leave = {", "                composable(\"downloads\")");
+  assert.ok(app.includes("val leave = { stremio.cancelDetailResume(); motion.leave(e.id) }") && app.includes("onBack = leave,"), "the page's own Back too");
+  assert.ok(app.includes("motion.pageBack = leave; motion.callOff = stremio::cancelDetailResume"), "Android's Back and a page swept away by hand too");
+  assert.ok(app.includes("isCurrent = { nav.currentBackStackEntry?.id == e.id && !motion.leaving(e.id) }"), "only the page on top answers, and not on its way out");
+  // (the page that flies: VeraTitlePage.kt)
+  const motion = kt("ui/shared/VeraTitlePage.kt");
+  assert.ok(between(motion, "if (leave && entry != null && p.host == entry.id) {", "} else {").includes("callOff()"), "a swipe down calls it off");
+  assert.ok(between(motion, "override fun handleOnBackPressed() {", "    }\n").includes("else if (topPage() != null) pageBack()"), "so does the system's Back");
 });
 
 test("veraResume says whether a refusal is the route's or something else took over (L1)", async () => {

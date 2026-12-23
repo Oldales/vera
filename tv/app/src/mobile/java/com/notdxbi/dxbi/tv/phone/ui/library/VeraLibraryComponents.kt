@@ -9,6 +9,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
+import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraPoster
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPoster
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPosterWords
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.heading
@@ -206,7 +209,9 @@ internal fun LibraryPoster(
     val started = o.optBoolean("started")
     val progress = o.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f)
     // (the gesture lives as long as the title's id; a refresh hands it the title as it is now)
-    val open by rememberUpdatedState { onOpen(art.preview(t)) }
+    // (the page grows out of the poster: VeraTitlePage.kt)
+    val page = rememberVeraPoster(t.takeUnless { lifted })
+    val open by rememberUpdatedState { if (page != null) page.open { onOpen(art.preview(t)) } else onOpen(art.preview(t)) }
     val hold by rememberUpdatedState(onHold)
     val toggle by rememberUpdatedState(onToggle)
     val range by rememberUpdatedState(onRange)
@@ -230,7 +235,7 @@ internal fun LibraryPoster(
         label = "picked ring",
     )
     Box(
-        modifier.aspectRatio(2f / 3f).veraPress(0.96f, enabled = !lifted)
+        modifier.aspectRatio(2f / 3f).veraPoster(page).veraPress(0.96f, enabled = !lifted)
             .drawBehind {
                 if (ring > 0f) {
                     val line = LIBRARY_RING.toPx()
@@ -272,6 +277,7 @@ internal fun LibraryPoster(
         // (watched art is dimmed on the wall; lifted for the hold menu it shows at full brightness)
         // (the poster's own name is cleared: the card already says it, which read "Dune, Dune": public-gate audit #8)
         Box(Modifier.fillMaxSize().alpha(if (watched && !lifted) .5f else 1f).clearAndSetSemantics {}) { SearchPoster(t, art) }
+        Box(Modifier.fillMaxSize().veraPosterWords(page).clip(RoundedCornerShape(VeraRadius.Poster))) {
         if (watched)
             Box(Modifier.align(Alignment.TopEnd).padding(VeraSpace.sm).size(21.dp).clip(CircleShape).background(Color.Black.copy(alpha = .72f)), contentAlignment = Alignment.Center) {
                 Icon(VeraUiIcons.Check, contentDescription = "Watched", tint = Color.White, modifier = Modifier.size(13.dp))
@@ -284,6 +290,7 @@ internal fun LibraryPoster(
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp).background(VeraTokens.FillStrong)) {
                 if (progress > 0f) Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceAtLeast(.04f)).background(Dx.Accent))
             }
+        }
         if (tickShown > 0f) LibraryTickMark(selected, tickShown)
     }
     }

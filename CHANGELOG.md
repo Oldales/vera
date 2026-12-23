@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Posters open into their title page (Android phone and tablet):** the poster you tap grows into the title page, and
+  Back shrinks the page into the same poster. Swipe down from the top of a title page to leave it: the page follows your
+  finger, and can be caught and pushed back while it's leaving. Android's back swipe moves the page the same way. Works
+  from Home, Search, Library, Stats and More Like This. With *Remove animations* on it only fades, and with the phone on
+  its side pages open as before (`TitleFlight.kt`, `VeraTitlePage.kt`, `TitleFlightSpec.lean`). Home's Series, Films and
+  Browse chips no longer flash when you come back to a scrolled Home.
 - **A profile with a PIN asks for it again (Android phone and tablet):** When Android closed Vera in the background, it
   could come back inside a profile with a PIN without asking for it. It now shows **Who's watching?** first. A profile
   without a PIN still comes back where you left it (`ViewerSafetySpec.lean`).

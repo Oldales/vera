@@ -1,6 +1,8 @@
 package com.notdxbi.dxbi.tv.phone.ui
 
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
+import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraPoster
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPoster
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -158,15 +160,17 @@ private fun StatsList(s: JSONObject, viewerName: String?, onOpen: (Title) -> Uni
                 val id = t.optString("id")
                 val type = t.optString("type")
                 val open = id.isNotEmpty() && type.isNotEmpty()
+                val title = Title(id = id, type = type, name = t.optString("name"), poster = t.text("poster"))
+                val page = rememberVeraPoster(title.takeIf { open }, VeraRadius.Small)
                 Row(
                     Modifier.fillMaxWidth()
                         .then(if (open) Modifier.veraPress(0.98f, enabled = true) else Modifier)
                         .clip(RoundedCornerShape(VeraRadius.Poster))
-                        .then(if (open) Modifier.clickable(onClickLabel = "Open") { onOpen(Title(id = id, type = type, name = t.optString("name"), poster = t.text("poster"))) } else Modifier),
+                        .then(if (open) Modifier.clickable(onClickLabel = "Open") { if (page != null) page.open { onOpen(title) } else onOpen(title) } else Modifier),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("${i + 1}", color = Dx.Text, style = MaterialTheme.typography.titleLarge, modifier = Modifier.width(30.dp))
-                    Art(t.text("poster"), t.optString("name"), Modifier.width(44.dp).height(66.dp), RoundedCornerShape(VeraRadius.Small))
+                    Art(t.text("poster"), t.optString("name"), Modifier.width(44.dp).height(66.dp).veraPoster(page), RoundedCornerShape(VeraRadius.Small))
                     Spacer(Modifier.width(VeraSpace.md))
                     Column {
                         Text(t.optString("name"), color = Dx.Text, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)

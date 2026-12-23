@@ -445,16 +445,16 @@ class VeraSeriesMergeIntegrationTest {
 
     @Test
     fun theRestWaitScalesWithSlowedAnimations() {
-        // REV 206 (SeriesMergeSpec.lean restWait): 1 s at normal speed or with animations off, at most 4 s
+        // REV 206 (SeriesMergeSpec.lean restWait): 1 s at normal speed or with animations off, at most 8 s
         assertEquals(1_000L, veraSplitRestWaitMs(10))
         assertEquals(1_000L, veraSplitRestWaitMs(0))
         assertEquals(1_000L, veraSplitRestWaitMs(-5))
         assertEquals(1_500L, veraSplitRestWaitMs(15))
         assertEquals(3_000L, veraSplitRestWaitMs(30))
-        assertEquals(4_000L, veraSplitRestWaitMs(50))
-        assertEquals(4_000L, veraSplitRestWaitMs(100))
-        // (restWait_covers_enter: it outlasts the 320 ms slide at every scale up to 10x)
-        for (t in 0..100) assertTrue("scale $t", 320L * t / 10 < veraSplitRestWaitMs(t))
+        assertEquals(5_000L, veraSplitRestWaitMs(50))
+        assertEquals(8_000L, veraSplitRestWaitMs(100))
+        // (restWait_covers_enter: it outlasts the page's way in at every scale up to 10x)
+        for (t in 0..100) assertTrue("scale $t", 720L * t / 10 < veraSplitRestWaitMs(t))
     }
 
     @Test

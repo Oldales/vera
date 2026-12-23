@@ -969,6 +969,7 @@ internal fun VeraFilmPage(
                                     shape,
                                     onOpen = { onOpen(t) },
                                     onHold = { likeHeld = VeraHomeHeld(t, who = viewerId) },
+                                    page = t,
                                 ) {
                                     Art(t.art, t.name, Modifier.fillMaxSize())
                                 }
@@ -1032,6 +1033,7 @@ internal fun VeraFilmPage(
                                     RoundedCornerShape(VeraRadius.Poster),
                                     onOpen = { onOpen(t) },
                                     onHold = { likeHeld = VeraHomeHeld(t, who = viewerId) },
+                                    page = t,
                                 ) {
                                     Art(t.art, t.name, Modifier.fillMaxSize())
                                 }
@@ -1044,6 +1046,13 @@ internal fun VeraFilmPage(
         }
     }
 
+    val factsIn = com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraFacts()
+    com.notdxbi.dxbi.tv.phone.ui.shared.VeraTitlePageHero(
+        heroHeight,
+        // (drawn, or there is none to wait for: not while the poster to show is still being picked)
+        pictureReady = topReady || heroBase in loadedArt || (aboutLoaded && showFallback && heroBase == null),
+        shown = { !wide && contentAlpha >= 1f },
+    )
     Box(Modifier.fillMaxSize().veraDetailBackdrop(palette)) {
         if (!wide) {
             if (isSeries && seriesExpanded) {
@@ -1091,18 +1100,18 @@ internal fun VeraFilmPage(
                                         )
                                     }
                                 }
-                                if (failed) item(key = "failed", contentType = "failed") { Box(stillMod) { FailedBlock(PaddingValues(0.dp)) } } else {
-                                item(key = "play", contentType = "actions") { Box(stillMod) { PlayActionRow(PaddingValues(0.dp), topPad = 6.dp) } }
-                                item(key = "buttons", contentType = "circleActions") { Box(stillMod) { CircleActionsRow(PaddingValues(0.dp), topPad = 14.dp) } }
-                                if (storyShown) item(key = "story", contentType = "story") { Box(stillMod) { StoryBlock(title.description, PaddingValues(0.dp)) } }
+                                if (failed) item(key = "failed", contentType = "failed") { Box(stillMod.then(factsIn)) { FailedBlock(PaddingValues(0.dp)) } } else {
+                                item(key = "play", contentType = "actions") { Box(stillMod.then(factsIn)) { PlayActionRow(PaddingValues(0.dp), topPad = 6.dp) } }
+                                item(key = "buttons", contentType = "circleActions") { Box(stillMod.then(factsIn)) { CircleActionsRow(PaddingValues(0.dp), topPad = 14.dp) } }
+                                if (storyShown) item(key = "story", contentType = "story") { Box(stillMod.then(factsIn)) { StoryBlock(title.description, PaddingValues(0.dp)) } }
                                 if (brandsShown) {
-                                    item(key = "brands", contentType = "brands") { Box(stillMod) { BrandsRow(PaddingValues(0.dp), topPad = 14.dp) } }
+                                    item(key = "brands", contentType = "brands") { Box(stillMod.then(factsIn)) { BrandsRow(PaddingValues(0.dp), topPad = 14.dp) } }
                                 }
-                                item(key = "tabs", contentType = "tabs") { Box(stillMod) { SeriesTabBar(topPad = 14.dp) } }
+                                item(key = "tabs", contentType = "tabs") { Box(stillMod.then(factsIn)) { SeriesTabBar(topPad = 14.dp) } }
                                 if (pageTab == "Episodes") {
-                                    episodes?.invoke(this, Modifier)
+                                    episodes?.invoke(this, factsIn)
                                 } else {
-                                    castExtrasAndMoreContent(Modifier)
+                                    castExtrasAndMoreContent(factsIn)
                                 }
                                 if (details == null || details.state == com.notdxbi.dxbi.tv.phone.Load.Loading) {
                                     item(key = "loading", contentType = "loading") {
@@ -1115,7 +1124,7 @@ internal fun VeraFilmPage(
                             }
                         }
                         if (pageTabsPinned) {
-                            Box(stillMod.padding(top = barHeight).background(pinnedBg)) { SeriesTabBar(topPad = 0.dp) }
+                            Box(stillMod.then(factsIn).padding(top = barHeight).background(pinnedBg)) { SeriesTabBar(topPad = 0.dp) }
                         }
                     }
                 }
@@ -1136,18 +1145,18 @@ internal fun VeraFilmPage(
                             )
                         }
                         // #24: when nothing answered, the hero and the reach block only
-                        if (failed) item(key = "failed", contentType = "failed") { FailedBlock(PaddingValues(0.dp)) } else {
-                        item(key = "play", contentType = "actions") { PlayActionRow(PaddingValues(0.dp), topPad = 6.dp) }
-                        item(key = "buttons", contentType = "circleActions") { CircleActionsRow(PaddingValues(0.dp), topPad = 14.dp) }
-                        if (storyShown) item(key = "story", contentType = "story") { StoryBlock(title.description, PaddingValues(0.dp)) }
+                        if (failed) item(key = "failed", contentType = "failed") { Box(factsIn) { FailedBlock(PaddingValues(0.dp)) } } else {
+                        item(key = "play", contentType = "actions") { Box(factsIn) { PlayActionRow(PaddingValues(0.dp), topPad = 6.dp) } }
+                        item(key = "buttons", contentType = "circleActions") { Box(factsIn) { CircleActionsRow(PaddingValues(0.dp), topPad = 14.dp) } }
+                        if (storyShown) item(key = "story", contentType = "story") { Box(factsIn) { StoryBlock(title.description, PaddingValues(0.dp)) } }
                         if (brandsShown) {
-                            item(key = "brands", contentType = "brands") { BrandsRow(PaddingValues(0.dp), topPad = 14.dp) }
+                            item(key = "brands", contentType = "brands") { Box(factsIn) { BrandsRow(PaddingValues(0.dp), topPad = 14.dp) } }
                         }
                         if (isSeries) {
                             seasonsShelf?.invoke(this, about?.seasonPosters.orEmpty())
-                            if (!castWaits) castExtrasAndMoreContent(Modifier)
+                            if (!castWaits) castExtrasAndMoreContent(factsIn)
                         } else {
-                            castExtrasAndMoreContent(Modifier)
+                            castExtrasAndMoreContent(factsIn)
                         }
                         if (details == null || details.state == com.notdxbi.dxbi.tv.phone.Load.Loading) {
                             item(key = "loading", contentType = "loading") {

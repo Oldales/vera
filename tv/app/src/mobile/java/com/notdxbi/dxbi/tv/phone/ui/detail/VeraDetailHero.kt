@@ -3,6 +3,10 @@ package com.notdxbi.dxbi.tv.phone.ui.detail
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
+import com.notdxbi.dxbi.tv.phone.ui.shared.FlightValue
+import com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraTitlePage
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraPosterStandIn
+import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraFacts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -110,7 +114,10 @@ internal fun VeraDetailHeroSection(
     val fadeDenom = heroPx * 0.72f
 
     fun bias(url: String?) = if (portraitMode && url != title.background && url != title.backdrop) -0.58f else -0.2f
-    val topAlphaState = animateFloatAsState(if (topReady) 1f else 0f, tween(if (calm) 0 else VeraMotion.Dur.Ui), label = "heroTop")
+    // (the page grew out of its poster: that stands in over the picture and fades from it, VeraTitlePage.kt)
+    val flown = LocalVeraTitlePage.current
+    val factsIn = rememberVeraFacts()
+    val topAlphaState = animateFloatAsState(if (topReady) 1f else 0f, tween(if (calm || flown?.poster != null) 0 else VeraMotion.Dur.Ui), label = "heroTop")
     val frameAspect = heroPx / with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx().coerceAtLeast(1f) }
     val topBias by animateFloatAsState(
         veraHeroBias(heroFace, heroTopAspect, frameAspect, bias(heroTop)),
@@ -166,9 +173,10 @@ internal fun VeraDetailHeroSection(
                 },
             )
         }
+        if (flown != null) VeraPosterStandIn(flown, inHero = true, sharp = title.poster ?: title.art)
         // Subtle top scrim for floating Back & Cast buttons
         Box(
-            Modifier.fillMaxWidth().height(110.dp).background(
+            Modifier.graphicsLayer { alpha = flown?.get(FlightValue.Facts)?.coerceIn(0f, 1f) ?: 1f }.fillMaxWidth().height(110.dp).background(
                 Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.56f), 1f to Color.Transparent),
             ),
         )
@@ -199,7 +207,7 @@ internal fun VeraDetailHeroSection(
             }
             val logoAlign = if (centered) Alignment.BottomCenter else Alignment.BottomStart
             Box(
-                Modifier.fillMaxWidth().height(logoMaxH),
+                Modifier.graphicsLayer { alpha = flown?.get(FlightValue.Logo)?.coerceIn(0f, 1f) ?: 1f }.fillMaxWidth().height(logoMaxH),
                 contentAlignment = logoAlign,
             ) {
                 if (artWorded) Box(Modifier.clearAndSetSemantics { contentDescription = title.name })
@@ -224,7 +232,7 @@ internal fun VeraDetailHeroSection(
                 title.genres.take(2).joinToString(", ").takeIf { it.isNotBlank() }?.let(::add)
             }
             Row(
-                Modifier.fillMaxWidth(),
+                factsIn.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm, if (centered) Alignment.CenterHorizontally else Alignment.Start),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -264,7 +272,7 @@ internal fun VeraDetailHeroSection(
             val rowArrange = Arrangement.spacedBy(VeraSpace.md, if (centered) Alignment.CenterHorizontally else Alignment.Start)
             // (18 dp, or the scores' own line once large text makes it taller: tiles and scores share one height)
             val scoreLine = with(density) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
-            Box(Modifier.fillMaxWidth().height(maxOf(VeraSize.ratingLine, scoreLine))) {
+            Box(factsIn.fillMaxWidth().height(maxOf(VeraSize.ratingLine, scoreLine))) {
                 if (reveal < 1f) Row(
                     Modifier.fillMaxSize().graphicsLayer { alpha = 1f - reveal }.clearAndSetSemantics {},
                     horizontalArrangement = rowArrange,
@@ -298,7 +306,7 @@ internal fun VeraDetailHeroSection(
                 val stroke = if (amber) VeraTokens.StatusWarn.copy(alpha = 0.36f) else VeraTokens.BorderSubtle
                 val ink = if (amber) VeraTokens.StatusWarn else VeraTokens.TextSecondary
                 Row(
-                    Modifier.fillMaxWidth(),
+                    factsIn.fillMaxWidth(),
                     horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
                 ) {
                     Row(

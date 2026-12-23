@@ -184,7 +184,7 @@ fun PosterCard(title: Title, width: Dp = veraPosterWidth(), onLongClick: (() -> 
     // Vera: a poster that can be held is the shared hold menu's (VeraHoldMenu.kt): it lifts where it sits
     if (onLongClick != null) {
         Column(Modifier.width(width).veraPrefetchPress(title)) {
-            VeraHoldBox(Modifier.fillMaxWidth().aspectRatio(2f / 3f), PosterShape, onOpen = onClick, onHold = onLongClick) { Art(cardArt, title.name, Modifier.fillMaxSize()) }
+            VeraHoldBox(Modifier.fillMaxWidth().aspectRatio(2f / 3f), PosterShape, onOpen = onClick, onHold = onLongClick, page = title) { Art(cardArt, title.name, Modifier.fillMaxSize()) }
             if (showLabels) VeraPosterCaption(title.name, title.year)
         }
         return
