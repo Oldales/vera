@@ -159,7 +159,7 @@ jobs:
           VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
           BETA_NUMBER: ${{ needs.check.outputs.beta_number }}
         run: |
-          ./gradlew assembleTvRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" -x lintVitalTvRelease -x lintVitalAnalyzeTvRelease -x lintVitalReportTvRelease --build-cache --no-daemon -PveraBetaBuild="$BETA_NUMBER"
+          ./gradlew assembleTvRelease -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" -x lintVitalTvRelease -x lintVitalAnalyzeTvRelease -x lintVitalReportTvRelease --build-cache --no-daemon -PveraBetaBuild="$BETA_NUMBER" -PveraNativeTv=false
           cp app/build/outputs/apk/tv/release/app-tv-universal-release-unsigned.apk ../Vera-TV-Beta-unsigned.apk
           cp app/build/outputs/apk/tv/release/app-tv-arm64-v8a-release-unsigned.apk ../Vera-TV-Beta-arm64-v8a-unsigned.apk
           cp app/build/outputs/apk/tv/release/app-tv-armeabi-v7a-release-unsigned.apk ../Vera-TV-Beta-armeabi-v7a-unsigned.apk
