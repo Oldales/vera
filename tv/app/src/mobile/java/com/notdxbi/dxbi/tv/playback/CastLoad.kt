@@ -6,14 +6,18 @@ package com.notdxbi.dxbi.tv.playback
  * played is sent once more without subtitles. A status about the load before this one says nothing about this one.
  */
 class CastLoad(private val subtitles: Boolean) {
-    enum class Event { ACCEPTED, REFUSED, NO_ANSWER, ACTIVE, PLAYING, ERROR, FINISHED, CANCELED, INTERRUPTED }
+    enum class Event { ACCEPTED, REFUSED, NO_ANSWER, CALLED_OFF, ACTIVE, PLAYING, ERROR, FINISHED, CANCELED, INTERRUPTED }
     enum class Step { NONE, WITHOUT_SUBTITLES, ENDED, STOPPED, FAILED }
 
     /** The device was seen playing this load */
     var played = false
         private set
-    private var answered = false
-    private var begun = false
+    /** The device answered this load: until then its statuses and progress can be the video before's */
+    var answered = false
+        private set
+    /** This load reached the device */
+    var begun = false
+        private set
     private var over = false
 
     fun on(event: Event): Step {
@@ -23,6 +27,7 @@ class CastLoad(private val subtitles: Boolean) {
             Event.ACTIVE -> begun = true
             Event.PLAYING -> { begun = true; if (answered) played = true }
             Event.REFUSED -> return end(failure())
+            Event.CALLED_OFF -> return end(Step.STOPPED)
             Event.ERROR -> if (begun) return end(failure())
             Event.FINISHED -> if (begun) return end(Step.ENDED)
             Event.CANCELED -> if (begun) return end(Step.STOPPED)

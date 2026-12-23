@@ -40,6 +40,19 @@ class CastLoadTest {
         assertEquals(Step.ENDED, load.on(Event.FINISHED))
     }
 
+    /** The SDK reports the status that carries an answer just before the answer: Cast reads it again after */
+    @Test
+    fun theStatusThatCarriedTheAnswerCountsOnceAccepted() {
+        assertEquals(listOf(Step.NONE, Step.NONE, Step.WITHOUT_SUBTITLES), steps(true, Event.ERROR, Event.ACCEPTED, Event.ERROR))
+        assertEquals(listOf(Step.NONE, Step.NONE, Step.STOPPED), steps(true, Event.CANCELED, Event.ACCEPTED, Event.CANCELED))
+        assertEquals(Step.FAILED, steps(true, Event.PLAYING, Event.ACCEPTED, Event.PLAYING, Event.ERROR).last())
+    }
+
+    @Test
+    fun aLoadCalledOffBeforeItStartedIsOver() {
+        assertEquals(listOf(Step.NONE, Step.STOPPED), steps(true, Event.CANCELED, Event.CALLED_OFF))
+    }
+
     @Test
     fun aLostAnswerStillLetsTheStatusesDecide() {
         assertEquals(Step.ENDED, steps(false, Event.ACTIVE, Event.FINISHED).last())
