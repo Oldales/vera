@@ -22,10 +22,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -160,6 +157,9 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
     var pointerX: Float = 0f
     var pointerY: Float = -0.55f
 
+    /** The guide's Irritated and Sad faces, eased in and out. */
+    internal val mood = LumiMoodFace()
+
     /** Continuous integrated phase for ambient embers (smoothly reverses into rising heat cinders on Irritated with zero vertical teleport). */
     var emberDriftPhase: Float = 0f
         private set
@@ -259,6 +259,7 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         reactionElapsed = 0f
         reactionRemain = 0f
         reactionBlend = 0f
+        mood.set(LumiStageReaction.Awe)
         shakeTimer = 0f
         blinkClose = 0f
         blinkPhase = -1f
@@ -337,6 +338,7 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         reactionElapsed = elapsedSec
         reactionRemain = if (target == LumiStageReaction.Awe) 0f else REACTION_CALM_S
         reactionBlend = if (target == LumiStageReaction.Awe) 0f else 1f
+        mood.set(target)
         normalBeamW = if (target == LumiStageReaction.Awe || target == LumiStageReaction.Happy) 1f else 0f
         irritatedBeamW = if (target == LumiStageReaction.Irritated) 1f else 0f
         sadBeamW = if (target == LumiStageReaction.Sad) 1f else 0f
@@ -409,6 +411,8 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
             }
         }
 
+        mood.step(reaction, dt)
+
         // Smoothly cross-fade GPU beam color weights over ~240ms (zero hard color cuts!)
         val wRate = dt / 0.24f
         normalBeamW = moveToward(normalBeamW, if (reaction == LumiStageReaction.Awe || reaction == LumiStageReaction.Happy) 1f else 0f, wRate)
@@ -462,10 +466,18 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         stepChannel(LEAN_ROT, tx, BODY_K, BODY_ZETA, dt)
 
         // Mochi squash/stretch springs
-        val sadSX = if (reaction == LumiStageReaction.Sad) 0.055f else 0f
-        val sadSY = if (reaction == LumiStageReaction.Sad) -0.065f else 0f
-        stepChannel(POKE_SX, sadSX, POKE_K, POKE_ZETA, dt)
-        stepChannel(POKE_SY, sadSY, POKE_K, POKE_ZETA, dt)
+        val moodSX = when (reaction) {
+            LumiStageReaction.Sad -> 0.055f
+            LumiStageReaction.Irritated -> 0.006f
+            else -> 0f
+        }
+        val moodSY = when (reaction) {
+            LumiStageReaction.Sad -> -0.065f
+            LumiStageReaction.Irritated -> -0.012f
+            else -> 0f
+        }
+        stepChannel(POKE_SX, moodSX, POKE_K, POKE_ZETA, dt)
+        stepChannel(POKE_SY, moodSY, POKE_K, POKE_ZETA, dt)
 
         // 4-frame lagged face follow-through relative to intro vertical body motion
         val targetLag = if (replayDipRemaining > 0f) 0f else introFaceLagTarget(introElapsed)
@@ -614,7 +626,7 @@ internal fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
  * The "Lumi" loading screen. Peek and Catch leads into live touch reactions.
  * - Replay dips below the frame over 180 ms. Three cached beam layers crossfade with mood.
  * - Live 120Hz touch/drag 2.5D eye/face/dome parallax with leak-proof pointer cleanup.
- * - Body- & face-attached cartoon props (hearts, unified steam clouds, anger mark, teardrops, gloom lines).
+ * - Body-attached cartoon props (hearts, unified steam clouds, anger mark, gloom lines).
  * - Zero per-frame allocations (`drawWithCache` + non-capturing draw helpers) and isolated GPU layers.
  */
 @Composable
@@ -735,7 +747,6 @@ fun VeraLumiStage(
         // Layer B: Isolated GPU layer for sharp character rig, spark, and attached cartoon props
         // (graphicsLayer() prevents 120Hz redraws from re-recording the parent's title/status/Back button!)
         key(appearance) {
-            val bodyPreset = appearance.body
             val flamePreset = appearance.flame
             val isDefaultAmber = flamePreset.id == LumiCatalog.DEFAULT_FLAME
         Spacer(
@@ -761,11 +772,6 @@ fun VeraLumiStage(
                     domeHitBounds[1] = baseY - domeH
                     domeHitBounds[2] = domeW * 0.5f
                     domeHitBounds[3] = domeH
-
-                    val eyeR = art.eyeRadius
-                    val leftEyeC = Offset(cx - art.eyeOffset, art.eyeY)
-                    val rightEyeC = Offset(cx + art.eyeOffset, art.eyeY)
-                    val moodFace = LumiMoodFace(art, cx, u)
 
                     val scratchPath = Path()
                     val angerStrokeW = (4.2f * u).coerceAtLeast(1.6f)
@@ -823,29 +829,20 @@ fun VeraLumiStage(
                                     art.drawBodyPose(drawContext.canvas.nativeCanvas, p, calm)
                                     val faceDx = p.gazeX * 7f * art.unit + free * physics.faceX * 15f * u
                                     val faceDy = (p.gazeY + p.faceY) * art.unit +
-                                        free * (physics.faceY * 10f + physics.faceLagY * 14f) * u
+                                        free * (physics.faceY * 10f * (1f - physics.mood.sad.lift) + physics.faceLagY * 14f) * u +
+                                        (if (calm) 0f else physics.mood.drop * art.unit)
 
                                     translate(left = faceDx, top = appearance.faceOffsetY(faceDy, art.unit)) {
-                                        val useArt = react == LumiStageReaction.Awe || react == LumiStageReaction.Happy
-                                        val joy = if (react == LumiStageReaction.Happy) 1f else if (useArt) p.joy else 0f
-                                        val lidProgress = maxOf(joy, if (useArt) p.lids else 0f, physics.blinkClose * free)
-                                        if (useArt) {
-                                            art.drawFacePose(
-                                                drawContext.canvas.nativeCanvas, p.cheeks, lidProgress, joy,
-                                                p.wonder * (1f - joy), p.gazeX, false,
-                                            )
-                                        } else {
-                                            moodFace.draw(this, react == LumiStageReaction.Sad, lidProgress, bodyPreset.eyeInk)
-                                        }
+                                        val mood = if (calm) null else physics.mood
+                                        val own = mood?.rest ?: 1f
+                                        val joy = if (react == LumiStageReaction.Happy) 1f else p.joy * own
+                                        art.drawFacePose(
+                                            drawContext.canvas.nativeCanvas, p.cheeks,
+                                            lids = maxOf(joy, p.lids * own, physics.blinkClose * free), joy = joy,
+                                            wonder = p.wonder * (1f - joy), gazeX = p.gazeX, mood = mood,
+                                        )
                                         if (appearance.hasGlasses) {
                                             art.drawGlasses(drawContext.canvas.nativeCanvas)
-                                        }
-
-                                        // Face-attached Sad teardrops starting cleanly BELOW the outer-lower eye corners (never overlapping the eye rim!)
-                                        if (propReact == LumiStageReaction.Sad && propAlpha > 0.02f) {
-                                            val re = physics.reactionElapsed
-                                            drawTeardrop(scratchPath, leftEyeC.x - 16f * u, leftEyeC.y + eyeR + 5f * u, re, 0f, u, VeraTokens.LumiGloomBlue, propAlpha)
-                                            drawTeardrop(scratchPath, rightEyeC.x + 16f * u, rightEyeC.y + eyeR + 5f * u, re, 0.55f, u, VeraTokens.LumiGloomBlue, propAlpha)
                                         }
                                     }
 
@@ -1099,62 +1096,6 @@ internal fun StageBeamLayer(
     }
 }
 
-/** Irritated and sad replace the chosen face on Flare and Peek: dots under a slanted lid, and a matching mouth. */
-internal class LumiMoodFace(art: LumiStageArt, cx: Float, private val u: Float) {
-    private val r = art.eyeRadius
-    private val left = Offset(cx - art.eyeOffset, art.eyeY)
-    private val right = Offset(cx + art.eyeOffset, art.eyeY)
-    private val lidWidth = (6.8f * u).coerceAtLeast(2.2f)
-    private val mouthStroke = Stroke(width = (6.0f * u).coerceAtLeast(2.0f), cap = StrokeCap.Round, join = StrokeJoin.Round)
-
-    /** The part of an eye below a lid that runs from [start] to [end]. */
-    private fun lid(c: Offset, start: Float, end: Float) = Path().apply {
-        moveTo(c.x - r - 4f * u, c.y + start * u)
-        lineTo(c.x + r + 4f * u, c.y + end * u)
-        lineTo(c.x + r + 4f * u, c.y + r + 6f * u)
-        lineTo(c.x - r - 4f * u, c.y + r + 6f * u)
-        close()
-    }
-    private val angryLeft = lid(left, -16f, 4f)
-    private val angryRight = lid(right, 4f, -16f)
-    private val sadLeft = lid(left, 3f, -15f)
-    private val sadRight = lid(right, -15f, 3f)
-    private val angryMouth = Path().apply {
-        val y = art.mouthY
-        moveTo(cx - 20f * u, y + 6f * u)
-        cubicTo(cx - 10f * u, y - 4f * u, cx - 4f * u, y + 6f * u, cx, y + 2f * u)
-        cubicTo(cx + 4f * u, y + 6f * u, cx + 10f * u, y - 4f * u, cx + 20f * u, y + 6f * u)
-    }
-    private val sadMouth = Path().apply {
-        val y = art.mouthY
-        moveTo(cx - 17f * u, y + 11f * u)
-        quadraticTo(cx, y - 2f * u, cx + 17f * u, y + 11f * u)
-    }
-
-    fun draw(scope: DrawScope, sad: Boolean, blink: Float, ink: Color) = with(scope) {
-        val ry = r * (1f - blink)
-        fun eye(c: Offset, under: Path) = clipPath(under) {
-            drawOval(ink, Offset(c.x - r, c.y - ry), Size(2f * r, 2f * ry))
-        }
-        fun brow(c: Offset, before: Float, start: Float, after: Float, end: Float) = drawLine(
-            ink, Offset(c.x - r - before * u, c.y + start * u), Offset(c.x + r + after * u, c.y + end * u),
-            strokeWidth = lidWidth, cap = StrokeCap.Round,
-        )
-        if (sad) {
-            eye(left, sadLeft)
-            eye(right, sadRight)
-            brow(left, 3f, 3f, 2f, -15f)
-            brow(right, 2f, -15f, 3f, 3f)
-        } else {
-            eye(left, angryLeft)
-            eye(right, angryRight)
-            brow(left, 3f, -16f, 2f, 4f)
-            brow(right, 2f, 4f, 3f, -16f)
-        }
-        drawPath(if (sad) sadMouth else angryMouth, color = ink, style = mouthStroke)
-    }
-}
-
 internal fun DrawScope.drawFloatingHeart(
     scratch: Path,
     baseX: Float,
@@ -1220,31 +1161,6 @@ internal fun DrawScope.drawSteamCloud(
     scratch.cubicTo(x - s * 1.65f, y + s * 0.55f, x - s * 1.65f, y - s * 0.35f, x - s * 0.88f, y - s * 0.42f)
     scratch.cubicTo(x - s * 0.75f, y - s * 1.25f, x + s * 0.75f, y - s * 1.25f, x + s * 0.88f, y - s * 0.42f)
     scratch.cubicTo(x + s * 1.65f, y - s * 0.35f, x + s * 1.65f, y + s * 0.55f, x + s * 1.15f, y + s * 0.55f)
-    scratch.close()
-    drawPath(scratch, color = color.copy(alpha = alpha))
-}
-
-internal fun DrawScope.drawTeardrop(
-    scratch: Path,
-    baseX: Float,
-    baseY: Float,
-    elapsed: Float,
-    delay: Float,
-    u: Float,
-    color: Color,
-    masterAlpha: Float,
-) {
-    val t = elapsed - delay
-    if (t < 0f) return
-    val cyc = (t % 1.25f) / 1.25f
-    val alpha = (sin(cyc * PI.toFloat()) * 0.90f * masterAlpha).coerceIn(0f, 1f)
-    val x = baseX
-    val y = baseY + cyc * 24f * u
-    val r = 5.8f * u
-    scratch.rewind()
-    scratch.moveTo(x, y - r * 1.4f)
-    scratch.cubicTo(x + r, y - r * 0.1f, x + r, y + r, x, y + r)
-    scratch.cubicTo(x - r, y + r, x - r, y - r * 0.1f, x, y - r * 1.4f)
     scratch.close()
     drawPath(scratch, color = color.copy(alpha = alpha))
 }

@@ -83,14 +83,13 @@ internal class LumiArtwork(
 
     /** Lines on the face, relative to the eyes: half width, inner handle, start, first handle, second handle, end, stroke. */
     private enum class Mouth(
-        val rest: FloatArray, val happy: FloatArray, val settled: FloatArray, val worried: FloatArray, val frown: FloatArray,
+        val rest: FloatArray, val happy: FloatArray, val settled: FloatArray, val worried: FloatArray,
     ) {
         Simple(
             rest = floatArrayOf(8.2f, 4.428f, 6.4f, 14.3f, 14.4f, 5.65f, 4.25f),
             happy = floatArrayOf(8.2f, 4.428f, 6.4f, 16.3f, 16.4f, 5.65f, 4.25f),
             settled = floatArrayOf(6.5f, 3.1f, 7f, 12.3f, 12.3f, 7f, 4.25f),
             worried = floatArrayOf(6.7f, 3.5f, 10.6f, 5.6f, 5.6f, 10.6f, 4.25f),
-            frown = floatArrayOf(8.2f, 2.733f, 11f, 5.667f, 5.667f, 11f, 4.25f),
         ),
         /** The guide's Catnap mouth: two curls that meet in the middle. Both handles share one height. */
         Cat(
@@ -98,21 +97,18 @@ internal class LumiArtwork(
             happy = floatArrayOf(10f, 6f, 6f, 13.6f, 13.6f, 6f, 3.7f),
             settled = floatArrayOf(9f, 5.4f, 6.6f, 10.8f, 10.8f, 6.6f, 3.7f),
             worried = floatArrayOf(9f, 5.4f, 8.5f, 5f, 5f, 8.5f, 3.7f),
-            frown = floatArrayOf(9f, 5.4f, 8.5f, 4f, 4f, 8.5f, 3.7f),
         ),
         Bean(
             rest = floatArrayOf(5f, 2.6f, 7f, 10f, 10f, 7f, 6.6f),
             happy = floatArrayOf(5.5f, 3f, 6f, 10.8f, 10.8f, 6f, 9f),
             settled = floatArrayOf(4.4f, 2.2f, 7.2f, 9.4f, 9.4f, 7.2f, 6.2f),
             worried = floatArrayOf(4.6f, 2.4f, 10f, 7.2f, 7.2f, 10f, 6f),
-            frown = floatArrayOf(5f, 1.67f, 10.4f, 6.6f, 6.6f, 10.4f, 5.6f),
         ),
         Tiny(
             rest = floatArrayOf(4.2f, 2.2f, 7.2f, 12.2f, 12.3f, 6.8f, 3.7f),
             happy = floatArrayOf(5.5f, 2.9f, 6.8f, 14.2f, 14.3f, 6.4f, 3.7f),
             settled = floatArrayOf(4.2f, 2f, 7.4f, 11f, 11f, 7.4f, 3.7f),
             worried = floatArrayOf(4.2f, 2.2f, 10.2f, 6.6f, 6.6f, 10.2f, 3.7f),
-            frown = floatArrayOf(5f, 1.67f, 10.6f, 6f, 6f, 10.6f, 3.7f),
         ),
     }
 
@@ -234,12 +230,14 @@ internal class LumiArtwork(
      * The face, with its origin between the eyes. A dot compresses first, then its centre line bends into the
      * rounded Delight lid. Cozy rests under an arched lid, lower on the outside: a flat or sagging edge looks bored.
      * Smug wants that look: a flat, heavy lid that reaches past the eye. Both lids lift in wonder and hand over
-     * to the same arc.
+     * to the same arc. In a [mood] every look has the guide's plain dots, lids and mouth.
      */
     fun drawSoftFace(
         canvas: Canvas, lids: Float, joy: Float, wonder: Float, cheeks: Float, gazeX: Float,
-        frown: Boolean, settled: Float = 0f, concern: Float = 0f, curious: Boolean = false, showEyes: Boolean = true,
+        mood: LumiMoodFace? = null, settled: Float = 0f, concern: Float = 0f, curious: Boolean = false,
+        showEyes: Boolean = true,
     ) {
+        val lifted = maxOf(wonder, 1f - (mood?.rest ?: 1f))
         if (showEyes) for (side in -1..1 step 2) {
             val save = canvas.save()
             canvas.translate(25f * side, 0f)
@@ -260,9 +258,10 @@ internal class LumiArtwork(
             if (lids <= 0.62f) {
                 val ry = 8.35f * (1f - lids) * (1f + 0.06f * wonder)
                 val closing = lids / 0.62f
+                if (mood != null && mood.rest < 1f) clipMood(canvas, mood, side, 1f - closing)
                 if (eyes == "cozy") {
-                    val resting = (1f - maxOf(closing, wonder)).coerceAtLeast(0f)
-                    val y = -3f - 2f * closing - 12f * wonder
+                    val resting = (1f - maxOf(closing, lifted)).coerceAtLeast(0f)
+                    val y = -3f - 2f * closing - 12f * lifted
                     val droop = 3f * resting
                     val edge = 12f * side
                     expression.apply {
@@ -277,12 +276,12 @@ internal class LumiArtwork(
                 } else if (eyes == "smug") {
                     // The lid shrinks into the dot as it lifts or closes, so both ends are the plain dot.
                     // Flare holds its surprise at 0.76, so the lid is gone by 0.7.
-                    val lifted = maxOf(closing, wonder / 0.7f).coerceAtMost(1f)
-                    val y = lerpF(-1.6f, -5.5f * (1f - closing), lifted)
-                    val reach = lerpF(9.2f, 2.5f, lifted)
+                    val gone = maxOf(closing, lifted / 0.7f).coerceAtMost(1f)
+                    val y = lerpF(-1.6f, -5.5f * (1f - closing), gone)
+                    val reach = lerpF(9.2f, 2.5f, gone)
                     line.strokeWidth = 4f
                     canvas.drawLine(-reach, y, reach, y, line)
-                    canvas.clipRect(-13f, y - 4f * lifted, 13f, 13f)
+                    canvas.clipRect(-13f, y - 4f * gone, 13f, 13f)
                 }
                 canvas.drawOval(-8.35f, -ry, 8.35f, ry, dot)
             } else {
@@ -302,20 +301,42 @@ internal class LumiArtwork(
             canvas.restoreToCount(save)
         }
         // Keep a single stroke as the cheeks relax or the corners turn down.
-        fun point(i: Int): Float = if (frown) mouth.frown[i] else
+        val irritated = mood?.irritated?.mouth ?: 0f
+        val sad = mood?.sad?.mouth ?: 0f
+        fun toMood(own: Float, cross: Float, low: Float) = own + irritated * (cross - own) + sad * (low - own)
+        fun own(i: Int): Float =
             lerpF(lerpF(lerpF(mouth.rest[i], mouth.happy[i], joy), mouth.settled[i], settled), mouth.worried[i], concern)
+        fun point(i: Int): Float = toMood(own(i), LumiMoodFace.IRRITATED_MOUTH[i], LumiMoodFace.SAD_MOUTH[i])
         // Wonder uncurls the mouth into one round cap. A settled or worried mouth stays a line.
-        val gasp = if (frown || settled > 0f || concern > 0f) 0f else wonder
+        val gasp = if (settled > 0f || concern > 0f) 0f else wonder * (1f - irritated - sad).coerceAtLeast(0f)
         val curl = (1f - gasp / 0.68f).coerceAtLeast(0f)
         val flat = 1f - curl * curl
         val open = smoothstep((gasp - 0.17f) / 0.83f)
-        val rx = lerpF(point(0) * mouthWidth, 0.005f, gasp)
-        val cx = lerpF(point(1) * mouthWidth, 0.005f, gasp)
+        val width = toMood(mouthWidth, 1f, 1f)
+        val rx = lerpF(point(0) * width, 0.005f, gasp)
+        val cx = lerpF(point(1) * width, 0.005f, gasp)
         val start = lerpF(point(2), 7.8f, flat)
         val first = lerpF(point(3), 7.8f, flat)
         expression.rewind()
         expression.moveTo(-rx, start)
-        if (mouth == Mouth.Cat) {
+        if (mouth == Mouth.Cat && irritated + sad > 0f) {
+            // Two curls at one end, the guide's single line cut in half at the other. Both ends are exact.
+            fun x(own: Float, share: Float): Float {
+                fun line(m: FloatArray) = (m[0] + m[1]) * share
+                return lerpF(toMood(own * mouthWidth, line(LumiMoodFace.IRRITATED_MOUTH), line(LumiMoodFace.SAD_MOUTH)), 0.005f, gasp)
+            }
+            fun y(own: Float, share: Float): Float {
+                fun line(m: FloatArray) = lerpF(m[2], m[3], share)
+                return lerpF(toMood(own, line(LumiMoodFace.IRRITATED_MOUTH), line(LumiMoodFace.SAD_MOUTH)), 7.8f, flat)
+            }
+            val dip = lerpF(own(2), own(3), 2f / 3f)
+            val outerX = x((own(0) + 2f * own(1)) / 3f, 0.5f)
+            val innerX = x(2f * own(1) / 3f, 0.25f)
+            val outerY = y(dip, 0.5f)
+            val innerY = y(dip, 0.75f)
+            expression.cubicTo(-outerX, outerY, -innerX, innerY, 0f, y(own(2), 0.75f))
+            expression.cubicTo(innerX, innerY, outerX, outerY, rx, start)
+        } else if (mouth == Mouth.Cat) {
             expression.quadTo(-cx, first, 0f, start)
             expression.quadTo(cx, first, rx, start)
         } else {
@@ -326,5 +347,20 @@ internal class LumiArtwork(
         line.strokeWidth = lerpF(point(6), if (curious) 5.9f else 7.8f, open)
         canvas.drawPath(expression, line)
         canvas.restoreToCount(save)
+    }
+
+    /** The guide's lids: Irritated falls toward the nose, Sad toward the outside. They lift as a blink closes the dot. */
+    private fun clipMood(canvas: Canvas, mood: LumiMoodFace, side: Int, open: Float) {
+        val irritated = mood.irritated.eye * open
+        val sad = mood.sad.eye * open
+        expression.apply {
+            rewind()
+            moveTo(-12f * side, -11f + 14f * irritated + 4f * sad)
+            quadTo(-1f * side, -11f + 9.875f * irritated + 12f * sad, 12f * side, -11f + 5f * irritated + 14f * sad)
+            lineTo(12f * side, 12f)
+            lineTo(-12f * side, 12f)
+            close()
+        }
+        canvas.clipPath(expression)
     }
 }

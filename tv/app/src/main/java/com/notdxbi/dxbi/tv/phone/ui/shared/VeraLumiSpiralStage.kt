@@ -397,7 +397,6 @@ fun VeraLumiSpiralStage(
 
     Box(modifier.fillMaxSize().clearAndSetSemantics {}.then(touchMod)) {
         key(appearance) {
-            val bodyPreset = appearance.body
             val flamePreset = appearance.flame
             val isDefaultAmber = flamePreset.id == LumiCatalog.DEFAULT_FLAME
             Spacer(
@@ -424,11 +423,7 @@ fun VeraLumiSpiralStage(
                         val u = domeW / 320f
                         val pivot = Offset(cx, baseY)
 
-                        val eyeR = art.eyeRadius
-                        val leftEyeC = Offset(cx - art.eyeOffset, art.eyeY)
-                        val rightEyeC = Offset(cx + art.eyeOffset, art.eyeY)
                         val scratchPath = Path()
-                        val lidStrokeW = (6.8f * u).coerceAtLeast(2.2f)
                         val angerStrokeW = (4.2f * u).coerceAtLeast(1.6f)
                         val gloomStrokeW = (4.4f * u).coerceAtLeast(1.7f)
 
@@ -525,48 +520,21 @@ fun VeraLumiSpiralStage(
                                         val gazeY = lerpF(if (calm) -0.4f else physics.eyeY * 0.8f, pose.gazeY, gw)
                                         val blink = if (calm) 0f else physics.blinkClose * (1f - gw)
                                         val happy = react == LumiStageReaction.Happy
-                                        val moody = react == LumiStageReaction.Irritated || react == LumiStageReaction.Sad
-                                        val joy = if (happy) 1f else pose.joy
-                                        val lids = when {
-                                            happy -> 1f
-                                            moody -> max(0.28f, blink)
-                                            else -> max(pose.lids, blink)
-                                        }
+                                        val mood = if (calm) null else physics.mood
+                                        val own = mood?.rest ?: 1f
+                                        val joy = if (happy) 1f else pose.joy * own
+                                        val lids = if (happy) 1f else max(pose.lids * own, blink)
                                         val faceDx = gazeX * 7f * unitPx
-                                        val faceDy = (gazeY * 5f + pose.faceY) * unitPx
+                                        val faceDy = (gazeY * 5f * (1f - (mood?.sad?.lift ?: 0f)) + pose.faceY + (mood?.drop ?: 0f)) * unitPx
                                         val faceC = Offset(cx, art.eyeY)
                                         translate(left = faceDx, top = appearance.faceOffsetY(faceDy, art.unit)) {
                                             rotate(degrees = -pose.leanDeg * 0.27f, pivot = faceC) {
                                                 art.drawFacePose(
                                                     drawContext.canvas.nativeCanvas, pose.cheeks, lids, joy, pose.wonder * (1f - joy),
-                                                    gazeX, frown = moody,
+                                                    gazeX, mood,
                                                 )
-                                                if (moody) {
-                                                    // Brows: \ / when irritated, / \ when sad.
-                                                    val r = eyeR.coerceAtLeast(12f * u)
-                                                    val irritated = react == LumiStageReaction.Irritated
-                                                    val inY = if (irritated) 6f * u else -14f * u
-                                                    val outY = if (irritated) -14f * u else 5f * u
-                                                    drawLine(
-                                                        bodyPreset.eyeInk,
-                                                        Offset(leftEyeC.x - r - 3f * u, leftEyeC.y - r + outY),
-                                                        Offset(leftEyeC.x + r + 2f * u, leftEyeC.y - r + inY),
-                                                        strokeWidth = lidStrokeW * 0.8f, cap = StrokeCap.Round,
-                                                    )
-                                                    drawLine(
-                                                        bodyPreset.eyeInk,
-                                                        Offset(rightEyeC.x - r - 2f * u, rightEyeC.y - r + inY),
-                                                        Offset(rightEyeC.x + r + 3f * u, rightEyeC.y - r + outY),
-                                                        strokeWidth = lidStrokeW * 0.8f, cap = StrokeCap.Round,
-                                                    )
-                                                }
                                                 if (appearance.hasGlasses) {
                                                     art.drawGlasses(drawContext.canvas.nativeCanvas)
-                                                }
-                                                if (propReact == LumiStageReaction.Sad && propAlpha > 0.02f) {
-                                                    val re = physics.reactionElapsed
-                                                    drawTeardrop(scratchPath, leftEyeC.x - 16f * u, leftEyeC.y + eyeR + 5f * u, re, 0f, u, VeraTokens.LumiGloomBlue, propAlpha)
-                                                    drawTeardrop(scratchPath, rightEyeC.x + 16f * u, rightEyeC.y + eyeR + 5f * u, re, 0.55f, u, VeraTokens.LumiGloomBlue, propAlpha)
                                                 }
                                             }
                                         }

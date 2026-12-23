@@ -535,7 +535,6 @@ fun VeraLumiFlareStage(
 
         // Flare effects, Lumi and the landing star share the same drawing surface.
         key(appearance) {
-            val bodyPreset = appearance.body
             val flamePreset = appearance.flame
             val isDefaultAmber = flamePreset.id == LumiCatalog.DEFAULT_FLAME
             Spacer(
@@ -567,11 +566,6 @@ fun VeraLumiFlareStage(
                         domeHitBounds[1] = baseY - domeH
                         domeHitBounds[2] = domeW * 0.5f
                         domeHitBounds[3] = domeH
-
-                    val eyeR = art.eyeRadius
-                    val leftEyeC = Offset(cx - art.eyeOffset, art.eyeY)
-                    val rightEyeC = Offset(cx + art.eyeOffset, art.eyeY)
-                    val moodFace = LumiMoodFace(art, cx, u)
 
                     // 6 settled wavy side rays (rippling softly outward like warm light waves)
                     val rTop = 118f * u
@@ -1078,26 +1072,21 @@ fun VeraLumiFlareStage(
                                     }
                                     val faceDx = physics.faceX * 14f * u * live
                                     val faceDy = lerpF((5f * LumiFlarePose.gaze(t) + pose.faceY) * art.unit,
-                                        (physics.faceY * 12.5f - 3.5f) * u, live)
+                                        (physics.faceY * 12.5f * (1f - physics.mood.sad.lift) - 3.5f * physics.mood.height) * u +
+                                            physics.mood.drop * art.unit, live)
 
                                     art.drawFlareBody(drawContext.canvas.nativeCanvas, pose, calm, faceDy / art.unit, totalSX, totalSY)
                                     translate(left = faceDx, top = appearance.faceOffsetY(faceDy, art.unit)) {
-                                        val moody = react == LumiStageReaction.Irritated || react == LumiStageReaction.Sad
                                         if (!useInteractiveMood) {
                                             art.drawFlareFace(drawContext.canvas.nativeCanvas, pose)
-                                        } else if (moody) {
-                                            moodFace.draw(this, react == LumiStageReaction.Sad, physics.blinkClose, bodyPreset.eyeInk)
                                         } else {
-                                            art.drawFace(drawContext.canvas.nativeCanvas, physics.blinkClose, react == LumiStageReaction.Happy)
+                                            art.drawFace(
+                                                drawContext.canvas.nativeCanvas, physics.blinkClose, react == LumiStageReaction.Happy,
+                                                mood = physics.mood,
+                                            )
                                         }
                                         if (appearance.hasGlasses) {
                                             art.drawGlasses(drawContext.canvas.nativeCanvas)
-                                        }
-
-                                        if (useInteractiveMood && propReact == LumiStageReaction.Sad && propAlpha > 0.02f) {
-                                            val re = physics.reactionElapsed
-                                            drawTeardrop(scratchPath, leftEyeC.x - 16f * u, leftEyeC.y + eyeR + 5f * u, re, 0f, u, VeraTokens.LumiGloomBlue, propAlpha)
-                                            drawTeardrop(scratchPath, rightEyeC.x + 16f * u, rightEyeC.y + eyeR + 5f * u, re, 0.55f, u, VeraTokens.LumiGloomBlue, propAlpha)
                                         }
                                     }
 
