@@ -9,6 +9,15 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Development (nothing changes in the apps):** `tools/phone-check.py` checks many titles on the phone emulator in one
   app start, Kotlin gets 4 GB when building, and the security tests run on Windows.
 
+## 2.38.628
+
+- **Subtitles no longer keep a cast from starting (Android phone and tablet):** A Cast device refuses a video with
+  subtitles attached when the video's host doesn't allow it (no CORS headers). Vera now sends subtitles only when one is
+  on, and tries once more without them if the video doesn't start (`CastLoadSpec.lean`). A load the device refuses
+  outright now ends the cast with a message instead of leaving Vera waiting, and failed casts are in the problem log.
+- **Cast controls (Android phone and tablet):** Google's controls open once the TV has the video and close when the cast
+  is over, a lost connection included.
+
 ## 2.38.627
 
 - **Casting no longer crashes (Android phone and tablet):** Vera closed as soon as it connected to a Chromecast or
