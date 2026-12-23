@@ -1856,13 +1856,24 @@ class Stremio(
     // Account and viewers
 
     /** Signs in; null when it worked, else what went wrong */
-    suspend fun signIn(email: String, password: String): String? {
-        ask("signIn", JSONObject().put("email", email).put("password", password))
+    suspend fun signIn(email: String, password: String): String? =
+        authenticate(JSONObject().put("email", email).put("password", password), refused = "That email and password didn't work.")
+
+    /** Signs in with what link.stremio.com gave for a code a phone said yes to (TV) */
+    suspend fun signInWithToken(token: String): String? =
+        authenticate(JSONObject().put("token", token), refused = "Vera couldn't sign in with that code. Try again.")
+
+    private suspend fun authenticate(who: JSONObject, refused: String): String? {
+        ask("signIn", who)
         val answer = withTimeoutOrNull(20_000) {
-            engine.events.filter { it.first == "UserAuthenticated" || it.first == "Error" }.first()
+            // (an error of something else, such as the addons' update, says nothing about this sign-in)
+            engine.events.filter { (name, about) ->
+                name == "UserAuthenticated" ||
+                    name == "Error" && (about?.optJSONObject("source")?.text("event") ?: "UserAuthenticated") == "UserAuthenticated"
+            }.first()
         } ?: return "Vera couldn't connect. Check your connection and try again."
         if (answer.first == "UserAuthenticated") return null
-        return answer.second?.optJSONObject("error")?.text("message") ?: "That email and password didn't work."
+        return answer.second?.optJSONObject("error")?.text("message") ?: refused
     }
 
     fun signOut() = scope.launch {

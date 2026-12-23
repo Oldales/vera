@@ -43,7 +43,7 @@ test("Android phone UI uses VeraTokens.OnAccent / onColour on all Dx.Accent text
   const picker = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/StreamPicker.kt");
   const dl = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/DownloadUi.kt");
   const controls = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/PhoneControls.kt");
-  const who = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraProfileAvatars.kt");
+  const who = read("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraProfileAvatars.kt");
 
   assert.match(theme, /onPrimary = VeraTokens\.OnAccent/);
   assert.match(look, /fun onColour\(c: Color\): Color = if \(c\.luminance\(\) > 0\.179f\) Color\.Black else Color\.White/);

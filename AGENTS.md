@@ -42,6 +42,11 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
 - **Native TV screens** are behind `BuildConfig.NATIVE_TV`: on in Vera TV Beta, off in released TV apps, and
   `-PveraNativeTv=true|false` sets it for a local TV build. With it on, the TV app draws `src/tv/.../tvui/` over a
   hidden page and bundles the `mobile` target, engine included. With it off, it is the web TV app (`vera/tv2`) as before.
+- **The remote on native TV screens** (`tvui/focus/`): the ring is `TvHost`'s own state, not Compose's focus. A page is a
+  `TvPlace` of `TvCluster`s of `TvTarget`s, each with an id; no `Modifier.focusable`, `clickable` or `FocusRequester`.
+  `TvNav` (pages, layers, what Back does) and `TvFocusRules` (where an arrow goes) are pure, proved in `TvNavSpec.lean`
+  and tested in `src/testTv`. Ids are also resource ids, so a device test reads which control has the ring. Sizes come
+  from the 1920×1080 mockup: `68.px`, `24.tx` inside `TvCanvas`.
 - Code that `dxbi-tv.js` runs is shared by phone and TV: gate it `!== "desktop"`, never `=== "mobile"`. A name one
   target block uses from another must be in both blocks' destructured `const { … }` and fallback objects
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
@@ -86,7 +91,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `TvNavSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety

@@ -7,10 +7,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -70,6 +73,7 @@ fun LumiCompanion(
     interactive: Boolean = true,
     @Suppress("UNUSED_PARAMETER") gazeOverride: Offset? = null,
     depth: LumiDepth = LumiDepth.Page,
+    greet: Int = 0,
 ) {
     LumiMark(
         size = size,
@@ -80,6 +84,7 @@ fun LumiCompanion(
         interactive = interactive,
         modifier = modifier,
         depth = depth,
+        greet = greet,
     )
 }
 
@@ -102,12 +107,17 @@ fun LumiMark(
     still: Boolean = false,
     /** On [LumiDepth.Frame] (Home's header) its star stays in its place while another Lumi shows */
     depth: LumiDepth = LumiDepth.Page,
+    /** It hops each time this changes (not for its first value) */
+    greet: Int = 0,
+    /** What it's on is closing: the Lumi before it comes back now, while this one fades with the rest */
+    leaving: Boolean = false,
 ) {
     val calm = VeraCalm.current() || still
     val view = LocalView.current
     val look = VeraLook.lumiAppearance.value
     // One Lumi on the screen: this one leaves while a newer one shows (LumiOnScreen.kt).
     val spot = rememberLumiSpot(depth)
+    if (leaving) SideEffect { LumiLineup.app.leave(spot) }
     val presence = rememberLumiPresence(spot)
     val starStays by rememberUpdatedState(depth == LumiDepth.Frame)
     val physics = remember(mood, calm, look) { LumiMarkPhysics(mood, look) }
@@ -115,6 +125,15 @@ fun LumiMark(
     val allowTouch by rememberUpdatedState(interactive && !calm)
     // Wakes the sleeping frame loop on a touch.
     val wake = remember { Channel<Unit>(Channel.CONFLATED) }
+
+    var greeted by remember { mutableIntStateOf(greet) }
+    LaunchedEffect(greet) {
+        if (greet == greeted) return@LaunchedEffect
+        greeted = greet
+        if (calm) return@LaunchedEffect
+        physics.hop()
+        wake.trySend(Unit)
+    }
 
     LaunchedEffect(physics, presence) {
         if (calm) {
@@ -232,7 +251,7 @@ fun LumiMark(
     Spacer(
         modifier
             .size(size)
-            .lumiSpot(spot)
+            .then(if (leaving) Modifier else Modifier.lumiSpot(spot))
             .clearAndSetSemantics {}
             .then(touchMod)
             .graphicsLayer()

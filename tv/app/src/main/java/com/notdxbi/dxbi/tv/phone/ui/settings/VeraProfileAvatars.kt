@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,11 +33,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -189,8 +192,15 @@ internal fun VeraRoundPicture(name: String, colour: String?, icon: String?, imag
 
 /** A profile's picture: a character, illustration or photo over their colour and first letter (which shows while it loads, or if it can't) */
 @Composable
-internal fun Avatar(name: String, colour: String?, icon: String?, image: String?, size: Dp) {
-    val shape = RoundedCornerShape(VeraRadius.avatar(size))
+internal fun Avatar(
+    name: String,
+    colour: String?,
+    icon: String?,
+    image: String?,
+    size: Dp,
+    shape: Shape = RoundedCornerShape(VeraRadius.avatar(size)),
+    letter: TextStyle = TextStyle(fontWeight = FontWeight.Black, fontSize = (size.value * 0.45f).sp),
+) {
     // (a picture still loading shows the colour alone; the initial only without one, or when it fails)
     var failed by remember(image) { mutableStateOf(false) }
     // (a picture loading sits on a dark tile, not their colour: Stremio's avatars are big pictures, and the
@@ -199,7 +209,7 @@ internal fun Avatar(name: String, colour: String?, icon: String?, image: String?
     val bg = if (loading) VeraTokens.Placeholder else hex(colour) ?: Dx.Accent
     Box(Modifier.size(size).clip(shape).background(bg), contentAlignment = Alignment.Center) {
         if (icon != null && image == null) Text(icon, fontSize = (size.value * 0.55f).sp)
-        else if (image == null || failed) Text(name.take(1).uppercase(), color = VeraTokens.onColour(bg), fontWeight = FontWeight.Black, fontSize = (size.value * 0.45f).sp)
+        else if (image == null || failed) Text(name.take(1).uppercase(), color = VeraTokens.onColour(bg), style = LocalTextStyle.current.merge(letter))
         when {
             image == null -> {}
             image.startsWith("data:image/") -> {

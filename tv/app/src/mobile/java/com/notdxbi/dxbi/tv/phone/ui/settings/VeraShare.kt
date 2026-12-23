@@ -122,6 +122,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraDialog
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraQrCode
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSwitch
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
@@ -680,7 +681,7 @@ private fun VeraShareCodeScreenUnlocked(stremio: Stremio, onBack: () -> Unit) {
                     if (stage != "used") {
                         Spacer(Modifier.height(VeraSpace.lg))
                         Box(Modifier.alpha(if (stage == "ended") 0.15f else 1f).clip(RoundedCornerShape(VeraRadius.Control)).background(Color.White).padding(VeraSpace.md)) {
-                            QrCode("vera-share:$c", Modifier.size(156.dp))
+                            VeraQrCode("vera-share:$c", Modifier.size(156.dp))
                         }
                         Row(Modifier.padding(top = VeraSpace.lg), verticalAlignment = Alignment.CenterVertically) {
                             Icon(VeraShareParts.Schedule, contentDescription = null, tint = Dx.Muted, modifier = Modifier.size(18.dp))
@@ -723,23 +724,6 @@ private fun VeraShareCodeScreenUnlocked(stremio: Stremio, onBack: () -> Unit) {
                         ?: "Vera couldn't confirm the cancellation. Try again.")
                 }
             }) { Text("Cancel code", color = Dx.Text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold) }
-        }
-    }
-}
-
-/** A QR code, drawn square by square (ZXing's encoder) */
-@Composable
-private fun QrCode(text: String, modifier: Modifier) {
-    val matrix = remember(text) {
-        runCatching {
-            com.google.zxing.qrcode.QRCodeWriter().encode(text, com.google.zxing.BarcodeFormat.QR_CODE, 0, 0, mapOf(com.google.zxing.EncodeHintType.MARGIN to 0))
-        }.getOrNull()
-    }
-    Canvas(modifier.semantics { contentDescription = "QR code to scan" }) {
-        val m = matrix ?: return@Canvas
-        val cell = size.width / m.width
-        for (y in 0 until m.height) for (x in 0 until m.width) if (m.get(x, y)) {
-            drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))
         }
     }
 }
