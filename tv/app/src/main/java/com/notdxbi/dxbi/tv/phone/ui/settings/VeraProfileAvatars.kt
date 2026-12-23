@@ -99,7 +99,47 @@ internal fun hex(c: String?): Color? = c?.let { runCatching { Color(android.grap
 internal object VeraPics {
     private const val DIR = "vera-pics"
     private const val MOST = 300
+    internal const val MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
     private val mem = java.util.concurrent.ConcurrentHashMap<String, java.io.File>()
+
+    internal fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int = MAX_DOWNLOAD_BYTES): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    internal fun evict(url: String, w: Int, h: Int) {
+        mem.remove(key(url, w, h))
+    }
+
+    internal fun clearMemForTest() {
+        mem.clear()
+    }
+
+    internal fun rememberForTest(url: String, w: Int, h: Int, file: java.io.File) {
+        mem[key(url, w, h)] = file
+    }
+
+    internal fun prune(dir: java.io.File?, keepCount: Int = MOST) {
+        val deleted = dir?.listFiles()
+            ?.filter { it.name.endsWith(".jpg") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.drop(keepCount)
+            ?.onEach { it.delete() }
+            ?.mapTo(HashSet()) { it.path }
+            .orEmpty()
+        if (deleted.isNotEmpty()) {
+            mem.entries.removeIf { it.value.path in deleted }
+        }
+    }
 
     private fun key(url: String, w: Int, h: Int) = "$url|$w|$h"
 
@@ -117,9 +157,13 @@ internal object VeraPics {
 
     /** Looks up a cached copy or fetches & downscales one, off the main thread */
     suspend fun findOrKeep(context: Context, url: String, w: Int, h: Int): java.io.File? = withContext(Dispatchers.IO) {
-        mem[key(url, w, h)]?.let { return@withContext it }
+        val k = key(url, w, h)
+        mem[k]?.let { cached ->
+            if (cached.isFile && cached.length() > 0L) return@withContext cached
+            mem.remove(k, cached)
+        }
         local(context, url, w, h)?.let { return@withContext it }
-        keep(context, url, w, h)?.also { mem[key(url, w, h)] = it }
+        keep(context, url, w, h)?.also { mem[k] = it }
     }
 
     private val http by lazy {
@@ -135,7 +179,9 @@ internal object VeraPics {
         if (!url.startsWith("https://")) return@withContext null
         runCatching {
             val bytes = http.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r ->
-                if (r.isSuccessful) r.body?.bytes() else null
+                val body = if (r.isSuccessful) r.body else null
+                val len = body?.contentLength() ?: -1L
+                if (body != null && len <= MAX_DOWNLOAD_BYTES.toLong()) readBoundedBytes(body.byteStream()) else null
             } ?: return@runCatching null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -156,7 +202,7 @@ internal object VeraPics {
             tmp.outputStream().use { flat.compress(Bitmap.CompressFormat.JPEG, 85, it) }
             if (!tmp.renameTo(out)) { tmp.delete(); return@runCatching null }
             mem[key(url, w, h)] = out
-            out.parentFile?.listFiles()?.filter { it.name.endsWith(".jpg") }?.sortedByDescending { it.lastModified() }?.drop(MOST)?.forEach { it.delete() }
+            prune(out.parentFile)
             out
         }.getOrNull()
     }
@@ -237,7 +283,10 @@ internal fun Avatar(
                 val px = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
                 val picture = rememberPicture(image, px, px)
                 val request = remember(picture, px) { coil3.request.ImageRequest.Builder(context).data(picture).size(px, px).build() }
-                coil3.compose.AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize(), onError = { failed = true })
+                coil3.compose.AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize(), onError = {
+                    if (picture is java.io.File) VeraPics.evict(image, px, px)
+                    failed = true
+                })
             }
         }
     }

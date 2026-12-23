@@ -1117,6 +1117,8 @@ object Updates {
     }
 
     internal fun openInstallPermissionSettings(activity: MainActivity) {
+        // (Android 7 has one switch for every app, and the installer asks for it itself)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val release = offeredRelease ?: return
         pendingInstall = {
             Phone.reopenUpdate()

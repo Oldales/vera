@@ -34,7 +34,7 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   run `node vera/sync-modules.mjs`. It copies the modules into `dxbi.plugin.js`,
   `tools/profile-sync/{worker.js,schema.sql}`, `tv/app/src/main/assets/dxbi-tv.js` and
   `tv/app/src/main/assets/dxbi-engine.js`. `--check` verifies without writing.
-- After editing `dxbi.theme.css` or `vera/tv2/*.css`, run `node tools/bundle-theme.mjs`.
+- After editing `dxbi.theme.css`, run `node tools/bundle-theme.mjs` (`vera/tv2/*.css` is synced by `node vera/sync-modules.mjs`).
 - `node vera/build-bundles.mjs` builds the `mobile`, `tv` and `desktop` targets (`__VERA_TARGET__` is folded away).
   `mobile` leaves out `tv-shell.js`. `desktop` also emits `dxbi-desktop.js`, loaded before Stremio's scripts by
   `app/src/preload/index.ts`. Each target also gets `whats-new.md`, its part of `vera/notes/<version>.md`, for the
@@ -91,7 +91,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `TvNavSpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `TvNavSpec`, `CastRelaySpec`, `PageHistorySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -115,6 +115,12 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.
+  Sound a TV may stay silent for goes through the phone: `CastRelay.kt` serves the video as HLS on the Wi-Fi, its picture
+  repacked (`CastFmp4.kt`) and its sound made AAC (`CastRelayStream.kt`, cuts and fallbacks in `CastRelayPlan.kt` and
+  `CastLoad.kt`; `CastRelaySpec.lean`, `CastLoadSpec.lean`). A TV reports no error for sound it can't decode, so check a
+  change on a TV or in Google's receiver page (`webkitAudioDecodedByteCount` stays 0 when it's silent).
+- **Stremio's page changes late:** its router pushes and replaces pages through view transitions, whose callbacks run
+  frames later. `vera/bridge/page-history.js` drops one that comes after a newer page (`PageHistorySpec.lean`).
 - **`MainActivity`** is `singleTop`. External links route through `VeraLink.kt` (`CLEAR_TOP | SINGLE_TOP`); a direct
   VIEW filter can open a second copy.
 - **Icons:** Search Mood and Genre icon art lives in `tools/icons/vera-icons.js`. Run `python3 tools/icons/icons2kt.py`

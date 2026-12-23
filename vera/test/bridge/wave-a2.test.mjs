@@ -126,6 +126,7 @@ describe("Wave A2: P2-7 viewerProgress.observe handles Unload without args", () 
       Date, Math, Number, Object, Array,
       viewers: { current: () => ({ id: "v1" }), key: (k) => k },
       store: { get: () => ({}), set: (k, v) => saved.push([k, v]) },
+      cloudSync: { time: (was = 0) => Math.max(Date.now(), was + 1) },
     });
     vp.observe({ action: "Load", args: { model: "Player", args: { metaRequest: { path: { id: "tt1" } }, streamRequest: { path: { id: "tt1:1:1" } } } } });
     assert.equal(vp.playing.id, "tt1");
@@ -560,7 +561,7 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
     assert.equal(ms.url({ transportUrl: "https://addon.test/STREMIO/V1/manifest.json" }, "stream", "series", "tt1:1:2"), "https://addon.test/STREMIO/V1/stream/series/tt1%3A1%3A2.json");
   });
 
-  function runVeraNext({ addons, contentSettings = null, nextVideo = { id: "tt1:1:2" }, metaItem = null }) {
+  function runVeraNext({ addons, contentSettings = null, nextVideo = { id: "tt1:1:2" }, metaItem = null, server = null, streams = null }) {
     const fetchedUrls = [];
     const prefetched = [];
     const addonServes = vm.runInNewContext(
@@ -603,13 +604,14 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
         getState: async (k) => ({
           player,
           ctx: { profile: { addons }, contentSettings },
-          streaming_server: null,
+          streaming_server: server,
         })[k],
       }),
+      streamingServerUrl: () => "http://127.0.0.1:11470",
       window: { core: { encodeStream: async (st) => `ENC(${st.url})` } },
       fetch: async (url) => {
         fetchedUrls.push(url);
-        return { ok: true, json: async () => ({ streams: [{ name: "1080p", url: `${url}#stream` }] }) };
+        return { ok: true, json: async () => ({ streams: streams || [{ name: "1080p", url: `${url}#stream` }] }) };
       },
       URL, encodeURIComponent, AbortSignal: { timeout: () => undefined }, Date, Set, Map, Array, Object, String, Number, Promise, JSON, Math, setTimeout, clearTimeout,
     };
@@ -654,6 +656,19 @@ describe("Wave A2: P4-3 metadataSource.url, contentSettings & embedded meta_stre
       "https://second.test/stream/series/tt1%3A1%3A2.json?k=2",
     ]);
     assert.ok(veraNext.ready.hash.includes(encodeURIComponent("https://first.test/manifest.json?k=1")), "position 1 wins tie even when responding slower");
+  });
+
+  test("a torrent is warmed on the streaming server only by a real info hash, never by a path an addon sends as one", async () => {
+    const addons = [{ transportUrl: "https://a.test/manifest.json", manifest: { name: "A", resources: ["stream"], types: ["series"] } }];
+    const server = { settings: { type: "Ready" } };
+    const warmed = async (infoHash) => {
+      const { veraNext, fetchedUrls } = runVeraNext({ addons, server, streams: [{ name: "1080p", infoHash }] });
+      await veraNext.prepare("#/player/cur");
+      return fetchedUrls.filter((u) => String(u).startsWith("http://127.0.0.1:11470"));
+    };
+    const hash = "ABCDEF0123456789abcdef0123456789abcdef01";
+    assert.deepEqual(await warmed(hash), [`http://127.0.0.1:11470/${hash.toLowerCase()}/create`]);
+    for (const bad of ["../settings?", "abc", `${hash}/../settings`]) assert.deepEqual(await warmed(bad), [], bad);
   });
 
   test("prefetch.run honors embedded stream shadowing and yt_id: without querying external addons", async () => {

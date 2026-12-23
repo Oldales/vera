@@ -40,6 +40,36 @@ import {
 export { assembleCatalogRecord, validateCatalogDb };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+export const IMDB_NOT_FOUND_TTL_MS = 14 * 86400000;
+
+export async function resolveCandidateTmdbId({
+  cache,
+  tmdbClient,
+  imdbId,
+  media,
+  nowMs,
+  canHydrate = true,
+  notFoundTtlMs = IMDB_NOT_FOUND_TTL_MS,
+}) {
+  const mapped = cache.getImdbMap(imdbId);
+  const notFoundExpired = !!(mapped && mapped.not_found && (nowMs - Number(mapped.checked_at || 0)) >= notFoundTtlMs);
+  if (mapped && !notFoundExpired) {
+    if (mapped.not_found) return { media, tmdbId: null, failed: false, lookedUp: false };
+    return { media: mapped.media || media, tmdbId: mapped.tmdb_id, failed: false, lookedUp: false };
+  }
+  if (!canHydrate) return { media, tmdbId: null, failed: false, lookedUp: false };
+  try {
+    const found = await tmdbClient.findByImdb(imdbId, media);
+    if (found) {
+      cache.putImdbMap(imdbId, found.media, found.tmdbId, 0, nowMs);
+      return { media: found.media, tmdbId: found.tmdbId, failed: false, lookedUp: true };
+    }
+    cache.putImdbMap(imdbId, media, null, 1, nowMs);
+    return { media, tmdbId: null, failed: false, lookedUp: true };
+  } catch {
+    return { media, tmdbId: null, failed: true, lookedUp: true };
+  }
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -47,6 +77,7 @@ function parseArgs(argv) {
     out: resolve(HERE, "out"),
     cache: null,
     prevHashes: null,
+    prevManifest: null,
     prevDb: null,
     fixtures: null,
     limit: 0,
@@ -56,6 +87,7 @@ function parseArgs(argv) {
     concurrency: 10,
     minValidTitles: 1,
     minRetainRatio: 0.85,
+    allowEmpty: false,
     allowDeletes: null,
     // D1 rows-written budget per run (null = 80k with prior hashes, unlimited for a first seed).
     maxD1Writes: null,
@@ -70,6 +102,7 @@ function parseArgs(argv) {
     else if (k === "out") opts.out = resolve(v);
     else if (k === "cache") opts.cache = resolve(v);
     else if (k === "prev-hashes") opts.prevHashes = resolve(v);
+    else if (k === "prev-manifest") opts.prevManifest = resolve(v);
     else if (k === "prev-db") opts.prevDb = resolve(v);
     else if (k === "fixtures") opts.fixtures = resolve(v);
     else if (k === "limit") opts.limit = Math.max(0, Number(v) || 0);
@@ -79,6 +112,7 @@ function parseArgs(argv) {
     else if (k === "concurrency") opts.concurrency = Math.max(1, Math.min(20, Number(v) || 10));
     else if (k === "min-valid-titles") opts.minValidTitles = Math.max(0, Number(v) || 0);
     else if (k === "max-d1-writes") opts.maxD1Writes = Math.max(1000, Number(v) || 80000);
+    else if (k === "allow-empty") opts.allowEmpty = v !== "false";
     else if (k === "min-retain-ratio") opts.minRetainRatio = Math.max(0, Math.min(1, Number(v) || 0.85));
   }
   return opts;
@@ -88,7 +122,7 @@ async function loadFixtureSources(opts, cache) {
   const fx = opts.fixtures;
   let imdbTitles = new Map();
   let episodeCurvesByImdb = new Map();
-  let animeRollups = { byTmdb: new Map(), byImdb: new Map() };
+  let animeRollups = { byTmdb: new Map(), byImdb: new Map(), byMediaImdb: new Map() };
   let tvmaze = { byImdb: new Map(), byTvdb: new Map() };
   let wikidata = { awardsByImdb: new Map(), sourceByImdb: new Map() };
   const tmdbItems = [];
@@ -137,7 +171,7 @@ async function loadLiveSources(opts, cache, nowMs) {
 
   let imdbTitles = new Map();
   let episodeCurvesByImdb = new Map();
-  let animeRollups = { byTmdb: new Map(), byImdb: new Map() };
+  let animeRollups = { byTmdb: new Map(), byImdb: new Map(), byMediaImdb: new Map() };
   let tvmaze = { byImdb: new Map(), byTvdb: new Map() };
   let wikidata = { awardsByImdb: new Map(), sourceByImdb: new Map() };
   const tmdbItems = [];
@@ -200,7 +234,9 @@ async function loadLiveSources(opts, cache, nowMs) {
     pushCand(a.media, a.imdbId, a.tmdbId, (a.alV || 0) * 4);
   }
   for (const t of imdbTitles.values()) {
-    const alHit = animeRollups.byImdb.get(t.imdbId);
+    const alHit = animeRollups.byMediaImdb
+      ? animeRollups.byMediaImdb.get(`${t.media}:${t.imdbId}`)
+      : null;
     pushCand(t.media, t.imdbId, alHit ? alHit.tmdbId : null, t.imdbV || 0);
   }
   candidates.sort((a, b) => b.priorityVotes - a.priorityVotes);
@@ -223,32 +259,18 @@ async function loadLiveSources(opts, cache, nowMs) {
       let media = c.media;
       let tmdbId = c.tmdbId;
       if (!tmdbId && c.imdbId) {
-        const mapped = cache.getImdbMap(c.imdbId);
-        if (mapped) {
-          if (mapped.not_found) { processedCount++; continue; }
-          media = mapped.media || media;
-          tmdbId = mapped.tmdb_id;
-        } else if (hydratedCount < maxHydrate) {
-          try {
-            const found = await tmdbClient.findByImdb(c.imdbId, media);
-            if (found) {
-              media = found.media;
-              tmdbId = found.tmdbId;
-              cache.putImdbMap(c.imdbId, media, tmdbId, 0, nowMs);
-            } else {
-              cache.putImdbMap(c.imdbId, media, null, 1, nowMs);
-              processedCount++;
-              continue;
-            }
-          } catch {
-            hydrateFailures++;
-            processedCount++;
-            continue;
-          }
-        } else {
-          processedCount++;
-          continue;
-        }
+        const resolved = await resolveCandidateTmdbId({
+          cache,
+          tmdbClient,
+          imdbId: c.imdbId,
+          media,
+          nowMs,
+          canHydrate: hydratedCount < maxHydrate,
+        });
+        if (resolved.failed) hydrateFailures++;
+        if (!resolved.tmdbId) { processedCount++; continue; }
+        media = resolved.media;
+        tmdbId = resolved.tmdbId;
       }
       if (!tmdbId) { processedCount++; continue; }
 
@@ -467,7 +489,7 @@ export async function runCatalogBuild(rawOpts = {}) {
       const prevRelations = isPartialBuild && prevRelsStmt ? prevRelsStmt.all(pk) : null;
       const imdb = norm.imdbId ? imdbTitles.get(norm.imdbId) : null;
       const anime = animeRollups.byTmdb.get(`${norm.media}:${norm.tmdbId}`)
-        || (norm.imdbId ? animeRollups.byImdb.get(norm.imdbId) : null);
+        || (norm.imdbId && animeRollups.byMediaImdb ? animeRollups.byMediaImdb.get(`${norm.media}:${norm.imdbId}`) : null);
       const tvm = (norm.imdbId ? tvmaze.byImdb.get(norm.imdbId) : null)
         || (norm.tvdbId ? tvmaze.byTvdb.get(norm.tvdbId) : null);
       const lookupImdb = norm.imdbId || (imdb && imdb.imdbId) || (anime && anime.imdbId) || null;

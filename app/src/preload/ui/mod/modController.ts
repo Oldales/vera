@@ -12,7 +12,14 @@ import PluginSettingSchema from "../../../interfaces/PluginSettingSchema";
 
 const logger = getLogger("ModController");
 
+/** The plugin each switch was made for: its "name" can be changed by any script on the page */
+const toggleNames = new WeakMap<Element, string>();
+
 export const modController = {
+    rememberToggle: (toggle: Element, pluginName: string): void => {
+        toggleNames.set(toggle, pluginName);
+    },
+
     loadPlugin: async (pluginName: string): Promise<void> => {
         if (document.getElementById(pluginName)) return;
 
@@ -69,8 +76,8 @@ export const modController = {
         logger.info(`Plugin ${pluginName} unloaded!`);
     },
 
-    removeModUI: (fileName: string, type: "plugin" | "theme"): void => {
-        void modClient.deleteModFile(fileName, type);
+    removeModUI: async (fileName: string, type: "plugin" | "theme"): Promise<void> => {
+        await modClient.deleteModFile(fileName, type);
 
         if (type === "plugin") {
             let enabledPlugins = JSON.parse(localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS) || "[]");
@@ -95,13 +102,14 @@ export const modController = {
             // Use event delegation because plugin rows are populated asynchronously via IPC
             // (and may be re-added after an in-place plugin update).
             el.addEventListener("click", (e) => {
+                if (!e.isTrusted) return;
                 const target = e.target as HTMLElement | null;
                 const toggle = target?.closest?.(".plugin") as HTMLElement | null;
                 if (!toggle || (typeof el.contains === "function" && !el.contains(toggle))) return;
 
-                toggle.classList.toggle(CLASSES.CHECKED);
-                const pluginName = toggle.getAttribute("name");
+                const pluginName = toggleNames.get(toggle);
                 if (!pluginName) return;
+                toggle.classList.toggle(CLASSES.CHECKED);
 
                 if (toggle.classList.contains(CLASSES.CHECKED)) {
                     void modController.loadPlugin(pluginName);
@@ -244,7 +252,8 @@ export const modController = {
             if (!updateButton) return;
 
             updateButton.style.display = "flex";
-            updateButton.addEventListener("click", async () => {
+            updateButton.addEventListener("click", async (event) => {
+                if (!event.isTrusted) return;
                 
                 // Warn about non-registry updates for plugins
                 if (type === "plugin" && updateData.registryVersion !== updateData.newMetaData!.version) {

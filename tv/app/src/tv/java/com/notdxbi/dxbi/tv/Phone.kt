@@ -143,6 +143,7 @@ object Phone {
     fun reportSavedPlayback(activity: MainActivity, json: String) = false
     @UnstableApi
     fun player(host: PlayerHost, stream: JSONObject): PlayerHooks? = TvPlayerHooks(host, stream)
+    fun awaitElsewhere(activity: PlayerActivity, json: String) = Unit
     /** No native phone player here, so no native skip lookup: dxbi-tv.js asks the plugin for skip times */
     fun nativeSkips(context: Context) = false
     fun install(activity: MainActivity, apk: File, targetVersion: String? = null) = false

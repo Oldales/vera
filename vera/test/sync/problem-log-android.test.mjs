@@ -35,9 +35,10 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
     assert.ok(deadline >= 0 && deadline < load.indexOf("await core().dispatch"));
   });
 
+  // (Android 7 can't say whether the page's process crashed: didCrash() is Android 8's)
   test("installs before provider and activity startup and logs a renderer crash before recovery", () => {
     assert.match(read("main/AndroidManifest.xml"), /<application\s+android:name="\.VeraApplication"/);
-    assert.match(main("MainActivity.kt"), /onRenderProcessGone[^\n]+\n\s*if \(detail.didCrash\(\)\) VeraCrashLog.record\(this@MainActivity, "crash", "renderer"\)\s*Phone.pageGone\(\)\s*recoverFromCrash/);
+    assert.match(main("MainActivity.kt"), /onRenderProcessGone[^\n]+\n\s*val crashed = Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.O && detail\.didCrash\(\)\s*if \(crashed\) VeraCrashLog.record\(this@MainActivity, "crash", "renderer"\)\s*Phone.pageGone\(\)\s*recoverFromCrash/);
     const app = main("VeraApplication.kt");
     assert.match(app, /class VeraApplication : Application\(\)[\s\S]*override fun attachBaseContext[\s\S]*VeraCrashLog.install\(base\)/);
     const crash = main("diagnostics/VeraCrashLog.kt");

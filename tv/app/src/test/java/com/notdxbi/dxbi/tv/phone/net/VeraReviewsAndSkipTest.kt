@@ -528,6 +528,44 @@ class VeraReviewsAndSkipTest {
         }
     }
 
+    /** TMDB numbers films and series apart, and MyAnimeList has its own numbers: one saved answer per title. */
+    @Test
+    fun reviewsWithTheSameNumberOnAnotherSiteOrKindAreKeptApart() = runBlocking {
+        LocalHttpServer { _, path, _, _, _ ->
+            when {
+                path.startsWith("/mdb/") -> {
+                    val score = when {
+                        path.startsWith("/mdb/tmdb/movie/550") -> 81
+                        path.startsWith("/mdb/tmdb/show/550") -> 42
+                        path.startsWith("/mdb/mal/any/550") -> 63
+                        else -> 1
+                    }
+                    jsonResp("""{"ratings":[{"source":"tomatoes","value":$score,"votes":10}]}""")
+                }
+                path.startsWith("/sparql") -> jsonResp("""{"results":{"bindings":[]}}""")
+                else -> jsonResp("{}", 404)
+            }
+        }.use { srv ->
+            val client = VeraReviewsClient(
+                settings = { PluginSettings(reviews = true, mdblistKey = "k") },
+                diskCache = VeraDiskCache(tmp.newFolder("rev_same_number")),
+                kitsuToMal = { null },
+                tmdbReviews = { _, _, _ -> Triple(null, null, null) },
+                wikidataUrl = "http://127.0.0.1:${srv.port}/sparql",
+                mdblistBase = "http://127.0.0.1:${srv.port}/mdb",
+                wikipediaApiUrl = "http://127.0.0.1:${srv.port}/wiki",
+            )
+            suspend fun score(type: String, id: String) = client.reviews(type, id)!!.scores.first { it.source == "tomatoes" }.value
+            repeat(2) {
+                assertEquals("81%", score("movie", "tmdb:550"))
+                assertEquals("42%", score("series", "tmdb:550"))
+                assertEquals("63%", score("series", "mal:550"))
+                client.clearMemory()
+            }
+            assertEquals("the second round comes from disk", 3, srv.recorded.count { it.path.startsWith("/mdb/") })
+        }
+    }
+
     @Test
     fun reviewsRamCacheHitDedupsAndClearMemory() = runBlocking {
         val wdCalls = AtomicInteger(0)

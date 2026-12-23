@@ -257,8 +257,8 @@ test("reco: veraSearch's facade hands every recommendation call to its module, w
   }
   const desktop = run("desktop");
   for (const f of facade) {
-    if (f.mod === "veraMood") assert.equal(desktop.veraSearch[f.name], undefined, `${f.name} is not on the desktop`);
-    else assert.equal(typeof desktop.veraSearch[f.name], "function", f.name);
+    // (Moods too: Home and Search on the computer ask for them)
+    assert.equal(typeof desktop.veraSearch[f.name], "function", f.name);
   }
   // What stays in veraSearch is TMDB Discover/Search and the library: none of the moved members are its own.
   for (const moved of ["tasteSignalLists", "fetchTitleTags", "forYouRerank", "billboardCurating", "moodPools", "moreOf", "readForYouSignals", "BUILTIN_MOODS"]) {

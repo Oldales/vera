@@ -10,7 +10,7 @@ const SAFETY = [
 ];
 const NORMALIZE = [
   "veraAdultStreamText", "veraAdultTitleLookup", "veraItemAdultVerdict", "veraPlayerLinkRoute", "veraPlayerLinkStream",
-  "veraNamedPool", "veraPlayerLinkVerdict", "veraReadyMeta", "veraStreamAdultMarked", "veraStreamAdultVerdict", "veraStreamRowCheck",
+  "veraNamedPool", "veraPlayerLinkVerdict", "veraReadyMeta", "veraStreamAdultMarked", "veraStreamAdultVerdict", "veraStreamMatchesVideo", "veraStreamRowCheck",
 ];
 // (by name, so a checkout without one of them still loads: its harness then fails on the missing call, not on import)
 export const adultGlobals = Object.fromEntries([

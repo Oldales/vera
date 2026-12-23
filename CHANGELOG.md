@@ -12,10 +12,25 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   change to **Billboard rotation** at once (`BillboardTurnSpec.lean`).
 - **Problem log (nothing changes in the apps):** a title Vera's catalog doesn't have no longer counts as a failed
   request.
+- **Sound when casting, for every file (Android phone and tablet):** A video whose sound the TV may not play (Dolby, DTS,
+  TrueHD) is now cast through the phone, which leaves the picture as it is and turns the sound into stereo AAC on the way
+  (`CastRelay.kt`, `CastRelaySpec.lean`). It starts, skips and subtitles as before. The phone has to stay on the same
+  Wi-Fi, and says it's busy in a notification. A video that can't be served like this, or that the TV can't get from the
+  phone, is cast straight from its link as before (`CastLoadSpec.lean`), and Vera says its sound may not play.
+- **Playing the next episode keeps your place (Android phone and tablet), and the first press on Play works (TV):**
+  Stremio's page changes pages a moment late, and could put the title page back over a player that had just opened. The
+  next episode's place was then never saved, so the title went back to the start of the one before; on TV the first press
+  on Play could do nothing, and Back had to be pressed several times after watching. A page change that comes too late is
+  now dropped (`vera/bridge/page-history.js`, `PageHistorySpec.lean`).
 - **Lumi's angry and sad faces follow the character guide (Android phone and tablet):** poke Lumi on a loading
   screen and the lids now cut across the eyes, with the guide's small mouths, instead of the first set's eyebrow
   lines, and no tears. All three Lumi loading screens share them, and they ease in and out on the guide's times
   (`LumiMoodFace.kt`, `LumiMoodSpec.lean`).
+- **Lumi's happy face and blink follow the character guide too (Android phone and tablet):** on the loading screens the
+  happy eyes now ease shut and open instead of snapping, each mood turns straight into the next, and blinks close fast
+  and open slower. The hearts, anger mark, steam and gloom lines are gone: the face says it alone.
+  Touching Lumi during the Peek or Flare entrance no longer shifts the whole face in one frame.
+- **Triple-tap cheer:** Lumi comes down from it upright, without the tilt that could follow straight after.
 - **The first title page opens sooner (Android phone and tablet):** the first title opened from a poster or Search after
   starting Vera waited for Google Cast to start. Cast now starts once the page is up, mostly in the background, and its
   button fades in when it's ready: about 0.17 s from tap to page instead of 0.35 s on the test emulator

@@ -449,7 +449,10 @@ async function useServerJS() {
     }
 }
 
-app.on("before-quit", () => Downloads.flush());
+app.on("before-quit", () => {
+    Downloads.flush();
+    StreamingServer.stop();
+});
 
 app.on("window-all-closed", () => {
     logger.info("Closing app...");

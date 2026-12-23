@@ -206,6 +206,17 @@ describe("timings", () => {
     assert.equal(queue().length, 0);
   });
 
+  test("with sync off, the page's requests are still read (their service has no address)", () => {
+    let observed;
+    class PerformanceObserver {
+      static supportedEntryTypes = ["resource"];
+      constructor(fn) { observed = fn; }
+      observe() {}
+    }
+    client({ PerformanceObserver, SYNC_ENDPOINT: "" });
+    assert.doesNotThrow(() => observed({ getEntries: () => [{ entryType: "resource", startTime: 0, name: "https://addon.example/catalog/movie/top.json", duration: 40, initiatorType: "fetch", responseStatus: 200 }] }));
+  });
+
   test("the page's requests are kept by kind only, with the ones the server refused counted", () => {
     let observed;
     const types = [];

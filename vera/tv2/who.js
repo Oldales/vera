@@ -489,6 +489,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         ? `<button type="button" class="vera-tv2-who-mg" data-who-manage="1">${lockedHere ? "More options" : "Manage profiles"}</button>`
         : "";
 
+      if (typeof VERA_TV2.holdClearInside === "function") VERA_TV2.holdClearInside(el);
       el.innerHTML = `
         ${bg ? `<img class="vera-tv2-who-blur" src="${esc(bg)}" alt="" decoding="async" referrerpolicy="no-referrer">` : ""}
         <div class="vera-tv2-who-wm">VERA</div>
@@ -501,7 +502,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const id = tile.dataset.whoTile;
         VERA_TV2.holdBind(
           tile,
-          (node) => { manage.openEditWithPinCheck(id, node); },
+          (node, release) => { manage.openEditWithPinCheck(id, node, release); },
           (node) => {
             keyActivatedTile = node;
             setTimeout(() => { if (keyActivatedTile === node) keyActivatedTile = null; }, 0);
@@ -608,7 +609,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       unbindWindowKeys();
       inputs.clearActiveHandlers();
       if (VERA_TV2.hasModal()) VERA_TV2.closeAllModals();
-      if (el) el.remove();
+      if (el) {
+        if (typeof VERA_TV2.holdClearInside === "function") VERA_TV2.holdClearInside(el);
+        el.remove();
+      }
       el = null;
       if (typeof whoIsWatching !== "undefined" && whoIsWatching && whoIsWatching.el && whoIsWatching.el.classList && whoIsWatching.el.classList.contains("vera-tv2-who")) {
         whoIsWatching.el = null;

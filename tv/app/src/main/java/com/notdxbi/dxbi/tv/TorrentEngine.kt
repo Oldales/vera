@@ -68,8 +68,9 @@ object TorrentEngine {
         bytes != null && bytes.isNotEmpty() && bytes.size <= MAX_METADATA_BYTES
 
     internal fun isPathWithinRoot(candidate: File, root: File): Boolean {
-        val canonicalRoot = root.canonicalFile.toPath()
-        val canonicalCandidate = candidate.canonicalFile.toPath()
+        // (File.toPath isn't on Android 7: compared folder by folder with Kotlin's own startsWith)
+        val canonicalRoot = root.canonicalFile
+        val canonicalCandidate = candidate.canonicalFile
         return canonicalCandidate.startsWith(canonicalRoot) && canonicalCandidate != canonicalRoot
     }
 
@@ -221,7 +222,8 @@ object TorrentEngine {
 
     @Volatile private var active: Active? = null
     // (what's being opened: "<hash>/<file asked for>", so another episode of the same torrent is another opening)
-    @Volatile private var opening: String? = null
+    private val lookups = TorrentLookups()
+    private val opening: String? get() = lookups.current?.key
     @Volatile private var failure: String? = null
 
     /** Set up once: the download folder (emptied) and the session */
@@ -256,68 +258,69 @@ object TorrentEngine {
         val token = "$hash/$file"
         val current = active
         // (another episode of the torrent playing is another file: it opens afresh)
-        if (current == null || current.hash != hash || (file >= 0 && current.file != file) || (opening != null && opening != token)) {
+        // (asked for again while its details are still on their way: that lookup goes on)
+        val onItsWay = current == null && opening == token && failure == null
+        if (!onItsWay && (current == null || current.hash != hash || (file >= 0 && current.file != file) || (opening != null && opening != token))) {
             close()
-            opening = token
-            failure = null
-            worker.execute { start(hash, file, trackers, nameHint, token) }
+            synchronized(pieceLock) { failure = null }
+            lookups.open(token) { start(hash, file, trackers, nameHint, it) }
         }
         return "http://127.0.0.1:${server!!.listeningPort}/t/$urlToken/$token"
     }
 
     // (under the torrent's lock: a download of the same torrent starting at the same time shares its handle)
-    private fun start(hash: String, fileIdx: Int, trackers: List<String>, nameHint: String, token: String) = synchronized(lockOf(hash)) {
-        startLocked(hash, fileIdx, trackers, nameHint, token)
+    private fun start(hash: String, fileIdx: Int, trackers: List<String>, nameHint: String, me: TorrentLookups.Opening) = synchronized(lockOf(hash)) {
+        startLocked(hash, fileIdx, trackers, nameHint, me)
     }
 
-    private fun startLocked(hash: String, fileIdx: Int, trackers: List<String>, nameHint: String, token: String) {
+    /** Why [me] can't play; one that was cancelled or replaced says nothing about the one opening now */
+    private fun fail(me: TorrentLookups.Opening, why: String) = synchronized(pieceLock) {
+        if (lookups.isCurrent(me)) failure = why
+        pieceLock.notifyAll()
+    }
+
+    /** [a] plays now, unless [me] was closed or replaced meanwhile */
+    private fun play(me: TorrentLookups.Opening, a: Active): Boolean = synchronized(pieceLock) {
+        if (!lookups.isCurrent(me)) return false
+        active = a
+        pieceLock.notifyAll()
+        true
+    }
+
+    private fun startLocked(hash: String, fileIdx: Int, trackers: List<String>, nameHint: String, me: TorrentLookups.Opening) {
         val s = session ?: return
-        if (opening != token) return
-        // being downloaded already (this file or another of the torrent's): played from that copy, which
-        // stays when playback stops
-        keptOf(hash).firstOrNull()?.let { k ->
-            val files = k.info.files()
-            val pick = if (fileIdx in 0 until files.numFiles()) fileIdx else chooseFile(k.info, nameHint)
-            resumeHash(hash, k.handle)
-            if (opening == token) {
-                active = keptOf(hash).firstOrNull { it.file == pick } ?: Active(hash, k.handle, k.info, pick, k.root)
-                prioritize(hash)
-                synchronized(pieceLock) { pieceLock.notifyAll() }
-            }
-            return
-        }
+        if (!lookups.isCurrent(me)) return
         try {
+            // being downloaded already (this file or another of the torrent's): played from that copy, which
+            // stays when playback stops
+            keptOf(hash).firstOrNull()?.let { k ->
+                val files = k.info.files()
+                val pick = if (fileIdx in 0 until files.numFiles()) fileIdx else chooseFile(k.info, nameHint)
+                resumeHash(hash, k.handle)
+                if (play(me, keptOf(hash).firstOrNull { it.file == pick } ?: Active(hash, k.handle, k.info, pick, k.root))) prioritize(hash)
+                return
+            }
             val allTrackers = (trackers.take(30) + OPEN_TRACKERS).distinct()
             val magnet = buildString {
                 append("magnet:?xt=urn:btih:").append(hash)
                 for (t in allTrackers) append("&tr=").append(java.net.URLEncoder.encode(t, "UTF-8"))
             }
             // the torrent's file list and pieces, from peers (DHT and the stream's trackers)
+            // (cancelling it interrupts the wait: it lets go of the torrent and answers null at once)
+            lookups.asking(me)
             val bytes = s.fetchMagnet(magnet, METADATA_TIMEOUT_S, dir)
-            if (opening != token) return
-            if (bytes == null) {
-                failure = "No peers answered for this torrent. Try another stream."
-                synchronized(pieceLock) { pieceLock.notifyAll() }
-                return
-            }
-            if (!isMetadataSizeAllowed(bytes)) {
-                failure = "Torrent metadata is too large. Try another stream."
-                synchronized(pieceLock) { pieceLock.notifyAll() }
-                return
-            }
+            if (!lookups.isCurrent(me)) return
+            if (bytes == null) return fail(me, "No peers answered for this torrent. Try another stream.")
+            if (!isMetadataSizeAllowed(bytes)) return fail(me, "Torrent metadata is too large. Try another stream.")
             pendingRemovals[hash]?.let { runCatching { it.get() } }
-            if (opening != token) return
+            if (!lookups.isCurrent(me)) return
             val info = TorrentInfo.bdecode(bytes)
             val files = info.files()
             val pick = if (fileIdx in 0 until files.numFiles()) fileIdx else chooseFile(info, nameHint)
             // only the file being watched is downloaded
             val priorities = Array(files.numFiles()) { if (it == pick) Priority.DEFAULT else Priority.IGNORE }
             s.download(info, dir, null, priorities, null, TorrentFlags.SEQUENTIAL_DOWNLOAD)
-            val handle = s.find(Sha1Hash.parseHex(hash)) ?: run {
-                failure = "Couldn't start the torrent."
-                synchronized(pieceLock) { pieceLock.notifyAll() }
-                return
-            }
+            val handle = s.find(Sha1Hash.parseHex(hash)) ?: return fail(me, "Couldn't start the torrent.")
             handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
             // the torrent's details don't carry the trackers: give them back, and ask them for peers now
             for (t in allTrackers) handle.addTracker(AnnounceEntry(t))
@@ -330,14 +333,11 @@ object TorrentEngine {
             val last = (a.offset + a.size - 1) / a.pieceLength
             for (p in first..minOf(last, first + READ_AHEAD_PIECES)) handle.setPieceDeadline(p.toInt(), 300 + (p - first).toInt() * 150)
             for (p in maxOf(first, last - 1)..last) handle.setPieceDeadline(p.toInt(), 600)
-            if (opening != token) { s.remove(handle, SessionHandle.DELETE_FILES); return }
-            active = a
-            synchronized(pieceLock) { pieceLock.notifyAll() }
+            if (!play(me, a)) { s.remove(handle, SessionHandle.DELETE_FILES); return }
             Log.i(TAG, "playing ${files.filePath(pick)} (${a.size / 1048576} MB)")
         } catch (e: Exception) {
             Log.w(TAG, "couldn't open $hash", e)
-            failure = "Couldn't open this torrent."
-            synchronized(pieceLock) { pieceLock.notifyAll() }
+            fail(me, "Couldn't open this torrent.")
         }
     }
 
@@ -352,13 +352,10 @@ object TorrentEngine {
 
     /** Stops the download and deletes it off the UI thread (unless it's also being saved for offline) */
     fun close() {
-        opening = null
-        val a = active ?: run {
-            synchronized(pieceLock) { pieceLock.notifyAll() }
-            return
-        }
-        active = null
-        synchronized(pieceLock) { pieceLock.notifyAll() }
+        val a = synchronized(pieceLock) {
+            lookups.cancel()
+            active.also { active = null; pieceLock.notifyAll() }
+        } ?: return
         if (a.kept) return
         a.closed = true
         // (another episode of this torrent is being saved: the handle stays, only this file stops)
@@ -650,13 +647,14 @@ object TorrentEngine {
                     val playKey = "$hash/$file"
                     fun matches(a: Active?) = a != null && a.hash == hash && (file < 0 || a.file == file)
                     // the torrent's details can take a while to arrive from peers: the player's first request waits
-                    val until = System.currentTimeMillis() + (METADATA_TIMEOUT_S + 5) * 1000L
+                    // (counted from when they were asked for, not from when this torrent was picked)
+                    val askedAt = System.currentTimeMillis()
                     var a: Active?
                     synchronized(pieceLock) {
                         while (true) {
                             a = active
                             if (matches(a) || failure != null || opening != playKey) break
-                            val left = until - System.currentTimeMillis()
+                            val left = lookups.timeLeft(playKey, askedAt, (METADATA_TIMEOUT_S + 5) * 1000L)
                             if (left <= 0) break
                             pieceLock.wait(minOf(left, 250L))
                         }

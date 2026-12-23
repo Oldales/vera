@@ -290,7 +290,8 @@ class VeraReviewsClient(
     }
 
     private suspend fun fetchWikidata(ids: TitleIds): WikidataResult? {
-        val idKey = ids.imdb ?: ids.tmdb ?: ids.mal ?: return null
+        // (a bare number is another title on each site, and TMDB numbers films and series apart)
+        val idKey = ids.imdb ?: ids.tmdb?.let { "tmdb:${ids.type}:$it" } ?: ids.mal?.let { "mal:$it" } ?: return null
         val cacheKey = "reviews:wd2:$idKey"
         diskCache?.getJsonObject(cacheKey)?.let { cached ->
             return WikidataResult(
@@ -404,7 +405,8 @@ class VeraReviewsClient(
             else -> return null
         }
         val mdbFp = VeraPluginSettings.fingerprint(mdblistKey)
-        val cacheKey = "reviews:mdb:${by.first}:${by.second}:m$mdbFp"
+        val kindKey = if (by.first == "tmdb") "tmdb:${ids.type}" else by.first
+        val cacheKey = "reviews:mdb:$kindKey:${by.second}:m$mdbFp"
         diskCache?.getJsonObject(cacheKey)?.let { cached ->
             return MdblistResult(
                 scores = decodeScores(cached.optJSONArray("scores")),

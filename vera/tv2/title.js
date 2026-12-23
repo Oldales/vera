@@ -222,6 +222,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (typeof document !== "undefined" && document.documentElement) document.documentElement.classList.remove("vera-tv2-title-on");
         this.root = null;
         this.key = "";
+        this.type = "";
+        this.id = "";
         this.snap = null;
         this.model = null;
         this.shown = null;
@@ -254,6 +256,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       },
 
       tick() {
+        if (!this.root) return;
         if (this._tickInFlight) { this._tickPending = true; return; }
         clearTimeout(this.tickTimer);
         clearTimeout(this._tickThrottle);
@@ -399,7 +402,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }
         this.root.classList.toggle("loading", !this.model);
         this.root.classList.toggle("series", !!(this.model && this.model.series));
-        if (this.model && !ui.focused) {
+        if (this.model && !ui.focused && !document.querySelector(".vera-tv2-signedout")) {
           ui.focused = true;
           this.applyFocus(false);
         } else if (this.model) this.applyFocus(false, true);
@@ -538,6 +541,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       },
 
       back() {
+        const active = typeof document !== "undefined" ? document.activeElement : null;
+        if (active && active.closest && active.closest(".vt-nav") && this.elFor("top", 0)) {
+          this.ui.row = "top";
+          this.ui.col = 0;
+          this.applyFocus();
+          return "top";
+        }
         if (this.ui.row !== "top") {
           T.rowMemory.leave(`title:${this.ui.row}`, this.ui.col);
           this.ui.row = "top";
@@ -610,10 +620,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             if (next) try { next.focus({ preventScroll: true }); } catch (_) { next.focus(); }
             return;
           }
-          if (e.key === "ArrowDown" || isBack) {
+          if (isBack) { stop(); this.back(); return; }
+          if (e.key === "ArrowDown") {
             stop();
             this.ui.row = "top";
-            this.ui.col = isBack ? 0 : T.rowMemory.enter("title:top", 0);
+            this.ui.col = T.rowMemory.enter("title:top", 0);
             this.applyFocus();
             return;
           }
@@ -622,10 +633,15 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }
         const inNav = active && active.closest && active.closest('#app nav[class*="horizontal-nav-bar"]');
         if (inNav) {
-          if (e.key === "ArrowDown") { stop(); this.ui.row = "top"; this.ui.col = T.rowMemory.enter("title:top", 0); this.applyFocus(); }
+          if (e.key === "ArrowDown" && this.elFor("top", 0)) { stop(); this.ui.row = "top"; this.ui.col = T.rowMemory.enter("title:top", 0); this.applyFocus(); }
           return;
         }
         const dir = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" }[e.key];
+        if (dir && T.focusLost()) { // (back to the selection, or to the header while the title loads)
+          if (this.model) this.applyFocus(); else this.toHeader();
+          if (!T.focusLost()) stop();
+          return;
+        }
         if (dir) { stop(); this.press(dir); return; }
         if (isBack) { stop(); this.press("back"); return; }
         if (e.key === "ContextMenu" || e.key === "Menu" || (e.key === "m" && !e.ctrlKey && !e.metaKey && !e.altKey)) {
@@ -750,6 +766,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       },
 
       async toggleList() {
+        const token = this.token;
         const m = this.model;
         const add = !m.inList;
         this.overrides.inList = { value: add, at: Date.now() };
@@ -768,6 +785,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             else await dispatch({ action: "Ctx", args: add ? { action: "AddToLibrary", args: item } : { action: "RemoveFromLibrary", args: m.id } });
           }
         } catch (err) { ok = false; say("tv2 my list", err && err.message); }
+        if (token !== this.token) { // (another page by now: its own list state isn't this one's)
+          if (!ok) T.toast(`${m.name} couldn't be ${add ? "added to" : "removed from"} My List. Try again.`);
+          return true;
+        }
         if (!ok) {
           delete this.overrides.inList;
           this.rebuild();
@@ -778,6 +799,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       },
 
       async toggleWatched() {
+        const token = this.token;
         const m = this.model;
         const value = !m.watched;
         this.overrides.watched = { value, at: Date.now() };
@@ -786,12 +808,14 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const { dispatch } = coreApi();
         try { if (dispatch) await dispatch({ action: "MetaDetails", args: { action: "MarkAsWatched", args: value } }, "meta_details"); }
         catch (err) { say("tv2 watched", err && err.message); }
+        if (token !== this.token) return true;
         this.later(() => this.tick(), 900);
         return true;
       },
 
       async markEpisode(v, value) {
         if (!v) return false;
+        const token = this.token;
         const eps = this.overrides.episodes || (this.overrides.episodes = {});
         eps[v.id] = { value, at: Date.now() };
         this.rebuild();
@@ -799,19 +823,23 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const { dispatch } = coreApi();
         try { if (dispatch) await dispatch({ action: "MetaDetails", args: { action: "MarkVideoAsWatched", args: [v, value] } }, "meta_details"); }
         catch (err) { say("tv2 episode watched", err && err.message); }
+        if (token !== this.token) return true;
         this.later(() => this.tick(), 900);
         return true;
       },
 
       async trailer() {
+        const token = this.token;
         const m = this.model;
         let key = m.videos[0] && m.videos[0].key;
         if (!key && this.extrasDone) {
           await Promise.race([this.extrasDone, new Promise((r) => setTimeout(r, 4000))]);
+          if (token !== this.token) return true;
           key = this.model && this.model.videos[0] && this.model.videos[0].key;
         }
         if (!key && typeof trailer !== "undefined" && trailer && typeof trailer.idFor === "function") {
           key = await trailer.idFor({ type: m.type, id: m.id }, this.extra.info || null).catch(() => null);
+          if (token !== this.token) return true;
         }
         if (!key) { T.toast(`There's no trailer for ${m.name}`); return true; }
         return this.playVideo({ key, name: `${m.name} trailer` });

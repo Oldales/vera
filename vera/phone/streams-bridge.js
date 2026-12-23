@@ -181,13 +181,14 @@
         // (P0-A #8: checked under the viewer's 18+ setting now, against the title; looked up when the page hasn't it yet)
         const veraListed = phoneStreams;
         let veraMetaNow = veraReadyMeta(veraListed && veraListed.state);
+        const veraEp = { videoId: veraListed && (veraListed.videoId || veraListed.state?.selected?.streamPath?.id) };
         if (item) {
-          let veraAdultNow = veraItemAdultVerdict(item, veraMetaNow);
-          if (veraAdultNow === "unavailable" && !veraMetaNow) {
+          let veraAdultNow = veraItemAdultVerdict(item, veraMetaNow, veraEp);
+          if (veraAdultNow !== "allow" && !veraMetaNow) {
             const mp = veraListed && veraListed.state && veraListed.state.selected && veraListed.state.selected.metaPath;
             veraMetaNow = mp ? await veraAdultTitleLookup(mp.type, mp.id) : null;
             if (!current()) return null;
-            veraAdultNow = veraItemAdultVerdict(item, veraMetaNow);
+            veraAdultNow = veraItemAdultVerdict(item, veraMetaNow, veraEp);
           }
           if (veraAdultNow !== "allow") {
             quickPlay.spares = []; veraLast.pending = null;
@@ -203,7 +204,7 @@
             : (veraPs.failedRoute && veraLast.route(x.st && x.st.deepLinks && x.st.deepLinks.player) === veraPs.failedRoute));
           // (M4: a confirmed dead route is never a spare; one the viewer taps in the list still plays as it is)
           // (P0-A #8: nor one the viewer may not play now)
-          const veraSparePool = (list) => list.filter((x) => !veraIsDead(x) && veraItemAdultVerdict(x, veraMetaNow) === "allow");
+          const veraSparePool = (list) => list.filter((x) => !veraIsDead(x) && veraItemAdultVerdict(x, veraMetaNow, veraEp) === "allow");
           const veraSparesOf = (list, picked) => {
             const pick = () => veraPick.spares(veraSparePool(list), picked, veraPs.options);
             return veraPs.casting ? veraPick.withCasting(true, pick) : pick();

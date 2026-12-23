@@ -58,12 +58,14 @@ import java.util.concurrent.TimeUnit
 import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.playback.TransitionHost
+import com.notdxbi.dxbi.tv.playback.PARTY_WAIT_MS
 import com.notdxbi.dxbi.tv.playback.VeraMediaType
 import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.veraHttpStatus
+import com.notdxbi.dxbi.tv.playback.veraKeepScreenOn
 
 /**
  * The native player: plays the stream Stremio picked (MKV, HEVC, HDR and surround sound included,
@@ -102,7 +104,12 @@ class PlayerActivity : AppCompatActivity() {
         if (!matchesPlaybackId(pid)) return
         when (c.optString("cmd")) {
             "play" -> exo.play()
-            "pause" -> exo.pause()
+            "pause" -> {
+                if (exo.playWhenReady) partyPausedAt = android.os.SystemClock.elapsedRealtime()
+                exo.pause()
+                handler.removeCallbacks(keepScreenLater)
+                handler.postDelayed(keepScreenLater, PARTY_WAIT_MS)
+            }
             "seek" -> exo.seekTo(c.optLong("ms"))
             "rate" -> exo.setPlaybackSpeed(c.optDouble("rate", 1.0).toFloat())
             "close" -> {
@@ -197,6 +204,28 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
     }
+
+    // Vera: when the watch party paused this player (elapsedRealtime; 0: it didn't, or it plays again)
+    private var partyPausedAt = 0L
+    private val keepScreenLater = Runnable { keepScreen() }
+
+    /** Vera (phone): the screen stays on only while there's something to watch or wait for (VeraKeepScreen.kt) */
+    private fun keepScreen() {
+        val exo = player
+        val state = exo?.playbackState
+        val on = veraKeepScreenOn(
+            phone = BuildConfig.PHONE_UI && phone,
+            closed = closed,
+            starting = awaitingNextToken > 0 || nextLaunch != null || (exo == null && !closed),
+            playWhenReady = exo?.playWhenReady == true,
+            loadingOrReady = state == Player.STATE_BUFFERING || state == Player.STATE_READY,
+            reconnecting = extras?.waiting == true,
+            partyWaiting = party && partyPausedAt > 0L && android.os.SystemClock.elapsedRealtime() - partyPausedAt < PARTY_WAIT_MS,
+        )
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (on) window.addFlags(flag) else window.clearFlags(flag)
+    }
+
     private val sound = SoundMode()
     @Volatile private var subtitleDelayMs = 0L
     private val refreshSubtitles = Runnable { player?.let { it.seekTo(it.currentPosition) } }
@@ -356,19 +385,32 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    // Vera (phone): made again after a restart, with the video playing on in another app (its answer is on its way)
+    private var awaitingElsewhere = false
+
+    private fun leaveAfterRestart() {
+        // (alone in its task, as after the small window: the app's start rather than nothing)
+        if (isTaskRoot) {
+            val start = packageManager.getLaunchIntentForPackage(packageName)?.component
+                ?: android.content.ComponentName(this, MainActivity::class.java)
+            startActivity(android.content.Intent.makeMainActivity(start).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        finish()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Vera (phone): rebuilt after Android closed the app in the background (the saved process isn't this one),
         // this player has lost its page and its place: it closes (without telling the page anything)
         if (BuildConfig.PHONE_UI && savedInstanceState != null && savedInstanceState.getString("vera.run") != "${android.os.Process.myPid()}:${android.os.Process.getStartUptimeMillis()}") {
             closed = true
-            // (alone in its task, as after the small window: the app's start rather than nothing)
-            if (isTaskRoot) {
-                val start = packageManager.getLaunchIntentForPackage(packageName)?.component
-                    ?: android.content.ComponentName(this, MainActivity::class.java)
-                startActivity(android.content.Intent.makeMainActivity(start).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            // (its video went on in another app: that app's answer comes just before onResume, which closes this then)
+            if (savedInstanceState.getBoolean("vera.elsewhere")) {
+                awaitingElsewhere = true
+                Phone.awaitElsewhere(this, intent.getStringExtra(EXTRA_STREAM) ?: "{}")
+                return
             }
-            finish()
+            leaveAfterRestart()
             return
         }
         if (savedInstanceState?.getBoolean("vera.closed") == true) {
@@ -395,7 +437,7 @@ class PlayerActivity : AppCompatActivity() {
             if (carried == null) heldOrientation = null
             requestedOrientation = carried ?: ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        keepScreen()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
@@ -703,7 +745,13 @@ class PlayerActivity : AppCompatActivity() {
             .build()
         exo.setMediaItem(item, startMs.coerceAtLeast(0L))
         exo.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady) partyPausedAt = 0L
+                keepScreen()
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
+                keepScreen()
                 if (state == Player.STATE_READY) pushValidSkips(exo.duration)
                 if (state == Player.STATE_ENDED) {
                     // Guests keep the player open until the host changes the episode or they leave.
@@ -1428,6 +1476,7 @@ class PlayerActivity : AppCompatActivity() {
             player = null
             awaitingNextToken = nextToken
             awaitingTransitionLabel = transitionLabel!!
+            keepScreen()
             showTransitionOverlay(awaitingTransitionLabel)
             notifyFirstDraw()
             watchFirstDrawTimeout()
@@ -1466,6 +1515,7 @@ class PlayerActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         outState.putString("vera.run", "${android.os.Process.myPid()}:${android.os.Process.getStartUptimeMillis()}")
         outState.putBoolean("vera.closed", closed)
+        outState.putBoolean("vera.elsewhere", awaitingElsewhere || extras?.elsewhere == true)
         player?.let { outState.putLong("vera.position", it.currentPosition) }
     }
 
@@ -1496,6 +1546,10 @@ class PlayerActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         pausedWhileProbing = false
+        if (awaitingElsewhere) {
+            awaitingElsewhere = false
+            leaveAfterRestart()
+        }
     }
 
     override fun onPause() {

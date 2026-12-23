@@ -409,6 +409,12 @@ export function createEngineRpc({
     const start = window.veraLog?.startOperation;
     veraStreams = id && start ? { id, first: start("first stream"), all: start("streams ready") } : null;
   }
+  // The title just played, shown again: not something the viewer opened, so a play they asked for since goes on
+  async function veraShowAfterPlaying(args) {
+    veraTimeStreams(args.streamPath?.id);
+    await core().dispatch({ action: "Load", args: { model: "MetaDetails", args } }, "meta_details");
+    push("meta_details");
+  }
   function veraReadStreams(state) {
     const groups = Array.isArray(state?.streams) ? state.streams : [];
     if (!veraStreams || state?.selected?.streamPath?.id !== veraStreams.id) return;
@@ -841,8 +847,11 @@ export function createEngineRpc({
     veraTimings({ list, account, id, notes }) { return !!window.veraLog?.timedBatch?.(list, account, id, notes); },
     resumeSync() { return runResumeSync(); },
     go({ hash }) {
-      ++veraPlaybackRequest;
       if (!/^#\//.test(hash || "")) throw new Error("not a page address");
+      // Vera: as the page starts, the app parks it. A playback being picked up (playback.js resumePlayback: Android closed
+      // Vera or restarted the page meanwhile) has it at the player's address by then: moved away, its place was lost
+      if (hash === "#/dxbi" && window.__veraBridge?.tv?.holdsPage?.()) return;
+      ++veraPlaybackRequest;
       window.location.hash = hash;
     },
     async settings() { await veraPlugin; return window.__dxbiTv && window.__dxbiTv.settings ? window.__dxbiTv.settings() : []; },
@@ -910,11 +919,24 @@ export function createEngineRpc({
         },
       });
     },
-    // The player closed (dxbi-tv.js):
-    async afterPlaying(videoId, finished) {
+    // The player closed (dxbi-tv.js): the title's page moves on to the episode it was on, or to the one after it
+    async afterPlaying(videoId, finished, title) {
       try {
         await coreReady;
-        const s = await core().getState("meta_details");
+        let s = await core().getState("meta_details");
+        // (Play Next finds its stream on the title's page, and Stremio unloads that title once the page is left: its
+        // details are asked for again, or the phone's page would have none. A film has no next one, and its video is
+        // the title itself.)
+        if (title?.type && title.id && title.id !== videoId && s && !s.selected) {
+          const request = (resource, id) => ({ resource, type: title.type, id, extra: [] });
+          await veraShowAfterPlaying({ metaPath: request("meta", title.id), streamPath: finished ? null : request("stream", videoId), guessStream: false });
+          for (let i = 0; finished && i < 40; i++) {
+            s = await core().getState("meta_details");
+            const type = s?.metaItem?.content?.type;
+            if (s?.selected?.metaPath?.id !== title.id || type === "Ready" || type === "Err") break;
+            await new Promise((r) => setTimeout(r, 250));
+          }
+        }
         const meta = s && s.metaItem && s.metaItem.content;
         const sel = s && s.selected;
         if (!meta || meta.type !== "Ready" || !sel || !sel.metaPath) return;
@@ -927,7 +949,7 @@ export function createEngineRpc({
         log?.info?.("[dx.bi engine] after playing", videoId, finished, "→", target && target.id, "(picked:", sel.streamPath && sel.streamPath.id, ")");
         if (!target || (sel.streamPath && sel.streamPath.id === target.id)) return;
         const streamPath = { resource: "stream", type: sel.metaPath.type, id: target.id, extra: [] };
-        await ops.load({ field: "meta_details", model: "MetaDetails", args: { metaPath: sel.metaPath, streamPath, guessStream: false } });
+        await veraShowAfterPlaying({ metaPath: sel.metaPath, streamPath, guessStream: false });
       } catch (err) {
         log?.warn?.("[dx.bi engine] couldn't pick the next episode", err);
       }

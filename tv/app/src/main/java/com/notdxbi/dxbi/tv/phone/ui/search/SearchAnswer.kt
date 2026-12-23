@@ -38,6 +38,9 @@ internal object SearchAnswer {
 
     fun failed(v: View) = v == View.AllFailed || v == View.PartialFailed
 
+    /** Whether offline reconnect should auto-retry (decided from [sources], so late/AI loading rows never block it) */
+    fun watchesOnline(v: View) = v == View.AllFailed
+
     fun query(s: State) = State(ask = s.ask + 1, recovering = false, view = View.Loading)
 
     fun retry(s: State) = if (failed(s.view)) State(ask = s.ask + 1, recovering = true, view = View.Loading) else s

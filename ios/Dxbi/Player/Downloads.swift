@@ -9,6 +9,9 @@ import UIKit
  *
  * Each lives in Application Support/Downloads/<id>/: item.json (what the page's play payload says about
  * the video, never the stream's address or headers: SavedDownload.swift), the video, and its subtitle files.
+ *
+ * Each belongs to the account that made it, as on Windows (app/src/core/Downloads.ts): signed out, or in as someone else,
+ * it isn't listed and can't be played, and its file stays for when they're back.
  */
 @MainActor
 @Observable
@@ -40,6 +43,8 @@ final class Downloads: NSObject {
         var expected: Int64 = 0
         /** The video's file name in its folder, once it's downloaded */
         var file: String?
+        /** Whose it is: Stremio's account id, "" for one made without an account, nil from before accounts were kept */
+        var account: String?
 
         var title: String { payload.string("title") }
         var subtitle: String { payload.string("subtitle") }
@@ -48,7 +53,14 @@ final class Downloads: NSObject {
         var adultClass: AdultClass { AdultClass(rawValue: payload.string("veraAdult")) ?? .legacy }
     }
 
-    private(set) var items: [Item] = []
+    /** Everyone's */
+    private var all: [Item] = []
+
+    /** The ones of whoever is signed in */
+    var items: [Item] { all.filter { owns($0) } }
+
+    /** Who is signed in ("" for no one), as the page last said; nil until it has once */
+    private var account: String? = UserDefaults.standard.string(forKey: "downloads.account")
 
     /** For its messages */
     @ObservationIgnored weak var stremio: Stremio?
@@ -85,8 +97,8 @@ final class Downloads: NSObject {
         session.getAllTasks { tasks in
             let running = Set(tasks.compactMap(\.taskDescription))
             DispatchQueue.main.async {
-                for i in self.items.indices where self.items[i].state == .downloading && !running.contains(self.items[i].id) {
-                    self.items[i].state = .failed
+                for i in self.all.indices where self.all[i].state == .downloading && !running.contains(self.all[i].id) {
+                    self.all[i].state = .failed
                 }
             }
         }
@@ -98,11 +110,11 @@ final class Downloads: NSObject {
         let ids = (try? FileManager.default.contentsOfDirectory(atPath: Self.folder.path)) ?? []
         // (saved before the stream's address and headers were left out: taken out of the file now)
         var old: [Item] = []
-        items = ids.compactMap { id in
+        all = ids.compactMap { id in
             guard let data = try? Data(contentsOf: Self.folder(id).appendingPathComponent("item.json")),
                   let o = (try? JSONSerialization.jsonObject(with: data)) as? JSON, let payload = o.object("payload") else { return nil }
             let item = Item(id: id, payload: SavedDownload.kept(payload), state: Item.State(rawValue: o.string("state")) ?? .failed,
-                            written: Int64(o.int("written")), expected: Int64(o.int("expected")), file: o.text("file"))
+                            written: Int64(o.int("written")), expected: Int64(o.int("expected")), file: o.text("file"), account: o["account"] as? String)
             if SavedDownload.needsScrub(payload) { old.append(item) }
             return item
         }
@@ -111,7 +123,8 @@ final class Downloads: NSObject {
     }
 
     private func save(_ item: Item) {
-        let o: JSON = ["payload": item.payload, "state": item.state.rawValue, "written": item.written, "expected": item.expected, "file": item.file ?? NSNull()]
+        let o: JSON = ["payload": item.payload, "state": item.state.rawValue, "written": item.written, "expected": item.expected,
+                       "file": item.file ?? NSNull(), "account": item.account ?? NSNull()]
         do {
             let data = try JSONSerialization.data(withJSONObject: o)
             try SavedDownload.write(data, to: Self.folder(item.id).appendingPathComponent("item.json"))
@@ -121,30 +134,67 @@ final class Downloads: NSObject {
     }
 
     private func update(_ id: String, persist: Bool = true, _ change: (inout Item) -> Void) {
-        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
-        change(&items[i])
-        if persist { save(items[i]) }
+        guard let i = all.firstIndex(where: { $0.id == id }) else { return }
+        change(&all[i])
+        if persist { save(all[i]) }
+    }
+
+    // MARK: - Whose they are
+
+    /** One from before accounts were kept belongs to whoever is signed in */
+    func owns(_ item: Item) -> Bool { item.account == nil || item.account == account }
+
+    /**
+     * The account signed in now ("" when signed out). The others' downloads leave the list and can't be played, and their
+     * unfinished ones stop. No saved file is deleted: signing back in shows them again
+     */
+    func setAccount(_ id: String) {
+        guard id != account else { return }
+        account = id
+        for i in all.indices {
+            if all[i].account == nil {
+                guard !id.isEmpty else { continue }
+                all[i].account = id
+                save(all[i])
+            } else if !owns(all[i]), all[i].state == .downloading {
+                stop(all[i].id)
+                all[i].state = .failed
+                save(all[i])
+            }
+        }
+        UserDefaults.standard.set(id, forKey: "downloads.account")
+    }
+
+    private func stop(_ id: String) {
+        preparing.removeValue(forKey: id)?.cancel()
+        session.getAllTasks { tasks in tasks.filter { $0.taskDescription == id }.forEach { $0.cancel() } }
     }
 
     private func say(_ text: String) { stremio?.show(text) }
 
     // MARK: - Adding, removing
 
+    private static func short(_ text: String) -> String {
+        String(text.utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }, radix: 36)
+    }
+
     /** A stream the page handed over (its play payload) */
     func add(_ payload: JSON) {
         guard let url = NetGuard.webURL(payload.text("url")) else {
             return say("Only debrid and direct streams can be downloaded")
         }
-        // (the same stream always gets the same folder)
-        let key = payload.string("hash") + "|" + payload.string("videoId")
-        let id = String(key.utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }, radix: 36)
-        if let existing = items.first(where: { $0.id == id }), existing.state != .failed {
+        // (the same stream always gets the same folder; one more when it's another account's already)
+        let plain = Self.short(payload.string("hash") + "|" + payload.string("videoId"))
+        let own = plain + "-" + Self.short(account ?? "")
+        let existing = items.first { $0.id == plain || $0.id == own }
+        let id = existing?.id ?? (all.contains { $0.id == plain } ? own : plain)
+        if let existing, existing.state != .failed {
             return say(existing.state == .done ? "Already downloaded" : "Already downloading")
         }
         try? FileManager.default.createDirectory(at: Self.folder(id), withIntermediateDirectories: true)
-        let item = Item(id: id, payload: SavedDownload.kept(payload.merging(["subtitles": [Any]()]) { $1 }), state: .downloading)
-        items.removeAll { $0.id == id }
-        items.insert(item, at: 0)
+        let item = Item(id: id, payload: SavedDownload.kept(payload.merging(["subtitles": [Any]()]) { $1 }), state: .downloading, account: account)
+        all.removeAll { $0.id == id }
+        all.insert(item, at: 0)
         save(item)
         say("Downloading \(item.title)")
         preparing[id]?.cancel()
@@ -189,11 +239,10 @@ final class Downloads: NSObject {
     }
 
     func remove(_ item: Item) {
-        preparing.removeValue(forKey: item.id)?.cancel()
-        session.getAllTasks { tasks in tasks.filter { $0.taskDescription == item.id }.forEach { $0.cancel() } }
+        stop(item.id)
         try? FileManager.default.removeItem(at: Self.folder(item.id))
         UserDefaults.standard.removeObject(forKey: "download.at.\(item.id)")
-        items.removeAll { $0.id == item.id }
+        all.removeAll { $0.id == item.id }
     }
 
     /**
@@ -212,7 +261,7 @@ final class Downloads: NSObject {
 
     /** The payload to play a download with: from the phone, where it was left, no up-next (that's online) */
     func playback(_ item: Item) -> JSON? {
-        guard item.state == .done, let file = item.file else { return nil }
+        guard owns(item), item.state == .done, let file = item.file else { return nil }
         var p = item.payload
         p["url"] = Self.folder(item.id).appendingPathComponent(file).path
         p["offline"] = item.id

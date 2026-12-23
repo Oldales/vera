@@ -119,11 +119,11 @@
           const ps = await Promise.resolve().then(() => core().getState("player")).catch(() => null);
           meta = ofTitle(ps && ps.metaItem && ps.metaItem.type === "Ready" ? ps.metaItem.content : null);
         }
-        if (!meta && route && route.metaId && list.some((x) => veraItemAdultVerdict(x, null) === "unavailable")) {
+        if (!meta && route && route.metaId && list.some((x) => veraItemAdultVerdict(x, null, { videoId: route && route.videoId }) !== "allow")) {
           meta = ofTitle(await Promise.resolve().then(() => veraAdultTitleLookup(route.type, route.metaId)).catch(() => null));
         }
         if (quickPlay.spares !== list || (isTvOnly && expectedHash && location.hash !== expectedHash) || (stillWanted && !stillWanted())) return "";
-        quickPlay.spares = list.filter((x) => veraItemAdultVerdict(x, meta) === "allow");
+        quickPlay.spares = list.filter((x) => veraItemAdultVerdict(x, meta, { videoId: route && route.videoId }) === "allow");
       }
       const veraNextItem = quickPlay.spares[0];
       const veraLabel = quickPlay.next(replaceWith);
@@ -139,7 +139,7 @@
       const torrents = !!ps.options.torrents;
       // (P0-A #12: only streams the viewer may play now; the 18+ switch may have changed since the list was made)
       const veraMeta = veraReadyMeta(ps.state);
-      const usable = ps.items.filter((x) => (!x.torrent || torrents) && veraItemAdultVerdict(x, veraMeta) === "allow");
+      const usable = ps.items.filter((x) => (!x.torrent || torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow");
       const now = usable.find((x) => key(hash(x.st.deepLinks.player)) === key(playing));
       // one row per quality: the stream playing for its own, else the one Play would pick at it
       const tiers = [...new Set(usable.map((x) => x.d.res))].filter((r) => r > 0).sort((a, b) => b - a);
@@ -170,7 +170,7 @@
       // (P0-A #12: Play's backup rules, veraNamedPool, over copies the viewer may play now)
       const veraMeta = veraReadyMeta(ps.state);
       const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => veraPick.playable(d) : null;
-      const listed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, torrents) && veraItemAdultVerdict(x, veraMeta) === "allow"), veraPlayable);
+      const listed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"), veraPlayable);
       if (!listed.length) return [];
       const within = listed.filter((x) => x.d.res <= ps.options.limit);
       const lowest = Math.min(...listed.map((x) => x.d.res));
@@ -227,9 +227,18 @@
       return out;
     },
     // (P0-A #6, #8, AdultSafetySpec playAnswer) One player link checked now against its own title (looked up when no
-    // page holds it): "allow" | "deny" | "unavailable"; only "allow" plays
-    veraLinkVerdict: async (link) => {
-      try { return (await veraPlayerLinkVerdict(link, { meta: phoneStreams ? veraReadyMeta(phoneStreams.state) : null })).verdict; }
+    // page holds it): "allow" | "deny" | "unavailable"; only "allow" plays. sameVideo: for a link Vera didn't pick
+    // itself (Stremio's next episode), its file must be that episode's too, else "unavailable"
+    veraLinkVerdict: async (link, { sameVideo = false } = {}) => {
+      try {
+        const r = await veraPlayerLinkVerdict(link, { meta: phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
+        if (r.verdict !== "allow" || !sameVideo) return r.verdict;
+        const route = veraPlayerLinkRoute(link), videoId = route.videoId || route.metaId;
+        if (veraStreamMatchesVideo(r.st, videoId, r.meta, route.type)) return "allow";
+        // (a later season's file may carry its number in the whole show: only the title's own list can tell)
+        const details = r.meta || !/^(?:tt\d+|tmdb:\d+):(?:[2-9]|\d\d+):\d+$/.test(videoId) ? null : await veraAdultTitleLookup(route.type, route.metaId);
+        return details && veraStreamMatchesVideo(r.st, videoId, details, route.type) ? "allow" : "unavailable";
+      }
       catch (_) { return "unavailable"; }
     },
     veraIsKids: () => !!(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked),
@@ -245,8 +254,8 @@
     // (P0-A HIGH 1) What a download of [stream] keeps about itself, as phone.download's spec stores it on Android
     // (AdultSafetySpec storedAtSave): "clean" | "adult" | "legacy" (the title isn't known: checked when connected).
     // The iPhone's downloads keep the play payload, which carries it.
-    veraAdultStoredOf: (stream, meta) => {
-      try { return veraAdultStored(veraAdultTitleClass(meta), veraStreamAdultMarked(stream, meta)); }
+    veraAdultStoredOf: (stream, meta, videoId) => {
+      try { return veraAdultStored(veraAdultTitleClass(meta), veraStreamAdultMarked(stream, meta, { videoId })); }
       catch (_) { return "legacy"; }
     },
     // Vera: the stream Quality picked, its link checked as Play's pick is (veraLink): it, else the next of
@@ -262,9 +271,10 @@
       const veraMeta = ps ? veraReadyMeta(ps.state) : null;
       const item = ps ? ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(link)) : null;
       if (!item) return (await veraPlayerLinkVerdict(link, { meta: veraMeta })).verdict === "allow" ? link : null;
-      if (veraItemAdultVerdict(item, veraMeta) !== "allow") return null;
+      const videoId = ps.state?.selected?.streamPath?.id;
+      if (veraItemAdultVerdict(item, veraMeta, { videoId }) !== "allow") return null;
       const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => veraPick.playable(d) : null;
-      const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta) === "allow"), veraPlayable);
+      const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"), veraPlayable);
       if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return null;
       if (typeof veraLink === "undefined") return link;
       const samePool = veraNamed.filter((x) => x !== item && x.d.res === item.d.res && veraPick.playable(x.d) && !(x.d && x.d.offTitle));

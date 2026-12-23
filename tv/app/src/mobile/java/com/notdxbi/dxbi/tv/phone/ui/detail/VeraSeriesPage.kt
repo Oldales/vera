@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.notdxbi.dxbi.tv.phone.ui.veraUniqueKeys
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -156,6 +158,10 @@ internal fun VeraSeriesPage(
                 else -> true
             }
         }.let { if (reverse) it.reversed() else it }
+    }
+
+    val visibleKeys = remember(visible) {
+        veraUniqueKeys(visible) { if (it.id.isBlank()) "" else "ep:${it.id}" }
     }
 
     val resuming = next != null && details != null && next.id == details.resumeVideoId && details.resumeMs > 0
@@ -355,7 +361,7 @@ internal fun VeraSeriesPage(
                     Text("No episodes match this filter.", color = Dx.Muted, modifier = tabMod.padding(Gutter))
                 }
             }
-            items(visible, key = { it.id }, contentType = { "episode" }) { v ->
+            itemsIndexed(visible, key = { i, _ -> visibleKeys[i] }, contentType = { _, _ -> "episode" }) { _, v ->
                 VeraSeriesEpisode(
                     v = v,
                     started = started(v),

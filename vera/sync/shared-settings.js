@@ -49,6 +49,7 @@
         // (not changed here: a value someone set still beats one the account only has as a default, 0)
         const at = mine ? Math.max(Date.now(), (Number(r && r.at) || 0) + 1) : syncMerge.same(cur, DEFAULTS[k]) ? 0 : 1;
         if (r && (Number(r.at) || 0) >= at) continue;
+        if (!r && !at && veraVault.fields.includes(k)) continue; // (an API key never typed: nothing to send)
         next[k] = { v: cur, at };
         changed = true;
       }

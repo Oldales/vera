@@ -287,7 +287,7 @@ const use = (d) => {
   d.raw.settings.watchStats = true;
   const stats = d.realStats;
   const sig = createSignalStore({
-    host: { viewer: { current: () => d.viewers.current() }, stats, storage: { data: () => d.store.data, set: (...a) => d.store.set(...a) }, local: d.raw.localStorage },
+    host: { viewer: { current: () => d.viewers.current(), isKids: () => !!d.viewers.current()?.kids }, stats, storage: { data: () => d.store.data, set: (...a) => d.store.set(...a) }, local: d.raw.localStorage },
     taste: createTaste(),
   });
   const rating = (id = "tt123", kind = "rating") => sig.noteForYouSignal("main", { id, kind, type: "movie" }).rating;

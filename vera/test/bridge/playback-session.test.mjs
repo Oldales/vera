@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { PLUGIN_PLAYBACK_API } from "../../bridge/contract.js";
+import { createEngineRpc } from "../../bridge/engine-rpc.js";
 import { createPlaybackHandoff } from "../../bridge/playback.js";
 import {
   VERA_OFFER_ELSEWHERE,
@@ -457,5 +458,59 @@ describe("vera/bridge/plugin-adapter.js & createPlaybackHandoff integration", ()
     } finally {
       tv.cancelHandoff();
     }
+  });
+
+  // Android closed Vera while another app (or Vera's own player) played: as the page starts again the app parks it at
+  // #/dxbi once the core is there, often after the plugin has already put it back at the player's address
+  for (const core of ["after the plugin", "before the plugin"]) test(`a place kept over a restart reaches Stremio, the core ready ${core}`, async () => {
+    const entries = ["#/dxbi"], sent = [], dispatched = [];
+    let handoff = null;
+    const location = {
+      get hash() { return entries.at(-1); },
+      set hash(h) { if (h !== entries.at(-1)) { entries.push(h); queueMicrotask(() => handoff.onRoute()); } },
+      get href() { return "https://vera.local/" + this.hash; },
+      replace(h) { entries[entries.length - 1] = h; },
+    };
+    const win = {
+      location,
+      history: { back() { if (entries.length > 1) entries.pop(); queueMicrotask(() => handoff.onRoute()); } },
+      navigator: { onLine: true },
+      document: { querySelectorAll: () => [] },
+      addEventListener() {},
+      __dxbi: { settings: {}, veraViewer: () => "v1", veraResumeGeneration: () => 1, veraPlayed: () => null, phone: {} },
+    };
+    const close = { hash: "#/player/ep", playbackId: "p1", viewer: "v1", videoId: "tt1:1:2", timeMs: 600_000, durationMs: 3_600_000, ended: false, error: null, next: false };
+    let kept = JSON.stringify(close);
+    let loaded = false, ready;
+    const coreReady = new Promise((r) => { ready = r; });
+    const selected = { stream: { url: "https://cdn.example/a.mkv" }, metaRequest: { path: { type: "series", id: "tt1" } }, streamRequest: { path: { id: "tt1:1:2" } } };
+    const tv = {};
+    const hub = { core: () => win.core || {}, coreReady };
+    const startCore = () => {
+      win.core = {
+        getState: async (model) => (model === "player" ? (loaded && location.hash === close.hash ? { selected } : { selected: null }) : { profile: { settings: {} } }),
+        dispatch: (a) => dispatched.push(a),
+      };
+      ready();
+    };
+    win.__veraBridge = { tv, coreReady };
+    handoff = createPlaybackHandoff({
+      host: { raw: {}, capabilities: { phone: true }, callbacks: { dismissTorrentPrompt() {} }, native: { play() {}, activePlayback: () => "", takePendingClose: () => { const c = kept; kept = ""; return c; }, control() {}, veraNextEnd() {} } },
+      hub, tv, readSettings: () => ({}), win,
+    });
+    const engine = createEngineRpc({ win, send: (m) => sent.push(m), hub, setTimeout: (f, ms) => { const t = setTimeout(f, ms); t.unref?.(); return t; } });
+    const park = async () => { await engine.handle({ id: 7, op: "go", args: { hash: "#/dxbi" } }); assert.equal(sent.find((m) => m.id === 7)?.ok, true); };
+    if (core === "before the plugin") { startCore(); await park(); }
+    const picked = handoff.resumePlayback();
+    if (core === "after the plugin") { await new Promise((r) => setTimeout(r, 300)); startCore(); await park(); }
+    assert.equal(location.hash, close.hash, "still at the player's address");
+    loaded = true;
+    await picked;
+    for (let i = 0; i < 100 && tv.holdsPage(); i++) await new Promise((r) => setTimeout(r, 20));
+    const times = dispatched.filter((a) => a.action === "Player").map((a) => a.args).filter((a) => a.args?.time === 600_000);
+    assert.ok(times.length > 0, "its place was told: " + JSON.stringify(dispatched));
+    assert.equal(location.hash, "#/dxbi", "and the page is parked again");
+    await engine.handle({ id: 8, op: "go", args: { hash: "#/dxbi" } });
+    assert.equal(tv.holdsPage(), false);
   });
 });

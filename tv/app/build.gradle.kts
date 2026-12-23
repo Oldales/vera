@@ -193,6 +193,15 @@ android {
             }
         }
     }
+
+    // A call an old Android (minSdk) doesn't have stops the build. The debug lint CI runs checks only that; release
+    // builds keep all their fatal checks.
+    lint {
+        fatal += setOf("NewApi", "InlinedApi")
+        if (gradle.startParameter.taskNames.any { Regex("(^|:)lint(Mobile|Tv)Debug$").containsMatchIn(it) }) {
+            checkOnly += setOf("NewApi", "InlinedApi")
+        }
+    }
 }
 
 kotlin {
@@ -209,6 +218,9 @@ abstract class BundleVeraAssetsTask @Inject constructor(
 
     @get:Input
     abstract val targetName: Property<String>
+
+    @get:Input
+    abstract val syncEndpoint: Property<String>
 
     @get:InputFile
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -229,8 +241,10 @@ abstract class BundleVeraAssetsTask @Inject constructor(
         val repoDir = workingDir.get().asFile
         val scriptPath = scriptFile.get().asFile.absolutePath
         val target = targetName.get()
+        val endpoint = syncEndpoint.get()
         execOps.exec {
             workingDir(repoDir)
+            environment("VERA_SYNC_ENDPOINT", endpoint)
             commandLine("node", scriptPath, "--target", target, "--out", outDir.absolutePath)
         }
     }
@@ -278,6 +292,7 @@ androidComponents {
             // (native screens keep the page out of sight as the phone does, so the TV then carries the phone's build of
             // it: the engine they talk to, and none of the page's own TV screens, intro or sounds under them)
             targetName.set(if (flavor == "tv" && nativeTv) "mobile" else flavor)
+            syncEndpoint.set(providers.environmentVariable("VERA_SYNC_ENDPOINT").orElse(""))
             workingDir.set(repoDir)
             scriptFile.set(repoDir.file("vera/build-bundles.mjs"))
             sourceInputs.from(
@@ -287,6 +302,7 @@ androidComponents {
                 repoDir.dir("vera/bridge"),
                 repoDir.dir("vera/core"),
                 repoDir.dir("vera/party"),
+                repoDir.dir("vera/playback"),
                 repoDir.dir("vera/notes"),
                 repoDir.file("vera/UPSTREAM"),
                 repoDir.file("vera/REV"),

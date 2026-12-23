@@ -1,7 +1,6 @@
 package com.notdxbi.dxbi.tv.phone
 
 import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
 
 data class AddonFile(
     val id: String,
@@ -78,7 +77,8 @@ data class AddonFile(
         }
 
         private fun decodePath(value: String): String = try {
-            URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8)
+            // (the name, not the Charset: that overload needs Android 13, and older phones closed the app here)
+            URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
         } catch (_: IllegalArgumentException) {
             value
         }
@@ -94,7 +94,8 @@ object AddonFiles {
     private val naturalParts = Regex("\\d+|\\D+")
 
     fun asEpisodes(videos: List<Video>): List<Video> =
-        videos.map { v -> AddonFile.from(v).let { f -> v.copy(season = f.season ?: 1, episode = f.episode) } }
+        dedupeByKey(videos) { it.id.takeIf(String::isNotBlank) }
+            .map { v -> AddonFile.from(v).let { f -> v.copy(season = f.season ?: 1, episode = f.episode) } }
             .sortedWith(
                 compareBy<Video>({ it.season == 0 }, { it.season }, { it.episode ?: Int.MAX_VALUE })
                     .thenComparator { a, b -> naturalCompare(a.title, b.title) },

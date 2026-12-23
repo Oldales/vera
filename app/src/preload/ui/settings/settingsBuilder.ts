@@ -166,6 +166,8 @@ export const settingsBuilder = {
         const pluginContainer = document.createElement("div");
         pluginContainer.innerHTML = getPluginItemTemplate(fileName, metaData, enabledPlugins.includes(fileName));
         pluginContainer.setAttribute("name", `${fileName}-box`);
+        const toggle = pluginContainer.querySelector(".plugin");
+        if (toggle) modController.rememberToggle(toggle, fileName);
 
         document.querySelector(SELECTORS.PLUGINS_CATEGORY)?.appendChild(pluginContainer);
 

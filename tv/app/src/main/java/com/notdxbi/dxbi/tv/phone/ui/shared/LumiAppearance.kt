@@ -353,14 +353,9 @@ internal class LumiStageArt(
         canvas.restoreToCount(save)
     }
 
-    fun drawFace(
-        canvas: android.graphics.Canvas, blink: Float, happy: Boolean, showEyes: Boolean = true,
-        mood: LumiMoodFace? = null,
-    ) =
-        drawFacePose(
-            canvas, cheeks = 0f, lids = if (happy) 1f else blink, joy = if (happy) 1f else 0f,
-            wonder = 0f, gazeX = 0f, mood = mood, showEyes = showEyes,
-        )
+    /** The look's own face at rest. */
+    fun drawFace(canvas: android.graphics.Canvas, showEyes: Boolean = true) =
+        drawFacePose(canvas, cheeks = 0f, lids = 0f, joy = 0f, wonder = 0f, gazeX = 0f, showEyes = showEyes)
 
     fun drawFlareBody(
         canvas: android.graphics.Canvas, pose: LumiFlarePose, calm: Boolean, faceOffset: Float,
@@ -377,8 +372,10 @@ internal class LumiStageArt(
         }
     }
 
-    fun drawFlareFace(canvas: android.graphics.Canvas, pose: LumiFlarePose) =
-        drawFacePose(canvas, pose.cheeks, pose.lids, pose.joy, pose.wonder, gazeX = 0f)
+    fun drawFlareFace(canvas: android.graphics.Canvas, pose: LumiFlarePose, blink: Float, mood: LumiMoodFace?) {
+        val own = mood?.rest ?: 1f
+        drawFacePose(canvas, pose.cheeks, maxOf(pose.lids * own, blink), pose.joy * own, pose.wonder, gazeX = 0f, mood = mood)
+    }
 
     /** Spiral shares the model sheet contour with Flare. The star has its own transform. */
     fun drawBodyPose(canvas: android.graphics.Canvas, pose: LumiSpiralChoreo.Pose, calm: Boolean, softness: Float = 1f) {

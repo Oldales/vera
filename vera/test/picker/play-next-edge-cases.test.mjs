@@ -300,7 +300,7 @@ describe("REV 132 TV Play, phone Restart and Quality checks", () => {
     assert.ok(mixed.qp.spares.every((x) => /S01E02/.test(x.st.behaviorHints.filename)));
     assert.equal(mixed.taken.length, 1);
     const run_ = block(plugin, "    async run() {\n      const hash = location.hash;", "    // Vera: the cover over the title's page");
-    assert.match(run_, /veraStreamPicker\.prepareStreams\(\{[\s\S]{0,250}keepHidden: false, strictEpisode: true, requirePlayerLink: true/);
+    assert.match(run_, /veraStreamPicker\.prepareStreams\(\{[\s\S]{0,250}keepHidden: false, requirePlayerLink: true/);
     assert.match(run_, /const sel = veraStreamPicker\.selectStreams\(\{/);
     assert.match(run_, /veraPick\.spares\(pickItems, picked\.item, pickedOpts\)/);
     assert.match(run_, /this\.spares = veraPick\.spares\(pickItems\.filter/);

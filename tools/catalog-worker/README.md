@@ -1,7 +1,7 @@
 # Vera Catalog (`vera-catalog`)
 
-The catalog serves IMDb, TMDB, AniList, Fribb and TVmaze data from D1 and R2. The beta Worker
-also uses Workers AI and Vectorize. Its only D1 write is the daily count of Mood embeddings.
+The catalog serves IMDb, TMDB, AniList, Fribb and TVmaze data from D1 and R2. Both the production and beta
+Workers also use Workers AI and Vectorize. Their only D1 write is the daily count of Mood embeddings.
 
 ## Files
 
@@ -19,6 +19,7 @@ also uses Workers AI and Vectorize. Its only D1 write is the daily count of Mood
 ~/.elan/bin/lean vera/proofs/CatalogNeighborSpec.lean
 node --test "tools/catalog-builder/test/*.test.mjs"
 node --test "tools/catalog-worker/test/*.test.mjs"
+node --test "tools/catalog-eval/test/*.test.mjs"
 ```
 
 ## D1 writes and Layer 2 enrichment
@@ -53,7 +54,7 @@ node --test "tools/catalog-worker/test/*.test.mjs"
    npx wrangler@4.154.0 deploy --config tools/catalog-worker/wrangler.toml
    ```
    *(Optional: bind a custom route on a proxied Cloudflare zone in `wrangler.toml` to activate edge `caches.default`; on `*.workers.dev`, isolate-local LRU caching still serves `/v1/meta` and hot presets.)*
-5. Add GitHub repo secrets: `TMDB_API_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, then trigger **Sync Vera Catalog Index** (`workflow_dispatch`, `mode=full`, optionally `max_hydrate=15000` per run for resumable initial backfill).
+5. Add GitHub repo secrets: `TMDB_API_KEY`, `TVDB_API_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, then trigger **Sync Vera Catalog Index** (`workflow_dispatch`, `mode=full`, optionally `max_hydrate=15000` per run for resumable initial backfill).
 
 ## Vector search
 

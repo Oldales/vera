@@ -145,4 +145,6 @@ interface PlayerHooks {
     fun reloading() {}
     /** Waiting for the network: a watch party hears it as buffering */
     val waiting: Boolean get() = false
+    /** Its video plays on in another app right now (Play in another app), which says where it got to when it closes */
+    val elsewhere: Boolean get() = false
 }

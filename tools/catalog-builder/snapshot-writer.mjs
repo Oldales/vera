@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { NEIGHBOR_SHARD_BITS, SCHEMA_VERSION } from "../catalog-shared/taxonomy.mjs";
 import { buildNeighborGraph } from "./neighbors.mjs";
-import { gemFollowUpChanged, generateDeltaSql, stampRecordHashes, writeShardedBlobs } from "./delta.mjs";
+import { assertFewEmptiedShards, gemFollowUpChanged, generateDeltaSql, stampRecordHashes, writeShardedBlobs } from "./delta.mjs";
 import { validateCatalogDb } from "./record-assembler.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -259,22 +259,35 @@ export function writeCatalogSnapshotAndOutputs({
   // Write 1024-way sharded R2 blobs only on complete full runs.
   const r2Dir = join(opts.out, "r2");
   mkdirSync(r2Dir, { recursive: true });
+  const prevR2Manifest = opts.prevManifest && existsSync(opts.prevManifest)
+    ? JSON.parse(readFileSync(opts.prevManifest, "utf8"))
+    : {};
   let epShards = { shardCount: 0, maxBytes: 0, manifest: {} };
   let frShards = { shardCount: 0, maxBytes: 0, manifest: {} };
   let frByTitleShards = { shardCount: 0, maxBytes: 0, manifest: {} };
   let nbShards = { shardCount: 0, maxBytes: 0, manifest: {} };
+  let r2Manifest;
   if (isCompleteFull) {
     epShards = writeShardedBlobs(r2Dir, "episodes", episodeBlobs);
     if (!tvdbDegraded) {
       frShards = writeShardedBlobs(r2Dir, "franchises", franchiseBlobs);
       frByTitleShards = writeShardedBlobs(r2Dir, "franchise-by-title", franchiseByTitleBlobs);
+    } else {
+      // Preserve prior franchise shard hashes on degraded runs so deploy-r2 and future runs keep old R2 shards intact.
+      for (const [rel, hash] of Object.entries(prevR2Manifest)) {
+        if (rel.startsWith("franchises/")) frShards.manifest[rel] = hash;
+        else if (rel.startsWith("franchise-by-title/")) frByTitleShards.manifest[rel] = hash;
+      }
     }
     const tNb0 = Date.now();
     const neighborBlobs = buildNeighborGraph(records);
     nbShards = writeShardedBlobs(r2Dir, "neighbors", neighborBlobs, { bits: NEIGHBOR_SHARD_BITS });
     console.error(`[catalog-builder] neighbor graph built: ${neighborBlobs.size} titles in ${((Date.now() - tNb0) / 1000).toFixed(1)}s (${nbShards.shardCount} shards, max ${nbShards.maxBytes} B)`);
+    r2Manifest = { ...epShards.manifest, ...frShards.manifest, ...frByTitleShards.manifest, ...nbShards.manifest };
+    if (!opts.allowEmpty) assertFewEmptiedShards(prevR2Manifest, r2Manifest);
+  } else {
+    r2Manifest = { ...prevR2Manifest };
   }
-  const r2Manifest = { ...epShards.manifest, ...frShards.manifest, ...frByTitleShards.manifest, ...nbShards.manifest };
   writeFileSync(join(opts.out, "r2-manifest.json"), JSON.stringify(r2Manifest, null, 2));
   writeFileSync(join(opts.out, "latest-hashes.json"), JSON.stringify(delta.nextHashes));
 
