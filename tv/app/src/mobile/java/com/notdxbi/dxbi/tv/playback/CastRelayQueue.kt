@@ -1,0 +1,40 @@
+package com.notdxbi.dxbi.tv.playback
+
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/**
+ * Whose turn it is among the parts a TV asked the phone for: they come from one reader, one part at a time
+ * (CastRelaySpec.lean, `Asks`). A TV that asks for the next part while it still gets the one before waits for it. Any
+ * other ask ends those before it: the TV went elsewhere in the video, or lost its connection and asks again.
+ */
+class CastRelayQueue {
+    class Ask(val part: Int)
+
+    private val lock = ReentrantLock()
+    private val moved = lock.newCondition()
+    private val line = ArrayDeque<Ask>()
+    private var closed = false
+
+    fun ask(part: Int): Ask = lock.withLock {
+        if (line.lastOrNull()?.part != part - 1) line.clear()
+        Ask(part).also { if (!closed) line += it; moved.signalAll() }
+    }
+
+    /** Waits for the parts before it; false once it's no longer wanted */
+    fun turn(ask: Ask): Boolean = lock.withLock {
+        while (ask in line && line.first() !== ask) moved.await()
+        ask in line
+    }
+
+    /** Sent, or given up by the TV */
+    fun done(ask: Ask) = lock.withLock {
+        if (line.remove(ask)) moved.signalAll()
+    }
+
+    fun close() = lock.withLock {
+        closed = true
+        line.clear()
+        moved.signalAll()
+    }
+}

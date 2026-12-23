@@ -173,4 +173,59 @@ theorem cutOffBeginsAgain (n m : Nat) : asked { next := n, whole := false } m = 
 theorem carriesOnOnlyInOrder (s : Stream) (n : Nat) (h : asked s n = true) : s.next = n ∧ s.whole = true := by
   simp [asked] at h; exact ⟨h.2, h.1⟩
 
+/-! ## Whose turn it is
+
+One reader makes every part, one at a time. `line` holds the parts asked for and not yet sent, first come first; the
+first one is being sent (CastRelayQueue.kt). -/
+
+abbrev Asks := List Nat
+
+/-- The next part waits for those before it. Any other ends them: the TV went elsewhere, or asks again. -/
+def ask (line : Asks) (n : Nat) : Asks := if line.getLast? = some (n - 1) ∧ n ≠ 0 then line ++ [n] else [n]
+
+/-- Sent, or given up by the TV. -/
+def done (line : Asks) (n : Nat) : Asks := line.filter (· != n)
+
+def sending (line : Asks) : Option Nat := line.head?
+
+/-- Asking for the next part early never ends the one being sent. -/
+theorem nextWaits (line : Asks) (n : Nat) (h : line.getLast? = some n) : sending (ask line (n + 1)) = sending line := by
+  cases line with
+  | nil => simp at h
+  | cons a as => simp [ask, sending, h]
+
+/-- A seek, or the same part asked for again, is sent at once. -/
+theorem elsewhereAtOnce (line : Asks) (n : Nat) (h : line.getLast? ≠ some (n - 1) ∨ n = 0) : sending (ask line n) = some n := by
+  have : ¬(line.getLast? = some (n - 1) ∧ n ≠ 0) := by rcases h with h | h <;> simp [h]
+  simp [ask, sending, this]
+
+/-- What was asked for last always gets its turn: it's in the line, and the line only gets shorter from the front. -/
+theorem lastAskIsKept (line : Asks) (n : Nat) : (ask line n).getLast? = some n := by
+  unfold ask; split <;> simp
+
+theorem doneShortens (line : Asks) (n : Nat) (h : sending line = some n) : (done line n).length < line.length := by
+  cases line with
+  | nil => simp [sending] at h
+  | cons a as =>
+    simp only [sending, List.head?_cons, Option.some.injEq] at h
+    have := List.length_filter_le (· != n) as
+    simp [done, h]; omega
+
+/-- In the order of the video, each part once: the reader never has to go back for one that waits. -/
+theorem askInOrder (line : Asks) (n : Nat) (h : line.Pairwise (· < ·)) : (ask line n).Pairwise (· < ·) := by
+  unfold ask; split
+  · rename_i hl
+    obtain ⟨hl, hn⟩ := hl
+    obtain ⟨front, rfl⟩ := List.getLast?_eq_some_iff.mp hl
+    rw [List.pairwise_append] at h ⊢
+    refine ⟨List.pairwise_append.mpr h, by simp, fun a ha b hb => ?_⟩
+    have hb : b = n := by simpa using hb
+    rcases List.mem_append.mp ha with ha | ha
+    · have := h.2.2 a ha (n - 1) (by simp); omega
+    · have : a = n - 1 := by simpa using ha
+      omega
+  · simp
+
+theorem doneInOrder (line : Asks) (n : Nat) (h : line.Pairwise (· < ·)) : (done line n).Pairwise (· < ·) := h.filter _
+
 end CastRelay

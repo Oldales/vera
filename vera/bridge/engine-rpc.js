@@ -919,8 +919,9 @@ export function createEngineRpc({
         await coreReady;
         let s = await core().getState("meta_details");
         // (Play Next finds its stream on the title's page, and Stremio unloads that title once the page is left: its
-        // details are asked for again, or the phone's page would have none)
-        if (title?.type && title.id && s && !s.selected) {
+        // details are asked for again, or the phone's page would have none. A film has no next one, and its video is
+        // the title itself.)
+        if (title?.type && title.id && title.id !== videoId && s && !s.selected) {
           const request = (resource, id) => ({ resource, type: title.type, id, extra: [] });
           await ops.load({ field: "meta_details", model: "MetaDetails", args: { metaPath: request("meta", title.id), streamPath: finished ? null : request("stream", videoId), guessStream: false } });
           for (let i = 0; finished && i < 40; i++) {

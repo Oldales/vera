@@ -135,6 +135,12 @@ describe("after the next episode was played", () => {
     assert.deepEqual(loads.map((l) => l.streamPath && l.streamPath.id), [null, "tt0903747:1:3"]);
   });
 
+  test("a film's isn't: there is no next one to show", async () => {
+    const { rpc, loads } = engine({ now: { selected: null, metaItem: null } });
+    await rpc.afterPlaying("tt0111161", true, { type: "movie", id: "tt0111161", videoId: "tt0111161" });
+    assert.equal(loads.length, 0);
+  });
+
   test("another title opened meanwhile is left alone", async () => {
     const other = { selected: { metaPath: { type: "movie", id: "tt1" }, streamPath: null }, metaItem: { content: { type: "Ready", content: { id: "tt1", videos: [] } } } };
     const { rpc, loads } = engine({ now: other });

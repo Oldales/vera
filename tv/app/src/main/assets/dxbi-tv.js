@@ -646,8 +646,8 @@ function episodeState(hash, state) {
   return { ...(state || { idx: null }), usr: { ...state?.usr, fromVideos: true } };
 }
 
-// Phone and TV only (Vera draws the pages there, so the show's page is never wanted under an episode's). Runs before
-// Stremio's scripts: its router reads the state in its own popstate listener, after this one.
+// Every app but Windows (Vera draws the pages itself there, so the show's page is never wanted under an episode's). Runs
+// before Stremio's scripts: its router reads the state in its own popstate listener, after this one.
 function markEpisodePages(window) {
   const { history, location } = window;
   if (!history || !location) return;

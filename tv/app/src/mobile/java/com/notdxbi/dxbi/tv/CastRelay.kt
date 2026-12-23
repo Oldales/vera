@@ -24,6 +24,7 @@ import com.notdxbi.dxbi.tv.playback.CastAacEncoder
 import com.notdxbi.dxbi.tv.playback.CastFmp4
 import com.notdxbi.dxbi.tv.playback.CastRelayFile
 import com.notdxbi.dxbi.tv.playback.CastRelayPlan
+import com.notdxbi.dxbi.tv.playback.CastRelayQueue
 import com.notdxbi.dxbi.tv.playback.CastRelayStream
 import com.notdxbi.dxbi.tv.playback.CastSound
 import fi.iki.elonen.NanoHTTPD
@@ -33,7 +34,7 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -56,7 +57,7 @@ class CastRelay private constructor(
     private val secret = ByteArray(16).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
     private val server = Server(address)
     private val turn = ReentrantLock()
-    private val asks = AtomicInteger()
+    private val queue = CastRelayQueue()
     private var wake: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
     @Volatile private var stopped = false
@@ -86,7 +87,7 @@ class CastRelay private constructor(
     fun stop() {
         if (stopped) return
         stopped = true
-        asks.incrementAndGet()
+        queue.close()
         file.close()
         wake?.let {
             it.release()
@@ -99,9 +100,9 @@ class CastRelay private constructor(
         }, "vera-cast-stop").start()
     }
 
-    /** A part on its way to the TV. A newer ask ends it: the TV went elsewhere in the video. */
+    /** A part on its way to the TV */
     private inner class Part(private val part: Int) : InputStream() {
-        private val ask = asks.incrementAndGet()
+        private val ask = queue.ask(part)
         private var piece = START
         private var at = 0
         private var began = false
@@ -120,15 +121,23 @@ class CastRelay private constructor(
             return count
         }
 
-        private fun next(): ByteArray? = turn.withLock {
-            if (stopped || ask != asks.get()) throw IOException("the TV asked for something else")
-            try {
-                if (!began) { stream.begin(part); began = true }
-                stream.piece()
-            } catch (e: Exception) {
-                Log.w(TAG, "part $part", e)
-                throw if (e is IOException) e else IOException(e)
+        override fun close() { queue.done(ask) }
+
+        private fun next(): ByteArray? {
+            if (!queue.turn(ask)) throw IOException("the TV asked for something else")
+            val made = turn.withLock {
+                // (asked again: it can have been given up while the one before it was still being read)
+                if (stopped || !queue.turn(ask)) throw IOException("the TV asked for something else")
+                try {
+                    if (!began) { stream.begin(part); began = true }
+                    stream.piece()
+                } catch (e: Exception) {
+                    Log.w(TAG, "part $part", e)
+                    throw if (e is IOException) e else IOException(e)
+                }
             }
+            if (made == null) queue.done(ask)
+            return made
         }
     }
 
@@ -169,7 +178,10 @@ class CastRelay private constructor(
             VeraHttp.streamClientBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build(), url, agent,
         )
 
-        fun cancel() = file.close()
+        /** Found, or given up: whichever is first */
+        private val settled = AtomicBoolean()
+
+        fun cancel() { if (settled.compareAndSet(false, true)) file.close() }
 
         fun run(): Found {
             var sound = ""
@@ -184,7 +196,10 @@ class CastRelay private constructor(
                 val heard = CastRelayPlan.heard(tracks.map { it.second }, playing, languages)
                 val tvs = CastRelayPlan.tvs(tracks.map { it.second })
                 sound = tvs?.kind.orEmpty()
-                if (CastRelayPlan.convert(heard, tvs)) serve(tracks.first { it.second === heard }.first)?.let { return Found(it, sound, container) }
+                if (CastRelayPlan.convert(heard, tvs)) serve(tracks.first { it.second === heard }.first)?.let {
+                    if (settled.compareAndSet(false, true)) return Found(it, sound, container)
+                    it.stop()
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "not converted", e)
             }
@@ -205,7 +220,13 @@ class CastRelay private constructor(
             // (as many pictures as can come before one shown earlier, at 24 a second when the file doesn't say)
             val each = shows.frameRate.takeIf { it > 1f } ?: 24f
             val later = (shows.maxNumReorderSamples.takeIf { it >= 0 } ?: 4) * 1_000_000L / each
-            return CastRelay(file, plan, repacked, CastFfmpegDecoder(sounds), rate, later.toLong(), address)
+            val decoder = CastFfmpegDecoder(sounds)
+            return try {
+                CastRelay(file, plan, repacked, decoder, rate, later.toLong(), address)
+            } catch (e: Exception) {
+                decoder.release()
+                throw e
+            }
         }
 
         private fun addresses(): List<Pair<Inet4Address, Int>> = NetworkInterface.getNetworkInterfaces().toList()

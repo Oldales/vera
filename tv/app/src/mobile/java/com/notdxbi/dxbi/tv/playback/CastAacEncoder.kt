@@ -7,7 +7,7 @@ import java.nio.ByteOrder
 
 /** The phone's own AAC encoder, for the sound of a video being cast */
 class CastAacEncoder(private val rate: Int) : CastEncoder {
-    private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+    private val codec = made()
     private val info = MediaCodec.BufferInfo()
     private val done = ArrayDeque<ByteArray>()
     private var put = 0L
@@ -71,5 +71,10 @@ class CastAacEncoder(private val rate: Int) : CastEncoder {
         const val BITRATE = 192_000
         /** Android's encoder gives a sound back two frames later than it took it */
         private const val DELAY = 2048
+
+        /** Android's own is on every phone, and its delay is known. A phone maker's own can come first when only the type is asked for. */
+        private fun made(): MediaCodec = listOf("c2.android.aac.encoder", "OMX.google.aac.encoder")
+            .firstNotNullOfOrNull { runCatching { MediaCodec.createByCodecName(it) }.getOrNull() }
+            ?: MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
     }
 }
