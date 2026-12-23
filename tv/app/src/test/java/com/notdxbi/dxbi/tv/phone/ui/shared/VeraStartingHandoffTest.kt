@@ -188,7 +188,7 @@ class VeraStartingHandoffTest {
 
         // Sad -> Awe beam brightness & moodTiltDeg spring smoothly (no 1-frame brightness or 2-deg rotation snap!)
         val s = LumiStagePhysics()
-        s.setPreviewState(LumiStageReaction.Sad, 0.5f)
+        s.setPreviewState(LumiStageReaction.Sad)
         val sadGainBefore = s.beamGain
         assertEquals(-2.0f, s.moodTiltDeg, 0.01f)
         repeat(255) { s.step(1f / 60f) } // 4.25s -> ~4 frames past the 4.2s auto-calm threshold
@@ -232,7 +232,7 @@ class VeraStartingHandoffTest {
     @Test
     fun lumiStagePhysics_dustDriftReversesContinuouslyOnIrritated() {
         val d = LumiStagePhysics()
-        d.setPreviewState(LumiStageReaction.Awe, 0.5f)
+        d.setPreviewState(LumiStageReaction.Awe)
         val p0 = d.emberDriftPhase
         d.step(1f / 60f)
         assertTrue(d.emberDriftPhase > p0) // gentle downward drift in Awe

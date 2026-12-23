@@ -16,6 +16,14 @@ theorem expired (count gap : Nat) (late : gap > 1400000000) :
 
 def showStars (calm : Bool) (remainingMs : Nat) := !calm && remainingMs > 0
 
+-- The idle loop (ms): the glance and its tilt run from 1720 to 3440 of 4200. The end of a cheer moves the loop to
+-- 3440, so Lumi stays upright until the next loop's glance.
+def idle (sinceCheer : Nat) := (3440 + sinceCheer) % 4200
+
+theorem uprightAfterTheCheer (ms : Nat) (soon : ms < 2480) : idle ms < 1720 ∨ 3440 ≤ idle ms := by
+  unfold idle
+  omega
+
 theorem still (remaining : Nat) : showStars true remaining = false := by
   simp [showStars]
 
