@@ -32,13 +32,16 @@ import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiMood
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCinemaArc
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraQrCode
+import com.notdxbi.dxbi.tv.tvui.LocalTvShell
 import com.notdxbi.dxbi.tv.tvui.TvColour
 import com.notdxbi.dxbi.tv.tvui.TvLink
 import com.notdxbi.dxbi.tv.tvui.TvLinkApi
 import com.notdxbi.dxbi.tv.tvui.TvText
 import com.notdxbi.dxbi.tv.tvui.TvType
 import com.notdxbi.dxbi.tv.tvui.focus.TvAxis
+import com.notdxbi.dxbi.tv.tvui.focus.TvBack
 import com.notdxbi.dxbi.tv.tvui.focus.TvCluster
+import com.notdxbi.dxbi.tv.tvui.focus.TvHere
 import com.notdxbi.dxbi.tv.tvui.focus.TvPlace
 import com.notdxbi.dxbi.tv.tvui.focus.TvRoute
 import com.notdxbi.dxbi.tv.tvui.parts.TvButton
@@ -49,11 +52,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Signing in: with a phone's camera, or typed here ([typing], which Back leaves). The code goes on being asked about
+ * Signing in: with a phone's camera, or typed here (which Back leaves). The code goes on being asked about
  * while the form is open, so a phone that's halfway through still signs this TV in, and Back finds the same code.
  */
 @Composable
-internal fun TvSignInPage(stremio: Stremio, route: TvRoute, typing: Boolean, type: (Boolean) -> Unit) {
+internal fun TvSignInPage(route: TvRoute) {
+    val stremio = LocalTvShell.current.stremio
+    var typing by remember { mutableStateOf(false) }
     var typed by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf<TvLink>(TvLink.Asking(1)) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -88,10 +93,10 @@ internal fun TvSignInPage(stremio: Stremio, route: TvRoute, typing: Boolean, typ
         }
     }
     if (typing) {
-        TvSignInForm(stremio, route)
+        TvSignInForm(stremio, route, TvBack({ TvHere(typing = true) }) { typing = false })
         LaunchedEffect(Unit) { typed = true }
     } else {
-        WithPhone(link, problem, route, start = if (typed) "si-rem" else "si-new", another = { problem = null; tell(TvLink.Told.Fresh) }) { type(true) }
+        WithPhone(link, problem, route, start = if (typed) "si-rem" else "si-new", another = { problem = null; tell(TvLink.Told.Fresh) }) { typing = true }
     }
 }
 

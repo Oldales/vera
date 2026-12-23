@@ -35,23 +35,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 
 val LocalTvHost = staticCompositionLocalOf<TvHost> { error("No TvHost") }
-private val LocalTvArea = staticCompositionLocalOf<TvArea> { error("A control outside a TvPlace") }
+internal val LocalTvArea = staticCompositionLocalOf<TvArea> { error("A control outside a TvPlace") }
 private val LocalTvPack = staticCompositionLocalOf<TvPack> { error("A control outside a TvCluster") }
+
+/** Inside a list that goes to the ring by itself ([TvColumn], [TvRow]) */
+internal val LocalTvLed = staticCompositionLocalOf { false }
 
 /** A control as it's drawn: the ring is on it ([on]), OK is down on it ([down]). */
 class TvTouch(val on: State<Boolean>, val down: State<Boolean>)
 
 /**
  * What the remote can reach while [key] (a page, a layer, the top bar) is in front. [start]: where the ring begins.
- * [typed]: a real keyboard's letters.
+ * [typed]: a real keyboard's letters. [back]: what Back undoes here before it leaves.
  */
 @Composable
-fun TvPlace(key: Any, start: String?, typed: ((TvTyped) -> Unit)? = null, content: @Composable () -> Unit) {
+fun TvPlace(key: Any, start: String?, typed: ((TvTyped) -> Unit)? = null, back: TvBack? = null, content: @Composable () -> Unit) {
     val host = LocalTvHost.current
     val area = remember(key) { TvArea(key) }
     SideEffect {
         area.start = start
         area.typed = typed
+        area.back = back
     }
     CompositionLocalProvider(LocalTvArea provides area, content = content)
     // (after the content: its controls are all there by the time the ring looks for one)
@@ -61,7 +65,10 @@ fun TvPlace(key: Any, start: String?, typed: ((TvTyped) -> Unit)? = null, conten
     }
 }
 
-/** Controls that belong together ([TvGroup] has what each word means). */
+/**
+ * Controls that belong together ([TvGroup] has what each word means). [names]: all of them, for one that draws only
+ * those near the screen.
+ */
 @Composable
 fun TvCluster(
     id: String,
@@ -73,13 +80,18 @@ fun TvCluster(
     right: String? = null,
     up: String? = null,
     down: String? = null,
+    names: List<TvItem> = emptyList(),
     content: @Composable () -> Unit,
 ) {
     val host = LocalTvHost.current
     val area = LocalTvArea.current
-    val rules = TvGroup(id, axis, emptyList(), remembers, nav, pane, left, right, up, down)
+    val rules = TvGroup(id, axis, names, remembers, nav, pane, left, right, up, down)
     val pack = remember(area, id) { TvPack(rules) }
-    SideEffect { pack.rules = rules }
+    SideEffect {
+        val other = pack.rules.items !== names && pack.rules.items != names
+        pack.rules = rules
+        if (other) host.changed()
+    }
     DisposableEffect(area, pack) {
         area.packs += pack
         host.changed()
@@ -135,7 +147,7 @@ fun TvTarget(
     val on by touch.on
     val view = remember { BringIntoViewRequester() }
     val density = LocalDensity.current
-    if (on) LaunchedEffect(Unit) {
+    if (on && !LocalTvLed.current) LaunchedEffect(Unit) {
         // (with room for the ring, and the edge of what comes next)
         val room = with(density) { ROOM.toPx() }
         val size = spot.place?.takeIf { it.isAttached }?.size ?: return@LaunchedEffect

@@ -12,6 +12,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   from Home, Search, Library, Stats and More Like This. With *Remove animations* on it only fades, and with the phone on
   its side pages open as before (`TitleFlight.kt`, `VeraTitlePage.kt`, `TitleFlightSpec.lean`). Home's Series, Films and
   Browse chips no longer flash when you come back to a scrolled Home.
+- **A profile with a PIN asks for it again (Android phone and tablet):** When Android closed Vera in the background, it
+  could come back inside a profile with a PIN without asking for it. It now shows **Who's watching?** first. A profile
+  without a PIN still comes back where you left it (`ViewerSafetySpec.lean`).
 - **Home's billboard rests when you can't see it (Android phone and tablet):** With Vera in the background on Home, the
   big card at the top went on turning, and with **Don't rotate** on it still woke every 5 seconds to look at the
   setting. It now turns only while Home is on screen, has no timer when there is nothing to turn to, and follows a

@@ -16,12 +16,16 @@ private val gridPosterSize: String by lazy {
     veraTmdbPosterSize(com.notdxbi.dxbi.tv.phone.ui.shared.veraPosterWidthDp(narrow) * r.displayMetrics.density)
 }
 
-/** Request smaller bytes for grid art when the source has a standard TMDB or Metahub size variant. */
-internal fun veraGridPoster(url: String?): String? =
+/** Request smaller bytes for grid art when the source has a standard TMDB or Metahub size variant. [size]: TMDB's, else for a phone's grid. */
+internal fun veraGridPoster(url: String?, size: String? = null): String? =
     url?.let {
         when {
-            it.startsWith("https://image.tmdb.org/t/p/") -> largeTmdbImage.replace(it, "https://image.tmdb.org/t/p/$gridPosterSize/$1")
+            it.startsWith("https://image.tmdb.org/t/p/") -> largeTmdbImage.replace(it, "https://image.tmdb.org/t/p/${size ?: gridPosterSize}/$1")
             it.startsWith("https://images.metahub.space/poster/") -> largeMetahubPoster.replace(it, "https://images.metahub.space/poster/medium/$1")
             else -> it
         }
     }
+
+/** An addon's own "no poster" picture (AIOMetadata's missing_poster.png…): loads fine, but isn't a poster */
+internal val veraPosterPlaceholder =
+    Regex("missing|placeholder|no[-_]?(poster|image|img|art)|default[-_]?poster", RegexOption.IGNORE_CASE)

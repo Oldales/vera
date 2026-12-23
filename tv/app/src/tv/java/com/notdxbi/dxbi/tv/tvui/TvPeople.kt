@@ -12,20 +12,12 @@ import com.notdxbi.dxbi.tv.phone.ui.settings.veraCanEditProfiles
 import com.notdxbi.dxbi.tv.phone.ui.settings.veraCanShowAddProfile
 import com.notdxbi.dxbi.tv.phone.ui.settings.veraPinLockoutMessage
 import com.notdxbi.dxbi.tv.tvui.focus.TvHost
-import com.notdxbi.dxbi.tv.tvui.focus.TvOver
+import com.notdxbi.dxbi.tv.tvui.me.TvMeMenu
+import com.notdxbi.dxbi.tv.tvui.parts.TvOnPhone
+import com.notdxbi.dxbi.tv.tvui.screens.TvPin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-
-/** What can be open over a page. */
-internal sealed interface TvOpen : TvOver {
-    /** The menu of the viewer's picture in the top bar */
-    data object Me : TvOpen
-    /** [stremio]: the viewer's own PIN, four numbers; else the parental one, four to eight */
-    data class Pin(val who: Profile, val why: String, val stremio: Boolean) : TvOpen
-    data class OnPhone(val title: String, val text: String) : TvOpen
-    data object SignOut : TvOpen
-}
 
 /**
  * The viewers, and going from one to another: Who's watching, its PIN and the picture's menu share it. Main thread only.
@@ -67,11 +59,28 @@ internal class TvPeople(
         (stremio.veraCall("phone.veraProfiles") as? JSONObject)?.let(::show)
     }
 
+    /** What else goes with the pages of the one before ([TvShell]) */
+    var forget: () -> Unit = {}
+
+    /** The one place where somebody begins: nothing stays of who was here. */
+    private val whose = TvWhose { other ->
+        problem = null
+        if (other) forget()
+        host.update(host.nav.enterViewer())
+    }
+
+    /** Stremio's own word of who is watching */
+    fun changed(viewer: String) = whose.seen(viewer)
+
+    /** Signed out, or another account */
+    fun left() = whose.left(stremio.viewer.value?.id)
+
     fun choose(who: Profile, pin: String? = null) {
         if (opening != null) return
         opening = who.id
         problem = null
         val from = host.nav
+        val at = whose.now()
         scope.launch {
             val answer = try {
                 stremio.veraChooseViewer(who.id, pin)
@@ -82,13 +91,15 @@ internal class TvPeople(
                 answer == null -> refused("Couldn't switch right now. Try again in a moment.")
                 answer.optBoolean("ok") -> {
                     VeraWelcome.picked(who.name)
-                    host.update(host.nav.enterViewer())
+                    whose.picked(who.id, at)
+                    // (its PIN)
+                    host.update(host.nav.copy(layers = emptyList()))
                     chosen()
                     reload()
                 }
                 answer.optBoolean("needPin") -> {
                     // (the viewer went somewhere else meanwhile: nothing opens over that)
-                    if (host.nav.page == from.page && host.nav.top?.key == from.top?.key) host.open(TvOpen.Pin(who, answer.optString("why"), answer.optBoolean("stremioPin")))
+                    if (host.nav.page == from.page && host.nav.top?.key == from.top?.key) host.open(TvPin(who, answer.optString("why"), answer.optBoolean("stremioPin")))
                 }
                 answer.optBoolean("wrongPin") -> refused(
                     veraPinLockoutMessage(answer)
@@ -102,7 +113,7 @@ internal class TvPeople(
     /** On the PIN or Who's watching, where there's room for it; else at the bottom of the screen. */
     private fun refused(why: String) {
         problem = why
-        if (host.nav.top?.what is TvOpen.Me) toast(why)
+        if (host.nav.top?.what is TvMeMenu) toast(why)
     }
 
     /** Names, pictures and PINs are typed, and pictures picked: on a phone. */
@@ -112,7 +123,7 @@ internal class TvPeople(
             !veraCanEditProfiles(mustChoose) -> "Choose a profile first to edit profiles."
             data?.canManage == false && who.id != data?.current -> "Only the main profile can change other profiles, as in Stremio."
             else -> {
-                host.open(TvOpen.OnPhone("Edit ${who.name}", "In Vera on your phone, open Profile, touch your picture, then Manage and Edit. This TV has it when you're done."))
+                host.open(TvOnPhone("Edit ${who.name}", "In Vera on your phone, open Profile, touch your picture, then Manage and Edit. This TV has it when you're done."))
                 null
             }
         }
@@ -120,9 +131,6 @@ internal class TvPeople(
 
     fun add() {
         problem = null
-        host.open(TvOpen.OnPhone("Add a profile", "In Vera on your phone, open Profile, touch your picture, then Manage and Add profile. This TV has it when you're done."))
+        host.open(TvOnPhone("Add a profile", "In Vera on your phone, open Profile, touch your picture, then Manage and Add profile. This TV has it when you're done."))
     }
 }
-
-internal fun TvHost.open(what: TvOpen) = update(nav.open(what))
-internal fun TvHost.close() = update(nav.close())

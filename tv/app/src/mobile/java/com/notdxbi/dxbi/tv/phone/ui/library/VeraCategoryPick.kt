@@ -17,13 +17,13 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHoldAction
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
-import com.notdxbi.dxbi.tv.phone.ui.shared.veraHoldItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import org.json.JSONObject
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraKeepInList
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraTitleMarks
 
 // Add to category from anywhere (main quest phase 4, owner 2026-12-18): a held poster on Home, Search, a title page's
 // More Like This or Continue Watching, and a long press on a title page's My List open Library's "Add 1 title to" sheet
@@ -38,11 +38,8 @@ object VeraCategoryPick {
 
     internal val asked = MutableStateFlow<Ask?>(null)
 
-    /** Only films and series: the Library (and the plugin's My List add) takes no other kind */
-    internal fun canAsk(t: Title, who: String?) = t.id.isNotBlank() && who != null && (t.type == "movie" || t.type == "series")
-
     fun ask(t: Title, who: String?) {
-        if (canAsk(t, who)) asked.value = Ask(t, who)
+        if (veraCanCategorise(t, who)) asked.value = Ask(t, who)
     }
 
     /**
@@ -50,17 +47,10 @@ object VeraCategoryPick {
      * as Settings › Library › Add to category says. First: the row (null when it shows in the header); second: the header's.
      */
     fun holdAction(t: Title, who: String?, close: () -> Unit): Pair<VeraHoldAction?, VeraHoldAction?> {
-        if (!canAsk(t, who)) return null to null
+        if (!veraCanCategorise(t, who)) return null to null
         val a = VeraHoldAction("Add to category", VeraUiIcons.Tag) { close(); ask(t, who) }
         return if (VeraLook.libraryAddTo.value == "row") a to null else null to a
     }
-}
-
-/** The words after Done for one title from outside Library: "Dune added to Comfort", "… to 2 categories" */
-internal fun categoryPickWords(name: String, names: List<String>, joinedList: Boolean): String = when (names.size) {
-    0 -> "$name taken out of every category"
-    1 -> if (joinedList) "$name added to My List and ${names[0]}" else "$name added to ${names[0]}"
-    else -> if (joinedList) "$name added to My List and ${names.size} categories" else "$name added to ${names.size} categories"
 }
 
 /** The app's one Add-to sheet for titles outside Library (asked for with VeraCategoryPick.ask) */
@@ -86,33 +76,30 @@ private fun CategoryPick(stremio: Stremio, a: VeraCategoryPick.Ask, scope: Corou
         try {
             // (no list read: the sheet would start from none, and Done would save over the profile's categories)
             check(VeraLibraryCategories.load(stremio, a.who)) { "no categories" }
-            val marks = stremio.veraCallForViewer(a.who, "phone.veraSearchMarks", JSONArray().put(a.t.id)) as? JSONObject
+            val marks = stremio.veraTitleMarks(a.who, a.t)
             if (stremio.viewer.value?.id != a.who) return@LaunchedEffect closeNow()
-            if (marks?.optBoolean("loading") == true) {
+            if (marks == null) {
                 VeraNotice.say(context, "Your library is still loading. Try again in a moment.")
                 return@LaunchedEffect closeNow()
             }
-            val inList = marks?.optJSONObject("marks")?.optJSONObject(a.t.id)?.optBoolean("inList")
-                ?: throw IllegalStateException("no marks")
             val library = VeraLibraryMemory.all(a.who)?.map { it.optString("id") }?.toSet()
                 ?: (stremio.veraCallForViewer(a.who, "phone.veraLibrarySearch", "", true) as? JSONObject)
                     ?.takeIf { !it.optBoolean("loading") }?.optJSONArray("items")
                     ?.let { items -> (0 until items.length()).mapNotNull { items.optJSONObject(it)?.optString("id") }.toSet() }
                 ?: emptySet()
-            ready = inList to library
+            ready = marks.inList to library
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            VeraNotice.say(context, "Couldn't load your categories. Try again.")
+            if (stremio.viewer.value?.id == a.who) VeraNotice.say(context, "Couldn't load your categories. Try again.")
             closeNow()
         }
     }
     val (inList, library) = ready ?: return
-    val o = remember { veraHoldItem(a.t) }
     // (set when Done put the title in My List, so Undo takes it out again; and when that add failed)
     val joined = remember { booleanArrayOf(false, false) }
     fun done(saved: Boolean, undo: List<LibraryCategory>?) {
         close()
-        picked(stremio, a, scope, context, o, joined[0], joined[1], saved, undo)
+        picked(stremio, a, scope, context, joined[0], joined[1], saved, undo)
     }
     LibraryAddToSheet(
         stremio, a.who, listOf(a.t.id), library,
@@ -122,8 +109,7 @@ private fun CategoryPick(stremio: Stremio, a: VeraCategoryPick.Ask, scope: Corou
         afterSave = { ticked ->
             if (ticked.isEmpty() || inList) true
             else try {
-                val r = stremio.veraCallForViewer(a.who, "phone.veraSearchList", o, true) as? JSONObject
-                (r?.optBoolean("ok") == true).also { joined[0] = it; joined[1] = !it }
+                stremio.veraKeepInList(a.who, a.t, true).also { joined[0] = it; joined[1] = !it }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 joined[1] = true
@@ -139,7 +125,7 @@ private fun CategoryPick(stremio: Stremio, a: VeraCategoryPick.Ask, scope: Corou
 /** After Done: the note with Undo, or why nothing changed */
 private fun picked(
     stremio: Stremio, a: VeraCategoryPick.Ask, scope: CoroutineScope, context: android.content.Context,
-    o: JSONObject, joined: Boolean, listFailed: Boolean, saved: Boolean, undo: List<LibraryCategory>?,
+    joined: Boolean, listFailed: Boolean, saved: Boolean, undo: List<LibraryCategory>?,
 ) {
     if (!saved) {
         if (!listFailed) {
@@ -161,7 +147,7 @@ private fun picked(
             if (stremio.viewer.value?.id != a.who) return@launch
             // (My List first, as Done added it last: cut short, only an unseen category id is left)
             val back = try {
-                (!joined || (stremio.veraCallForViewer(a.who, "phone.veraSearchList", o, false) as? JSONObject)?.optBoolean("ok") == true) &&
+                (!joined || stremio.veraKeepInList(a.who, a.t, false)) &&
                     (undo == null || VeraLibraryCategories.save(stremio, a.who, undo))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e

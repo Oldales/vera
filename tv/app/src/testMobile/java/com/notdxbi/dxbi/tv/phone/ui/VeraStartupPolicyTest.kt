@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.notdxbi.dxbi.tv.phone.ui.settings.veraStartupCanOpenCached
 import com.notdxbi.dxbi.tv.phone.ui.settings.veraStartupFreshOpens
+import com.notdxbi.dxbi.tv.phone.ui.settings.veraStartupOpens
 import com.notdxbi.dxbi.tv.phone.ui.settings.veraStartupWantsPicker
 
 class VeraStartupPolicyTest {
@@ -68,5 +69,40 @@ class VeraStartupPolicyTest {
         assertTrue("mustChoose=false is the same as none", veraStartupCanOpenCached(snapshot().put("mustChoose", false)))
         assertFalse("fresh show=true waits for a choice", veraStartupFreshOpens(snapshot(show = true)))
         assertTrue("fresh show=true wants the picker", veraStartupWantsPicker(snapshot(show = true)))
+    }
+
+    private fun opens(profiles: JSONObject, fresh: Boolean, wasOpen: Boolean = true, notedPin: Boolean = false) =
+        veraStartupOpens(profiles, fresh, wasOpen, notedPin)
+
+    @Test
+    fun closedByAndroidItAsksAgainForAProfileWithAPin() {
+        // (ViewerSafetySpec.lean, `opensAgain`: both kinds of PIN, by the saved profiles and by the engine's own)
+        for (pinned in listOf(profileObj(pinToOpen = true), profileObj(stremioPin = true))) {
+            val two = snapshot(show = true, instantHomeSafe = false, pinSet = true, list = listOf(pinned, profileObj("v2"))).put("current", "v1")
+            assertFalse("saved profiles", opens(two, fresh = false))
+            assertFalse("the engine's own", opens(two, fresh = true))
+        }
+        assertFalse("locked, whatever the list says", opens(snapshot().put("mustChoose", true), fresh = true))
+        assertFalse("no list says nothing", opens(JSONObject().put("show", true), fresh = false))
+    }
+
+    @Test
+    fun aPinSetAfterTheProfilesWereSavedCountsBeforeTheEngineAnswers() {
+        val saved = snapshot(show = true, instantHomeSafe = false, list = listOf(profileObj(), profileObj("v2"))).put("current", "v1")
+        assertFalse(opens(saved, fresh = false, notedPin = true))
+        assertTrue("the engine's own answer is newer than the note", opens(saved, fresh = true, notedPin = true))
+        // a single profile saved as safe, its PIN set later: a cold start waits too
+        assertFalse(opens(snapshot(), fresh = false, notedPin = true))
+        assertFalse(opens(snapshot(), fresh = false, wasOpen = false, notedPin = true))
+    }
+
+    @Test
+    fun closedByAndroidItComesBackWithoutAPin() {
+        // another profile's PIN doesn't matter: the one in use has none
+        val two = snapshot(show = true, instantHomeSafe = false, pinSet = true, list = listOf(profileObj(), profileObj("v2", pinToOpen = true))).put("current", "v1")
+        assertTrue(opens(two, fresh = false))
+        assertTrue(opens(two, fresh = true))
+        assertFalse("a cold start still asks who is watching", opens(two, fresh = false, wasOpen = false))
+        assertFalse("a cold start still asks who is watching", opens(two, fresh = true, wasOpen = false))
     }
 }

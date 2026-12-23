@@ -14,12 +14,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /** Pages, layers and Back (vera/proofs/TvNavSpec.lean, `back`). */
 class TvNavTest {
 
     private val search = TvRoute(TvScreen.SEARCH)
+    private val library = TvRoute(TvScreen.LIBRARY)
     private val settings = TvRoute(TvScreen.SETTINGS)
     private val who = TvRoute(TvScreen.WHO)
     private val page = TvPage(listOf(TvGroup("g", TvAxis.X, listOf(TvItem("a"), TvItem("b")))))
@@ -81,10 +83,42 @@ class TvNavTest {
     }
 
     @Test
+    fun `a tab come back to is as it was left, with the remote on the tab`() {
+        val there = TvFocus("r-9", "r-9", mapOf("r" to "r-9"), "r-9")
+        val home = TvNav<String>().focused(there).at("a")
+        val left = home.tab(library)
+        val back = left.at("b").tab(TvNav.HOME)
+        assertEquals(home.visit, back.visit)
+        assertTrue(home.visit in left.kept)
+        assertEquals("b", back.current.shown)
+        assertEquals("r-9", back.current.last["r"])
+        // (Back goes Home too, to its Play button)
+        assertEquals(home.visit, left.home().visit)
+        assertNull(left.home().current.shown)
+        // (Discover has other titles each time, and another viewer finds nothing)
+        val discover = TvRoute(TvScreen.DISCOVER)
+        assertNotEquals(home.tab(discover).visit, home.tab(discover).tab(library).tab(discover).visit)
+        assertNotEquals(home.visit, left.enterViewer().visit)
+        assertTrue(home.visit !in left.enterViewer().kept)
+    }
+
+    @Test
     fun `another viewer finds nothing of the one before`() {
         val nav = TvNav<String>().at("b").go(search).open("menu").enterViewer()
         assertEquals(TvNav.HOME, nav.route)
         assertTrue(nav.back.isEmpty() && nav.layers.isEmpty() && nav.focus.isEmpty())
+    }
+
+    @Test
+    fun `another viewer behind a page to pick one leaves that page as it is`() {
+        val picking = TvNav<String>().at("b").go(settings).gated(who).at("a").open("pin")
+        val nav = picking.enterViewer()
+        assertEquals(picking.visit, nav.visit)
+        assertEquals(picking.layers, nav.layers)
+        assertEquals("a", nav.close().current.shown)
+        assertEquals(TvNav.HOME, nav.gated(null).page)
+        assertEquals(TvFocus(), nav.gated(null).current)
+        assertTrue(nav.gated(null).back.isEmpty())
     }
 
     @Test
@@ -123,5 +157,20 @@ class TvNavTest {
             }
             assertEquals(TvNav.HOME, nav.route)
         }
+    }
+
+    @Test
+    fun `a page keeps its place while Back can come to it, and starts anew when it's opened again`() {
+        val title = TvRoute(TvScreen.TITLE, "movie/a")
+        val home = TvNav<String>()
+        val was = home.visit
+        val open = home.go(title)
+        assertTrue(was in open.kept)
+        assertEquals(was, open.previous().visit)
+        val again = open.previous().go(title)
+        assertNotEquals(open.visit, again.visit)
+        assertFalse(open.visit in again.kept)
+        // (another viewer: nothing of the pages before)
+        assertNotEquals(was, open.enterViewer().visit)
     }
 }

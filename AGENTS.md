@@ -47,6 +47,11 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   `TvNav` (pages, layers, what Back does) and `TvFocusRules` (where an arrow goes) are pure, proved in `TvNavSpec.lean`
   and tested in `src/testTv`. Ids are also resource ids, so a device test reads which control has the ring. Sizes come
   from the 1920×1080 mockup: `68.px`, `24.tx` inside `TvCanvas`.
+- **Building a native TV screen** (`tvui/`): one folder per screen, shown by `TvApp`. `LocalTvShell` opens titles, plays,
+  holds and says things; a menu, drawer or dialog is a `TvOver`; a page's own Back steps are a `TvBack`. A list that scrolls is a
+  `TvColumn`, `TvRow` or `TvPosterRow` over `TvRowOf`, never a plain lazy list: they tell the ring all their names, also
+  of what isn't drawn. The tabs keep a page's rows and scroll, except Discover. Shared rules the TV reads are in `main/`
+  (`VeraSettingsState`, `VeraTitleActions`, `VeraLibraryCategories`, `VeraStreamSort`, …).
 - Code that `dxbi-tv.js` runs is shared by phone and TV: gate it `!== "desktop"`, never `=== "mobile"`. A name one
   target block uses from another must be in both blocks' destructured `const { … }` and fallback objects
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).

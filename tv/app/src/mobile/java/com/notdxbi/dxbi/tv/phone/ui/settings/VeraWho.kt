@@ -439,7 +439,7 @@ fun WhoIsWatching(
     editTarget?.let { p ->
         if (d != null && veraCanEditProfiles(d.mustChoose)) EditProfile(stremio, p, d, editPin, onPin = { editPin = it }) { changed ->
             editTarget = null
-            if (changed) { stremio.refreshExtras(); reloads++ }
+            if (changed) { stremio.refreshExtras(); stremio.veraLoadStartup(forNextStart = true); reloads++ }
             if (selfEdit && data?.mustChoose != true) onDone()
         }
     }
