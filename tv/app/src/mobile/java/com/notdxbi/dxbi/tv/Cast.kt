@@ -349,7 +349,7 @@ object Cast {
             endCast = cast
             cast.sessionManager.addSessionManagerListener(end, CastSession::class.java)
         }
-        context.startActivity(Intent(context, ExpandedControllerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(Intent(context, CastControls::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun finish(ended: Boolean, error: String?, playbackId: String) {
@@ -369,14 +369,17 @@ object Cast {
     }
 }
 
+/** Google's cast controls. Its own class is abstract: Android can't open that one, and the app crashed once connected */
+class CastControls : ExpandedControllerActivity()
+
 /** What casting uses: Google's standard receiver, and its controls for the phone */
 class CastSetup : OptionsProvider {
     override fun getCastOptions(context: Context): CastOptions = CastOptions.Builder()
         .setReceiverApplicationId(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
         .setCastMediaOptions(
             CastMediaOptions.Builder()
-                .setExpandedControllerActivityClassName(ExpandedControllerActivity::class.java.name)
-                .setNotificationOptions(NotificationOptions.Builder().setTargetActivityClassName(ExpandedControllerActivity::class.java.name).build())
+                .setExpandedControllerActivityClassName(CastControls::class.java.name)
+                .setNotificationOptions(NotificationOptions.Builder().setTargetActivityClassName(CastControls::class.java.name).build())
                 .build(),
         )
         .build()
