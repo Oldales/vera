@@ -49,12 +49,13 @@ object Cast {
     // Vera: the cast device was seen playing this load (the page keeps a stream as played only with a
     // picture shown, as the app's own player reports it)
     private var veraPlayed = false
-    /** Answers that don't say what became of a load; one called off (the SDK names no constant for LOAD_CANCELLED) */
-    private val LOAD_UNKNOWN = setOf(
-        CastStatusCodes.TIMEOUT, CastStatusCodes.INTERRUPTED, CastStatusCodes.NETWORK_ERROR,
-        CastStatusCodes.DEVICE_CONNECTION_SUSPENDED, CastStatusCodes.REPLACED,
+    /**
+     * Answers that mean a load was called off, not refused (2101: LOAD_CANCELLED, which the SDK names no constant for).
+     * Any other, a timeout too, means the device refused it or it was never sent: the SDK waits a day for an answer.
+     */
+    private val LOAD_CALLED_OFF = setOf(
+        CastStatusCodes.CANCELED, 2101, CastStatusCodes.REPLACED, CastStatusCodes.DEVICE_CONNECTION_SUSPENDED,
     )
-    private val LOAD_CALLED_OFF = setOf(CastStatusCodes.CANCELED, 2101)
     // Vera: which load the casting state is (an older one's progress and close are ignored)
     private var veraLoad = 0
     // Vera: monotonically incremented per pending async probe so a cancelled probe never disturbs an active cast's veraLoad
@@ -316,15 +317,14 @@ object Cast {
         val loadNo = ++veraLoad
         clearProgressListener()
         val load = CastLoad(subtitles = mediaTracks.isNotEmpty())
-        fun openControls() = context.startActivity(Intent(context, CastControls::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        // (sent again: the controls open once the device has it, as the first load's end can still close them till then)
-        var controlsWait = again
+        // (over another load the controls open once the device has this one: that load's end closes them till then)
+        var controlsWait = again || remote.hasMediaSession()
         fun hear(event: CastLoad.Event) {
             if (!casting || loadNo != veraLoad) return
             val step = load.on(event)
             veraPlayed = load.played
             when (step) {
-                CastLoad.Step.NONE -> if (controlsWait && load.begun) { controlsWait = false; openControls() }
+                CastLoad.Step.NONE -> Unit
                 CastLoad.Step.WITHOUT_SUBTITLES -> {
                     Downloads.toast(context, "The TV couldn't start this with subtitles. Trying without them…", long = true)
                     CastControls.close()
@@ -332,7 +332,10 @@ object Cast {
                     sendToRemote(context.applicationContext, remote, stream, spec.copy(tracks = emptyList(), activeTrackIds = longArrayOf()), again = true)
                 }
                 CastLoad.Step.ENDED -> finish(ended = true, error = null, playbackId = playbackId)
-                CastLoad.Step.STOPPED -> finish(ended = false, error = null, playbackId = playbackId)
+                CastLoad.Step.STOPPED -> {
+                    CastControls.close()
+                    finish(ended = false, error = null, playbackId = playbackId)
+                }
                 CastLoad.Step.FAILED -> {
                     val code = if (event == CastLoad.Event.REFUSED) CastStatusCodes.FAILED else CastStatusCodes.MEDIA_ERROR
                     logFailure(context, stream, code)
@@ -357,19 +360,22 @@ object Cast {
                 hear(if (status.playerState == MediaStatus.PLAYER_STATE_PLAYING) CastLoad.Event.PLAYING else CastLoad.Event.ACTIVE)
             }
         }
+        fun openWaitingControls() {
+            if (!controlsWait || !load.begun || !casting || loadNo != veraLoad) return
+            controlsWait = false
+            CastControls.open(context)
+        }
         // (a refused load may only say so here, never in a status)
-        remote.load(request).setResultCallback { answer ->
-            val code = answer.status.statusCode
+        val sent = try { remote.load(request) } catch (_: IllegalArgumentException) { null } // (too large to send)
+        if (sent == null) handler.post { hear(CastLoad.Event.REFUSED) }
+        sent?.setResultCallback { answer ->
             if (answer.status.isSuccess) {
                 hear(CastLoad.Event.ACCEPTED)
                 // (the status that carried this answer came before it, when it could still have been the last video's)
                 hearStatus()
+                openWaitingControls()
             } else {
-                hear(when (code) {
-                    in LOAD_CALLED_OFF -> CastLoad.Event.CALLED_OFF
-                    in LOAD_UNKNOWN -> CastLoad.Event.NO_ANSWER
-                    else -> CastLoad.Event.REFUSED
-                })
+                hear(if (answer.status.statusCode in LOAD_CALLED_OFF) CastLoad.Event.CALLED_OFF else CastLoad.Event.REFUSED)
             }
         }
         val pListener = RemoteMediaClient.ProgressListener { position, duration ->
@@ -389,6 +395,7 @@ object Cast {
                 // (Vera: a newer load took over: this one is over, and says nothing)
                 if (loadNo != veraLoad) { remote.unregisterCallback(this); return }
                 hearStatus()
+                openWaitingControls()
             }
         }
         mediaCallback = cb
@@ -413,7 +420,7 @@ object Cast {
             endCast = cast
             cast.sessionManager.addSessionManagerListener(end, CastSession::class.java)
         }
-        if (!again) openControls()
+        if (!controlsWait) CastControls.open(context)
     }
 
     /** A cast that failed, in the problem log as the player's own failures are (codes 2100 and 2104 are only a cast's) */
@@ -446,11 +453,24 @@ class CastControls : ExpandedControllerActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         shown = WeakReference(this)
+        // (the cast was over before this opened: Google's screen would stay, empty)
+        if (closed) finish()
     }
 
     companion object {
         private var shown: WeakReference<CastControls>? = null
-        fun close() { shown?.get()?.finish(); shown = null }
+        private var closed = false
+
+        fun open(context: Context) {
+            closed = false
+            context.startActivity(Intent(context, CastControls::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+
+        fun close() {
+            closed = true
+            shown?.get()?.finish()
+            shown = null
+        }
     }
 }
 

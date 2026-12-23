@@ -168,7 +168,7 @@ test("a cast's progress and close belong to its own load and playback", { skip: 
     // (CastLoad says what each answer and status means: CastLoadSpec.lean, CastLoadTest)
     assert.match(load, /if \(!casting \|\| loadNo != veraLoad\) return\n\s+val step = load\.on\(event\)\n\s+veraPlayed = load\.played\n/);
     assert.match(load, /finish\(ended = true, error = null, playbackId = playbackId\)\n/);
-    assert.match(load, /remote\.load\(request\)\.setResultCallback/);
+    assert.match(load, /remote\.load\(request\)[\s\S]{0,250}sent\?\.setResultCallback/);
     assert.match(cast, /private fun finish\(ended: Boolean, error: String\?, playbackId: String, logCode: Int\? = null\) \{[^}]+PlaybackBus\.closed\([^\n]+playbackId = playbackId\.ifEmpty \{ null \}, veraRendered = veraPlayed, veraLogCode = logCode\)/);
     // (Vera: a cast counts as having shown a picture once the device was seen playing this load)
     assert.match(load, /if \(remote\.isPlaying\) hear\(CastLoad\.Event\.PLAYING\)\n/);
