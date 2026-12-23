@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Home's billboard rests when you can't see it (Android phone and tablet):** With Vera in the background on Home, the
+  big card at the top went on turning, and with **Don't rotate** on it still woke every 5 seconds to look at the
+  setting. It now turns only while Home is on screen, has no timer when there is nothing to turn to, and follows a
+  change to **Billboard rotation** at once (`BillboardTurnSpec.lean`).
+- **Problem log (nothing changes in the apps):** a title Vera's catalog doesn't have no longer counts as a failed
+  request.
 - **Lumi's angry and sad faces follow the character guide (Android phone and tablet):** poke Lumi on a loading
   screen and the lids now cut across the eyes, with the guide's small mouths, instead of the first set's eyebrow
   lines, and no tears. All three Lumi loading screens share them, and they ease in and out on the guide's times

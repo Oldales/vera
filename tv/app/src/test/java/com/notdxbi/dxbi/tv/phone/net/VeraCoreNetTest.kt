@@ -493,6 +493,14 @@ class VeraCoreNetTest {
         assertFalse(custom.veraAiRerank)
         assertFalse(custom.veraAiPosterCheck)
         assertFalse(custom.veraVectorMoreLike)
+
+        // (Home's billboard rotation: a string from Settings or a number; what can't be read is the default)
+        fun seconds(value: String) = VeraPluginSettings.fromJson("{\"billboardInterval\":$value}").billboardSeconds
+        assertEquals(9, defaults.billboardSeconds)
+        assertEquals(14, seconds("\"14\""))
+        assertEquals(6, seconds("6"))
+        assertEquals(0, seconds("\"0\""))
+        for (bad in listOf("\"x\"", "\"-3\"", "null", "true")) assertEquals(9, seconds(bad))
     }
 
     @Test

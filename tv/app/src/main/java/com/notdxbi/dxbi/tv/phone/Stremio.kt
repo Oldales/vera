@@ -2360,7 +2360,10 @@ class Stremio(
     private var veraKeyPrints: Map<String, String> = veraReadKeyPrints()
     private val veraKeyListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == "dxbi" || key == com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.SECRETS_REV_KEY) veraCheckKeys()
+        if (key == null || key == "dxbi") veraBillboardSeconds.value = VeraPluginSettings.read(app).billboardSeconds
     }
+    /** Seconds between the phone card's titles, 0: it doesn't change. It follows the saved setting, so Home never asks the page */
+    val veraBillboardSeconds = MutableStateFlow(VeraPluginSettings.read(app).billboardSeconds)
     init {
         // (held in a field: SharedPreferences keeps its listeners weakly)
         veraPluginPrefs.registerOnSharedPreferenceChangeListener(veraKeyListener)
@@ -2826,9 +2829,6 @@ class Stremio(
         }
         return result
     }
-
-    /** Vera: seconds between Home's card titles (Settings → Home → Billboard rotation; 0: it doesn't change) */
-    suspend fun veraBillboardSeconds(): Int = (dx("phone.veraBillboardSeconds") as? Number)?.toInt() ?: 9
 
     /** Whether Settings and Addons need the PIN; null when Vera didn't answer (they then stay closed) */
     suspend fun veraLocked(): Boolean? = dx("phone.veraLocked") as? Boolean

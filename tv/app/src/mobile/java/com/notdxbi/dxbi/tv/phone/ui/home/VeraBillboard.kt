@@ -41,7 +41,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
@@ -75,13 +74,15 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.notdxbi.dxbi.tv.phone.Title
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.Gutter
@@ -134,7 +135,7 @@ fun VeraBillboardCard(
     onStopRotating: (onDone: () -> Unit) -> Unit = {},
     onSessionResumeNotice: () -> Unit = {},
     onOpenBillboardSettings: () -> Unit = {},
-    seconds: suspend () -> Int,
+    seconds: Int,
 ) {
     val context = LocalContext.current
     val config = LocalConfiguration.current
@@ -187,9 +188,11 @@ fun VeraBillboardCard(
         snapshotFlow { VeraBillboard.reach.floatValue to VeraBarEdge.top.floatValue }
             .collect { (r, b) -> VeraBillboard.saveFit(context, r, b) }
     }
-    // the next title after Settings → Home → Billboard rotation (asked before each wait: a change there
-    // counts from the next title on); "Don't rotate" (0) keeps the one on screen. A new list of titles
-    // starts the wait again, so a title that just arrived gets its full time.
+    // the next title after Settings → Home → Billboard rotation ([seconds]: a change there starts the wait again);
+    // "Don't rotate" (0) keeps the one on screen. A new list of titles starts the wait again too, so a title that just
+    // arrived gets its full time.
+    // Only while Home is on screen, and with nothing to wait for there is no timer (BillboardTurnSpec.lean): a phone
+    // left on Home in the background used to go on turning for days.
     // Not while a sheet is over Home (Watch party: VeraBillboard.covered), nor with Android's animations off:
     // the title stays still; a sheet closing starts the wait again.
     // Nor while TalkBack is on (followed live), unless its Resume action asked for it, nor while the card has keyboard or
@@ -200,53 +203,40 @@ fun VeraBillboardCard(
     val touchExploration by rememberTouchExploration()
     var rotation by rememberSaveable { mutableStateOf(BillboardRotation.Auto) }
     var focused by remember { mutableStateOf(false) }
-    var intervalZero by remember { mutableStateOf(false) }
+    val intervalZero = seconds <= 0
     var sessionResume by rememberSaveable { mutableStateOf(false) }
     var lastPositiveWait by rememberSaveable { mutableIntStateOf(0) }
     var stopMenuOpen by remember { mutableStateOf(false) }
     val heldStill = billboardHeldStill(rotation, touchExploration)
     val turns = billboardTurns(rotation, touchExploration, focused, covered, calm)
     val turnsNow by rememberUpdatedState(turns)
-    val sessionResumeNow by rememberUpdatedState(sessionResume)
     val scrollingNow by rememberUpdatedState(scrolling)
-    val secondsNow by rememberUpdatedState(seconds)
-    val toggleScope = rememberCoroutineScope()
-    // Seed intervalZero/lastPositiveWait immediately even when starting paused or after recreation.
-    LaunchedEffect(slides) {
-        val raw = secondsNow()
-        intervalZero = raw <= 0
-        if (raw > 0) lastPositiveWait = raw
+    // (a setting above 0 is what a later "Don't rotate" resumes at, and ends a Resume that was for this visit only)
+    LaunchedEffect(seconds) {
+        if (seconds > 0) {
+            lastPositiveWait = seconds
+            sessionResume = false
+        }
     }
-    LaunchedEffect(slides, turns, sessionResume) {
-        if (!turns) return@LaunchedEffect
+    val wait = billboardTurnWait(turns, slides.size, seconds, sessionResume, lastPositiveWait)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(slides, wait, lifecycle) {
+        if (wait == null) return@LaunchedEffect
         fun isBusy() = held || stopMenuOpen || scrollingNow() || VeraBillboard.showing.floatValue < 0.5f
-        while (true) {
-            if (isBusy()) {
-                snapshotFlow { isBusy() }.first { !it }
-                continue
-            }
-            val seqAtStart = interactionKey
-            val rawWait = seconds()
-            if (rawWait > 0) {
-                lastPositiveWait = rawWait
-                if (intervalZero) {
-                    intervalZero = false
-                    sessionResume = false
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                if (isBusy()) snapshotFlow { isBusy() }.first { !it }
+                val seqAtStart = interactionKey
+                val interrupted = withTimeoutOrNull(wait * 1000L) {
+                    snapshotFlow { isBusy() || interactionKey != seqAtStart || !turnsNow }.first { it }
                 }
-            } else {
-                intervalZero = true
-            }
-            val wait = billboardEffectiveInterval(rawWait, sessionResumeNow, lastPositiveWait)
-            if (wait <= 0 || slides.size <= 1) { delay(5000); continue }
-            val interrupted = withTimeoutOrNull(wait * 1000L) {
-                snapshotFlow { isBusy() || interactionKey != seqAtStart || !turnsNow }.first { it }
-            }
-            // (billboardTurns already folds in the viewer's Pause, TalkBack, focus, a sheet and calm: "paused" here is all of it)
-            if (interrupted == null && !held && interactionKey == seqAtStart &&
-                billboardCanRotate(!turnsNow, covered, calmNow, scrollingNow(), VeraBillboard.showing.floatValue, slides.size, wait)
-            ) {
-                autoMoved = true
-                moveNow(1, 0f)
+                // (billboardTurns already folds in the viewer's Pause, TalkBack, focus, a sheet and calm: "paused" here is all of it)
+                if (interrupted == null && !held && interactionKey == seqAtStart &&
+                    billboardCanRotate(!turnsNow, covered, calmNow, scrollingNow(), VeraBillboard.showing.floatValue, slides.size, wait)
+                ) {
+                    autoMoved = true
+                    moveNow(1, 0f)
+                }
             }
         }
     }
@@ -254,17 +244,11 @@ fun VeraBillboardCard(
     val still = billboardStill(heldStill, intervalZero, sessionResume)
     // (the button, its menu and TalkBack's Pause/Resume action all come here)
     fun toggleRotation() {
-        val wasStill = still
-        toggleScope.launch {
-            val live = secondsNow()
-            if (live > 0) lastPositiveWait = live
-            val next = billboardToggleTransition(wasStill, live)
-            rotation = next.choice
-            intervalZero = next.intervalZero
-            sessionResume = next.sessionResume
-            if (next.showSessionResumeNotice) onSessionResumeNotice()
-            interactionKey++
-        }
+        val next = billboardToggleTransition(still, seconds)
+        rotation = next.choice
+        sessionResume = next.sessionResume
+        if (next.showSessionResumeNotice) onSessionResumeNotice()
+        interactionKey++
     }
     // the next title's picture and colour, ready before it shows
     val next = VeraBillboard.steady(slides[billboardStep(slides.size, pick.at, anchor, 1)], screen)
@@ -520,7 +504,6 @@ fun VeraBillboardCard(
                                         VeraHaptics.tick(view)
                                         stopMenuOpen = false
                                         onStopRotating {
-                                            intervalZero = true
                                             sessionResume = false
                                             rotation = BillboardRotation.Auto
                                             interactionKey++

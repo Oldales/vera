@@ -653,6 +653,24 @@ describe("what a timing may say", () => {
     assert.deepEqual(queue().map(e => e.text), ["Operation still waiting | catalog request | elapsed 12000 ms"]);
   });
 
+  test("a title the catalog doesn't have is an answer, not a failed request", () => {
+    let seen;
+    function PerformanceObserver(fn) { seen = fn; }
+    PerformanceObserver.prototype.observe = () => {};
+    const { queue, advance, tick } = client({ PerformanceObserver });
+    const catalog = "https://vera-catalog.vera-sync.workers.dev";
+    const asked = (url, responseStatus) => ({ entryType: "resource", name: url, startTime: 5, duration: 40, initiatorType: "fetch", responseStatus });
+    seen({ getEntries: () => [asked(catalog + "/v1/title/tt1", 404), asked(catalog + "/v1/neighbors/movie:550?limit=18", 404),
+      asked(catalog + "/v1/franchise/tt1", 404), asked(catalog + "/v1/title/tt1", 503), asked(catalog + "/v1/moods/x", 404),
+      asked("https://api.tvmaze.com/v1/title/tt1", 404)] });
+    advance(3600000);
+    tick();
+    const op = queue()[0].details.ops[0];
+    assert.equal(op.samples, 6);
+    assert.equal(op.failures, 3);
+    assert.deepEqual(op.why.map(w => `${w.site} ${w.cause} ${w.count}`).sort(), ["TVmaze 404 1", "Vera Catalog 404 1", "Vera Catalog 503 1"]);
+  });
+
   test("no more reasons than failures", () => {
     const ops = plain(rules.veraLogDetails({ ops: [{ operation: "web request", samples: 2, totalMs: 1, longestMs: 1, failures: 2,
       why: [{ site: "metahub", cause: "404", count: 10 }, { site: "TMDB", cause: "500", count: 1 }] }] }).ops);
