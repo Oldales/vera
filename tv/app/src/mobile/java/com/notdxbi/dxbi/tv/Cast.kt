@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -25,6 +26,7 @@ import com.google.android.gms.cast.framework.media.NotificationOptions
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.cast.framework.media.widget.ExpandedControllerActivity
 import com.google.android.gms.common.images.WebImage
+import java.lang.ref.WeakReference
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
@@ -47,11 +49,12 @@ object Cast {
     // Vera: the cast device was seen playing this load (the page keeps a stream as played only with a
     // picture shown, as the app's own player reports it)
     private var veraPlayed = false
-    /** Answers that mean the device won't play this load (too many subtitles can make it too large to send) */
-    private val LOAD_REFUSED = setOf(
-        CastStatusCodes.FAILED, CastStatusCodes.MEDIA_ERROR, CastStatusCodes.INVALID_REQUEST,
-        CastStatusCodes.NOT_ALLOWED, CastStatusCodes.MESSAGE_TOO_LARGE,
+    /** Answers that don't say what became of a load; one called off (the SDK names no constant for LOAD_CANCELLED) */
+    private val LOAD_UNKNOWN = setOf(
+        CastStatusCodes.TIMEOUT, CastStatusCodes.INTERRUPTED, CastStatusCodes.NETWORK_ERROR,
+        CastStatusCodes.DEVICE_CONNECTION_SUSPENDED, CastStatusCodes.REPLACED,
     )
+    private val LOAD_CALLED_OFF = setOf(CastStatusCodes.CANCELED, 2101)
     // Vera: which load the casting state is (an older one's progress and close are ignored)
     private var veraLoad = 0
     // Vera: monotonically incremented per pending async probe so a cancelled probe never disturbs an active cast's veraLoad
@@ -276,6 +279,7 @@ object Cast {
         remote: RemoteMediaClient,
         stream: JSONObject,
         spec: CastMediaSpec,
+        again: Boolean = false,
     ) {
         val playbackId = stream.optString("playbackId")
         val url = spec.url
@@ -312,39 +316,69 @@ object Cast {
         val loadNo = ++veraLoad
         clearProgressListener()
         val load = CastLoad(subtitles = mediaTracks.isNotEmpty())
+        fun openControls() = context.startActivity(Intent(context, CastControls::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        // (sent again: the controls open once the device has it, as the first load's end can still close them till then)
+        var controlsWait = again
         fun hear(event: CastLoad.Event) {
             if (!casting || loadNo != veraLoad) return
-            when (load.on(event)) {
-                CastLoad.Step.NONE -> Unit
+            val step = load.on(event)
+            veraPlayed = load.played
+            when (step) {
+                CastLoad.Step.NONE -> if (controlsWait && load.begun) { controlsWait = false; openControls() }
                 CastLoad.Step.WITHOUT_SUBTITLES -> {
                     Downloads.toast(context, "The TV couldn't start this with subtitles. Trying without them…", long = true)
+                    CastControls.close()
                     // (the player this came from may be closed by now)
-                    sendToRemote(context.applicationContext, remote, stream, spec.copy(tracks = emptyList(), activeTrackIds = longArrayOf()))
+                    sendToRemote(context.applicationContext, remote, stream, spec.copy(tracks = emptyList(), activeTrackIds = longArrayOf()), again = true)
                 }
                 CastLoad.Step.ENDED -> finish(ended = true, error = null, playbackId = playbackId)
                 CastLoad.Step.STOPPED -> finish(ended = false, error = null, playbackId = playbackId)
                 CastLoad.Step.FAILED -> {
                     val code = if (event == CastLoad.Event.REFUSED) CastStatusCodes.FAILED else CastStatusCodes.MEDIA_ERROR
                     logFailure(context, stream, code)
+                    // (Google's screen stays open, empty, when the device refused before it reported anything)
+                    CastControls.close()
                     finish(ended = false, error = "the cast device couldn't play it (it may not support this file's format)", playbackId = playbackId, logCode = code)
                 }
             }
         }
-        // (a refused load may only say so here, never in the statuses below)
+        fun hearStatus() {
+            val status = remote.mediaStatus ?: return
+            // (Vera: the file this load replaced, interrupted by it, isn't this one's end)
+            if (status.idleReason == MediaStatus.IDLE_REASON_INTERRUPTED && status.mediaInfo?.contentId?.let { it != url } == true) return
+            if (status.playerState == MediaStatus.PLAYER_STATE_IDLE) {
+                when (status.idleReason) {
+                    MediaStatus.IDLE_REASON_ERROR -> hear(CastLoad.Event.ERROR)
+                    MediaStatus.IDLE_REASON_FINISHED -> hear(CastLoad.Event.FINISHED)
+                    MediaStatus.IDLE_REASON_CANCELED -> hear(CastLoad.Event.CANCELED)
+                    MediaStatus.IDLE_REASON_INTERRUPTED -> hear(CastLoad.Event.INTERRUPTED)
+                }
+            } else if (status.mediaInfo?.contentId == url) {
+                hear(if (status.playerState == MediaStatus.PLAYER_STATE_PLAYING) CastLoad.Event.PLAYING else CastLoad.Event.ACTIVE)
+            }
+        }
+        // (a refused load may only say so here, never in a status)
         remote.load(request).setResultCallback { answer ->
             val code = answer.status.statusCode
-            hear(when {
-                answer.status.isSuccess -> CastLoad.Event.ACCEPTED
-                code in LOAD_REFUSED -> CastLoad.Event.REFUSED
-                else -> CastLoad.Event.NO_ANSWER
-            })
+            if (answer.status.isSuccess) {
+                hear(CastLoad.Event.ACCEPTED)
+                // (the status that carried this answer came before it, when it could still have been the last video's)
+                hearStatus()
+            } else {
+                hear(when (code) {
+                    in LOAD_CALLED_OFF -> CastLoad.Event.CALLED_OFF
+                    in LOAD_UNKNOWN -> CastLoad.Event.NO_ANSWER
+                    else -> CastLoad.Event.REFUSED
+                })
+            }
         }
         val pListener = RemoteMediaClient.ProgressListener { position, duration ->
             if (!casting || loadNo != veraLoad) return@ProgressListener
+            // (until the device answers, this is still where the video before got to)
+            if (!load.answered) return@ProgressListener
             if (position > 0) lastMs = position
             if (duration > 0) durationMs = duration
             if (remote.isPlaying) hear(CastLoad.Event.PLAYING)
-            veraPlayed = load.played
             PlaybackBus.listener?.onProgress(lastMs, durationMs, !remote.isPlaying, playbackId)
         }
         progressRemote = remote
@@ -354,20 +388,7 @@ object Cast {
             override fun onStatusUpdated() {
                 // (Vera: a newer load took over: this one is over, and says nothing)
                 if (loadNo != veraLoad) { remote.unregisterCallback(this); return }
-                val status = remote.mediaStatus ?: return
-                // (Vera: the file this load replaced, interrupted by it, isn't this one's end)
-                if (status.idleReason == MediaStatus.IDLE_REASON_INTERRUPTED && status.mediaInfo?.contentId?.let { it != url } == true) return
-                if (status.playerState == MediaStatus.PLAYER_STATE_IDLE) {
-                    when (status.idleReason) {
-                        MediaStatus.IDLE_REASON_ERROR -> hear(CastLoad.Event.ERROR)
-                        MediaStatus.IDLE_REASON_FINISHED -> hear(CastLoad.Event.FINISHED)
-                        MediaStatus.IDLE_REASON_CANCELED -> hear(CastLoad.Event.CANCELED)
-                        MediaStatus.IDLE_REASON_INTERRUPTED -> hear(CastLoad.Event.INTERRUPTED)
-                    }
-                } else if (status.mediaInfo?.contentId == url) {
-                    hear(if (status.playerState == MediaStatus.PLAYER_STATE_PLAYING) CastLoad.Event.PLAYING else CastLoad.Event.ACTIVE)
-                    veraPlayed = load.played
-                }
+                hearStatus()
             }
         }
         mediaCallback = cb
@@ -392,7 +413,7 @@ object Cast {
             endCast = cast
             cast.sessionManager.addSessionManagerListener(end, CastSession::class.java)
         }
-        context.startActivity(Intent(context, CastControls::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        if (!again) openControls()
     }
 
     /** A cast that failed, in the problem log as the player's own failures are (codes 2100 and 2104 are only a cast's) */
@@ -421,7 +442,17 @@ object Cast {
 }
 
 /** Google's cast controls. Its own class is abstract: Android can't open that one, and the app crashed once connected */
-class CastControls : ExpandedControllerActivity()
+class CastControls : ExpandedControllerActivity() {
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        shown = WeakReference(this)
+    }
+
+    companion object {
+        private var shown: WeakReference<CastControls>? = null
+        fun close() { shown?.get()?.finish(); shown = null }
+    }
+}
 
 /** What casting uses: Google's standard receiver, and its controls for the phone */
 class CastSetup : OptionsProvider {

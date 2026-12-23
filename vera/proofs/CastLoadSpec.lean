@@ -7,6 +7,7 @@ inductive Event
   | accepted            -- the device's answer to this load
   | refused
   | noAnswer            -- the answer was lost (a timeout): nothing is known
+  | calledOff           -- stopped before it started
   | active (playing : Bool)  -- a status naming this load's video, loading, paused or playing
   | error               -- idle statuses
   | finished
@@ -33,6 +34,7 @@ def step (l : Load) (e : Event) : Load × Step :=
   match e with
   | .accepted | .noAnswer => ({ l with answered := true, begun := true }, .none)
   | .refused => fail l
+  | .calledOff => ({ l with over := true }, .stopped)
   | .active playing => ({ l with begun := true, played := l.played || (l.answered && playing) }, .none)
   | .error => if l.begun then fail l else (l, .none)
   | .finished => if l.begun then ({ l with over := true }, .ended) else (l, .none)
@@ -58,6 +60,14 @@ theorem noRetryOncePlayed (l : Load) (e : Event) (h : l.played = true) :
 /-- Before this load is answered or seen, an idle status is about the one before it. -/
 theorem staleStatusIgnored (s : Bool) :
     ∀ e ∈ [Event.error, .finished, .canceled, .interrupted], step { subtitles := s } e = ({ subtitles := s }, .none) := by
+  cases s <;> decide
+
+/-- The status that carries the answer comes just before it, so it is read again once the load is accepted:
+    whatever it says counts then, a picture included. -/
+theorem heardOnceAccepted (s : Bool) :
+    (∀ e ∈ [Event.error, .finished, .canceled, .interrupted],
+      (step (step (step { subtitles := s } e).1 .accepted).1 e).2 ≠ .none) ∧
+    (step (step (step { subtitles := s } (.active true)).1 .accepted).1 (.active true)).1.played = true := by
   cases s <;> decide
 
 /-- A refusal is always heard, first with subtitles and then without. -/
