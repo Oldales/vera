@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Screens fade with *Remove animations* on (Android phone and tablet):** switching tabs, opening a screen or a Settings
+  section, and Back used to jump. They now fade into each other in 0.12 s, with nothing moving, and Settings no longer
+  shows two pages on top of each other for a moment (`VeraCalmFade.kt`, `CalmFadeSpec.lean`). Needs Android 10 or later;
+  with the phone on its side, going between a tab and another screen still jumps.
+- **Player controls keep the app's timings (Android phone and tablet):** the controls, cards, spinner and menu ticks took
+  their own times to come and go; they now use the app's, 50 ms apart at most.
 - **Posters open into their title page (Android phone and tablet):** the poster you tap grows into the title page, and
   Back shrinks the page into the same poster. Swipe down from the top of a title page to leave it: the page follows your
   finger, and can be caught and pushed back while it's leaving. Android's back swipe moves the page the same way. Works

@@ -570,8 +570,8 @@ class PhoneControls(
 
         Box(Modifier.fillMaxSize()) {
             // Exit (140ms) strictly faster than enter (180ms) per DESIGN.md §7.
-            val controlsIn = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(180, easing = VeraMotion.EaseOut))
-            val controlsOut = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(140, easing = VeraMotion.Accelerate))
+            val controlsIn = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut))
+            val controlsOut = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate))
 
             // Identical shared VeraPreVideoCurtain composable continuing seamlessly from VeraStarting (same backdrop,
             // aperture, BrandAmber arc, typography, on-screen Back exit, and 40s timeout recovery), dissolving out in 180ms
@@ -579,7 +579,7 @@ class PhoneControls(
             AnimatedVisibility(
                 visible = !firstFrameRendered && transitionLabel == null,
                 enter = androidx.compose.animation.EnterTransition.None,
-                exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(180, easing = VeraMotion.EaseOut)),
+                exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.EaseOut)),
             ) {
                 VeraPreVideoCurtain(
                     titleText = title.ifBlank { null },
@@ -603,7 +603,7 @@ class PhoneControls(
             // Next-episode / stream-switch transition scrim over the frozen last video frame (kept via setKeepContentOnPlayerReset).
             AnimatedVisibility(
                 visible = transitionLabel != null,
-                enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(180, easing = VeraMotion.EaseOut)),
+                enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)),
                 exit = androidx.compose.animation.ExitTransition.None,
             ) {
                 Box(
@@ -650,8 +650,8 @@ class PhoneControls(
             AnimatedVisibility(
                 visible = showRebuffer,
                 modifier = Modifier.align(Alignment.Center),
-                enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(150, easing = VeraMotion.EaseOut)),
-                exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(120, easing = VeraMotion.Accelerate)),
+                enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)),
+                exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate)),
             ) {
                 Box(
                     Modifier
@@ -798,8 +798,8 @@ class PhoneControls(
                 androidx.compose.animation.AnimatedContent(
                     playing,
                     transitionSpec = {
-                        (fadeIn(tween(140, easing = VeraMotion.EaseOut)) + scaleIn(VeraMotion.fluid(), initialScale = 0.72f)) togetherWith
-                            (fadeOut(tween(90, easing = VeraMotion.Accelerate)) + scaleOut(tween(110, easing = VeraMotion.Accelerate), targetScale = 0.72f)) using null
+                        (fadeIn(tween(VeraMotion.Dur.Exit, easing = VeraMotion.EaseOut)) + scaleIn(VeraMotion.fluid(), initialScale = 0.72f)) togetherWith
+                            (fadeOut(tween(VeraMotion.Dur.Press, easing = VeraMotion.Accelerate)) + scaleOut(tween(VeraMotion.Dur.Press, easing = VeraMotion.Accelerate), targetScale = 0.72f)) using null
                     },
                     label = "play or pause",
                 ) { playing ->
@@ -915,8 +915,8 @@ class PhoneControls(
             modifier = modifier
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                 .padding(end = if (sideways) 20.dp else 16.dp, bottom = bottomLift),
-            enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(200, easing = VeraMotion.EaseOut)) + slideInHorizontally(tween(200, easing = VeraMotion.EaseOut)) { it / 4 },
-            exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(140, easing = VeraMotion.Accelerate)) + slideOutHorizontally(tween(150, easing = VeraMotion.Accelerate)) { it / 4 },
+            enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) + slideInHorizontally(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) { it / 4 },
+            exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate)) + slideOutHorizontally(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate)) { it / 4 },
         ) {
             val item = last[0] ?: return@AnimatedVisibility
             val isCredits = item.segment.type == "credits"
@@ -1004,8 +1004,8 @@ class PhoneControls(
                     end = if (sideways) 20.dp else 16.dp,
                     bottom = if (sideways) 20.dp else 18.dp,
                 ),
-            enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(220, easing = VeraMotion.EaseOut)) + slideInVertically(tween(220, easing = VeraMotion.EaseOut)) { it / 4 },
-            exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(150, easing = VeraMotion.Accelerate)) + slideOutVertically(tween(150, easing = VeraMotion.Accelerate)) { it / 4 },
+            enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) + slideInVertically(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) { it / 4 },
+            exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate)) + slideOutVertically(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate)) { it / 4 },
         ) {
             val active = last[0] ?: return@AnimatedVisibility
             val tint = Color(accent)
@@ -1455,7 +1455,7 @@ class PhoneControls(
         ) {
             Box(Modifier.width(34.dp), contentAlignment = Alignment.CenterStart) {
                 // (the tick fades and grows in, so a pick shows it landed)
-                androidx.compose.animation.AnimatedVisibility(visible = on, enter = fadeIn(tween(160, easing = VeraMotion.EaseOut)) + scaleIn(VeraMotion.fluid(), initialScale = 0.72f), exit = fadeOut(tween(100, easing = VeraMotion.Accelerate))) {
+                androidx.compose.animation.AnimatedVisibility(visible = on, enter = fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) + scaleIn(VeraMotion.fluid(), initialScale = 0.72f), exit = fadeOut(tween(VeraMotion.Dur.Press, easing = VeraMotion.Accelerate))) {
                     Icon(VeraUiIcons.Check, contentDescription = "Chosen", tint = VeraTokens.TextPrimary, modifier = Modifier.size(20.dp))
                 }
             }
