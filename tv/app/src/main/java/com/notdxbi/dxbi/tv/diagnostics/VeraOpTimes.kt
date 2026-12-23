@@ -134,6 +134,15 @@ object VeraOpTimes {
     /** An HTTP status as the problem log takes it, or "no answer" */
     fun causeOf(status: Int): String = if (status in 400..599) status.toString() else "no answer"
 
+    /**
+     * The catalog answering that it doesn't have a title, its neighbours or its franchise: an answer the app expects
+     * (VeraCatalogClient), not a failed request. Any other 404 still counts as one. The page's own: log-client.js.
+     */
+    fun catalogMiss(host: String, path: List<String>, status: Int): Boolean =
+        status == 404 && path.size >= 3 && path[0] == "v1" && path[1] in CATALOG_LOOKUPS && siteOf(host, "").startsWith("Vera Catalog")
+
+    private val CATALOG_LOOKUPS = setOf("title", "neighbors", "franchise")
+
     private val RESOURCES = mapOf("catalog" to "native catalog request", "meta" to "native metadata request",
         "stream" to "native stream request", "subtitles" to "native subtitle request")
 

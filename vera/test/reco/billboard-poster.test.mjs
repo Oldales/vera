@@ -256,12 +256,6 @@ test("a TMDB that doesn't answer holds Home's card back 4 s at most, and one loo
   assert.equal(calls.filter((u) => u.includes("/find/tt2")).length, 1);
 });
 
-test("the card's rotation: Settings → Home → Billboard rotation, 0 for Don't rotate", { skip: !root }, () => {
-  assert.equal(setup({ interval: "14" }).api.veraBillboardSeconds(), 14);
-  assert.equal(setup({ interval: "0" }).api.veraBillboardSeconds(), 0);
-  assert.equal(setup({ interval: "x" }).api.veraBillboardSeconds(), 9);
-});
-
 test("a long billboard is asked six titles at a time", { skip: !root }, async () => {
   const items = Array.from({ length: 24 }, (_, i) => ({ id: "tt1" + i, type: "movie", name: "F" + i }));
   // (how many requests are out at once)

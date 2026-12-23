@@ -1,7 +1,9 @@
 package com.notdxbi.dxbi.tv
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes
 
@@ -87,6 +89,21 @@ class VeraOpTimesTest {
         assertEquals("no connection", VeraOpTimes.causeOf(java.net.ConnectException()))
         assertEquals("no answer", VeraOpTimes.causeOf(java.io.IOException("https://secret")))
         assertEquals("503", VeraOpTimes.causeOf(503))
+    }
+
+    @Test
+    fun aTitleTheCatalogDoesntHaveIsNoFailure() {
+        val catalog = "vera-catalog.vera-sync.workers.dev"
+        fun miss(host: String, path: String, status: Int = 404) = VeraOpTimes.catalogMiss(host, path.split("/"), status)
+        assertTrue(miss(catalog, "v1/title/tt1"))
+        assertTrue(miss(catalog, "v1/neighbors/movie:550"))
+        assertTrue(miss("vera-catalog-beta.vera-sync.workers.dev", "v1/franchise/tt1"))
+        // (anything else it refuses, an address it doesn't have, and another site's 404 still count)
+        assertFalse(miss(catalog, "v1/title/tt1", 500))
+        assertFalse(miss(catalog, "v1/title/tt1", 429))
+        assertFalse(miss(catalog, "v1/moods/x"))
+        assertFalse(miss(catalog, "v1/title"))
+        assertFalse(miss("api.tvmaze.com", "v1/title/tt1"))
     }
 
     @Test

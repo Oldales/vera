@@ -23873,10 +23873,17 @@ function veraLogText(kind, code, details) {
         return kinds[url.pathname.match(/\/(catalog|meta|stream|subtitles)\/[^/]+\/.*\.json$/)?.[1]] ||
           (url.pathname.endsWith("/manifest.json") ? "manifest request" : loads[entry.initiatorType] || "web request");
       }
+      // The catalog answering that it doesn't have a title, its neighbours or its franchise: not a failed request
+      // (the phone's own: VeraOpTimes.kt, catalogMiss)
+      function catalogMiss(entry) {
+        if (entry.responseStatus !== 404) return false;
+        const { hostname, pathname } = new URL(entry.name);
+        return /^\/v1\/(title|neighbors|franchise)\/./.test(pathname) && veraLogSite(hostname, false).startsWith("Vera Catalog");
+      }
       const observer = new PerformanceObserver(list => {
         timedMany(list.getEntries().filter(entry => entry.startTime >= ownedSince).map(entry => {
           const ms = Math.round(entry.duration);
-          const operation = operationOf(entry), failed = entry.responseStatus >= 400;
+          const operation = operationOf(entry), failed = entry.responseStatus >= 400 && !catalogMiss(entry);
           // (REV 122: one that took 10 s or more has its own entry, as a call has)
           if (operation && ms >= 10000 && entry.entryType === "resource" && toldNative)
             noteTiming("waiting", { operation, elapsedMs: Math.min(ms, 86400000), account: toldNative });
@@ -71346,11 +71353,6 @@ function createMoods(deps = {}) {
       veraBillboardPending: null,
       // (each title's poster at the next change, by type:id: phone.billboard's veraNext)
       veraNext: new Map(),
-      // Vera: seconds between the phone card's titles (Settings → Home → Billboard rotation); 0: it doesn't change
-      veraBillboardSeconds() {
-        const n = parseInt(settings.billboardInterval, 10);
-        return Number.isFinite(n) && n >= 0 ? n : 9;
-      },
       veraBillboardEnabled() { return !!settings.billboard; },
       async billboard() {
         const gen = (this.veraBillboardGen = (this.veraBillboardGen || 0) + 1);

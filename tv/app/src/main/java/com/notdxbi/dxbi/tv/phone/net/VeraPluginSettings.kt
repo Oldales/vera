@@ -18,6 +18,8 @@ data class PluginSettings(
     val veraAiRerank: Boolean = true,
     val veraAiPosterCheck: Boolean = true,
     val veraVectorMoreLike: Boolean = true,
+    /** Seconds between the phone billboard's titles (Settings → Home → Billboard rotation); 0: "Don't rotate" */
+    val billboardSeconds: Int = 9,
     val sharedBy: Map<String, String> = emptyMap(),
 )
 
@@ -49,6 +51,7 @@ object VeraPluginSettings {
             veraAiRerank = optStrictBoolean(obj, "veraAiRerank", true),
             veraAiPosterCheck = optStrictBoolean(obj, "veraAiPosterCheck", true),
             veraVectorMoreLike = optStrictBoolean(obj, "veraVectorMoreLike", true),
+            billboardSeconds = obj.opt("billboardInterval")?.toString()?.trim()?.toIntOrNull()?.takeIf { it >= 0 } ?: 9,
             sharedBy = sharedBy.toMap(),
         )
     }

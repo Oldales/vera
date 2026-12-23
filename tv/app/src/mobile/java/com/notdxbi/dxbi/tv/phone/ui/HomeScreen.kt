@@ -131,6 +131,7 @@ fun HomeScreen(
     val continueWatching by stremio.continueWatching.collectAsState()
     val billboard by stremio.billboard.collectAsState()
     val veraBillboardReady by stremio.veraBillboardReady.collectAsState()
+    val veraBillboardSeconds by stremio.veraBillboardSeconds.collectAsState()
     val viewer by stremio.viewer.collectAsState()
     val who = viewer?.id
     val veraOnSeen = androidx.compose.runtime.remember(stremio, who) { { seen: List<Title> -> stremio.veraNoteSeen(who, seen) } }
@@ -325,7 +326,8 @@ fun HomeScreen(
                         com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(veraContext, "Rotating for this visit")
                     },
                     onOpenBillboardSettings = { veraGate { onOpenSettings("Home") } },
-                ) { stremio.veraBillboardSeconds() } // Vera: one card, its poster's colour around it
+                    seconds = veraBillboardSeconds,
+                ) // Vera: one card, its poster's colour around it
                 else VeraBillboardPlaceholder()
                 Spacer(Modifier.height(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.billboardGap))
             }
