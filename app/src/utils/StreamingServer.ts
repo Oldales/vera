@@ -154,6 +154,8 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
 
         return new Promise((resolve, reject) => {
             const file = createWriteStream(dest);
+            // (a full disk, or a folder that can't be written: with nobody listening, the error stopped the whole app)
+            file.on("error", reject);
 
             const request = (downloadUrl: string, hop: number) => {
                 if (hop > MAX_REDIRECTS) {
@@ -191,6 +193,7 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
                     }
 
                     res.pipe(file);
+                    file.on("error", () => res.destroy());
                     file.on("finish", () => {
                         file.close(() => resolve());
                     });
