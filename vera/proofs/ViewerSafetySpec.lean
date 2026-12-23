@@ -115,6 +115,56 @@ theorem stremio_pin_forces_no_dismiss (h : Here) (hs : h.stremioOn = true) (hn :
   simp [showPicker, mayDismiss, lockedNow, hs, hn]
 
 -- ---------------------------------------------------------------------------
+-- 1a. Android closed the app in the background (VeraStartup.kt, `veraStartupOpens`)
+--     Only that it was open is kept. That skips Who's watching for a profile without a PIN, never for one with a PIN:
+--     the PIN was typed in a run of the app that is gone.
+-- ---------------------------------------------------------------------------
+
+structure Again where
+  fresh : Bool       -- the engine's own answer, not the profiles saved last time
+  cachedSafe : Bool  -- the saved ones prove a single profile without any PIN (veraStartupCanOpenCached)
+  picker : Bool      -- Who's watching is asked for
+  mustChoose : Bool  -- the engine's lockedNow
+  currentPin : Bool  -- the profile in use has a PIN (isPinLockedProfile), or there is no list to tell by
+  notedPin : Bool    -- this phone last noted a PIN on it (lastPinLocked): newer than the saved profiles
+  wasOpen : Bool     -- the app was open when Android closed it
+  deriving DecidableEq, Repr
+
+/-- As on any start, with nothing kept. -/
+def opensCold (a : Again) : Bool := if a.fresh then !a.picker && !a.mustChoose else a.cachedSafe && !a.notedPin
+def hasPin (a : Again) : Bool := a.mustChoose || a.currentPin || (!a.fresh && a.notedPin)
+def opensAgain (a : Again) : Bool := opensCold a || (a.wasOpen && !hasPin a)
+
+/-- **What was kept never opens a profile with a PIN**: with one, it opens only if it would on any start. -/
+theorem kept_never_skips_pin (a : Again) (h : hasPin a = true) : opensAgain a = opensCold a := by
+  simp [opensAgain, h]
+
+/-- The engine says the profile in use is locked: it is asked for, whatever was kept. -/
+theorem locked_asks_again (a : Again) (hf : a.fresh = true) (hm : a.mustChoose = true) : opensAgain a = false := by
+  simp [opensAgain, opensCold, hasPin, hf, hm]
+
+/-- A PIN set after the profiles were saved counts before the engine has answered. -/
+theorem noted_pin_waits (a : Again) (hf : a.fresh = false) (hn : a.notedPin = true) : opensAgain a = false := by
+  simp [opensAgain, opensCold, hasPin, hf, hn]
+
+/-- Without a PIN the app comes back as it was, with Who's watching on too. -/
+theorem no_pin_comes_back (a : Again) (hw : a.wasOpen = true) (hp : hasPin a = false) : opensAgain a = true := by
+  simp [opensAgain, hw, hp]
+
+/-- With nothing kept it is as on any start. -/
+theorem cold_start_same (a : Again) (hw : a.wasOpen = false) : opensAgain a = opensCold a := by
+  simp [opensAgain, hw]
+
+/-- What is kept after an answer: once it had to ask, that it was open counts no more. -/
+def after (a : Again) : Again := { a with wasOpen := a.wasOpen && opensAgain a }
+
+/-- **Asked stays asked**: with Who's watching up, a later answer that wants it too can't take it away. -/
+theorem asked_stays (a b : Again) (ha : opensAgain a = false) (hf : b.fresh = true) (hp : b.picker = true)
+    (hb : b.wasOpen = (after a).wasOpen) : opensAgain b = false := by
+  simp [after, ha] at hb
+  simp [opensAgain, opensCold, hf, hp, hb]
+
+-- ---------------------------------------------------------------------------
 -- 1b. Security hardening invariants (Add viewer, Watch Party Kids gate, PIN lockout, Locked Who's Watching)
 -- ---------------------------------------------------------------------------
 

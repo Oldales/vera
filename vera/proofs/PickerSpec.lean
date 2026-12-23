@@ -55,6 +55,13 @@
      (`failures_forgiven`), all after 30 days (`failures_expire`), forgetting only goes one way
      (`skipped_later_skipped_earlier`), a new version starts over (`new_version_starts_over`), and a stream that
      played two minutes is never skipped for what came before (`played_is_not_skipped`).
+  12. Sound while casting (REV 229, `Sound`, `playableOn`, `castTier`): with no cast device nothing changes
+     (`not_casting_changes_nothing`). With one, DTS and TrueHD count as not playable, so Play never picks them while
+     another usable, playable stream is listed (`cast_pick_is_heard`), and Dolby comes after sound every device plays
+     only at the same resolution (`cast_sound_after_resolution`, `cast_sound_orders_same_resolution`). The sound
+     never lets another film in (`film_pool_right_film`, `cast_film_before_sound`), and a torrent, which only plays
+     on the phone, gives way to a stream the TV can reach that is no worse in film, language and decoding (`cast_choose_tv`,
+     `cast_choose_right_film`, `cast_choose_keeps_language`, `cast_choose_decodes`).
 -/
 
 namespace VeraPicker
@@ -107,6 +114,257 @@ theorem bare_ep_cases :
     classifyBareEp 7 22 221 8 none = .drop := by
   decide
 
+/-- A number with an episode's place but no season ("Show - 06", "EP06", "Cap.103", ".103.720p"): this episode's number
+    in its season, its number in the whole show, or season and episode run together ("103" for S1E3, where the season
+    has no episode 103). -/
+def numberFits (season episode absEp seasonMax n : Nat) : Bool :=
+  n == episode || (absEp > 0 && n == absEp) || (n > seasonMax && n ≥ 100 && n == season * 100 + episode)
+
+/-- The numbers a season lists run with no gap, from 1 or from where the season before stopped (some catalogs keep
+    counting through the seasons). -/
+def seasonRuns (before : Nat) (nums : List Nat) : Bool :=
+  match nums with
+  | [] => false
+  | first :: _ => (first == 1 || first == before + 1) && nums == List.range' first nums.length
+
+/-- The wanted episode's number in the whole show, counted over the seasons up to its own ([seasons], the last one cut
+    at the wanted episode); 0 when the list misses any of them, since it can't be counted then. A player link's title
+    may have no list at all: only the wanted episode is known, and it isn't the show's first. -/
+def wholeNumber (seasons : List (List Nat)) : Nat :=
+  go 0 0 seasons
+where
+  go (before count : Nat) : List (List Nat) → Nat
+    | [] => count
+    | nums :: rest => if seasonRuns before nums then go (nums.getLastD 0) (count + nums.length) rest else 0
+
+theorem a_missing_season_counts_nothing (before count : Nat) (rest : List (List Nat)) :
+    wholeNumber.go before count ([] :: rest) = 0 := by
+  simp [wholeNumber.go, seasonRuns]
+
+/-- In the first season the number in the whole show is the episode's own, or isn't known. -/
+theorem first_season_number_is_its_own (nums : List Nat) (h : nums.head? = some 1) :
+    wholeNumber [nums] = 0 ∨ wholeNumber [nums] = nums.length := by
+  cases nums with
+  | nil => simp at h
+  | cons a t =>
+    by_cases hr : seasonRuns 0 (a :: t) = true
+    · right; simp [wholeNumber, wholeNumber.go, hr]
+    · left; simp [wholeNumber, wholeNumber.go, hr]
+
+/-- S1E5 alone, S1E5 and E6 alone, a hole before it, S2E5 after ten, a second season that keeps counting. -/
+theorem whole_number_cases :
+    wholeNumber [[5]] = 0 ∧ wholeNumber [[5, 6]] = 0 ∧ wholeNumber [[1, 2, 4, 5]] = 0 ∧
+    wholeNumber [[1, 2, 3, 4, 5]] = 5 ∧ wholeNumber [List.range' 1 10, [1, 2, 3, 4, 5]] = 15 ∧
+    wholeNumber [[], [1, 2]] = 0 ∧ wholeNumber [List.range' 1 61, [62, 63]] = 63 := by
+  decide
+
+/-- "103" is season 1 episode 3 where the show has that episode and no season is long enough to reach 103 itself. -/
+def isTogether (season seasonMax n : Nat) : Bool :=
+  seasonMax < 100 && n / 100 == season && 1 ≤ n % 100 && n % 100 ≤ seasonMax
+
+/-- [absSeen]: a listed file carries this episode's number in the whole show as Vera counts it. When none does, the
+    addons may count otherwise (specials, double episodes), so a number past the season's last proves nothing.
+    [alone]: the title holds this season only, and its list is whole (Kitsu keeps each season as its own title; not a list
+    made up from a player link): files numbered through the whole show go past its last episode.
+    [laterPart]: "Part 2 - 02", "Cour 2 - 02": counted from the part's start, which is somewhere before the episode. -/
+def classifyNumber (season episode absEp seasonMax : Nat) (absSeen alone laterPart : Bool) (n : Nat) : BareVerdict :=
+  if numberFits season episode absEp seasonMax n then .single
+  else if laterPart && n < episode then .single
+  else if n > seasonMax && ((season > 1 && !absSeen) || (alone && !isTogether season seasonMax n)) then .single
+  else .drop
+
+theorem own_number_kept (season episode absEp seasonMax : Nat) (seen alone part : Bool) :
+    classifyNumber season episode absEp seasonMax seen alone part episode = .single := by
+  simp [classifyNumber, numberFits]
+
+theorem own_whole_show_number_kept (season episode absEp seasonMax : Nat) (seen alone part : Bool) (h : absEp > 0) :
+    classifyNumber season episode absEp seasonMax seen alone part absEp = .single := by
+  simp [classifyNumber, numberFits, h]
+
+/-- Another episode of the same season is dropped, whatever else is listed, unless a later part counts it from its own
+    start. -/
+theorem other_episode_number_dropped (season episode absEp seasonMax n : Nat) (seen alone : Bool)
+    (hn : n ≤ seasonMax) (he : n ≠ episode) (ha : n ≠ absEp) :
+    classifyNumber season episode absEp seasonMax seen alone false n = .drop := by
+  simp [classifyNumber, numberFits, he, ha, Nat.not_lt.mpr hn]
+
+/-- A part starts after the season's first episode, so its own number is below the episode's: one above it isn't it. -/
+theorem later_part_past_the_episode_dropped (season episode absEp seasonMax n : Nat) (seen alone : Bool)
+    (hn : n ≤ seasonMax) (he : episode < n) (ha : n ≠ absEp) :
+    classifyNumber season episode absEp seasonMax seen alone true n = .drop := by
+  have h1 : n ≠ episode := by omega
+  simp [classifyNumber, numberFits, h1, ha, Nat.not_lt.mpr hn, Nat.not_lt.mpr (Nat.le_of_lt he)]
+
+/-- A number tag also covers the wanted episode by its number in the whole show ("S21E1071", "S01E33" for S2E5), only
+    where the season it names has no such episode itself. From 1000 on no season counts that far on its own, so which one
+    the name puts it in ("S22E1089") says nothing: catalogs cut a show that long up differently, or not at all. -/
+def tagCovers (season episode absEp : Nat) (has : Nat → Nat → Bool) (s e : Nat) : Bool :=
+  (s == season && e == episode) ||
+  (!has s e && ((absEp > 0 && e == absEp && (s == season || s == 1)) || (e ≥ 1000 && (e == absEp || e == episode))))
+
+theorem tag_of_a_real_episode_is_that_episode (season episode absEp : Nat) (has : Nat → Nat → Bool) (s e : Nat)
+    (hh : has s e = true) (h : tagCovers season episode absEp has s e = true) : s = season ∧ e = episode := by
+  simpa [tagCovers, hh] using h
+
+/-- Whatever the tag, the number is the episode's own or its number in the whole show. -/
+theorem another_number_never_covers (season episode absEp : Nat) (has : Nat → Nat → Bool) (s e : Nat)
+    (h1 : e ≠ episode) (h2 : e ≠ absEp) : tagCovers season episode absEp has s e = false := by
+  simp [tagCovers, h1, h2]
+
+/-- With no whole number to go by, only the episode's own tag covers it, unless it's past 1000. -/
+theorem no_whole_number_covers_only_itself (season episode : Nat) (has : Nat → Nat → Bool) (s e : Nat)
+    (hn : e < 1000) (h : tagCovers season episode 0 has s e = true) : s = season ∧ e = episode := by
+  have : ¬ 1000 ≤ e := by omega
+  simpa [tagCovers, this] using h
+
+/-- One Piece's 1089th, in one long season (Kitsu) and as S21E198: "S21E1089", "S22E1089" and "S01E1089" are it, "S21E1090"
+    isn't. -/
+theorem long_show_tags :
+    let kitsu := fun s e => s == 1 && 1 ≤ e && e ≤ 1100
+    let imdb := fun s e => s == 21 && 1 ≤ e && e ≤ 200
+    tagCovers 1 1089 1089 kitsu 21 1089 = true ∧ tagCovers 1 1089 0 kitsu 22 1089 = true ∧
+    tagCovers 1 1089 1089 kitsu 21 1090 = false ∧ tagCovers 21 198 1089 imdb 22 1089 = true ∧
+    tagCovers 21 198 1089 imdb 1 1089 = true ∧ tagCovers 21 198 1089 imdb 21 1090 = false := by
+  decide
+
+/-- "S01E0102" is episodes 1 and 2, unless the show really has an episode 102 there (or it's the wanted one's number in
+    the whole show). [a] and [b]: the two halves. -/
+def pairCovers (season episode absEp : Nat) (has : Nat → Nat → Bool) (s a b : Nat) : BareVerdict :=
+  let whole := a * 100 + b
+  if has s whole || tagCovers season episode absEp has s whole then
+    if tagCovers season episode absEp has s whole then .single else .drop
+  else if s == season && (episode == a || episode == b) then .multi else .drop
+
+theorem a_real_episode_is_no_pair (season episode absEp : Nat) (has : Nat → Nat → Bool) (s a b : Nat)
+    (h : has s (a * 100 + b) = true) : pairCovers season episode absEp has s a b ≠ .multi := by
+  simp only [pairCovers, h, Bool.true_or, ite_true]
+  split <;> simp
+
+/-- Detective Conan's one long season has episode 102; Breaking Bad's first has seven. -/
+theorem pair_cases :
+    let conan := fun s e => s == 1 && 1 ≤ e && e ≤ 300
+    let bad := fun s e => s == 1 && 1 ≤ e && e ≤ 7
+    pairCovers 1 102 102 conan 1 1 2 = .single ∧ pairCovers 1 2 2 conan 1 1 2 = .drop ∧
+    pairCovers 1 2 2 bad 1 1 2 = .multi ∧ pairCovers 1 5 5 bad 1 1 2 = .drop := by
+  decide
+
+/-- A name's words with the show's own name taken out where it's first written in full: what's left is read for an
+    episode's number, so the title's numbers are never one, and one after the title is, even the same ("Station 19 - 19"). -/
+def withoutName (name : List Nat) : List Nat → List Nat
+  | [] => []
+  | w :: rest => if name.isPrefixOf (w :: rest) then (w :: rest).drop name.length else w :: withoutName name rest
+
+theorem the_name_alone_has_no_number (name : List Nat) : withoutName name name = [] := by
+  cases name <;> simp [withoutName]
+
+theorem what_follows_the_name_is_read (name rest : List Nat) (h : name ≠ []) : withoutName name (name ++ rest) = rest := by
+  cases name with
+  | nil => exact absurd rfl h
+  | cons a t => simp [withoutName]
+
+/-- The end of a span of numbers ("- 01-28"), 0 when what follows the number is a year ("- 02 - 2011") or a picture's
+    height ("- 05 - 1080"), or comes before it. -/
+def spanEnd (first last : Nat) : Nat :=
+  if last ≤ first || (1900 ≤ last && last < 2100) || ([2160, 1080, 720, 576, 540, 480].contains last && last > first + 100) then 0
+  else last
+
+theorem a_year_ends_no_span (first year : Nat) (h : 1900 ≤ year) (h2 : year < 2100) : spanEnd first year = 0 := by
+  simp [spanEnd, h, h2]
+
+theorem span_cases : spanEnd 1 28 = 28 ∧ spanEnd 2 2011 = 0 ∧ spanEnd 5 1080 = 0 ∧ spanEnd 5 4 = 0 ∧ spanEnd 700 720 = 720 := by
+  decide
+
+/-- Which of a name's numbers is read: one after a whole word for it, or with two digits ("EP05", "E05"), first. A bare
+    "E4" is also a TV network, so a number the name gives before it counts ("Misfits - 05 [E4 720p]"). -/
+def readNumber (word : Option Nat) (bareE : Bool) (before other : Option Nat) : Option Nat :=
+  match word with
+  | some n => if bareE then before.orElse (fun _ => some n) else some n
+  | none => before.orElse (fun _ => other)
+
+theorem a_clear_word_wins (n : Nat) (before other : Option Nat) : readNumber (some n) false before other = some n := rfl
+
+theorem network_cases :
+    readNumber (some 4) true (some 5) none = some 5 ∧ readNumber (some 4) true none (some 2) = some 4 ∧
+    readNumber none false none (some 2) = some 2 := by decide
+
+/-- A whole-season name ("Season 1 Complete", "S01-S03"): a pack when it holds the season. Another season's is dropped
+    only when the title really has that season (a catalog may keep each season as its own title). -/
+def classifySeasonPack (season : Nat) (known : Nat → Bool) (named : List Nat) : BareVerdict :=
+  if named.contains season then .multi else if named.all known then .drop else .multi
+
+theorem pack_with_the_season_is_kept (season : Nat) (known : Nat → Bool) (named : List Nat) (h : season ∈ named) :
+    classifySeasonPack season known named = .multi := by
+  simp [classifySeasonPack, h]
+
+/-- Frieren S1E5 (28 episodes) and S2E5 (33rd of the show); One Piece S21E180 as the show's 1071st; Attack on Titan S4E18
+    as "Part 2 - 02"; Jujutsu Kaisen's second season as its own title of 23, where the files say 29 for its fifth. -/
+theorem number_cases :
+    classifyNumber 1 5 5 28 false false false 6 = .drop ∧ classifyNumber 1 5 5 28 false false false 5 = .single ∧
+    classifyNumber 2 5 33 10 true false false 33 = .single ∧ classifyNumber 2 5 33 10 true false false 34 = .drop ∧
+    classifyNumber 2 5 33 10 false false false 34 = .single ∧
+    classifyNumber 21 180 1071 197 true false false 1072 = .drop ∧
+    classifyNumber 1 2 2 7 false true false 102 = .single ∧ classifyNumber 1 2 2 7 false true false 103 = .drop ∧
+    classifyNumber 4 18 77 30 true false true 2 = .single ∧ classifyNumber 4 18 77 30 true false true 20 = .drop ∧
+    classifyNumber 1 5 5 23 true true false 29 = .single ∧ classifyNumber 1 5 5 23 true true false 6 = .drop := by
+  decide
+
+/-- Whether a film's name says another film of its series: another part than its own after the film's words
+    (`namesOtherPart`); or no year that matches, and right after the name a number ("Rocky.II", "Toy.Story.3") or a word
+    that isn't the film's ("Alien.Covenant"), or "The" before it ("The.Arrival"). It ranks below the copies that name the film (`filmPool`); it is never dropped for it. -/
+def filmOffTitle (weakPlace yearMatches sequelNumber otherPart otherWord theBefore : Bool) : Bool :=
+  weakPlace || otherPart || (!yearMatches && (sequelNumber || otherWord || theBefore))
+
+theorem matching_year_is_no_sequel (sequelNumber otherWord theBefore : Bool) :
+    filmOffTitle false true sequelNumber false otherWord theBefore = false := by
+  simp [filmOffTitle]
+
+/-- A year a year off still counts as matching, and parts come out a year apart: another part is another film anyway. -/
+theorem other_part_whatever_the_year (weakPlace yearMatches sequelNumber otherWord theBefore : Bool) :
+    filmOffTitle weakPlace yearMatches sequelNumber true otherWord theBefore = true := by
+  simp [filmOffTitle]
+
+/-- "Part 1" for a film that is itself a "Part 2". A film with no part of its own may be sold as "Part One" ("Dune"). -/
+def namesOtherPart (own : List Nat) (said : Option Nat) : Bool :=
+  match said with
+  | some n => !own.isEmpty && !own.contains n
+  | none => false
+
+theorem own_part_is_no_other (own : List Nat) (n : Nat) (h : n ∈ own) : namesOtherPart own (some n) = false := by
+  simp [namesOtherPart, h]
+
+theorem part_cases :
+    namesOtherPart [2] (some 1) = true ∧ namesOtherPart [2] (some 2) = false ∧ namesOtherPart [] (some 1) = false := by
+  decide
+
+/-- What a stream says its sound is (`veraSoundOf`; the hardest to play when it names several). -/
+inductive Sound where
+  | plain     -- AAC, Opus, MP3, FLAC, Vorbis: every cast device plays them
+  | unstated
+  | dolby     -- Dolby Digital, Digital Plus, Atmos: only where the TV or its receiver decodes them
+  | dts       -- DTS and TrueHD: not in Google's list for cast devices
+  deriving Repr, DecidableEq
+
+/-- `veraPick.playable`: what this device decodes ([device]); while casting, not a sound the TV can't play. -/
+def playableOn (casting device : Bool) (snd : Sound) : Bool :=
+  device && !(casting && snd == .dts)
+
+/-- `veraPick.castTier`: 2 for every stream with no cast device. -/
+def castTier (casting : Bool) (snd : Sound) : Nat :=
+  if casting then
+    match snd with
+    | .plain => 2
+    | .unstated => 1
+    | .dolby => 0
+    | .dts => 0
+  else 2
+
+theorem not_casting_changes_nothing (device : Bool) (snd : Sound) :
+    playableOn false device snd = device ∧ castTier false snd = 2 := by
+  simp [playableOn, castTier]
+
+theorem castTier_le_two (casting : Bool) (snd : Sound) : castTier casting snd ≤ 2 := by
+  cases casting <;> cases snd <;> decide
+
 /-- Normalized stream descriptor used by `compare`, `stages`, `prefer`, and `choose`. -/
 structure Stream where
   id           : Nat
@@ -133,6 +391,7 @@ structure Stream where
   size         : Nat   -- 0 = unknown
   preferred    : Bool  -- matches viewer's "Prefer streams with"
   idConfirmed  : Bool := false -- positively confirms requested title on a namesake collision (year or epTitled)
+  castSound    : Nat := 2 -- (REV 229) `castTier`: 2 whenever nothing is cast
   deriving Repr, DecidableEq
 
 structure Config where
@@ -207,6 +466,7 @@ def suffixKey (cfg : Config) (s : Stream) : List Int :=
   , targetGroup cfg.target s.res
   , targetDist cfg.target s.res
   , (capTier cfg.net s.rate s.rateEst : Int)
+  , (s.castSound : Int)
   , s.look
   , (s.sourceScore : Int)
   , b2i s.epTitled
@@ -352,10 +612,10 @@ theorem lexDesc_append (p1 p2 s1 s2 : List Int) (hp : p1.length = p2.length) :
 theorem prefixKey_length (cfg : Config) (s : Stream) : (prefixKey cfg s).length = 9 := by
   simp [prefixKey]
 
-theorem suffixKey_length (cfg : Config) (s : Stream) : (suffixKey cfg s).length = 17 := by
+theorem suffixKey_length (cfg : Config) (s : Stream) : (suffixKey cfg s).length = 18 := by
   simp [suffixKey]
 
-theorem rankKey_length (cfg : Config) (s : Stream) : (rankKey cfg s).length = 26 := by
+theorem rankKey_length (cfg : Config) (s : Stream) : (rankKey cfg s).length = 27 := by
   simp [rankKey, prefixKey_length, suffixKey_length]
 
 theorem compareStream_refl (cfg : Config) (a : Stream) : compareStream cfg a a = .eq :=
@@ -484,6 +744,22 @@ theorem network_orders_same_resolution (cfg : Config) (a b : Stream) (hp : prefi
     exact_mod_cast hn
   simp [suffixKey, hl, hres, lexDesc, hn']
 
+/-- (REV 229) While casting, a better resolution still comes first, whatever the sound of either
+    (among streams `playableOn` keeps). -/
+theorem cast_sound_after_resolution (cfg : Config) (a b : Stream) (hp : prefixKey cfg a = prefixKey cfg b)
+    (hl : a.lesser = b.lesser) (hres : a.res > b.res) (ht : cfg.target = 0) (_ : a.castSound < b.castSound) :
+    compareStream cfg a b = .lt :=
+  network_after_resolution cfg a b hp hl hres ht
+
+/-- (REV 229) At the same resolution and network step, the sound more cast devices play is first, before HDR,
+    source and bitrate. -/
+theorem cast_sound_orders_same_resolution (cfg : Config) (a b : Stream) (hp : prefixKey cfg a = prefixKey cfg b)
+    (hl : a.lesser = b.lesser) (hres : a.res = b.res)
+    (hn : capTier cfg.net a.rate a.rateEst = capTier cfg.net b.rate b.rateEst) (hs : b.castSound < a.castSound) :
+    compareStream cfg a b = .lt := by
+  rw [compare_of_prefix_eq cfg a b hp]
+  simp [suffixKey, hl, hres, hn, lexDesc, hs]
+
 theorem target_first (cfg : Config) (a b : Stream) (hp : prefixKey cfg a = prefixKey cfg b) (hl : a.lesser = b.lesser)
     (ht : cfg.target ≠ 0) (ha : a.res = cfg.target) (hb : b.res ≠ cfg.target) :
     compareStream cfg a b = .lt := by
@@ -592,16 +868,18 @@ def limOf (cfg : Config) : Nat := if cfg.limit == 0 then 4320 else cfg.limit
     series' remembered choice, that the answers so far don't hold: when it comes, it is Play's pick before anything
     Best match orders), it already tops every step before the target's (usable, playable, the viewer's language,
     within the quality limit, ready, within the bitrate cap, one episode, not a lesser copy), it is a Prefer match
-    whenever Prefer has words ([rules]), and it is at the best resolution the target allows (`settledRes`). -/
+    whenever Prefer has words ([rules]), and it is at the best resolution the target allows (`settledRes`). While
+    casting, its sound is also one every cast device plays. -/
 def quickStart (cfg : Config) (remembered rules : Bool) (s : Stream) : Bool :=
   !remembered && isUsable cfg s && s.playable && s.langTier == 1 && (cfg.limit == 0 || decide (s.res ≤ cfg.limit)) && s.instant &&
   capTier cfg.cap s.rate s.rateEst == 2 && !s.multiEp && (!cfg.hasNamesake || s.idConfirmed) && !s.lesser && (!rules || s.preferred) &&
-  settledRes cfg.target (limOf cfg) s.res && capTier cfg.net s.rate s.rateEst == 2
+  settledRes cfg.target (limOf cfg) s.res && capTier cfg.net s.rate s.rateEst == 2 && s.castSound == 2
 
-/-- What decides before the tiebreaks after the target: the eligibility steps, `lesser`, then the target's two. -/
+/-- What decides before the tiebreaks after the target: the eligibility steps, `lesser`, the target's two, the
+    network's, then the cast device's sound. -/
 def headKey (cfg : Config) (s : Stream) : List Int :=
   prefixKey cfg s ++ [b2i (!s.lesser), targetGroup cfg.target s.res, targetDist cfg.target s.res,
-    (capTier cfg.net s.rate s.rateEst : Int)]
+    (capTier cfg.net s.rate s.rateEst : Int), (s.castSound : Int)]
 
 /-- A remembered stream still to come always waits: Play never starts early ahead of it. -/
 theorem quick_start_waits_for_remembered (cfg : Config) (rules : Bool) (s : Stream) : quickStart cfg true rules s = false := by
@@ -611,10 +889,10 @@ theorem quick_start_waits_for_remembered (cfg : Config) (rules : Bool) (s : Stre
     only tie, and then the remaining tiebreaks (look, source, ...) decide, as they would have anyway. (Prefer, applied
     after the order, can't put a later stream first either: with words, the early start is itself a Prefer match.) -/
 theorem quick_start_top (cfg : Config) (remembered rules : Bool) (s r : Stream) (hq : quickStart cfg remembered rules s = true)
-    (hs2 : s.res ≤ 2160) (hl : r.langTier ≤ 1) (hr2 : r.res ≤ 2160) :
+    (hs2 : s.res ≤ 2160) (hl : r.langTier ≤ 1) (hr2 : r.res ≤ 2160) (hrs : r.castSound ≤ 2) :
     lexDesc (headKey cfg s) (headKey cfg r) ≠ .gt := by
   simp only [quickStart, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', Bool.or_eq_true, decide_eq_true_eq] at hq
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hu⟩, hp⟩, hlang⟩, hlim⟩, hi⟩, hcap⟩, hm⟩, hid⟩, hles⟩, _⟩, hset⟩, hnet⟩ := hq
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hu⟩, hp⟩, hlang⟩, hlim⟩, hi⟩, hcap⟩, hm⟩, hid⟩, hles⟩, _⟩, hset⟩, hnet⟩, hsnd⟩ := hq
   have hsl : limitPair cfg s = (1, 0) := by
     unfold limitPair
     rcases hlim with h0 | h0
@@ -682,6 +960,7 @@ theorem quick_start_top (cfg : Config) (remembered rules : Bool) (s r : Stream) 
   · apply lex_cons_ne_gt (Int.le_of_lt hg); intro he; omega
   · apply lex_cons_ne_gt (Int.le_of_eq hg); intro _
     apply lex_cons_ne_gt hd; intro _
+    apply lex_cons_ne_gt (by omega); intro _
     apply lex_cons_ne_gt (by omega); intro _
     simp [lexDesc]
 
@@ -1598,7 +1877,7 @@ theorem headKey_of_rankKey (cfg : Config) (a b : Stream) (h : rankKey cfg a = ra
   obtain ⟨hp, hs⟩ := List.append_inj h (by rw [prefixKey_length, prefixKey_length])
   simp only [suffixKey, List.cons.injEq] at hs
   unfold headKey
-  rw [hp, hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1]
+  rw [hp, hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1, hs.2.2.2.2.1]
 
 /-- Theorem 10 (the remembered pick is as good as Best match): with any usable stream listed, whenever a memory
     picks, Best match exists and the pick ties it on `headKey`, so it has the same resolution. -/
@@ -1692,6 +1971,19 @@ theorem stages_usable_playable (cfg : Config) (xs : List Stream) (w : Stream) (h
     cases hsp : s.playable with
     | false => exact absurd (by simp [prefixKey, lexDesc, b2i, hsu, hwu, hsp, hwp]) hne
     | true => exact ⟨rfl, rfl⟩
+
+/-- (REV 229) Casting: with a usable stream listed that this device decodes and whose sound isn't DTS or TrueHD, Just
+    press Play's pick isn't DTS or TrueHD either. [snd], [device]: each stream's sound and what this device decodes. -/
+theorem cast_pick_is_heard (cfg : Config) (xs : List Stream) (snd : Stream → Sound) (device : Stream → Bool)
+    (hplay : ∀ s ∈ xs, s.playable = playableOn true (device s) (snd s))
+    (w a : Stream) (hw : w ∈ xs) (hwu : isUsable cfg w = true) (hwd : device w = true) (hws : snd w ≠ .dts)
+    (h : bestOf cfg (stages cfg xs) = some a) : snd a ≠ .dts := by
+  have hwp : w.playable = true := by simp [hplay w hw, playableOn, hwd, hws]
+  have hm := bestOf_mem cfg _ a h
+  have hp := (stages_usable_playable cfg xs w hw hwu hwp a hm).2
+  rw [hplay a (stages_sub cfg xs a hm)] at hp
+  intro hd
+  simp [playableOn, hd] at hp
 
 /-- Theorem 11c (the remembered language never costs a playable stream): when it narrows the list, the pick is
     playable here. -/
@@ -2395,6 +2687,88 @@ theorem film_equal_placement_preserves (a b : Stream) (cfg : Config) (offTitle :
     compareStream cfg a b := by
   simp [withFilmPlacement, compareStream, rankKey, prefixKey, lexDesc]
 
+/-- `veraPick.filmPool`: streams that name another film stay only when no usable stream of the right one is listed that
+    this device decodes. [decodes] is the device's part of `playableOn` alone: no sound is asked about here. -/
+def filmPool {α : Type} (offTitle usable decodes : α → Bool) (xs : List α) : List α :=
+  if xs.any (fun x => !offTitle x && usable x && decodes x) then xs.filter (fun x => !offTitle x) else xs
+
+/-- The right film listed, whatever its sound: nothing of another film is left to pick. -/
+theorem film_pool_right_film {α : Type} (offTitle usable decodes : α → Bool) (xs : List α) (w : α) (hw : w ∈ xs)
+    (hn : offTitle w = false) (hu : usable w = true) (hd : decodes w = true) :
+    ∀ x ∈ filmPool offTitle usable decodes xs, offTitle x = false := by
+  have hany : xs.any (fun x => !offTitle x && usable x && decodes x) = true :=
+    List.any_eq_true.mpr ⟨w, hw, by simp [hn, hu, hd]⟩
+  intro x hx
+  simp only [filmPool, hany, ite_true] at hx
+  simpa using (List.mem_filter.mp hx).2
+
+/-- (REV 229) `compareHead`'s first steps: usable, decoded here, the right film, then (while casting) a sound the TV
+    plays, then the rest of the key. -/
+def castFilmKey (cfg : Config) (casting device : Bool) (snd : Sound) (offTitle : Bool) (s : Stream) : List Int :=
+  b2i (isUsable cfg s) :: b2i device :: b2i (!offTitle) :: b2i (playableOn casting device snd) :: (rankKey cfg s).drop 2
+
+/-- The right film in DTS comes before another film in AAC. -/
+theorem cast_film_before_sound (cfg : Config) (casting d : Bool) (sa sb : Sound) (a b : Stream)
+    (hu : isUsable cfg a = isUsable cfg b) :
+    lexDesc (castFilmKey cfg casting d sa false a) (castFilmKey cfg casting d sb true b) = .lt := by
+  simp [castFilmKey, hu, lexDesc, b2i]
+
+/-- With nothing cast the order is the one from before. -/
+theorem cast_film_key_off (cfg : Config) (sa sb : Sound) (oa ob : Bool) (a b : Stream) :
+    lexDesc (castFilmKey cfg false a.playable sa oa a) (castFilmKey cfg false b.playable sb ob b) =
+    lexDesc (withFilmPlacement (rankKey cfg a) oa) (withFilmPlacement (rankKey cfg b) ob) := by
+  cases hp : a.playable <;> cases hq : b.playable <;> cases oa <;> cases ob <;>
+    simp [castFilmKey, withFilmPlacement, rankKey, prefixKey, playableOn, lexDesc, b2i, hp, hq]
+
+/-- (REV 229) While casting: the pick from the whole list ([all]) against the one with no torrents, which only play on
+    the phone ([tv]). [lang] is `castLang`: 0 another film, then 1 another language, 2 a wanted one, 3 the one
+    remembered for the series. [decodes]: what this device decodes. -/
+def castChoose {α : Type} (decodes : α → Bool) (lang : α → Nat) (all : α) (tv : Option α) : α :=
+  match tv with
+  | some d => if (decodes d || !decodes all) && decide (lang all ≤ lang d) then d else all
+  | none => all
+
+/-- Leaving torrents out never costs the language, nor (language 0) the film. -/
+theorem cast_choose_keeps_language {α : Type} (decodes : α → Bool) (lang : α → Nat) (all : α) (tv : Option α) :
+    lang all ≤ lang (castChoose decodes lang all tv) := by
+  cases tv with
+  | none => exact Nat.le_refl _
+  | some d =>
+    simp only [castChoose]
+    split
+    · rename_i h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      exact h.2
+    · exact Nat.le_refl _
+
+theorem cast_choose_right_film {α : Type} (decodes offTitle : α → Bool) (lang : α → Nat) (all : α) (tv : Option α)
+    (hl : ∀ x, lang x = 0 ↔ offTitle x = true) (h : offTitle all = false) :
+    offTitle (castChoose decodes lang all tv) = false := by
+  have hk := cast_choose_keeps_language decodes lang all tv
+  cases hc : offTitle (castChoose decodes lang all tv) with
+  | false => rfl
+  | true =>
+    have h0 := (hl _).mpr hc
+    have ha : lang all = 0 := by omega
+    simp [(hl all).mp ha] at h
+
+theorem cast_choose_decodes {α : Type} (decodes : α → Bool) (lang : α → Nat) (all : α) (tv : Option α)
+    (h : decodes all = true) : decodes (castChoose decodes lang all tv) = true := by
+  cases tv with
+  | none => exact h
+  | some d =>
+    simp only [castChoose]
+    split
+    · rename_i hc
+      simp only [h, Bool.not_true, Bool.or_false, Bool.and_eq_true] at hc
+      exact hc.1
+    · exact h
+
+/-- A stream the TV can reach, no worse in either, is the pick: no torrent takes its place. -/
+theorem cast_choose_tv {α : Type} (decodes : α → Bool) (lang : α → Nat) (all d : α)
+    (hd : decodes d = true) (hl : lang all ≤ lang d) : castChoose decodes lang all (some d) = d := by
+  simp [castChoose, hd, hl]
+
 def allowFilmCandidate (hasNamed offTitle spare : Bool) : Bool :=
   !offTitle || (!hasNamed && !spare)
 
@@ -2459,7 +2833,7 @@ def main : IO Unit := do
                  for remembered in [false, true] do
                   let cfg : Config := ⟨limit, true, 0, true, t, 0, false⟩
                   let st : Stream := ⟨0, false, false, false, false, true, res, true, 0, false, lang, 0, multi, lesser, 0, 0,
-                    false, 0, 0, false, false, 0, pref, false⟩
+                    false, 0, 0, false, false, 0, pref, false, 2⟩
                   quick := quick.push s!"\{\"target\":{t},\"limit\":{limit},\"res\":{res},\"lang\":{lang},\"multiEp\":{multi},\"lesser\":{lesser},\"rules\":{rules},\"preferred\":{pref},\"remembered\":{remembered},\"quick\":{quickStart cfg remembered rules st}}"
   -- (REV 144) a failed kind's count over time (`effFails`), and whether a remembered choice is still fresh (`fresh`)
   let day : Nat := 86400000

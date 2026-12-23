@@ -84,7 +84,7 @@ export function createRetryCloseController({
   // (P0-A) A player link may play only when its own stream is allowed for its title now (a detail route opens the
   // title page, whose list is already filtered)
   const isPlayerLink = (link) => /^#?\/player\//.test(String(link || ""));
-  const linkAllowed = async (link) => !isPlayerLink(link) || (await api.streams.linkVerdict(link).catch(() => "unavailable")) === "allow";
+  const linkAllowed = async (link, opts) => !isPlayerLink(link) || (await api.streams.linkVerdict(link, opts).catch(() => "unavailable")) === "allow";
 
   async function nextLinkFor(state, stillWanted = () => true) {
     const sel = state && state.selected;
@@ -98,10 +98,11 @@ export function createRetryCloseController({
       if (found && found.link) return found.link.startsWith("#") ? found.link : `#${found.link}`;
     }
     if (!stillWanted()) return null;
-    // (P0-A #6: Stremio's own next-episode link is the last fallback; one not allowed now ends autoplay)
+    // (P0-A #6: Stremio's own next-episode link is the last fallback; one not allowed now, or whose file is another
+    // episode's, ends autoplay)
     const fallback = nextLink(state) || null;
     if (!fallback) return null;
-    const ok = await linkAllowed(fallback);
+    const ok = await linkAllowed(fallback, { sameVideo: true });
     return ok && stillWanted() ? fallback : null;
   }
 
@@ -544,10 +545,8 @@ export function createRetryCloseController({
       session.clearActive();
       stopPartyPoll();
       if (veraNextCandidate) link = api.nextUp.commit(PHONE, veraNextCandidate);
-      if (next && PHONE && !(link && /^#\/player\//.test(link))) {
-        endTransition();
-        if (!link && allowNext && !nextCancelled && typeof toast === "function") toast("Couldn't find a stream for the next episode.", 5000);
-      }
+      if (next && PHONE && !(link && /^#\/player\//.test(link))) endTransition();
+      if (!link && allowNext && !nextCancelled && (PHONE || nextTarget) && typeof toast === "function") toast("Couldn't find a stream for the next episode.", 5000);
       if (link) {
         const switched = veraRestarted ? { hash: link, ms: -1, viewer: closing.viewer, retry: null, tried: [], restarted: true } : null;
         if (!allowNext || !replaceWith(link, switched, { unload: true })) loc.replace(link);
@@ -555,7 +554,7 @@ export function createRetryCloseController({
         loc.replace(veraExpectedDetail);
       } else if (loc.hash === hash) hist?.back();
       if (phone && api.engine.hasAfterPlaying() && !(link && /^#\/player\//.test(link))) {
-        setTimeout(() => api.engine.afterPlaying(videoId, finished), 1200);
+        setTimeout(() => api.engine.afterPlaying(videoId, finished, parseDetailRoute(veraExpectedDetail)), 1200);
       }
       closing._veraExpectedDetail = veraExpectedDetail;
 

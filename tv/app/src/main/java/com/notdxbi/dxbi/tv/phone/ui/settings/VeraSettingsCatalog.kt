@@ -259,4 +259,37 @@ internal fun colour(key: String, label: String, options: List<Pair<String, Strin
     return Setting(key, "select", label, "", "", all, match?.first ?: now)
 }
 
+/** The page's sections, and whatever was added later that has no place in them yet */
+internal fun sectionsWith(settings: List<Setting>): List<Section> {
+    val placed = SECTIONS.flatMap { it.keys }.toSet()
+    val more = settings.filter { it.key !in placed }
+    return SECTIONS + if (more.isNotEmpty()) listOf(Section("More", VeraUiIcons.Tune, "Everything else", Group(null, more.map { it.key }))) else emptyList()
+}
+
+internal fun Map<String, Setting>.hasKey(key: String): Boolean = this[key]?.let {
+    !(it.value as? String).isNullOrBlank() || it.sharedBy.isNotBlank()
+} == true
+
+/** Why a setting can't be changed yet: the one it needs is off, or there's no key for it */
+internal fun Map<String, Setting>.whyBlocked(key: String): String? = NEEDS[key]?.let { (other, why) -> if (this[other]?.value == false) why else null }
+    ?: when {
+        key in NEEDS_OPENROUTER && (this["veraOpenRouterKey"]?.value as? String).isNullOrBlank() -> "Needs an OpenRouter key"
+        key == "veraAiBillboard" && !hasKey("tmdbKey") -> "Needs a TMDB key"
+        else -> null
+    }
+
+/** One of Stremio's own settings ("st." and Stremio's key), with [value] saying what a key is now */
+internal fun stremioSetting(key: String, value: (String) -> Any?): Setting? = when (key) {
+    "st.audioLanguage" -> Setting(key, "select", "Audio language", "Played first when a video has several.", "", LANGUAGES, value("audioLanguage"))
+    "st.subtitlesLanguage" -> Setting(key, "select", "Subtitle language", "The language subtitles start in.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, value("subtitlesLanguage"))
+    "st.secondaryAudioLanguage" -> Setting(key, "select", "Second audio language", "Played when a video doesn't have the first.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, value("secondaryAudioLanguage"))
+    "st.secondarySubtitlesLanguage" -> Setting(key, "select", "Second subtitle language", "Subtitles start in this one when there are none in the first.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, value("secondarySubtitlesLanguage"))
+    "st.subtitlesSize" -> Setting(key, "select", "Size", "How big subtitles are. The player's own Size (S to XL) scales this.", "", listOf(75L, 100L, 125L, 150L, 175L, 200L, 250L).map { it to "$it%" }, (value("subtitlesSize") as? Number)?.toLong() ?: 100)
+    "st.subtitlesBold" -> Setting(key, "toggle", "Bold", "", "", emptyList(), value("subtitlesBold") == true)
+    "st.subtitlesTextColor" -> colour(key, "Text colour", COLOURS.dropLast(1), value("subtitlesTextColor") as? String)
+    "st.subtitlesBackgroundColor" -> colour(key, "Background", COLOURS, value("subtitlesBackgroundColor") as? String)
+    "st.subtitlesOutlineColor" -> colour(key, "Outline", COLOURS, value("subtitlesOutlineColor") as? String, outline = true)
+    else -> null
+}
+
 internal val SETTINGS_WS_RE = Regex("\\s+")

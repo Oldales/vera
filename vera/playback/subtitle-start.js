@@ -71,14 +71,14 @@ export function veraSignsOnly(label) {
 
 // The desktop, where Stremio picks a subtitle itself: "hide" its pick, "show" the one hidden before, or "" to leave
 // things as they are. shown: the subtitle on now ({ lang, label }), or null. Signs in the viewer's language stay
-// under audio in their language.
+// under audio in their language, and any subtitle in it under audio nobody can name (SubtitleAutoSpec unknown_audio).
 export function veraStremioPick(mode, subtitleLanguage, audioKind, shown, hidden) {
   const want = veraSubtitlesFor(mode, subtitleLanguage, audioKind);
   if (want === "on") return !shown && hidden ? "show" : "";
   if (want !== "off" || !shown) return "";
-  const signs = mode === "foreign" && audioKind === "mine" && veraSignsOnly(shown.label)
+  const stays = mode === "foreign" && (audioKind === "unknown" || (audioKind === "mine" && veraSignsOnly(shown.label)))
     && veraAudioKind(subtitleLanguage, shown.lang) === "mine";
-  return signs ? "" : "hide";
+  return stays ? "" : "hide";
 }
 
 // The language a title was made in, from its countries as Cinemeta writes them ("Japan", "United Kingdom, United

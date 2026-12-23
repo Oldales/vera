@@ -8,7 +8,7 @@ import { createHostAdapter } from "../../bridge/host.js";
 import { createPlaybackSession } from "../../bridge/playback-session.js";
 import { linkedStream, selectsLinkedStream, selectsLinkedTitle } from "../../bridge/playback/stream-resolve.js";
 import { playbackBindings } from "../playback-vm.mjs";
-import { androidKtPath, repoRoot as _veraRepoRoot } from "../repo.mjs";
+import { androidKtPath, repoRoot as _veraRepoRoot, sliceBetween } from "../repo.mjs";
 
 // REV 53's second round of reply checks on the phone (the review's findings): Search's hold menu acts for the profile
 // that held the title; a playback is the viewer's who started it; "Searching…" ends when no addon can search; Library's
@@ -32,7 +32,7 @@ test("Search's Hide, its Undo and My List go to the profile that held the title,
 
 test("a playback is the viewer's who started it: a change while it's set up drops it", { skip }, async () => {
     const t = read("main/assets/dxbi-tv.js");
-    const start = t.slice(t.indexOf("  async function buildPlaybackPayload("), t.indexOf("native.play(JSON.stringify(playback));"));
+    const start = sliceBetween(t, "  async function buildPlaybackPayload(", "native.play(JSON.stringify(playback));");
     assert.match(start, /viewer: pending\.viewer,/);
     assert.doesNotMatch(start, /viewer: \(dx && dx\.veraViewer/);
     let viewer = "A";

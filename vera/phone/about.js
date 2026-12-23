@@ -193,8 +193,15 @@
           (type === "movie" && !out.companies.length);
         if (tvdbKey && needsTvdb) {
           try {
-            let jwt = cacheBox.__veraTvdbJwt && cacheBox.__veraTvdbJwt.key === tvdbKey && Date.now() < cacheBox.__veraTvdbJwt.exp ? cacheBox.__veraTvdbJwt.token : null;
-            if (!jwt) {
+            const sharedTvdb = typeof veraDiscovery !== "undefined" && veraDiscovery && veraDiscovery.tvdb
+              && typeof veraDiscovery.tvdb.jwt === "function" && typeof veraDiscovery.tvdb.getJson === "function"
+              ? veraDiscovery.tvdb
+              : null;
+            if (!sharedTvdb && !cacheBox.__veraTvdbAccountHook && typeof accountSession !== "undefined" && accountSession && typeof accountSession.onAccountSwitch === "function") {
+              cacheBox.__veraTvdbAccountHook = true;
+              accountSession.onAccountSwitch("veraAboutTvdb", () => { cacheBox.__veraTvdbJwt = null; });
+            }
+            const loginFallback = async () => {
               const lr = await fetch("https://api4.thetvdb.com/v4/login", {
                 method: "POST",
                 headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -202,27 +209,63 @@
                 signal: AbortSignal.timeout(4000),
               }).then((r) => { if (!r.ok && r.status !== 401 && r.status !== 403) shaky = true; return r.ok ? r.json() : null; })
                 .catch(() => { shaky = true; return null; });
-              jwt = lr && lr.data && lr.data.token ? String(lr.data.token) : null;
-              if (jwt) cacheBox.__veraTvdbJwt = { key: tvdbKey, token: jwt, exp: Date.now() + 20 * 3600 * 1000 };
-            }
-            if (jwt) {
-              const hdrs = { headers: { Authorization: "Bearer " + jwt, Accept: "application/json" } };
-              const catForTvdb = catEarly || (catPromise ? await Promise.race([catPromise, new Promise((r) => setTimeout(() => r(null), 150))]) : null);
-              const catTvdbId = catForTvdb && Number.isInteger(Number(catForTvdb.tvdbId)) && Number(catForTvdb.tvdbId) > 0 ? Number(catForTvdb.tvdbId) : null;
-              const tvdbKind = type === "series" ? "series" : "movies";
-              let ext = catTvdbId ? await get("https://api4.thetvdb.com/v4/" + tvdbKind + "/" + catTvdbId + "/extended", hdrs, 4500) : null;
-              let d = ext && ext.data;
-              if (!d) {
-                const sr = await get("https://api4.thetvdb.com/v4/search/remoteid/" + encodeURIComponent(id), hdrs, 4000);
-                const hits = Array.isArray(sr && sr.data) ? sr.data : [];
-                const hit = type === "series" ? hits.find((h) => h && h.series && h.series.id) : hits.find((h) => h && h.movie && h.movie.id);
-                const tvdbId = hit ? (type === "series" ? hit.series.id : hit.movie.id) : null;
-                if (tvdbId && tvdbId !== catTvdbId) {
-                  ext = await get("https://api4.thetvdb.com/v4/" + tvdbKind + "/" + tvdbId + "/extended", hdrs, 4500);
-                  d = ext && ext.data;
+              const tok = lr && lr.data && lr.data.token ? String(lr.data.token) : null;
+              if (tok) cacheBox.__veraTvdbJwt = { key: tvdbKey, token: tok, exp: Date.now() + 20 * 3600 * 1000 };
+              return tok;
+            };
+            const tvdbGet = async (path, ms) => {
+              if (sharedTvdb) {
+                for (let attempt = 0; attempt < 2; attempt++) {
+                  const got = await sharedTvdb.jwt();
+                  if (!got || !got.token) {
+                    if (!got || !got.refused) shaky = true;
+                    return null;
+                  }
+                  const res = await sharedTvdb.getJson(path, { token: got.token, timeoutMs: ms });
+                  if (res && res.status === 401 && attempt === 0) continue;
+                  if (res && res.ok) return res.raw || { data: res.data };
+                  if (!res || res.status !== 404) shaky = true;
+                  return null;
                 }
+                return null;
               }
-              if (d) {
+              for (let attempt = 0; attempt < 2; attempt++) {
+                let jwt = cacheBox.__veraTvdbJwt && cacheBox.__veraTvdbJwt.key === tvdbKey && Date.now() < cacheBox.__veraTvdbJwt.exp ? cacheBox.__veraTvdbJwt.token : null;
+                if (!jwt) jwt = await loginFallback();
+                if (!jwt) return null;
+                const r = await fetch("https://api4.thetvdb.com/v4/" + path, {
+                  headers: { Authorization: "Bearer " + jwt, Accept: "application/json" },
+                  signal: AbortSignal.timeout(ms),
+                }).catch(() => null);
+                if (!r) { shaky = true; return null; }
+                if (r.status === 401 && attempt === 0) {
+                  cacheBox.__veraTvdbJwt = null;
+                  continue;
+                }
+                if (!r.ok) {
+                  if (r.status !== 404) shaky = true;
+                  return null;
+                }
+                return r.json().catch(() => { shaky = true; return null; });
+              }
+              return null;
+            };
+            const catForTvdb = catEarly || (catPromise ? await Promise.race([catPromise, new Promise((r) => setTimeout(() => r(null), 150))]) : null);
+            const catTvdbId = catForTvdb && Number.isInteger(Number(catForTvdb.tvdbId)) && Number(catForTvdb.tvdbId) > 0 ? Number(catForTvdb.tvdbId) : null;
+            const tvdbKind = type === "series" ? "series" : "movies";
+            let ext = catTvdbId ? await tvdbGet(tvdbKind + "/" + catTvdbId + "/extended", 4500) : null;
+            let d = ext && ext.data;
+            if (!d) {
+              const sr = await tvdbGet("search/remoteid/" + encodeURIComponent(id), 4000);
+              const hits = Array.isArray(sr && sr.data) ? sr.data : [];
+              const hit = type === "series" ? hits.find((h) => h && h.series && h.series.id) : hits.find((h) => h && h.movie && h.movie.id);
+              const tvdbId = hit ? (type === "series" ? hit.series.id : hit.movie.id) : null;
+              if (tvdbId && tvdbId !== catTvdbId) {
+                ext = await tvdbGet(tvdbKind + "/" + tvdbId + "/extended", 4500);
+                d = ext && ext.data;
+              }
+            }
+            if (d) {
                 const arts = Array.isArray(d.artworks) ? d.artworks : [];
                 if (!out.heroPoster) {
                   // TVDB artwork types: 2 (series poster) / 14 (movie poster)
@@ -267,7 +310,6 @@
                   const cr = d.contentRatings.find((r) => r && r.country === "usa" && r.name) || d.contentRatings.find((r) => r && r.name);
                   if (cr) out.certification = String(cr.name).trim();
                 }
-              }
             }
           } catch (_) { shaky = true; /* TVDB fallback is best-effort */ }
         }

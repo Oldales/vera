@@ -190,7 +190,7 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
     assert.match(read("tv/java/com/notdxbi/dxbi/tv/Phone.kt"), /fun netBudget\(context: Context\): String = VeraNetSpeed\.budgetJson\(context\)/);
     assert.match(main("PlayerActivity.kt"), /extras\?\.bandwidthFailed\(\) == true && hasVeraSpare\(stream\)\) "ERROR_CODE_IO_VERA_BANDWIDTH"/);
     assert.ok(read("main/java/com/notdxbi/dxbi/tv/playback/VeraNetSpeed.kt").includes("internal object VeraNetSpeed"));
-    assert.match(read("mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt"), /"veraMaxRate", "veraAdaptiveRate", "veraHdrScreen"[\s\S]{0,200}Group\("Torrents"[^\n]*\n\s*Group\("Reset", listOf\("go\.forgetSpeeds", "go\.forgetFails"\)\)\),/);
+    assert.match(read("main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt"), /"veraMaxRate", "veraAdaptiveRate", "veraHdrScreen"[\s\S]{0,200}Group\("Torrents"[^\n]*\n\s*Group\("Reset", listOf\("go\.forgetSpeeds", "go\.forgetFails"\)\)\),/);
 
     // End-to-end VM check of dxbi-tv.js closeHandoff -> veraBandwidthOrder on ERROR_CODE_IO_VERA_BANDWIDTH
     const page = read("main/assets/dxbi-tv.js");

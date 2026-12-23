@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,11 +33,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -96,7 +99,47 @@ internal fun hex(c: String?): Color? = c?.let { runCatching { Color(android.grap
 internal object VeraPics {
     private const val DIR = "vera-pics"
     private const val MOST = 300
+    internal const val MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
     private val mem = java.util.concurrent.ConcurrentHashMap<String, java.io.File>()
+
+    internal fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int = MAX_DOWNLOAD_BYTES): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    internal fun evict(url: String, w: Int, h: Int) {
+        mem.remove(key(url, w, h))
+    }
+
+    internal fun clearMemForTest() {
+        mem.clear()
+    }
+
+    internal fun rememberForTest(url: String, w: Int, h: Int, file: java.io.File) {
+        mem[key(url, w, h)] = file
+    }
+
+    internal fun prune(dir: java.io.File?, keepCount: Int = MOST) {
+        val deleted = dir?.listFiles()
+            ?.filter { it.name.endsWith(".jpg") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.drop(keepCount)
+            ?.onEach { it.delete() }
+            ?.mapTo(HashSet()) { it.path }
+            .orEmpty()
+        if (deleted.isNotEmpty()) {
+            mem.entries.removeIf { it.value.path in deleted }
+        }
+    }
 
     private fun key(url: String, w: Int, h: Int) = "$url|$w|$h"
 
@@ -114,9 +157,13 @@ internal object VeraPics {
 
     /** Looks up a cached copy or fetches & downscales one, off the main thread */
     suspend fun findOrKeep(context: Context, url: String, w: Int, h: Int): java.io.File? = withContext(Dispatchers.IO) {
-        mem[key(url, w, h)]?.let { return@withContext it }
+        val k = key(url, w, h)
+        mem[k]?.let { cached ->
+            if (cached.isFile && cached.length() > 0L) return@withContext cached
+            mem.remove(k, cached)
+        }
         local(context, url, w, h)?.let { return@withContext it }
-        keep(context, url, w, h)?.also { mem[key(url, w, h)] = it }
+        keep(context, url, w, h)?.also { mem[k] = it }
     }
 
     private val http by lazy {
@@ -132,7 +179,9 @@ internal object VeraPics {
         if (!url.startsWith("https://")) return@withContext null
         runCatching {
             val bytes = http.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r ->
-                if (r.isSuccessful) r.body?.bytes() else null
+                val body = if (r.isSuccessful) r.body else null
+                val len = body?.contentLength() ?: -1L
+                if (body != null && len <= MAX_DOWNLOAD_BYTES.toLong()) readBoundedBytes(body.byteStream()) else null
             } ?: return@runCatching null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -153,7 +202,7 @@ internal object VeraPics {
             tmp.outputStream().use { flat.compress(Bitmap.CompressFormat.JPEG, 85, it) }
             if (!tmp.renameTo(out)) { tmp.delete(); return@runCatching null }
             mem[key(url, w, h)] = out
-            out.parentFile?.listFiles()?.filter { it.name.endsWith(".jpg") }?.sortedByDescending { it.lastModified() }?.drop(MOST)?.forEach { it.delete() }
+            prune(out.parentFile)
             out
         }.getOrNull()
     }
@@ -189,8 +238,15 @@ internal fun VeraRoundPicture(name: String, colour: String?, icon: String?, imag
 
 /** A profile's picture: a character, illustration or photo over their colour and first letter (which shows while it loads, or if it can't) */
 @Composable
-internal fun Avatar(name: String, colour: String?, icon: String?, image: String?, size: Dp) {
-    val shape = RoundedCornerShape(VeraRadius.avatar(size))
+internal fun Avatar(
+    name: String,
+    colour: String?,
+    icon: String?,
+    image: String?,
+    size: Dp,
+    shape: Shape = RoundedCornerShape(VeraRadius.avatar(size)),
+    letter: TextStyle = TextStyle(fontWeight = FontWeight.Black, fontSize = (size.value * 0.45f).sp),
+) {
     // (a picture still loading shows the colour alone; the initial only without one, or when it fails)
     var failed by remember(image) { mutableStateOf(false) }
     // (a picture loading sits on a dark tile, not their colour: Stremio's avatars are big pictures, and the
@@ -199,7 +255,7 @@ internal fun Avatar(name: String, colour: String?, icon: String?, image: String?
     val bg = if (loading) VeraTokens.Placeholder else hex(colour) ?: Dx.Accent
     Box(Modifier.size(size).clip(shape).background(bg), contentAlignment = Alignment.Center) {
         if (icon != null && image == null) Text(icon, fontSize = (size.value * 0.55f).sp)
-        else if (image == null || failed) Text(name.take(1).uppercase(), color = VeraTokens.onColour(bg), fontWeight = FontWeight.Black, fontSize = (size.value * 0.45f).sp)
+        else if (image == null || failed) Text(name.take(1).uppercase(), color = VeraTokens.onColour(bg), style = LocalTextStyle.current.merge(letter))
         when {
             image == null -> {}
             image.startsWith("data:image/") -> {
@@ -227,7 +283,10 @@ internal fun Avatar(name: String, colour: String?, icon: String?, image: String?
                 val px = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx() }
                 val picture = rememberPicture(image, px, px)
                 val request = remember(picture, px) { coil3.request.ImageRequest.Builder(context).data(picture).size(px, px).build() }
-                coil3.compose.AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize(), onError = { failed = true })
+                coil3.compose.AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize(), onError = {
+                    if (picture is java.io.File) VeraPics.evict(image, px, px)
+                    failed = true
+                })
             }
         }
     }

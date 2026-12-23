@@ -130,9 +130,16 @@ describe("Delete my data: the Worker", () => {
     assert.deepEqual(await count("alex"), before);
   }));
 
-  test("a Stremio profile stands for its account, as it does for sync", () => server(async ({ erase, fill, count }) => {
+  test("a Stremio profile of the account can't delete what all of them share", () => server(async ({ erase, fill, count }) => {
     await fill("sam");
-    assert.equal((await erase("kid")).status, 200);
+    const before = await count("sam");
+    const { status, body } = await erase("kid");
+    assert.equal(status, 403);
+    assert.equal(body.reason, "mainProfile");
+    assert.ok(!body.deleted);
+    assert.deepEqual(await count("sam"), before);
+    USERS.own = { _id: "sam", parent_id: "sam" };
+    try { assert.equal((await erase("own")).status, 200, "an account that names itself as its parent is the main one"); } finally { delete USERS.own; }
     assert.equal((await count("sam")).entries, 0);
   }));
 
@@ -316,6 +323,18 @@ const upload = async (s, dev, account = "alex") => {
 const watched = () => ({ "watchMarks:main": { t: Date.now(), v: { watched: 3 } } });
 
 describe("Delete my data: the app", () => {
+  test("a Stremio profile of the account is told to switch, and nothing changes", () => server(async (s) => {
+    const sent = [], dev = device({ account: "kid", fetch: through(s, sent), data: watched() });
+    await upload(s, dev, "sam");
+    const before = await s.count("sam");
+    for (const action of ["show", "delete"]) assert.match((await dev.veraDeleteData(action, "sam")).error, /main Stremio profile/);
+    await dev.veraDeleteDataPrompt();
+    assert.match(dev.alerts.at(-1)[2], /main Stremio profile/);
+    assert.ok(!sent.includes("/delete"));
+    assert.equal(dev.file.profileSync, true, "Cloud sync stays on");
+    assert.deepEqual(await s.count("sam"), before);
+  }));
+
   test("asks first, deletes, turns Cloud sync off, and nothing is sent again", () => server(async (s) => {
     const sent = [], dev = device({ fetch: through(s, sent), data: watched() });
     await upload(s, dev);

@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+// import() needs a file:// address on Windows; a plain D:\ path is refused there.
+const importRepo = (file) => import(pathToFileURL(resolve(repoRoot, file)).href);
 
 function loadPlugin() {
   return readFileSync(resolve(repoRoot, "dxbi.plugin.js"), "utf8").replace(/\r/g, "");
@@ -65,7 +67,7 @@ test("XSS/CSS hardening: artworkUrl encodes backslash/parens/semicolon, VERA_TV2
 });
 
 test("Catalog worker: studio=<text> uses idx_people_name (COLLATE NOCASE) instead of full table scan", async () => {
-  const { buildCatalogPredicates } = await import(resolve(repoRoot, "tools/catalog-worker/query-builder.js"));
+  const { buildCatalogPredicates } = await importRepo("tools/catalog-worker/query-builder.js");
   const schema = readFileSync(resolve(repoRoot, "tools/catalog-worker/schema.sql"), "utf8");
   const db = new DatabaseSync(":memory:");
   db.exec(schema);
@@ -77,7 +79,7 @@ test("Catalog worker: studio=<text> uses idx_people_name (COLLATE NOCASE) instea
 });
 
 test("Catalog worker: per-IP daily cap stops one IP from exhausting global VECTOR_DAILY_CAP", async () => {
-  const { spendEmbedding } = await import(resolve(repoRoot, "tools/catalog-worker/vector-search.js"));
+  const { spendEmbedding } = await importRepo("tools/catalog-worker/vector-search.js");
   const schema = readFileSync(resolve(repoRoot, "tools/catalog-worker/schema.sql"), "utf8");
   const db = new DatabaseSync(":memory:");
   db.exec(schema);
@@ -103,7 +105,7 @@ test("Sync schema: 500-row cap and key/row overhead stop tiny-row quota bypass",
 });
 
 test("Share worker: one-time copy cannot be promoted to keep=true, unconsented scopes stripped, AI settings excluded, member can disconnect", async () => {
-  const workerMod = await import(resolve(repoRoot, "tools/profile-sync/worker.js"));
+  const workerMod = await importRepo("tools/profile-sync/worker.js");
   const worker = workerMod.default;
   const schema = readFileSync(resolve(repoRoot, "tools/profile-sync/schema.sql"), "utf8");
   const db = new DatabaseSync(":memory:");
@@ -219,7 +221,7 @@ test("Share worker: one-time copy cannot be promoted to keep=true, unconsented s
 });
 
 test("Pass 2C/2D Share hardening: loopback addons skipped, SSRF/userinfo rejected, empty scopes normalized, key-history cannot be evicted by another owner", async () => {
-  const worker = (await import(resolve(repoRoot, "tools/profile-sync/worker.js"))).default;
+  const worker = (await importRepo("tools/profile-sync/worker.js")).default;
   const schema = readFileSync(resolve(repoRoot, "tools/profile-sync/schema.sql"), "utf8");
   const db = new DatabaseSync(":memory:");
   db.exec(schema);
@@ -335,9 +337,9 @@ test("Pass 2C/2D Share hardening: loopback addons skipped, SSRF/userinfo rejecte
 });
 
 test("Pass 2C/2D Catalog & Log hardening: query plans, vibe noStore fallback, canonicalUrl dedup, zero-width & OS user redaction, >500-row update", async () => {
-  const { buildCatalogQuery } = await import(resolve(repoRoot, "tools/catalog-worker/query-builder.js"));
-  const { canonicalUrl } = await import(resolve(repoRoot, "tools/catalog-worker/http-cache.js"));
-  const { handleVibe } = await import(resolve(repoRoot, "tools/catalog-worker/handlers/routes.js"));
+  const { buildCatalogQuery } = await importRepo("tools/catalog-worker/query-builder.js");
+  const { canonicalUrl } = await importRepo("tools/catalog-worker/http-cache.js");
+  const { handleVibe } = await importRepo("tools/catalog-worker/handlers/routes.js");
   const catalogSchema = readFileSync(resolve(repoRoot, "tools/catalog-worker/schema.sql"), "utf8");
   const cdb = new DatabaseSync(":memory:");
   cdb.exec(catalogSchema);
@@ -409,9 +411,10 @@ test("Pass 2C/2D Catalog & Log hardening: query plans, vibe noStore fallback, ca
 
 test("Pass 2B Plugin hardening: mpv command('stop'), persisted PIN lockout, maxAge switch, Watch Party protocol guards, case-insensitive AniList kids blocklist", async () => {
   const plugin = loadPlugin();
-  // 1. restrict.guard & showBlock call window.__dxbiMpv?.command?.("stop"), never .cmd?.("stop")
+  // 1. restrict.guard & showBlock stop mpv through stopPlayback: window.__dxbiMpv?.command?.("stop"), never .cmd?.("stop")
   assert.doesNotMatch(plugin, /__dxbiMpv\?\.cmd\?\.\("stop"\)/);
-  assert.ok((plugin.match(/__dxbiMpv\?\.command\?\.\("stop"\)/g) || []).length >= 2);
+  assert.match(plugin, /stopPlayback\(\) \{[\s\S]{0,300}__dxbiMpv\?\.command\?\.\("stop"\)/);
+  assert.equal((plugin.match(/this\.stopPlayback\(\);/g) || []).length, 2);
 
   // 2. parentPin persists lockout in localStorage
   assert.match(plugin, /LOCKOUT_KEY:\s*"dxbi\.pinLockout"/);

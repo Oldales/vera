@@ -355,7 +355,7 @@
       const normalize = (raw, warm = false) => veraStreamPicker.prepareStreams({
         rawEntries: raw, state: nextBaseState, meta: veraMetaObj, video: nextVid || nv,
         type: cur.type, videoId: next.id, metaId: cur.metaId, origin: veraOrigin,
-        keepHidden: true, onlyThisEpisode: true, strictEpisode: true,
+        keepHidden: true, onlyThisEpisode: true,
         postFilter: (list) => list.filter((x) => !veraSameFile(x, now, h)),
         warm,
       });
@@ -582,7 +582,7 @@
       // warm it (a cached debrid link only, so nothing new is added to the account)
       if (settings.preloadNext && item.d.instant && !item.torrent && /^https?:/.test(String(item.st.url))) {
         prefetch.warm(item.st.url, 1 << 20).catch(() => { /* it plays all the same */ });
-      } else if (settings.preloadNext && item.torrent && serverUp) {
+      } else if (settings.preloadNext && item.torrent && serverUp && /^[0-9a-f]{40}$/i.test(item.st.infoHash)) {
         // a torrent: the streaming server finds peers and fetches the start of the file
         const serverUrl = streamingServerUrl();
         const ih = String(item.st.infoHash).toLowerCase();

@@ -122,6 +122,22 @@ theorem ready_never_fail_layout (s : Src) (r f w : Bool) :
     failLayout .ready s r f w = false ∧ failLayout s .ready r f w = false := by
   cases s <;> simp [failLayout, retryHolds, shows, Src.isReady]
 
+/-- Whether opening a title asks for its details: not when they're in place already. `stale`: what is in place was
+saved on an earlier visit, and the newer answer never came. -/
+def asks (same stale : Bool) (own : Src) : Bool :=
+  !same || stale || !own.isReady
+
+/-- A saved page isn't the end of it: opened again, or once the network is back, the title is asked for again. -/
+theorem stale_asks_again (same : Bool) (own : Src) : asks same true own = true := by
+  cases same <;> simp [asks]
+
+theorem in_place_is_not_asked_again : asks true false .ready = false := by
+  simp [asks, Src.isReady]
+
+/-- A saved page stays up while it is asked for again, also when that fails: never the failure layout. -/
+theorem stale_page_stays_up (core : Src) (r f w : Bool) : failLayout core .ready r f w = false :=
+  (ready_never_fail_layout core r f w).2
+
 inductive Second where
   | playDownloaded
   | downloads

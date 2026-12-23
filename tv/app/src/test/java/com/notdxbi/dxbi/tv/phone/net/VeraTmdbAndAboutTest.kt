@@ -153,6 +153,7 @@ class VeraTmdbAndAboutTest {
             // Empty key short-circuits with zero network traffic
             assertNull(tmdb.findByImdb("tt0133093"))
             assertTrue(tmdb.logos("movie", "tt0133093").isEmpty())
+            assertNull(tmdb.logosOrNull("movie", "tt0133093"))
             assertNull(tmdb.personInfo(1, "Nolan"))
             assertNull(tmdb.brandInfo("network", 1, "HBO"))
             assertTrue(tmdb.searchShortcuts("nolan").isEmpty())
@@ -265,6 +266,9 @@ class VeraTmdbAndAboutTest {
                     200,
                     """{"tv_results":[{"id":1396,"poster_path":"/bb.jpg"}],"movie_results":[]}""",
                 )
+                path.startsWith("/3/find/tt0000001") -> jsonResp(200, """{"tv_results":[],"movie_results":[{"id":7}]}""")
+                path.startsWith("/3/movie/7/images") -> jsonResp(200, """{"logos":[]}""")
+                path.startsWith("/3/find/tt0000002") -> jsonResp(503, "{}")
                 path.startsWith("/3/tv/1396/images") -> jsonResp(
                     200,
                     """{
@@ -293,6 +297,10 @@ class VeraTmdbAndAboutTest {
                 clientOverride = freshHttp(),
             )
             assertTrue(tmdb.logos("series", "kitsu:12").isEmpty())
+            // none on TMDB is an answer, a failed lookup isn't
+            assertEquals(emptyList<String>(), tmdb.logosOrNull("movie", "tt0000001"))
+            assertNull(tmdb.logosOrNull("movie", "tt0000002"))
+            assertTrue(tmdb.logos("movie", "tt0000002").isEmpty())
             val logos = tmdb.logos("series", "tt0903747")
             assertEquals(
                 listOf(

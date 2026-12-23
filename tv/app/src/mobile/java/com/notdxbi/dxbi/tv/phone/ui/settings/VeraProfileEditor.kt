@@ -144,6 +144,7 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
             when {
                 r == null -> problem = "Couldn't delete right now. Try again in a moment."
                 r.optBoolean("ok") -> {
+                    stremio.veraForgetPages()
                     if (wasActive) {
                         VeraWelcome.clear()
                         stremio.veraNotifyViewerChanged()
@@ -257,6 +258,8 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
         scope.launch {
             val r = stremio.veraCall("phone.veraStremioPin", p.id, newPin) as? JSONObject
             pinBusy = false
+            // (Stremio has it now, not when this closes)
+            if (r?.optBoolean("ok") == true) stremio.veraLoadStartup(forNextStart = true)
             when {
                 // (a changed PIN: Stremio only shows that there is one, so it can't be confirmed here)
                 r?.optBoolean("ok") == true && r.optBoolean("sent") -> problem = "New PIN sent to Stremio. It can't be checked from here: try it once."

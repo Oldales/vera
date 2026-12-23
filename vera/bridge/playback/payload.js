@@ -175,11 +175,14 @@ export function createPayloadHelper({
     // the player's own ready details of this title count: anything else is "legacy", checked when connected)
     const titleMeta = state && state.metaItem && state.metaItem.type === "Ready" && meta &&
       (!metaPath || !metaPath.id || !meta.id || meta.id === metaPath.id) ? meta : null;
-    const veraAdult = titleMeta && typeof api.streams.adultStored === "function" ? api.streams.adultStored(stream, titleMeta) : "legacy";
+    const veraAdult = titleMeta && typeof api.streams.adultStored === "function" ? api.streams.adultStored(stream, titleMeta, videoId) : "legacy";
     const playback = {
       playbackId: Date.now().toString(36) + ":" + Math.random().toString(36).slice(2),
       nextToken: pending.nextToken || 0,
       ...(pending.target ? { veraTarget: pending.target } : {}),
+      // (REV 229: what its sound says it is, veraSoundOf: a cast device can't play every kind)
+      veraSound: typeof api.streams.soundOfLabel === "function"
+        ? api.streams.soundOfLabel([stream.name, stream.description || stream.title, stream.behaviorHints?.filename].filter(Boolean).join("\n")) : "",
       ...(pending.savedReplay ? { veraSavedReplay: pending.savedReplay } : {}),
       party: !!pInfo,
       partyHost: !!(pInfo && pInfo.host),

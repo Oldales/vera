@@ -8,7 +8,7 @@ import { gzipSync } from "node:zlib";
 import worker, { clearWorkerCaches, sanitizeFtsQuery } from "../worker.js";
 import { createD1Mock, createR2Mock } from "../d1-mock.mjs";
 import { runCatalogBuild } from "../../catalog-builder/build.mjs";
-import { shardOf } from "../../catalog-shared/taxonomy.mjs";
+import { shardOf, titlePk } from "../../catalog-shared/taxonomy.mjs";
 
 function writeGzipTsv(path, lines) {
   writeFileSync(path, gzipSync(Buffer.from(lines.join("\n") + "\n", "utf8")));
@@ -958,6 +958,13 @@ test("is_adult default hiding, includeAdult=1 opt-in, kidsSafe/maxAge override, 
     const directTitle = await getJson("/v1/title/tt9999001", env);
     assert.equal(directTitle.status, 200);
     assert.equal(directTitle.body.title.catalogId, "movie:99001");
+    // A clean title's page never links to an adult one.
+    const gf = titlePk("movie", 238);
+    env.DB.execSql(`INSERT INTO title_relations (from_pk, to_pk, rel, ord) VALUES (${gf}, 198002, 'spin_off', 90), (${gf}, ${titlePk("movie", 1001)}, 'spin_off', 91);`);
+    clearWorkerCaches();
+    const linked = (await getJson("/v1/title/tt0068646", env)).body.title.relations.map((r) => r.catalogId);
+    assert.ok(linked.includes("movie:1001"));
+    assert.ok(!linked.includes("movie:99001"), "adult relation stays out");
     assert.equal(directTitle.body.title.isAdult, true);
     const directBatch = await getJson("/v1/titles?ids=tt9999001", env);
     assert.equal(directBatch.status, 200);

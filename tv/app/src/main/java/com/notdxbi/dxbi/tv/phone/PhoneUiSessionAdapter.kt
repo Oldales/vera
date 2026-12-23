@@ -5,6 +5,7 @@ import com.notdxbi.dxbi.tv.DevicePlatform
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraAboutCache
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraHeroPick
+import com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitleInk
 import com.notdxbi.dxbi.tv.phone.ui.detail.VeraTitlePrefetch
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraBillboard
 import com.notdxbi.dxbi.tv.phone.ui.library.VeraLibraryPrefs
@@ -63,10 +64,12 @@ internal object PhoneUiSessionAdapter {
         registry.registerAccountCleanup("VeraLibraryPrefs") { VeraLibraryPrefs.clearAll(app) }
         registry.registerAccountCleanup("VeraLastArt") { VeraLastArt.clearAll(app) }
 
-        // API key-change tier (4 UI singletons)
+        // API key-change tier (5 UI singletons)
         registry.registerKeyChangeCleanup("VeraAboutCache") { VeraAboutCache.clear() }
         registry.registerKeyChangeCleanup("VeraTitlePrefetch") { VeraTitlePrefetch.clear() }
         registry.registerKeyChangeCleanup("VeraHeroPick") { VeraHeroPick.clear() }
         registry.registerKeyChangeCleanup("VeraBillboard") { VeraBillboard.clearLogoPicks() }
+        registry.registerKeyChangeCleanup("VeraTitleInk") { VeraTitleInk.forget() }
+        registry.registerAccountCleanup("VeraTitleInk") { VeraTitleInk.forget() }
     }
 }

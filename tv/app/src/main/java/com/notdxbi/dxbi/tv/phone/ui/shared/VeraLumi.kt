@@ -7,10 +7,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -70,6 +73,7 @@ fun LumiCompanion(
     interactive: Boolean = true,
     @Suppress("UNUSED_PARAMETER") gazeOverride: Offset? = null,
     depth: LumiDepth = LumiDepth.Page,
+    greet: Int = 0,
 ) {
     LumiMark(
         size = size,
@@ -80,6 +84,7 @@ fun LumiCompanion(
         interactive = interactive,
         modifier = modifier,
         depth = depth,
+        greet = greet,
     )
 }
 
@@ -102,19 +107,35 @@ fun LumiMark(
     still: Boolean = false,
     /** On [LumiDepth.Frame] (Home's header) its star stays in its place while another Lumi shows */
     depth: LumiDepth = LumiDepth.Page,
+    /** It hops each time this changes (not for its first value) */
+    greet: Int = 0,
+    /** What it's on is closing: the Lumi before it comes back now, while this one fades with the rest */
+    leaving: Boolean = false,
+    /** The phone's Lumi: looks around with a reason, gives under a finger, and its tuft and star hang loose. The TV's doesn't yet */
+    lively: Boolean = true,
 ) {
     val calm = VeraCalm.current() || still
     val view = LocalView.current
     val look = VeraLook.lumiAppearance.value
     // One Lumi on the screen: this one leaves while a newer one shows (LumiOnScreen.kt).
     val spot = rememberLumiSpot(depth)
+    if (leaving) SideEffect { LumiLineup.app.leave(spot) }
     val presence = rememberLumiPresence(spot)
     val starStays by rememberUpdatedState(depth == LumiDepth.Frame)
-    val physics = remember(mood, calm, look) { LumiMarkPhysics(mood, look) }
+    val physics = remember(mood, calm, look, lively) { LumiMarkPhysics(mood, look, lively) }
     val frameTick = remember { mutableLongStateOf(0L) }
     val allowTouch by rememberUpdatedState(interactive && !calm)
     // Wakes the sleeping frame loop on a touch.
     val wake = remember { Channel<Unit>(Channel.CONFLATED) }
+
+    var greeted by remember { mutableIntStateOf(greet) }
+    LaunchedEffect(greet) {
+        if (greet == greeted) return@LaunchedEffect
+        greeted = greet
+        if (calm) return@LaunchedEffect
+        physics.hop()
+        wake.trySend(Unit)
+    }
 
     LaunchedEffect(physics, presence) {
         if (calm) {
@@ -124,8 +145,9 @@ fun LumiMark(
         var lastNs = 0L
         while (true) {
             val waitS = physics.idleWaitS(mood)
-            // Gone: no frames until it's back. A star that stays finishes its move first.
-            if (!presence.here && presence.value <= 0f && (waitS > 0f || !starStays)) {
+            // Gone (off-screen or hidden behind a newer Lumi): no frames until it's back.
+            // An on-screen Frame star finishes its move first.
+            if (!presence.here && (!presence.onScreen || (presence.value <= 0f && (waitS > 0f || !starStays)))) {
                 lastNs = 0L
                 snapshotFlow { presence.here }.first { it }
                 continue
@@ -165,6 +187,8 @@ fun LumiMark(
 
             var petStarted = false
             var cancelledByDrag = false
+            physics.onPress(normX(downPos.x))
+            wake.trySend(Unit)
 
             try {
                 while (true) {
@@ -221,10 +245,9 @@ fun LumiMark(
                     }
                 }
             } finally {
-                if (physics.holding) {
-                    physics.onHoldEnd(wasPetted = false)
-                    wake.trySend(Unit)
-                }
+                physics.onRelease()
+                if (physics.holding) physics.onHoldEnd(wasPetted = false)
+                wake.trySend(Unit)
             }
         }
     }
@@ -232,7 +255,7 @@ fun LumiMark(
     Spacer(
         modifier
             .size(size)
-            .lumiSpot(spot)
+            .then(if (leaving) Modifier else Modifier.lumiSpot(spot))
             .clearAndSetSemantics {}
             .then(touchMod)
             .graphicsLayer()
@@ -262,7 +285,7 @@ fun LumiMark(
 
                     if (unit <= 0f) return@onDrawBehind
                     val there = presence.value
-                    val starThere = if (starStays) 1f else there
+                    val starThere = if (starStays && presence.onScreen) 1f else there
                     if (starThere <= 0f) return@onDrawBehind
                     val p = physics.pose
                     val isCombo = physics.comboTimer > 0f
@@ -293,6 +316,7 @@ fun LumiMark(
                                                 it.nativeCanvas, p,
                                                 settled = physics.settled, concern = physics.concern,
                                                 curious = mood == LumiMood.Empty,
+                                                eyeDx = physics.eyeDx, eyeDy = physics.eyeDy,
                                             )
                                         }
                                     }

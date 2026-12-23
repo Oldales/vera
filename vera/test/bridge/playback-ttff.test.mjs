@@ -365,7 +365,7 @@ describe("REV 101 playback TTFF improvements", () => {
 
     // Direct play concurrency + Kids safety
     assert.match(stremioKt, /fun isCanonicalMovieId\(type: String, id: String\)/);
-    assert.match(stremioKt, /suspend fun streams\(immediate: Boolean = false(?:, fromStart: Boolean = false)?(?:, resuming: Boolean = false)?\)/);
+    assert.match(stremioKt, /suspend fun streams\(immediate: Boolean = false(?:, fromStart: Boolean = false)?(?:, resuming: Boolean = false)?(?:, casting: Boolean = false)?\)/);
     assert.match(phoneAppKt, /stremio\.isCanonicalMovieId\(t\.type, t\.id\)/);
     assert.match(detailKt, /if \(veraViewer\?\.kids == true && details\?\.vera == null\) return/);
     assert.match(detailKt, /val kidsSafe = veraViewer != null && veraViewer\?\.kids == false/);
@@ -428,7 +428,7 @@ describe("REV 101 playback TTFF improvements", () => {
     assert.match(titleSwift, /if key == lastStreamsKey && !direct \{ return \}/);
     assert.match(titleSwift, /lastStreamsKey = key/);
 
-    assert.match(phoneAppKt, /composable\("library"\) \{ (?:e ->\s*val veraTab = [^\n]*\n\s*)?LibraryScreen\([^\n]*onPlay = \{ nav\.openTitle\(it, play = true, stremio = stremio\) \}/);
+    assert.match(phoneAppKt, /composable\("library"\) \{ (?:e ->\s*val veraTab = [^\n]*\n\s*)?LibraryScreen\([^\n]*onPlay = \{ nav\.openTitle\(it, motion, play = true, stremio = stremio\) \}/);
     assert.match(stremioKt, /if \(!ok\) synchronized\(this@Stremio\) \{\s*if \(lastOpenKey == key\) \{\s*lastOpenKey = ""\s*lastOpenAt = 0L\s*\}\s*\}/);
   });
 });

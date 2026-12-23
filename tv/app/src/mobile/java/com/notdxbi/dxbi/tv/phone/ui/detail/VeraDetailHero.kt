@@ -3,6 +3,10 @@ package com.notdxbi.dxbi.tv.phone.ui.detail
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
+import com.notdxbi.dxbi.tv.phone.ui.shared.FlightValue
+import com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraTitlePage
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraPosterStandIn
+import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraFacts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -28,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,15 +40,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -66,12 +67,14 @@ import com.notdxbi.dxbi.tv.phone.Score
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.ui.Gutter
 import com.notdxbi.dxbi.tv.phone.ui.TitleArt
-import com.notdxbi.dxbi.tv.phone.ui.home.VeraLogoPick
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shortRuntime
+import kotlinx.coroutines.delay
 import com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
+
+private val paintWhite = ColorFilter.colorMatrix(ColorMatrix(veraPaintWhite))
 
 @Composable
 internal fun VeraDetailHeroSection(
@@ -94,12 +97,13 @@ internal fun VeraDetailHeroSection(
     heroFace: VeraHeroFace?,
     heroTopAspect: Float,
     artWorded: Boolean,
-    logo: String?,
+    logo: VeraPageLogo,
+    logoSettled: Boolean,
     onHeroBaseLoaded: (String) -> Unit,
     onHeroBaseError: (String) -> Unit,
     onHeroTopSuccess: (String, Float?) -> Unit,
     onHeroTopError: (String) -> Unit,
-    onLogoError: (String) -> Unit,
+    onLogoError: (String, Throwable) -> Unit,
     ratingsRevealed: Boolean = true,
     detailsAlpha: () -> Float = { 1f },
 ) {
@@ -110,7 +114,10 @@ internal fun VeraDetailHeroSection(
     val fadeDenom = heroPx * 0.72f
 
     fun bias(url: String?) = if (portraitMode && url != title.background && url != title.backdrop) -0.58f else -0.2f
-    val topAlphaState = animateFloatAsState(if (topReady) 1f else 0f, tween(if (calm) 0 else VeraMotion.Dur.Ui), label = "heroTop")
+    // (the page grew out of its poster: that stands in over the picture and fades from it, VeraTitlePage.kt)
+    val flown = LocalVeraTitlePage.current
+    val factsIn = rememberVeraFacts()
+    val topAlphaState = animateFloatAsState(if (topReady) 1f else 0f, tween(if (calm || flown?.poster != null) 0 else VeraMotion.Dur.Ui), label = "heroTop")
     val frameAspect = heroPx / with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx().coerceAtLeast(1f) }
     val topBias by animateFloatAsState(
         veraHeroBias(heroFace, heroTopAspect, frameAspect, bias(heroTop)),
@@ -166,9 +173,10 @@ internal fun VeraDetailHeroSection(
                 },
             )
         }
+        if (flown != null) VeraPosterStandIn(flown, inHero = true, sharp = title.poster ?: title.art)
         // Subtle top scrim for floating Back & Cast buttons
         Box(
-            Modifier.fillMaxWidth().height(110.dp).background(
+            Modifier.graphicsLayer { alpha = flown?.get(FlightValue.Facts)?.coerceIn(0f, 1f) ?: 1f }.fillMaxWidth().height(110.dp).background(
                 Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.56f), 1f to Color.Transparent),
             ),
         )
@@ -186,53 +194,33 @@ internal fun VeraDetailHeroSection(
                 .graphicsLayer { alpha = detailsAlpha() },
             horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
         ) {
-            var logoReady by remember(logo) { mutableStateOf(false) }
-            var darkLogo by remember(logo) { mutableStateOf(false) }
-            var logoAspect by remember(logo) { mutableStateOf(0f) }
-            val logoRequest = remember(context, logo) {
-                logo?.let { ImageRequest.Builder(context).data(it).allowHardware(false).transformations(VeraLogoTrim).build() }
+            // A dark logo is made white (VeraPageLogo.kt). The title stands in words when it has no logo, or while
+            // its logo takes long: words that give way to the logo at once are a flicker. (One wait for the page, not
+            // one for each logo: a card without a logo gets one with the details)
+            val logoUrl = logo.url
+            val logoReady = logo.ready
+            var drawn by remember(logoUrl) { mutableStateOf(false) }
+            var late by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { delay(300); late = true }
+            val logoRequest = remember(context, logoUrl) {
+                logoUrl?.let { ImageRequest.Builder(context).data(it).allowHardware(false).transformations(VeraLogoTrim).build() }
             }
             val logoAlign = if (centered) Alignment.BottomCenter else Alignment.BottomStart
             Box(
-                Modifier.fillMaxWidth().height(logoMaxH),
+                Modifier.graphicsLayer { alpha = flown?.get(FlightValue.Logo)?.coerceIn(0f, 1f) ?: 1f }.fillMaxWidth().height(logoMaxH),
                 contentAlignment = logoAlign,
             ) {
                 if (artWorded) Box(Modifier.clearAndSetSemantics { contentDescription = title.name })
-                if (!artWorded && !logoReady) TitleArt(title.copy(logo = null), Modifier.fillMaxWidth(), logoTextSize, start = !centered)
-                if (!artWorded && darkLogo && logo != null) {
-                    if (android.os.Build.VERSION.SDK_INT >= 31) AsyncImage(
-                        model = logoRequest,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        alignment = logoAlign,
-                        colorFilter = ColorFilter.tint(VeraTokens.Halo),
-                        modifier = Modifier.fillMaxSize()
-                            .blur(7.dp, BlurredEdgeTreatment.Unbounded),
-                    ) else Box(
-                        Modifier.matchParentSize().drawBehind {
-                            val h = if (logoAspect > 0f) minOf(size.height, size.width / logoAspect) else size.height
-                            val w = if (logoAspect > 0f) h * logoAspect else size.width
-                            val at = Offset(if (centered) size.width / 2f else w / 2f, size.height - h / 2f)
-                            val r = minOf(size.height / 2f, h / 2f + 16.dp.toPx())
-                            scale((w / 2f + 16.dp.toPx()) / r, 1f, at) {
-                                drawCircle(Brush.radialGradient(0f to VeraTokens.Halo.copy(alpha = VeraTokens.Halo.alpha * .6f), .6f to VeraTokens.Halo.copy(alpha = VeraTokens.Halo.alpha * .36f), 1f to Color.Transparent, center = at, radius = r), radius = r, center = at)
-                            }
-                        },
-                    )
-                }
-                if (!artWorded && logo != null) AsyncImage(
+                if (!artWorded && logo.inWords(drawn, late, logoSettled)) TitleArt(title.copy(logo = null), Modifier.fillMaxWidth(), logoTextSize, start = !centered)
+                if (!artWorded && logoUrl != null) AsyncImage(
                     model = logoRequest,
                     contentDescription = if (logoReady) title.name else null,
                     contentScale = ContentScale.Fit,
                     alignment = logoAlign,
-                    modifier = Modifier.fillMaxSize(),
-                    onSuccess = { state ->
-                        val img = state.result.image
-                        if (img.width > 0 && img.height > 0) logoAspect = img.width.toFloat() / img.height
-                        darkLogo = (state.result.image as? BitmapImage)?.bitmap?.let(VeraLogoPick::hasDarkInk) == true
-                        logoReady = true
-                    },
-                    onError = { onLogoError(logo) },
+                    colorFilter = if (logo.painted) paintWhite else null,
+                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (logoReady) 1f else 0f },
+                    onSuccess = { state -> drawn = true; logo.onLoaded(logoUrl, (state.result.image as? BitmapImage)?.bitmap) },
+                    onError = { state -> if (!logo.onFailed(context, state.result.throwable)) onLogoError(logoUrl, state.result.throwable) },
                 )
             }
             Spacer(Modifier.height(if (centered) VeraSpace.md else VeraSpace.sm))
@@ -244,7 +232,7 @@ internal fun VeraDetailHeroSection(
                 title.genres.take(2).joinToString(", ").takeIf { it.isNotBlank() }?.let(::add)
             }
             Row(
-                Modifier.fillMaxWidth(),
+                factsIn.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm, if (centered) Alignment.CenterHorizontally else Alignment.Start),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -284,7 +272,7 @@ internal fun VeraDetailHeroSection(
             val rowArrange = Arrangement.spacedBy(VeraSpace.md, if (centered) Alignment.CenterHorizontally else Alignment.Start)
             // (18 dp, or the scores' own line once large text makes it taller: tiles and scores share one height)
             val scoreLine = with(density) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
-            Box(Modifier.fillMaxWidth().height(maxOf(VeraSize.ratingLine, scoreLine))) {
+            Box(factsIn.fillMaxWidth().height(maxOf(VeraSize.ratingLine, scoreLine))) {
                 if (reveal < 1f) Row(
                     Modifier.fillMaxSize().graphicsLayer { alpha = 1f - reveal }.clearAndSetSemantics {},
                     horizontalArrangement = rowArrange,
@@ -318,7 +306,7 @@ internal fun VeraDetailHeroSection(
                 val stroke = if (amber) VeraTokens.StatusWarn.copy(alpha = 0.36f) else VeraTokens.BorderSubtle
                 val ink = if (amber) VeraTokens.StatusWarn else VeraTokens.TextSecondary
                 Row(
-                    Modifier.fillMaxWidth(),
+                    factsIn.fillMaxWidth(),
                     horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
                 ) {
                     Row(

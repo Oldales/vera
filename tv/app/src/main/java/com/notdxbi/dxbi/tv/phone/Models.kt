@@ -84,6 +84,17 @@ private fun load(o: JSONObject, key: String = "state") = when (o.optString(key))
     else -> Load.None
 }
 
+internal fun <T> dedupeByKey(items: List<T>, keyOf: (T) -> String?): List<T> {
+    if (items.size <= 1) return items
+    val seen = HashSet<String>(items.size)
+    val out = ArrayList<T>(items.size)
+    for (item in items) {
+        val k = keyOf(item)
+        if (k.isNullOrBlank() || seen.add(k)) out.add(item)
+    }
+    return out
+}
+
 data class Row(val index: Int, val key: String, val name: String, val type: String, val addon: String, val discover: String?, val state: Load, val items: List<Title>, val late: Boolean = false) {
     companion object {
         fun from(o: JSONObject) = Row(
@@ -94,7 +105,9 @@ data class Row(val index: Int, val key: String, val name: String, val type: Stri
             addon = o.optString("addon"),
             discover = o.text("discover"),
             state = load(o),
-            items = o.optJSONArray("items").objects().map(Title::from),
+            items = dedupeByKey(o.optJSONArray("items").objects().map(Title::from)) {
+                if (it.type.isNotBlank() && it.id.isNotBlank()) "${it.type}:${it.id}" else null
+            },
             // (Vera: a search list that hasn't answered in SEARCH_LATE_MS: typed Search stops waiting on it, REV 121)
             late = o.optBoolean("late"),
         )
@@ -106,9 +119,11 @@ data class Row(val index: Int, val key: String, val name: String, val type: Stri
 @Immutable
 data class Continue(val title: Title, val progress: Float, val videoId: String?, val newEpisodes: Int, val veraPlay: String? = null) {
     companion object {
-        fun list(state: JSONObject?) = state?.optJSONArray("items").objects().map { o ->
-            Continue(Title.from(o), (o.optDouble("progress", 0.0) / 100.0).toFloat().coerceIn(0f, 1f), o.text("videoId"), o.optInt("notifications"), o.text("play"))
-        }
+        fun list(state: JSONObject?) = dedupeByKey(
+            state?.optJSONArray("items").objects().map { o ->
+                Continue(Title.from(o), (o.optDouble("progress", 0.0) / 100.0).toFloat().coerceIn(0f, 1f), o.text("videoId"), o.optInt("notifications"), o.text("play"))
+            },
+        ) { if (it.title.type.isNotBlank() && it.title.id.isNotBlank()) "${it.title.type}:${it.title.id}" else null }
     }
 }
 
@@ -199,6 +214,8 @@ data class StreamOption(
     // (REV 146: a film's trailer, sample or extra, by its length or size: never Play's pick, shown to play by hand)
     val clip: Boolean = false,
     val canHideFile: Boolean = false,
+    // (REV 229: what its name says its sound is, the plugin's veraSoundOf: "dts", "dolby", "plain" or "")
+    val sound: String = "",
 ) {
     val quality: String get() = when (res) { 2160 -> "4K"; 1440 -> "1440p"; 1080 -> "1080p"; 720 -> "720p"; 0 -> "?"; else -> "SD" }
     val sizeText: String? get() = if (size <= 0) null else if (size >= 1e9) "%.1f GB".format(size / 1e9) else "%.0f MB".format(size / 1e6)
@@ -220,6 +237,7 @@ data class StreamOption(
             o.optBoolean("veraPrefer"),
             clip = o.optBoolean("clip"),
             canHideFile = o.optBoolean("canHideFile"),
+            sound = o.optString("sound"),
         )
     }
 }
@@ -280,7 +298,7 @@ data class Details(
                 title = meta?.let(Title::from),
                 cast = meta?.optJSONArray("cast").strings(),
                 directors = meta?.optJSONArray("directors").strings(),
-                videos = meta?.optJSONArray("videos").objects().map(Video::from),
+                videos = dedupeByKey(meta?.optJSONArray("videos").objects().map(Video::from)) { it.id.takeIf(String::isNotBlank) },
                 resumeVideoId = resume?.text("videoId"),
                 resumeMs = resume?.optLong("timeOffset") ?: 0,
                 vera = VeraTitle.from(o.optJSONObject("vera")),
@@ -411,6 +429,8 @@ data class Addon(
             o.optJSONArray("types").strings(), o.optBoolean("official"), o.optBoolean("protected"), o.optBoolean("configurable"),
             o.optBoolean("configurationRequired"), o.optBoolean("installed"),
         )
+
+        fun dedupe(items: List<Addon>): List<Addon> = dedupeByKey(items) { it.transportUrl.takeIf(String::isNotBlank) }
     }
 }
 

@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { androidKtPath } from "../repo.mjs";
+import { androidKtPath, sliceBetween } from "../repo.mjs";
 
 const text = (file) => readFileSync(androidKtPath(file), "utf8").replace(/\r\n/g, "\n");
 
@@ -29,11 +29,11 @@ test("the quality and storage dialogs are VeraDialogs", () => {
   assert.match(quality, /confirmLabel = "Cancel",\n\s+onConfirm = onDismiss,\n\s+dismissLabel = null,/);
   assert.match(quality, /if \(ask\.detail\.isNotEmpty\(\)\) item \{ Text\(ask\.detail/);
   const storage = dl.slice(dl.indexOf("private fun DownloadSettings("), dl.indexOf("private fun SettingPick("));
-  assert.match(storage, /VeraDialog\(\n\s+title = "Save downloads to \$\{p\.label\.lowercase\(\)\}\?",/);
+  assert.match(storage, /VeraDialog\(\n\s+title = if \(occupied == true\) "Use the downloads already there\?" else "Save downloads to \$\{p\.label\.lowercase\(\)\}\?",/);
   // (while moving: can't be closed, no Cancel, the button greyed)
   assert.match(storage, /onDismiss = \{ if \(progress == null\) onMoving\(null\) \}/);
   assert.match(storage, /dismissLabel = if \(progress == null\) "Cancel" else null,/);
-  assert.match(storage, /confirmEnabled = progress == null,/);
+  assert.match(storage, /confirmEnabled = progress == null && occupied != null,/);
 });
 
 test("Downloads and Settings switch with a sideways swipe, off while a dialog is open", () => {
@@ -49,7 +49,7 @@ test("Downloads and Settings switch with a sideways swipe, off while a dialog is
   assert.match(screen, /var veraAsk by remember \{ mutableStateOf\(false\) \}/);
   assert.match(screen, /var moving by remember \{ mutableStateOf<Downloads\.Place\?>\(null\) \}/);
   assert.match(screen, /DownloadSettings\(moving\) \{ moving = it \}/);
-  assert.doesNotMatch(dl.slice(dl.indexOf("private fun DownloadSettings(")), /var moving by/);
+  assert.doesNotMatch(sliceBetween(dl, "private fun DownloadSettings("), /var moving by/);
   // (the swipe covers everything under the pills, not the pills themselves)
   assert.ok(screen.indexOf("VeraTypeTabs(") < screen.indexOf("VeraTabPager(tabPager"));
   assert.doesNotMatch(screen, /Choices\(/);

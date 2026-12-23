@@ -20,7 +20,6 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
-import coil3.request.allowRgb565
 import coil3.request.transitionFactory
 import com.notdxbi.dxbi.tv.phone.Engine
 import com.notdxbi.dxbi.tv.phone.PhoneApp
@@ -60,15 +59,17 @@ object Phone {
         if (!isPhone(app)) return
         VeraHttp.init(app)
         SingletonImageLoader.setSafe { ctx ->
-            val maxMemBytes = minOf(96L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6)
             val am = ctx.getSystemService(android.app.ActivityManager::class.java)
+            // (pictures keep their full colours, 32 bits a pixel: 16-bit ones showed bands in dark skies and fades.
+            // Twice the room for them, so as many stay ready as before)
+            val maxMemBytes = if (am?.isLowRamDevice == true) minOf(96L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6)
+            else minOf(192L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 3)
             val decodeConcurrency = if (am?.isLowRamDevice == true) 2 else (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 4)
             ImageLoader.Builder(ctx)
                 .components { add(OkHttpNetworkFetcherFactory(callFactory = { VeraHttp.imageClient })) }
                 .decoderCoroutineContext(Dispatchers.Default.limitedParallelism(decodeConcurrency))
                 .memoryCache { MemoryCache.Builder().maxSizeBytes(maxMemBytes).build() }
-                .diskCache { DiskCache.Builder().directory(File(ctx.cacheDir, "coil_cache").toOkioPath()).maxSizeBytes(200L * 1024 * 1024).build() }
-                .allowRgb565(true)
+                .diskCache { DiskCache.Builder().directory(File(ctx.cacheDir, "coil_cache").toOkioPath()).maxSizeBytes(500L * 1024 * 1024).build() }
                 // Vera: pictures from memory or disk cache display immediately (0 ms); network loads fade in (180 ms),
                 // disabled under reduced motion.
                 .transitionFactory(object : coil3.transition.Transition.Factory {
@@ -106,6 +107,7 @@ object Phone {
         PlaybackBus.fallbackCover = fallbackCoverPort
         com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.onCancel = { tok -> PlaybackBus.onFallbackCoverCancelled(tok) }
         // Another app playing a stream (VLC, mpv, MX Player…): it says where it got to when it closes
+        ExternalPlayer.attach(activity)
         external = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { ExternalPlayer.finished(it.data) }
         val engine = Engine(js).also { engine = it }
         // (where it draws nothing, touches reach the page: how the page shows through when it's needed)
@@ -154,8 +156,15 @@ object Phone {
         return true
     }
 
+    /** An addon's stream answer the page asks for, kept for ten minutes (VeraStreamsAhead); null leaves it to the page */
+    fun intercept(request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? =
+        if (engine == null) null else com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.intercept(request)
+
     /** The phone's own screens are over the page (not on a TV or other device without them) */
     fun nativeScreens() = engine != null
+
+    /** Keys are Compose's own business here (the TV's screens read the remote themselves) */
+    fun key(event: android.view.KeyEvent) = false
 
     internal fun offerUpdate(activity: MainActivity, current: String, latest: Updates.Latest): Boolean {
         if (engine == null) return false
@@ -366,6 +375,8 @@ object Phone {
         engine?.onMessage("""{"type":"gone"}""")
     }
 
+    fun pageFailed() = Unit
+
     /** Vera (REV 92): current transport's learned safe bitrate budget JSON, or "{}" when unmeasured */
     fun netBudget(context: Context): String = VeraNetSpeed.budgetJson(context)
 
@@ -404,6 +415,8 @@ object Phone {
                 PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = obj.optString("playbackId"))
             }
             PlayDecision.External -> {
+                // (another app doesn't say whether the link still played: the next look at the streams asks again)
+                com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear()
                 val launcher = external
                 if (launcher != null) ExternalPlayer.open(activity, json, launcher)
                 else PlaybackBus.closed(0, 0, ended = false, error = null, playbackId = obj.optString("playbackId"))
@@ -464,6 +477,14 @@ object Phone {
     @UnstableApi
     fun player(host: PlayerHost, stream: JSONObject): PlayerHooks? =
         if (isPhone(host.activity)) PhonePlayer(host, stream) else null
+
+    /**
+     * A player made again after Android closed Vera while its video played on in another app: where that app got to is
+     * kept for the page, which has to start again too
+     */
+    fun awaitElsewhere(activity: PlayerActivity, json: String) {
+        ExternalPlayer.launcher(activity) { ExternalPlayer.closedAfterRestart(json, it) }
+    }
 
     /** PhonePlayer looks up skip times itself (VeraNet's skip client): true exactly where [player] makes one */
     fun nativeSkips(context: Context) = isPhone(context)

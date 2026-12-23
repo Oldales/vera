@@ -135,6 +135,35 @@ theorem erase_after_cleanup (a : Nat) (s : Server) (h : ∀ l ∈ s.links, l.mem
   rw [hom] at hm
   simp [h o ho hm] at hs
 
+/-- Who asks: Stremio's `_id`, and the account it stands for (`parent_id`, or itself). -/
+structure Asker where
+  self : Nat
+  account : Nat
+  deriving DecidableEq, Repr
+
+/-- A Stremio profile of an account shares its data, but isn't the one to delete it for everybody. -/
+def mayErase (w : Asker) : Bool := w.self == w.account
+
+/-- `/delete`: what is stored afterwards, and whether the answer is "deleted". -/
+def eraseFor (w : Asker) (s : Server) : Server × Bool :=
+  if mayErase w then (erase w.account s, true) else (s, false)
+
+/-- A Stremio profile is refused, and nothing at all changes. -/
+theorem profile_changes_nothing (w : Asker) (s : Server) (h : w.self ≠ w.account) :
+    eraseFor w s = (s, false) := by
+  simp [eraseFor, mayErase, h]
+
+/-- The account itself isn't kept from it. -/
+theorem main_profile_erases (a : Nat) (s : Server) : eraseFor ⟨a, a⟩ s = (erase a s, true) := by
+  simp [eraseFor, mayErase]
+
+/-- "Deleted" is only said to the account itself. -/
+theorem deleted_only_for_the_main_profile (w : Asker) (s : Server) (h : (eraseFor w s).2 = true) :
+    w.self = w.account := by
+  by_cases e : w.self = w.account
+  · exact e
+  · simp [profile_changes_nothing w s e] at h
+
 -- ---------------------------------------------------------------------------
 -- 2. Device
 -- ---------------------------------------------------------------------------

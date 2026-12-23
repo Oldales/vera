@@ -417,10 +417,12 @@ struct VeraSyncServerView: View {
     @State private var busy = false
     @State private var confirmCustom = false
     @State private var pendingUrl = ""
+    @State private var full = ""
 
     var body: some View {
         Form {
             Section {
+                if !full.isEmpty { Text(full).font(.footnote).foregroundStyle(.red) }
                 Text(active.isEmpty ? "Sync is currently off or local-only. Leave blank to use the built-in default, or enter your self-hosted https:// URL." : "Active: \(active)")
                     .font(.footnote)
                     .foregroundStyle(Dx.muted)
@@ -460,6 +462,7 @@ struct VeraSyncServerView: View {
                 stored = result.string("stored")
                 url = stored
                 active = result.string("active")
+                full = result.string("full")
             }
         }
     }

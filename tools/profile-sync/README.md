@@ -13,7 +13,7 @@ Vera syncs for any signed-in Stremio account when Cloud Sync is enabled (includi
 - **Problem log (`/log`, disabled by default):** when `ENABLE_REMOTE_LOG = "true"` on a self-hosted Worker, stores code-validated automatic failure logs, hourly operation timings, Android crash logs, and user-submitted redacted reports (30-day hourly cron retention). When disabled (`ENABLE_REMOTE_LOG = "false"`), `/log` returns a terminal HTTP `403`.
 - **Never stored:** Stremio session tokens (verified live on every request via `POST https://api.strem.io/api/getUser` with no isolate-local token cache), video stream links, or vault recovery keys.
 
-`POST /delete` with `{"confirm":"delete"}` deletes all of this for the signed-in account in one transaction (`vera/sync/worker/erase.js`, proved in `vera/proofs/DeleteDataSpec.lean`). It keeps link records whose addons are still in a member's Stremio account (without the deleted account's name and email), key fingerprints, rate-limit counters, and a two-minute addon lock. D1's own restore points (Time Travel, 7 or 30 days) still hold deleted rows until they expire. A table added with an `account` column must be listed in `ERASE_OWN`: `vera/test/sync/delete-data.test.mjs` fails until it is. Redeploy the Worker to get it: on an older one the app says the server needs an update and deletes nothing.
+`POST /delete` with `{"confirm":"delete"}` deletes all of this for the signed-in account in one transaction (`vera/sync/worker/erase.js`, proved in `vera/proofs/DeleteDataSpec.lean`). A Stremio profile of the account (`parent_id` set) gets a 403: only the account itself can delete. It keeps link records whose addons are still in a member's Stremio account (without the deleted account's name and email), key fingerprints, rate-limit counters, and a two-minute addon lock. D1's own restore points (Time Travel, 7 or 30 days) still hold deleted rows until they expire. A table added with an `account` column must be listed in `ERASE_OWN`: `vera/test/sync/delete-data.test.mjs` fails until it is. Redeploy the Worker to get it: on an older one the app says the server needs an update and deletes nothing.
 
 ## Configuration Variables (`wrangler.toml`)
 
@@ -22,7 +22,7 @@ Vera syncs for any signed-in Stremio account when Cloud Sync is enabled (includi
 | `REQUIRE_ENCRYPTED_KEYS` | `"false"` | `"true"` | Rejects unencrypted API keys (`tmdbKey`, `mdblistKey`, `tvdbKey`, `veraOpenRouterKey`) inside `settings` with HTTP `403`. |
 | `ALLOW_SHARE_CREDENTIALS` | `"true"` | `"false"` | Rejects Share API-key credential uploads with HTTP `403` while keeping addon-only Share working. |
 | `ENABLE_REMOTE_LOG` | `"false"` | `"false"` | When not `"true"`, rejects `/log` with terminal HTTP `403` so clients drop queued uploads instead of retrying. |
-| `IDLE_ACCOUNT_DAYS` | `120` (default) | `120` (default) | Hourly cron prunes `entries` for accounts whose `account_activity.last_seen` is older than 90–180 days (default 120) while preserving pending `share_links` cleanup records. |
+| `IDLE_ACCOUNT_DAYS` | `120` (default) | `120` (default) | Hourly cron prunes `entries` for accounts whose `account_activity.last_seen` is older than 90–180 days (default 120) while preserving pending `share_links` cleanup records. A device back after that gets `reset: true` and uploads its own copy again. |
 
 Both `IP_LIMIT` and `ACCOUNT_LIMIT` rate-limit bindings are required; the Worker returns HTTP `503` if either binding is missing.
 

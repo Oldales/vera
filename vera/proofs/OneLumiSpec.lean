@@ -41,6 +41,11 @@ def shown : List Spot → List Spot
   | [] => []
   | s :: rest => if showsIn s rest then s :: shown rest else shown rest
 
+/-- Mirrors `LumiLineup.shows(spot)`: on the screen (`s ∈ line`) and every spot after it swaps with it. -/
+def shows : List Spot → Spot → Bool
+  | [], _ => false
+  | a :: rest, s => if a == s then showsIn s rest else shows rest s
+
 /-- A Lumi comes on the screen: after every one that isn't in front of it. -/
 def arrive (line : List Spot) (s : Spot) : List Spot :=
   if s ∈ line then line
@@ -221,6 +226,66 @@ theorem arrive_ordered (line : List Spot) (s : Spot) (h : ordered line) :
 theorem leave_ordered (line : List Spot) (s : Spot) (h : ordered line) : ordered (leave line s) :=
   h.sublist List.filter_sublist
 
+/-- One that is not on the screen does not show. -/
+theorem shows_absent (line : List Spot) (s : Spot) (h : s ∉ line) : shows line s = false := by
+  induction line with
+  | nil => rfl
+  | cons a rest ih =>
+    have hne : (a == s) = false := beq_false_of_ne fun e => h (e ▸ List.mem_cons_self)
+    have hr : s ∉ rest := fun hr => h (List.mem_cons_of_mem _ hr)
+    simp [shows, hne, ih hr]
+
+/-- Leaving the screen (scrolling off or moving to an off-screen tab) stops showing at once. -/
+theorem leave_hides (line : List Spot) (s : Spot) : shows (leave line s) s = false := by
+  apply shows_absent
+  simp [leave]
+
+/-- On a duplicate-free line, `shows line s` is exact membership in `shown line`. -/
+theorem shows_iff_mem_shown (line : List Spot) (hnd : line.Nodup) (s : Spot) :
+    shows line s = true ↔ s ∈ shown line := by
+  induction line with
+  | nil => simp [shows, shown]
+  | cons a rest ih =>
+    rcases List.nodup_cons.mp hnd with ⟨ha, hrest⟩
+    by_cases h : a = s
+    · subst h
+      simp only [shows, beq_self_eq_true, ↓reduceIte, shown]
+      cases hs : showsIn a rest with
+      | true => simp
+      | false =>
+        simp only [Bool.false_eq_true, false_iff]
+        intro hmem
+        exact ha (shown_subset rest a hmem)
+    · have hbeq : (a == s) = false := beq_false_of_ne h
+      have hne : s ≠ a := Ne.symm h
+      simp only [shows, hbeq, Bool.false_eq_true, ↓reduceIte, shown]
+      split
+      · simp [hne, ih hrest]
+      · exact ih hrest
+
+/-- Coming and going keep each spot in the line at most once. -/
+theorem arrive_nodup (line : List Spot) (s : Spot) (hnd : line.Nodup) : (arrive line s).Nodup := by
+  unfold arrive
+  split
+  · exact hnd
+  · next hnot =>
+    have htw : (line.takeWhile (·.depth ≤ s.depth) ++ line.dropWhile (·.depth ≤ s.depth)).Nodup := by
+      rwa [List.takeWhile_append_dropWhile]
+    rcases List.nodup_append.mp htw with ⟨ht, hd, hdisj⟩
+    refine List.nodup_append.mpr ⟨ht, List.nodup_cons.mpr ⟨?_, hd⟩, ?_⟩
+    · intro hs
+      exact hnot ((List.dropWhile_sublist _).subset hs)
+    · intro a ha b hb
+      cases List.mem_cons.mp hb with
+      | inl e =>
+        intro he
+        subst e; subst he
+        exact hnot ((List.takeWhile_sublist _).subset ha)
+      | inr t => exact hdisj a ha b t
+
+theorem leave_nodup (line : List Spot) (s : Spot) (hnd : line.Nodup) : (leave line s).Nodup :=
+  hnd.sublist List.filter_sublist
+
 /-! ## The cases on the phone -/
 
 def header : Spot := ⟨1, 0, [(8, 1), (0, 1)]⟩
@@ -253,5 +318,8 @@ example : shown (arrive (arrive [] update) curtain) = [update] := by decide
 example : shown (arrive (arrive [] header) stage) = [header, stage] := by decide
 -- Home dissolving into Library
 example : shown (arrive (arrive [] header) films) = [header, films] := by decide
+-- off-screen Lumis do not show, and scrolling off behind a sheet stays hidden
+example : shows (arrive [] party) failed = false := by decide
+example : shows (leave (arrive (arrive [] header) party) header) header = false := by decide
 
 end OneLumi

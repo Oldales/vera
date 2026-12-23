@@ -2,7 +2,6 @@ package com.notdxbi.dxbi.tv.ranking
 
 import org.json.JSONObject
 import java.text.Normalizer
-import java.time.LocalDate
 import java.util.Locale
 
 /**
@@ -11,7 +10,8 @@ import java.util.Locale
  * 2. Network & studio regional/feed deduplication, canonical winner selection, and series echo suppression.
  *
  * Formally specified and proved in `vera/proofs/TitleMetadataSpec.lean`; mirrors `vera/core/title-metadata.js` 1:1.
- * Keep this file free of Android/Compose imports so it runs cleanly on JVM unit tests for both flavors.
+ * Keep this file free of Android/Compose imports so it runs cleanly on JVM unit tests for both flavors, and of
+ * java.time (minSdk 24, no desugaring): it needs Android 8, and a film's page closed the app on Android 7.
  */
 object VeraTitleMetadata {
 
@@ -130,20 +130,13 @@ object VeraTitleMetadata {
         val kind: ReleaseKind,
     )
 
-    fun todayIsoUtc(nowMs: Long = System.currentTimeMillis()): String {
-        val epochDay = Math.floorDiv(nowMs, 86_400_000L)
-        return LocalDate.ofEpochDay(epochDay).toString()
-    }
+    fun todayIsoUtc(nowMs: Long = System.currentTimeMillis()): String = isoFromDays(VeraSeriesMerge.todayEpochDay(nowMs))
 
     internal fun parseIsoDays(iso: String?): Long? {
         if (iso == null) return null
         val s = iso.trim().take(10)
         if (!ISO_DATE_RE.matches(s)) return null
-        return try {
-            LocalDate.parse(s).toEpochDay()
-        } catch (_: Throwable) {
-            null
-        }
+        return VeraSeriesMerge.dayOf(s)
     }
 
     internal fun cleanIsoDate(raw: String?): String? {
@@ -152,7 +145,7 @@ object VeraTitleMetadata {
         return if (parseIsoDays(s) != null) s else null
     }
 
-    private fun isoFromDays(days: Long): String = LocalDate.ofEpochDay(days).toString()
+    private fun isoFromDays(days: Long): String = VeraSeriesMerge.isoOfDay(days)
 
     fun formatShortReleaseDate(iso: String?, todayIso: String = todayIsoUtc()): String {
         val s = cleanIsoDate(iso) ?: return ""

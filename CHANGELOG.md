@@ -6,18 +6,129 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
-- **Native TV app, step 0 (TV, nothing visible yet):** The phone's engine, networking, models and theme now sit in shared
-  code that the TV app builds too, behind `BuildConfig.NATIVE_TV`: on in Vera TV Beta, off in released TV apps. With it on,
-  the TV shows one native test screen. The phone app and the released TV app work as before.
-- **Accent colour in Settings (Android phone and tablet):** Consolidated accent colour selection into **Settings → Look & sound → Accent colour** (removing the duplicate picker from **Edit profile**), fixed the save call that reverted Settings' pick back to the profile's previous colour, and added a matching colour swatch next to each accent option.
-
-## 2.38.626
-
 - **Delete my data (all devices):** Deletes everything the sync server stores for the Stremio account in one transaction
   (`POST /delete`) and turns Cloud sync off on that device. Uploads already on their way finish first, so nothing lands
   after the delete. Once the server has deleted, the addons and API keys of a setup shared by someone else come off too.
   If the server refuses, nothing changes and Cloud sync comes back on. If no answer comes, Cloud sync stays off. The sync
-  Worker has to be redeployed first (`DeleteDataSpec.lean`).
+  Worker has to be redeployed first. Only the account's main Stremio profile can use it (`DeleteDataSpec.lean`).
+- **Screens fade with *Remove animations* on (Android phone and tablet):** switching tabs, opening a screen or a Settings
+  section, and Back used to jump. They now fade into each other in 0.12 s, with nothing moving, and Settings no longer
+  shows two pages on top of each other for a moment (`VeraCalmFade.kt`, `CalmFadeSpec.lean`). Needs Android 10 or later;
+  with the phone on its side, going between a tab and another screen still jumps.
+- **Player controls keep the app's timings (Android phone and tablet):** the controls, cards, spinner and menu ticks took
+  their own times to come and go; they now use the app's, 50 ms apart at most.
+- **Posters open into their title page (Android phone and tablet):** the poster you tap grows into the title page, and
+  Back shrinks the page into the same poster. Swipe down from the top of a title page to leave it: the page follows your
+  finger, and can be caught and pushed back while it's leaving. Android's back swipe moves the page the same way. Works
+  from Home, Search, Library, Stats and More Like This. With *Remove animations* on it only fades, and with the phone on
+  its side pages open as before (`TitleFlight.kt`, `VeraTitlePage.kt`, `TitleFlightSpec.lean`). Home's Series, Films and
+  Browse chips no longer flash when you come back to a scrolled Home.
+- **A profile with a PIN asks for it again (Android phone and tablet):** When Android closed Vera in the background, it
+  could come back inside a profile with a PIN without asking for it. It now shows **Who's watching?** first. A profile
+  without a PIN still comes back where you left it (`ViewerSafetySpec.lean`).
+- **Home's billboard rests when you can't see it (Android phone and tablet):** With Vera in the background on Home, the
+  big card at the top went on turning, and with **Don't rotate** on it still woke every 5 seconds to look at the
+  setting. It now turns only while Home is on screen, has no timer when there is nothing to turn to, and follows a
+  change to **Billboard rotation** at once (`BillboardTurnSpec.lean`).
+- **Problem log (nothing changes in the apps):** a title Vera's catalog doesn't have no longer counts as a failed
+  request.
+- **Sound when casting, for every file (Android phone and tablet):** A video whose sound the TV may not play (Dolby, DTS,
+  TrueHD) is now cast through the phone, which leaves the picture as it is and turns the sound into stereo AAC on the way
+  (`CastRelay.kt`, `CastRelaySpec.lean`). It starts, skips and subtitles as before. The phone has to stay on the same
+  Wi-Fi, and says it's busy in a notification. A video that can't be served like this, or that the TV can't get from the
+  phone, is cast straight from its link as before (`CastLoadSpec.lean`), and Vera says its sound may not play.
+- **Playing the next episode keeps your place (Android phone and tablet), and the first press on Play works (TV):**
+  Stremio's page changes pages a moment late, and could put the title page back over a player that had just opened. The
+  next episode's place was then never saved, so the title went back to the start of the one before; on TV the first press
+  on Play could do nothing, and Back had to be pressed several times after watching. A page change that comes too late is
+  now dropped (`vera/bridge/page-history.js`, `PageHistorySpec.lean`).
+- **Lumi feels alive on the loading screens (Android phone and tablet):** in Lumi flare, Lumi leans into the coming
+  light, holds its breath and starts at the burst, the light falls on its body, and the star lands with weight and
+  bounces once. On all three Lumi screens the body is soft under your finger: press it, pull it, or hold still to pet it
+  (quick strokes make it giggle). The star sways, and a tap throws it for a spin. After a long wait Lumi yawns and nods
+  off until you touch it (not in Lumi spiral, whose star never stops). When the video is ready Lumi ducks out of the way
+  in the same 180 ms the screen always took to fade (`LumiTouch.kt`, `LumiStagePlay.kt`, `LumiTouchSpec.lean`).
+- **Lumi moves less in one block (Android phone and tablet):** on the loading screens the star's landing travels through
+  Lumi from the tuft to the cheeks, and in Lumi and Lumi spiral it no longer lands like a feather. The tuft trails and
+  settles, the eyes move before the face, and Lumi always breathes a little. In Lumi spiral the star's loops change
+  direction and size (`LumiLife.kt`, `LumiLifeSpec.lean`).
+- **Little Lumi has more to do (Android phone and tablet):** on Home and empty pages it looks around for a reason, never
+  the same way twice in a row. While something loads it keeps its star up, and when something went wrong it sighs. It gives
+  as soon as your finger lands, and its tuft and star follow a moment later (`LumiMarkLife.kt`, `LumiMarkSpec.lean`).
+  A second tap in the middle of a hop no longer makes it snap to another shape.
+- **Vera's launch animation is shorter (Android phone and tablet):** 1.9 seconds instead of 2.3. Lumi's hop keeps its time,
+  only the star's flight is quicker, and Lumi follows it with its eyes first.
+- **Lumi spiral:** playing it again no longer whirls the star through Lumi's face.
+- **Lumi's angry and sad faces follow the character guide (Android phone and tablet):** poke Lumi on a loading
+  screen and the lids now cut across the eyes, with the guide's small mouths, instead of the first set's eyebrow
+  lines, and no tears. All three Lumi loading screens share them, and they ease in and out on the guide's times
+  (`LumiMoodFace.kt`, `LumiMoodSpec.lean`).
+- **Lumi's happy face and blink follow the character guide too (Android phone and tablet):** on the loading screens the
+  happy eyes now ease shut and open instead of snapping, each mood turns straight into the next, and blinks close fast
+  and open slower. The hearts, anger mark, steam and gloom lines are gone: the face says it alone.
+  Touching Lumi during the Peek or Flare entrance no longer shifts the whole face in one frame.
+- **Triple-tap cheer:** Lumi comes down from it upright, without the tilt that could follow straight after.
+- **The first title page opens sooner (Android phone and tablet):** the first title opened from a poster or Search after
+  starting Vera waited for Google Cast to start. Cast now starts once the page is up, mostly in the background, and its
+  button fades in when it's ready: about 0.17 s from tap to page instead of 0.35 s on the test emulator
+  (`CastStartSpec.lean`). Titles opened after that were already quick, and stay so.
+- **Development (nothing changes in the apps):** `tools/phone-check.py` checks many titles on the phone emulator in one
+  app start, Kotlin gets 4 GB when building, and the security tests run on Windows.
+- **Native TV app, step 1 (Vera TV Beta only):** The TV's own start, **Sign in** and **Who's watching?** screens, with
+  the top bar, the avatar menu, dialogs and messages every later screen uses. Sign in by pointing a phone's camera at a
+  code, or type an email and password with the remote or a keyboard. PINs are typed on the TV; adding and editing
+  profiles is done on a phone. The selection ring is Vera's own (`TvNavSpec.lean`), so it can't be lost when something on
+  the screen changes. Home, Search, Discover and Library are still empty pages. Released TV apps are unchanged.
+
+## 2.38.629
+
+- **Sound when casting (Android phone and tablet):** A TV can show a video and stay silent when it can't decode the
+  file's sound. While a TV is connected, Play now leaves DTS and TrueHD for last and, at the same resolution, prefers
+  AAC to Dolby (`PickerSpec.lean`, point 12). The stream list marks the sources that may be silent there, and starting
+  one says to pick a source with AAC. Files whose name doesn't say what sound they have can't be told apart.
+
+## 2.38.628
+
+- **Subtitles no longer keep a cast from starting (Android phone and tablet):** A Cast device refuses a video with
+  subtitles attached when the video's host doesn't allow it (no CORS headers). Vera now sends subtitles only when one is
+  on, and tries once more without them if the video doesn't start (`CastLoadSpec.lean`). A load the device refuses
+  outright now ends the cast with a message instead of leaving Vera waiting, and failed casts are in the problem log.
+- **Cast controls (Android phone and tablet):** Google's controls open once the TV has the video and close when the cast
+  is over, a lost connection included.
+
+## 2.38.627
+
+- **Casting no longer crashes (Android phone and tablet):** Vera closed as soon as it connected to a Chromecast or
+  Google TV, before the video started. It opened Google's cast controls by a class Android can't create; Vera now has
+  its own (`CastControls` in `Cast.kt`), and `ManifestScreensTest` checks every screen in the manifest can be opened.
+
+## 2.38.626
+
+- **Faster after the first time (Android phone and tablet):**
+  - Home opens with every row it had last time, posters already drawn, then updates quietly. A row on screen never moves
+    or changes under your finger: new rows, Airing This Week and a new order wait until that part is off screen
+    (`HomeQuietSpec.lean`). Only Continue Watching and the billboard always show their newest. Pull to refresh doesn't
+    wait: everything new shows as soon as it arrives.
+  - A title you opened before shows its saved details while newer ones load. Its name shows in plain words before
+    the logo only when the logo takes longer than 0.3 seconds. It keeps the same logo whichever card you open it from.
+    (If a white logo is slow to arrive on the first visit, you get it from the second.) The wait before a title page
+    opens is not clearly shorter.
+  - Streams you just looked up are kept for 10 minutes (up to an hour when the addon allows it). The first title in Continue Watching, and one you press, are
+    looked up a moment early. Nothing is downloaded or played early, and early lookups stay far below the addons'
+    limits: at most 4 a minute and 20 an hour per addon server, none for a while after it says "too many requests"
+    (`AheadBudgetSpec.lean`).
+  - Getting things ready early is full on Wi-Fi, light on mobile data and off in battery saver.
+  - The hidden Stremio page is no longer drawn behind the app.
+- **Better pictures (Android phone and tablet):** Posters use full colour, wide-screen phones get a sharper TMDB poster,
+  and up to 500 MB of pictures are kept on the device (was 200 MB).
+- **White titles instead of a glow (Android phone and tablet):** A dark logo on a title page no longer gets a white glow
+  behind it. Vera shows the title's own white logo when TMDB has one (needs a TMDB key). Otherwise a plain dark logo is
+  painted white, one with letters in a second colour stays as it is (the red **Into the Spider-Verse**), and a solid dark
+  box gives way to the title in white words. Logos you can already read keep their colours (`TitleLogoSpec.lean`).
+- **Native TV app, step 0 (TV, nothing visible yet):** The phone's engine, networking, models and theme now sit in shared
+  code that the TV app builds too, behind `BuildConfig.NATIVE_TV`: on in Vera TV Beta, off in released TV apps. With it on,
+  the TV shows one native test screen. The phone app and the released TV app work as before.
+- **Accent colour in Settings (Android phone and tablet):** Consolidated accent colour selection into **Settings → Look & sound → Accent colour** (removing the duplicate picker from **Edit profile**), fixed the save call that reverted Settings' pick back to the profile's previous colour, and added a matching colour swatch next to each accent option.
 
 ## 2.38.625
 

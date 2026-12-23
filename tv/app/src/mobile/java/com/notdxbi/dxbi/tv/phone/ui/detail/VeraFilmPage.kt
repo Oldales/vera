@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.notdxbi.dxbi.tv.phone.ui.veraUniqueKeys
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -117,7 +119,8 @@ internal fun veraSeriesCastWaits(isSeries: Boolean, details: Details?): Boolean 
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun VeraFilmPage(
+internal fun VeraFilmPage(
+    logos: VeraPageLogos,
     stremio: Stremio,
     title: Title,
     details: Details?,
@@ -335,10 +338,7 @@ fun VeraFilmPage(
     val cast = remember(about, details) {
         about?.cast?.takeIf { it.isNotEmpty() } ?: details?.cast.orEmpty().map { VeraPerson(it, null, null) }.distinctBy { VeraAbout.personKey(it) }
     }
-    var failedLogos by remember(title.type, title.id) { mutableStateOf(emptySet<String>()) }
-    var shownLogo by remember(title.type, title.id) { mutableStateOf<String?>(null) }
-    val logo = listOfNotNull(shownLogo, title.logo, about?.logo).firstOrNull { it !in failedLogos }
-    SideEffect { if (shownLogo != logo) shownLogo = logo }
+    val pageLogo = rememberVeraPageLogo(logos, title, logos.offer(about?.logo, aboutLoaded, title.logo))
     val videos = remember(quickVideos, more, title.trailer) {
         quickVideos.ifEmpty { more?.videos.orEmpty() }.takeIf { it.isNotEmpty() } ?: title.trailer?.let { listOf(VeraVideo(it, "Trailer", "Trailer")) }.orEmpty()
     }
@@ -435,7 +435,7 @@ fun VeraFilmPage(
         else if (wasFailed) {
             wasFailed = false
             failedArt = emptySet()
-            failedLogos = emptySet()
+            logos.failed = emptySet()
             if (about == null && aboutLoaded) {
                 aboutLoaded = false
                 aboutAsk++
@@ -563,7 +563,8 @@ fun VeraFilmPage(
             heroFace = heroFace,
             heroTopAspect = heroTopAspect,
             artWorded = artWorded,
-            logo = logo,
+            logo = pageLogo,
+            logoSettled = aboutLoaded,
             onHeroBaseLoaded = { loadedArt = loadedArt + it },
             onHeroBaseError = { failedArt = failedArt + it },
             onHeroTopSuccess = { url, aspect ->
@@ -572,7 +573,7 @@ fun VeraFilmPage(
                 loadedArt = loadedArt + url
             },
             onHeroTopError = { failedArt = failedArt + it },
-            onLogoError = { failedLogos = failedLogos + it },
+            onLogoError = { url, error -> logos.fail(url, error) },
             ratingsRevealed = ratingsShown,
             detailsAlpha = { detailsAlpha },
         )
@@ -620,13 +621,14 @@ fun VeraFilmPage(
     // until the new answer, and the block fades back in if it is another failure.
     @Composable
     fun FailedBlock(pad: PaddingValues) {
-        val fade = remember { Animatable(if (calm) 1f else 0f) }
-        LaunchedEffect(failHeld) {
+        val fade = remember(title.type, title.id) { Animatable(if (calm) 1f else 0f) }
+        var leaving by remember(title.type, title.id) { mutableStateOf(false) }
+        LaunchedEffect(failHeld, title.type, title.id) {
+            leaving = false
             if (failHeld) fade.snapTo(0f)
             else if (calm) fade.snapTo(1f)
             else fade.animateTo(1f, tween(VeraMotion.Dur.Ui, easing = VeraMotion.Decelerate))
         }
-        var leaving by remember { mutableStateOf(false) }
         // (while held the block is gone, not just see-through: nothing to tap or read out)
         if (failHeld) return
         VeraReachFailure(
@@ -634,11 +636,12 @@ fun VeraFilmPage(
             Modifier.padding(pad).padding(top = VeraSpace.detailFailTop).graphicsLayer { alpha = fade.value },
             onRetry = {
                 if (!leaving) {
-                    leaving = true
                     scope.launch {
-                        if (!calm) fade.animateTo(0f, tween(VeraMotion.Dur.Exit, easing = androidx.compose.animation.core.LinearEasing))
-                        onRetryDetails()
-                        leaving = false
+                        runDetailFailedRetry(
+                            setLeaving = { leaving = it },
+                            fadeOut = { if (!calm) fade.animateTo(0f, tween(VeraMotion.Dur.Exit, easing = androidx.compose.animation.core.LinearEasing)) },
+                            onRetry = onRetryDetails,
+                        )
                     }
                 }
             },
@@ -788,12 +791,14 @@ fun VeraFilmPage(
                         }
                     }
                 }
-                if (filled) LazyRow(
+                if (filled) {
+                val brandKeys = remember(brands) { veraUniqueKeys(brands) { "${it.kind}:${it.id ?: it.name}" } }
+                LazyRow(
                 Modifier.graphicsLayer { alpha = fill },
                 contentPadding = PaddingValues(horizontal = g),
                 horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm),
             ) {
-                items(brands, key = { "${it.kind}:${it.id ?: it.name}" }, contentType = { "brand" }) { b ->
+                itemsIndexed(brands, key = { i, _ -> brandKeys[i] }, contentType = { _, _ -> "brand" }) { _, b ->
                     // (TVDB's and TVMaze's networks have no TMDB id: nothing to filter a grid by, so not a button)
                     val canOpen = b.id != null
                     Box(
@@ -830,6 +835,7 @@ fun VeraFilmPage(
                 }
             }
             }
+            }
         }
     }
 
@@ -854,8 +860,9 @@ fun VeraFilmPage(
             }
             if (cast.isNotEmpty()) {
                 item(key = "castRow", contentType = "castRow") {
+                    val castKeys = remember(cast) { veraUniqueKeys(cast) { VeraAbout.personKey(it) } }
                     LazyRow(itemMod, contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.md)) {
-                        items(cast, key = { VeraAbout.personKey(it) }, contentType = { "cast" }) { p ->
+                        itemsIndexed(cast, key = { i, _ -> castKeys[i] }, contentType = { _, _ -> "cast" }) { _, p ->
                             VeraCastMember(p) { openPerson(p) }
                         }
                     }
@@ -874,8 +881,9 @@ fun VeraFilmPage(
                 )
             }
             item(key = "trailersRow", contentType = "trailersRow") {
+                val videoKeys = remember(videos) { veraUniqueKeys(videos) { it.key } }
                 LazyRow(itemMod, contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.md)) {
-                    items(videos, key = { it.key }, contentType = { "trailer" }) { v ->
+                    itemsIndexed(videos, key = { i, _ -> videoKeys[i] }, contentType = { _, _ -> "trailer" }) { _, v ->
                         Column(
                             Modifier
                                 .width(192.dp)
@@ -929,13 +937,18 @@ fun VeraFilmPage(
                 }
                 val cardW = veraPosterWidth()
                 val shape = RoundedCornerShape(VeraRadius.Poster)
+                val colKeys = remember(colItems) {
+                    veraUniqueKeys(colItems) {
+                        if (it.title.type.isBlank() || it.title.id.isBlank()) "" else "col:${it.title.type}:${it.title.id}"
+                    }
+                }
                 LazyRow(
                     state = rowState,
                     modifier = itemMod,
                     contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter),
                     horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap),
                 ) {
-                    items(colItems, key = { "col:${it.title.type}:${it.title.id}" }, contentType = { "collectionPoster" }) { entry ->
+                    itemsIndexed(colItems, key = { i, _ -> colKeys[i] }, contentType = { _, _ -> "collectionPoster" }) { _, entry ->
                         val t = entry.title
                         val sub = com.notdxbi.dxbi.tv.phone.net.VeraCollectionRules.formatSubtitle(t.year, entry.releaseDate, todayIso, entry.upcoming)
                         Column(Modifier.width(cardW)) {
@@ -956,6 +969,7 @@ fun VeraFilmPage(
                                     shape,
                                     onOpen = { onOpen(t) },
                                     onHold = { likeHeld = VeraHomeHeld(t, who = viewerId) },
+                                    page = t,
                                 ) {
                                     Art(t.art, t.name, Modifier.fillMaxSize())
                                 }
@@ -1007,14 +1021,19 @@ fun VeraFilmPage(
                 }
                 else -> item(key = "likeRow", contentType = "likeRow") {
                     val cardW = veraPosterWidth()
+                    val shownLike = remember(like) { like.take(20) }
+                    val likeKeys = remember(shownLike) {
+                        veraUniqueKeys(shownLike) { if (it.type.isBlank() || it.id.isBlank()) "" else "${it.type}:${it.id}" }
+                    }
                     LazyRow(itemMod, contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.posterGap)) {
-                        items(like.take(20), key = { "${it.type}:${it.id}" }, contentType = { "likePoster" }) { t ->
+                        itemsIndexed(shownLike, key = { i, _ -> likeKeys[i] }, contentType = { _, _ -> "likePoster" }) { _, t ->
                             Column(Modifier.width(cardW)) {
                                 VeraHoldBox(
                                     Modifier.fillMaxWidth().aspectRatio(2f / 3f),
                                     RoundedCornerShape(VeraRadius.Poster),
                                     onOpen = { onOpen(t) },
                                     onHold = { likeHeld = VeraHomeHeld(t, who = viewerId) },
+                                    page = t,
                                 ) {
                                     Art(t.art, t.name, Modifier.fillMaxSize())
                                 }
@@ -1027,6 +1046,13 @@ fun VeraFilmPage(
         }
     }
 
+    val factsIn = com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraFacts()
+    com.notdxbi.dxbi.tv.phone.ui.shared.VeraTitlePageHero(
+        heroHeight,
+        // (drawn, or there is none to wait for: not while the poster to show is still being picked)
+        pictureReady = topReady || heroBase in loadedArt || (aboutLoaded && showFallback && heroBase == null),
+        shown = { !wide && contentAlpha >= 1f },
+    )
     Box(Modifier.fillMaxSize().veraDetailBackdrop(palette)) {
         if (!wide) {
             if (isSeries && seriesExpanded) {
@@ -1074,18 +1100,18 @@ fun VeraFilmPage(
                                         )
                                     }
                                 }
-                                if (failed) item(key = "failed", contentType = "failed") { Box(stillMod) { FailedBlock(PaddingValues(0.dp)) } } else {
-                                item(key = "play", contentType = "actions") { Box(stillMod) { PlayActionRow(PaddingValues(0.dp), topPad = 6.dp) } }
-                                item(key = "buttons", contentType = "circleActions") { Box(stillMod) { CircleActionsRow(PaddingValues(0.dp), topPad = 14.dp) } }
-                                if (storyShown) item(key = "story", contentType = "story") { Box(stillMod) { StoryBlock(title.description, PaddingValues(0.dp)) } }
+                                if (failed) item(key = "failed", contentType = "failed") { Box(stillMod.then(factsIn)) { FailedBlock(PaddingValues(0.dp)) } } else {
+                                item(key = "play", contentType = "actions") { Box(stillMod.then(factsIn)) { PlayActionRow(PaddingValues(0.dp), topPad = 6.dp) } }
+                                item(key = "buttons", contentType = "circleActions") { Box(stillMod.then(factsIn)) { CircleActionsRow(PaddingValues(0.dp), topPad = 14.dp) } }
+                                if (storyShown) item(key = "story", contentType = "story") { Box(stillMod.then(factsIn)) { StoryBlock(title.description, PaddingValues(0.dp)) } }
                                 if (brandsShown) {
-                                    item(key = "brands", contentType = "brands") { Box(stillMod) { BrandsRow(PaddingValues(0.dp), topPad = 14.dp) } }
+                                    item(key = "brands", contentType = "brands") { Box(stillMod.then(factsIn)) { BrandsRow(PaddingValues(0.dp), topPad = 14.dp) } }
                                 }
-                                item(key = "tabs", contentType = "tabs") { Box(stillMod) { SeriesTabBar(topPad = 14.dp) } }
+                                item(key = "tabs", contentType = "tabs") { Box(stillMod.then(factsIn)) { SeriesTabBar(topPad = 14.dp) } }
                                 if (pageTab == "Episodes") {
-                                    episodes?.invoke(this, Modifier)
+                                    episodes?.invoke(this, factsIn)
                                 } else {
-                                    castExtrasAndMoreContent(Modifier)
+                                    castExtrasAndMoreContent(factsIn)
                                 }
                                 if (details == null || details.state == com.notdxbi.dxbi.tv.phone.Load.Loading) {
                                     item(key = "loading", contentType = "loading") {
@@ -1098,7 +1124,7 @@ fun VeraFilmPage(
                             }
                         }
                         if (pageTabsPinned) {
-                            Box(stillMod.padding(top = barHeight).background(pinnedBg)) { SeriesTabBar(topPad = 0.dp) }
+                            Box(stillMod.then(factsIn).padding(top = barHeight).background(pinnedBg)) { SeriesTabBar(topPad = 0.dp) }
                         }
                     }
                 }
@@ -1119,18 +1145,18 @@ fun VeraFilmPage(
                             )
                         }
                         // #24: when nothing answered, the hero and the reach block only
-                        if (failed) item(key = "failed", contentType = "failed") { FailedBlock(PaddingValues(0.dp)) } else {
-                        item(key = "play", contentType = "actions") { PlayActionRow(PaddingValues(0.dp), topPad = 6.dp) }
-                        item(key = "buttons", contentType = "circleActions") { CircleActionsRow(PaddingValues(0.dp), topPad = 14.dp) }
-                        if (storyShown) item(key = "story", contentType = "story") { StoryBlock(title.description, PaddingValues(0.dp)) }
+                        if (failed) item(key = "failed", contentType = "failed") { Box(factsIn) { FailedBlock(PaddingValues(0.dp)) } } else {
+                        item(key = "play", contentType = "actions") { Box(factsIn) { PlayActionRow(PaddingValues(0.dp), topPad = 6.dp) } }
+                        item(key = "buttons", contentType = "circleActions") { Box(factsIn) { CircleActionsRow(PaddingValues(0.dp), topPad = 14.dp) } }
+                        if (storyShown) item(key = "story", contentType = "story") { Box(factsIn) { StoryBlock(title.description, PaddingValues(0.dp)) } }
                         if (brandsShown) {
-                            item(key = "brands", contentType = "brands") { BrandsRow(PaddingValues(0.dp), topPad = 14.dp) }
+                            item(key = "brands", contentType = "brands") { Box(factsIn) { BrandsRow(PaddingValues(0.dp), topPad = 14.dp) } }
                         }
                         if (isSeries) {
                             seasonsShelf?.invoke(this, about?.seasonPosters.orEmpty())
-                            if (!castWaits) castExtrasAndMoreContent(Modifier)
+                            if (!castWaits) castExtrasAndMoreContent(factsIn)
                         } else {
-                            castExtrasAndMoreContent(Modifier)
+                            castExtrasAndMoreContent(factsIn)
                         }
                         if (details == null || details.state == com.notdxbi.dxbi.tv.phone.Load.Loading) {
                             item(key = "loading", contentType = "loading") {

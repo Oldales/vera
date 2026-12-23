@@ -561,14 +561,31 @@ private fun DownloadSettings(moving: Downloads.Place?, onMoving: (Downloads.Plac
     }
     moving?.let { p ->
         val count = Downloads.items.value.size
+        // Whether other downloads are there already (null while it looks): those aren't touched, only switched to
+        var occupied by remember(p) { mutableStateOf<Boolean?>(null) }
+        LaunchedEffect(p) {
+            occupied = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Downloads.holdsOthers(context, p) }
+        }
+        // (the copy runs only while Vera is in front: the screen stays on for it)
+        val view = androidx.compose.ui.platform.LocalView.current
+        val copying = progress != null
+        androidx.compose.runtime.DisposableEffect(view, copying) {
+            view.keepScreenOn = copying
+            onDispose { view.keepScreenOn = false }
+        }
         // (while moving: no Cancel, and the dialog can't be closed; the failure notice comes once it has closed)
         VeraDialog(
-            title = "Save downloads to ${p.label.lowercase()}?",
+            title = if (occupied == true) "Use the downloads already there?" else "Save downloads to ${p.label.lowercase()}?",
             onDismiss = { if (progress == null) onMoving(null) },
-            confirmLabel = if (progress == null) "Move" else "Moving…",
+            confirmLabel = if (progress != null) "Moving…" else if (occupied == true) "Switch" else "Move",
             onConfirm = {
                 val activity = context.activity()
-                if (activity != null) {
+                if (activity != null && occupied == true) {
+                    if (!Downloads.switchTo(activity, p)) {
+                        onMoving(null)
+                        VeraNotice.say(context, "Couldn't switch. Your downloads are still where they were.")
+                    }
+                } else if (activity != null) {
                     progress = 0f
                     Downloads.moveTo(activity, p, { f -> progress = f }) { msg ->
                         progress = null
@@ -578,10 +595,11 @@ private fun DownloadSettings(moving: Downloads.Place?, onMoving: (Downloads.Plac
                 }
             },
             dismissLabel = if (progress == null) "Cancel" else null,
-            confirmEnabled = progress == null,
+            confirmEnabled = progress == null && occupied != null,
         ) {
             Column {
-                Text(if (count > 0) "Your $count download${if (count == 1) "" else "s"} move there too, then Vera restarts." else "New downloads go there. Vera restarts to switch.", color = Dx.Muted)
+                if (occupied == true) Text("There are other downloads on the ${p.label.lowercase()} already, so nothing is moved. Vera restarts and uses those. The ones you have now stay where they are, but can't play offline until you switch back.", color = Dx.Muted)
+                else Text(if (count > 0) "Your $count download${if (count == 1) "" else "s"} move there too, then Vera restarts." else "New downloads go there. Vera restarts to switch.", color = Dx.Muted)
                 progress?.let { Spacer(Modifier.height(VeraSpace.md)); LinearProgressIndicator(progress = { it }, color = Dx.Accent, modifier = Modifier.fillMaxWidth()) }
             }
         }

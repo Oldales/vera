@@ -8,6 +8,12 @@ const API_KEYS = __VERA_CREDENTIAL_KEYS__;
 // API keys allowed in Share your setup (excludes OpenRouter, which bills its owner).
 const SHARE_KEYS = __VERA_SHAREABLE_CREDENTIAL_KEYS__;
 const MAX_BODY = 1536 * 1024, MAX_VALUE = 100 * 1024, MAX_ACCOUNT = 1024 * 1024, MAX_ACCOUNT_ROWS = 500, ROW_OVERHEAD = 64;
+// A full account (clients sending partial: true): room kept back from everything else for these.
+// Proved in vera/proofs/SyncEndpointSpec.lean (growth_leaves_reserve, urgent_fits_beside_growth).
+const URGENT = /^(viewers|kidsAllow|parentPin|hidden:[\w-]{1,40})$/;
+const URGENT_BYTES = 128 * 1024, URGENT_ROWS = 20;
+// The shortest absence after which an account may have been cleared (scheduled(): 90 days or more, last_seen up to a day behind).
+const CLEARED_AFTER = 89 * 86400000;
 const utf8 = new TextEncoder();
 const bytes = value => utf8.encode(value).byteLength;
 const object = v => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -204,5 +210,7 @@ async function userOf(key) {
   if (!r.ok) throw new Error("Stremio unavailable");
   const answer = await r.json(), user = answer?.result;
   if (!user || typeof user._id !== "string" || !user._id) return null;
-  return { account: typeof user.parent_id === "string" && user.parent_id ? user.parent_id : user._id, email: typeof user.email === "string" ? user.email : "" };
+  const account = typeof user.parent_id === "string" && user.parent_id ? user.parent_id : user._id;
+  // (main: the account itself, not a Stremio profile of it)
+  return { account, main: account === user._id, email: typeof user.email === "string" ? user.email : "" };
 }

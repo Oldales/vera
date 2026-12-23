@@ -1,0 +1,61 @@
+package com.notdxbi.dxbi.tv.phone.net
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Title details as each viewer last saw them, on disk, so a page opened before shows at once while the addons are asked
+ * again. Only what the page draws is saved ([slim]): addon links (they can hold the owner's keys), embedded streams and
+ * the viewer's own marks are left out. A saved answer goes through the same viewer rules as a new one when it's read.
+ */
+internal class VeraMetaKeep(private val disk: VeraDiskCache) {
+    fun get(viewer: String, type: String, id: String): JSONObject? = disk.getJsonObject(key(viewer, type, id))
+
+    fun put(viewer: String, type: String, id: String, slim: JSONObject) = disk.put(key(viewer, type, id), slim, KEEP_MS)
+
+    fun clear() = disk.clear()
+
+    private fun key(viewer: String, type: String, id: String) = "$viewer|$type|$id"
+
+    companion object {
+        const val ENTRIES = 300
+        private const val KEEP_MS = 30L * 24 * 3_600_000
+
+        private val META = listOf(
+            "id", "type", "name", "poster", "background", "logo", "posterShape", "releaseInfo", "runtime", "imdbRating",
+            "description", "genres", "genre", "cast", "director", "directors", VeraAddonClient.MERGED_NAME_KEY,
+        )
+        private val VIDEO = listOf(
+            "id", "title", "name", "season", "episode", "number", "thumbnail", "released", "overview", "description",
+        )
+
+        /** What [metaJsonToDetailsJson] reads of [meta], and nothing else */
+        fun slim(meta: JSONObject): JSONObject {
+            val out = pick(meta, META)
+            objects(meta, "links") { pick(it, listOf("name", "category")) }?.let { out.put("links", it) }
+            objects(meta, "trailers") { pick(it, listOf("source")) }?.let { out.put("trailers", it) }
+            objects(meta, "trailerStreams") { pick(it, listOf("ytId")) }?.let { out.put("trailerStreams", it) }
+            objects(meta, "videos") { v ->
+                pick(v, VIDEO).also { o -> v.optJSONObject("seriesInfo")?.let { o.put("seriesInfo", pick(it, listOf("season", "episode"))) } }
+            }?.let { out.put("videos", it) }
+            return out
+        }
+
+        private fun pick(from: JSONObject, names: List<String>): JSONObject {
+            val out = JSONObject()
+            for (n in names) if (!from.isNull(n)) out.put(n, from.get(n))
+            return out
+        }
+
+        private fun objects(from: JSONObject, name: String, map: (JSONObject) -> JSONObject): JSONArray? {
+            val list = from.optJSONArray(name) ?: return null
+            val out = JSONArray()
+            for (i in 0 until list.length()) list.optJSONObject(i)?.let { out.put(map(it)) }
+            return out
+        }
+
+        /** The same answer: compared as it's written, so nothing is drawn again for one that didn't change */
+        fun same(a: JSONObject, b: JSONObject): Boolean =
+            JSONObject(a.toString()).toString() == JSONObject(b.toString()).toString()
+    }
+}

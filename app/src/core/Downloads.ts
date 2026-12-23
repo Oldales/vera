@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "crypto";
 import { createReadStream, existsSync, promises as fsp, readFileSync, statSync, writeFileSync } from "fs";
 import { basename, dirname, extname, join, resolve, sep } from "path";
 import { homedir } from "os";
-import { execFile } from "child_process";
+import { execFile, type ExecFileOptionsWithStringEncoding } from "child_process";
 import { promisify } from "util";
 import { IPC_CHANNELS } from "../constants";
 import StreamingServer from "../utils/StreamingServer";
@@ -269,10 +269,19 @@ async function safeNetFetch(
     throw new Error("Too many redirects while downloading.");
 }
 
+/** What to tell the viewer when the disk itself refuses a file ("" for anything else): trying again won't help */
+function diskProblem(err: any): string {
+    if (err?.code === "ENOSPC" || err?.code === "EDQUOT") return "The disk is full. Free some space, then try again.";
+    if (err?.code === "EACCES" || err?.code === "EPERM" || err?.code === "EROFS") return "Vera isn't allowed to save in the downloads folder. Choose another one in Downloads → Settings.";
+    return "";
+}
+
 class DownloadsImpl {
     private entries: Entry[] = [];
     private settings: Settings = { folder: defaultFolder(), quality: "ask", autoDelete: "off", parallel: 2 };
     private running = new Map<string, AbortController>();
+    /** settles once a running entry has let go of its files */
+    private letGo = new Map<string, Promise<void>>();
     private speeds = new Map<string, { bytes: number; at: number; rate: number }>();
     private indexPath = "";
     private settingsPath = "";
@@ -327,7 +336,16 @@ class DownloadsImpl {
         this.initIPC(getMainWindow);
         // (downloads from before subtitles were copied out of the video: done now, one at a time)
         setTimeout(async () => {
-            for (const e of this.entries) if (e.state === "done" && !e.embedded) await this.extractEmbedded(e);
+            for (const e of [...this.entries]) {
+                if (e.state !== "done" || e.embedded || !this.entries.includes(e) || this.running.has(e.id)) continue;
+                const control = new AbortController();
+                this.running.set(e.id, control);
+                const work = this.extractEmbedded(e, control.signal);
+                this.letGo.set(e.id, work);
+                await work;
+                this.running.delete(e.id);
+                this.letGo.delete(e.id);
+            }
         }, 8000);
         this.sweep();
         setInterval(() => this.sweep(), 30 * 60 * 1000);
@@ -583,12 +601,13 @@ class DownloadsImpl {
         const e = this.entries.find((x) => x.id === id);
         if (!e) return;
         this.running.get(id)?.abort();
+        const letGo = this.letGo.get(id);
         this.entries = this.entries.filter((x) => x !== e);
-        const files = [e.file, ...e.subtitles.map((s) => s.file || ""), e.art.poster || "", e.art.background || ""].filter(Boolean);
         (async () => {
-            // (a running download lets go of its file first)
-            await new Promise((r) => setTimeout(r, 300));
-            for (const f of files) await fsp.rm(f, { force: true }).catch(() => { /* already gone */ });
+            // (a running download lets go of its files first; it can still name a new one until then)
+            await letGo;
+            const files = [e.file, ...e.subtitles.map((s) => s.file || ""), e.art.poster || "", e.art.background || ""].filter(Boolean);
+            for (const f of files) await fsp.rm(f, { force: true }).catch((err) => logger.warn(`${id}: a file wasn't deleted: ${err}`));
             // the title's own folder goes with its last file (never the downloads folder itself)
             if (e.file && dirname(e.file) !== this.settings.folder) await fsp.rmdir(dirname(e.file)).catch(() => { /* not empty */ });
         })();
@@ -616,7 +635,7 @@ class DownloadsImpl {
             if (free <= 0) break;
             if (e.state !== "queued" || this.running.has(e.id)) continue;
             free--;
-            this.run(e);
+            this.letGo.set(e.id, this.run(e));
         }
         const active = this.entries.some((e) => e.state === "downloading" || e.state === "queued");
         // a download keeps the computer from sleeping, the way a film playing does
@@ -648,12 +667,15 @@ class DownloadsImpl {
                     logger.warn(`${e.id}: ${err?.message || err}; trying again (${tries})`);
                     e.error = "Connection dropped, trying again…";
                     this.changed();
-                    await new Promise((r) => setTimeout(r, Math.min(30000, 2000 * 2 ** (tries - 1))));
+                    await new Promise<void>((r) => {
+                        const timer = setTimeout(r, Math.min(30000, 2000 * 2 ** (tries - 1)));
+                        control.signal.addEventListener("abort", () => { clearTimeout(timer); r(); }, { once: true });
+                    });
                 }
             }
+            if (!control.signal.aborted) await this.saveSubtitles(e, control.signal);
+            if (!control.signal.aborted) await this.extractEmbedded(e, control.signal);
             if (!control.signal.aborted) {
-                await this.saveSubtitles(e);
-                await this.extractEmbedded(e);
                 e.state = "done";
                 e.error = "";
                 e.doneAt = Date.now();
@@ -668,6 +690,7 @@ class DownloadsImpl {
             }
         } finally {
             this.running.delete(e.id);
+            this.letGo.delete(e.id);
             this.speeds.delete(e.id);
             if (e.state === "downloading") e.state = "paused";
             this.changed();
@@ -716,8 +739,17 @@ class DownloadsImpl {
             }
             const length = Number(res.headers.get("content-length")) || 0;
             const partial = res.status === 206;
-            if (e.received > 0 && !partial) e.received = 0; // the server can't resume: start over
-            const total = partial ? (Number((/\/(\d+)\s*$/.exec(res.headers.get("content-range") || "") || [])[1]) || e.received + length) : length;
+            const range = partial ? /^bytes (\d+)-\d+\/(\d+|\*)\s*$/i.exec(res.headers.get("content-range") || "") : null;
+            // (a part that doesn't say where it starts can't be added to a file)
+            const start = range ? Number(range[1]) : partial && e.received > 0 ? -1 : 0;
+            if (start !== 0 && start !== e.received) {
+                // a part from somewhere else: start over, and ask for the whole file
+                await res.body?.cancel();
+                if (e.file) await fsp.rm(e.file, { force: true });
+                throw new Error("The server sent the wrong part of the file.");
+            }
+            if (e.received > 0 && start === 0) e.received = 0; // the server can't resume: start over
+            const total = partial ? (Number(range?.[2]) || e.received + length) : length;
             if (total > 0) e.size = total;
             if (e.size > 0 && e.size < 20e6 && !e.torrent) throw fatal("That link gave a short clip instead of the video: usually your debrid service doesn't have it ready yet (it's fetching it now). Try again in a few minutes, or pick another stream.");
             if (!e.file) e.file = await this.pathFor(e, res.headers.get("content-type") || "");
@@ -746,7 +778,8 @@ class DownloadsImpl {
             if (e.size <= 0) e.size = e.received;
         } catch (err: any) {
             if (local.signal.aborted && !control.signal.aborted) throw new Error("The download stalled.");
-            throw err;
+            const disk = diskProblem(err);
+            throw disk ? fatal(disk) : err;
         } finally {
             if (stall) clearTimeout(stall);
             control.signal.removeEventListener("abort", onAbort);
@@ -813,14 +846,15 @@ class DownloadsImpl {
     }
 
     /** Subtitles beside the video, the way players find them: Film.en.srt */
-    private async saveSubtitles(e: Entry): Promise<void> {
+    private async saveSubtitles(e: Entry, signal: AbortSignal): Promise<void> {
         const stem = e.file.slice(0, e.file.length - extname(e.file).length);
         const used = new Set<string>();
         for (const s of e.subtitles) {
+            if (signal.aborted) return;
             if (s.file && existsSync(s.file)) continue;
             if (!s.url || !isSafeHttpUrl(s.url)) continue;
             try {
-                const { response: res } = await safeNetFetch(s.url, { signal: AbortSignal.timeout(20000), bypassCustomProtocolHandlers: true, publicOnly: true });
+                const { response: res } = await safeNetFetch(s.url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]), bypassCustomProtocolHandlers: true, publicOnly: true });
                 if (!res.ok) continue;
                 const text = (await readCapped(res, MAX_SUBTITLE_BYTES)).toString("utf8").replace(/^\uFEFF/, "");
                 if (!text.trim()) continue;
@@ -844,29 +878,38 @@ class DownloadsImpl {
      * subtitles still show in Stremio's menu. Picture subtitles (Blu-ray PGS, DVD) can't be copied
      * out as text and are left in the video.
      */
-    private async extractEmbedded(e: Entry): Promise<void> {
+    private async extractEmbedded(e: Entry, signal: AbortSignal): Promise<void> {
         if (!e.file || !existsSync(e.file)) return;
-        const run = promisify(execFile);
+        const run = async (program: string, args: string[], options: ExecFileOptionsWithStringEncoding) => {
+            const work = promisify(execFile)(program, args, options);
+            // (execFile's own "signal" option answers before the program has let go of the file)
+            const stop = () => { work.child.kill(); };
+            signal.addEventListener("abort", stop, { once: true });
+            try { return await work; } finally { signal.removeEventListener("abort", stop); }
+        };
         try {
-            const { stdout } = await run(StreamingServer.getFFprobePath(), ["-v", "error", "-select_streams", "s", "-show_entries", "stream=index,codec_name:stream_tags=language,title", "-of", "json", e.file], { windowsHide: true, timeout: 60000, maxBuffer: 4e6 });
+            const { stdout } = await run(StreamingServer.getFFprobePath(), ["-v", "error", "-select_streams", "s", "-show_entries", "stream=index,codec_name:stream_tags=language,title", "-of", "json", e.file], { encoding: "utf8", windowsHide: true, timeout: 60000, maxBuffer: 4e6 });
             const tracks: any[] = (JSON.parse(stdout).streams || []).filter((t: any) => /^(subrip|srt|ass|ssa|webvtt|mov_text|text)$/.test(t.codec_name || "")).slice(0, 16);
             const stem = e.file.slice(0, e.file.length - extname(e.file).length);
             const used = new Set(e.subtitles.map((x) => x.file || ""));
             for (const [n, t] of tracks.entries()) {
+                if (signal.aborted) return;
                 const ass = /^(ass|ssa)$/.test(t.codec_name);
                 const lang = safeName(String((t.tags && t.tags.language) || "und")).toLowerCase().slice(0, 12);
                 let out = `${stem}.${lang}.embedded${ass ? ".ass" : ".srt"}`;
                 for (let k = 2; used.has(out) || existsSync(out); k++) out = `${stem}.${lang}.embedded-${k}${ass ? ".ass" : ".srt"}`;
                 try {
-                    await run(StreamingServer.getFFmpegPath(), ["-v", "error", "-y", "-i", e.file, "-map", `0:${t.index}`, "-c:s", ass ? "copy" : "srt", out], { windowsHide: true, timeout: 120000 });
+                    await run(StreamingServer.getFFmpegPath(), ["-v", "error", "-y", "-i", e.file, "-map", `0:${t.index}`, "-c:s", ass ? "copy" : "srt", out], { encoding: "utf8", windowsHide: true, timeout: 120000 });
                     if (existsSync(out) && statSync(out).size > 0) {
                         used.add(out);
                         e.subtitles.push({ lang, file: out, embedded: true });
                     }
                 } catch (err) {
                     logger.warn(`${e.id}: subtitle track ${n} wasn't copied out: ${err}`);
+                    await fsp.rm(out, { force: true }).catch(() => { /* nothing was written */ });
                 }
             }
+            if (signal.aborted) return;
             e.embedded = true;
             if (tracks.length) logger.info(`${e.id}: copied out ${tracks.length} subtitle track(s)`);
             this.changed();

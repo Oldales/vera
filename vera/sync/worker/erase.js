@@ -11,7 +11,9 @@ const ERASE_OWN = ["entries", "account_activity", "logs", "log_receipts", "log_r
   "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"];
 const ERASE_SHARE = ["share_offers", "share_codes", "share_links", "share_key_grants", "share_key_history", "share_copy"];
 
-async function eraseAccount(request, env, account) {
+async function eraseAccount(request, env, account, main) {
+  // (every Stremio profile of an account syncs into the same rows, so one of them could wipe everybody's)
+  if (!main) return reply(request, 403, { error: "Only the account's main Stremio profile can delete its data.", reason: "mainProfile" });
   const { body, status } = await bodyOf(request, 1024);
   if (status) return reply(request, status, { error: "That isn't a Vera delete request." });
   if (!object(body) || body.confirm !== "delete") return reply(request, 400, { error: "That isn't a Vera delete request." });

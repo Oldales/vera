@@ -125,7 +125,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       pinnedState.fetching = false;
       pinnedState.rows = [];
       pinnedState.retries = 0;
-      if (content) content.querySelectorAll(":scope > .vera-tv2-pinned-mood").forEach((el) => el.remove());
+      if (content) {
+        content.querySelectorAll(":scope > .vera-tv2-pinned-mood").forEach((el) => {
+          if (typeof VERA_TV2.holdClearInside === "function") VERA_TV2.holdClearInside(el);
+          el.remove();
+        });
+      }
     }
 
     function focusMoodFallback(content, preferredId) {
@@ -373,7 +378,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 
     function renderPinnedMoodRows(content, rows) {
       if (!content) return;
-      content.querySelectorAll(":scope > .vera-tv2-pinned-mood").forEach((el) => el.remove());
+      content.querySelectorAll(":scope > .vera-tv2-pinned-mood").forEach((el) => {
+        if (typeof VERA_TV2.holdClearInside === "function") VERA_TV2.holdClearInside(el);
+        el.remove();
+      });
       rows.forEach((r, idx) => {
         if (!r || !r.id || !Array.isArray(r.items) || !r.items.length) return;
         content.appendChild(makePinnedMoodRow(r, idx));
@@ -406,7 +414,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       }
       const pinSet = new Set(pins);
       for (const el of content.querySelectorAll(":scope > .vera-tv2-pinned-mood")) {
-        if (!pinSet.has(el.dataset.veraTv2MoodPin)) el.remove();
+        if (!pinSet.has(el.dataset.veraTv2MoodPin)) {
+          if (typeof VERA_TV2.holdClearInside === "function") VERA_TV2.holdClearInside(el);
+          el.remove();
+        }
       }
       const pinSig = `${st.viewer || ""}|${vSig}|${st.aiEnabled ? 1 : 0}|${pins.map((id) => {
         const cfg = (st.pinnedConfig && st.pinnedConfig[id]) || {};

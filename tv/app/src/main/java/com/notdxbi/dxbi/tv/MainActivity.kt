@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
@@ -16,6 +17,8 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -78,6 +81,15 @@ class MainActivity : AppCompatActivity() {
                 importantForAccessibility =
                     if (value) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }
+
+        /**
+         * The page under the phone's screens is never seen: it isn't drawn (each scrolled frame drew both). It keeps
+         * its size, its timers and its place in the window, so its work goes on.
+         */
+        override fun draw(canvas: android.graphics.Canvas) {
+            if (coveredForAccessibility) return
+            super.draw(canvas)
+        }
 
         override fun getAccessibilityNodeProvider(): android.view.accessibility.AccessibilityNodeProvider? =
             if (coveredForAccessibility) null else super.getAccessibilityNodeProvider()
@@ -210,7 +222,8 @@ class MainActivity : AppCompatActivity() {
         // second copy of this screen over the player
         // (not a link handed on by VeraLink: that one is the only copy, when the task has none left)
         if (BuildConfig.PHONE_UI && !isTaskRoot && intent?.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) && !intent.hasExtra("vera.link")) { finish(); return }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // (a phone's screen sleeps as in any app while browsing; the player keeps it on, VeraKeepScreen.kt)
+        if (!BuildConfig.PHONE_UI || !bridge.isPhone()) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
 
         if (!webViewIsRecentEnough()) return
@@ -429,7 +442,7 @@ class MainActivity : AppCompatActivity() {
                         stream,
                     )
                 }
-                return super.shouldInterceptRequest(view, request)
+                return Phone.intercept(request) ?: super.shouldInterceptRequest(view, request)
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
@@ -442,10 +455,26 @@ class MainActivity : AppCompatActivity() {
             // The page's engine crashed, or Android took its memory back (TVs with 1.5–2 GB): without
             // this, Android closes dx.bi straight back to the home screen
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                if (detail.didCrash()) VeraCrashLog.record(this@MainActivity, "crash", "renderer")
+                val crashed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail.didCrash()
+                if (crashed) VeraCrashLog.record(this@MainActivity, "crash", "renderer")
                 Phone.pageGone()
-                recoverFromCrash(detail.didCrash())
+                recoverFromCrash(crashed)
                 return true
+            }
+
+            // Native screens say so and load it again; the page itself shows WebView's own error
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) Phone.pageFailed()
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                if (request.isForMainFrame) Phone.pageFailed()
+            }
+
+            // (a TV whose clock is wrong trusts no certificate)
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                super.onReceivedSslError(view, handler, error)
+                if (isStremioPageUrl(error.url)) Phone.pageFailed()
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -529,6 +558,8 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // Play/pause keys on the Home screen do nothing useful in the page: keep them from scrolling it
         if (event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) return true
+        // Native TV screens keep the focus themselves (tvui/focus): the page under them can't have it
+        if (Phone.key(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
@@ -710,6 +741,11 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             Toast.makeText(this, "No app on this TV can open that link", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /** Loads Stremio's page again after it failed */
+    internal fun reloadPage() {
+        if (pageAlive && ::web.isInitialized) web.loadUrl(stremioEntryUrl)
     }
 
     private fun openStremioLink(uri: Uri) {

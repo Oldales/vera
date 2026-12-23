@@ -223,9 +223,9 @@ test("dxbi.plugin.js flushes recommendation signals on veraHere, onLeave, and pa
 
   // Mobile start() registers beforeunload, pagehide, and visibilitychange -> onHiddenFlush
   const startBlock = slice("dxbi.plugin.js", "  function start() {", "    // Windows needs a few rendering workarounds");
-  assert.ok(startBlock.includes('window.addEventListener("beforeunload", onLeave)'), "mobile listens to beforeunload");
-  assert.ok(startBlock.includes('window.addEventListener("pagehide", onLeave)'), "mobile listens to pagehide");
-  assert.ok(startBlock.includes('document.addEventListener("visibilitychange", onHiddenFlush)'), "mobile listens to visibilitychange");
+  assert.ok(startBlock.includes('window.addEventListener("beforeunload", onLeave, on())'), "mobile listens to beforeunload");
+  assert.ok(startBlock.includes('window.addEventListener("pagehide", onLeave, on())'), "mobile listens to pagehide");
+  assert.ok(startBlock.includes('document.addEventListener("visibilitychange", onHiddenFlush, on())'), "mobile listens to visibilitychange");
 });
 
 test("noteForYouSignal({ kind: 'flush' }) flushes pending debounced signals and store.flush() for Android ON_STOP", () => {

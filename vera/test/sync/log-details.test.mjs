@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { syncEnv } from "../sync-env.mjs";
-import { repoRoot, withAccountGlobals } from "../repo.mjs";
+import { repoRoot, sliceBetween, withAccountGlobals } from "../repo.mjs";
 
 const shared = readFileSync(new URL("../../sync/log-redact.js", import.meta.url), "utf8");
 const log = runInNewContext(shared + "\n({ veraLogText, veraLogDetails, veraLogMissing, veraLogSymbol, veraLogVersion, VERA_LOG_PROBLEMS })",
@@ -256,10 +256,10 @@ describe("REV 189: scripts that start on their file's first line", () => {
   const read = path => readFileSync(resolve(repoRoot, path), "utf8");
   test("the phone's and TV's plugin wrapper, the inline fallback, and the Windows loaders add no lines before the code", () => {
     const updates = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/Updates.kt");
-    const prefix = updates.slice(updates.indexOf("val prefix = ("), updates.indexOf(").toByteArray", updates.indexOf("val prefix = (")));
+    const prefix = sliceBetween(updates, "val prefix = (", ").toByteArray");
     assert.doesNotMatch(prefix, /\\n/);
     const loader = read("vera/bridge/plugin-loader.js");
-    const inline = loader.slice(loader.indexOf("script.textContent = `"), loader.indexOf("${source}"));
+    const inline = sliceBetween(loader, "script.textContent = `", "${source}");
     assert.doesNotMatch(inline, /\n\s*`?\(function|\n {6}if \(window/);
     assert.equal(inline.split("`").filter((_, i) => i % 2).join("").includes("\n"), false);
     const mod = read("app/src/preload/ui/mod/modController.ts");

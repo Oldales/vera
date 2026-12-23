@@ -268,6 +268,7 @@ object Downloads {
             appContext = app
             prefsOf(app)
             val db = StandaloneDatabaseProvider(app)
+            cleanMoves(app)
             val c = SimpleCache(folder(app), NoOpCacheEvictor(), db)
             dbProvider = db
             cacheRef = c
@@ -330,6 +331,8 @@ object Downloads {
                 if (download.state == Download.STATE_COMPLETED) download.request.uri.toString().let { url ->
                     TorrentEngine.hashOf(url)?.let { TorrentEngine.drop(app, url, torrentDir(app), torrentInUse(it, download.request.id, manager.currentDownloads)) }
                 }
+                // (its link may have run out: the next pick asks for streams afresh)
+                if (download.state == Download.STATE_FAILED) com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear()
                 refresh()
             }
             override fun onDownloadRemoved(manager: DownloadManager, download: Download) = refresh()
@@ -623,10 +626,32 @@ object Downloads {
         manager?.requirements = requirements()
     }
 
+    // (one move at a time, and never while a last one's leftovers are being cleared)
+    private val moveLock = Any()
+
+    /** Whether [place] already holds downloads of its own, which a move there would never touch. Reads the storage. */
+    fun holdsOthers(context: Context, place: Place): Boolean = folder(context).let { it != place.dir && DownloadMove.holdsOthers(it, place.dir) }
+
+    /** Downloads are kept in [place] from now on, then Vera restarts; the ones where they were kept until now stay there. False: it couldn't */
+    fun switchTo(activity: Activity, place: Place): Boolean {
+        if (!choose(activity.applicationContext, place)) return false
+        restart(activity)
+        return true
+    }
+
+    private fun choose(app: Context, place: Place): Boolean = prefsOf(app).edit().putInt("storage", place.index).commit()
+
+    /** Starts Vera again as a new process: the downloads' store can't be reopened somewhere else while it runs */
+    private fun restart(activity: Activity) {
+        val start = activity.packageManager.getLaunchIntentForPackage(activity.packageName)?.component
+        if (start != null) activity.startActivity(Intent.makeRestartActivityTask(start))
+        Runtime.getRuntime().exit(0)
+    }
+
     /**
-     * Moves downloads to another place (the phone or a memory card), then restarts dx.bi: the
-     * downloads' store can't be reopened somewhere else while the app runs. [progress] hears how far
-     * the copy is (0 to 1), on another thread.
+     * Moves downloads to another place (the phone or a memory card), then restarts Vera. [progress] hears how far
+     * the copy is (0 to 1), on another thread. Nothing that was there before is lost, nor anything here until the
+     * copy is whole (DownloadMove); with other downloads there, it's [switchTo]'s to do.
      */
     fun moveTo(activity: Activity, place: Place, progress: (Float) -> Unit, failed: (String) -> Unit) {
         val app = activity.applicationContext
@@ -634,49 +659,34 @@ object Downloads {
         if (from == place.dir) {
             // (the chosen memory card is missing and the store is already on this place: only the choice changes,
             // and Vera restarts as after a move; what's on the card stays there)
-            if (_storageMissing.value && prefsOf(app).getInt("storage", 0) != place.index) {
-                prefsOf(app).edit().putInt("storage", place.index).commit()
-                val start = activity.packageManager.getLaunchIntentForPackage(activity.packageName)?.component
-                if (start != null) activity.startActivity(Intent.makeRestartActivityTask(start))
-                Runtime.getRuntime().exit(0)
-            }
+            if (_storageMissing.value && prefsOf(app).getInt("storage", 0) != place.index) switchTo(activity, place)
             return
         }
         manager?.pauseDownloads()
         thread(name = "dxbi-download-move") {
             try {
                 Thread.sleep(800) // (the running ones let go of their files)
-                val files = from.walkTopDown().filter { it.isFile }.toList()
-                val total = files.sumOf { it.length() }.coerceAtLeast(1)
-                if (place.free in 0 until total + 100_000_000L) error("Not enough space there: it needs ${"%.1f".format(total / 1e9)} GB.")
-                var copied = 0L
-                for (f in files) {
-                    val to = File(place.dir, f.relativeTo(from).path)
-                    to.parentFile?.mkdirs()
-                    f.inputStream().use { input -> to.outputStream().use { out ->
-                        val buf = ByteArray(1 shl 16)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            copied += n
-                            progress(copied.toFloat() / total)
-                        }
-                    } }
+                synchronized(moveLock) {
+                    // (as much room as there is now, not when Settings opened)
+                    val free = places(app).firstOrNull { it.index == place.index }?.free ?: throw DownloadMove.Problem("That storage isn't there any more.")
+                    DownloadMove.copy(from, place.dir, free, progress) { choose(app, place) }
+                    DownloadMove.discard(from)
                 }
-                prefsOf(app).edit().putInt("storage", place.index).commit()
-                from.deleteRecursively()
-                handler.post {
-                    // start again as a new process, in the new place
-                    val start = activity.packageManager.getLaunchIntentForPackage(activity.packageName)?.component
-                    if (start != null) activity.startActivity(Intent.makeRestartActivityTask(start))
-                    Runtime.getRuntime().exit(0)
-                }
+                handler.post { restart(activity) }
             } catch (e: Exception) {
-                place.dir.deleteRecursively()
-                manager?.resumeDownloads()
-                handler.post { failed(e.message ?: "Couldn't move them.") }
+                android.util.Log.w("Vera", "downloads not moved", e)
+                handler.post {
+                    if (!_storageMissing.value) manager?.resumeDownloads()
+                    failed((e as? DownloadMove.Problem)?.message ?: "Couldn't move your downloads. They're still where they were.")
+                }
             }
+        }
+    }
+
+    /** What a move left behind when Vera was closed during it, off the main thread (it can be many gigabytes) */
+    private fun cleanMoves(app: Context) {
+        thread(name = "dxbi-download-clean", isDaemon = true) {
+            synchronized(moveLock) { places(app).forEach { p -> runCatching { DownloadMove.clean(p.dir) } } }
         }
     }
 

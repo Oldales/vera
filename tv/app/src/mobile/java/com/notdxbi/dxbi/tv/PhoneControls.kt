@@ -6,10 +6,12 @@ import android.os.Looper
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -118,6 +120,8 @@ import com.notdxbi.dxbi.tv.phone.ui.VeraHeading
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCinemaArc
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiGoodbye
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraPreVideoCurtain
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
@@ -134,6 +138,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.playback.PlayerTrackController
 import com.notdxbi.dxbi.tv.playback.VeraGestures
+import com.notdxbi.dxbi.tv.playback.VeraPlaySpeed
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraQuality
@@ -237,6 +242,8 @@ class PhoneControls(
     private val hideUnlock = Runnable { unlockShown = false }
 
     private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
+    // (a watch party plays at normal speed for everyone, whatever this viewer saved)
+    internal val speed = VeraPlaySpeed(stream.optBoolean("party"), { prefs.speed }, { prefs.speed = it }, { exo.setPlaybackSpeed(it) })
     private val tracks = createExoTrackController(
         exo = exo,
         prefs = prefs,
@@ -269,6 +276,8 @@ class PhoneControls(
         )
     private var curtainStartMs by mutableLongStateOf(initialHandoff.sinceMs.takeIf { it > 0L } ?: android.os.SystemClock.elapsedRealtime())
     private var curtainTimedOut by mutableStateOf(false)
+    /** The video came after all, over the "taking too long" screen: there was no Lumi to say goodbye. */
+    private var curtainRecovered = false
 
     // the intro, recap and credits (from the skip times), as parts of the bar
     private class Part(val type: String, val start: Double, val end: Double)
@@ -392,7 +401,6 @@ class PhoneControls(
         prefs.sound?.let { name -> SoundMode.MODES.firstOrNull { it.label == name }?.let { sound.mode = it } }
         prefs.fit?.let { playerView.resizeMode = it }
         prefs.zoom?.let { zoom.set(it) }
-        prefs.speed?.let { exo.setPlaybackSpeed(it) }
         // (after the player has drawn Stremio's subtitle style, which sets the size this scales)
         playerView.post { applySize() }
         playerView.addOnLayoutChangeListener(subtitleLayoutListener)
@@ -452,6 +460,7 @@ class PhoneControls(
     override fun panelKey(code: Int) = false
 
     override fun party(on: Boolean, code: String, people: List<String>) {
+        speed.party(on)
         partyCode = if (on) code else null
         partyPeople = people
     }
@@ -464,6 +473,7 @@ class PhoneControls(
     }
 
     override fun onFirstFrameRendered() {
+        curtainRecovered = curtainTimedOut
         firstFrameRendered = true
         curtainTimedOut = false
     }
@@ -566,18 +576,26 @@ class PhoneControls(
         }
 
         Box(Modifier.fillMaxSize()) {
-            // Exit (140ms) strictly faster than enter (180ms) per DESIGN.md §7.
-            val controlsIn = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(180, easing = VeraMotion.EaseOut))
-            val controlsOut = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(140, easing = VeraMotion.Accelerate))
+            // Exit strictly faster than enter per DESIGN.md §7.
+            val controlsIn = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut))
+            val controlsOut = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate))
 
             // Identical shared VeraPreVideoCurtain composable continuing seamlessly from VeraStarting (same backdrop,
             // aperture, BrandAmber arc, typography, on-screen Back exit, and 40s timeout recovery), dissolving out in 180ms
-            // the exact millisecond ExoPlayer commits frame 1.
+            // the exact millisecond ExoPlayer commits frame 1. With Lumi on it, the curtain fades itself in the same time and
+            // Lumi ducks out in front of the picture. Only for the picture: a stream that failed fades like any other.
+            val lumiOn = !calm && VeraLook.startScreenStyle.value.startsWith("lumi")
+            val lumiLeaves = lumiOn && firstFrameRendered && !curtainRecovered
             AnimatedVisibility(
                 visible = !firstFrameRendered && transitionLabel == null,
                 enter = androidx.compose.animation.EnterTransition.None,
-                exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(180, easing = VeraMotion.EaseOut)),
+                exit = if (calm || lumiLeaves) androidx.compose.animation.ExitTransition.None
+                    else fadeOut(tween(LumiGoodbye.MS, easing = VeraMotion.EaseOut)),
             ) {
+                // AnimatedVisibility waits for this one before it takes the curtain away.
+                val leaving = if (!lumiOn) null else transition.animateFloat(
+                    transitionSpec = { tween(LumiGoodbye.MS, easing = LinearEasing) }, label = "lumiGoodbye",
+                ) { if (it == EnterExitState.PostExit) 1f else 0f }
                 VeraPreVideoCurtain(
                     titleText = title.ifBlank { null },
                     statusText = curtainStatus,
@@ -587,6 +605,7 @@ class PhoneControls(
                     timedOut = curtainTimedOut,
                     onBack = { leave(false) },
                     stagePhysics = curtainLumiStage,
+                    exit = { if (lumiLeaves) leaving?.value ?: 0f else 0f },
                     onRetry = {
                         curtainTimedOut = false
                         curtainStartMs = android.os.SystemClock.elapsedRealtime()
@@ -600,7 +619,7 @@ class PhoneControls(
             // Next-episode / stream-switch transition scrim over the frozen last video frame (kept via setKeepContentOnPlayerReset).
             AnimatedVisibility(
                 visible = transitionLabel != null,
-                enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(180, easing = VeraMotion.EaseOut)),
+                enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)),
                 exit = androidx.compose.animation.ExitTransition.None,
             ) {
                 Box(
@@ -647,8 +666,8 @@ class PhoneControls(
             AnimatedVisibility(
                 visible = showRebuffer,
                 modifier = Modifier.align(Alignment.Center),
-                enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(150, easing = VeraMotion.EaseOut)),
-                exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(120, easing = VeraMotion.Accelerate)),
+                enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)),
+                exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate)),
             ) {
                 Box(
                     Modifier
@@ -795,8 +814,8 @@ class PhoneControls(
                 androidx.compose.animation.AnimatedContent(
                     playing,
                     transitionSpec = {
-                        (fadeIn(tween(140, easing = VeraMotion.EaseOut)) + scaleIn(VeraMotion.fluid(), initialScale = 0.72f)) togetherWith
-                            (fadeOut(tween(90, easing = VeraMotion.Accelerate)) + scaleOut(tween(110, easing = VeraMotion.Accelerate), targetScale = 0.72f)) using null
+                        (fadeIn(tween(VeraMotion.Dur.Exit, easing = VeraMotion.EaseOut)) + scaleIn(VeraMotion.fluid(), initialScale = 0.72f)) togetherWith
+                            (fadeOut(tween(VeraMotion.Dur.Press, easing = VeraMotion.Accelerate)) + scaleOut(tween(VeraMotion.Dur.Press, easing = VeraMotion.Accelerate), targetScale = 0.72f)) using null
                     },
                     label = "play or pause",
                 ) { playing ->
@@ -912,8 +931,8 @@ class PhoneControls(
             modifier = modifier
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                 .padding(end = if (sideways) 20.dp else 16.dp, bottom = bottomLift),
-            enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(200, easing = VeraMotion.EaseOut)) + slideInHorizontally(tween(200, easing = VeraMotion.EaseOut)) { it / 4 },
-            exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(140, easing = VeraMotion.Accelerate)) + slideOutHorizontally(tween(150, easing = VeraMotion.Accelerate)) { it / 4 },
+            enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) + slideInHorizontally(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) { it / 4 },
+            exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate)) + slideOutHorizontally(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate)) { it / 4 },
         ) {
             val item = last[0] ?: return@AnimatedVisibility
             val isCredits = item.segment.type == "credits"
@@ -1001,8 +1020,8 @@ class PhoneControls(
                     end = if (sideways) 20.dp else 16.dp,
                     bottom = if (sideways) 20.dp else 18.dp,
                 ),
-            enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(220, easing = VeraMotion.EaseOut)) + slideInVertically(tween(220, easing = VeraMotion.EaseOut)) { it / 4 },
-            exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(150, easing = VeraMotion.Accelerate)) + slideOutVertically(tween(150, easing = VeraMotion.Accelerate)) { it / 4 },
+            enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) + slideInVertically(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) { it / 4 },
+            exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate)) + slideOutVertically(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate)) { it / 4 },
         ) {
             val active = last[0] ?: return@AnimatedVisibility
             val tint = Color(accent)
@@ -1292,7 +1311,7 @@ class PhoneControls(
     private fun androidx.compose.foundation.lazy.LazyListScope.mainRows() {
         item { Row1(VeraUiIcons.Subtitles, "Subtitles", subtitleSummary()) { page = Page.Subtitles } }
         item { Row1(VeraUiIcons.AudioTrack, "Audio", listOf(audioSummary(), sound.mode.label.takeIf { it != "Normal" } ?: "").filter { it.isNotEmpty() }.joinToString(" · ")) { page = Page.Audio } }
-        item { Row1(VeraUiIcons.Speed, "Speed", speedText(exo.playbackParameters.speed)) { page = Page.Speed } }
+        item { Row1(VeraUiIcons.Speed, "Speed", if (partyCode != null) "Normal" else speedText(exo.playbackParameters.speed)) { page = Page.Speed } }
         if (choices.size > 1) item { Row1(VeraUiIcons.HighQuality, "Quality", choices.firstOrNull { it.current }?.label ?: stream.optString("quality")) { page = Page.Quality } }
         item { Row1(VeraUiIcons.AspectRatio, "Picture", fitName(playerView.resizeMode) + " · " + zoomName(zoom.mode)) { page = Page.Picture } }
         if (partyCode != null) item { Row1(VeraUiIcons.WatchParty, "Watch party", partyCode ?: "") { page = Page.Party } }
@@ -1369,8 +1388,13 @@ class PhoneControls(
     }
 
     private fun androidx.compose.foundation.lazy.LazyListScope.speedRows() {
+        if (partyCode != null) {
+            item { Pick(null, "Normal", "", true) {} }
+            item { Text(VeraPlaySpeed.PARTY_NOTE, color = VeraTokens.TextTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) }
+            return
+        }
         items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)) { s ->
-            Pick(null, speedText(s), "", exo.playbackParameters.speed == s) { exo.setPlaybackSpeed(s); prefs.speed = s }
+            Pick(null, speedText(s), "", exo.playbackParameters.speed == s) { speed.pick(s) }
         }
         item { Text("Hold the video for 2x while you hold (if it's on in Settings → Player).", color = VeraTokens.TextTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) }
     }
@@ -1447,7 +1471,7 @@ class PhoneControls(
         ) {
             Box(Modifier.width(34.dp), contentAlignment = Alignment.CenterStart) {
                 // (the tick fades and grows in, so a pick shows it landed)
-                androidx.compose.animation.AnimatedVisibility(visible = on, enter = fadeIn(tween(160, easing = VeraMotion.EaseOut)) + scaleIn(VeraMotion.fluid(), initialScale = 0.72f), exit = fadeOut(tween(100, easing = VeraMotion.Accelerate))) {
+                androidx.compose.animation.AnimatedVisibility(visible = on, enter = fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) + scaleIn(VeraMotion.fluid(), initialScale = 0.72f), exit = fadeOut(tween(VeraMotion.Dur.Press, easing = VeraMotion.Accelerate))) {
                     Icon(VeraUiIcons.Check, contentDescription = "Chosen", tint = VeraTokens.TextPrimary, modifier = Modifier.size(20.dp))
                 }
             }

@@ -58,9 +58,14 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Auto subtitles` — subtitles in your language start on their own when the audio is in another one, full tracks ahead of signs-only ones. Or have them always on, or always off.
 - `Play Next & skip segments` — preloads the next episode before you get there and skips intros and credits.
 - `Quick title pages` — trailers appear first on the phone, and More Like This and the Collection shelf are saved on your device, so a title you open again is usually ready at once.
+- `Ready when you are` — on the phone and tablet, Home and titles you opened before show at once from saved content, then update without moving the rows you're looking at (pull to refresh shows everything new at once). Streams you just looked up are kept for 10 minutes (up to an hour when the addon allows it). It does less on mobile data and nothing early in battery saver.
+- `Posters open into their page` — on phones, the poster you tap grows into its title page and Back puts it away in the same place. Swipe down from the top of a title page to leave it.
+- `Calm with Remove animations` — with that Android setting on, phone screens fade into each other in 0.12 s and nothing moves.
+- `Titles you can read` — on the phone and tablet, a title page swaps a dark logo for a white one, so it stands out from the artwork.
 - `Search, Moods & For you` — typo-tolerant search, built-in and custom Moods, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
 - `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device.
 - `Watch party` — watch in sync with friends on any Vera device.
+- `Cast with sound` — on phones and tablets, a video whose sound your TV can't play (Dolby, DTS) is cast through the phone, which leaves the picture as it is and turns the sound into stereo. Keep the phone on the same Wi-Fi as the TV.
 - `Choose your Android home screen icon` — on phones and tablets, open *Settings → Look & sound → App logo* to preview the default Amber / Charcoal paper ticket, Luminous Lumi, Lumi, or five single-ticket and connected-roll colour pairs. Stays on this device; select *Default (Ticket · Amber / Charcoal)* to switch back.
 - `Customise Lumi` — on Android phones and tablets (*Settings → Look & sound → Customise Lumi*), pick a size, colours, eyes, and smile, and mix headwear, ears or wings, and glasses. Your look appears in the launch animation, on Little Lumi, and on all three Lumi loading screens.
 - `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app.
@@ -78,6 +83,14 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 2. **Pick a profile** to choose who's watching. Each profile keeps its own Home, Continue Watching, moods, and recommendations. Mark a profile as **Kids** (with an age limit) when sharing an account, and lock profiles with a PIN if you like.
 
 </details>
+
+### Profiles on your phone
+
+Profiles are added and edited on a phone or tablet. Your TV shows them once they're saved.
+
+1. Open **Vera** on your phone or tablet, signed in to the same Stremio account as your TV.
+2. Open **Profile** (your picture at the bottom right), touch your picture there, then **Manage**.
+3. Touch **Add profile**, or **Edit** and then a profile, to choose its name, picture, colour, PIN and Kids age limit.
 
 <details>
 <summary>Optional API keys & Share your setup</summary>
@@ -103,7 +116,7 @@ Vera can sync profiles, settings, moods, and watch stats between your devices. R
   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Oldales/vera/tree/main/tools/profile-sync)
 
   Manual steps are in [tools/profile-sync/README.md](tools/profile-sync/README.md).
-- **Delete my data:** deletes what the sync server keeps for your Stremio account and turns Cloud sync off on that device. On Android it's in *Settings → Privacy & sync*, on Windows on *Who's watching?*, on TV in *Who's watching? → Manage profiles*, and on iPhone and iPad in *Profile*.
+- **Delete my data:** deletes what the sync server keeps for your Stremio account and turns Cloud sync off on that device. On Android it's in *Settings → Privacy & sync*, on Windows on *Who's watching?*, on TV in *Who's watching? → Manage profiles*, and on iPhone and iPad in *Profile*. With Stremio profiles, only the account's main one can use it.
 - **Encrypted API keys:** API keys never sync unless you turn on **Encrypted API-key sync**, which encrypts them on your device first.
 
 </details>

@@ -196,12 +196,14 @@
         // viewer's setting now. The title from the open page when it's this one, else looked up)
         const savedStream = (d) => ({ url: d.url, name: "Vera", behaviorHints: { filename: d.filename || undefined } });
         let titleMeta = openPath && openPath.id === saved.metaId && openMeta ? veraReadyMeta({ metaItem: openMeta }) : null;
-        const verdictOf = (d) => veraStreamAdultVerdict(savedStream(d), titleMeta);
-        // (looked up too for a download with no class yet, so a legacy one is classified while connected)
+        const verdictOf = (d) => veraStreamAdultVerdict(savedStream(d), titleMeta, { videoId: d.videoId });
+        // (looked up too for a download with no class yet, so a legacy one is classified while connected, and before a
+        // refusal: the marker may be the title's own word, unless it was saved as adult. AdultSafetySpec lookedUp)
         const legacy = saved.veraAdult !== "clean" && saved.veraAdult !== "adult";
-        if (!titleMeta && (legacy || verdictOf(saved) === "unavailable")) titleMeta = await veraAdultTitleLookup(saved.type, saved.metaId);
-        const firstVerdict = verdictOf(saved);
-        const found = veraAdultFound(veraAdultTitleClass(titleMeta), veraStreamAdultMarked(savedStream(saved), titleMeta));
+        if (!titleMeta && (legacy || verdictOf(saved) === "unavailable" || (saved.veraAdult === "clean" && verdictOf(saved) !== "allow"))) titleMeta = await veraAdultTitleLookup(saved.type, saved.metaId);
+        // (its title can't be looked up: what it was saved as decides. AdultSafetySpec savedOnline)
+        const firstVerdict = saved.veraAdult === "clean" && verdictOf(saved) === "deny" && veraAdultTitleClass(titleMeta) === "unknown" ? "unavailable" : verdictOf(saved);
+        const found = veraAdultFound(veraAdultTitleClass(titleMeta), veraStreamAdultMarked(savedStream(saved), titleMeta, { videoId: saved.videoId }));
         const withClass = (answer) => (!found ? answer : typeof answer === "string" ? { link: answer, veraAdult: found } : { ...(answer || {}), veraAdult: found });
         if (firstVerdict !== "allow") {
           quickPlay.spares = []; veraLast.pending = null;
@@ -371,15 +373,20 @@
         // title's, else looked up. Not allowed now: "settings": the route is fine; the usual, filtered pick runs and
         // turning 18+ back on resumes it. Not known with 18+ off: "transient": the app falls back now, the route stays)
         let veraAdultMeta = meta;
-        let veraAdult = veraStreamAdultVerdict(st, veraAdultMeta);
-        if (veraAdult === "unavailable" && !veraAdultMeta) {
+        let veraAdult = veraStreamAdultVerdict(st, veraAdultMeta, { videoId: vid });
+        if (veraAdult !== "allow" && !veraAdultMeta) {
           veraAdultMeta = await veraAdultTitleLookup(routeType || wantType, routeMetaId || wantMetaId);
-          veraAdult = veraStreamAdultVerdict(st, veraAdultMeta);
+          veraAdult = veraStreamAdultVerdict(st, veraAdultMeta, { videoId: vid });
         }
         if (veraAdult === "deny") return done("settings", "adult");
         if (veraAdult !== "allow") return done("transient", "adultUnknown");
         // (L1: with the route's own type, so a tmdb: film with no title page open is read by a film's rules)
-        if (vid && typeof veraStreamMatchesVideo === "function" && !veraStreamMatchesVideo(st, vid, meta, routeType || wantType)) return done(true, "mismatch");
+        if (vid && typeof veraStreamMatchesVideo === "function" && !veraStreamMatchesVideo(st, vid, meta, routeType || wantType)) {
+          // (a later season's file may carry its number in the whole show, "S01E33" for S2E5, as the Streams list knows:
+          // with no details at hand they're looked up before the route is taken for another episode's)
+          const details = meta || !se || Number(se[2]) < 2 ? null : veraAdultMeta || await veraAdultTitleLookup(routeType || wantType, routeMetaId || wantMetaId);
+          if (!details || !veraStreamMatchesVideo(st, vid, details, routeType || wantType)) return done(true, "mismatch");
+        }
         // (M1: within this viewer's limits now. A route over "Highest quality to pick", above "Biggest stream to pick"
         // or not playable on this device goes to the usual pick, which can still choose it when nothing listed fits.
         // "settings", not true: the route itself is fine, so it's neither failed nor dropped; raised limits play it again)
@@ -442,7 +449,7 @@
       // when it can't
       veraShareState() { return veraShare.state(); },
       veraShareOptions(next) { return veraShare.updateOptions(next); },
-      veraShareCode() { return veraShare.makeCode(); },
+      veraShareCode(expectedKeys) { return veraShare.makeCode(expectedKeys === true); },
       veraShareCodeState(code) { return veraShare.ask("codeState", { code: String(code || "") }).catch((e) => veraShare.failed(e)); },
       veraShareCancel(code) { return veraShare.ask("cancel", { code: String(code || "") }).catch((e) => veraShare.failed(e)); },
       veraShareKeep(member, keep) { return veraShare.ask("keep", { member: String(member || ""), keep: !!keep }).catch((e) => veraShare.failed(e)); },

@@ -322,6 +322,7 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
         }, {
             fetch: async (url) => {
                 fetchCalled++;
+                if (String(url).endsWith("/registry.json")) return new Response(JSON.stringify({ plugins: [{ download: "https://mods.example/swap.plugin.js" }], themes: [] }));
                 if (onFetch) onFetch(url);
                 return new Response("/* ok */");
             },
@@ -1427,20 +1428,29 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
                 toggle(c) { if (classSet.has(c)) classSet.delete(c); else classSet.add(c); },
                 contains(c) { return classSet.has(c); },
             },
-            getAttribute: (a) => (a === "name" ? "demo.plugin.js" : null),
+            getAttribute: (a) => (a === "name" ? "renamed-by-the-page.plugin.js" : null),
             closest: (sel) => (sel === ".plugin" ? toggleEl : null),
         };
+        mod.modController.rememberToggle(toggleEl, "demo.plugin.js");
         const innerKnob = { closest: (sel) => (sel === ".plugin" ? toggleEl : null) };
 
+        // A script's own click does nothing, and neither does a switch the page made itself
+        clickListeners[0]({ target: innerKnob, isTrusted: false });
+        const fake = { ...toggleEl, closest: () => fake };
+        clickListeners[0]({ target: fake, isTrusted: true });
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(classSet.has("checked"), false);
+        assert.deepEqual(loaded, []);
+
         // Click 1: enable plugin
-        clickListeners[0]({ target: innerKnob });
+        clickListeners[0]({ target: innerKnob, isTrusted: true });
         await new Promise((r) => setTimeout(r, 10));
         assert.equal(classSet.has("checked"), true);
         assert.deepEqual(loaded, ["demo.plugin.js"]);
         assert.deepEqual(JSON.parse(storage.get("enabledPlugins")), ["demo.plugin.js"]);
 
         // Click 2: disable plugin
-        clickListeners[0]({ target: innerKnob });
+        clickListeners[0]({ target: innerKnob, isTrusted: true });
         assert.equal(classSet.has("checked"), false);
         assert.deepEqual(cleared, ["demo"]);
         assert.deepEqual(JSON.parse(storage.get("enabledPlugins")), []);
@@ -1562,5 +1572,17 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
         assert.match(buildYml, /uses:\s*actions\/attest-build-provenance@[0-9a-f]{40}\b/);
         assert.match(buildYml, /out\/Vera-Setup-x64\.exe/);
         assert.match(buildYml, /out\/SHA256SUMS\.txt/);
+    });
+
+    test("build.yml builds and tests the desktop app with ci.yml's own step, so a release isn't stopped by a step no pull request ran", () => {
+        const step = (file) => {
+            const yml = readFileSync(join(appRoot, "..", ".github", "workflows", file), "utf8").replace(/\r\n/g, "\n");
+            const steps = yml.split(/\n(?= {6}- |\n)/).filter((s) => s.includes("desktop-security.test.mjs"));
+            assert.equal(steps.length, 1, `${file} runs these tests once`);
+            return steps[0].trim();
+        };
+        const ci = step("ci.yml");
+        assert.match(ci, /npm run dist[\s\S]*node --test/, "built before it is tested");
+        assert.equal(step("build.yml"), ci);
     });
 });

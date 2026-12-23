@@ -6,10 +6,20 @@ import { veraAdultOptIn, veraAdultTitleClass, veraAdultTitleMarked, veraAdultVer
 const _VERA_EP_TECH_WORD = /^(?:mkv|mp4|avi|m4v|mov|ts|m2ts|webm|wmv|flv|mpg|mpeg|srt|web|webdl|webrip|web-dl|web-rip|bluray|blu-ray|bdrip|brrip|bdremux|remux|hdtv|hdrip|dvd|dvdrip|uhd|hd|sd|fhd|hdr|hdr10|dv|sdr|x264|x265|h264|h265|hevc|avc|xvid|divx|av1|aac|ac3|eac3|dd|ddp|dts|truehd|atmos|flac|opus|proper|repack|internal|real|amzn|nf|hmax|max|dsnp|atvp|hulu|pcok|pmtp|stan|it|cr|multi|dual|dubbed|subbed|complete|uncut|extended|10bit|8bit)$/i;
 const _VERA_EP_TITLE_AFTER = /^[ ._]*(\p{L}[\p{L}\p{N}]*(?:-[\p{L}\p{N}]+)?)/iu;
 const _VERA_EP_EXT = /^\.[a-z0-9]{2,5}$/i;
-const _VERA_EP_SXX = /(?:^|[^a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})((?:[ ._-]*(?:(?:-|to|\+|&)[ ._-]*(?:s\d{1,2}[ ._-]?)?e?|e)[ ._-]*\d{1,3})+(?=$|[^\p{L}\p{N}]))?(?![0-9])/giu;
+const _VERA_EP_SXX = /(?:^|[^a-z0-9])[st](\d{1,2})[ ._-]?e(?:p(?:isode)?[ ._-]*)?(\d{1,4})((?:[ ._-]*(?:(?:-|to|\+|&)[ ._-]*(?:s\d{1,2}[ ._-]?)?e?|e)[ ._-]*\d{1,3})+(?=$|[^\p{L}\p{N}]))?(?![0-9])/giu;
 const _VERA_EP_NXM = /(?:^|[^a-z0-9])(\d{1,2})x(\d{2,3})(([ ._]*(?:-|to|&|\+)[ ._]*)(?:(\d{1,2})x)?(\d{2,3})(?=$|[^\p{L}\p{N}]))?(?![0-9])/giu;
-const _VERA_EP_SEASON = /(?:^|[^a-z0-9])season[ ._-]?(\d{1,2})[ ._-]+(?:episode|ep)[ ._-]?(\d{1,3})((?:[ ._-]*(?:-|to|&|\+)[ ._-]*(?:(?:episode|ep)[ ._-]?)?)(\d{1,3})(?=$|[^\p{L}\p{N}]))?(?![0-9])/giu;
+const _VERA_EP_SEASON = /(?:^|[^a-z0-9])(?:season|temporada|saison|staffel|stagione)[ ._-]?(\d{1,2})[ ._,-]+(?:episode|episodio|\u00e9pisode|ep|cap(?:\u00ed|i\u0301?)tulo|cap|folge)[ ._-]?(\d{1,3})((?:[ ._-]*(?:-|to|&|\+)[ ._-]*(?:(?:episode|ep)[ ._-]?)?)(\d{1,3})(?=$|[^\p{L}\p{N}]))?(?![0-9])/giu;
 const _VERA_EP_RANGE = /(?:^|[^\p{L}\p{N}])(?:e|ep|episode)[ ._]?(\d{1,3})(([ ._]*(?:-|to|&|\+)[ ._]*)(?:e|ep|episode)?[ ._]?(\d{1,3}))(?=$|[^\p{L}\p{N}])/giu;
+// Season names with no episode ("S01", "Season 1", "2nd Season", "Temporada 1"), and spans of them ("S01-S03", "Seasons 1-3")
+const _VERA_SEASON_ONLY = /(?:^|[^a-z0-9])(?:s(\d{1,2})(?:[ ._]*(?:-|~|to)[ ._]*s(\d{1,2}))?|(?:seasons|temporadas)[ ._-]?(\d{1,2})[ ._]*(?:-|~|to|a)[ ._]*(\d{1,2})|(?:season|temporada|saison|staffel|stagione)[ ._-]?(\d{1,2})|(\d{1,2})(?:st|nd|rd|th|\u00aa|\u00ba)[ ._-](?:season|temporada))(?![a-z0-9])/i;
+// An episode's number with no season: after its word ("EP06", "Cap.103"), after a dash ("- 06", "- 12v2", "- 01-28"),
+// or season and episode run together before the quality (".103.720p")
+const _VERA_NUM_WORD = /(?:^|[^\p{L}\p{N}])(?:e|(?:ep|eps|episode|episodio|\u00e9pisode|cap(?:\u00ed|i\u0301?)tulo|cap|folge)[ ._]{0,2})(\d{1,4})(?:v\d)?(?:(\s?[-~\u2013]\s?)(\d{1,4}))?(?![\p{L}\p{N}])/giu;
+// ("E4" is also a TV network)
+const _VERA_NUM_BARE_E = /(?:^|[^\p{L}\p{N}])e[1-9]$/iu;
+const _VERA_NUM_DASH = /[\s_.][-\u2013][\s_.]+(\d{1,4})(?:v\d)?(?:(\s?[-~\u2013]\s?)(\d{1,4}))?(?=$|[\s_.[(])/gu;
+// (not the codec: "H.264")
+const _VERA_NUM_JOINED = /[\s._](?!(?<=(?:^|[^a-z0-9])[hx][\s._])26[3-6])(\d{3})[\s._](?=(?:2160|1080|720|576|480)[pi]|hdtv|web|blu-?ray|bd-?rip|dvd-?rip)/i;
 const _VERA_NORM_NON_ASCII = /[^\x00-\x7F]/;
 const _VERA_NORM_MARKS = /\p{M}+/gu;
 const _VERA_NORM_APOS_ASCII = /['`]+/g;
@@ -30,9 +40,24 @@ const _VERA_ADULT_GLUED_RE = /\b(xxx|porno?)(?=\d)/gi;
 const _VERA_SITE_TOKEN = /^(?:www\.)?[a-z0-9-]+\.(?:com|net|org|to|mx|cc|xyz|me|io|tv|in|ws|cafe|lol|re|se|nu|info|biz|club|site|pro|li|ms|ag|vip|onl|link|ru|st)(?=\s|$)/i;
 const _VERA_VR_TITLE_RE = /(?:^|[\s._\-\[(])(?:vr180|vr360|virtual reality)(?=$|[\s._\-\])])/i;
 const _VERA_TITLE_CUT = /(?:^|[\s._\-[\]()])(?:s\d{1,2}[ ._-]?e\d{1,3}|\d{1,2}x\d{2,3}|season[ ._-]?\d{1,2}|(?:19|20)\d\d|2160p|1440p|1080[pi]|720p|576p|480p|360p|4k|uhd|blu-?ray|bd-?rip|br-?rip|web-?dl|web-?rip|web|hd-?tv|hd-?rip|dvd-?rip|remux|x26[45]|h\.?26[45]|hevc)(?=$|[\s._\-[\]()])|\[|\(/i;
-const _VERA_MOVIE_EP_TAG = /(?:^|[^a-z0-9])(?:s\d{1,2}[ ._-]?e\d{1,3}|\d{1,2}x\d{2,3}|season[ ._-]?\d{1,2}[ ._-]+(?:episode|ep)[ ._-]?\d{1,3})(?![a-z0-9])/i;
+const _VERA_MOVIE_EP_TAG = /(?:^|[^a-z0-9])(?:[st]\d{1,2}[ ._-]?e(?:p(?:isode)?[ ._-]*)?\d{1,4}|\d{1,2}x\d{2,3}|season[ ._-]?\d{1,2}[ ._-]+(?:episode|ep)[ ._-]?\d{1,3})(?![a-z0-9])/i;
 const _VERA_FILM_TAG = /^(?:(?:19|20)\d\d|\d{3,4}[pi]|4k|uhd|fhd|hd|sd|\d{3,4}x\d{3,4}|blu ?ray|bluray|bd ?rip|br ?rip|bdremux|web|webdl|webrip|dl|rip|hdtv|hdrip|dvdrip|dvd|remux|amzn|nf|dsnp|atvp|hmax|ma|max|x26[45]|h26[45]|h|26[45]|hevc|avc|av1|xvid|divx|10bit|8bit|aac|ac3|eac3|ddp?\d*|dts|hd|truehd|atmos|flac|opus|hdr\d*|dv|dovi|sdr|imax|hybrid|multi|dual|dubbed|subs?|extended|uncut|unrated|remastered|restored|directors|director s|theatrical|final|cut|edition|version|open|matte|criterion|anniversary|special|collectors|proper|repack|internal|limited|complete|eng|english|ita|fre|french|ger|german|spa|spanish|rus|pol|hin|jpn|kor|chi|cz|sk|hun|ukr|lat|latino)$/;
+// Words after a film's name that say which copy it is, not which film ("40th Anniversary", "Ultimate Edition", "VFF")
+const _VERA_FILM_EXTRA = /^(?:\d+(?:st|nd|rd|th)|ultimate|definitive|deluxe|premium|platinum|diamond|collector|assembly|fanedit|despecialized|workprint|vff|vfq|vf2|vfi|vof|vost|voi|vose|telugu|tamil|malayalam|kannada|bengali|marathi|punjabi|urdu|nordic|turkce|dublaj|altyazili|legendado|full|movie|film|\d+bit|(?:\d?k|hd)light|mhd|usa|digitally|producers?|dvd\d|cd\d|hdr\d*plus|sub(?:ita|eng|esp|fra|fre|ger|rus|por)|digital|subtitled|ntsc|pal|dvdr|dis[ck]\d|retail|mastered|\d+mm|scan|org|audio|h?sbs|h?ou|\p{L}*(?:subbed|dubbed))$/u;
 const _VERA_FILM_STOP = new Set(["the", "a", "an", "of", "in", "on", "to", "for", "and", "or", "at", "by", "with", "from", "is", "it", "part", "vol"]);
+const _VERA_SEQUEL_NUM = /^(?:[2-9]|1\d|i{2,3}|iv|vi{0,3}|ix|xi{0,3}|xiv|xv)$/;
+const _VERA_NUMBER_FORMS = [["1", "i", "one"], ["2", "ii", "two"], ["3", "iii", "three"], ["4", "iv", "four"], ["5", "v", "five"], ["6", "vi", "six"],
+  ["7", "vii", "seven"], ["8", "viii", "eight"], ["9", "ix", "nine"], ["10", "x", "ten"]];
+// "Part 2", "Vol. 2", "Chapter 4": the word says nothing on its own, the number after it does
+const _VERA_PART_WORD = /^(?:part|pt|vol|volume|chapter|episode)$/;
+const _VERA_PART_SAID = / (part|pt|vol|volume|chapter|episode)(?: ?0?(\d{1,2})| ([a-z]{1,5}))(?= )/g;
+// "Part II", "Pt2", "Vol.02" and "Volume Two" in one spelling
+const _veraOnePart = (normed) => normed.replace(_VERA_PART_SAID, (all, word, digits, letters) => {
+  const n = digits ? Number(digits) : _VERA_NUMBER_FORMS.findIndex((forms) => forms.includes(letters)) + 1;
+  return n > 0 ? ` ${word === "pt" ? "part" : word === "volume" ? "vol" : word} ${n}` : all;
+});
+// The same before an episode's number: counted from the part's start ("The Final Season Part 2 - 02", "Cour 2 - 01")
+const _VERA_LATER_PART = /(?:^|[^\p{L}\p{N}])(?:(?:s\d{1,2})?(?:(?:part|parte|partie|pt|cour|vol|volume)[\s._-]{0,2}(\d{1,2}|i{1,3}|iv|v|one|two|three|four)|p[\s._-]?(\d))|(?:(\d)(?:st|nd|rd|th)|first|(second|third|fourth|latter))[\s._-](?:part|cour|half)|s\d{1,2}(?:a|([b-d]))|(kanketsu[\s._-]?hen|final[\s._-]chapters?))(?![\p{L}\p{N}])/iu;
 const _VERA_GENERIC_EP = /^(?:episode|ep|part|pt|chapter|special|ova|oad)\s*\d*$|^(?:pilot|untitled|tba|tbd)$/;
 const _VERA_WIDE_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
 // Single non-title release/edition/language/network tokens that can sit right after SxxEyy without naming an episode.
@@ -58,6 +83,9 @@ const _VERA_SINGLE_TAIL_IGNORE = new Set([
 ]);
 const _VERA_SINGLE_TAIL_SUFFIX = /(?:sub|subs|dub|dubs|remux|rip|fix)$/i;
 
+// "5.1x264", "7.1x265": channels and a codec, not season 1 episode 264. (Same length, so a tag's place still fits the name)
+const _veraNoChannels = (text) => String(text || "").replace(/((?:^|\D)\d[ ._][0-2])x(?=26[45](?!\d))/gi, "$1h");
+
 function _veraNormText(s) {
   const str = String(s || "");
   if (!str) return "  ";
@@ -78,11 +106,12 @@ function _veraNormText(s) {
     .trim() + " ";
 }
 
-// (Track 1) The SxxEyy-style tags a file name carries, each { start, end, s1, e1, s2, e2, eps, multi }: "S04E11",
-// "4x11", "Season 4 Episode 11", and ranges of them ("S04E11-E12", "S04E11E12", "S04E11-S04E12", "4x11-12").
+// (Track 1) The SxxEyy-style tags a file name carries, each { start, end, s1, e1, s2, e2, eps, multi, whole }: "S04E11",
+// "4x11", "Season 4 Episode 11", and ranges of them ("S04E11-E12", "S04E11E12", "S04E11-S04E12", "4x11-12"). whole:
+// "S01E0102" read as one number, for a season that has an episode 102 (PickerSpec.lean pairCovers).
 export function veraEpTags(file) {
   const tags = [];
-  const text = String(file || "");
+  const text = _veraNoChannels(file);
   const techWord = _VERA_EP_TECH_WORD;
   const titleAfter = (pos) => {
     const tail = text.slice(pos);
@@ -120,6 +149,11 @@ export function veraEpTags(file) {
   };
   for (let m of text.matchAll(_VERA_EP_SXX)) {
     const s1 = Number(m[1]), e1 = Number(m[2]);
+    // ("S01E0102": episodes 1 and 2)
+    if (/^0\d{3}$/.test(m[2])) {
+      const a = Number(m[2].slice(0, 2)), b = Number(m[2].slice(2));
+      if (b === a + 1) { add(m, s1, a, s1, b); tags[tags.length - 1].whole = e1; continue; }
+    }
     let s2 = s1, e2 = e1, eps = null;
     const kept = m[3] ? trimTail(m[3], m.index + m[0].length, /((?:[ ._-]*(?:(?:-|to|\+|&)[ ._-]*(?:s\d{1,2}[ ._-]?)?e?|e)[ ._-]*))(\d{1,3})$/i) : "";
     if (kept !== (m[3] || "")) {
@@ -185,6 +219,7 @@ export function veraIsMultiEp(filename, season, episode) {
   if (veraSeparateEps(tags)) return true;
   const s = Number(season), e = Number(episode);
   if (season != null && episode != null && s >= 0 && e > 0) {
+    if (tags.some((t) => t.whole === e && t.s1 === s)) return false;
     const covering = tags.find((t) => (t.seasonless ? true : t.eps
       ? s === t.s1 && t.eps.includes(e)
       : t.s2 !== t.s1
@@ -537,6 +572,33 @@ export function veraMovieHasYearMismatch(entries, meta, state = null, video = nu
   return false;
 }
 
+// The localized names a title's streams may use: the caller's copy, else (for an episode) the search module's saved ones
+function _veraAliasesOf(meta, videoId, { given = null, isMovie = false, aliasAdapter = null } = {}) {
+  const own = given || (meta.veraAliases && typeof meta.veraAliases === "object" ? meta.veraAliases : null);
+  if (own) return own;
+  if (isMovie || !meta.id || !videoId || !aliasAdapter || typeof aliasAdapter.cachedEpisodeAliases !== "function") return {};
+  const ep = Array.isArray(meta.videos) ? meta.videos.find((v) => v && v.id === videoId) : null;
+  return (ep && ep.season > 0 && aliasAdapter.cachedEpisodeAliases(meta.id, ep.season, meta.videos)) || {};
+}
+
+const _veraStrs = (a) => (Array.isArray(a) ? a : typeof a === "string" ? [a] : []).filter((t) => typeof t === "string" && t.trim());
+
+// (AdultSafetySpec.lean Section 9, forEpisode) The title's own words, which are no marker in a file name: its names,
+// and the wanted episode's own title, for that episode only and only on a title known to be clean ("MILF Island").
+// One rule for the stream list and for the last check before Play.
+function _veraTitleOwnNorm(meta, { videoId = "", names = [], aliases = null, aliasAdapter = null } = {}) {
+  const isMovie = meta.type === "movie";
+  const known = _veraAliasesOf(meta, videoId, { given: aliases, isMovie, aliasAdapter: aliasAdapter || _defaultAliasAdapter() });
+  const own = [meta.name, ...names, ..._veraStrs(known.shows)];
+  if (!isMovie && videoId && Array.isArray(meta.videos) && veraAdultTitleClass(meta) === "clean") {
+    const ep = meta.videos.find((v) => v && v.id === videoId);
+    if (ep) own.push(ep.title || ep.name);
+    const eps = known.episodes && typeof known.episodes === "object" ? known.episodes : {};
+    if (ep && known.aligned !== false && Object.prototype.hasOwnProperty.call(eps, videoId)) own.push(..._veraStrs(eps[videoId]));
+  }
+  return own.filter((t) => typeof t === "string" && t.trim()).map(_veraNormText).join("");
+}
+
 // Drop streams whose name clearly contradicts the requested episode or movie from both picking and display,
 // tagging kept streams' x.d with epTitled, multiEp, veraTitleFrag / veraFilmFrag.
 export function veraOnlyThisEpisode(items, state, video, opts) {
@@ -547,19 +609,12 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
   if (!Array.isArray(items) || !items.length) return;
   const ready = state?.metaItem?.content;
   const meta = ready?.type === "Ready" && ready.content || {};
-  let rawAliases = (meta.veraAliases && typeof meta.veraAliases === "object" && meta.veraAliases) ||
+  const isMovie = (video && video.type === "movie") || meta.type === "movie";
+  const givenAliases = (meta.veraAliases && typeof meta.veraAliases === "object" && meta.veraAliases) ||
     (state?.veraAliases && typeof state.veraAliases === "object" && state.veraAliases) ||
     (video && video.aliases && typeof video.aliases === "object" && video.aliases) || null;
-  if (!rawAliases && aliasAdapter && typeof aliasAdapter.cachedEpisodeAliases === "function") {
-    const isMov = (video && video.type === "movie") || meta.type === "movie";
-    const wantEp = !isMov && Array.isArray(meta.videos) && video && video.videoId
-      ? meta.videos.find((v) => v.id === video.videoId) : null;
-    if (wantEp && wantEp.season > 0 && meta.id) {
-      rawAliases = aliasAdapter.cachedEpisodeAliases(meta.id, wantEp.season, meta.videos) || null;
-    }
-  }
-  rawAliases = rawAliases || {};
-  const strs = (a) => (Array.isArray(a) ? a : typeof a === "string" ? [a] : []).filter((t) => typeof t === "string" && t.trim());
+  const rawAliases = _veraAliasesOf(meta, video && video.videoId, { given: givenAliases, isMovie, aliasAdapter });
+  const strs = _veraStrs;
   const aliasShows = strs(rawAliases.shows);
   const aliasEps = rawAliases.episodes && typeof rawAliases.episodes === "object" ? rawAliases.episodes : {};
   const epAliases = (id) => strs(Object.prototype.hasOwnProperty.call(aliasEps, id) ? aliasEps[id] : null);
@@ -582,7 +637,6 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
     return withExt || lines.slice(0, 2).join(" ");
   };
   const junkRe = _VERA_JUNK_RE;
-  const isMovie = (video && video.type === "movie") || meta.type === "movie";
   const want = !isMovie && Array.isArray(meta.videos) && video && video.videoId
     ? meta.videos.find((v) => v.id === video.videoId)
     : null;
@@ -596,7 +650,7 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
   const titleCut = _VERA_TITLE_CUT;
   const junkIn = (file) => {
     if (!nameless) return hasJunk(norm(file.replace(videoExt, " ")));
-    const cut = titleCut.exec(file);
+    const cut = titleCut.exec(_veraNoChannels(file));
     return cut ? hasJunk(norm(file.slice(cut.index).replace(videoExt, " "))) : false;
   };
   const titleIsAdult = veraAdultTitleMarked(meta);
@@ -605,7 +659,9 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
   const blockTitle = titleIsAdult && !veraAdultOptIn();
   // (PickerSpec.lean Section 9, blockStream; AdultSafetySpec.lean) Porn or VR-180 on a title that isn't adult or VR
   // is never the title, whatever the viewer's 18+ switch says (veraStreamAdultMarked).
-  const adultOrVrIn = (x) => blockTitle || _veraAdultMarkerIn((x && x.st) || {}, { allowedNorm, titleIsAdult, titleIsVr });
+  const ownNorm = _veraTitleOwnNorm(isMovie && meta.type !== "movie" ? { ...meta, type: "movie" } : meta,
+    { videoId: (video && video.videoId) || "", aliases: givenAliases, aliasAdapter });
+  const adultOrVrIn = (x) => blockTitle || _veraAdultMarkerIn((x && x.st) || {}, { allowedNorm: ownNorm, titleIsAdult, titleIsVr });
   const total = items.length;
   const safe = items.filter((x) => !adultOrVrIn(x));
   const adultDropped = total - safe.length;
@@ -624,7 +680,7 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
       const file = fileOf(x);
       if (!file) return false;
       if (junkIn(file)) return true;
-      if (!metaHasEpTag && movieEpTag.test(file)) return true;
+      if (!metaHasEpTag && movieEpTag.test(_veraNoChannels(file))) return true;
       if (acceptedYears.length) {
         const years = _veraExtractFileYears(file, titleYears);
         if (years.length && !veraMovieYearAllowed(acceptedYears, years)) return true;
@@ -655,7 +711,7 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
     const titleWords = [...new Set(showNorms.flatMap((sn) => sn.trim().split(" ").filter(isContentTitle)))];
     const filmPlace = (f) => {
       let at = -1, len = 0;
-      for (const sn of [...showNorms, ...shortNorms]) {
+      for (const sn of [...showNorms, ...shortNorms].map(_veraOnePart)) {
         const i = f.indexOf(sn);
         if (i >= 0 && (at < 0 || i < at)) { at = i; len = sn.length; }
       }
@@ -667,10 +723,38 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
       const start = (" " + words.slice(0, first).join(" ") + " ").length - 1;
       return { at: first ? start : 0, len: (" " + words.slice(first, last + 1).join(" ") + " ").length };
     };
+    // (PickerSpec.lean filmOffTitle) With no year to say otherwise: words after the film's name that name another film of
+    // its series ("Rocky.II", "Alien.Covenant"), or "The" before a name that has none ("The.Arrival")
+    const isOwn = (w) => (_VERA_NUMBER_FORMS.find((forms) => forms.includes(w)) || [w]).some((form) => allowedNorm.includes(" " + form + " "));
+    // The number a "part", "vol" or "chapter" at [i] gives, or 0
+    const partAt = (words, i) => (_VERA_PART_WORD.test(words[i]) && /^\d{1,2}$/.test(words[i + 1]) ? Number(words[i + 1]) : 0);
+    const ownParts = showNorms.flatMap((sn) => _veraOnePart(sn).trim().split(" ").map((_, i, words) => partAt(words, i))).filter(Boolean);
+    // (PickerSpec.lean namesOtherPart) "Part 1" for a "Part 2": the first part said from the film's name on, with only
+    // the film's own words ("Mockingjay"), numbers and a year before it. Whatever the year is: parts come out a year apart
+    const otherPart = (words) => {
+      const at = ownParts.length ? words.findIndex((w, i) => partAt(words, i) > 0 || !(isOwn(w) || _VERA_PART_WORD.test(w) || /^\d{1,4}$/.test(w))) : -1;
+      const said = at >= 0 ? partAt(words, at) : 0;
+      return said > 0 && !ownParts.includes(said);
+    };
+    const otherFilm = (file, head, after) => {
+      if (head.length === 1 && head[0] === "the" && !allowedNorm.includes(" the ")) return true;
+      const words = [];
+      for (const w of after) { if (filmTag.test(w)) break; words.push(w); }
+      const at = words.findIndex((w) => !isOwn(w) && !_VERA_PART_WORD.test(w));
+      if (at >= 0 && _VERA_SEQUEL_NUM.test(words[at])) {
+        const next = after[at + 1] || "";
+        // (not "5.1", "10 bit" or "X.264"; nor a number the film's own words come after: "Mission.Impossible.6.Fallout")
+        if (!/^(?:[012]|bit|26[45])$/.test(next) && !words.slice(at + 1).some((w) => isContentTitle(w) && isOwn(w))) return true;
+      }
+      const group = /(?:-\s*([\p{L}\p{N}]+)|\[([\p{L}\p{N}]+)\])$/u.exec(file.replace(videoExt, "").trim());
+      const groupWord = group ? norm(group[1] || group[2]).trim() : "";
+      return untilTag(after).some((w) => isContent(w) && !isOwn(w) && w !== "one" && w !== groupWord && !TRUSTED_GROUPS.has(w) &&
+        !_VERA_PART_WORD.test(w) && !_VERA_FILM_EXTRA.test(w) && !_VERA_SINGLE_TAIL_IGNORE.has(w) && !_VERA_SINGLE_TAIL_SUFFIX.test(w));
+    };
     // A release name for a film starts with the film's name (after a [group] tag or a site's name at most).
     // Words that come before it, or a name that never says it, mean the file may be something else.
     const filmPlacement = (x, file, hasMatchingYear) => {
-      const f = norm(file.replace(videoExt, " ").replace(_VERA_SITE_TOKEN, " "));
+      const f = _veraOnePart(norm(file.replace(videoExt, " ").replace(_VERA_SITE_TOKEN, " ")));
       const { at, len } = filmPlace(f);
       const st = (x && x.st) || {};
       const fn = String((st.behaviorHints && st.behaviorHints.filename) || "").trim().split(/[\\/]/).pop();
@@ -680,9 +764,11 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
         return { offTitle: !nameless, head: lead, tail: [] };
       }
       const head = f.slice(0, at).trim().split(" ").filter((w) => w && !filmTag.test(w) && !/^\d+$/.test(w));
-      const tail = untilTag(f.slice(at + len).trim().split(" ").filter(Boolean));
       const headContent = head.filter(isContent).length;
-      const offTitle = !releaseName || headContent >= 2 || (headContent === 1 && !hasMatchingYear && tail.some(isContent));
+      const after = f.slice(at + len).trim().split(" ").filter(Boolean);
+      const tail = untilTag(after);
+      const offTitle = !releaseName || headContent >= 2 || (headContent === 1 && !hasMatchingYear && tail.some(isContent)) ||
+        otherPart(f.slice(at).trim().split(" ")) || (!hasMatchingYear && !headContent && otherFilm(file, head, after));
       return { offTitle, head, tail };
     };
     const filmFragOf = (place) => {
@@ -766,7 +852,38 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
   const foreignTag = /\b(?:german|ger|deutsch|french|fre|fra|truefrench|subfrench|vostfr|spanish|spa|esp|latino|castellano|italian|ita|polish|pol|pl|pldub|russian|rus|portuguese|por|dublado|dutch|nld|swedish|swe|norwegian|danish|finnish|turkish|arabic|czech|cze|hungarian|hun|romanian|greek|korean|kor|japanese|jpn|chinese|chi|thai|vietnamese|hindi)\b/i;
   const techCut = /(?:^|[\s._\-[\]()])(?:2160p|1440p|1080[pi]|720p|576p|480p|360p|4k|uhd|fhd|hd|sd|1920x1080|1280x720|blu-?ray|bd-?rip|br-?rip|web-?dl|web-?rip|web|hd-?tv|hd-?rip|tv-?rip|pdtv|dsr|satrip|dvd-?rip|remux|amzn|hmax|nf|dsnp|atvp|hulu|pcok|pmtp|max|stan|cr|funi|hidive|bbc|itv|hbo|sho|amc|starz|epix|peacock|paramount|netflix|disney|amazon|apple|x26[45]|h\.?26[45]|hevc|avc|av1|vp9|vc-?1|mpeg\d?|xvid|divx|10bit|8bit|(?:aac|ac3|eac3|ddp?|dts(?:-?hd)?|truehd|atmos|flac|opus|mp3|l?pcm)(?:\d(?:\.\d)?)?|[25678]\.[01]|[268]ch|multi|dual|dub|dubbed|sub|subs|subbed|eng|proper|repack|real|internal|extended|uncut|unrated|remastered|directors|final|complete|hybrid|imax|hdr10\+?|dovi|dolby|dv|sdr|(?:19|20)\d\d)(?=$|[\s._\-[\]()])|\[|\(|(?:\.(?:mkv|mp4|avi|m4v|mov|ts|m2ts|webm|wmv|flv|mpg|mpeg)$)/i;
 
-  const parseEpTags = (file) => veraEpTags(file).map((t) => ({
+  const regEps = Array.isArray(meta.videos)
+    ? meta.videos.filter((v) => v && Number(v.season) > 0 && Number(v.episode) > 0)
+      .sort((a, b) => Number(a.season) - Number(b.season) || Number(a.episode) - Number(b.episode))
+    : [];
+  const hasSeason = (s) => regEps.some((v) => Number(v.season) === s);
+  const hasSeason1 = hasSeason(1);
+  // (PickerSpec.lean wholeNumber) The episode's number in the whole show, or 0: the list has a hole before it, or holds
+  // only the wanted episode (a player link whose title isn't loaded)
+  const absEp = (() => {
+    let count = 0, before = 0;
+    for (let s = 1; s <= season; s++) {
+      const nums = [...new Set(regEps.filter((v) => Number(v.season) === s).map((v) => Number(v.episode)))].filter((n) => s < season || n <= episode);
+      if (!nums.length || (nums[0] !== 1 && nums[0] !== before + 1) || nums[nums.length - 1] - nums[0] + 1 !== nums.length) return 0;
+      before = nums[nums.length - 1];
+      count += nums.length;
+    }
+    return count;
+  })();
+  // (Kitsu keeps each season as its own title, whose files may go on counting through the whole show)
+  const alone = absEp > 0 && regEps.every((v) => Number(v.season) === season && !v.veraMade);
+  const seasonMax = regEps.reduce((n, v) => (Number(v.season) === season ? Math.max(n, Number(v.episode)) : n), 0);
+  // (PickerSpec.lean tagCovers) "S21E1071", "S01E33" for S2E5: the episode's number in the whole show, where the season
+  // named has no such episode. From 1000 on, whatever the season: "S22E1089" is One Piece's 1089th, in a catalog's one long
+  // season too
+  const absTag = (t) => !t.multi && ((absEp > 0 && t.e1 === absEp && (t.s1 === season || t.s1 === 1)) || (t.e1 >= 1000 && (t.e1 === absEp || t.e1 === episode))) &&
+    !regEps.some((v) => Number(v.season) === t.s1 && Number(v.episode) === t.e1);
+
+  const wholeTag = (t) => {
+    const one = t.whole ? { ...t, e1: t.whole, e2: t.whole, multi: false } : null;
+    return one && (regEps.some((v) => Number(v.season) === t.s1 && Number(v.episode) === t.whole) || absTag(one)) ? one : t;
+  };
+  const parseEpTags = (file) => veraEpTags(file).map(wholeTag).map((t) => ({
     start: t.start,
     end: t.end,
     s1: t.s1,
@@ -776,7 +893,7 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
       ? season === t.s1 && t.eps.includes(episode)
       : t.s2 !== t.s1
         ? (season === t.s1 && episode === t.e1) || (season === t.s2 && episode === t.e2)
-        : season === t.s1 && episode >= t.e1 && episode <= t.e2,
+        : (season === t.s1 && episode >= t.e1 && episode <= t.e2) || absTag(t),
   }));
 
   const verdictOf = aiAdapter && typeof aiAdapter.cachedStreamVerdict === "function" ? aiAdapter.cachedStreamVerdict.bind(aiAdapter) : null;
@@ -802,13 +919,105 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
     }
     return verdictCtx;
   };
-  const regEps = Array.isArray(meta.videos)
-    ? meta.videos.filter((v) => v && Number(v.season) > 0 && Number(v.episode) > 0)
-      .sort((a, b) => Number(a.season) - Number(b.season) || Number(a.episode) - Number(b.episode))
-    : [];
-  const hasSeason1 = regEps.some((v) => Number(v.season) === 1);
-  const absEp = hasSeason1 ? regEps.findIndex((v) => v.id === want.id) + 1 : 0;
   const titleStartsNum = (n) => new RegExp(`^\\s*0*${n}(?![0-9])`).test(String(meta.name || "")) || new RegExp(`^\\s*0*${n}(?![0-9])`).test(String(name(want) || ""));
+
+  // The show's name where a file first writes it in full, longest first ("Station 19", "9-1-1")
+  const showNameRe = showNorms.length ? new RegExp("(?<![\\p{L}\\p{N}])(?:" + [...showNorms].sort((a, b) => b.length - a.length)
+    .map((sn) => sn.trim().split(" ").map((w) => (w === "and" ? "(?:and|&)" : w)).join("[^\\p{L}\\p{N}]+")).join("|") + ")(?![\\p{L}\\p{N}])", "iu") : null;
+  const looseStem = (file) => _veraNoChannels(file).replace(videoExt, "").normalize("NFKD").replace(_VERA_NORM_MARKS, "").replace(_VERA_NORM_APOS_UNI, "").trim();
+  // (the stem, and what of it was the show's name: a \u00a4 stands there)
+  const withoutName = (file) => {
+    const stem = looseStem(file), m = showNameRe && showNameRe.exec(stem);
+    return m ? { stem: stem.slice(0, m.index) + "\u00a4" + stem.slice(m.index + m[0].length), named: m[0] } : { stem, named: "" };
+  };
+
+  // A name's episode number (or span of them) with no season, { n, to, joined, part, word }, or null (part: it's counted
+  // from the start of a later part, "Part 2 - 02"; word: said by a word, "EP06"). A number in the show's or the
+  // episode's own name, a year, or one that starts a title ("- 3 Brothers") isn't one. (PickerSpec.lean withoutName,
+  // spanEnd, readNumber)
+  const ownDigits = [...showNorms, ...wantNorms].join("").split(" ").filter((w) => /^\d+$/.test(w));
+  const looseNumber = (file) => {
+    const { stem, named } = withoutName(file);
+    // (once the name is out, its own numbers count again: "Station 19 - 19"; another name's still don't)
+    const inName = named ? norm(named) : "";
+    const ownNumbers = ownDigits.filter((d) => !inName.includes(" " + d + " "));
+    const isNumber = (d) => Number(d) > 0 && !/^(?:19|20)\d\d$/.test(d) && !ownNumbers.includes(String(Number(d))) && !ownNumbers.includes(d);
+    const spanEnd = (m, rest) => {
+      const last = Number(m[3] || 0), first = Number(m[1]);
+      if (last <= first || /^(?:19|20)\d\d$/.test(m[3]) || (/^(?:2160|1080|720|576|540|480)$/.test(m[3]) && last > first + 100)) return 0;
+      return !/\s/.test(m[2]) || /^\s*(?:$|[[(])/.test(rest) ? last : 0;
+    };
+    const laterPart = (at) => {
+      const m = _VERA_LATER_PART.exec(stem.slice(0, at));
+      const nth = m && m.slice(1).find(Boolean);
+      return !!nth && !/^(?:0?1|i|one)$/i.test(nth) && !allowedNorm.includes(norm(m[0]));
+    };
+    const said = (m, word) => ({ n: Number(m[1]), to: spanEnd(m, stem.slice(m.index + m[0].length)), joined: false, part: laterPart(m.index), word });
+    const words = [...stem.matchAll(_VERA_NUM_WORD)].filter((m) => isNumber(m[1]));
+    const clear = words.find((m) => !_VERA_NUM_BARE_E.test(m[0]));
+    if (clear) return said(clear, true);
+    const dashes = [...stem.matchAll(_VERA_NUM_DASH)];
+    const dashed = dashes.find((m) => {
+      if (!isNumber(m[1])) return false;
+      const rest = stem.slice(m.index + m[0].length);
+      // ("- 5.1": sound channels)
+      if (/^[1-7]$/.test(m[1]) && /^\.[012](?!\d)/.test(rest)) return false;
+      // ("- 2.03 -": season and episode)
+      if (/^\d{1,2}$/.test(m[1]) && /^\.\d\d(?![\p{L}\p{N}])/u.test(rest)) return false;
+      const after = _VERA_EP_TITLE_AFTER.exec(rest);
+      return !(after && !/^0\d/.test(m[1]) && !_VERA_EP_TECH_WORD.test(after[1]) && !m[3]);
+    });
+    if (words.length && !dashes.some((m) => m.index < words[0].index)) return said(words[0], false);
+    if (dashed) return said(dashed, false);
+    const joined = _VERA_NUM_JOINED.exec(stem);
+    return joined && isNumber(joined[1]) ? { n: Number(joined[1]), to: 0, joined: true, part: false, word: false } : null;
+  };
+  // The seasons a name with no episode tag says, or null
+  const looseSeasons = (file) => {
+    // ("S03P2", "S2B": season and part)
+    const m = _VERA_SEASON_ONLY.exec(file.replace(videoExt, " ").replace(/((?:^|[^a-z0-9])s\d{1,2})(?=(?:p\d|[a-d])(?![a-z0-9]))/i, "$1 "));
+    if (!m || allowedNorm.includes(norm(m[0]))) return null;
+    const a = Number(m[1] || m[3] || m[5] || m[6]), b = Number(m[2] || m[4] || a);
+    return b >= a && b - a <= 60 ? Array.from({ length: b - a + 1 }, (_, i) => a + i) : null;
+  };
+  // Whether a listed file carries this episode's number in the whole show as counted here; when none does, the addons
+  // may count otherwise (specials, double episodes), and a number past the season's last proves nothing
+  let absSeen;
+  const isAbsSeen = () => {
+    if (absSeen === undefined) {
+      absSeen = items.some((x) => {
+        const file = fileOf(x);
+        const tags = veraEpTags(file);
+        const num = tags.length ? null : looseNumber(file);
+        return tags.some((t) => t.e1 === absEp) || !!(num && num.n === absEp && !num.to);
+      });
+    }
+    return absSeen;
+  };
+  // ("103" is episode 3 of season 1 where the show has it)
+  const isTogether = (n) => seasonMax < 100 && Math.floor(n / 100) === season && n % 100 >= 1 && n % 100 <= seasonMax;
+  const unsure = (n) => n > seasonMax && ((season > 1 && !(absEp > 0 && isAbsSeen())) || (alone && !isTogether(n)));
+  // (PickerSpec.lean classifyNumber, classifySeasonPack) What a name with no episode tag says: "drop", "multi" or ""
+  const looseVerdict = (file) => {
+    const seasons = looseSeasons(file);
+    const num = looseNumber(file);
+    const other = !!seasons && !seasons.includes(season) && seasons.every(hasSeason);
+    if (!num || (num.joined && seasons)) return !seasons ? "" : other && season > 0 ? "drop" : "multi";
+    if (season === 0) return num.to ? "multi" : "";
+    // (its number in the whole show, unless the name says another season that has that episode: "S2 - 05" isn't S1E5)
+    const whole = absEp > 0 && !(other && regEps.some((v) => seasons.includes(Number(v.season)) && Number(v.episode) === absEp)) ? absEp : 0;
+    if (num.to) {
+      const inside = (n) => n > 0 && n >= num.n && n <= num.to;
+      if (inside(whole) || (!other && inside(episode)) || (!other && num.part && num.n < episode)) return "multi";
+      return !other && unsure(num.to) ? "multi" : "drop";
+    }
+    const together = num.n >= 100 && num.n > seasonMax && num.n === season * 100 + episode;
+    if (num.n === whole || (!other && (num.n === episode || together)) || (!other && num.part && num.n < episode)) return "";
+    // (three digits before the quality are an episode only when the show has it)
+    if (num.joined) return regEps.some((v) => Number(v.season) * 100 + Number(v.episode) === num.n) ? "drop" : "";
+    if (!hasSeason1) return num.n < episode ? "drop" : "";
+    return other || !unsure(num.n) ? "drop" : "";
+  };
 
   const seriesYearInfo = veraSeriesYears(meta, want, identity);
   const titleYears = _veraTitleYears(meta);
@@ -823,7 +1032,7 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
     let covering = null;
     if (tags.length) {
       covering = tags.find((t) => t.covers) || null;
-      if (!covering) return { drop: true, why: "ep" };
+      if (!covering && !tags.every((t) => t.e1 >= 1000 && unsure(t.e1))) return { drop: true, why: "ep" };
     }
     let multi = !!(covering && (covering.multi || veraSeparateEps(tags)));
 
@@ -859,7 +1068,7 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
     );
 
     if (!tags.length && !hasWantTitle) {
-      const stem = file.replace(videoExt, "").trim();
+      const { stem } = withoutName(file);
       const bare = /^(\d{1,3})(?:\s*[-–—&+]\s*(\d{1,3}))?(?=$|[\s._\-\[(])/.exec(stem);
       if (bare && !/^\d{3,4}[pi]\b/i.test(stem)) {
         const a = Number(bare[1]), b = bare[2] != null ? Number(bare[2]) : null;
@@ -868,7 +1077,7 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
             if (a === season && b === episode) { /* SS-EE single */ }
             else if (a < b && b - a <= 25 && ((episode >= a && episode <= b) || (absEp > 0 && absEp >= a && absEp <= b))) {
               multi = true;
-            } else if (stem === bare[0] || !/[a-z]{3}/i.test(stem.slice(bare[0].length))) {
+            } else if (stem === bare[0] || !/[a-z]{3}|\u00a4/i.test(stem.slice(bare[0].length))) {
               return { drop: true, why: "ep" };
             }
           } else if (stem === bare[0] && a !== episode && !(absEp > 0 && a === absEp) && (hasSeason1 || a < episode)) {
@@ -876,6 +1085,12 @@ export function veraOnlyThisEpisode(items, state, video, opts) {
           }
         }
       }
+      // (a number the file starts with, before or without the show's name, is left to the rule above unless a word says
+      // the episode)
+      const said = bare ? looseNumber(file) : null;
+      const loose = !bare || (said && said.word) ? looseVerdict(file) : "";
+      if (loose === "drop") return { drop: true, why: "ep" };
+      if (loose === "multi") multi = true;
     }
     if (hasWantTitle && othersLoose.some((t) => f.includes(t) && wantHit.every((w) => !w.includes(t) && !t.includes(w)))) multi = true;
     ok.epTitled = hasWantTitle;
@@ -985,13 +1200,12 @@ function _veraAdultMarkerIn(st, { allowedNorm = "", titleIsAdult = false, titleI
 }
 
 // (P0-A) Whether a stream carries a porn or VR-180 marker that isn't its title's own (the title's name and aliases
-// are exceptions: xXx, Stepmom). meta may be null: then nothing is the title's own.
+// are exceptions: xXx, Stepmom; and with { videoId }, that episode's title). meta may be null: then nothing is the
+// title's own.
 export function veraStreamAdultMarked(st, meta = null, opts = null) {
   const m = meta && typeof meta === "object" ? meta : {};
-  const aliases = opts && Array.isArray(opts.aliases) ? opts.aliases : [];
-  const names = [m.name, ...aliases].filter((t) => typeof t === "string" && t.trim());
   return _veraAdultMarkerIn(st, {
-    allowedNorm: names.map(_veraNormText).join(""),
+    allowedNorm: _veraTitleOwnNorm(m, { videoId: (opts && opts.videoId) || "", names: _veraStrs(opts && opts.aliases), aliasAdapter: opts && opts.aliasAdapter }),
     titleIsAdult: veraAdultTitleMarked(m),
     titleIsVr: _VERA_VR_TITLE_RE.test(String(m.name || "")),
   });
@@ -1074,10 +1288,12 @@ export async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAd
   const st = route ? await veraPlayerLinkStream(link) : null;
   if (!st) return { verdict: "unavailable", st: null, meta: null };
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
-  let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow });
-  if (verdict === "unavailable" && !m && typeof lookup === "function") {
+  const videoId = route.videoId;
+  let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow, videoId });
+  // (a marker may be the title's own word: looked up before a refusal too. AdultSafetySpec lookedUp)
+  if (verdict !== "allow" && !m && typeof lookup === "function") {
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
-    verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow });
+    verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow, videoId });
   }
   return { verdict, st, meta: m };
 }
@@ -1094,7 +1310,7 @@ export function veraStreamMatchesVideo(st, videoId, meta = null, routeType = "",
   if (type !== "movie") {
     const videos = m && Array.isArray(m.videos) ? m.videos : [];
     if (!videos.some((v) => v && v.id === id)) {
-      if (se) m = { ...(m || {}), type, videos: [...videos, { id, season: Number(se[2]), episode: Number(se[3]) }] };
+      if (se) m = { ...(m || {}), type, videos: [...videos, { id, season: Number(se[2]), episode: Number(se[3]), veraMade: true }] };
     }
   }
   const items = [{ st }];
@@ -1132,7 +1348,7 @@ export function veraStreamRowCheck(state, opts = null) {
   const wrong = new Set(items.flatMap(({ st }) => _veraRowLinks(st)).filter((href) => !safe.has(href)));
   const notAllowed = new Set();
   const allowed = new Set();
-  for (const { st } of kept) for (const href of _veraRowLinks(st)) (veraStreamAdultVerdict(st, meta) === "allow" ? allowed : notAllowed).add(href);
+  for (const { st } of kept) for (const href of _veraRowLinks(st)) (veraStreamAdultVerdict(st, meta, { videoId }) === "allow" ? allowed : notAllowed).add(href);
   return { wrong, ok: new Set([...allowed].filter((href) => !notAllowed.has(href))) };
 }
 
@@ -1143,7 +1359,7 @@ export function veraWrongStreamLinks(state, opts = null) {
 // Canonical stream normalizer shared by Phone Play, TV Play, TV stream list, and Play Next.
 export function veraNormalizeStreams(rawEntries, {
   state = null, meta = null, video = null, type = "", videoId = "",
-  keepHidden = true, onlyThisEpisode = true, strictEpisode = false, requirePlayerLink = false,
+  keepHidden = true, onlyThisEpisode = true, requirePlayerLink = false,
   describeStream: describeFn = null,
   streamHints: hintsFn = null,
   runtimeSec: runtimeFn = null,

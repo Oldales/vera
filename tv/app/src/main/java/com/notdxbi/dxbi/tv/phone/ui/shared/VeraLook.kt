@@ -86,7 +86,6 @@ object VeraTokens {
     val LumiErrorAmber = Color(0xFFA68854)
     val LumiErrorCopper = Color(0xFF6B5233)
     val LumiAngerCoral = Color(0xFFE06B5E)
-    val LumiSteam = Color(0xFFD8D2C8)
     val LumiGloomBlue = Color(0xFF7FA3C7)
     val OnLight = Color(0xFF09090B)
     val OnAccent: Color get() = onColour(Dx.Accent)
@@ -132,8 +131,6 @@ object VeraTokens {
     val BorderStrong: Color get() = Dx.Text.copy(alpha = 0.24f)
     /** The boldest neutral stroke: a dashed "add" outline, an unselected Home pill's edge, the poster you're on */
     val BorderBold = Color.White.copy(alpha = .44f)
-    /** Soft light behind a dark logo on a title's hero */
-    val Halo = Color.White.copy(alpha = .5f)
     /** The tab bar's droplet, the light that follows a finger along it */
     val Glint = Color.White.copy(alpha = .16f)
     val SwitchTrackOff = Color(0xFF2B2B33)

@@ -165,10 +165,15 @@ test("a cast's progress and close belong to its own load and playback", { skip: 
     assert.match(load, /remote\.addProgressListener\(pListener, 5000\)/);
     assert.match(load, /if \(loadNo != veraLoad\) \{ remote\.unregisterCallback\(this\); return \}/);
     assert.match(load, /IDLE_REASON_INTERRUPTED && status\.mediaInfo\?\.contentId\?\.let \{ it != url \} == true\) return/);
-    assert.match(load, /finish\(ended = [^\n]+, playbackId = playbackId\)\n/);
-    assert.match(cast, /private fun finish\(ended: Boolean, error: String\?, playbackId: String\) \{[^}]+PlaybackBus\.closed\([^\n]+playbackId = playbackId\.ifEmpty \{ null \}, veraRendered = veraPlayed\)/);
+    // (CastLoad says what each answer and status means: CastLoadSpec.lean, CastLoadTest)
+    assert.match(load, /if \(!casting \|\| loadNo != veraLoad\) return\n\s+val step = load\.on\(event\)\n\s+veraPlayed = load\.played\n/);
+    assert.match(load, /finish\(ended = true, error = null, playbackId = playbackId\)\n/);
+    assert.match(load, /remote\.load\(request\)[\s\S]{0,250}sent\?\.setResultCallback/);
+    assert.match(cast, /private fun finish\(ended: Boolean, error: String\?, playbackId: String, logCode: Int\? = null\) \{[^}]+PlaybackBus\.closed\([^\n]+playbackId = playbackId\.ifEmpty \{ null \}, veraRendered = veraPlayed, veraLogCode = logCode\)/);
     // (Vera: a cast counts as having shown a picture once the device was seen playing this load)
-    assert.match(cast, /veraPlayed = false\n[\s\S]{0,1200}if \(remote\.isPlaying\) veraPlayed = true/);
+    assert.match(load, /if \(remote\.isPlaying\) hear\(CastLoad\.Event\.PLAYING\)\n/);
+    // (a place reported before the device answers is still the video before's)
+    assert.match(load, /if \(!load\.answered\) return@ProgressListener\n\s+if \(position > 0\) lastMs = position/);
     // (PlaybackBus drops a close for another playback)
     const bus = read("main/java/com/notdxbi/dxbi/tv/PlaybackBus.kt");
     assert.match(bus, /if \(playbackId != null && playbackId != stream\.optString\("playbackId"\)\) return false\n/);

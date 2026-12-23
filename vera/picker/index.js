@@ -5,7 +5,7 @@
 import { veraOut, veraNextUp, veraFirstOut, veraNextCardWindowSec, veraNextTriggerSec, veraSameFile } from "../core/episodes.js";
 import {
   veraFold, isUsableStream, veraRate, veraRuntimeSec, veraClipOf, veraRateInfo, veraExtra,
-  VERA_LANG_MAP, veraDesiredLangs, veraTraitsOf, TRUSTED_GROUPS,
+  VERA_LANG_MAP, veraDesiredLangs, veraTraitsOf, veraSoundOf, TRUSTED_GROUPS,
   createStreamPicker, veraStreamRules, veraPick, selectPlaybackStreams,
 } from "./core.js";
 import {
@@ -179,7 +179,6 @@ export function createStreamPipeline(deps = {}) {
     origin,
     keepHidden = true,
     onlyThisEpisode = true,
-    strictEpisode = false,
     requirePlayerLink = false,
     excludeExternal = false,
     postFilter = null,
@@ -214,7 +213,6 @@ export function createStreamPipeline(deps = {}) {
         videoId: effVideoId,
         keepHidden,
         onlyThisEpisode,
-        strictEpisode,
         requirePlayerLink,
         describeStream: deps.describeStream,
         streamHints: deps.streamHints,
@@ -438,7 +436,7 @@ export {
   veraStreamPicker,
   veraOut, veraNextUp, veraFirstOut, veraNextCardWindowSec, veraNextTriggerSec, veraSameFile,
   veraFold, isUsableStream, veraRate, veraRuntimeSec, veraClipOf, veraRateInfo, veraExtra,
-  VERA_LANG_MAP, veraDesiredLangs, veraTraitsOf, TRUSTED_GROUPS,
+  VERA_LANG_MAP, veraDesiredLangs, veraTraitsOf, veraSoundOf, TRUSTED_GROUPS,
   createStreamPicker, veraStreamRules, veraPick, selectPlaybackStreams,
   veraEpTags, veraSeparateEps, veraIsMultiEp, veraCredLabelled, veraPercentDecoded, veraTokenLike,
   veraRawFragUnsafe, veraMovieYearAllowed, veraAcceptedMovieYears, veraMovieHasYearMismatch,

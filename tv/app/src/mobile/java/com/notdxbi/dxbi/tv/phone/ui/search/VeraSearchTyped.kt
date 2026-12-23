@@ -1,5 +1,7 @@
 package com.notdxbi.dxbi.tv.phone.ui.search
 
+import com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraPosterHere
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPosterWords
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import android.content.Context
 import android.net.ConnectivityManager
@@ -18,6 +20,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.notdxbi.dxbi.tv.phone.ui.veraUniqueKeys
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -179,6 +183,8 @@ private fun SearchHero(
         onOpen = { onOpen(art.preview(t)) },
         onHold = { onHold(t) },
         inner = Modifier.background(Dx.Raised).border(1.dp, VeraTokens.BorderSubtle, shape),
+        page = t,
+        pageRadius = VeraRadius.Sheet,
     ) {
         bg?.let {
             AsyncImage(
@@ -193,6 +199,8 @@ private fun SearchHero(
             Modifier.fillMaxSize()
                 .background(Brush.verticalGradient(0.25f to Color.Transparent, 1f to Color.Black.copy(alpha = .92f)))
         )
+        val page = LocalVeraPosterHere.current
+        Box(Modifier.fillMaxSize().veraPosterWords(page)) {
         Text(
             "TOP RESULT",
             color = Color.White,
@@ -248,7 +256,7 @@ private fun SearchHero(
                     Text("Play", fontWeight = FontWeight.Bold, modifier = Modifier.clearAndSetSemantics {})
                 }
                 Button(
-                    onClick = { onOpen(art.preview(t)) },
+                    onClick = { if (page != null) page.open { onOpen(art.preview(t)) } else onOpen(art.preview(t)) },
                     colors =
                         ButtonDefaults.buttonColors(
                             containerColor = VeraTokens.FillStrong,
@@ -263,6 +271,7 @@ private fun SearchHero(
                 }
             }
         }
+        }
     }
 }
 
@@ -270,7 +279,7 @@ private fun SearchHero(
 private fun SearchTypedPoster(t: Title, tag: String?, watched: Boolean, onOpen: (Title) -> Unit, onHold: (Title) -> Unit, modifier: Modifier) {
     val art = rememberSearchArt(t)
     Column(modifier) {
-        VeraHoldBox(Modifier.fillMaxWidth().aspectRatio(2f / 3f), RoundedCornerShape(VeraRadius.Poster), onOpen = { onOpen(art.preview(t)) }, onHold = { onHold(t) }) {
+        VeraHoldBox(Modifier.fillMaxWidth().aspectRatio(2f / 3f), RoundedCornerShape(VeraRadius.Poster), onOpen = { onOpen(art.preview(t)) }, onHold = { onHold(t) }, page = t) {
             SearchPoster(t, art)
             tag?.let {
                 Text(
@@ -655,7 +664,8 @@ internal fun SearchTypedResults(
                             }
                         }
                     }
-                items(posterRows, key = { row -> row.joinToString("|") { it.type + ":" + it.id } }, contentType = { "posterRow" }) { row ->
+                val posterRowKeys = veraUniqueKeys(posterRows) { row -> "pr:" + row.joinToString("|") { it.type + ":" + it.id } }
+                itemsIndexed(posterRows, key = { i, _ -> posterRowKeys[i] }, contentType = { _, _ -> "posterRow" }) { _, row ->
                     Row(
                         faded.padding(horizontal = VeraSpace.gutter, vertical = VeraSpace.gridRowGap / 2),
                         horizontalArrangement = Arrangement.spacedBy(VeraSpace.posterGap),
@@ -815,7 +825,7 @@ internal fun rememberTypedSearchState(
     }
     val recoverNow by rememberUpdatedState(@androidx.compose.runtime.DontMemoize { recover() })
 
-    val searchFailed = query.trim().length >= 2 && results.isNotEmpty() && results.all { it.state == Load.Err }
+    val searchFailed = query.trim().length >= 2 && SearchAnswer.watchesOnline(answerView)
     DisposableEffect(searchFailed, query, viewerId) {
         val cm = appContext.getSystemService(ConnectivityManager::class.java)
         val online = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }

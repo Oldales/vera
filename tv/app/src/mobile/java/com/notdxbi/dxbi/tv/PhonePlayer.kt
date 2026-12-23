@@ -11,7 +11,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.util.Rational
 import android.widget.FrameLayout
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -41,7 +41,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     private val activity get() = host.activity
     // Vera: Stremio's own skip intro and credits, for the parts the episode has no times for (VeraSkipGaps.kt)
-    private val veraSkipGaps = VeraSkipGaps(host.activity, stream)
+    private val veraSkipGaps = VeraSkipGaps(host.activity, stream) { com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.stremio }
     private val skipScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var skipJob: Job? = null
     private var exo: ExoPlayer? = null
@@ -56,9 +56,15 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     private fun handOff() {
         val exo = exo ?: return
         if (castHandOff || veraSavedId != null || offlineId != null) return // (Vera: a download stays on the phone)
+        // (the sound it plays now, surer than what the file's name says; with several in the file, the TV may start another)
+        val heard = exo.audioFormat
+        val several = exo.currentTracks.groups.count { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO } > 1
+        val sound = com.notdxbi.dxbi.tv.playback.CastSound.ofMime(heard?.sampleMimeType).takeIf { !several || com.notdxbi.dxbi.tv.playback.CastSound.risky(it) }.orEmpty()
         Cast.takeOver(
             activity,
-            stream,
+            // (a file's own id for the track, whatever the player put before it)
+            JSONObject(stream.toString()).put("veraSoundTrack", heard?.id.orEmpty().substringAfterLast(':'))
+                .apply { if (sound.isNotEmpty() || several) put("veraSound", sound) },
             exo.currentPosition,
             selectedSubtitle = host.activeExternalSubtitle(),
             positionProvider = { this.exo?.currentPosition ?: -1L },
@@ -82,8 +88,10 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     // Carrying on in another app (VLC, mpv…) from where this one is: where it got to is where this
     // video's progress stands
-    private val elsewhere = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val r = ExternalPlayer.result(result.data)
+    override var elsewhere = false
+        private set
+    private val otherApp = ExternalPlayer.launcher(activity) { r ->
+        elsewhere = false
         if (r.positionMs > 0) host.finishWith(ended = r.ended, positionMs = r.positionMs, durationMs = r.durationMs) else host.finishWith()
     }
 
@@ -169,8 +177,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             castListener = listener
         }
         // taps, double taps, slides and pinches (the remote still works the same everywhere)
-        val touch = PlayerGestures(activity, host.playerView, exo, controls, host::seek, host::flash).also { gestures = it }
-        touch.onLockedTap = { (controls as? PhoneControls)?.showUnlock() }
+        val touch = PlayerGestures(activity, host.playerView, exo, controls, (controls as PhoneControls).speed, host::seek, host::flash).also { gestures = it }
+        touch.onLockedTap = { controls.showUnlock() }
         host.playerView.setOnTouchListener(touch)
         // messages (±10 s, brightness, speed…) small at the top, off the picture's middle
         val flash = host.seekFlash
@@ -187,7 +195,12 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     override fun http(builder: okhttp3.OkHttpClient.Builder) = veraPlayback.http(builder)
     override fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) = veraPlayback.player(builder, sources)
-    override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit) = veraPlayback.failed(error, close)
+    override fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean {
+        val waits = veraPlayback.failed(error, close)
+        // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)
+        if (!waits) com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear()
+        return waits
+    }
     override fun failureStats() = veraPlayback.withFailure()
     override fun bandwidthFailed() = veraPlayback.gaveUpOnBandwidth()
     override fun closing(positionMs: Long, durationMs: Long) = veraPlayback.closing(positionMs, durationMs)
@@ -201,7 +214,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         val chooser = ExternalPlayer.chooser(stream, exo.currentPosition) ?: return
         exo.pause()
         try {
-            elsewhere.launch(chooser)
+            otherApp.launch(chooser)
+            elsewhere = true
         } catch (_: Exception) {
             ExternalPlayer.noApp(activity)
         }
@@ -237,6 +251,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.O)
     private fun pipAction(icon: Int, title: String, what: String, code: Int): RemoteAction {
         val intent = PendingIntent.getBroadcast(activity, code, Intent(ACTION_PIP).setPackage(activity.packageName).putExtra("do", what), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return RemoteAction(Icon.createWithResource(activity, icon), title, title, intent)

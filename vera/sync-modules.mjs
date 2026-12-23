@@ -56,7 +56,6 @@ const statsBlock = (marker) => {
 };
 
 const pluginModules = [
-    ["vera/core/platform.js", stripEsmSyntax],
     ["vera/core/episodes.js", stripEsmSyntax],
     ["vera/playback/subtitle-start.js", stripEsmSyntax],
     ["vera/core/title-metadata.js", stripEsmSyntax],
@@ -232,6 +231,7 @@ const tvAssetOriginal = readLf(tvAssetPath);
 const tvAssetNext = assembleBridgeIife([
     "vera/bridge/contract.js",
     "vera/bridge/host.js",
+    "vera/bridge/page-history.js",
     "vera/bridge/core-hub.js",
     "vera/bridge/plugin-loader.js",
     "vera/bridge/playback-session.js",

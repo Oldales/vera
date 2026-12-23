@@ -1,7 +1,7 @@
 // Vera: Home's "For you" row (REV 42), the taste snapshot the billboard and moods read, Home's genre rows and the
 // TMDB cache they share. Seams: search (TMDB requests, the library), tags, signals, taste, ai (the OpenRouter
 // features, vera/ai/*), genres and watch. Nothing here reaches another module except through those.
-import { resolveHost } from "./host.js";
+import { resolveHost, isAdultMetaRow } from "./host.js";
 import { tmdbImageUrl } from "./providers/tmdb-img.js";
 import { createTasteSnapshot } from "./for-you/snapshot.js";
 
@@ -93,7 +93,7 @@ export function createRecommendations(deps = {}) {
       return 1;
     },
     async forYou(library, skipIds, max = 30, freshMax = 20, hiddenNames = [], still = () => true) {
-      if (!host.apiKey("tmdbKey") || !still()) return null;
+      if (!host.apiKey("tmdbKey") || host.viewer.isKids() || !still()) return null;
       const now = Date.now(), DAY = 86400000;
       const t = (s) => veraTaste.tasteTime(s);
       const titles = (library || []).filter((i) => i && /^tt\d+$/.test(i._id) && (i.type === "movie" || i.type === "series"));
@@ -456,7 +456,7 @@ export function createRecommendations(deps = {}) {
             if (!still()) return null;
             recs = ((j && j.results) || []).slice(0, 20).map((r) => {
               const dt = r.release_date || r.first_air_date || "";
-              return [r.id, r.title || r.name || "", r.poster_path || "", (r.genre_ids || []).slice(0, 6), dt, r.adult ? 1 : 0, Number(r.vote_average) || 0, Number(r.vote_count) || 0, Number(r.popularity) || 0, r.original_language || "", shortPlot(r, dt)];
+              return [r.id, r.title || r.name || "", r.poster_path || "", (r.genre_ids || []).slice(0, 6), dt, isAdultMetaRow(r) ? 1 : 0, Number(r.vote_average) || 0, Number(r.vote_count) || 0, Number(r.popularity) || 0, r.original_language || "", shortPlot(r, dt)];
             });
             mem.recs[key] = { at: now, list: recs };
           }
@@ -468,7 +468,14 @@ export function createRecommendations(deps = {}) {
         const catCorroborated = new Set();
         if (veraCatalog && typeof veraCatalog.fetchNeighbors === "function" && veraCatalog.enabled()) {
           const withSeed = rawLists.filter((l) => l && l.seedTmdbId > 0);
-          const nbOpts = { sameMedia: true, limit: 12, timeoutMs: 1800 };
+          const nbOpts = {
+            sameMedia: true,
+            limit: 12,
+            timeoutMs: 1800,
+            isKids: host.viewer.isKids(),
+            kidsAge: host.viewer.kidsAge(),
+            includeAdult: adultOk(),
+          };
           const topSeeds = withSeed.slice(0, 6);
           const nbLists = await Promise.all(topSeeds.map((l) =>
             veraCatalog.fetchNeighbors(kind(type), l.seedTmdbId, nbOpts).catch(() => []),
@@ -481,6 +488,8 @@ export function createRecommendations(deps = {}) {
             const extra = [];
             for (const n of nbs) {
               if (!n || !n.id || !n.poster_path) continue;
+              const nAdult = isAdultMetaRow(n);
+              if (nAdult && !adultOk()) continue;
               if (haveSeedRec.has(n.id)) {
                 catCorroborated.add(n.id);
                 continue;
@@ -490,7 +499,7 @@ export function createRecommendations(deps = {}) {
               if (!dt || dt > today) continue;
               haveSeedRec.add(n.id);
               if (n._imdbId && !mem.imdb[`${kind(type)}/${n.id}`]) mem.imdb[`${kind(type)}/${n.id}`] = n._imdbId;
-              extra.push([n.id, n.title || n.name || "", n.poster_path || "", (n.genre_ids || []).slice(0, 6), dt, 0, Number(n.vote_average) || 0, Number(n.vote_count) || 0, Number(n.popularity) || 0, n.original_language || "", ""]);
+              extra.push([n.id, n.title || n.name || "", n.poster_path || "", (n.genre_ids || []).slice(0, 6), dt, nAdult ? 1 : 0, Number(n.vote_average) || 0, Number(n.vote_count) || 0, Number(n.popularity) || 0, n.original_language || "", ""]);
             }
             // Interleave Layer 2 cross-DB neighbors alongside TMDB recs rather than burying them at ranks 20..25.
             if (extra.length) {
@@ -603,7 +612,7 @@ export function createRecommendations(deps = {}) {
         const canVectorForYou = !!veraVectors && typeof veraVectors.maySendForYou === "function"
           && veraVectors.maySendForYou({
             switchOn: cfg.veraVectorForYou === true,
-            kids: !!(curViewer && curViewer.kids),
+            kids: host.viewer.isKids(),
             hasSeeds: tSeedsAll.length > 0,
           })
           && veraCatalog && typeof veraCatalog.fetchForYouVectors === "function";
@@ -727,7 +736,7 @@ export function createRecommendations(deps = {}) {
             const rawList = typeof sl.extract === "function" ? sl.extract(j) : ((j && j.results) || []);
             const list = rawList.slice(0, 20).map((r) => {
               const dt = r.release_date || r.first_air_date || "";
-              return [r.id, r.title || r.name || "", r.poster_path || "", (r.genre_ids || []).slice(0, 6), dt, r.adult ? 1 : 0, Number(r.vote_average) || 0, Number(r.vote_count) || 0, Number(r.popularity) || 0, r.original_language || "", shortPlot(r, dt)];
+              return [r.id, r.title || r.name || "", r.poster_path || "", (r.genre_ids || []).slice(0, 6), dt, isAdultMetaRow(r) ? 1 : 0, Number(r.vote_average) || 0, Number(r.vote_count) || 0, Number(r.popularity) || 0, r.original_language || "", shortPlot(r, dt)];
             });
             mem.disc[discKey] = { at: now, list };
             return { k: sl.k, list };
@@ -792,6 +801,8 @@ export function createRecommendations(deps = {}) {
           for (let vi = 0; vi < (vecHits || []).length; vi++) {
             const n = vecHits[vi];
             if (!n || !n.id || !n.poster_path || have.has(n.id) || skipImdb(n.id)) continue;
+            const nAdult = isAdultMetaRow(n);
+            if (nAdult && !adultOk()) continue;
             const dt = n.release_date || n.first_air_date || "";
             if (!dt || dt > today || dt > vecOlderBefore) continue;
             if (n._imdbId && !mem.imdb[`${kind(type)}/${n.id}`]) mem.imdb[`${kind(type)}/${n.id}`] = n._imdbId;
@@ -802,7 +813,7 @@ export function createRecommendations(deps = {}) {
               continue;
             }
             seen.add(n.id);
-            const x = [n.id, n.title || n.name || "", n.poster_path || "", (n.genre_ids || []).slice(0, 6), dt, 0, Number(n.vote_average) || 0, Number(n.vote_count) || 0, Number(n.popularity) || 0, n.original_language || "", ""];
+            const x = [n.id, n.title || n.name || "", n.poster_path || "", (n.genre_ids || []).slice(0, 6), dt, nAdult ? 1 : 0, Number(n.vote_average) || 0, Number(n.vote_count) || 0, Number(n.popularity) || 0, n.original_language || "", ""];
             const fm = fitMeta(x);
             metaByTmdb.set(x[0], fm);
             const fq = fm.score * this.forYouQuality(x);
@@ -937,6 +948,7 @@ export function createRecommendations(deps = {}) {
           part.forEach((j, idx) => {
             const id = ids[idx], r = src[j], k = keys[j];
             if (!id || skip.has(id) || (also && also.has(id)) || seen.has(id) || out.length >= limit || !room(k)) return;
+            if (r[5] && !adultOk()) return;
             seen.add(id);
             if (k !== null) kept.set(k, (kept.get(k) || 0) + 1);
             const reasonMap = key === "fresh" ? byType[type].freshReasonByTmdb : byType[type].reasonByTmdb;
@@ -948,6 +960,7 @@ export function createRecommendations(deps = {}) {
               poster: tmdbImageUrl(r[2], "w342", { empty: "" }),
               year: /^\d{4}/.test(r[4] || "") ? r[4].slice(0, 4) : "",
               ...(reason ? { reason } : {}),
+              ...(r[5] ? { adult: true } : {}),
             });
           });
         }
@@ -1027,7 +1040,7 @@ export function createRecommendations(deps = {}) {
               if (!still()) return null;
               list = ((j && j.results) || []).slice(0, 20).map((r) => {
                 const dt = r.release_date || r.first_air_date || "";
-                return [r.id, r.title || r.name || "", r.poster_path || "", (r.genre_ids || []).slice(0, 6), dt, r.adult ? 1 : 0, Number(r.vote_average) || 0, Number(r.vote_count) || 0, Number(r.popularity) || 0, r.original_language || "", shortPlot(r, dt, true)];
+                return [r.id, r.title || r.name || "", r.poster_path || "", (r.genre_ids || []).slice(0, 6), dt, isAdultMetaRow(r) ? 1 : 0, Number(r.vote_average) || 0, Number(r.vote_count) || 0, Number(r.popularity) || 0, r.original_language || "", shortPlot(r, dt, true)];
               });
               mem.disc[discKey] = { at: now, list };
             }
@@ -1094,7 +1107,9 @@ export function createRecommendations(deps = {}) {
             const r = res[idx];
             const cur = latest.items[j.key];
             if (r && !r.rateLimited && !(cur && cur.full && now - Number(cur.at || 0) <= veraTags.TAG_CACHE_TTL)) {
-              latest.items[j.key] = { at: r.at, net: r.net, tags: r.tags, full: false };
+              latest.items[j.key] = typeof veraTags.mergeEntry === "function"
+                ? veraTags.mergeEntry(cur, r, { full: false })
+                : { ...(cur || {}), at: r.at, net: r.net || (cur && cur.net) || "", tags: r.tags, full: false };
             }
           });
           if (!still()) return null;

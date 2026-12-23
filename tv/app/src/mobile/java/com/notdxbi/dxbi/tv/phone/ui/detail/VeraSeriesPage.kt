@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.notdxbi.dxbi.tv.phone.ui.veraUniqueKeys
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -71,7 +73,8 @@ private val EPISODE_RUNTIME_RE = Regex("\\d+")
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VeraSeriesPage(
+internal fun VeraSeriesPage(
+    logos: VeraPageLogos,
     stremio: Stremio, title: Title, details: Details?, scores: List<Score>, listState: LazyListState,
     next: Video?, season: Int?, onSeason: (Int) -> Unit,
     saved: (String) -> Downloads.Item?, busy: String?, onDownload: (List<String>, String) -> Unit,
@@ -157,6 +160,10 @@ fun VeraSeriesPage(
         }.let { if (reverse) it.reversed() else it }
     }
 
+    val visibleKeys = remember(visible) {
+        veraUniqueKeys(visible) { if (it.id.isBlank()) "" else "ep:${it.id}" }
+    }
+
     val resuming = next != null && details != null && next.id == details.resumeVideoId && details.resumeMs > 0
     val nextLeftText = if (resuming && details.durationMs > 0) {
         val mins = ((details.durationMs - details.resumeMs) / 60000).coerceAtLeast(1)
@@ -190,6 +197,7 @@ fun VeraSeriesPage(
     }
 
     VeraFilmPage(
+        logos = logos,
         stremio = stremio,
         title = title,
         details = details,
@@ -230,7 +238,7 @@ fun VeraSeriesPage(
         seasonsShelf = { seasonPosters ->
             if (seasons.isNotEmpty()) {
                 item(key = "seasonsHeader", contentType = "seasonsHeader") {
-                    val headerPad = Modifier.fillMaxWidth().padding(start = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter, end = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter, top = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.detailSectionTop, bottom = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.detailSectionBottom)
+                    val headerPad = com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraFacts().fillMaxWidth().padding(start = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter, end = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter, top = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.detailSectionTop, bottom = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.detailSectionBottom)
                     // Very large text (the action row's threshold): the hint goes under the heading, so
                     // "5 Seasons + Specials" is not squeezed into a column a word wide.
                     if (androidx.compose.ui.platform.LocalDensity.current.fontScale > DetailActions.SCROLL_FONT_SCALE) {
@@ -246,6 +254,7 @@ fun VeraSeriesPage(
                 item(key = "seasonsRow", contentType = "seasonsRow") {
                     val cardW = veraPosterWidth()
                     LazyRow(
+                        com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraFacts(),
                         contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter),
                         horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap),
                     ) {
@@ -353,7 +362,7 @@ fun VeraSeriesPage(
                     Text("No episodes match this filter.", color = Dx.Muted, modifier = tabMod.padding(Gutter))
                 }
             }
-            items(visible, key = { it.id }, contentType = { "episode" }) { v ->
+            itemsIndexed(visible, key = { i, _ -> visibleKeys[i] }, contentType = { _, _ -> "episode" }) { _, v ->
                 VeraSeriesEpisode(
                     v = v,
                     started = started(v),

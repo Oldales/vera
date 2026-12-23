@@ -25,6 +25,8 @@ class VeraNet private constructor(
     val addons: VeraAddonClient,
     /** Split IMDb series merged into the show they belong to (REV 205) */
     val seriesMerge: VeraSeriesMergeClient,
+    /** Title details as last seen, for a page opened again */
+    internal val metaKeep: VeraMetaKeep? = null,
     private val evictHttpCache: () -> Unit = VeraHttp::evictApiCache,
 ) {
     /** Clears key-bound in-memory caches when API keys change (TMDB, TVDB, MDBList, AI). */
@@ -33,6 +35,7 @@ class VeraNet private constructor(
         tvdb.clearMemory()
         moreLike.clearMemory()
         about.clearMemory()
+        ageLookup.onKeysChanged()
     }
 
     /** Clears all in-memory, Tier-1 disk, and OkHttp API response caches on account switch or sign-out. */
@@ -49,6 +52,7 @@ class VeraNet private constructor(
         addons.clearMemory()
         seriesMerge.clearMemory()
         diskCache?.clear()
+        metaKeep?.clear()
         evictHttpCache()
     }
 
@@ -81,6 +85,7 @@ class VeraNet private constructor(
             tvmazeBaseUrl: String = "https://api.tvmaze.com",
             anilistUrl: String = "https://graphql.anilist.co",
             moreDeadlineMs: Long = 12_000L,
+            metaCache: VeraDiskCache? = null,
             evictHttpCache: () -> Unit = VeraHttp::evictApiCache,
         ): VeraNet {
             val catalog = VeraCatalogClient(
@@ -158,6 +163,7 @@ class VeraNet private constructor(
                 cinemetaBase = cinemetaBaseUrl,
                 clientOverride = clientOverride,
                 userAgent = userAgent,
+                hasTmdbKey = { settings().tmdbKey.isNotBlank() },
             )
             val addons = VeraAddonClient(
                 ageLookup = ageLookup,
@@ -183,6 +189,7 @@ class VeraNet private constructor(
                 ageLookup = ageLookup,
                 addons = addons,
                 seriesMerge = seriesMerge,
+                metaKeep = metaCache?.let(::VeraMetaKeep),
                 evictHttpCache = evictHttpCache,
             )
         }
@@ -199,6 +206,7 @@ class VeraNet private constructor(
                     create(
                         settings = { VeraPluginSettings.read(app) },
                         diskCache = VeraDiskCache(File(app.cacheDir, "vera-tier1")),
+                        metaCache = VeraDiskCache(File(app.cacheDir, "vera-meta"), VeraMetaKeep.ENTRIES),
                         userAgent = VeraAgeLookup.wikidataUserAgent(com.notdxbi.dxbi.tv.BuildConfigVersion.name(app)),
                     ).also { instance = it }
                 }

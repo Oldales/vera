@@ -37,7 +37,9 @@ final class Stremio {
     @ObservationIgnored private var veraLastAccount = ""
     @ObservationIgnored private var veraLastAccountHasId = false
     @ObservationIgnored private var veraSwitchDepth = 0
+    /** A sign-out the page hasn't confirmed yet (AccountWatchSpec.lean, heldSignOut). Kept across restarts */
     @ObservationIgnored private var veraSigningOut = false
+    @ObservationIgnored private var veraSignOutTask: Task<Void, Never>?
     @ObservationIgnored private var veraRefreshGen = 0
     @ObservationIgnored private var searchRequestId = 0
 
@@ -77,6 +79,7 @@ final class Stremio {
 
     init() {
         guest = cache.bool(forKey: "guest")
+        veraSigningOut = cache.bool(forKey: "signingOut")
         otherApp = cache.string(forKey: "otherApp")
         scrubSaved()
         // the last of each, from the launch before (Home caches only when viewer-tagged, REV 90)
@@ -171,6 +174,8 @@ final class Stremio {
 
     private func apply(_ field: String, _ data: JSON?, save: Bool = false) {
         guard let data else { return }
+        // (while a sign-out is on its way, a signed-in account is the one being signed out; no one signed in is its end)
+        if veraSigningOut, field == "ctx", !data.bool("signedIn") { veraSignedOut() }
         if veraSigningOut { return }
         if field != "ctx", veraSwitchDepth > 0 { return }
         if save, ["ctx", "board", "continue_watching_preview"].contains(field) {
@@ -197,8 +202,9 @@ final class Stremio {
                     veraClearAccountState(signingOut: false)
                     needsReload = ready
                 } else if signedIn && !nextKey.isEmpty && prevKey.isEmpty && ready {
-                    // (the viewers from before signing in: App.swift asks who's watching once this account's are here)
-                    viewers = []
+                    // (what a guest searched, watched and set up isn't this account's, and both can have a viewer called
+                    // "main": cleared as between two accounts. App.swift asks who's watching once this one's are here)
+                    veraClearAccountState(signingOut: false)
                     needsReload = true
                 }
             }
@@ -210,6 +216,11 @@ final class Stremio {
                 veraLastAccountHasId = nextHasId || (nextKey == prevKey && prevHasId)
             }
             account = nextAccount
+            if save {
+                // (each account's downloads are its own; one without an id, which Stremio always gives, changes nothing)
+                if !signedIn { Downloads.shared.setAccount("") }
+                else if let id = nextAccount?.accountId, !id.isEmpty { Downloads.shared.setAccount(id) }
+            }
             profileSettings = data.object("settings") ?? [:]
             if needsReload {
                 Task {
@@ -253,6 +264,8 @@ final class Stremio {
         Task {
             // The page itself boots at #/dxbi so its own Home never mounts out of sight; keep parking as a guard.
             await ask("go", ["hash": Self.parked])
+            // (a sign-out still on its way first, so nothing more of that account is loaded)
+            await veraFinishSignOut().value
             // Run Home catalogs and profile extras concurrently instead of serializing extras behind loadHome().
             refreshExtras()
             await loadHome()
@@ -578,6 +591,7 @@ final class Stremio {
 
     /** Signs in; nil when it worked, else what went wrong */
     func signIn(email: String, password: String) async -> String? {
+        guard await veraSignOutSettled() else { return Self.signOutPending }
         let answer: (String, JSON?)? = await withCheckedContinuation { continuation in
             var done = false
             let finish: ((String, JSON?)?) -> Void = { value in
@@ -597,7 +611,6 @@ final class Stremio {
         }
         guard let answer else { return "Stremio didn't answer. Check your connection and try again." }
         if answer.0 == "UserAuthenticated" {
-            veraSigningOut = false
             _ = await dx("phone.veraSignedIn")
             await loadHome()
             refreshExtras()
@@ -612,8 +625,9 @@ final class Stremio {
         couldn't confirm left the last account's viewers on show, and what the guest made went to that account on its
         next sign-in. Returns the problem to show (the page keeps the choice and carries it out once it confirms). */
     func continueAsGuest() async -> String? {
+        guard await veraSignOutSettled() else { return Self.signOutPending }
         let r = await dx("phone.veraContinueAsGuest") as? JSON
-        guard r?.bool("ok") == true else { return "Stremio hasn't finished signing out on this iPhone yet. Try again in a moment." }
+        guard r?.bool("ok") == true else { return Self.signOutPending }
         guest = true
         // (the viewers now are the guest's: App.swift asks who's watching once they're here)
         viewers = []
@@ -621,15 +635,50 @@ final class Stremio {
         return nil
     }
 
+    private static let signOutPending = "Stremio hasn't finished signing out on this iPhone yet. Try again in a moment."
+
     func signOut() {
+        // (saved before anything else: closing the app right after the tap can't lose it)
+        cache.set(true, forKey: "signingOut")
         veraSigningOut = true
         veraClearAccountState(signingOut: true)
+        Downloads.shared.setAccount("")
         guest = false
-        Task {
-            _ = await dx("phone.veraSignOut")
-            await ask("signOut")
-            veraSigningOut = false
+        veraFinishSignOut()
+    }
+
+    /** The page has said no one is signed in: what it still sent of the account meanwhile goes too */
+    private func veraSignedOut() {
+        veraSigningOut = false
+        veraClearAccountState(signingOut: true)
+        cache.removeObject(forKey: "signingOut")
+    }
+
+    /**
+     * Carries a sign-out through, once at a time: asks the page again until it says no one is signed in. One tapped while
+     * the page was still starting never reached it, and the account came back by itself. (No page now: started() goes on)
+     */
+    @discardableResult
+    private func veraFinishSignOut() -> Task<Void, Never> {
+        if let running = veraSignOutTask { return running }
+        let task = Task {
+            while veraSigningOut, ready {
+                _ = await dx("phone.veraSignOut")
+                await ask("signOut")
+                let again = Date().addingTimeInterval(10)
+                while veraSigningOut, ready, Date() < again { try? await Task.sleep(for: .milliseconds(250)) }
+            }
+            veraSignOutTask = nil
         }
+        veraSignOutTask = task
+        return task
+    }
+
+    /** Waits up to 20 s for a sign-out still on its way; false when the page hasn't finished it */
+    private func veraSignOutSettled() async -> Bool {
+        let until = Date().addingTimeInterval(20)
+        while veraSigningOut, Date() < until, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(250)) }
+        return !veraSigningOut
     }
 
     // MARK: - Addons
@@ -659,6 +708,10 @@ final class Stremio {
             return error.localizedDescription
         }
     }
+
+    /** From a stremio:// link: an addon to ask about, and a title to open (App.swift) */
+    var pendingAddon: String?
+    var pendingTitle: TitleRef?
 
     // MARK: - Settings
 
@@ -831,6 +884,8 @@ final class Stremio {
         guard var payload = Json.decode(json) as? JSON else { return }
         // (only Downloads says a video is on the phone: play(download:))
         payload["offline"] = nil
+        // (a video still playing ends first: replaced, it would play on with nothing to stop it)
+        playback?.finish(ended: false)
         // (a kids profile has neither another app nor Downloads: no buttons for them, and none here either; nor before
         // the page has said who's watching)
         let target = viewer?.kids == false ? nextTarget : .player
@@ -955,7 +1010,8 @@ final class Stremio {
                 payload["subtitles"] = subtitles
             }
             // (someone else's turn since it was asked: the checks above were for the viewer before)
-            guard viewer?.id == who || (who == nil && !kidsNow) else { return }
+            guard viewer?.id == who || (who == nil && !kidsNow), Downloads.shared.owns(item) else { return }
+            self.playback?.finish(ended: false)
             let playback = Playback(payload: payload, stremio: self)
             self.playback = playback
             PlayerHost.show(playback, stremio: self)
@@ -987,6 +1043,7 @@ final class Stremio {
         // a download: it keeps its own place (the page didn't hand it over, so there's nothing to tell it)
         if let id = active?.text("offline") {
             Downloads.shared.leftAt(id, ms: position * 1000, ended: ended)
+            if let error { show("That download couldn't be played: \(error)") }
             playback = nil
             PlayerHost.hide()
             return

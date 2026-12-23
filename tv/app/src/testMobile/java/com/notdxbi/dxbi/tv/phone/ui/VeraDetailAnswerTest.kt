@@ -5,10 +5,15 @@ import com.notdxbi.dxbi.tv.phone.ui.detail.DetailAction
 import com.notdxbi.dxbi.tv.phone.ui.detail.DetailActions
 import com.notdxbi.dxbi.tv.phone.ui.detail.DetailAnswer
 import com.notdxbi.dxbi.tv.phone.ui.detail.DetailAnswer.Src
+import com.notdxbi.dxbi.tv.phone.ui.detail.DetailPlayGate
+import com.notdxbi.dxbi.tv.phone.ui.detail.DetailTimeoutRetry
 import com.notdxbi.dxbi.tv.phone.ui.detail.MoreRow
 import com.notdxbi.dxbi.tv.phone.ui.detail.MoreSheetRows
 import com.notdxbi.dxbi.tv.phone.ui.detail.RatingsReveal
+import com.notdxbi.dxbi.tv.phone.ui.detail.runDetailFailedRetry
 import com.notdxbi.dxbi.tv.phone.ui.home.HomeFailure
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -17,6 +22,16 @@ import org.junit.Test
 /** Main quest phase 3: the title page's failure rule (the theorems of vera/proofs/DetailAnswerSpec.lean), its
  *  second button, the four circles, the More sheet's rows and the ratings reveal */
 class VeraDetailAnswerTest {
+    @Test fun aSavedPageWhoseNewerAnswerFailedIsAskedForAgain() {
+        for (own in DetailAnswer.Src.values()) {
+            assertTrue(DetailAnswer.asks(same = true, stale = true, own = own))
+            assertTrue(DetailAnswer.asks(same = false, stale = false, own = own))
+            assertEquals(own != DetailAnswer.Src.Ready, DetailAnswer.asks(same = true, stale = false, own = own))
+            // (and it stays up meanwhile)
+            for (b in listOf(true, false)) assertFalse(DetailAnswer.failLayout(own, DetailAnswer.Src.Ready, retrying = true, fresh = b, waited = !b))
+        }
+    }
+
     private val srcs = Src.values().toList()
     private val bools = listOf(false, true)
 
@@ -179,5 +194,60 @@ class VeraDetailAnswerTest {
         assertFalse(RatingsReveal.revealed(aboutAnswered = false, scoresAnswered = true, elapsedMs = 799))
         assertTrue(RatingsReveal.revealed(aboutAnswered = true, scoresAnswered = true, elapsedMs = 0))
         assertTrue(RatingsReveal.revealed(aboutAnswered = false, scoresAnswered = false, elapsedMs = 800))
+    }
+
+    @Test fun detailPlayGateClaimsActiveCoverOnceAndRejectsSupersededCovers() {
+        val gate = DetailPlayGate()
+        assertFalse(gate.claim(1))
+        gate.begin(1)
+        assertTrue(gate.claim(1))
+        // Duplicate trigger for the same cover cannot start a second playback.
+        assertFalse(gate.claim(1))
+        // Retry allocates a new cover; late answers for cover 1 are rejected, cover 2 plays once.
+        gate.begin(2)
+        assertFalse(gate.claim(1))
+        assertTrue(gate.claim(2))
+        assertFalse(gate.claim(2))
+        gate.cancel()
+        assertFalse(gate.claim(2))
+    }
+
+    @Test fun detailTimeoutRetryUsesLatestBindingAndStopsAfterClear() {
+        val retry = DetailTimeoutRetry()
+        val seen = mutableListOf<String>()
+        retry.bind { v, fs -> seen += "old:$v:$fs" }
+        retry.bind { v, fs -> seen += "new:$v:$fs" }
+        retry.trigger("ep1", true)
+        assertEquals(listOf("new:ep1:true"), seen)
+        retry.clear()
+        retry.trigger("ep1", false)
+        assertEquals(listOf("new:ep1:true"), seen)
+    }
+
+    @Test fun failedRetryClearsLeavingEvenWhenFadeIsCancelled() = runBlocking {
+        var leaving = false
+        var retried = 0
+        try {
+            runDetailFailedRetry(
+                setLeaving = { leaving = it },
+                fadeOut = {
+                    assertTrue(leaving)
+                    throw CancellationException("snapTo interrupted fade")
+                },
+                onRetry = { retried++ },
+            )
+        } catch (_: CancellationException) {
+            // Expected when LaunchedEffect(failHeld) calls fade.snapTo(0f) mid-fade.
+        }
+        assertFalse("leaving must reset on cancellation", leaving)
+        assertEquals(0, retried)
+
+        runDetailFailedRetry(
+            setLeaving = { leaving = it },
+            fadeOut = { assertTrue(leaving) },
+            onRetry = { retried++ },
+        )
+        assertFalse(leaving)
+        assertEquals(1, retried)
     }
 }

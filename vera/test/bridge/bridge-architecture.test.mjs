@@ -23,7 +23,6 @@ import { createHostAdapter, createPendingChannel } from "../../bridge/host.js";
 import { createPluginHost } from "../../bridge/plugin-loader.js";
 import { createTvShell } from "../../bridge/tv-shell.js";
 import { createEngineViews, epNum, normalizeCatalogExtra, projectAddonsSnapshot, veraPlace, veraProgress, veraResume, veraText } from "../../bridge/views.js";
-import { createPlatformBridge } from "../../core/platform.js";
 import { SHARED_SETTINGS, SHARED_SETTINGS_JSON } from "../../core/settings-shared.js";
 import { partyRules } from "../../party/rules.js";
 import { androidRoot, iosRoot, repoRoot } from "../repo.mjs";
@@ -378,17 +377,6 @@ describe("Cross-platform Bridge Contract & Extracted Core/Party ES Modules", () 
     assert.equal(partyRules.followPlan({ host: false, followOn: true, here: "a", playerOpen: true, target: "b" }), "hold");
     assert.equal(partyRules.ownRate(1.100000023841858), true);
     assert.equal(partyRules.ownRate(1), false);
-
-    // Platform seam prefers __veraBridge when present and falls back cleanly
-    const p = createPlatformBridge({
-      __veraBridge: {
-        tv: { phone: true, utcOffset: () => -240 },
-        engine: { veraSynced: (ks) => ks },
-        resumeSync: async () => ({ ok: true, skipped: null, dispatched: [], failed: [] }),
-      },
-    });
-    assert.equal(p.isPhone(), true);
-    assert.equal(p.utcOffset(), -240);
   });
 });
 

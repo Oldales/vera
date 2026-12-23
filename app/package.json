@@ -1,6 +1,6 @@
 {
 	"name": "dxbi",
-	"version": "2.38.626",
+	"version": "2.38.629",
 	"description": "Vera: a fast, clean Stremio client for your own addons.",
 	"main": "./dist/main.js",
 	"scripts": {

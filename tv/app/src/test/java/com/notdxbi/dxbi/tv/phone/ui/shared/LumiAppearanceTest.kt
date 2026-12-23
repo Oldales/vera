@@ -110,6 +110,7 @@ class LumiAppearanceTest {
     fun wickLayerAndFittedCrownFollowSheetTen() {
         assertEquals(setOf("beret", "nightcap"), LumiCatalog.ACCESSORIES.filter { it.wickInFront }.map { it.id }.toSet())
         val bare = LumiSpiralChoreo()
+        val caught = LumiCatch()
         val a = LumiSpiralChoreo.Pose()
         val b = LumiSpiralChoreo.Pose()
         for (id in listOf("acorn", "sailor")) {
@@ -121,7 +122,9 @@ class LumiAppearanceTest {
                 bare.pose(t, a)
                 fitted.pose(t, b)
                 val scale = Math.pow(a.sy.toDouble(), -k).toFloat()
-                val lift = (hat.fittedCrownLift + height * (scale - 1f)) * a.sy
+                // The tuft bends under the star. The hat over it does not.
+                caught.sample((t - LumiSpiralChoreo.HOME) / 1000f, LumiBodySize.DEFAULT)
+                val lift = (hat.fittedCrownLift + height * (scale - 1f) + caught.wick) * a.sy
                 val angle = Math.toRadians(a.leanDeg.toDouble())
                 assertEquals(a.starX + lift * kotlin.math.sin(angle).toFloat(), b.starX, 0.001f)
                 assertEquals(a.starY - lift * kotlin.math.cos(angle).toFloat(), b.starY, 0.001f)

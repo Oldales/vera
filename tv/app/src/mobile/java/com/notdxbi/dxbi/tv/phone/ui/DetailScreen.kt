@@ -102,6 +102,9 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
  * arrive. With dx.bi's Just press Play on, Play starts dx.bi's pick straight away; otherwise (or to
  * choose) the streams come up with that pick on top. Held sideways on a big enough screen, the
  * details sit on the left and the episodes (or a film's streams) on the right.
+ *
+ * Keep it small: at 250 and 276 registers R8 (8.13.19) wrote it in a way Android refuses to load (VerifyError), and
+ * every title page closed the app. New state or effects go in a function of their own; AGENTS.md has the check.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,10 +119,12 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     val episodic = type == "series" || type == "other"
     // (the name and logo the tapped poster showed stay once the title loads: swapping them for the loaded
     // title's flashed another name or logo, and the new logo was picked again)
-    val title = remember(details?.title, preview, id, type) { veraKeepPreview(details?.title, preview?.takeIf { it.id == id }) ?: Title(id, type, "") }
+    val shown = com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraSeen(details, id, kids = stremio.viewer.collectAsState().value?.kids != false)
+    val title = remember(shown?.title, preview, id, type) { veraKeepPreview(shown?.title, preview?.takeIf { it.id == id }) ?: Title(id, type, "") }
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val wide = config.screenWidthDp > config.screenHeightDp && config.screenWidthDp >= 600
+    val logos = remember(type, id) { com.notdxbi.dxbi.tv.phone.ui.detail.VeraPageLogos(preview?.takeIf { it.id == id }?.logo) }
     var sheet by rememberSaveable { mutableStateOf(false) }
     // sideways: whether the right side shows the streams (a film always does)
     var paneStreams by rememberSaveable { mutableStateOf(false) }
@@ -135,7 +140,8 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     var resumeLookup by remember(type, id) { mutableStateOf(false) }
     // (M5: the system's Back while Play looks up its saved route calls the lookup off before the page goes, so its late
     // answer can't put up the cover or start the player behind the screen Back went to)
-    androidx.activity.compose.BackHandler(enabled = resumeLookup) {
+    // (a page that flies has every Back come to [onBack], which does the same: VeraTitlePage.kt)
+    androidx.activity.compose.BackHandler(enabled = resumeLookup && com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraTitlePage.current == null) {
         stremio.cancelDetailResume()
         onBack()
     }
@@ -153,7 +159,10 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     // again, finished by now, with every addon asked again: veraActiveResumeId)
     var resumeConsumed by rememberSaveable(type, id, resumeVideoId) { mutableStateOf(false) }
     val activeResumeId = remember(type, id, resumeVideoId) { com.notdxbi.dxbi.tv.phone.veraActiveResumeId(resumeVideoId, resumeConsumed) }
-    LaunchedEffect(type, id, activeResumeId) {
+    // (under a title page being pulled down, this one is only looked at: the model still holds the page on top)
+    val onTop = com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraPageOnTop.current
+    LaunchedEffect(type, id, activeResumeId, onTop) {
+        if (!onTop) return@LaunchedEffect
         if (activeResumeId != null) {
             resumeConsumed = true
             stremio.open(type, id, activeResumeId, refreshStreams = true)
@@ -161,35 +170,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
             stremio.open(type, id)
         }
     }
-    val veraDwellName by androidx.compose.runtime.rememberUpdatedState(title.name)
-    val veraLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    androidx.compose.runtime.DisposableEffect(type, id, play, veraLifecycle) {
-        if (play || (type != "movie" && type != "series") || !id.startsWith("tt")) {
-            onDispose { }
-        } else {
-            val viewerId = stremio.viewer.value?.id
-            var foregroundMs = 0L
-            var resumedAt = if (veraLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) android.os.SystemClock.elapsedRealtime() else 0L
-            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                when (event) {
-                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> if (resumedAt == 0L) resumedAt = android.os.SystemClock.elapsedRealtime()
-                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE, androidx.lifecycle.Lifecycle.Event.ON_STOP -> if (resumedAt > 0L) {
-                        foregroundMs += android.os.SystemClock.elapsedRealtime() - resumedAt
-                        resumedAt = 0L
-                    }
-                    else -> {}
-                }
-            }
-            veraLifecycle.addObserver(observer)
-            onDispose {
-                veraLifecycle.removeObserver(observer)
-                if (resumedAt > 0L) foregroundMs += android.os.SystemClock.elapsedRealtime() - resumedAt
-                if (viewerId != null && foregroundMs >= 400L) {
-                    stremio.veraNoteDwell(viewerId, type, id, veraDwellName, foregroundMs)
-                }
-            }
-        }
-    }
+    VeraNoteDwell(stremio, type, id, title.name, play)
     // scores and reviews (with the TMDB and MDBList keys from Vera settings), fetched alongside
     var reviews by remember(type, id) { mutableStateOf<Reviews?>(null) }
     // (MDBList's scores, in before the rest of the reviews: the ratings row doesn't wait for Wikipedia)
@@ -242,30 +223,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         askedAt++
         stremio.retryDetails(type, id, details?.videoId ?: activeResumeId)
     }
-    val retryNow by androidx.compose.runtime.rememberUpdatedState(@androidx.compose.runtime.DontMemoize { retryDetails() })
-    val detailsViewerId = stremio.viewer.collectAsState().value?.id
-    androidx.compose.runtime.DisposableEffect(detailsFailed, type, id, detailsViewerId) {
-        val cm = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java)
-        val online = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-            ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        if (!detailsFailed || cm == null || online) return@DisposableEffect onDispose {}
-        val main = android.os.Handler(android.os.Looper.getMainLooper())
-        val disposed = java.util.concurrent.atomic.AtomicBoolean(false)
-        val fired = java.util.concurrent.atomic.AtomicBoolean(false)
-        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
-                if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) && fired.compareAndSet(false, true)) {
-                    main.post { if (!disposed.get() && stremio.viewer.value?.id == detailsViewerId) retryNow() }
-                }
-            }
-        }
-        val registered = runCatching { cm.registerDefaultNetworkCallback(callback) }.isSuccess
-        onDispose {
-            disposed.set(true)
-            main.removeCallbacksAndMessages(null)
-            if (registered) runCatching { cm.unregisterNetworkCallback(callback) }
-        }
-    }
+    VeraRetryOnline(stremio, detailsFailed, type, id, onRetry = @androidx.compose.runtime.DontMemoize { retryDetails() })
     // the failure's second button: a saved copy of this title plays (a kids profile, whose rating can't be checked
     // with the details missing, gets Downloads instead); otherwise it opens Downloads
     val savedHere = remember(saved, id) { saved.filter { it.metaId == id && it.done } }
@@ -295,6 +253,10 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     var choicesFromStart by remember(type, id, details?.videoId) { mutableStateOf<Boolean?>(null) }
     var choicesResuming by remember(type, id, details?.videoId) { mutableStateOf(false) }
     var streamRevision by remember(type, id) { mutableStateOf(0) }
+    // Vera: connecting to a TV (or leaving it) picks again: the pick depends on the sound the TV plays. A list picked
+    // for the other isn't used meanwhile, and a download is always the phone's.
+    val casting = rememberCasting() && !downloadMode
+    var choicesCasting by remember(type, id) { mutableStateOf(casting) }
     val hideWrong: suspend (StreamOption) -> Boolean = { option ->
         val saved = stremio.veraWrongVideo(veraViewer?.id, option)
         if (saved) {
@@ -305,16 +267,18 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         saved
     }
     // dx.bi's reading of them, again as more addons answer
-    LaunchedEffect(details, isDirect, waitingFromStart, waitingResuming, streamRevision) {
+    LaunchedEffect(details, isDirect, waitingFromStart, waitingResuming, streamRevision, casting) {
         val d = details ?: return@LaunchedEffect
         if (d.videoId == null) return@LaunchedEffect
-        val detailsChanged = d !== lastFetchedDetails
+        val detailsChanged = d !== lastFetchedDetails || casting != choicesCasting
         if (!detailsChanged && !isDirect) return@LaunchedEffect
-        lastFetchedDetails = d
         val fromStart = waitingFromStart
         val resuming = waitingResuming
-        val fetched = stremio.streams(immediate = isDirect, fromStart = fromStart, resuming = resuming)
+        val fetched = stremio.streams(immediate = isDirect, fromStart = fromStart, resuming = resuming, casting = casting)
+        // (only once answered: one called off by a TV connecting is asked again)
+        lastFetchedDetails = d
         choices = fetched
+        choicesCasting = casting
         choicesFromStart = if (fetched != null && fetched.videoId == d.videoId) fromStart else null
         choicesResuming = fetched != null && fetched.videoId == d.videoId && resuming
     }
@@ -328,7 +292,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         if (d.videoId != null) veraSeasonFor = d.videoId
         if (follow) d.videos.firstOrNull { it.id == d.videoId }?.season?.let { season = it }
     }
-    val current = choices?.takeIf { details?.videoId != null && it.videoId == details.videoId }
+    val current = choices?.takeIf { details?.videoId != null && it.videoId == details.videoId && choicesCasting == casting }
     // (series merge, REV 205: an episode of a merged show with no streams under the show's own id is asked again, once
     // per opening of that episode, with the split series' own episode id; Stremio.openSplitStreams does nothing for
     // episodes no split covers, or when that retry is already the one on screen)
@@ -359,7 +323,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     val notifications = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
 
     fun play(option: StreamOption, target0: PlayTarget = PlayTarget.Player, veraManual: Boolean = false, fromStart: Boolean = false, veraEarly: Boolean = false) {
-        if (veraViewer == null || (details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") != "no") return // (Vera: fail-closed until viewer & kids verdict confirmed)
+        if (!isCurrent() || veraViewer == null || (details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") != "no") return // (Vera: fail-closed until viewer & kids verdict confirmed)
         // (Vera: the list's "Play the best stream" row, or the same stream tapped, is Vera's own pick: its
         // link checked, a spare kept, not saved as the series' choice)
         @Suppress("NAME_SHADOWING") val veraManual = veraManual && option.index != current?.pick
@@ -379,9 +343,10 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
 
     val failedDirectResumeIds = remember(type, id, resumeVideoId) { setOfNotNull(resumeVideoId) }
     var pendingDirectFallback by remember(type, id) { mutableStateOf<String?>(null) }
+    val timeoutRetry = remember(type, id) { com.notdxbi.dxbi.tv.phone.ui.detail.DetailTimeoutRetry() }
 
     fun start(videoId: String?, fromStart: Boolean = false, allowDirect: Boolean = true) {
-        if (resumeLookup) return
+        if (resumeLookup || !isCurrent()) return // (nothing starts once the page is leaving)
         // (Vera: only a kids profile's unconfirmed rating holds a download; streams also wait for the profile)
         if ((details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") != "no") return
         if (veraViewer?.kids == true && details?.vera == null) return
@@ -437,7 +402,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                 instant = VeraStarting.isCurrent(resumeToken),
                 titleName = title.name.ifBlank { null },
                 backdropUrl = title.background ?: title.poster,
-                onRetry = { start(videoId, fromStart = fromStart, allowDirect = false) },
+                onRetry = { timeoutRetry.trigger(videoId, fromStart) },
             )
         }
     }
@@ -471,48 +436,36 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         if (resolved != null) waitingFor = resolved
     }
 
-    // Just press Play: dx.bi's pick plays as soon as it's sure (the stream chosen last time at once,
-    // anything else once every addon has answered, or after 4 seconds: Vera)
-    var veraLate by remember { mutableStateOf(false) }
-    LaunchedEffect(waitingFor, current, veraLate, choicesFromStart, waitingFromStart) {
-        val c = current ?: return@LaunchedEffect
-        if (!waitingMatches(c) || !c.justPlay || choicesFromStart != waitingFromStart) return@LaunchedEffect
-        if (!VeraStarting.isCurrent(waitingCover)) return@LaunchedEffect
-        val pick = c.picked ?: return@LaunchedEffect
-        // (REV 143: started early only when the answer's early start, not last time's stream or the 4 s wait, is why)
-        if (c.sameAsLastTime || c.settled || veraLate) play(pick, fromStart = waitingFromStart, veraEarly = c.early && !c.sameAsLastTime && !veraLate)
-    }
-    val veraCurrent by androidx.compose.runtime.rememberUpdatedState(current)
-    val veraChoicesFromStart by androidx.compose.runtime.rememberUpdatedState(choicesFromStart)
-    LaunchedEffect(waitingFor, waitingFromStart) {
-        veraLate = false
-        if (waitingFor == null) return@LaunchedEffect
-        delay(4000)
-        veraLate = true
-        val c = veraCurrent
-        if (c != null && c.justPlay && waitingMatches(c) && veraChoicesFromStart == waitingFromStart &&
-            VeraStarting.isCurrent(waitingCover)) c.picked?.let { play(it, fromStart = waitingFromStart) }
-    }
-
-    // Vera: the screen between Play and the player goes when the viewer is to pick (Just press Play
-    // off) or there's nothing to pick; Back there stops waiting for the pick
-    LaunchedEffect(waitingFor, current?.justPlay, current?.settled, current?.picked, choicesFromStart, waitingFromStart) {
-        val c = current ?: return@LaunchedEffect
-        if (waitingFor != null && waitingMatches(c) && choicesFromStart == waitingFromStart && (!c.justPlay || (c.settled && c.picked == null)) && VeraStarting.isCurrent(waitingCover)) {
-            com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.end()
-            if (!wide) sheet = true
-        }
-    }
-    val veraCancels by com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.cancels.collectAsState()
-    val veraCancelsAtOpen = remember { veraCancels }
-    LaunchedEffect(veraCancels) {
-        if (veraCancels != veraCancelsAtOpen) {
+    com.notdxbi.dxbi.tv.phone.ui.detail.DetailWaitingEffects(
+        waitingFor = waitingFor,
+        waitingCover = waitingCover,
+        waitingFromStart = waitingFromStart,
+        current = current,
+        choicesFromStart = choicesFromStart,
+        wide = wide,
+        allowed = veraViewer != null && (details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") == "no",
+        waitingMatches = @androidx.compose.runtime.DontMemoize { waitingMatches(it) },
+        onPlay = @androidx.compose.runtime.DontMemoize { option, fromStart, early -> play(option, fromStart = fromStart, veraEarly = early) },
+        onOpenSheet = { sheet = true },
+        onCancelled = {
             waitingFor = null
+            waitingCover = 0
             waitingFromStart = false
             waitingResuming = false
             sheet = false
-        }
-    }
+        },
+        retry = timeoutRetry,
+        onTimeoutRetry = @androidx.compose.runtime.DontMemoize { videoId, fromStart ->
+            choices = null
+            lastFetchedDetails = null
+            choicesFromStart = null
+            choicesResuming = false
+            streamRevision++
+            // (a film's own video isn't known yet: null, so the core works it out as it did the first time)
+            stremio.retryStreams(type, id, videoId ?: details?.videoId)
+            start(videoId, fromStart = fromStart, allowDirect = false)
+        },
+    )
     // Vera: Restart is for the pick it was pressed for: with the list closed and nothing waiting (Back on the
     // sheet, the side list closed, Starting called off), the next stream picked resumes again
     LaunchedEffect(waitingFor, sheet, paneStreams) {
@@ -577,6 +530,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     // cast buttons (they floated over the episodes before)
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     var activeListState by remember(listState) { mutableStateOf(listState) }
+    com.notdxbi.dxbi.tv.phone.ui.shared.VeraTitlePageList(activeListState)
     val veraBarClearPx = with(androidx.compose.ui.platform.LocalDensity.current) { WindowInsets.safeDrawing.getTop(this) + 185.dp.toPx() }
     val pastHeader by remember(veraBarClearPx) { androidx.compose.runtime.derivedStateOf { activeListState.firstVisibleItemIndex > 0 || activeListState.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.offset + it.size <= veraBarClearPx } == true } }
     // (under reduced motion the bar comes and goes at once)
@@ -588,133 +542,58 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     )
 
     Box(Modifier.fillMaxSize().then(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground())) {
-        if (!wide && !episodic) {
-            // Vera: a film's page upright (VeraFilmPage.kt)
-            VeraFilmPage(
-                stremio, title, details, scores, listState,
-                VeraFilmDownload(savedOf(id), downloader.busy) { downloadVideos(listOf(id), "Film") },
-                reviewsOpen, onReviews = { reviewsOpen = !reviewsOpen }, onPlay = { start(null) },
-                onRestart = { start(null, fromStart = true) },
-                onStreams = { downloadMode = false; waitingFor = null; sheet = true }, onSearch = onSearch, onOpenSearchGrid = onOpenSearchGrid, onOpen = onOpen,
-                playBusy = resumeLookup,
-                failed = detailsFailed, failHeld = retryHeld, onRetryDetails = { retryDetails() }, failSecond = failSecond, onFailSecond = { onFailSecond() }, scoresAnswered = scoresAnswered,
-                streamState = movieStreamState,
-                onReleaseBadge = { movieReleaseBadge = it },
-            ) {
-                val r = reviews
-                when {
-                    r == null -> Text("Gathering reviews…", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Gutter, VeraSpace.lg))
-                    r.critics.isEmpty() && r.audience.isEmpty() && r.audienceProblem == null && r.problem == null ->
-                        Text("No reviews found for this one yet." + if ("tmdb" in r.missing) " A TMDB key in Vera settings adds audience reviews." else "",
-                            color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Gutter, VeraSpace.lg))
-                    else -> ReviewsSection(r)
+        // (one call for upright and sideways, each a page of its own: turning the phone starts it afresh, as two calls did)
+        androidx.compose.runtime.key(wide) {
+            val streamsPane: (@Composable () -> Unit)? = if (!wide) null else {
+                {
+                    StreamPicker(pickerChoices, if (episodic) episodeLine else "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = if (!episodic) movieReleaseBadge else null, onWrongVideo = hideWrong, casting = casting)
                 }
             }
-        } else if (!wide) {
-            VeraSeriesPage(
-                stremio, title, details, scores, listState,
-                details?.let { nextVideo(it) }, season, { season = it; veraSeasonTapped = true }, ::savedOf, downloader.busy, ::downloadVideos,
-                openSeason = openSeason,
-                reviewsOpen, { reviewsOpen = !reviewsOpen }, { start(it) }, { start(it, fromStart = true) },
-                onStreams = {
-                    details?.let { nextVideo(it) }?.let { v -> if (details?.videoId != v.id) stremio.open(type, id, v.id) }
-                    downloadMode = false; waitingFor = null; sheet = true
-                }, onEpisodeStreams = { vid ->
-                    if (details?.videoId != vid) stremio.open(type, id, vid)
-                    downloadMode = false; waitingFor = null; sheet = true
-                }, onSearch = onSearch, onOpenSearchGrid = onOpenSearchGrid, onOpen = onOpen,
-                playBusy = resumeLookup,
-                failed = detailsFailed, failHeld = retryHeld, onRetryDetails = { retryDetails() }, failSecond = failSecond, onFailSecond = { onFailSecond() }, scoresAnswered = scoresAnswered,
-                onActiveListState = { activeListState = it },
-            ) {
-                val r = reviews
-                when {
-                    r == null -> Text("Gathering reviews…", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Gutter, VeraSpace.lg))
-                    r.critics.isEmpty() && r.audience.isEmpty() && r.audienceProblem == null && r.problem == null ->
-                        Text("No reviews found for this one yet." + if ("tmdb" in r.missing) " A TMDB key in Vera settings adds audience reviews." else "",
-                            color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Gutter, VeraSpace.lg))
-                    else -> ReviewsSection(r)
-                }
-            }
-        } else {
             if (!episodic) {
+                // Vera: a film's page (VeraFilmPage.kt)
                 VeraFilmPage(
-                    stremio, title, details, scores, listState,
+                    logos, stremio, title, shown, scores, listState,
                     VeraFilmDownload(savedOf(id), downloader.busy) { downloadVideos(listOf(id), "Film") },
                     reviewsOpen, onReviews = { reviewsOpen = !reviewsOpen }, onPlay = { start(null) },
                     onRestart = { start(null, fromStart = true) },
-                    onStreams = { downloadMode = false; waitingFor = null; paneStreams = true }, onSearch = onSearch, onOpenSearchGrid = onOpenSearchGrid, onOpen = onOpen,
-                    wide = true, paneStreams = paneStreams,
+                    onStreams = { downloadMode = false; waitingFor = null; if (wide) paneStreams = true else sheet = true },
+                    onSearch = onSearch, onOpenSearchGrid = onOpenSearchGrid, onOpen = onOpen,
+                    wide = wide, paneStreams = paneStreams,
                     onCloseStreams = { paneStreams = false; waitingFor = null; downloadMode = false },
                     playBusy = resumeLookup,
                     failed = detailsFailed, failHeld = retryHeld, onRetryDetails = { retryDetails() }, failSecond = failSecond, onFailSecond = { onFailSecond() }, scoresAnswered = scoresAnswered,
                     streamState = movieStreamState,
                     onReleaseBadge = { movieReleaseBadge = it },
-                    streamsPane = {
-                        StreamPicker(pickerChoices, "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = movieReleaseBadge, onWrongVideo = hideWrong)
-                    },
+                    streamsPane = streamsPane,
                 ) {
-                    val r = reviews
-                    when {
-                        r == null -> Text("Gathering reviews…", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Gutter, VeraSpace.lg))
-                        r.critics.isEmpty() && r.audience.isEmpty() && r.audienceProblem == null && r.problem == null ->
-                            Text("No reviews found for this one yet." + if ("tmdb" in r.missing) " A TMDB key in Vera settings adds audience reviews." else "",
-                                color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Gutter, VeraSpace.lg))
-                        else -> ReviewsSection(r)
-                    }
+                    VeraReviews(reviews)
                 }
             } else {
                 VeraSeriesPage(
-                    stremio, title, details, scores, listState,
-                    details?.let { nextVideo(it) }, season, { season = it; veraSeasonTapped = true }, ::savedOf, downloader.busy, ::downloadVideos,
+                    logos, stremio, title, shown, scores, listState,
+                    details?.let { nextVideo(it) }, season, { season = it; veraSeasonTapped = true }, @androidx.compose.runtime.DontMemoize { savedOf(it) }, downloader.busy, @androidx.compose.runtime.DontMemoize { ids, detail -> downloadVideos(ids, detail) },
                     openSeason = openSeason,
                     reviewsOpen, { reviewsOpen = !reviewsOpen }, { start(it) }, { start(it, fromStart = true) },
                     onStreams = {
                         details?.let { nextVideo(it) }?.let { v -> if (details?.videoId != v.id) stremio.open(type, id, v.id) }
-                        downloadMode = false; waitingFor = null; paneStreams = true
+                        downloadMode = false; waitingFor = null; if (wide) paneStreams = true else sheet = true
                     }, onEpisodeStreams = { vid ->
                         if (details?.videoId != vid) stremio.open(type, id, vid)
-                        downloadMode = false; waitingFor = null; paneStreams = true
+                        downloadMode = false; waitingFor = null; if (wide) paneStreams = true else sheet = true
                     }, onSearch = onSearch, onOpenSearchGrid = onOpenSearchGrid, onOpen = onOpen,
-                    wide = true, paneStreams = paneStreams,
+                    wide = wide, paneStreams = paneStreams,
                     onCloseStreams = { paneStreams = false; waitingFor = null; downloadMode = false },
                     playBusy = resumeLookup,
                     failed = detailsFailed, failHeld = retryHeld, onRetryDetails = { retryDetails() }, failSecond = failSecond, onFailSecond = { onFailSecond() }, scoresAnswered = scoresAnswered,
-                    streamsPane = {
-                        StreamPicker(pickerChoices, episodeLine, if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, onWrongVideo = hideWrong)
-                    },
+                    onActiveListState = { activeListState = it },
+                    streamsPane = streamsPane,
                 ) {
-                    val r = reviews
-                    when {
-                        r == null -> Text("Gathering reviews…", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Gutter, VeraSpace.lg))
-                        r.critics.isEmpty() && r.audience.isEmpty() && r.audienceProblem == null && r.problem == null ->
-                            Text("No reviews found for this one yet." + if ("tmdb" in r.missing) " A TMDB key in Vera settings adds audience reviews." else "",
-                                color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Gutter, VeraSpace.lg))
-                        else -> ReviewsSection(r)
-                    }
+                    VeraReviews(reviews)
                 }
             }
         }
 
-        // (TalkBack: the bar is drawn over the page but read first, Back before the title's details, not after Try again)
-        Row(
-            Modifier.semantics { isTraversalGroup = true; traversalIndex = -1f }.fillMaxWidth().then(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground(barAlpha)).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(start = 0.dp, end = VeraSpace.sm, top = VeraSpace.sm, bottom = VeraSpace.sm), // (Back: ScreenTitle's place)
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // (the circle inside the button: around it, the button's 48 dp of touch draws it bigger than Cast's and off its place)
-            IconButton(onClick = onBack, modifier = Modifier.veraPress(0.92f)) {
-                Box(Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.5f * (1f - barAlpha))), contentAlignment = Alignment.Center) {
-                    Icon(VeraUiIcons.ArrowBack, contentDescription = "Back", tint = Color.White)
-                }
-            }
-            Text(
-                title.name, color = Dx.Text.copy(alpha = barAlpha), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                // (until the bar fills in, its title is invisible and the page's own title says it: not read twice)
-                modifier = Modifier.weight(1f).padding(horizontal = VeraSpace.sm).then(if (barAlpha < 0.5f) Modifier.clearAndSetSemantics {} else Modifier),
-            )
-            // (a 40 dp circle drawn in the button's own 48 dp: the whole 48 takes the tap; UX audit #10)
-            if (!wide) CastButton(Modifier.drawBehind { drawCircle(Color.Black.copy(alpha = 0.5f * (1f - barAlpha)), radius = 20.dp.toPx()) })
-        }
+        VeraDetailBar(title.name, { barAlpha }, wide, onBack)
     }
 
     if (sheet && !wide) {
@@ -730,10 +609,113 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                 downloading = downloadMode,
                 releaseBadge = if (!episodic) movieReleaseBadge else null,
                 onWrongVideo = hideWrong,
+                casting = casting,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp),
                 bottom = 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
             )
         }
+    }
+}
+
+/** Notes how long the viewer stayed on this title's page (not one opened to play at once) */
+@Composable
+private fun VeraNoteDwell(stremio: Stremio, type: String, id: String, name: String, play: Boolean) {
+    val veraDwellName by androidx.compose.runtime.rememberUpdatedState(name)
+    val veraLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(type, id, play, veraLifecycle) {
+        if (play || (type != "movie" && type != "series") || !id.startsWith("tt")) {
+            onDispose { }
+        } else {
+            val viewerId = stremio.viewer.value?.id
+            var foregroundMs = 0L
+            var resumedAt = if (veraLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) android.os.SystemClock.elapsedRealtime() else 0L
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                when (event) {
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> if (resumedAt == 0L) resumedAt = android.os.SystemClock.elapsedRealtime()
+                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE, androidx.lifecycle.Lifecycle.Event.ON_STOP -> if (resumedAt > 0L) {
+                        foregroundMs += android.os.SystemClock.elapsedRealtime() - resumedAt
+                        resumedAt = 0L
+                    }
+                    else -> {}
+                }
+            }
+            veraLifecycle.addObserver(observer)
+            onDispose {
+                veraLifecycle.removeObserver(observer)
+                if (resumedAt > 0L) foregroundMs += android.os.SystemClock.elapsedRealtime() - resumedAt
+                if (viewerId != null && foregroundMs >= 400L) {
+                    stremio.veraNoteDwell(viewerId, type, id, veraDwellName, foregroundMs)
+                }
+            }
+        }
+    }
+}
+
+/** Details that couldn't be fetched while offline (also with a saved page up): [onRetry] once, when the network comes back */
+@Composable
+private fun VeraRetryOnline(stremio: Stremio, failed: Boolean, type: String, id: String, onRetry: () -> Unit) {
+    val context = LocalContext.current
+    val retryNow by androidx.compose.runtime.rememberUpdatedState(onRetry)
+    val detailsViewerId = stremio.viewer.collectAsState().value?.id
+    val again = stremio.veraStale.collectAsState().value == type to id || failed
+    androidx.compose.runtime.DisposableEffect(again, type, id, detailsViewerId) {
+        val cm = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java)
+        val online = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        if (!again || cm == null || online) return@DisposableEffect onDispose {}
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val disposed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val fired = java.util.concurrent.atomic.AtomicBoolean(false)
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) && fired.compareAndSet(false, true)) {
+                    main.post { if (!disposed.get() && stremio.viewer.value?.id == detailsViewerId) retryNow() }
+                }
+            }
+        }
+        val registered = runCatching { cm.registerDefaultNetworkCallback(callback) }.isSuccess
+        onDispose {
+            disposed.set(true)
+            main.removeCallbacksAndMessages(null)
+            if (registered) runCatching { cm.unregisterNetworkCallback(callback) }
+        }
+    }
+}
+
+/** The bar over the page: Back and Cast on their own, then the title too once the picture has scrolled away ([alpha]) */
+@Composable
+private fun VeraDetailBar(name: String, alpha: () -> Float, wide: Boolean, onBack: () -> Unit) {
+    val barAlpha = alpha()
+    // (TalkBack: the bar is drawn over the page but read first, Back before the title's details, not after Try again)
+    Row(
+        com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraFacts(rises = false).semantics { isTraversalGroup = true; traversalIndex = -1f }.fillMaxWidth().then(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground(barAlpha)).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(start = 0.dp, end = VeraSpace.sm, top = VeraSpace.sm, bottom = VeraSpace.sm), // (Back: ScreenTitle's place)
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // (the circle inside the button: around it, the button's 48 dp of touch draws it bigger than Cast's and off its place)
+        IconButton(onClick = onBack, modifier = Modifier.veraPress(0.92f)) {
+            Box(Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.5f * (1f - barAlpha))), contentAlignment = Alignment.Center) {
+                Icon(VeraUiIcons.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+        }
+        Text(
+            name, color = Dx.Text.copy(alpha = barAlpha), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            // (until the bar fills in, its title is invisible and the page's own title says it: not read twice)
+            modifier = Modifier.weight(1f).padding(horizontal = VeraSpace.sm).then(if (barAlpha < 0.5f) Modifier.clearAndSetSemantics {} else Modifier),
+        )
+        // (a 40 dp circle drawn in the button's own 48 dp: the whole 48 takes the tap; UX audit #10)
+        if (!wide) CastButton(Modifier.drawBehind { drawCircle(Color.Black.copy(alpha = 0.5f * (1f - barAlpha)), radius = 20.dp.toPx()) })
+    }
+}
+
+/** What the page's Reviews opens to */
+@Composable
+private fun VeraReviews(r: Reviews?) {
+    when {
+        r == null -> Text("Gathering reviews…", color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Gutter, VeraSpace.lg))
+        r.critics.isEmpty() && r.audience.isEmpty() && r.audienceProblem == null && r.problem == null ->
+            Text("No reviews found for this one yet." + if ("tmdb" in r.missing) " A TMDB key in Vera settings adds audience reviews." else "",
+                color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(Gutter, VeraSpace.lg))
+        else -> ReviewsSection(r)
     }
 }
 
@@ -790,16 +772,6 @@ private fun VeraNotFor(stremio: Stremio, t: Title, v: com.notdxbi.dxbi.tv.phone.
     if (asking) PinDialog("Let ${v.viewer} watch this?", error = pinError, onCancel = { asking = false; pinError = null }) { pin -> allow(pin) }
 }
 
-/** An episode's air date ("2025-07-11T00:00:00Z") as "11 Jul 2025": every episode of a season showed the same year */
-fun airDate(released: String?): String? {
-    val iso = released?.take(10) ?: return null
-    // (SimpleDateFormat: java.time needs Android 8, and phones from Android 7 are supported)
-    return runCatching {
-        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(iso)!!
-        java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(date)
-    }.getOrNull() ?: released.take(4)
-}
-
 @Composable
 internal fun SeasonPicker(seasons: List<Int>, current: Int?, onPick: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
@@ -815,35 +787,6 @@ internal fun SeasonPicker(seasons: List<Int>, current: Int?, onPick: (Int) -> Un
             seasons.forEach { s -> VeraChoiceItem(seasonName(s), s == current) { open = false; onPick(s) } }
         }
     }
-}
-
-/** The loaded title, keeping the name and logo its preview already showed */
-internal fun veraKeepPreview(loaded: Title?, preview: Title?): Title? = when {
-    loaded == null -> preview
-    preview == null -> loaded
-    else -> {
-        val name = preview.name.ifBlank { loaded.name }
-        val logo = preview.logo ?: loaded.logo
-        val poster = preview.poster?.takeUnless { veraPosterPlaceholder.containsMatchIn(it) }
-        loaded.copy(
-            name = name,
-            logo = logo,
-            poster = poster ?: loaded.poster,
-            background = preview.background ?: loaded.background,
-            wide = if (poster != null) preview.wide else loaded.wide,
-            year = loaded.year ?: preview.year,
-            runtime = loaded.runtime ?: preview.runtime,
-            imdb = loaded.imdb ?: preview.imdb,
-            genres = loaded.genres.ifEmpty { preview.genres },
-            description = loaded.description ?: preview.description,
-        )
-    }
-}
-
-internal fun seasonName(s: Int?) = when (s) {
-    null -> "Episodes"
-    0 -> "Specials"
-    else -> "Season $s"
 }
 
 /** The season picker, with Download season beside it (the episodes out so far that aren't saved yet) */
@@ -879,15 +822,6 @@ internal fun SeasonBar(
 
 // ---------------------------------------------------------------------------------------------------
 // Reviews (dx.bi's Reviews: Wikipedia, TMDB audience reviews)
-
-internal fun isWikipediaCriticsUrl(url: String?): Boolean {
-    val parsed = url?.trim()?.let { okhttp3.HttpUrl.run { it.toHttpUrlOrNull() } } ?: return false
-    return parsed.scheme == "https" &&
-        parsed.host.equals("en.wikipedia.org", ignoreCase = true) &&
-        parsed.port == 443 &&
-        parsed.username.isEmpty() &&
-        parsed.password.isEmpty()
-}
 
 @Composable
 private fun ReviewsSection(r: Reviews) {
@@ -951,15 +885,5 @@ private fun ReviewsSection(r: Reviews) {
         ) {
             LazyColumn(Modifier.heightIn(max = 460.dp)) { item { Text(review.text, color = Dx.Text, style = MaterialTheme.typography.bodyMedium) } }
         }
-    }
-}
-
-/** "S1 E2 · Title", leaving out whatever the addon didn't number */
-internal fun episodeLabel(v: com.notdxbi.dxbi.tv.phone.Video): String {
-    val code = listOfNotNull(v.season?.let { "S$it" }, v.episode?.let { "E$it" }).joinToString(" ")
-    return when {
-        code.isEmpty() -> v.title
-        v.title.isEmpty() -> code
-        else -> "$code · ${v.title}"
     }
 }

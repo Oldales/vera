@@ -111,7 +111,7 @@ export async function handleTitle(env, rawId, params) {
       .bind(row.pk).all(),
     env.DB.prepare(
       "SELECT r.rel, r.ord, t.id AS target_id, t.imdb_id AS target_imdb, t.media AS target_media, t.title AS target_title, t.year AS target_year, t.poster_path AS target_poster, t.score AS target_score "
-      + "FROM title_relations r JOIN titles t ON t.pk = r.to_pk WHERE r.from_pk = ? ORDER BY r.ord ASC LIMIT 40"
+      + "FROM title_relations r JOIN titles t ON t.pk = r.to_pk WHERE r.from_pk = ? AND t.is_adult = 0 ORDER BY r.ord ASC LIMIT 40"
     ).bind(row.pk).all(),
     // Same-media exact-title collisions (keep pop filter & sort in JS so SQLite ALWAYS seeks idx_titles_title
     // instead of scanning idx_titles_media_pop across thousands of rows).

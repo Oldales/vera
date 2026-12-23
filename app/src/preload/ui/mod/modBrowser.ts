@@ -1,11 +1,15 @@
 import { modClient } from "../../api/modClient";
+import { alertAPI } from "../../api/alert";
 import Helpers from "../../../utils/Helpers";
 import { sanitizeHttpsUrl } from "../../../utils/WebSecurity";
 import { getModsTabTemplate } from "../../../components/marketplace-tab/marketplaceTab";
 import { getModItemTemplate } from "../../../components/marketplace-item/marketplaceItem";
 import { getBackButton } from "../../../components/back-btn/backBtn";
 import { SELECTORS, CLASSES } from "../../../constants";
+import { getLogger } from "../../../utils/logger";
 import { modController } from "./modController";
+
+const logger = getLogger("ModBrowser");
 
 export function setupBrowseModsButton(): void {
     Helpers.waitForElm('#browsePluginsThemesBtn').then(() => {
@@ -35,6 +39,37 @@ function setupSearchBar(): void {
     });
 }
 
+/**
+ * Adds a mod to the list. The button acts on the link it was made for, never on what its attributes say
+ * when it's clicked (any script on the page can change those), and only for a real click.
+ */
+function addMod(modsList: HTMLElement, template: string, link: string, type: "plugin" | "theme", installed: boolean): void {
+    modsList.insertAdjacentHTML("beforeend", template);
+    const btn = modsList.lastElementChild?.querySelector(".modActionBtn");
+    if (!btn) return;
+    let busy = false;
+    btn.addEventListener("click", async (event) => {
+        if (!event.isTrusted || busy) return;
+        busy = true;
+        try {
+            if (installed) await modController.removeModUI(Helpers.getFileNameFromUrl(link), type);
+            else await modClient.downloadMod(link, type);
+            installed = !installed;
+            btn.classList.toggle(CLASSES.INSTALL_BUTTON, !installed);
+            btn.classList.toggle(CLASSES.UNINSTALL_BUTTON, installed);
+            const label = installed ? "Uninstall" : "Install";
+            btn.setAttribute("title", label);
+            if (btn.childNodes[1]) btn.childNodes[1].textContent = label;
+        } catch (err) {
+            logger.error(`Couldn't ${installed ? "uninstall" : "install"} ${link}: ${err}`);
+            void alertAPI.showAlert("error", installed ? "Couldn't uninstall it" : "Couldn't install it",
+                installed ? `The ${type} is still installed. Try again.` : `The ${type} wasn't installed. Check your connection and try again.`, ["OK"]);
+        } finally {
+            busy = false;
+        }
+    });
+}
+
 export async function browseMods(): Promise<void> {
     const settingsContent = document.querySelector(SELECTORS.SETTINGS_CONTENT);
     if (!settingsContent) return;
@@ -55,7 +90,7 @@ export async function browseMods(): Promise<void> {
         if (!safeDownload) continue;
         const installed = installedPlugins.has(Helpers.getFileNameFromUrl(safeDownload));
         const template = await getModItemTemplate({ ...plugin, download: safeDownload }, "Plugin", installed);
-        modsList.insertAdjacentHTML("beforeend", template);
+        addMod(modsList, template, safeDownload, "plugin", installed);
     }
 
     for (const theme of (mods.themes as any[]) || []) {
@@ -63,31 +98,8 @@ export async function browseMods(): Promise<void> {
         if (!safeDownload) continue;
         const installed = installedThemes.has(Helpers.getFileNameFromUrl(safeDownload));
         const template = await getModItemTemplate({ ...theme, download: safeDownload }, "Theme", installed);
-        modsList.insertAdjacentHTML("beforeend", template);
+        addMod(modsList, template, safeDownload, "theme", installed);
     }
-    
-    const actionBtns = document.querySelectorAll(".modActionBtn");
-    actionBtns.forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const safeLink = sanitizeHttpsUrl(btn.getAttribute("data-link"));
-            const type = btn.getAttribute("data-type")?.toLowerCase() as "plugin" | "theme";
-            if (!safeLink || (type !== "plugin" && type !== "theme")) return;
-            
-            if (btn.getAttribute("title") === "Install") {
-                void modClient.downloadMod(safeLink, type);
-                btn.classList.remove(CLASSES.INSTALL_BUTTON);
-                btn.classList.add(CLASSES.UNINSTALL_BUTTON);
-                btn.setAttribute("title", "Uninstall");
-                if (btn.childNodes[1]) btn.childNodes[1].textContent = "Uninstall";
-            } else {
-                modController.removeModUI(Helpers.getFileNameFromUrl(safeLink), type);
-                btn.classList.remove(CLASSES.UNINSTALL_BUTTON);
-                btn.classList.add(CLASSES.INSTALL_BUTTON);
-                btn.setAttribute("title", "Install");
-                if (btn.childNodes[1]) btn.childNodes[1].textContent = "Install";
-            }
-        });
-    });
     
     setupSearchBar();
     

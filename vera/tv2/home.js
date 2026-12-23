@@ -805,9 +805,26 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       document.removeEventListener("visibilitychange", handleVisibility);
     }
 
+    // Stremio replaces rows and cards: the ones it took out are let go
+    function pruneDetached() {
+      for (const unbind of [...holdUnbinds]) {
+        if (unbind._el && !unbind._el.isConnected) { unbind(); holdUnbinds.delete(unbind); }
+      }
+      for (const [target, guard] of [...enterGuards]) {
+        if (target.isConnected) continue;
+        target.removeEventListener("keydown", guard);
+        delete target.dataset.veraTv2EnterGuard;
+        enterGuards.delete(target);
+      }
+      for (const el of [...tabIndexWas.keys()]) {
+        if (!el.isConnected) tabIndexWas.delete(el);
+      }
+    }
+
     function ensure() {
       if (!VERA_TV2.on()) return;
       bindListeners();
+      pruneDetached();
       if (!routeIsBoard()) {
         homeFocus.stop();
         billboard.stopHeroTimer();

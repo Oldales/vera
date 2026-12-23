@@ -410,7 +410,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraAdultContent", "phone.veraMoodRestore", "phone.veraMoodRows", "phone.veraMoodSearchConsent", "phone.veraMoodSeeds",
   "phone.veraMoodSuggestions",
   "phone.veraMoodUpdate", "phone.veraMoodsState", "phone.veraMore", "phone.veraNewForYou",
-  "phone.veraPinRight", "phone.veraProfiles", "phone.veraRemoveProfile", "phone.veraSaveLayout",
+  "phone.veraPinCheck", "phone.veraPinRight", "phone.veraProfiles", "phone.veraRemoveProfile", "phone.veraSaveLayout",
   "phone.veraSaveProfile", "phone.veraSaveProfilePhoto", "phone.veraSavedLink", "phone.veraSearchBrowse",
   "phone.veraSearchCancel", "phone.veraSearchConfig", "phone.veraSearchGenres", "phone.veraSearchList",
   "phone.veraSearchMarks", "phone.veraSearchPrefs", "phone.veraSearchSpotlight", "phone.veraSearchWatched",
@@ -584,6 +584,8 @@ const VERA_LOG_PLAYER_CODES = {
   2000: "input/output error", 2001: "connection failed", 2002: "connection timed out", 2003: "wrong content type",
   2004: "bad HTTP status", 2005: "file not found", 2006: "no permission", 2007: "cleartext not permitted",
   2008: "read past the end",
+  // (a cast's own, Cast.kt: 2190 went on from the video's own link, maybe without its sound)
+  2100: "the cast device refused it", 2104: "the cast device couldn't play it", 2190: "cast through the phone failed",
   3001: "container malformed", 3002: "manifest malformed", 3003: "container not supported", 3004: "manifest not supported",
   4001: "decoder failed to start", 4002: "decoder query failed", 4003: "decoding failed", 4004: "format beyond the device",
   4005: "format not supported", 4006: "decoder taken away",
@@ -902,6 +904,12 @@ const API_KEYS = ["tmdbKey", "mdblistKey", "tvdbKey", "veraOpenRouterKey"];
 // API keys allowed in Share your setup (excludes OpenRouter, which bills its owner).
 const SHARE_KEYS = ["tmdbKey", "mdblistKey", "tvdbKey"];
 const MAX_BODY = 1536 * 1024, MAX_VALUE = 100 * 1024, MAX_ACCOUNT = 1024 * 1024, MAX_ACCOUNT_ROWS = 500, ROW_OVERHEAD = 64;
+// A full account (clients sending partial: true): room kept back from everything else for these.
+// Proved in vera/proofs/SyncEndpointSpec.lean (growth_leaves_reserve, urgent_fits_beside_growth).
+const URGENT = /^(viewers|kidsAllow|parentPin|hidden:[\w-]{1,40})$/;
+const URGENT_BYTES = 128 * 1024, URGENT_ROWS = 20;
+// The shortest absence after which an account may have been cleared (scheduled(): 90 days or more, last_seen up to a day behind).
+const CLEARED_AFTER = 89 * 86400000;
 const utf8 = new TextEncoder();
 const bytes = value => utf8.encode(value).byteLength;
 const object = v => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -1098,7 +1106,9 @@ async function userOf(key) {
   if (!r.ok) throw new Error("Stremio unavailable");
   const answer = await r.json(), user = answer?.result;
   if (!user || typeof user._id !== "string" || !user._id) return null;
-  return { account: typeof user.parent_id === "string" && user.parent_id ? user.parent_id : user._id, email: typeof user.email === "string" ? user.email : "" };
+  const account = typeof user.parent_id === "string" && user.parent_id ? user.parent_id : user._id;
+  // (main: the account itself, not a Stremio profile of it)
+  return { account, main: account === user._id, email: typeof user.email === "string" ? user.email : "" };
 }
 
 /* VERA:SUBMODULE vera/sync/worker/share.js */
@@ -2608,7 +2618,9 @@ const ERASE_OWN = ["entries", "account_activity", "logs", "log_receipts", "log_r
   "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"];
 const ERASE_SHARE = ["share_offers", "share_codes", "share_links", "share_key_grants", "share_key_history", "share_copy"];
 
-async function eraseAccount(request, env, account) {
+async function eraseAccount(request, env, account, main) {
+  // (every Stremio profile of an account syncs into the same rows, so one of them could wipe everybody's)
+  if (!main) return reply(request, 403, { error: "Only the account's main Stremio profile can delete its data.", reason: "mainProfile" });
   const { body, status } = await bodyOf(request, 1024);
   if (status) return reply(request, status, { error: "That isn't a Vera delete request." });
   if (!object(body) || body.confirm !== "delete") return reply(request, 400, { error: "That isn't a Vera delete request." });
@@ -2741,7 +2753,7 @@ export default {
     if (url.pathname === "/log") return keepLogs(request, env, account);
     if (url.pathname === "/share") return share(request, env, account, user.email);
     if (url.pathname === veraDiaryContract.PATH) return keepDiary(request, env, account);
-    if (url.pathname === "/delete") return eraseAccount(request, env, account);
+    if (url.pathname === "/delete") return eraseAccount(request, env, account, user.main);
     const parsed = await bodyOf(request);
     if (parsed.status) return reply(request, parsed.status, { error: parsed.status === 413 ? "Too much at once." : "That isn't a Vera sync." });
     const body = parsed.body, now = Date.now();
@@ -2752,6 +2764,8 @@ export default {
     if (!Number.isFinite(since) || since < 0) return reply(request, 400, { error: "Invalid sync cursor." });
     if (incoming.length > 200) return reply(request, 413, { error: "Too much at once." });
     const requireEncryptedKeys = envBool(env?.REQUIRE_ENCRYPTED_KEYS, false);
+    // partial: this client reads `refused`, so what doesn't fit is refused key by key (older ones: the whole request, 413).
+    const partial = body.partial === true;
     const entries = [], seen = new Set();
     for (const e of incoming) {
       if (!object(e) || typeof e.k !== "string" || !KEY.test(e.k)) return reply(request, 400, { error: `Not something dx.bi syncs: ${String(e?.k).slice(0, 200)}` });
@@ -2805,7 +2819,17 @@ export default {
         const currentSettings = current ? JSON.parse(current.v) : {};
         if (hasEncryptedKeys(currentSettings)) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
       }
-      let echoSettings = false, written = new Map(), behind = new Set();
+      // The account was cleared after this device's last exchange: it sends all it has again (older clients ignore it).
+      // Rows another returning device just put back don't hide that. Proved in SyncEndpointSpec.lean (wasCleared).
+      let reset = false;
+      if (since > 0 && now - since >= CLEARED_AFTER) {
+        const oldest = (await env.DB.prepare("SELECT MIN(s) AS s FROM entries WHERE account = ?").bind(account).all()).results?.[0]?.s ?? null;
+        reset = oldest === null || oldest > since;
+        // What its entries were made from went with it: a row another device put back is echoed for a merge, never written
+        // over as if this device had seen it. (Older clients would merge it with the copy that is gone.)
+        if (reset && partial) for (const e of entries) if (e.b) e.b = 0;
+      }
+      let echoSettings = false, written = new Map(), behind = new Set(), refused = [];
       for (let attempt = 0; entries.length; attempt++) {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
         const stored = attempt === 0
@@ -2815,7 +2839,7 @@ export default {
         let size = stored.reduce((n, r) => n + r.l, 0);
         let rowCount = stored.length;
         let addedRows = 0;
-        const writes = []; written = new Map(); echoSettings = false; behind = new Set();
+        let writes = []; written = new Map(); echoSettings = false; behind = new Set(); refused = [];
         for (const e of entries) {
           const old = have.get(e.k);
           if (e.k === "settings") {
@@ -2843,7 +2867,7 @@ export default {
                     SELECT ?, 'settings', ?, ?, ?
                     WHERE NOT EXISTS (SELECT 1 FROM entries WHERE account = ? AND k = 'settings')`)
                     .bind(account, t, value, now, account);
-              writes.push({ k: e.k, t, delta, statement });
+              writes.push({ k: e.k, t, delta, added: !old, statement });
             }
             if (same(merged, sent)) written.set(e.k, t); else echoSettings = true;
           } else {
@@ -2859,10 +2883,25 @@ export default {
               "INSERT INTO entries(account,k,t,v,s) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM entries WHERE account=? AND k=? AND (t>=? OR t>?)) " +
               "ON CONFLICT(account,k) DO UPDATE SET t=excluded.t,v=excluded.v,s=excluded.s WHERE excluded.t > entries.t",
             ).bind(account, e.k, e.t, e.v, now, account, e.k, e.t, e.b ?? (REQUIRE_BASE.test(e.k) ? -1 : e.t));
-            writes.push({ k: e.k, t: e.t, b: e.b, delta, statement });
+            writes.push({ k: e.k, t: e.t, b: e.b, delta, added: !old, statement });
           }
         }
-        if (size > MAX_ACCOUNT || (addedRows > 0 && rowCount > MAX_ACCOUNT_ROWS)) return reply(request, 413, { error: "These profiles are too big to sync." });
+        if (partial) {
+          // What frees space first, then the urgent ones, then the smallest.
+          let room = stored.reduce((n, r) => n + r.l, 0), rows = stored.length;
+          const rank = w => w.delta <= 0 ? 0 : URGENT.test(w.k) ? 1 : 2;
+          writes = writes.sort((a, b) => rank(a) - rank(b) || a.delta - b.delta).filter(w => {
+            const keep = URGENT.test(w.k) ? 0 : 1;
+            if ((w.delta > 0 && room + w.delta > MAX_ACCOUNT - keep * URGENT_BYTES) || (w.added && rows >= MAX_ACCOUNT_ROWS - keep * URGENT_ROWS)) {
+              refused.push(w.k);
+              if (w.k === "settings") { written.delete(w.k); echoSettings = false; }
+              return false;
+            }
+            room += w.delta;
+            if (w.added) rows++;
+            return true;
+          });
+        } else if (size > MAX_ACCOUNT || (addedRows > 0 && rowCount > MAX_ACCOUNT_ROWS)) return reply(request, 413, { error: "These profiles are too big to sync." });
         if (writes.length) {
           // Quota triggers run per row: free up space before growing the account.
           writes.sort((a, b) => a.delta - b.delta);
@@ -2885,7 +2924,7 @@ export default {
       if (!v2 && out.some(e => e.k === "settings" && hasEncryptedKeys(e.v)))
         return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
       await touchAccountActivity(env.DB, account, now);
-      return reply(request, 200, { now, entries: out });
+      return reply(request, 200, { now, entries: out, ...(refused.length ? { refused } : {}), ...(reset ? { reset } : {}) });
     } catch (error) {
       if (String(error?.message).includes("VERA_SYNC_QUOTA")) return reply(request, 413, { error: "These profiles are too big to sync." });
       if (String(error?.message).includes("VERA_SYNC_ENCRYPTION")) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext." });

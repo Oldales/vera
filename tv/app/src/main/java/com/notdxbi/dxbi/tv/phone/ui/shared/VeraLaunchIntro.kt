@@ -142,7 +142,10 @@ object VeraLaunchIntro {
 
 /** Over everything on a cold start; nothing after it has played. */
 @Composable
-fun VeraLaunchIntroOverlay() {
+fun VeraLaunchIntroOverlay(
+    /** The phone's: the eyes lead, the landings travel, the tuft is loose and the flight is quicker. The TV's doesn't yet */
+    lively: Boolean = true,
+) {
     val play = remember { VeraLaunchIntro.takePlay() }
     var gone by remember { mutableStateOf(!play) }
     if (gone) return
@@ -150,7 +153,7 @@ fun VeraLaunchIntroOverlay() {
     // (never leaves Home or the picker held, whatever ends it)
     DisposableEffect(Unit) { onDispose { VeraLaunchIntro.finished() } }
     AndroidView(
-        factory = { LaunchIntroView(it, calm) { gone = true } },
+        factory = { LaunchIntroView(it, calm, lively) { gone = true } },
         modifier = Modifier.fillMaxSize().clearAndSetSemantics { },
         onRelease = { it.stop() },
     )
@@ -165,6 +168,7 @@ fun VeraLaunchIntroOverlay() {
 internal class LaunchIntroView(
     context: Context,
     private val calm: Boolean,
+    private val lively: Boolean,
     private val onGone: () -> Unit,
 ) : SurfaceView(context), SurfaceHolder.Callback2 {
     // Stremio initialises VeraLook before PhoneApp composes the overlay. Read once on
@@ -214,7 +218,7 @@ internal class LaunchIntroView(
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         synchronized(lock) {
-            scene = LaunchIntro(width / density, height / density, look, calm)
+            scene = LaunchIntro(width / density, height / density, look, calm, lively)
             surfaceOk = true
         }
     }
@@ -281,7 +285,7 @@ internal class LaunchIntroView(
                 draw()
                 if (ready) { phase = Phase.WAIT; main.post(::lightOut) }
             } else {
-                val next = min(synchronized(lock) { t } + dt, LaunchIntro.DIM_END.toDouble())
+                val next = min(LaunchIntro.after(synchronized(lock) { t }, dt, lively), LaunchIntro.DIM_END.toDouble())
                 synchronized(lock) { t = next }
                 draw()
                 if (next >= LaunchIntro.COVER_T && !coverSent) { coverSent = true; main.post { if (!stopped) VeraLaunchIntro.releaseHome() } }
@@ -398,8 +402,22 @@ internal class LaunchIntro(
     private val h: Float,
     private val appearance: LumiAppearance = VeraLook.lumiAppearance.value,
     private val calm: Boolean = false,
+    private val lively: Boolean = true,
 ) {
     companion object {
+        /** How much faster the flight runs than it was drawn. Lumi's own hop keeps its time (LumiMarkSpec.lean). */
+        const val QUICK = 1.28
+
+        /** Where the film is [dt] ms after [t]. All the other times here are the film's. */
+        fun after(t: Double, dt: Double, lively: Boolean): Double {
+            if (!lively) return t + dt
+            val hop = max(0.0, LAND - t)
+            return if (dt <= hop) t + dt else max(t, LAND) + (dt - hop) * QUICK
+        }
+
+        /** The same the other way round: how long the film has run at [t]. */
+        fun ranFor(t: Double) = if (t <= LAND) t else LAND + (t - LAND) / QUICK
+
         const val REVEALED = 210.0
         const val U = 7.5                    // dp per LumiMark grid unit: 24 units = 180 dp
         const val JUMP = 64.0
@@ -461,7 +479,7 @@ internal class LaunchIntro(
     private var react = Double.POSITIVE_INFINITY
 
     /** The splash, first hop and reaction share a single pose on the launch surface. */
-    internal class Motion(private val size: LumiBodySize = LumiBodySize.DEFAULT) {
+    internal class Motion(private val size: LumiBodySize = LumiBodySize.DEFAULT, private val lively: Boolean = true) {
         private val pose = LumiSpiralChoreo.Pose()
         var softness = 0f
             private set
@@ -481,7 +499,26 @@ internal class LaunchIntro(
                 pulse(t, 1465.0, 1550.0, 1595.0, 1708.0),
             ).toFloat()
             if (t >= react && t < react + HOP) reaction(t - react, p)
+            if (lively) {
+                landing((t - LAND).toFloat(), 1f, p)
+                val back = (t - react - .82 * HOP).toFloat()
+                landing(back, .55f, p)
+                p.sy -= .030f * beat(back, 20f, 80f, 95f, 260f)
+                p.sx += .024f * beat(back, 20f, 80f, 95f, 260f)
+            }
             return p
+        }
+
+        private fun beat(t: Float, a: Float, b: Float, c: Float, d: Float) =
+            smoothstep((t - a) / (b - a)) * (1f - smoothstep((t - c) / (d - c)))
+
+        /** A landing travels up from the belly: the tuft whips, then the face and the cheeks follow. */
+        private fun landing(ms: Float, k: Float, p: LumiSpiralChoreo.Pose) {
+            val full = beat(ms, 60f, 165f, 190f, 430f)
+            p.faceY += k * 2.6f * beat(ms, 35f, 120f, 140f, 330f)
+            p.cheeks = max(p.cheeks, k * .42f * full * size.cheeks / .53f)
+            p.puff += k * .30f * full
+            p.wickDy += k * (3.2f * beat(ms, 20f, 95f, 110f, 260f) - 1.5f * beat(ms, 170f, 300f, 320f, 520f))
         }
 
         // A small flinch and second hop when the returning star comes into view.
@@ -500,7 +537,8 @@ internal class LaunchIntro(
         }
     }
 
-    private val motion = Motion(appearance.bodySize)
+    private val motion = Motion(appearance.bodySize, lively)
+    private val tuft = LumiTuft()
 
     // The v10 flight uses its original vertical launch speed for the rise and directional stretch.
     // This reference point is only sampled through LIFT. The drawn star follows the moving wick.
@@ -669,17 +707,37 @@ internal class LaunchIntro(
         c.restore()
     }
 
+    private fun lookX(t: Double, late: Double) =
+        clamp((posAt(max(0.0, t - late)).x - cx) / 140, -1.0, 1.0) * ease(t, 545 + late, 725 + late)
+
+    private fun lookY(t: Double, late: Double): Double {
+        val to = clamp((posAt(max(0.0, t - late)).y - (cy + 17.5)) / 145, -1.0, 1.0)
+        return lerp(-1.0, to, ease(t, 510.0, 790.0)) * ease(t, max(0.0, 10 + (late - 45) * .6), 155 + (late - 45) * .8)
+    }
+
     private fun drawLumi(c: Canvas, t: Double, star: Star, portrait: LumiPortrait) {
         val p = motion.sample(t, react)
-        // The eyes look up before take-off, then follow the flight with a 45 ms delay.
-        val aim = posAt(max(0.0, t - 45))
-        val vx = clamp((aim.x - cx) / 140, -1.0, 1.0) * ease(t, 590.0, 770.0)
-        val vy = lerp(-1.0, clamp((aim.y - (cy + 17.5)) / 145, -1.0, 1.0), ease(t, 510.0, 790.0)) *
-            ease(t, 10.0, 155.0)
+        // Lumi looks up before take-off, then follows the flight with a 45 ms delay. A lively one follows with its eyes
+        // first, then the face, and the body last.
+        val late = if (lively) 85.0 else 45.0
+        val vx = lookX(t, late)
+        val vy = lookY(t, late)
         val crouch = pulse(t, 145.0, 215.0, 220.0, 270.0)
-        val lean = vx * 3.5
-        val x = cx + 4 * vx
+        val turn = if (lively) lookX(t, 170.0) else vx
+        val lean = turn * if (lively) 4.2 else 3.5
+        val x = cx + 4 * turn
         val y = cy + 9 * U + p.bodyDy
+        var eyeX = 0f
+        var eyeY = 0f
+        if (lively) {
+            eyeX = LumiEyes.limitX((3.4 * (lookX(t, 12.0) - vx) + 1.4 * vx).toFloat())
+            eyeY = LumiEyes.limitY((3.0 * (lookY(t, 12.0) - vy) + vy).toFloat())
+            if (portrait !== saved || !appearance.accessory.coversWick) {
+                p.leanDeg = lean.toFloat()
+                p.bodyDx = (4 * turn).toFloat()
+                p.trail(tuft, (ranFor(t) / 1000).toFloat(), 0.8f)
+            }
+        }
         val wickX = 13f + p.bend
         val wickY = -81f + p.wickDy
 
@@ -694,7 +752,7 @@ internal class LaunchIntro(
         val faceDy = (vy * 5 + p.faceY).toFloat()
         c.translate((vx * 7).toFloat(), -33f + if (portrait === saved) appearance.faceOffsetY(faceDy) else faceDy)
         c.rotate((-lean * 0.27).toFloat())
-        portrait.face(c, p)
+        portrait.face(c, p, eyeDx = eyeX, eyeDy = eyeY)
         c.restore()
 
         // Anchor the lower point of the star to the moving tuft, then ease into the original spiral.

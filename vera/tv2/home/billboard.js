@@ -112,6 +112,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     }
 
     function enhanceBillboard() {
+      for (const [oldHero, oldHandler] of [...heroClicks]) {
+        if (oldHero.isConnected) continue;
+        oldHero.removeEventListener("click", oldHandler);
+        delete oldHero.dataset.veraTv2HeroWired;
+        heroClicks.delete(oldHero);
+      }
       const h = heroElement();
       if (!h) return;
       h.querySelectorAll(".dx-hero-kicker").forEach((k) => {

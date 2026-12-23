@@ -432,7 +432,7 @@ describe("P2-2: Live ActionPlayer::Seek, discontinuity detection & Kotlin flush"
 // P2-3: Play Next replaceWith synchronous Action::Unload under 5 guards
 // ---------------------------------------------------------------------------
 describe("P2-3: Play Next replaceWith synchronous Action::Unload under all 5 guards", () => {
-  function runClose({ hash = "#/player/ep1", veraNextLink = null, veraSwitch = null, veraFailed = null, veraNext = [], ended = true, next = true, timeMs = 1_300_000, findStream = null } = {}) {
+  function runClose({ hash = "#/player/ep1", veraNextLink = null, veraSwitch = null, veraFailed = null, veraNext = [], ended = true, next = true, timeMs = 1_300_000, findStream = null, isPhone = true } = {}) {
     const events = [];
     let curHash = hash;
     const win = {
@@ -471,8 +471,8 @@ describe("P2-3: Play Next replaceWith synchronous Action::Unload under all 5 gua
         nextVideo: { id: "tt1:1:2", deepLinks: {} },
       }),
       note() {},
-      toast() {},
-      isPhone: true,
+      toast: (text) => events.push(["toast", text]),
+      isPhone,
       stopPartyPoll() {},
       discardNextRoute() { session.discardLaunch(); },
       startHandoff() {},
@@ -495,6 +495,14 @@ describe("P2-3: Play Next replaceWith synchronous Action::Unload under all 5 gua
     const replaceBody = sliceBetween(tvSrc, "    const replaceWith = ", "\n    try {");
     const betweenUnloadAndReplace = sliceBetween(replaceBody, 'dispatch({ action: "Unload" })', "loc.replace(link)");
     assert.doesNotMatch(betweenUnloadAndReplace, /\bawait\b/);
+  });
+
+  test("no stream for the next episode: the phone and the TV both say so", async () => {
+    for (const isPhone of [true, false]) {
+      const events = await runClose({ isPhone, findStream: async () => null });
+      assert.deepEqual(events.filter((e) => e[0] === "toast"), [["toast", "Couldn't find a stream for the next episode."]], isPhone ? "phone" : "TV");
+      assert.ok(!events.some((e) => e[0] === "replace"));
+    }
   });
 
   test("manual early Next (ended=false, <90%) dispatches Unload without MarkVideoAsWatched or 95% boost", async () => {

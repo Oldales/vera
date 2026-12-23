@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { androidKtPath } from "../repo.mjs";
+import { androidKtPath, sliceBetween } from "../repo.mjs";
 
 const read = (name) => readFileSync(androidKtPath(name), "utf8").replace(/\r\n/g, "\n");
 const detail = read("DetailScreen.kt");
@@ -23,13 +23,13 @@ test("the title page uses no raw Toast or AlertDialog", () => {
 
 test("Mark Watched triggers ratings directly and reversible title buttons stay quiet", () => {
   const film = read("detail/VeraFilmPage.kt");
-  const actions = film.slice(film.indexOf("fun CircleActionsRow("), film.indexOf("fun StoryBlock("));
+  const actions = sliceBetween(film, "fun CircleActionsRow(", "fun StoryBlock(");
   // (main quest D7: Watched left the action row for the top of the More sheet; the sheet closes, then it's marked)
   assert.doesNotMatch(actions, /setWatched|\bsay\(|showSnackbar\(/);
-  const more = film.slice(film.indexOf("if (moreSheet)"), film.indexOf("if (reviewsOpen)"));
+  const more = sliceBetween(film, "if (moreSheet)", "if (reviewsOpen)");
   assert.match(more, /MoreRow\.Watched -> VeraDetailSheetRow\(/);
   assert.match(more, /moreSheet = false\s+val target = !watched[\s\S]*?stremio\.setWatched\(target\)\s+rating\?\.markWatched\(target\)/);
-  assert.doesNotMatch(more.slice(more.indexOf("MoreRow.Watched"), more.indexOf("MoreRow.Rating")), /\bsay\(|showSnackbar\(/);
+  assert.doesNotMatch(sliceBetween(more, "MoreRow.Watched", "MoreRow.Rating"), /\bsay\(|showSnackbar\(/);
   assert.match(more, /MoreRow\.Rating -> if \(rating != null && rating\.editorVisible\) \{[\s\S]*?RatingEditor\(rating, inline = true\)/);
   assert.doesNotMatch(more, /Watch Trailer|youtube\(/);
   assert.match(film, /RatingEditor\(rating, itemMod/);
@@ -72,7 +72,8 @@ test("the stream picker draws with tokens: VeraRadius corners, the theme's text 
   assert.match(picker, /val ink = VeraTokens\.onColour\(Dx\.Text\)/);
   assert.match(picker, /strong -> VeraTokens\.onColour\(Dx\.Text\)/);
   // (proved order and filters untouched: vera/proofs/PickerSpec.lean)
-  assert.match(picker, /Sort\.Match -> if \(kept\.any \{ it\.veraRank != 0\.0 \}\) kept\.sortedByDescending \{ it\.veraRank \}/);
+  assert.match(picker, /all\.sortedAs\(sort, quality, provider, instantOnly\)/);
+  assert.match(read("VeraStreamSort.kt"), /StreamSort\.Match -> if \(kept\.any \{ it\.veraRank != 0\.0 \}\) kept\.sortedByDescending \{ it\.veraRank \}/);
 });
 
 test("chips, menus and the ⋮ are 48 dp to touch, drawn at their old size", () => {

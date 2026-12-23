@@ -347,7 +347,7 @@ test("plugin: every part registers its own reset once, in the phase it needs", (
     "storage:cloudSync", "state:hero", "state:veraLast", "settings:sharedSettings", "persist:store",
     "state:veraStremio", "state:viewerProgress", "views:viewerLibrary", "views:restrict", "state:diary", "state:stats", "state:desktopCatalog", "state:playback", "state:episodes",
     "state:airing", "state:calendarFill", "state:myList", "state:forYou", "state:forYouSignals", "state:homeLayout",
-    "state:veraWatch", "state:veraMoodSearch", "state:veraSearch", "state:veraAi", "state:phoneBillboard", "views:desktopDownloads",
+    "state:veraWatch", "state:veraMoodSearch", "state:veraSearch", "state:veraAi", "state:veraAboutTvdb", "state:phoneBillboard", "views:desktopDownloads",
   ]);
   assert.equal(new Set(regs.map((r) => r.name)).size, regs.length, "names are unique");
   for (const r of regs) assert.ok(ACCOUNT_PHASES.includes(r.phase), r.name);
