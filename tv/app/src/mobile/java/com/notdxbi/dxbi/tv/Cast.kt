@@ -254,6 +254,7 @@ object Cast {
                         probedResolvedUrl = res.resolvedUrl,
                         probed = true,
                     )
+                    Downloads.toast(context, "Starting on the TV…")
                     sendToRemote(context, currentRemote, stream, probedSpec)
                     onSent?.invoke()
                 }
@@ -271,6 +272,7 @@ object Cast {
         } else {
             initialSpec
         }
+        Downloads.toast(context, "Starting on the TV…")
         sendToRemote(context, remote, stream, readySpec)
         onSent?.invoke()
     }
@@ -280,7 +282,6 @@ object Cast {
         remote: RemoteMediaClient,
         stream: JSONObject,
         spec: CastMediaSpec,
-        again: Boolean = false,
     ) {
         val playbackId = stream.optString("playbackId")
         val url = spec.url
@@ -317,8 +318,8 @@ object Cast {
         val loadNo = ++veraLoad
         clearProgressListener()
         val load = CastLoad(subtitles = mediaTracks.isNotEmpty())
-        // (over another load the controls open once the device has this one: that load's end closes them till then)
-        var controlsWait = again || remote.hasMediaSession()
+        // Google's screen closes itself when the video before this one ends, so it opens once the device has this one
+        var controlsWait = true
         fun hear(event: CastLoad.Event) {
             if (!casting || loadNo != veraLoad) return
             val step = load.on(event)
@@ -329,18 +330,13 @@ object Cast {
                     Downloads.toast(context, "The TV couldn't start this with subtitles. Trying without them…", long = true)
                     CastControls.close()
                     // (the player this came from may be closed by now)
-                    sendToRemote(context.applicationContext, remote, stream, spec.copy(tracks = emptyList(), activeTrackIds = longArrayOf()), again = true)
+                    sendToRemote(context.applicationContext, remote, stream, spec.copy(tracks = emptyList(), activeTrackIds = longArrayOf()))
                 }
                 CastLoad.Step.ENDED -> finish(ended = true, error = null, playbackId = playbackId)
-                CastLoad.Step.STOPPED -> {
-                    CastControls.close()
-                    finish(ended = false, error = null, playbackId = playbackId)
-                }
+                CastLoad.Step.STOPPED -> finish(ended = false, error = null, playbackId = playbackId)
                 CastLoad.Step.FAILED -> {
                     val code = if (event == CastLoad.Event.REFUSED) CastStatusCodes.FAILED else CastStatusCodes.MEDIA_ERROR
                     logFailure(context, stream, code)
-                    // (Google's screen stays open, empty, when the device refused before it reported anything)
-                    CastControls.close()
                     finish(ended = false, error = "the cast device couldn't play it (it may not support this file's format)", playbackId = playbackId, logCode = code)
                 }
             }
@@ -420,7 +416,6 @@ object Cast {
             endCast = cast
             cast.sessionManager.addSessionManagerListener(end, CastSession::class.java)
         }
-        if (!controlsWait) CastControls.open(context)
     }
 
     /** A cast that failed, in the problem log as the player's own failures are (codes 2100 and 2104 are only a cast's) */
@@ -436,6 +431,8 @@ object Cast {
         casting = false
         clearProgressListener()
         clearEndListener()
+        // (Google's screen can stay, empty: a lost connection, or a load that ended before it reported anything)
+        CastControls.close()
         // (a link that no longer plays may come from a kept answer: the next look at the streams asks again)
         if (error != null) com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear()
         PlaybackBus.closed(if (ended) durationMs else lastMs, durationMs, ended, error, playbackId = playbackId.ifEmpty { null }, veraRendered = veraPlayed, veraLogCode = logCode)
@@ -453,8 +450,8 @@ class CastControls : ExpandedControllerActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         shown = WeakReference(this)
-        // (the cast was over before this opened: Google's screen would stay, empty)
-        if (closed) finish()
+        // (the cast was over before this opened; the notification still opens it for whatever else the device plays)
+        if (closed && Cast.context(this)?.sessionManager?.currentCastSession?.remoteMediaClient?.hasMediaSession() != true) finish()
     }
 
     companion object {
