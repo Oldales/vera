@@ -25,6 +25,17 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   next episode's place was then never saved, so the title went back to the start of the one before; on TV the first press
   on Play could do nothing, and Back had to be pressed several times after watching. A page change that comes too late is
   now dropped (`vera/bridge/page-history.js`, `PageHistorySpec.lean`).
+- **Lumi feels alive on the loading screens (Android phone and tablet):** in Lumi flare, Lumi leans into the coming
+  light, holds its breath and starts at the burst, the light falls on its body, and the star lands with weight and
+  bounces once. On all three Lumi screens the body is soft under your finger: press it, pull it, or hold still to pet it
+  (quick strokes make it giggle). The star sways, and a tap throws it for a spin. After a long wait Lumi yawns and nods
+  off until you touch it (not in Lumi spiral, whose star never stops). When the video is ready Lumi ducks out of the way
+  in the same 180 ms the screen always took to fade (`LumiTouch.kt`, `LumiStagePlay.kt`, `LumiTouchSpec.lean`).
+- **Lumi moves less in one block (Android phone and tablet):** on the loading screens the star's landing travels through
+  Lumi from the tuft to the cheeks, and in Lumi and Lumi spiral it no longer lands like a feather. The tuft trails and
+  settles, the eyes move before the face, and Lumi always breathes a little. In Lumi spiral the star's loops change
+  direction and size (`LumiLife.kt`, `LumiLifeSpec.lean`).
+- **Lumi spiral:** playing it again no longer whirls the star through Lumi's face.
 - **Lumi's angry and sad faces follow the character guide (Android phone and tablet):** poke Lumi on a loading
   screen and the lids now cut across the eyes, with the guide's small mouths, instead of the first set's eyebrow
   lines, and no tears. All three Lumi loading screens share them, and they ease in and out on the guide's times

@@ -358,9 +358,9 @@ class VeraStartingHandoffTest {
         val eps = 0.01f
 
         // On the tuft before the lift, when it comes home, and for the rest of the cycle.
-        for (t in listOf(0f, 200f, LumiSpiralChoreo.HOME, LumiSpiralChoreo.HOME + 500f, LumiSpiralChoreo.CYCLE_MS - 1f)) {
+        for (t in listOf(0f, 200f, LumiSpiralChoreo.HOME, LumiSpiralChoreo.HOME + 830f, LumiSpiralChoreo.CYCLE_MS - 1f)) {
             choreo.pose(t, pose)
-            if (t >= LumiSpiralChoreo.HOME + 500f || t == 0f) {
+            if (t >= LumiSpiralChoreo.HOME + 830f || t == 0f) {
                 assertEquals("star x at $t", LumiSpiralChoreo.REST_X, pose.starX, eps)
                 assertEquals("star y at $t", LumiSpiralChoreo.REST_Y, pose.starY, eps)
             }
@@ -376,26 +376,29 @@ class VeraStartingHandoffTest {
         assertTrue(pose.starY < LumiSpiralChoreo.LOOP_BOTTOM_Y - 2f * LumiSpiralChoreo.R0)
         assertTrue(pose.flight > 0.99f)
 
-        // Every frame of a full cycle (and the wrap back to t=0) stays inside the stage extents and moves smoothly.
-        var prevX = Float.NaN
-        var prevY = Float.NaN
-        var t = 0f
-        while (t <= LumiSpiralChoreo.CYCLE_MS + 5f) {
-            choreo.pose(t % LumiSpiralChoreo.CYCLE_MS, pose)
-            val reach = LumiSpiralChoreo.STAR_TIP * pose.starSize * pose.stretch
-            assertTrue("top at $t", pose.starY - reach >= -LumiSpiralChoreo.EXTENT_TOP)
-            assertTrue("side at $t", kotlin.math.abs(pose.starX) + reach <= LumiSpiralChoreo.EXTENT_HALF_W)
-            // It rides the tuft down in the crouch but never sinks into Lumi's face.
-            assertTrue("into Lumi at $t", pose.starY <= LumiSpiralChoreo.REST_Y + 30f)
-            assertTrue(pose.stretch <= 1f + LumiSpiralChoreo.MAX_STRETCH + 1e-4f)
-            assertFalse(pose.starX.isNaN() || pose.starY.isNaN() || pose.sx.isNaN() || pose.gazeX.isNaN())
-            if (!prevX.isNaN()) {
-                val step = kotlin.math.hypot(pose.starX - prevX, pose.starY - prevY)
-                assertTrue("jump of $step units at $t", step < 8f) // a snap home would be 20+ units
+        // All five loops: every frame of a cycle (and the wrap into the next one) stays inside the stage extents and moves
+        // smoothly.
+        for (loop in 0..4) {
+            var prevX = Float.NaN
+            var prevY = Float.NaN
+            var t = 0f
+            while (t <= LumiSpiralChoreo.CYCLE_MS + 5f) {
+                choreo.pose(t % LumiSpiralChoreo.CYCLE_MS, pose, loop = if (t < LumiSpiralChoreo.CYCLE_MS) loop else (loop + 1) % 5)
+                val reach = LumiSpiralChoreo.STAR_TIP * pose.starSize * pose.stretch
+                assertTrue("top at $t", pose.starY - reach >= -LumiSpiralChoreo.EXTENT_TOP)
+                assertTrue("side at $t", kotlin.math.abs(pose.starX) + reach <= LumiSpiralChoreo.EXTENT_HALF_W)
+                // It rides the tuft down in the crouch but never sinks into Lumi's face.
+                assertTrue("into Lumi at $t", pose.starY <= LumiSpiralChoreo.REST_Y + 30f)
+                assertTrue(pose.stretch <= 1f + LumiSpiralChoreo.MAX_STRETCH + 1e-4f)
+                assertFalse(pose.starX.isNaN() || pose.starY.isNaN() || pose.sx.isNaN() || pose.gazeX.isNaN())
+                if (!prevX.isNaN()) {
+                    val step = kotlin.math.hypot(pose.starX - prevX, pose.starY - prevY)
+                    assertTrue("jump of $step units at $t", step < 8f) // a snap home would be 20+ units
+                }
+                prevX = pose.starX
+                prevY = pose.starY
+                t += 5f
             }
-            prevX = pose.starX
-            prevY = pose.starY
-            t += 5f
         }
 
         // Rest (Calm, replay dip) holds the star on the tuft whatever the cycle time.
