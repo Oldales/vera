@@ -13,6 +13,11 @@ import { appRoot, loadTsModule, makeTrustedWindow, silentLogger, VERA_ORIGIN } f
 const read = (rel) => readFileSync(join(appRoot, rel), "utf8");
 const plain = (v) => JSON.parse(JSON.stringify(v));
 const settle = (ms = 40) => new Promise((r) => setTimeout(r, ms));
+// (a busy computer needs longer than one settle: waits until no download is under way, then for what follows it)
+const downloaded = async (d) => {
+    for (let i = 0; i < 100 && d.call("list").some((e) => e.state === "downloading" || e.state === "queued"); i++) await settle();
+    await settle();
+};
 const inTemp = async (fn) => {
     const dir = mkdtempSync(join(tmpdir(), "vera-sec-"));
     try { await fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -336,7 +341,7 @@ describe("Downloads: accounts and links", () => {
     test("a finished download forgets its links and still plays with its subtitles", () => inTemp(async (dir) => {
         const d = start(dir);
         assert.equal(d.call("add", film(1, { veraAdult: "adult" })).ok, true);
-        await settle();
+        await downloaded(d);
         d.downloads.flush();
         const [x] = d.call("list");
         assert.equal(x.state, "done");
@@ -369,7 +374,7 @@ describe("Downloads: accounts and links", () => {
     test("switching accounts hides the other's downloads, stops them and forgets their links, keeping the files", () => inTemp(async (dir) => {
         const d = start(dir, { hang: ["/2.mp4", "/create"] });
         d.call("add", film(1));                              // before the page said who
-        await settle();
+        await downloaded(d);
         assert.equal(await d.call("account", "ann"), true);  // ann takes it over
         assert.equal(d.call("list")[0].account, "ann");
         const file = d.call("list")[0].file;
@@ -398,14 +403,14 @@ describe("Downloads: accounts and links", () => {
         const d = start(dir);
         await d.call("account", "ann");
         d.call("add", film(1, { account: "ann" }));
-        await settle();
+        await downloaded(d);
         const ann = d.call("list")[0];
         await d.call("account", "bob");
         assert.equal(d.call("add", film(1, { account: "ann" })).ok, false);
         const added = d.call("add", film(1, { account: "bob", url: "https://debrid.example/bob.mp4" }));
         assert.equal(added.ok, true);
         assert.notEqual(added.id, ann.id);
-        await settle();
+        await downloaded(d);
         const [bob, ...rest] = d.call("list");
         assert.equal(rest.length, 0);
         assert.equal(bob.state, "done");
@@ -424,7 +429,7 @@ describe("Downloads: accounts and links", () => {
         const d = start(dir);
         await d.call("account", "ann");
         d.call("add", film(1));
-        await settle();
+        await downloaded(d);
         await d.call("account", "bob");
         d.downloads.flush();
         const settings = await d.call("settings", { parallel: 3 });
@@ -750,6 +755,11 @@ describe("Streaming server downloads", () => {
         assert.equal(asked.includes("https://evil.example/file"), false);
     }));
 
+    test("a download that can't be written fails by itself, and the app goes on", () => inTemp(async (dir) => {
+        const s = server(dir, { https: web({ "https://a.example/ok": "hello" }, []) });
+        await assert.rejects(() => s.downloadFile("https://a.example/ok", join(dir, "gone", "out"), ["a.example"]), { code: "ENOENT" });
+    }));
+
     test("server.js: only a real version number gets into its link", () => inTemp(async (dir) => {
         const latest = async (version) => {
             const s = server(dir);
@@ -999,13 +1009,13 @@ describe("Downloads: what's fetched and who hears of it", () => {
         assert.equal(d.call("add", film({ account: "" })).ok, true);
         assert.equal(d.call("list").length, 1);
         assert.equal(d.call("add", film({ metaId: "tt2", account: "ann" })).ok, false);
-        await settle();
+        await downloaded(d);
     }));
 
     test("no request carries the app's own cookies or logins", () => inTemp(async (dir) => {
         const d = start(dir);
         d.call("add", film({ poster: "https://img.example/p.jpg", background: "https://img.example/b.jpg", subtitles: [{ lang: "en", url: "https://subs.example/en.srt" }] }));
-        await settle();
+        await downloaded(d);
         assert.equal(d.requests.length, 4);
         for (const { url, init } of d.requests) assert.equal(init.credentials, "omit", url);
     }));
@@ -1014,7 +1024,7 @@ describe("Downloads: what's fetched and who hears of it", () => {
         const asked = async (url, options = {}) => {
             const d = start(dir, options);
             d.call("add", film({ metaId: `tt${Math.random()}`, poster: url, subtitles: [{ lang: "en", url }] }));
-            await settle();
+            await downloaded(d);
             const [e] = d.call("list").slice(-1);
             assert.equal(e.state, "done", "the video itself is fine");
             return d.requests.map((r) => r.url).filter((u) => !u.includes("cdn.example"));

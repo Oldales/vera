@@ -27,9 +27,17 @@
     viewer() {
       try { return typeof viewers !== "undefined" && viewers.current ? viewers.current() || null : null; } catch (_) { return null; }
     },
+    isKids(cur) {
+      const fromRestrict = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" ? (Number(restrict.kidsAge()) || 0) : 0;
+      if (typeof viewerIsRestricted === "function") return viewerIsRestricted(cur, fromRestrict);
+      if (fromRestrict > 0) return true;
+      if (!cur || typeof cur !== "object") return false;
+      const maxAge = typeof cur.maxAge === "boolean" ? 0 : Number(cur.maxAge);
+      return !!cur.kids || (Number.isFinite(maxAge) && maxAge > 0);
+    },
     // (the same viewer, and Stremio profile, as when it started, and not a kids one)
     same(cur, viewerId, sid) {
-      return !!cur && !cur.kids && cur.id === viewerId && (cur.stremioId || null) === sid;
+      return !!cur && !this.isKids(cur) && cur.id === viewerId && (cur.stremioId || null) === sid;
     },
     active() {
       return this.lastInputAt > 0 && Date.now() - this.lastInputAt <= this.ACTIVE_MS;
@@ -87,7 +95,7 @@
       if (typeof IntersectionObserver !== "function" || !Array.isArray(rows)) return;
       if (document.hidden || currentRoute() !== "board" || !this.active() || this.pickerOpen()) return;
       const cur = this.viewer();
-      if (!cur || cur.kids) return;
+      if (!cur || this.isKids(cur)) return;
       for (const row of rows) {
         if (!row || typeof row.querySelectorAll !== "function") continue;
         let links;
@@ -111,7 +119,7 @@
         }
         if (pending) continue;
         const cur = this.viewer();
-        if (!cur || !cur.id || cur.kids) continue;
+        if (!cur || !cur.id || this.isKids(cur)) continue;
         const viewerId = cur.id, sid = cur.stremioId || null;
         this.timers.set(el, setTimeout(() => {
           this.timers.delete(el);
@@ -232,7 +240,7 @@
         staleDomName: fromOtherDetail ? this.readDomTitle() : "",
         viewerId: cur.id,
         stremioId: cur.stremioId || null,
-        kids: !!cur.kids,
+        kids: this.isKids(cur),
         viaPlay: !!(intent && Number.isFinite(intent.at) && now - intent.at <= 8000 && intentMatches),
         accMs: 0,
         shownAt: document.hidden ? 0 : now,

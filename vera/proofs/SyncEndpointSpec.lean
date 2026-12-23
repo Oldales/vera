@@ -26,6 +26,17 @@
      nothing goes up under the old server's keys, late answers are dropped, and once the new server has given its salt
      every clean row that still has its raw id is sent again. A changed salt on the same server (the account was
      pruned) ends in the same place; the same salt changes nothing. `statsHidden:` keys switch like `hidden:`.
+  7. An API key this device can't open is left out on its own: the local value stays, it never goes up over the
+     encrypted one, everything else merges, and it arrives once the right recovery key is saved. A recovery key that
+     opens nothing of the account's is refused; every one that sealed something is accepted, so two can't lock each
+     other out. Starting over replaces each stored envelope, by the service's time, and a device with the old key then
+     waits for the new one. An API key taken out stays out; one the start over had no copy of comes back from the
+     device that has it.
+  8. A device back after its account was cleared sends everything again and loses nothing here, whoever came first. A
+     title let through for kids and taken back on another device stays taken back.
+  9. On a full account each entry is let in or refused alone, with room kept back for viewers and kids limits.
+  10. A time set by a clock that was ahead is brought back to now, by the service's time, before it is sent, and a place
+     saved by a slow clock is still later than the one it replaces.
 -/
 
 namespace Vera.SyncEndpoint
@@ -471,5 +482,394 @@ example : resentAsWritten ⟨some "p:1:tt1", 5, false, .line, true, false⟩ = f
 theorem nameless_tombstone_stays_behind (hash : Nat → String → Nat) (s : Nat) (r : DiaryRow) (h : r.raw = none) :
     (rekeyRow hash s r).key = r.key ∧ (rekeyRow hash s r).queued = false := by
   simp [rekeyRow, h]
+
+-- ---------------------------------------------------------------------------
+-- 5. One API key that can't be opened holds up nothing else (`vault.mjs` decode, `cloudSync.run`)
+-- ---------------------------------------------------------------------------
+
+/-- One credential on this device. `locked`: the account's envelope for it couldn't be opened here. -/
+structure Credential where
+  value : Nat
+  at_ : Nat
+  locked : Bool
+  deriving DecidableEq, Repr
+
+/-- The account's envelope: which recovery key sealed it, and what is inside (0: no API key). `vacant`: left by a start
+    over that had no copy of the API key, so an empty one there isn't one taken out. -/
+structure Envelope where
+  key : Nat
+  value : Nat
+  at_ : Nat
+  vacant : Bool := false
+  deriving DecidableEq, Repr
+
+/-- What is inside an envelope merged with this device's own (`syncMerge.settings`): the newest wins, but a vacant one
+    never takes the place of an API key: that one goes up again, later than it. -/
+def take (c : Credential) (e : Envelope) : Credential :=
+  if e.at_ > c.at_ || (e.at_ == c.at_ && e.vacant) then
+    if e.vacant && c.value != 0 then { value := c.value, at_ := e.at_ + 1, locked := false }
+    else { value := e.value, at_ := e.at_, locked := false }
+  else { c with locked := false }
+
+/-- Receive one envelope: opened and merged, or left out on its own. -/
+def receive (key : Option Nat) (c : Credential) (e : Envelope) : Credential :=
+  if key = some e.key then take c e else { c with locked := true }
+
+/-- What goes up for a field: nothing while it is locked. -/
+def send (key : Option Nat) (c : Credential) : Option Envelope :=
+  match key with
+  | none => none
+  | some k => if c.locked then none else some { key := k, value := c.value, at_ := c.at_ }
+
+theorem unreadable_keeps_local (key : Option Nat) (c : Credential) (e : Envelope) (h : key ≠ some e.key) :
+    (receive key c e).value = c.value ∧ (receive key c e).at_ = c.at_ := by
+  simp [receive, h]
+
+theorem unreadable_never_overwritten (key : Option Nat) (c : Credential) (e : Envelope) (h : key ≠ some e.key) :
+    send key (receive key c e) = none := by
+  cases key <;> simp [send, receive] at *
+  simp [h]
+
+/-- The rest of the exchange: ordinary entries merge and the cursor moves whatever the credentials did. -/
+structure Exchange where
+  since : Nat
+  credentials : List (Credential × Envelope)
+  others : List Nat
+  deriving Repr
+
+def exchange (key : Option Nat) (x : Exchange) (now : Nat) (incoming : List Nat) : Nat × List Credential × List Nat :=
+  (now, x.credentials.map fun p => receive key p.1 p.2, x.others ++ incoming)
+
+theorem others_never_wait (key₁ key₂ : Option Nat) (x : Exchange) (now : Nat) (incoming : List Nat) :
+    (exchange key₁ x now incoming).1 = (exchange key₂ x now incoming).1 ∧
+    (exchange key₁ x now incoming).2.2 = (exchange key₂ x now incoming).2.2 := ⟨rfl, rfl⟩
+
+/-- Saving a recovery key asks for everything again (`since` 0) and lifts the locks, so what was left out while the
+    cursor moved on arrives. -/
+def savedKeyCursor (_since : Nat) : Nat := 0
+
+theorem skipped_arrives_after_key (since stamp : Nat) (h : stamp > 0) (c : Credential) (e : Envelope) (hn : e.at_ > c.at_)
+    (hv : e.vacant = false) :
+    stamp > savedKeyCursor since ∧ (receive (some e.key) c e).value = e.value ∧ (receive (some e.key) c e).locked = false := by
+  simp [savedKeyCursor, receive, take, hn, h, hv]
+
+/-- An API key taken out on another device is gone here too, also on a device that joins later with an old copy of it. -/
+theorem removal_arrives (c : Credential) (e : Envelope) (h0 : e.value = 0) (hv : e.vacant = false) (hn : e.at_ > c.at_) :
+    (receive (some e.key) c e).value = 0 := by
+  simp [receive, take, hn, hv, h0]
+
+/-- An API key only this device still has outlives a start over made without it, and goes up again. -/
+theorem vacant_never_beats_a_key (c : Credential) (e : Envelope) (hv : e.vacant = true) (hc : c.value ≠ 0) :
+    (receive (some e.key) c e).value = c.value ∧ (receive (some e.key) c e).at_ > e.at_ := by
+  simp only [receive, ite_true, take, hv, Bool.and_true, Bool.true_and]
+  by_cases h : e.at_ > c.at_ ∨ e.at_ = c.at_
+  · simp [h, hc]
+  · simp [h]; omega
+
+/-- Which recovery key may be saved: one that opens something of what the account has, or any when it has nothing. -/
+def accepts (raw : Nat) (stored : List Envelope) : Bool := stored.isEmpty || stored.any (fun e => e.key == raw)
+
+/-- Another recovery key is refused, empty envelopes or not. -/
+theorem wrong_key_refused (raw : Nat) (stored : List Envelope) (hs : stored ≠ []) (h : ∀ e ∈ stored, e.key ≠ raw) :
+    accepts raw stored = false := by
+  have h1 : stored.isEmpty = false := by cases stored <;> simp at *
+  simp only [accepts, h1, Bool.false_or, List.any_eq_false, beq_iff_eq]
+  exact h
+
+/-- However many recovery keys sealed what the account has, each of them is accepted: nobody is locked out by the others. -/
+theorem no_key_locked_out (stored : List Envelope) : ∀ e ∈ stored, accepts e.key stored = true := by
+  intro e he
+  simp only [accepts, Bool.or_eq_true, List.any_eq_true, beq_iff_eq]
+  exact Or.inr ⟨e, he, rfl⟩
+
+/-- What saving `raw` puts in place of an envelope it doesn't open, when what's inside is known all the same: an empty one,
+    or one this device's recovery key until now (`present`) opens. The rest is left: opened by `raw`, it's merged as
+    ever; by neither, it stays as it is (`unreadable_never_overwritten`). -/
+def savedKeyReplaces (raw : Nat) (present : Option Nat) (c : Credential) (e : Envelope) : Option Envelope :=
+  if e.key = raw then none
+  else if e.value = 0 ∨ present = some e.key then
+    some { key := raw, value := (take c e).value, at_ := max (take c e).at_ (e.at_ + 1), vacant := e.vacant && c.value == 0 }
+  else none
+
+/-- The replacement is taken by the service and opens with the new recovery key. -/
+theorem saved_key_opens_known (raw : Nat) (present : Option Nat) (c c' : Credential) (e n : Envelope)
+    (h : savedKeyReplaces raw present c e = some n) :
+    n.at_ > e.at_ ∧ n.key = raw ∧ (receive (some raw) c' n).locked = false := by
+  unfold savedKeyReplaces at h
+  split at h
+  · simp at h
+  · split at h
+    · simp only [Option.some.injEq] at h
+      subst h
+      refine ⟨?_, rfl, ?_⟩
+      · simp only; omega
+      · simp only [receive, ite_true, take]
+        repeat' split
+        all_goals rfl
+    · simp at h
+
+/-- One API key sealed with the old recovery key after a start over: saving the new one there keeps it. -/
+theorem mixed_keys_heal (raw old : Nat) (c : Credential) (e : Envelope) (hk : e.key = old) (hne : old ≠ raw)
+    (hv : e.vacant = false) (hn : c.at_ ≤ e.at_) (hs : c.at_ = e.at_ → c.value = e.value) :
+    ∃ n, savedKeyReplaces raw (some old) c e = some n ∧ n.value = e.value := by
+  refine ⟨_, by simp only [savedKeyReplaces, hk, hne, ite_false, or_true, ite_true]; rfl, ?_⟩
+  simp only [take, hv, Bool.and_false, Bool.or_false, Bool.false_and, decide_eq_true_eq]
+  by_cases h : e.at_ > c.at_
+  · simp [h]
+  · have : c.at_ = e.at_ := by omega
+    simp [h, hs this]
+
+/-- An API key of the account that opens with neither is never replaced. -/
+theorem unknown_stays (raw : Nat) (present : Option Nat) (c : Credential) (e : Envelope) (hv : e.value ≠ 0)
+    (hp : present ≠ some e.key) : savedKeyReplaces raw present c e = none := by
+  simp [savedKeyReplaces, hv, hp]
+
+/-- Start over: each stored envelope is replaced by one under the new key, later than it, so the service takes it: this
+    device's own API key, or an empty one, vacant unless the API key was taken out (`removed`). `now` is the service's
+    time: by this device's own clock, a day and more ahead, the service would refuse it. -/
+def startOver (newKey now : Nat) (mine : Option Credential) (removed : Bool) (stored : Envelope) : Envelope :=
+  let v := (mine.map (·.value)).getD 0
+  { key := newKey, value := v, at_ := max now (stored.at_ + 1), vacant := v == 0 && !removed }
+
+theorem start_over_replaces (newKey now : Nat) (mine : Option Credential) (removed : Bool) (stored : Envelope) :
+    (startOver newKey now mine removed stored).at_ > stored.at_ ∧ (startOver newKey now mine removed stored).key = newKey := by
+  simp only [startOver, and_true]; omega
+
+theorem start_over_accepted (newKey now day : Nat) (mine : Option Credential) (removed : Bool) (stored : Envelope)
+    (h : stored.at_ < now + day) : (startOver newKey now mine removed stored).at_ ≤ now + day := by
+  simp only [startOver]; omega
+
+/-- What only another device still has comes back once that one has the new recovery key. -/
+theorem start_over_loses_no_copy (newKey now : Nat) (stored : Envelope) (c : Credential) (hc : c.value ≠ 0) :
+    (receive (some newKey) c (startOver newKey now none false stored)).value = c.value :=
+  (vacant_never_beats_a_key c (startOver newKey now none false stored) (by simp [startOver]) hc).1
+
+/-- After someone started over, the device with the old key keeps its own and sends nothing for that field. -/
+theorem started_over_settles (oldKey newKey now : Nat) (c : Credential) (mine : Option Credential) (removed : Bool)
+    (stored : Envelope) (h : oldKey ≠ newKey) :
+    send (some oldKey) (receive (some oldKey) c (startOver newKey now mine removed stored)) = none ∧
+    (receive (some oldKey) c (startOver newKey now mine removed stored)).value = c.value := by
+  have hk : (some oldKey : Option Nat) ≠ some (startOver newKey now mine removed stored).key := by simp [startOver, h]
+  exact ⟨unreadable_never_overwritten _ _ _ hk, (unreadable_keeps_local _ _ _ hk).1⟩
+
+-- ---------------------------------------------------------------------------
+-- 6. The account was cleared while the device was away (`reset` in the Worker's answer)
+-- ---------------------------------------------------------------------------
+
+/-- `oldest`: the earliest `s` among the account's rows. `away`: the shortest absence after which it may be cleared. -/
+def wasCleared (since now away : Nat) (oldest : Option Nat) : Bool :=
+  decide (since > 0) && decide (now - since ≥ away) && match oldest with
+    | none => true
+    | some s => decide (s > since)
+
+/-- The device sends all it has again, as after a change of server (`dropBases`). Nothing here is removed. The bases go
+    with the rows they were copies of (sent as 0): kept, what another device sent since would be read as removals. Only
+    the titles let through for kids keep the list, for the next merge (`afterReset`). -/
+def onReset (es : List LocalEntry) : List LocalEntry := es.map resetEntryForSwitch
+
+theorem empty_account_resets (since now away : Nat) (h : since > 0) (ha : now - since ≥ away) :
+    wasCleared since now away none = true := by
+  simp [wasCleared, h, ha]
+
+/-- The second device back finds the first one's rows, all newer than its cursor: it still sends its own. -/
+theorem second_device_resets (since now away s : Nat) (h : since > 0) (hs : s > since) (ha : now - since ≥ away) :
+    wasCleared since now away (some s) = true := by
+  simp [wasCleared, h, hs, ha]
+
+theorem live_account_never_resets (since now away s : Nat) (h : s ≤ since) : wasCleared since now away (some s) = false := by
+  have : ¬ s > since := by omega
+  simp [wasCleared, this]
+
+/-- A new account (nothing stored yet) is not a cleared one. -/
+theorem recent_device_never_resets (since now away : Nat) (oldest : Option Nat) (h : now - since < away) :
+    wasCleared since now away oldest = false := by
+  have : ¬ now - since ≥ away := by omega
+  simp [wasCleared, this]
+
+/-- The answer to a reset is an exchange from 0, which never asks for another one. -/
+theorem reset_once (now away : Nat) (oldest : Option Nat) : wasCleared 0 now away oldest = false := by simp [wasCleared]
+
+theorem reset_wipes_nothing (es : List LocalEntry) :
+    (onReset es).map (fun e => (e.key, e.hasValue)) = es.map (fun e => (e.key, e.hasValue)) := by
+  simp [onReset, resetEntryForSwitch, Function.comp_def]
+
+theorem reset_drops_bases (es : List LocalEntry) : ∀ e ∈ onReset es, e.baseRev = none := by
+  intro e he
+  simp only [onReset, List.mem_map] at he
+  rcases he with ⟨o, _, rfl⟩
+  rfl
+
+/-- A list of titles merged three ways (`syncMerge.titles`): each side's additions and removals since the base. -/
+def mergeTitles (base mine theirs : List Nat) : List Nat :=
+  mine.filter (fun x => theirs.contains x || !base.contains x) ++
+    theirs.filter (fun x => !mine.contains x && !base.contains x)
+
+/-- Without the old base, nothing either device has is dropped. -/
+theorem reset_keeps_both (mine theirs : List Nat) (x : Nat) :
+    x ∈ mergeTitles [] mine theirs ↔ x ∈ mine ∨ x ∈ theirs := by
+  by_cases h : x ∈ mine <;> simp [mergeTitles, h]
+
+/-- With it, a title the other device never had looked like one removed there. -/
+example : mergeTitles [1, 2] [1, 2] [1, 3] = [1, 3] ∧ mergeTitles [] [1, 2] [1, 3] = [1, 2, 3] := by decide
+
+/-- Titles let through for kids, merged after a reset: `base` is the list this device last shared, and what the other
+    device has counts as known (`syncMerge.titles` over both). -/
+def afterReset (base mine theirs : List Nat) : List Nat := mergeTitles (base ++ theirs) mine theirs
+
+theorem after_reset_iff (base mine theirs : List Nat) (x : Nat) :
+    x ∈ afterReset base mine theirs ↔ x ∈ mine ∧ (x ∈ theirs ∨ x ∉ base) := by
+  by_cases h : x ∈ mine <;> by_cases ht : x ∈ theirs <;> simp [afterReset, mergeTitles, h, ht]
+
+/-- A title taken back on either device stays taken back. -/
+theorem reset_never_loosens (base mine theirs : List Nat) (x : Nat) :
+    (x ∉ mine → x ∉ afterReset base mine theirs) ∧ (x ∈ base → x ∉ theirs → x ∉ afterReset base mine theirs) := by
+  constructor
+  · intro h; simp [after_reset_iff, h]
+  · intro hb ht; simp [after_reset_iff, hb, ht]
+
+/-- One let through here and not shared yet stays. -/
+theorem reset_keeps_new_ones (base mine theirs : List Nat) (x : Nat) (hm : x ∈ mine) (hb : x ∉ base) :
+    x ∈ afterReset base mine theirs := by simp [after_reset_iff, hm, hb]
+
+/-- By the lists alone the title came back. -/
+example : 2 ∈ mergeTitles [] [1, 2] [1] ∧ 2 ∉ afterReset [1, 2] [1, 2] [1] := by decide
+
+theorem reset_sends_everything (es : List LocalEntry) : ∀ e ∈ onReset es, e.hasValue = true → e.dirty = true := by
+  intro e he hv
+  simp only [onReset, List.mem_map] at he
+  rcases he with ⟨o, _, rfl⟩
+  simp only [resetEntryForSwitch] at hv ⊢
+  simp [hv]
+
+-- ---------------------------------------------------------------------------
+-- 7. A full account: each entry is let in or refused on its own (`partial` requests)
+-- ---------------------------------------------------------------------------
+
+/-- `urgent`: viewers, kidsAllow, parentPin, hidden:*. `delta`: how much the account grows by. -/
+structure QuotaWrite where
+  urgent : Bool
+  delta : Int
+  deriving DecidableEq, Repr
+
+def limitOf (cap reserve : Int) (w : QuotaWrite) : Int := if w.urgent then cap else cap - reserve
+
+def fits (cap reserve size : Int) (w : QuotaWrite) : Bool :=
+  decide (w.delta ≤ 0) || decide (size + w.delta ≤ limitOf cap reserve w)
+
+def admit (cap reserve size : Int) (w : QuotaWrite) : Int := if fits cap reserve size w then size + w.delta else size
+
+theorem refused_takes_no_room (cap reserve size : Int) (w : QuotaWrite) (h : fits cap reserve size w = false) :
+    admit cap reserve size w = size := by simp [admit, h]
+
+theorem admit_within_cap (cap reserve size : Int) (w : QuotaWrite) (hr : reserve ≥ 0) (hs : size ≤ cap) :
+    admit cap reserve size w ≤ cap := by
+  by_cases h : fits cap reserve size w = true
+  · simp only [admit, h, ite_true]
+    simp only [fits, limitOf, Bool.or_eq_true, decide_eq_true_eq] at h
+    cases hu : w.urgent <;> simp [hu] at h <;> omega
+  · simpa [admit, h] using hs
+
+theorem batch_within_cap (cap reserve : Int) (hr : reserve ≥ 0) (ws : List QuotaWrite) :
+    ∀ size, size ≤ cap → ws.foldl (admit cap reserve) size ≤ cap := by
+  induction ws with
+  | nil => intro size h; simpa using h
+  | cons w ws ih => intro size h; exact ih _ (admit_within_cap cap reserve size w hr h)
+
+/-- What grows never takes the room kept back, so a small urgent change still gets in. -/
+theorem growth_leaves_reserve (cap reserve size : Int) (w : QuotaWrite) (hu : w.urgent = false)
+    (hs : size ≤ cap - reserve) : admit cap reserve size w ≤ cap - reserve := by
+  by_cases h : fits cap reserve size w = true
+  · simp only [admit, h, ite_true]
+    simp [fits, limitOf, hu] at h
+    omega
+  · simpa [admit, h] using hs
+
+theorem urgent_fits_beside_growth (cap reserve size : Int) (w : QuotaWrite) (hu : w.urgent = true)
+    (hs : size ≤ cap - reserve) (hd : w.delta ≤ reserve) : fits cap reserve size w = true := by
+  simp only [fits, limitOf, hu, Bool.or_eq_true, decide_eq_true_eq]
+  right
+  simp
+  omega
+
+theorem shrinking_always_fits (cap reserve size : Int) (w : QuotaWrite) (h : w.delta ≤ 0) :
+    fits cap reserve size w = true := by simp [fits, h]
+
+-- ---------------------------------------------------------------------------
+-- 8. A time from a clock that was ahead (`cloudSync.clampTimes`)
+-- ---------------------------------------------------------------------------
+
+/-- `ahead`: how far ahead a time may be (a little under the service's own day). `base`: the account's copy this one
+    was made from (0: none). -/
+def clampTime (t base now ahead : Nat) : Nat := if t ≤ now + ahead then t else max now (base + 1)
+
+theorem clamp_keeps_good_times (t base now ahead : Nat) (h : t ≤ now + ahead) : clampTime t base now ahead = t := by
+  simp [clampTime, h]
+
+/-- The service takes it, as it took the base. -/
+theorem clamp_accepted (t base now ahead day : Nat) (ha : ahead ≤ day) (hb : base < now + day) :
+    clampTime t base now ahead ≤ now + day := by
+  unfold clampTime; split <;> omega
+
+/-- Still later than the copy it was made from, so the change isn't dropped as an old one. -/
+theorem clamp_after_base (t base now ahead : Nat) (h : t > base) : clampTime t base now ahead > base := by
+  unfold clampTime; split <;> omega
+
+/-- A change made on another device afterwards wins, as it should. -/
+theorem later_edit_wins (t base now ahead later : Nat) (h : t > now + ahead) (hb : base < now) (hl : later > now) :
+    later > clampTime t base now ahead := by
+  unfold clampTime; split <;> omega
+
+/-- The service's time as this device knows it (`serverNow`): its own clock put right by the last answer, never before
+    that answer's own time (`seen`). `off`: the device's clock less the service's, at that answer. -/
+def serverNow (deviceNow : Int) (off seen : Int) : Int := max (deviceNow - off) seen
+
+/-- However wrong this device's clock is, what the account had by the last answer is left as it is. -/
+theorem accounts_times_stay (deviceNow off seen t : Int) (ahead : Nat) (h : t ≤ seen + ahead) :
+    t ≤ serverNow deviceNow off seen + ahead := by
+  unfold serverNow; omega
+
+/-- A clock that is off by the same as at the last answer gives the service's own time. -/
+theorem steady_clock_is_right (realNow off seen : Int) (h : seen ≤ realNow) :
+    serverNow (realNow + off) off seen = realNow := by
+  unfold serverNow; omega
+
+/-- A device's clock can be set right while Vera is open. A steady timer then disagrees with it over the time since the
+    last answer (so does one that stops while the device sleeps, which looks the same): `off` says nothing any more, and
+    the device's own clock counts, never before the last answer (`knownNow`). -/
+def knownNow (deviceNow off seen wallPassed steadyPassed : Int) (slack : Nat) : Int :=
+  if wallPassed - steadyPassed ≤ slack ∧ steadyPassed - wallPassed ≤ slack then serverNow deviceNow off seen
+  else max deviceNow seen
+
+/-- After a clock is set right, nothing done here is dated ahead. -/
+theorem corrected_clock_not_ahead (realNow off seen wallPassed steadyPassed : Int) (slack : Nat) (h : seen ≤ realNow)
+    (hj : ¬(wallPassed - steadyPassed ≤ slack ∧ steadyPassed - wallPassed ≤ slack)) :
+    knownNow realNow off seen wallPassed steadyPassed slack = realNow := by
+  simp only [knownNow, hj, ite_false]; omega
+
+/-- A week behind at the last answer, right a minute later: by `off` alone it was a week ahead. -/
+example : serverNow 1001 (-168) 1000 = 1169 ∧ knownNow 1001 (-168) 1000 169 1 1 = 1001 := by decide
+
+/-- By the device's clock alone a slow one took the account's times for ahead, and a fast one its own for good. -/
+example : (100 : Int) > (100 - 72) + 23 ∧ ¬ ((100 : Int) > serverNow (100 - 72) (-72) 100 + 23) ∧
+    ¬ ((172 : Int) > 172 + 23) ∧ (172 : Int) > serverNow 172 72 100 + 23 := by decide
+
+/-- A time given to something done now (`cloudSync.time`): the service's, and always after what it replaces. -/
+def timeNow (now was : Int) : Int := max now (was + 1)
+
+/-- A place saved on a device with a slow clock still beats the one it was watched on from. -/
+theorem place_moves_on (now was : Int) : timeNow now was > was := by unfold timeNow; omega
+
+/-- It doesn't beat one saved on another device afterwards. -/
+theorem later_place_wins (now was later : Int) (h : later > now) (h2 : later > was + 1) : later > timeNow now was := by
+  unfold timeNow; omega
+
+theorem clamp_idempotent (t base now ahead : Nat) :
+    clampTime (clampTime t base now ahead) base now ahead = clampTime t base now ahead := by
+  unfold clampTime
+  split
+  · rfl
+  · split
+    · rfl
+    · omega
 
 end Vera.SyncEndpoint

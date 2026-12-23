@@ -411,9 +411,10 @@ test("Pass 2C/2D Catalog & Log hardening: query plans, vibe noStore fallback, ca
 
 test("Pass 2B Plugin hardening: mpv command('stop'), persisted PIN lockout, maxAge switch, Watch Party protocol guards, case-insensitive AniList kids blocklist", async () => {
   const plugin = loadPlugin();
-  // 1. restrict.guard & showBlock call window.__dxbiMpv?.command?.("stop"), never .cmd?.("stop")
+  // 1. restrict.guard & showBlock stop mpv through stopPlayback: window.__dxbiMpv?.command?.("stop"), never .cmd?.("stop")
   assert.doesNotMatch(plugin, /__dxbiMpv\?\.cmd\?\.\("stop"\)/);
-  assert.ok((plugin.match(/__dxbiMpv\?\.command\?\.\("stop"\)/g) || []).length >= 2);
+  assert.match(plugin, /stopPlayback\(\) \{[\s\S]{0,300}__dxbiMpv\?\.command\?\.\("stop"\)/);
+  assert.equal((plugin.match(/this\.stopPlayback\(\);/g) || []).length, 2);
 
   // 2. parentPin persists lockout in localStorage
   assert.match(plugin, /LOCKOUT_KEY:\s*"dxbi\.pinLockout"/);

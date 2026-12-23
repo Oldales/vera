@@ -25,6 +25,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.playback.PlayerTrackController
+import com.notdxbi.dxbi.tv.playback.VeraPlaySpeed
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraQuality
@@ -114,6 +115,8 @@ class PlayerControls(
 
     /** Vera: what's chosen here is kept for this profile (and title), as on a phone */
     private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
+    // (after the saved choices: a watch party plays at normal speed for everyone)
+    private val speed = VeraPlaySpeed(stream.optBoolean("party"), { prefs.speed }, { prefs.speed = it }, { exo.setPlaybackSpeed(it) })
     private val tracks = createExoTrackController(
         exo = exo,
         prefs = prefs,
@@ -191,7 +194,6 @@ class PlayerControls(
         prefs.sound?.let { name -> SoundMode.MODES.firstOrNull { it.label == name }?.let { sound.mode = it } }
         prefs.fit?.let { playerView.resizeMode = it }
         prefs.zoom?.let { zoom.set(it) }
-        prefs.speed?.let { exo.setPlaybackSpeed(it) }
         exo.addListener(trackListener)
         tracks.restoreIfReady()
     }
@@ -401,6 +403,7 @@ class PlayerControls(
 
     /** The Party button shows while this viewer is in a watch party */
     override fun party(on: Boolean, code: String, people: List<String>) {
+        speed.party(on)
         partyCode = code
         partyPeople = people
         val button = activity.findViewById<View>(R.id.ctl_party)
@@ -421,8 +424,11 @@ class PlayerControls(
 
     private fun showSpeed(from: View) {
         openPanel(from, "Playback speed")
-        for (speed in listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)) {
-            row(if (speed == 1f) "Normal" else "${speed}x", exo.playbackParameters.speed == speed) { exo.setPlaybackSpeed(speed); prefs.speed = speed }
+        if (speed.party) {
+            note(VeraPlaySpeed.PARTY_NOTE)
+            row("Normal", true) {}
+        } else for (s in listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)) {
+            row(if (s == 1f) "Normal" else "${s}x", exo.playbackParameters.speed == s) { speed.pick(s) }
         }
         focusFirst()
     }

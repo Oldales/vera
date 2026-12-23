@@ -166,7 +166,7 @@ export function createTmdbClient(apiKey, { fetchFn = globalThis.fetch, minDelayM
         const list = data && Array.isArray(data.results) ? data.results : [];
         if (!list.length) break;
         for (const r of list) {
-          if (r && Number.isInteger(r.id) && r.id > 0 && !r.adult) out.add(r.id);
+          if (r && Number.isInteger(r.id) && r.id > 0) out.add(r.id);
         }
         if (p >= Number(data && data.total_pages || 1)) break;
       }

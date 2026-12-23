@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import com.notdxbi.dxbi.tv.phone.ui.veraUniqueKeys
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -433,6 +435,13 @@ fun VeraLibrary(
             val list = list0
             val bottom = 24.dp + barSpace
             val wall: @Composable (List<JSONObject>, String, @Composable () -> Unit, LazyGridState, Int) -> Unit = { titles, count, foot, pageGrid, pageIdx ->
+                val titleKeys = remember(titles) {
+                    veraUniqueKeys(titles) { o ->
+                        val t = o.optString("type")
+                        val i = o.optString("id")
+                        if (t.isBlank() || i.isBlank()) "" else "t:$t:$i"
+                    }
+                }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(veraColumns()),
                     state = pageGrid,
@@ -443,7 +452,7 @@ fun VeraLibrary(
                 ) {
                     item(key = "count", span = { GridItemSpan(maxLineSpan) }, contentType = "count") { countLine(count) }
                     if (chips.isNotEmpty()) item(key = "chips", span = { GridItemSpan(maxLineSpan) }, contentType = "chips") { chipsLine() }
-                    items(titles, key = { it.optString("type") + ":" + it.optString("id") }, contentType = { "poster" }) { o ->
+                    itemsIndexed(titles, key = { i, _ -> titleKeys[i] }, contentType = { _, _ -> "poster" }) { _, o ->
                         val t = remember(o) { Title.from(o) }
                         val itemAnim = veraItem()
                         val onPosterHold = { view.tick(HapticFeedbackConstants.LONG_PRESS); held = Held(o, t, viewerId) }
@@ -527,7 +536,16 @@ fun VeraLibrary(
                         }
                     })
                 }
-                open && q.length >= 2 && error != null -> { header.OpenWhileEmpty(); Text(error.orEmpty(), color = Dx.Muted, modifier = Modifier.padding(start = VeraSpace.gutter, end = VeraSpace.gutter, top = gridTop)) }
+                open && q.length >= 2 && error != null -> {
+                    header.OpenWhileEmpty()
+                    LibraryEmpty(
+                        "Library search didn’t load.",
+                        error.orEmpty().ifBlank { "Check your connection and try again." },
+                        "Retry",
+                        Modifier.padding(horizontal = VeraSpace.gutter),
+                        top = gridTop + 40.dp,
+                    ) { error = null; reload++ }
+                }
                 open && q.length >= 2 && rawMatches == null -> plain("", true, grid) { LibraryPlaceholders(bottom) }
                 open && q.length >= 2 -> VeraTabPager(tabPager, Modifier.fillMaxSize(), enabled = swipeOn, minY = swipeMinY) { _, pageIndex ->
                     val pageKey = types.getOrNull(pageIndex)?.first ?: "all"

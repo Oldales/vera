@@ -18,6 +18,7 @@ import androidx.media3.ui.PlayerView
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.notdxbi.dxbi.tv.playback.VeraGestures
+import com.notdxbi.dxbi.tv.playback.VeraPlaySpeed
 
 /**
  * Phones: the player by touch, the way streaming apps do it.
@@ -27,7 +28,7 @@ import com.notdxbi.dxbi.tv.playback.VeraGestures
  *  - sliding up or down: brightness on the left, volume on the right
  *  - pinching zooms the picture to fill the screen, or back to all of it
  *  - holding plays at 2x; still holding, sliding right goes up to 4x and left down to 1.25x, a quarter
- *    at a time; letting go goes back to the speed it was
+ *    at a time; letting go goes back to the speed it was (not in a watch party: VeraPlaySpeed)
  *  - the lock button ignores every touch until it's unlocked
  */
 @OptIn(UnstableApi::class)
@@ -36,6 +37,7 @@ class PlayerGestures(
     private val playerView: PlayerView,
     private val exo: ExoPlayer,
     private val controls: Controls,
+    private val playSpeed: VeraPlaySpeed,
     private val seek: (Int) -> Unit,
     private val flash: (String, Long) -> Unit,
 ) : View.OnTouchListener {
@@ -86,12 +88,13 @@ class PlayerGestures(
 
         override fun onLongPress(e: MotionEvent) {
             if (drag != Drag.None || pinches.isInProgress || !VeraGestures.on(activity, "hold")) return
+            val before = exo.playbackParameters.speed
+            if (!playSpeed.hold(2f)) return
             holding = true
-            holdFrom = exo.playbackParameters.speed
+            holdFrom = before
             holdX = e.x
             holdSpeed = 2f
             controls.hide()
-            exo.setPlaybackSpeed(holdSpeed)
             playerView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             flash(speedText(holdSpeed), 60_000)
         }
@@ -185,16 +188,15 @@ class PlayerGestures(
                 MotionEvent.ACTION_MOVE -> {
                     val steps = ((event.x - holdX) / step).roundToInt()
                     val speed = (2f + steps * 0.25f).coerceIn(1.25f, 4f)
-                    if (speed != holdSpeed) {
+                    if (speed != holdSpeed && playSpeed.hold(speed)) {
                         holdSpeed = speed
-                        exo.setPlaybackSpeed(speed)
                         playerView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                         flash(speedText(speed), 60_000)
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     holding = false
-                    exo.setPlaybackSpeed(holdFrom)
+                    playSpeed.release(holdFrom)
                     flash("", 0)
                 }
             }

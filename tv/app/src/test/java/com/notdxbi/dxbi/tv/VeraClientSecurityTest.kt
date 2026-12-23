@@ -410,6 +410,8 @@ class VeraClientSecurityTest {
             val nested = TorrentEngine.safeTorrentFile(root, "Season1/ep01.mkv")
             assertTrue(TorrentEngine.isPathWithinRoot(nested, root))
             assertFalse(TorrentEngine.isPathWithinRoot(root, root))
+            // (a folder beside it whose name starts the same isn't inside it)
+            assertFalse(TorrentEngine.isPathWithinRoot(java.io.File(root.path + "-other", "ep01.mkv"), root))
             try {
                 TorrentEngine.safeTorrentFile(root, "../../etc/passwd")
                 fail("Expected traversal path to throw")

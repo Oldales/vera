@@ -110,11 +110,11 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     hints: (stream) => window.__dxbi?.streamHints?.(stream) || {},
     // (P0-A HIGH 1) What a download of [stream] would keep about itself: "clean" | "adult" | "legacy". A plugin
     // without the check, or one that fails, is "legacy": never stored as clean.
-    adultStored: (stream, meta) => {
+    adultStored: (stream, meta, videoId) => {
       const dx = window.__dxbi;
       if (typeof dx?.veraAdultStoredOf !== "function") return "legacy";
       try {
-        const s = dx.veraAdultStoredOf(stream, meta);
+        const s = dx.veraAdultStoredOf(stream, meta, videoId);
         return s === "clean" || s === "adult" ? s : "legacy";
       } catch (_) {
         return "legacy";
@@ -124,11 +124,11 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     findStream: (media, stillWanted, opts) => window.__dxbi?.findStream?.(media, stillWanted, opts),
     // (P0-A, AdultSafetySpec playAnswer) one player link checked now against its title: "allow" | "deny" |
     // "unavailable". A plugin without the check, or one that fails, is "unavailable": never played as allowed.
-    linkVerdict: async (link) => {
+    linkVerdict: async (link, opts) => {
       const dx = window.__dxbi;
       if (typeof dx?.veraLinkVerdict !== "function") return "unavailable";
       try {
-        const v = await dx.veraLinkVerdict(link);
+        const v = await dx.veraLinkVerdict(link, opts);
         return v === "allow" || v === "deny" ? v : "unavailable";
       } catch (_) {
         return "unavailable";

@@ -34,7 +34,7 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   run `node vera/sync-modules.mjs`. It copies the modules into `dxbi.plugin.js`,
   `tools/profile-sync/{worker.js,schema.sql}`, `tv/app/src/main/assets/dxbi-tv.js` and
   `tv/app/src/main/assets/dxbi-engine.js`. `--check` verifies without writing.
-- After editing `dxbi.theme.css` or `vera/tv2/*.css`, run `node tools/bundle-theme.mjs`.
+- After editing `dxbi.theme.css`, run `node tools/bundle-theme.mjs` (`vera/tv2/*.css` is synced by `node vera/sync-modules.mjs`).
 - `node vera/build-bundles.mjs` builds the `mobile`, `tv` and `desktop` targets (`__VERA_TARGET__` is folded away).
   `mobile` leaves out `tv-shell.js`. `desktop` also emits `dxbi-desktop.js`, loaded before Stremio's scripts by
   `app/src/preload/index.ts`. Each target also gets `whats-new.md`, its part of `vera/notes/<version>.md`, for the

@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.notdxbi.dxbi.tv.phone.ui.veraUniqueKeys
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -619,13 +621,14 @@ internal fun VeraFilmPage(
     // until the new answer, and the block fades back in if it is another failure.
     @Composable
     fun FailedBlock(pad: PaddingValues) {
-        val fade = remember { Animatable(if (calm) 1f else 0f) }
-        LaunchedEffect(failHeld) {
+        val fade = remember(title.type, title.id) { Animatable(if (calm) 1f else 0f) }
+        var leaving by remember(title.type, title.id) { mutableStateOf(false) }
+        LaunchedEffect(failHeld, title.type, title.id) {
+            leaving = false
             if (failHeld) fade.snapTo(0f)
             else if (calm) fade.snapTo(1f)
             else fade.animateTo(1f, tween(VeraMotion.Dur.Ui, easing = VeraMotion.Decelerate))
         }
-        var leaving by remember { mutableStateOf(false) }
         // (while held the block is gone, not just see-through: nothing to tap or read out)
         if (failHeld) return
         VeraReachFailure(
@@ -633,11 +636,12 @@ internal fun VeraFilmPage(
             Modifier.padding(pad).padding(top = VeraSpace.detailFailTop).graphicsLayer { alpha = fade.value },
             onRetry = {
                 if (!leaving) {
-                    leaving = true
                     scope.launch {
-                        if (!calm) fade.animateTo(0f, tween(VeraMotion.Dur.Exit, easing = androidx.compose.animation.core.LinearEasing))
-                        onRetryDetails()
-                        leaving = false
+                        runDetailFailedRetry(
+                            setLeaving = { leaving = it },
+                            fadeOut = { if (!calm) fade.animateTo(0f, tween(VeraMotion.Dur.Exit, easing = androidx.compose.animation.core.LinearEasing)) },
+                            onRetry = onRetryDetails,
+                        )
                     }
                 }
             },
@@ -787,12 +791,14 @@ internal fun VeraFilmPage(
                         }
                     }
                 }
-                if (filled) LazyRow(
+                if (filled) {
+                val brandKeys = remember(brands) { veraUniqueKeys(brands) { "${it.kind}:${it.id ?: it.name}" } }
+                LazyRow(
                 Modifier.graphicsLayer { alpha = fill },
                 contentPadding = PaddingValues(horizontal = g),
                 horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm),
             ) {
-                items(brands, key = { "${it.kind}:${it.id ?: it.name}" }, contentType = { "brand" }) { b ->
+                itemsIndexed(brands, key = { i, _ -> brandKeys[i] }, contentType = { _, _ -> "brand" }) { _, b ->
                     // (TVDB's and TVMaze's networks have no TMDB id: nothing to filter a grid by, so not a button)
                     val canOpen = b.id != null
                     Box(
@@ -829,6 +835,7 @@ internal fun VeraFilmPage(
                 }
             }
             }
+            }
         }
     }
 
@@ -853,8 +860,9 @@ internal fun VeraFilmPage(
             }
             if (cast.isNotEmpty()) {
                 item(key = "castRow", contentType = "castRow") {
+                    val castKeys = remember(cast) { veraUniqueKeys(cast) { VeraAbout.personKey(it) } }
                     LazyRow(itemMod, contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.md)) {
-                        items(cast, key = { VeraAbout.personKey(it) }, contentType = { "cast" }) { p ->
+                        itemsIndexed(cast, key = { i, _ -> castKeys[i] }, contentType = { _, _ -> "cast" }) { _, p ->
                             VeraCastMember(p) { openPerson(p) }
                         }
                     }
@@ -873,8 +881,9 @@ internal fun VeraFilmPage(
                 )
             }
             item(key = "trailersRow", contentType = "trailersRow") {
+                val videoKeys = remember(videos) { veraUniqueKeys(videos) { it.key } }
                 LazyRow(itemMod, contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.md)) {
-                    items(videos, key = { it.key }, contentType = { "trailer" }) { v ->
+                    itemsIndexed(videos, key = { i, _ -> videoKeys[i] }, contentType = { _, _ -> "trailer" }) { _, v ->
                         Column(
                             Modifier
                                 .width(192.dp)
@@ -928,13 +937,18 @@ internal fun VeraFilmPage(
                 }
                 val cardW = veraPosterWidth()
                 val shape = RoundedCornerShape(VeraRadius.Poster)
+                val colKeys = remember(colItems) {
+                    veraUniqueKeys(colItems) {
+                        if (it.title.type.isBlank() || it.title.id.isBlank()) "" else "col:${it.title.type}:${it.title.id}"
+                    }
+                }
                 LazyRow(
                     state = rowState,
                     modifier = itemMod,
                     contentPadding = PaddingValues(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter),
                     horizontalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.posterGap),
                 ) {
-                    items(colItems, key = { "col:${it.title.type}:${it.title.id}" }, contentType = { "collectionPoster" }) { entry ->
+                    itemsIndexed(colItems, key = { i, _ -> colKeys[i] }, contentType = { _, _ -> "collectionPoster" }) { _, entry ->
                         val t = entry.title
                         val sub = com.notdxbi.dxbi.tv.phone.net.VeraCollectionRules.formatSubtitle(t.year, entry.releaseDate, todayIso, entry.upcoming)
                         Column(Modifier.width(cardW)) {
@@ -1006,8 +1020,12 @@ internal fun VeraFilmPage(
                 }
                 else -> item(key = "likeRow", contentType = "likeRow") {
                     val cardW = veraPosterWidth()
+                    val shownLike = remember(like) { like.take(20) }
+                    val likeKeys = remember(shownLike) {
+                        veraUniqueKeys(shownLike) { if (it.type.isBlank() || it.id.isBlank()) "" else "${it.type}:${it.id}" }
+                    }
                     LazyRow(itemMod, contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.posterGap)) {
-                        items(like.take(20), key = { "${it.type}:${it.id}" }, contentType = { "likePoster" }) { t ->
+                        itemsIndexed(shownLike, key = { i, _ -> likeKeys[i] }, contentType = { _, _ -> "likePoster" }) { _, t ->
                             Column(Modifier.width(cardW)) {
                                 VeraHoldBox(
                                     Modifier.fillMaxWidth().aspectRatio(2f / 3f),

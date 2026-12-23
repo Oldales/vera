@@ -7,6 +7,7 @@ import com.notdxbi.dxbi.tv.phone.ui.search.SearchAnswer.Src
 import com.notdxbi.dxbi.tv.phone.ui.search.SearchAnswer.State
 import com.notdxbi.dxbi.tv.phone.ui.search.SearchAnswer.View
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -134,8 +135,18 @@ class SearchAnswerTest {
         val late = Row(1, "late", "Search", "movie", "Slow", null, Load.Loading, emptyList(), late = true)
         val failed = row("a", "Cinemeta", Load.Err)
         assertEquals(listOf(Src.Err), SearchAnswer.sources(listOf(failed, late)))
-        assertEquals(View.AllFailed, SearchAnswer.classify(SearchAnswer.sources(listOf(failed, late)), false, false))
+        val view = SearchAnswer.classify(SearchAnswer.sources(listOf(failed, late)), false, false)
+        assertEquals(View.AllFailed, view)
+        assertTrue(SearchAnswer.watchesOnline(view))
         // (a late row that failed still counts)
         assertEquals(listOf(Src.Err, Src.Err), SearchAnswer.sources(listOf(failed, late.copy(state = Load.Err))))
+    }
+
+    @Test fun watchesOnlineMatchesAllFailedOnly() {
+        for (v in views) {
+            assertEquals(v == View.AllFailed, SearchAnswer.watchesOnline(v))
+        }
+        assertFalse(SearchAnswer.watchesOnline(View.Loading))
+        assertFalse(SearchAnswer.watchesOnline(View.PartialFailed))
     }
 }

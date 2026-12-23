@@ -29,6 +29,8 @@ final class MPV {
     var onEnd: ((Bool, String?) -> Void)?
     var onLoaded: (() -> Void)?
     var onSeekSettled: ((Double) -> Void)?
+    /** About to play again, whoever asked (the screen, the lock screen, picture in picture, a watch party) */
+    var beforePlay: (() -> Void)?
 
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
@@ -46,7 +48,14 @@ final class MPV {
     let layer = AVSampleBufferDisplayLayer()
     /** The layer's clock: the frames mpv sends are stamped from it, and picture in picture reads it */
     private var timebase: CMTimebase?
-    private var handle: OpaquePointer?
+    /** mpv itself. Both queues ask for it, and quit() takes it away from the main thread: always through the lock */
+    private var opened: OpaquePointer?
+    private let lock = NSLock()
+    private var handle: OpaquePointer? {
+        lock.lock()
+        defer { lock.unlock() }
+        return opened
+    }
     private let queue = DispatchQueue(label: "dxbi.mpv", qos: .userInitiated)
 
     init() {
@@ -59,7 +68,7 @@ final class MPV {
             layer.controlTimebase = timebase
         }
         guard let mpv = mpv_create() else { return }
-        handle = mpv
+        opened = mpv
         option("wid", layer)
         set("vo", "avfoundation")
         // subtitles drawn into the picture, so they show in picture in picture too
@@ -94,11 +103,22 @@ final class MPV {
 
     /** Stops for good (mpv's own thread finishes in the background) */
     func quit() {
-        guard let mpv = handle else { return }
-        handle = nil
+        lock.lock()
+        let closing = opened
+        opened = nil
+        lock.unlock()
+        guard let mpv = closing else { return }
         mpv_set_wakeup_callback(mpv, nil, nil)
-        // (after anything still on its way to it)
-        control.async { mpv_terminate_destroy(mpv) }
+        // (last on both queues: what was already asked of it, then its events being read, both still hold it. Its picture
+        // goes to the layer until it has ended, so the layer stays until then too)
+        let events = queue
+        let picture = layer
+        control.async {
+            events.async {
+                mpv_terminate_destroy(mpv)
+                DispatchQueue.main.async { _ = picture }
+            }
+        }
         layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
     }
 
@@ -173,7 +193,7 @@ final class MPV {
     }
 
     // (shown at once: the button doesn't wait for mpv to say so)
-    func play() { paused = false; property("pause", "no"); onChange?() }
+    func play() { beforePlay?(); paused = false; property("pause", "no"); onChange?() }
     func pause() { paused = true; property("pause", "yes"); onChange?() }
     func toggle() { paused ? play() : pause() }
     func seek(to seconds: Double) {

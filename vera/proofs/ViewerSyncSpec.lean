@@ -238,8 +238,8 @@ theorem stale_reconcile_with_base_adopts_server
 
 inductive SyncKeyKind where
   | requireBase -- viewers, veraMoods:* (Worker rejects missing e.b as behind)
-  | basedCompat -- kidsAllow, hidden:* (REV 151+ sends b=0; REV 106-150 omitting b stays LWW)
-  | lww         -- libraryOwners, homeLayout:*, cwDismissed:*, etc.
+  | basedCompat -- kidsAllow, hidden:* (REV 151+ sends b=0; REV 106-150 omitting b stays LWW), progress:*, cwDismissed:*
+  | lww         -- homeLayout:*, etc.
   deriving DecidableEq, Repr
 
 structure ClientWrite where
@@ -837,5 +837,26 @@ example : mergeCut 2 [] [1, 2] [3, 4] false = [1, 2] ∧ mergeCut 2 [3, 4] [3, 4
 /-- With three devices it would also depend on who meets first. -/
 example : mergeCut 2 [] (mergeCut 2 [] [1] [2] false) [3] true = [3, 1] ∧
     mergeCut 2 [] (mergeCut 2 [] [1] [3] true) [2] true = [2, 3] := by decide
+
+/-! ## 6. Places and dismissed rows (`progress:*`, `cwDismissed:*`) go up with a base too
+
+  Released apps send them without `b` and are still taken (`basedCompat`); newer ones send `b`, so a stale copy comes back
+  as `.behind` and is merged title by title (the latest time wins) instead of replacing the other device's. The base is
+  only its time: the merge never reads its value. -/
+
+/-- A title's latest time on either side (0: not there): `syncMerge.latest`, and which record `syncMerge.progress` keeps. -/
+def latestPlace (mine theirs : Nat → Nat) (title : Nat) : Nat := max (mine title) (theirs title)
+
+theorem place_from_either_device_kept (mine theirs : Nat → Nat) (title : Nat) :
+    latestPlace mine theirs title ≥ mine title ∧ latestPlace mine theirs title ≥ theirs title := by
+  simp only [latestPlace]; omega
+
+theorem stale_places_come_back (oldT baseT clientT : Nat) (h : oldT > baseT) :
+    workerDecision (some oldT) { kind := .basedCompat, t := clientT, b := some baseT } = .behind := by
+  exact stale_base_always_behind _ _ _ _ h
+
+theorem released_app_places_still_taken (oldT clientT : Nat) (h : clientT > oldT) :
+    workerDecision (some oldT) { kind := .basedCompat, t := clientT, b := none } = .accept := by
+  exact unbased_newer_write_to_basedCompat_keeps_rev150_compat _ _ h
 
 end Vera.ViewerSync

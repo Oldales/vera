@@ -322,6 +322,7 @@ describe("H-3 & H-4: Path traversal containment and HTTPS-only mod updateUrl", (
         }, {
             fetch: async (url) => {
                 fetchCalled++;
+                if (String(url).endsWith("/registry.json")) return new Response(JSON.stringify({ plugins: [{ download: "https://mods.example/swap.plugin.js" }], themes: [] }));
                 if (onFetch) onFetch(url);
                 return new Response("/* ok */");
             },
@@ -1427,20 +1428,29 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
                 toggle(c) { if (classSet.has(c)) classSet.delete(c); else classSet.add(c); },
                 contains(c) { return classSet.has(c); },
             },
-            getAttribute: (a) => (a === "name" ? "demo.plugin.js" : null),
+            getAttribute: (a) => (a === "name" ? "renamed-by-the-page.plugin.js" : null),
             closest: (sel) => (sel === ".plugin" ? toggleEl : null),
         };
+        mod.modController.rememberToggle(toggleEl, "demo.plugin.js");
         const innerKnob = { closest: (sel) => (sel === ".plugin" ? toggleEl : null) };
 
+        // A script's own click does nothing, and neither does a switch the page made itself
+        clickListeners[0]({ target: innerKnob, isTrusted: false });
+        const fake = { ...toggleEl, closest: () => fake };
+        clickListeners[0]({ target: fake, isTrusted: true });
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(classSet.has("checked"), false);
+        assert.deepEqual(loaded, []);
+
         // Click 1: enable plugin
-        clickListeners[0]({ target: innerKnob });
+        clickListeners[0]({ target: innerKnob, isTrusted: true });
         await new Promise((r) => setTimeout(r, 10));
         assert.equal(classSet.has("checked"), true);
         assert.deepEqual(loaded, ["demo.plugin.js"]);
         assert.deepEqual(JSON.parse(storage.get("enabledPlugins")), ["demo.plugin.js"]);
 
         // Click 2: disable plugin
-        clickListeners[0]({ target: innerKnob });
+        clickListeners[0]({ target: innerKnob, isTrusted: true });
         assert.equal(classSet.has("checked"), false);
         assert.deepEqual(cleared, ["demo"]);
         assert.deepEqual(JSON.parse(storage.get("enabledPlugins")), []);

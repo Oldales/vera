@@ -114,6 +114,8 @@ struct RootView: View {
             }
         }
         .modifier(WhatsNewSheet(quiet: quiet, news: $news))
+        .onOpenURL { openLink($0) }
+        .onChange(of: addonDue, initial: true) { _, address in if let address { askAddon(address) } }
         .overlay(alignment: .top) {
             if let message = stremio.message {
                 Text(message)
@@ -144,6 +146,43 @@ struct RootView: View {
                 Text("\(Page.version) → \(release.version)\n\n\(WhatsNew.plainAlertText(notes))")
             } else {
                 Text("\(Page.version) → \(update?.version ?? "")")
+            }
+        }
+    }
+
+    // MARK: - stremio:// links
+
+    /** Who's watching may still be asked, or the player open: an addon waits for that, a title opens underneath */
+    private func openLink(_ url: URL) {
+        switch StremioLink.read(url) {
+        case .addon(let address)?:
+            stremio.pendingAddon = address
+            if stremio.playback != nil { stremio.playback?.show("Vera will ask about that addon once you close the player.") }
+            else if !inside { stremio.show("Sign in, and Vera will ask about that addon.") }
+        case .title(let type, let id)?:
+            stremio.pendingTitle = TitleRef(type: type, id: id)
+            tab = .home
+        case nil:
+            stremio.show("Vera can't open that link.")
+        }
+    }
+
+    /** The addon to ask about now: someone is watching, and nothing else is on screen or about to be */
+    private var addonDue: String? {
+        guard quiet, news == nil, stremio.ready, stremio.viewer != nil else { return nil }
+        return stremio.pendingAddon
+    }
+
+    private func askAddon(_ address: String) {
+        stremio.pendingAddon = nil
+        // (as on Profile: a kids profile has no Addons)
+        guard stremio.viewer?.kids == false else { return stremio.show("Addons can't be added on a kids profile.") }
+        AddonPrompt.ask(address) { install in
+            guard let install else { return stremio.show("Vera couldn't ask about that addon. Open its link again.") }
+            guard install, stremio.viewer?.kids == false else { return }
+            Task {
+                stremio.show(await stremio.install(link: address) ?? "Installed")
+                stremio.loadAddons()
             }
         }
     }
@@ -182,7 +221,7 @@ struct RootView: View {
     private var tabs: some View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house.fill", value: AppTab.home) {
-                Stack { HomeView() }
+                Stack(opened: Binding(get: { stremio.pendingTitle }, set: { stremio.pendingTitle = $0 })) { HomeView() }
             }
             Tab("Discover", systemImage: "square.grid.2x2.fill", value: AppTab.discover) {
                 Stack { DiscoverView() }
@@ -196,6 +235,27 @@ struct RootView: View {
         }
         .dxMinimizeTabBarOnScroll()
         .onChange(of: stremio.pendingSearch) { _, q in if q != nil { tab = .search } }
+    }
+}
+
+/**
+ * "Install this addon?", for a link from outside the app. Over whatever is open, the Profile sheet too: an alert of
+ * RootView's own never shows while a sheet is over it
+ */
+@MainActor
+private enum AddonPrompt {
+    /** [answer]: whether to install it; nil when it couldn't be asked */
+    static func ask(_ address: String, tries: Int = 0, answer: @escaping (Bool?) -> Void) {
+        guard let front = PlayerHost.front(), !(front is UIAlertController) else {
+            guard tries < 40 else { return answer(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { ask(address, tries: tries + 1, answer: answer) }
+            return
+        }
+        let site = URL(string: address)?.host ?? address
+        let alert = UIAlertController(title: "Install this addon?", message: "It's from \(site). Only install addons you trust.", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Not Now", style: .cancel) { _ in answer(false) })
+        alert.addAction(UIAlertAction(title: "Install", style: .default) { _ in answer(true) })
+        front.present(alert, animated: true)
     }
 }
 
@@ -227,11 +287,14 @@ extension EnvironmentValues {
 
 /** A tab's navigation, with every screen it can open */
 struct Stack<Content: View>: View {
+    /** A title to open here, from a link: taken once it has */
+    var opened: Binding<TitleRef?> = .constant(nil)
     @ViewBuilder var content: Content
+    @State private var path: [Route] = []
     @Namespace private var zoom
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             content
                 .navigationDestination(for: Route.self) { route in
                     Group {
@@ -248,6 +311,11 @@ struct Stack<Content: View>: View {
                 }
         }
         .environment(\.zoom, zoom)
+        .onChange(of: opened.wrappedValue, initial: true) { _, ref in
+            guard let ref else { return }
+            opened.wrappedValue = nil
+            path.append(.title(ref))
+        }
     }
 }
 

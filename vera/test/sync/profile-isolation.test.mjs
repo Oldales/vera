@@ -324,7 +324,7 @@ test("the phone's Continue without an account calls cloudSync.enterGuest (Androi
   assert.ok(fn.indexOf("optBoolean(\"ok\")") < fn.indexOf("guest.value = true"), "Android: guest only after ok");
   assert.match(fn, /if \(!ok\) return VERA_GUEST_UNCONFIRMED/);
   const swift = readFileSync(resolve(repoRoot, "ios/Dxbi/Engine/Stremio.swift"), "utf8");
-  assert.match(swift, /func continueAsGuest\(\) async -> String\? \{\s*let r = await dx\("phone\.veraContinueAsGuest"\) as\? JSON\s*guard r\?\.bool\("ok"\) == true else \{ return [^}]*\}\s*guest = true/);
+  assert.match(swift, /func continueAsGuest\(\) async -> String\? \{\s*guard await veraSignOutSettled\(\) else \{ return Self\.signOutPending \}\s*let r = await dx\("phone\.veraContinueAsGuest"\) as\? JSON\s*guard r\?\.bool\("ok"\) == true else \{ return [^}]*\}\s*guest = true/);
   const account = readFileSync(resolve(repoRoot, "ios/Dxbi/UI/AccountView.swift"), "utf8");
   assert.match(account, /Button\("Continue Without an Account"\) \{ continueAsGuest\(\) \}/);
   assert.match(account, /problem = await stremio\.continueAsGuest\(\)/);

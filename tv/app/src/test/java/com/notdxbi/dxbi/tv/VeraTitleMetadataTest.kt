@@ -194,6 +194,19 @@ class VeraTitleMetadataTest {
     }
 
     @Test
+    fun datesAreReadAndWrittenWithoutJavaTime() {
+        assertEquals("2026-12-23", VeraTitleMetadata.todayIsoUtc(20_810L * 86_400_000L + 86_399_999L))
+        assertEquals(20_810L, VeraTitleMetadata.parseIsoDays("2026-12-23T10:00:00.000Z"))
+        assertNull(VeraTitleMetadata.parseIsoDays("2026-02-30"))
+        assertNull(VeraTitleMetadata.parseIsoDays("2026-1-3"))
+        assertNull(VeraTitleMetadata.parseIsoDays(null))
+        // Android 7 has no java.time and the app isn't desugared: a film's page closed the app there
+        val file = java.io.File("src/main/java/com/notdxbi/dxbi/tv/ranking/VeraTitleMetadata.kt")
+        assertTrue(file.absolutePath, file.isFile)
+        assertFalse(Regex("(?m)^import java\\.time|LocalDate\\.").containsMatchIn(file.readText()))
+    }
+
+    @Test
     fun pageFetchAllowsImdbSuggestionsWithoutQueryParamsOnly() {
         assertTrue(VeraHttp.pageFetchAllowed("https://v3.sg.media-imdb.com/suggestion/i/interstellar.json"))
         assertFalse(VeraHttp.pageFetchAllowed("https://v3.sg.media-imdb.com/suggestion/i/interstellar.json?foo=bar"))

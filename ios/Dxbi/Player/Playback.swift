@@ -80,6 +80,10 @@ final class Playback: Identifiable {
     @ObservationIgnored private var skipped: Set<String> = []
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
+    @ObservationIgnored private var artworkTask: Task<Void, Never>?
+    @ObservationIgnored private var soundWatch: [NSObjectProtocol] = []
+    /** A call (or an alarm, Siri) stopped it while it was playing */
+    @ObservationIgnored private var cutOff = false
     @ObservationIgnored private var tracksTask: Task<Void, Never>?
     @ObservationIgnored private var opening: Task<Void, Never>?
 
@@ -128,9 +132,54 @@ final class Playback: Identifiable {
         try? session.setActive(true)
     }
 
+    /** Calls and headphones: iOS takes the sound for a call, and unplugged headphones leave it to the speaker */
+    private func watchSound() {
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        soundWatch = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] note in
+                let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+                let resume = options.contains(.shouldResume)
+                MainActor.assumeIsolated {
+                    if type == AVAudioSession.InterruptionType.began.rawValue { self?.soundTaken() }
+                    if type == AVAudioSession.InterruptionType.ended.rawValue { self?.soundBack(resume: resume) }
+                }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] note in
+                let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                guard reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+                MainActor.assumeIsolated { self?.headphonesGone() }
+            },
+        ]
+        // (iOS switched the app's sound off for the call: on again before anything plays)
+        mpv.beforePlay = { [weak self] in
+            self?.cutOff = false
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+    }
+
+    private func soundTaken() {
+        guard !mpv.paused else { return }
+        mpv.pause()
+        cutOff = true
+    }
+
+    /** Carries on only when it was playing before (and nobody has touched it since), and iOS says it should */
+    private func soundBack(resume: Bool) {
+        let was = cutOff
+        cutOff = false
+        if was, resume, mpv.paused { mpv.play() }
+    }
+
+    private func headphonesGone() {
+        if !mpv.paused { mpv.pause() }
+    }
+
     private func start() {
         claimSound()
         try? AVAudioSession.sharedInstance().setActive(true)
+        watchSound()
         UIApplication.shared.isIdleTimerDisabled = true
         UIApplication.shared.beginReceivingRemoteControlEvents()
         mpv.onChange = { [weak self] in self?.update() }
@@ -421,6 +470,8 @@ final class Playback: Identifiable {
     // MARK: - Lock screen and Control Centre
 
     private func nowPlaying() {
+        // (mpv's last word can come after closing: the lock screen would show it again)
+        guard !closing else { return }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: subtitle.isEmpty ? title : subtitle,
             MPMediaItemPropertyArtist: subtitle.isEmpty ? "" : title,
@@ -439,14 +490,16 @@ final class Playback: Identifiable {
             link.hasPrefix("/") ? URL(fileURLWithPath: link) : URL(string: link)
         }
         guard !urls.isEmpty else { return }
-        Task {
+        artworkTask = Task { [weak self] in
             for attempt in 0..<2 {
                 for url in urls {
                     if let image = await Self.picture(url) {
-                        artwork = Self.artwork(image)
-                        nowPlaying()
+                        guard let self, !self.closing else { return }
+                        self.artwork = Self.artwork(image)
+                        self.nowPlaying()
                         return
                     }
+                    if Task.isCancelled { return }
                 }
                 if attempt == 0 { try? await Task.sleep(for: .seconds(3)) }
             }
@@ -530,6 +583,9 @@ final class Playback: Identifiable {
         closing = true
         timer?.invalidate()
         opening?.cancel()
+        artworkTask?.cancel()
+        for watch in soundWatch { NotificationCenter.default.removeObserver(watch) }
+        soundWatch = []
         let seekTarget = mpv.pendingSeekTarget
         let at = (!ended && error == nil && mpv.started) ? (seekTarget ?? position) : position
         let length = duration

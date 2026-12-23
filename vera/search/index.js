@@ -732,7 +732,10 @@
     // titles ran out is asked for its next page before anything else is taken, so the order holds across
     // pages. The pages made are kept (one asked for again is the same), per viewer and filters.
     allPaging: new Map(),
-    async allPage(f, sides, page, viewer) {
+    ALL_PAGE_EMPTY_CAP: 6,
+    async allPage(f, sides, page, viewer, check = null) {
+      const checkCancel = () => { if (typeof check === "function") check(); };
+      checkCancel();
       const policy = this.audienceTag();
       const allowAdult = this.allowAdult();
       const key = viewer + ":" + policy + ":" + JSON.stringify(f);
@@ -743,25 +746,35 @@
       }
       const st = this.allPaging.get(key);
       const left = (s) => s.next <= s.last;
+      const emptyCap = Math.max(1, Number(this.ALL_PAGE_EMPTY_CAP) || 6);
       while (st.made.length < page) {
+        checkCancel();
         // (built on a copy, kept only once the page is whole: a TMDB answer failing midway loses nothing,
         // the same page asked again starts from the same place)
         const before = st.streams;
         const streams = before.map((s) => ({ ...s, buf: s.buf.slice() }));
+        const emptyFetches = streams.map(() => 0);
+        const canFetch = (s, idx) => !s.buf.length && left(s) && emptyFetches[idx] < emptyCap;
         const out = [];
         while (out.length < 20) {
           // (a side with nothing left of its page is asked for its next one, again while a page brings
-          // nothing that passes the filters, before anything is taken: else the other side would jump ahead)
-          while (streams.some((s) => !s.buf.length && left(s)))
-            await Promise.all(streams.map(async (s) => {
-              if (s.buf.length || !left(s)) return;
+          // nothing that passes the filters, capped per call so sparse filters cannot spin 500 pages
+          // while still advancing s.next so the next page load can continue)
+          while (streams.some(canFetch)) {
+            checkCancel();
+            await Promise.all(streams.map(async (s, idx) => {
+              if (!canFetch(s, idx)) return;
               const r = await this.discoverWithFallback(s.g, s.next);
               if (this.audienceTag() !== policy) return;
               s.total = Number(r.total_results) || 0;
               s.last = Math.min(Number(r.total_pages) || 0, 500);
               s.next++;
               s.buf = (r.results || []).filter((t) => this.accepts(t, s.g) && (allowAdult || !this.isAdultItem(t))).map((t) => ({ t, media: s.media }));
+              if (!s.buf.length) emptyFetches[idx]++;
+              else emptyFetches[idx] = 0;
             }));
+            checkCancel();
+          }
           if (this.audienceTag() !== policy) {
             if (this.allPaging.get(key) === st) this.allPaging.delete(key);
             throw new Error("Browse superseded");
@@ -771,6 +784,7 @@
           const best = live.reduce((a, b) => (this.allFirst(b.buf[0].t, a.buf[0].t, f) ? b : a));
           out.push(best.buf.shift());
         }
+        checkCancel();
         if (this.audienceTag() !== policy) {
           if (this.allPaging.get(key) === st) this.allPaging.delete(key);
           throw new Error("Browse superseded");
@@ -779,8 +793,9 @@
         if (st.streams !== before) continue;
         st.streams = streams;
         st.made.push(out);
-        if (!out.length) break;
+        if (!out.length && !streams.some(left)) break;
       }
+      checkCancel();
       if (this.audienceTag() !== policy) throw new Error("Browse superseded");
       return {
         rows: st.made[page - 1] || [],
@@ -1101,7 +1116,7 @@
                 f.type === "all" ? this.get("genre/tv/list").then((r) => r.genres || [], () => []) : [],
                 // (All: films and series merged across their pages, in the order chosen: allPage)
                 // (one side: as itself, All with only films left asking films)
-                effSides.length > 1 ? this.allPage(effF, effSides, page, viewer) : this.discoverWithFallback(effSides[0], page),
+                effSides.length > 1 ? this.allPage(effF, effSides, page, viewer, check) : this.discoverWithFallback(effSides[0], page),
               ]);
               check();
               const allowAdultNow = this.allowAdult();
@@ -1184,7 +1199,7 @@
     async dismiss(id, viewer) { return veraSearchLibrary.dismiss.call(this, id, viewer); },
     async list(item, add, viewer = null) { return veraSearchLibrary.list.call(this, item, add, viewer); },
     // Recommendations, taste, More like this and Moods live in vera/reco/*; the calls the app makes
-    // on veraSearch are handed on to them. Moods are phone and TV only (the desktop build strips them).
+    // on veraSearch are handed on to them (all targets include veraMood).
     noteForYouSignal(...a) { return veraSignals.noteForYouSignal(...a); },
     setRatingListener(...a) { return veraSignals.setRatingListener(...a); },
     flushForYouSignals(...a) { return veraSignals.flushForYouSignals(...a); },
@@ -1203,21 +1218,19 @@
     curateBillboardPool(...a) { return veraBillboardPool.curateBillboardPool(...a); },
     tasteIsDismissed(...a) { return veraTaste.tasteIsDismissed(...a); },
     more(...a) { return veraMoreLike.more(...a); },
-    ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "desktop" ? {
-      moodsState(...a) { return veraMood.moodsState(...a); },
-      moodToFilter(...a) { return veraMood.moodToFilter(...a); },
-      moodRows(...a) { return veraMood.moodRows(...a); },
-      createCustomMood(...a) { return veraMood.createCustomMood(...a); },
-      updateCustomMood(...a) { return veraMood.updateCustomMood(...a); },
-      setMoodSearchConsent(...a) { return veraMood.setMoodSearchConsent(...a); },
-      setAdultContent(...a) { return veraMood.setAdultContent(...a); },
-      searchMoodSeeds(...a) { return veraMood.searchMoodSeeds(...a); },
-      moodSuggestions(...a) { return veraMood.moodSuggestions(...a); },
-      toggleMoodFavorite(...a) { return veraMood.toggleMoodFavorite(...a); },
-      toggleMoodPin(...a) { return veraMood.toggleMoodPin(...a); },
-      deleteCustomMood(...a) { return veraMood.deleteCustomMood(...a); },
-      restoreCustomMood(...a) { return veraMood.restoreCustomMood(...a); },
-    } : {}),
+    moodsState(...a) { return veraMood.moodsState(...a); },
+    moodToFilter(...a) { return veraMood.moodToFilter(...a); },
+    moodRows(...a) { return veraMood.moodRows(...a); },
+    createCustomMood(...a) { return veraMood.createCustomMood(...a); },
+    updateCustomMood(...a) { return veraMood.updateCustomMood(...a); },
+    setMoodSearchConsent(...a) { return veraMood.setMoodSearchConsent(...a); },
+    setAdultContent(...a) { return veraMood.setAdultContent(...a); },
+    searchMoodSeeds(...a) { return veraMood.searchMoodSeeds(...a); },
+    moodSuggestions(...a) { return veraMood.moodSuggestions(...a); },
+    toggleMoodFavorite(...a) { return veraMood.toggleMoodFavorite(...a); },
+    toggleMoodPin(...a) { return veraMood.toggleMoodPin(...a); },
+    deleteCustomMood(...a) { return veraMood.deleteCustomMood(...a); },
+    restoreCustomMood(...a) { return veraMood.restoreCustomMood(...a); },
   };
   // (Stremio's core events, where they reach the plugin: the phone and iPad apps' engine calls each of these. A
   // plugin loaded again replaces the last one's listener, so it doesn't keep that copy alive)

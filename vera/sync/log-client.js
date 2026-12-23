@@ -449,10 +449,10 @@
         }
         let url;
         try { url = new URL(entry.name); } catch { return null; }
-        if (!["https:", "http:"].includes(url.protocol) || url.href === endpoint()) return null;
-        try {
-          if (url.href === workerTransport.url("/sync")) return "sync request";
-        } catch { /* sync disabled */ }
+        // (with sync off the service has no address: asking for it throws, and would lose the whole batch)
+        const service = path => { try { return workerTransport.url(path); } catch { return ""; } };
+        if (!["https:", "http:"].includes(url.protocol) || url.href === service("/log")) return null;
+        if (url.href === service("/sync")) return "sync request";
         return kinds[url.pathname.match(/\/(catalog|meta|stream|subtitles)\/[^/]+\/.*\.json$/)?.[1]] ||
           (url.pathname.endsWith("/manifest.json") ? "manifest request" : loads[entry.initiatorType] || "web request");
       }

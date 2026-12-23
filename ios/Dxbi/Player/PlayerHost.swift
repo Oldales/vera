@@ -34,17 +34,14 @@ final class PlayerHost: UIHostingController<AnyView> {
 
     /**
      * iOS won't show it while something else is coming or going (the stream list closing as Play is
-     * pressed): it waits for that, and tries again
+     * pressed): it waits for that, and tries again. After 6 seconds the video ends: it plays already, and would go on
+     * with no screen to close it from
      */
     @MainActor
     private static func present(_ host: PlayerHost, playback: Playback, tries: Int) {
         guard shown === host, host.presentingViewController == nil else { return }
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
-              var top = scene.keyWindow?.rootViewController else { return }
-        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
-        let busy = top.transitionCoordinator != nil || top.isBeingDismissed || top.isBeingPresented || top.presentedViewController != nil
-        if busy {
-            guard tries < 40 else { return }
+        guard let top = Self.front() else {
+            guard tries < 40 else { return playback.finish(ended: false, error: "the player couldn't open") }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { present(host, playback: playback, tries: tries + 1) }
             return
         }
@@ -52,6 +49,16 @@ final class PlayerHost: UIHostingController<AnyView> {
         AppDelegate.orientations = .landscape
         if let page { PageBox.lend(page, to: host.view) }
         top.present(host, animated: true)
+    }
+
+    /** The screen in front, once nothing is coming or going over it; nil: not now */
+    @MainActor
+    static func front() -> UIViewController? {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+              var top = scene.keyWindow?.rootViewController else { return nil }
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        let busy = top.transitionCoordinator != nil || top.isBeingDismissed || top.isBeingPresented || top.presentedViewController != nil
+        return busy ? nil : top
     }
 
     @MainActor

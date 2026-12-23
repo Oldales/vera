@@ -80,6 +80,19 @@ class AddonFilesTest {
     }
 
     @Test
+    fun percentCodesInFileNamesAreReadAndABadOneIsKept() {
+        val coded = AddonFile.from(video("Season%201/Caf%C3%A9%20S01E04.mkv"))
+        assertEquals(1, coded.season)
+        assertEquals(4, coded.episode)
+        val broken = AddonFile.from(video("Season 1/100% Real S01E05.mkv"))
+        assertEquals(1, broken.season)
+        assertEquals(5, broken.episode)
+        // (URLDecoder.decode(String, Charset) needs Android 13; the one taking a name is on every version)
+        val source = java.io.File("src/main/java/com/notdxbi/dxbi/tv/phone/AddonFiles.kt").readText()
+        assertEquals(false, source.contains("StandardCharsets"))
+    }
+
+    @Test
     fun packFilesBecomeSeasonsWithSpecialsLastAndLooseFilesInSeasonOne() {
         val episodes = AddonFiles.asEpisodes(listOf(
             video("Specials/NCOP.mkv"),

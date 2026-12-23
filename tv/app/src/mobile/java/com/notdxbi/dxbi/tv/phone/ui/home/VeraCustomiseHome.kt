@@ -238,7 +238,7 @@ fun VeraCustomiseHomeScreen(stremio: Stremio, onBack: () -> Unit) {
             val kind = when (r.type) { "movie" -> "Films"; "series" -> "Series"; else -> r.type.replaceFirstChar { it.uppercase() } }
             CustomiseRowItem(r.key, layout.names[r.key] ?: veraName(r.name), "$kind · ${r.addon}", isVera = false, catalogIndex = r.index)
         }
-        veraRows + catalogRows
+        (veraRows + catalogRows).distinctBy { it.key }
     }
 
     val canonicalVeraKeys = remember(baseRows) { baseRows.filter { it.isVera }.map { it.key } }

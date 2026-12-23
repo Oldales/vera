@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.notdxbi.dxbi.tv.phone.ui.veraUniqueKeys
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1113,7 +1115,8 @@ fun VeraSearchRecent(recent: List<VeraRecent.Entry>, onQuery: (String) -> Unit, 
         if (recent.isEmpty()) {
             item(key = "none") { Text("Searches you make show here.", color = Dx.Faint, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Normal, modifier = Modifier.padding(horizontal = VeraSpace.gutter, vertical = VeraSpace.lg)) }
         }
-        items(recent, key = { it.query }) { r ->
+        val recentKeys = veraUniqueKeys(recent) { if (it.query.isBlank()) "" else "q:${it.query}" }
+        itemsIndexed(recent, key = { i, _ -> recentKeys[i] }) { _, r ->
             Row(Modifier.fillMaxWidth().veraPress(0.982f).clickable { onQuery(r.query) }.padding(horizontal = VeraSpace.gutter, vertical = VeraSpace.sm), verticalAlignment = Alignment.CenterVertically) {
                 Icon(VeraUiIcons.History, null, tint = Dx.Faint, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(VeraSpace.lg))

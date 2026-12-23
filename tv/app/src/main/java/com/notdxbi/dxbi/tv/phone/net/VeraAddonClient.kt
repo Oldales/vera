@@ -788,15 +788,12 @@ class VeraAddonClient(
 
         if (brokenSeasons.isEmpty()) return RepairOutcome(repaired = false, definite = !indeterminate)
 
-        val fallbacks = if (!forceNetwork) {
-            seriesFallbacks[id] ?: loadSeriesFallbacks(addons, id, sourceAddonId, forceNetwork = false, prefetched = prefetched).also {
-                seriesFallbacks[id] = it
+        // (only a list with pictures is kept: an empty one can be addons that didn't answer in time, and keeping it left
+        // the pictures broken until a restart)
+        val fallbacks = (if (forceNetwork) null else seriesFallbacks[id])
+            ?: loadSeriesFallbacks(addons, id, sourceAddonId, forceNetwork = forceNetwork, prefetched = prefetched).also {
+                if (it.isNotEmpty()) seriesFallbacks[id] = it
             }
-        } else {
-            loadSeriesFallbacks(addons, id, sourceAddonId, forceNetwork = true, prefetched = prefetched).also {
-                seriesFallbacks[id] = it
-            }
-        }
         if (fallbacks.isEmpty()) return RepairOutcome(repaired = false, definite = false)
 
         var replacedAny = false
@@ -904,15 +901,17 @@ class VeraAddonClient(
         val rawVideos = rawMeta.optJSONArray("videos")
         if (rawVideos != null) {
             val videosOut = JSONArray()
+            val seenVideoIds = HashSet<String>(rawVideos.length())
             for (i in 0 until rawVideos.length()) {
                 val v = rawVideos.optJSONObject(i) ?: continue
+                val vidId = if (v.isNull("id")) "" else v.optString("id", "")
+                if (vidId.isNotBlank() && !seenVideoIds.add(vidId)) continue
                 val vo = JSONObject()
                 val vKeys = v.keys()
                 while (vKeys.hasNext()) {
                     val vk = vKeys.next()
                     vo.put(vk, v.opt(vk))
                 }
-                val vidId = if (v.isNull("id")) "" else v.optString("id", "")
                 val seriesInfo = v.optJSONObject("seriesInfo")
                 val seasonFromId = SEASON_FROM_ID_RE.find(vidId)?.groupValues?.get(1)
                 val episodeFromId = EPISODE_FROM_ID_RE.find(vidId)?.groupValues?.get(1)
@@ -1018,9 +1017,14 @@ class VeraAddonClient(
         val metas = obj.optJSONArray("metas")
             ?: return ParsedCatalog(Load.Err, emptyList(), errorCode = null, unexpectedResponse = true)
         val items = ArrayList<JSONObject>(metas.length())
+        val seenKeys = HashSet<String>(metas.length())
         for (i in 0 until metas.length()) {
             val raw = metas.optJSONObject(i) ?: continue
-            items.add(previewJson(raw))
+            val item = previewJson(raw)
+            val type = if (item.isNull("type")) "" else item.optString("type", "")
+            val id = if (item.isNull("id")) "" else item.optString("id", "")
+            if (type.isNotBlank() && id.isNotBlank() && !seenKeys.add("$type:$id")) continue
+            items.add(item)
         }
         return ParsedCatalog(Load.Ready, items, errorCode = null, unexpectedResponse = false)
     }

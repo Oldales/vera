@@ -23,7 +23,7 @@ class LumiLineupTest {
 
     private fun line(vararg spots: LumiSpot) = LumiLineup().also { l -> spots.forEach(l::arrive) }
 
-    private fun LumiLineup.shown() = all.filter { has(it) && shows(it) }
+    private fun LumiLineup.shown() = all.filter { shows(it) }
 
     @Test
     fun theLatestStaysAndTheOneBeforeComesBack() {
@@ -96,10 +96,25 @@ class LumiLineupTest {
     }
 
     @Test
-    fun oneThatIsNotOnTheScreenIsInNobodysWay() {
-        val l = line(party)
-        assertTrue(l.shows(failed))
+    fun offScreenLumiNeverShowsAndLeavingBehindSheetStaysHidden() {
+        val empty = LumiLineup()
+        assertFalse(empty.shows(failed))
+        val l = line(header, party)
+        assertFalse(l.shows(failed))
+        assertFalse(l.shows(header))
         assertEquals(listOf(party), l.shown())
+        // Scrolling an occluded Lumi off-screen keeps shows() false so it never wakes or fades in behind a sheet.
+        l.leave(header)
+        assertFalse(l.shows(header))
+        assertEquals(listOf(party), l.shown())
+    }
+
+    @Test
+    fun fadeActionSnapsOffScreenAndAnimatesOnlyWhileOnScreen() {
+        assertEquals(LumiFadeAction.SnapOff, lumiFadeAction(wasOnScreen = true, onScreen = false))
+        assertEquals(LumiFadeAction.SnapOff, lumiFadeAction(wasOnScreen = false, onScreen = false))
+        assertEquals(LumiFadeAction.Snap, lumiFadeAction(wasOnScreen = false, onScreen = true))
+        assertEquals(LumiFadeAction.Animate, lumiFadeAction(wasOnScreen = true, onScreen = true))
     }
 
     @Test

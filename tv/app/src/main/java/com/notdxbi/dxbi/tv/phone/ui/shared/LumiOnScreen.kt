@@ -71,10 +71,10 @@ internal class LumiLineup {
         if (spot in line) line = line - spot
     }
 
-    /** Every Lumi after [spot] in the line is on a page it swaps with (one that isn't on the screen is in nobody's way) */
+    /** On the screen, and every Lumi after [spot] in the line is on a page it swaps with (mirrors `OneLumiSpec.shows`). */
     fun shows(spot: LumiSpot): Boolean {
         val i = line.indexOf(spot)
-        return i < 0 || (i + 1..line.lastIndex).all { spot.swaps(line[it]) }
+        return i >= 0 && (i + 1..line.lastIndex).all { spot.swaps(line[it]) }
     }
 
     companion object {
@@ -119,19 +119,32 @@ internal fun Modifier.lumiSpot(spot: LumiSpot): Modifier = onGloballyPositioned 
 @Composable
 internal fun LumiCoversScreen() = Spacer(Modifier.fillMaxSize().lumiSpot(rememberLumiSpot(LumiDepth.Curtain)))
 
+/** How [rememberLumiPresence] updates a Lumi's fade when on-screen or lineup visibility changes. */
+internal enum class LumiFadeAction { SnapOff, Snap, Animate }
+
+/** Off-screen snaps dark at once; coming back on-screen snaps to its current visibility; on-screen changes fade. */
+internal fun lumiFadeAction(wasOnScreen: Boolean, onScreen: Boolean): LumiFadeAction = when {
+    !onScreen -> LumiFadeAction.SnapOff
+    !wasOnScreen -> LumiFadeAction.Snap
+    else -> LumiFadeAction.Animate
+}
+
 /** How much of a Lumi is there, 0 to 1. Read while drawing. */
 @Stable
 internal class LumiPresence(private val spot: LumiSpot) {
     internal var fade by mutableStateOf<Animatable<Float, AnimationVector1D>?>(null)
 
-    /** It's the one that shows (or on its way in) */
+    /** On the screen (currently in the lineup) */
+    val onScreen: Boolean get() = LumiLineup.app.has(spot)
+
+    /** It's on the screen and the one that shows (or on its way in) */
     val here: Boolean get() = LumiLineup.app.shows(spot)
 
     /** (before the fade is set up, on its first frames: all there or not at all, so it never flashes) */
     val value: Float get() = fade?.value ?: if (here) 1f else 0f
 }
 
-/** Fades out as a newer Lumi comes and back in once that one is gone; at once under reduced motion */
+/** Fades out as a newer Lumi comes and back in once that one is gone; at once under reduced motion or when moving off-screen */
 @Composable
 internal fun rememberLumiPresence(spot: LumiSpot): LumiPresence {
     val presence = remember(spot) { LumiPresence(spot) }
@@ -140,10 +153,19 @@ internal fun rememberLumiPresence(spot: LumiSpot): LumiPresence {
         snapshotFlow { LumiLineup.app.has(spot) }.first { it }
         val fade = Animatable(if (presence.here) 1f else 0f)
         presence.fade = fade
-        snapshotFlow { presence.here }.collectLatest { here ->
-            val to = if (here) 1f else 0f
-            if (calm) fade.snapTo(to)
-            else fade.animateTo(to, tween(if (here) VeraMotion.Dur.Ui else VeraMotion.Dur.Exit, easing = VeraMotion.EaseOut))
+        var wasOnScreen = true
+        snapshotFlow { presence.onScreen to presence.here }.collectLatest { (onScreen, here) ->
+            val action = lumiFadeAction(wasOnScreen, onScreen)
+            wasOnScreen = onScreen
+            when (action) {
+                LumiFadeAction.SnapOff -> fade.snapTo(0f)
+                LumiFadeAction.Snap -> fade.snapTo(if (here) 1f else 0f)
+                LumiFadeAction.Animate -> {
+                    val to = if (here) 1f else 0f
+                    if (calm) fade.snapTo(to)
+                    else fade.animateTo(to, tween(if (here) VeraMotion.Dur.Ui else VeraMotion.Dur.Exit, easing = VeraMotion.EaseOut))
+                }
+            }
         }
     }
     return presence

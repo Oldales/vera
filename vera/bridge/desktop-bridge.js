@@ -1,7 +1,7 @@
 // The computer app's half of Vera's bridge: the same core event hub, reconnect sync and empty-addons
 // retry as the phone and TV (core-hub.js, addon-retry.js), run by app/src/preload/index.ts before
 // Stremio's own scripts. There is no native player or engine on a computer, so window.__veraBridge
-// carries neither `tv` nor `engine`: the plugin's platform port (vera/core/platform.js) keeps seeing none.
+// carries neither `tv` nor `engine`.
 //
 // Coming back to the window needs nothing here: the computer's page is a visible one, so Stremio's own
 // `focus` listener (stremio-web src/App/App.js) already sends the five sync actions. Reconnecting does not.
