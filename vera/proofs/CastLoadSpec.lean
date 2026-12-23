@@ -5,8 +5,7 @@ namespace CastLoad
 
 inductive Event
   | accepted            -- the device's answer to this load
-  | refused
-  | noAnswer            -- the answer was lost (a timeout): nothing is known
+  | refused             -- also a load that could not be sent
   | calledOff           -- stopped before it started
   | active (playing : Bool)  -- a status naming this load's video, loading, paused or playing
   | error               -- idle statuses
@@ -32,7 +31,7 @@ def fail (l : Load) : Load × Step :=
 def step (l : Load) (e : Event) : Load × Step :=
   if l.over then (l, .none) else
   match e with
-  | .accepted | .noAnswer => ({ l with answered := true, begun := true }, .none)
+  | .accepted => ({ l with answered := true, begun := true }, .none)
   | .refused => fail l
   | .calledOff => ({ l with over := true }, .stopped)
   | .active playing => ({ l with begun := true, played := l.played || (l.answered && playing) }, .none)
@@ -69,6 +68,14 @@ theorem heardOnceAccepted (s : Bool) :
       (step (step (step { subtitles := s } e).1 .accepted).1 e).2 ≠ .none) ∧
     (step (step (step { subtitles := s } (.active true)).1 .accepted).1 (.active true)).1.played = true := by
   cases s <;> decide
+
+/-- Only the device's answer makes statuses and progress count as this load's. -/
+theorem answeredOnlyByTheDevice (l : Load) (e : Event) (h : l.answered = false) (h' : e ≠ .accepted) :
+    (step l e).1.answered = false := by
+  obtain ⟨s, a, b, p, o⟩ := l
+  simp only at h
+  subst h
+  cases s <;> cases b <;> cases p <;> cases o <;> cases e <;> simp_all [step, fail]
 
 /-- A refusal is always heard, first with subtitles and then without. -/
 theorem refusalHeard : (step { subtitles := true } .refused).2 = .withoutSubtitles ∧

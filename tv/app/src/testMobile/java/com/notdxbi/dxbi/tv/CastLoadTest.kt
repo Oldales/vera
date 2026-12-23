@@ -54,9 +54,9 @@ class CastLoadTest {
     }
 
     @Test
-    fun aLostAnswerStillLetsTheStatusesDecide() {
+    fun aLoadSeenOnTheDeviceCanEndBeforeItsAnswer() {
         assertEquals(Step.ENDED, steps(false, Event.ACTIVE, Event.FINISHED).last())
-        assertEquals(Step.STOPPED, steps(false, Event.NO_ANSWER, Event.CANCELED).last())
+        assertEquals(Step.STOPPED, steps(false, Event.ACTIVE, Event.CANCELED).last())
     }
 
     @Test
