@@ -1573,4 +1573,16 @@ describe("Item 4: Electron renderer sandbox, webSecurity, CSP, targeted CORS, an
         assert.match(buildYml, /out\/Vera-Setup-x64\.exe/);
         assert.match(buildYml, /out\/SHA256SUMS\.txt/);
     });
+
+    test("build.yml builds and tests the desktop app with ci.yml's own step, so a release isn't stopped by a step no pull request ran", () => {
+        const step = (file) => {
+            const yml = readFileSync(join(appRoot, "..", ".github", "workflows", file), "utf8").replace(/\r\n/g, "\n");
+            const steps = yml.split(/\n(?= {6}- |\n)/).filter((s) => s.includes("desktop-security.test.mjs"));
+            assert.equal(steps.length, 1, `${file} runs these tests once`);
+            return steps[0].trim();
+        };
+        const ci = step("ci.yml");
+        assert.match(ci, /npm run dist[\s\S]*node --test/, "built before it is tested");
+        assert.equal(step("build.yml"), ci);
+    });
 });

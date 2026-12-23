@@ -94,7 +94,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            app/package-lock.json
       - name: Install bundler dependencies
         run: npm ci
       - name: Verify Vera modules, icons, version, and bundles
@@ -107,9 +109,16 @@ jobs:
         run: npm test
       - name: Core plugin & engine tests
         run: node vera/test/dxbi-tests.mjs
-      - name: Desktop security tests
+      # As ci.yml: the tests read the built app (app/dist), so it is built first
+      - name: Build, typecheck, and test Desktop app
         working-directory: app
-        run: node --test test/desktop-security.test.mjs test/security-hardening.test.mjs test/player-and-downloads.test.mjs
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          npm ci
+          npm run dist
+          npx tsc --noEmit
+          node --test test/desktop-security.test.mjs test/security-hardening.test.mjs test/player-and-downloads.test.mjs
 
   catalog-tests:
     runs-on: ubuntu-latest
