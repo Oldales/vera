@@ -17822,7 +17822,18 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
   // with accountSession.onAccountSwitch next to where it is made. cloudSync (/sync), veraShare (/share) and veraLog
   // (/log) post to the Worker through workerTransport, which checks the account before and after each request.
   const accountSession = createAccountSession({ readAuth: () => cloudSync.auth() });
-  const workerTransport = createWorkerTransport({ endpoint: () => cloudSync.activeEndpoint(), fetch: (url, init) => fetch(url, init), session: accountSession });
+  // (what is on its way to the Worker now: Delete my data waits for it)
+  const workerRequests = new Set();
+  let workerHeld = false;
+  const workerFetch = (url, init) => {
+    if (workerHeld) return Promise.reject(new Error("Cloud sync waits while your data is being deleted."));
+    const request = Promise.resolve(fetch(url, init));
+    workerRequests.add(request);
+    const done = () => workerRequests.delete(request);
+    request.then(done, done);
+    return request;
+  };
+  const workerTransport = createWorkerTransport({ endpoint: () => cloudSync.activeEndpoint(), fetch: workerFetch, session: accountSession });
   // (parts made before this point register here)
   accountSession.onAccountSwitch("cloudSync", () => cloudSync.forgetAccountStorage(), { phase: "storage" });
   accountSession.onAccountSwitch("hero", () => {
@@ -17989,6 +18000,157 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     const result = veraSyncServer("save", checked.value);
     const msg = result.error || (result.active ? `Sync server set to ${result.active}` : "Cloud sync is disabled on this device.");
     await window.StremioEnhancedAPI?.showAlert?.(result.error ? "warning" : "info", "Sync server", msg, ["OK"]);
+  }
+
+  // Delete my data: everything the sync server keeps for this account (POST /delete, vera/sync/worker/erase.js).
+  // Proved in vera/proofs/DeleteDataSpec.lean. Cloud sync goes off here first, new requests are held and what is on its
+  // way is waited for, so nothing of this device lands after the delete. A refusal leaves everything as it was, setups
+  // from others included: their addons and keys only go once the server said it deleted. When no answer came it may have
+  // been deleted, so sync stays off and its next run starts over. What is on this device stays.
+  const VERA_DELETE_DATA = {
+    title: "Delete my data",
+    text: "This deletes what the sync server keeps for your Stremio account: profiles, settings, saved API keys, moods, watch stats, problem logs and setups you share.\n\n" +
+      "Cloud sync turns off on this device. If you use a setup someone shared with you, its addons and API keys come off.\n\n" +
+      "Your Stremio account, its library and what's on this device stay. Turn Cloud sync off on your other devices too, or they can save data there again.",
+  };
+  let veraDeleting = null; // { account, run }
+  let veraDeleteUnsure = ""; // the account a delete got no clear answer for: a refusal after that can't say nothing was deleted
+  // (the server this account last synced with here, also while Cloud sync is off)
+  function veraDeleteTarget(account) {
+    const pick = (stored) => resolveSyncEndpoint({ enabled: true, stored, builtIn: cloudSync.builtInEndpoint() });
+    const kept = (key) => { const stored = cloudSync.local(key + account); return stored ? pick(stored) : ""; };
+    return cloudSync.activeEndpoint() || kept(cloudSync.LAST_ENDPOINT_KEY) || kept(cloudSync.BEFORE_OFF_KEY) ||
+      pick(cloudSync.storedEndpoint()) || pick("");
+  }
+  async function veraDeleteData(action, expectedAccount) {
+    const auth = cloudSync.auth();
+    if (!auth || cloudSync.isSignedOutKey?.(auth.key)) return { error: "Sign in to Stremio first." };
+    if (!veraShare.canManage() || viewers.lockedNow?.()) return { error: "Deleting data needs the parental PIN on this profile." };
+    if (auth.self !== auth.id) return { error: "Only your account's main Stremio profile can delete its data. Switch to that profile, then try again." };
+    const target = veraDeleteTarget(auth.id);
+    if (!target) return { error: "This version of Vera has no sync server, so there is nothing to delete." };
+    if (action === "show") {
+      const server = target.replace(/^https:\/\//, "").replace(/\/.*$/, "");
+      return { account: auth.id, server, text: `${VERA_DELETE_DATA.text}\n\nSync server: ${server}` };
+    }
+    if (action !== "delete") return { error: "Unknown delete action." };
+    if (!expectedAccount || expectedAccount !== auth.id) return { error: "Account changed. Open Delete my data again." };
+    if (veraDeleting && veraDeleting.account !== auth.id) return { error: "Vera is still deleting another account's data. Try again in a moment." };
+    if (!veraDeleting) {
+      const run = veraDeleteNow(auth.id, target).finally(() => { veraDeleting = null; workerHeld = false; });
+      veraDeleting = { account: auth.id, run };
+    }
+    return veraDeleting.run;
+  }
+  async function veraDeleteNow(account, target) {
+    const wasOn = settings.profileSync !== false;
+    const setSync = async (on) => {
+      if ((settings.profileSync !== false) === on) return;
+      settings.profileSync = on;
+      cloudSync.onToggle(on);
+      persistSettings();
+      if (API) await API.saveSetting("profileSync", on);
+    };
+    const restore = async () => {
+      workerHeld = false;
+      if (wasOn) await setSync(true).catch((err) => log("Cloud sync setting not saved", err.message));
+    };
+    // (every delete goes out with the key it started with: a fresh one could be another account's. Only another account
+    // counts as a switch: a Stremio profile of this one has its own key but the same data on the server)
+    const session = accountSession.snapshot();
+    const here = () => accountSession.auth()?.id === account;
+    const transport = createWorkerTransport({ endpoint: () => target, fetch: (url, init) => fetch(url, init), session: accountSession });
+    // { status, answer }: status 0 and no answer when none came. Throws only on an account change before it is sent
+    const ask = async () => {
+      let status = 0, answer = null;
+      try {
+        const response = await transport.post("/delete", { session, guard: here, body: JSON.stringify({ confirm: "delete" }), timeoutMs: 30000, after: false });
+        status = response.status;
+        answer = await response.json();
+      } catch (err) {
+        if (isAccountDrift(err)) throw err;
+        log("delete my data: no answer", err.message);
+      }
+      return { status, answer, deleted: status === 200 && !!answer && answer.deleted === true };
+    };
+    let asked;
+    try {
+      await veraShare.syncing?.promise; // (a setup being copied in now: finished and recorded first)
+      workerHeld = true;
+      await setSync(false);
+      while (workerRequests.size) await Promise.allSettled([...workerRequests]);
+      if (!here()) throw accountDrift();
+      asked = await ask();
+    } catch (err) {
+      // (before anything was asked of the server)
+      await restore();
+      return { error: isAccountDrift(err) ? "Account changed. Nothing was deleted." : `Cloud sync couldn't be turned off, so nothing was deleted. (${err.message})` };
+    }
+    const { status, answer, deleted } = asked;
+    if (status >= 400 && status < 500) {
+      await restore();
+      const after = veraDeleteUnsure === account ? "Your last try may have deleted your data already. Try again later." : "Nothing was deleted.";
+      return { error: status === 404 ? `This sync server can't delete data yet: it needs an update. ${after}`
+        : `${(answer && answer.error) || `The sync server answered ${status}.`} ${after}` };
+    }
+    veraDeleteUnsure = deleted ? "" : account;
+    const switched = async () => {
+      // (another account signed in meanwhile: this device's sync is that one's now)
+      cloudSync.local("vera.syncSince:" + account, null);
+      await restore();
+      return { error: deleted ? "Your data was deleted. Another account signed in meanwhile, so Cloud sync here is as it was."
+        : "Account changed before the sync server answered. Sign in again and try once more." };
+    };
+    if (!here()) return switched();
+    cloudSync.migrateForEndpoint(target);
+    let pending = deleted ? Number(answer.pending) || 0 : 0, keysLeft = false, traceLeft = false;
+    if (deleted) {
+      try {
+        const cleaned = await veraShare.cleanUpDeleted(session, transport, pending);
+        keysLeft = cleaned.keysLeft;
+        // (asked again: taking the addons off left a trace of this account there)
+        if (pending && here()) {
+          const again = await ask();
+          pending = again.deleted ? Number(again.answer.pending) || 0 : cleaned.addonsLeft ? pending : 0;
+          traceLeft = !again.deleted;
+        }
+      } catch (err) {
+        keysLeft = here() && !!settings.veraBorrowedKey;
+        traceLeft = pending > 0;
+        log("cleaning up after the delete failed", err.message);
+      }
+      if (!here()) return switched();
+    }
+    // (turned on in Settings while this ran: off again, or this device would save its data there right away)
+    let syncOn = false;
+    try { await setSync(false); } catch (err) { syncOn = true; log("Cloud sync setting not saved", err.message); }
+    if (!deleted) return { error: `The sync server didn't confirm the delete. ${syncOn ? "Turn Cloud sync off in Settings, then try again." : "Cloud sync is off on this device. Try again."}`, syncOff: !syncOn };
+    return { deleted: true, pending, ...(keysLeft ? { keysLeft } : {}), ...(traceLeft ? { traceLeft } : {}), ...(syncOn ? { syncOn } : {}) };
+  }
+  function veraDeletedText(result) {
+    return "Your data is deleted from the sync server. " +
+      (result.syncOn ? "Cloud sync couldn't be kept off: turn it off in Settings." : "Cloud sync is off on this device.") +
+      (result.pending ? " Some addons from a setup shared with you are still in your Stremio account. Remove them in Addons." : "") +
+      (result.keysLeft ? " API keys from a setup shared with you couldn't be removed from this device." : "") +
+      (result.traceLeft ? " The server still has the time you last used it. Use Delete my data once more to remove that." : "");
+  }
+  async function veraDeleteDataPrompt() {
+    const alert = window.StremioEnhancedAPI?.showAlert;
+    if (!alert) return;
+    const info = await veraDeleteData("show");
+    if (info.error) { await alert("warning", VERA_DELETE_DATA.title, info.error, ["OK"]); return; }
+    // (a TV's dialog starts on its first button; a computer's Escape is the second)
+    const buttons = IN_TV ? ["Cancel", "Delete my data"] : ["Delete my data", "Cancel"];
+    const choice = await alert("warning", VERA_DELETE_DATA.title, info.text, buttons);
+    if (buttons[choice] !== "Delete my data") return;
+    const busy = document.createElement("div");
+    busy.setAttribute("role", "status");
+    busy.textContent = "Deleting your data…";
+    busy.style.cssText = "position:fixed;left:50%;bottom:8vh;transform:translateX(-50%);z-index:2147483647;padding:14px 22px;border-radius:10px;background:#1c1c1f;color:#f4f1ea;font-size:max(15px,2.2vh)";
+    document.body.appendChild(busy);
+    let result;
+    try { result = await veraDeleteData("delete", info.account); } finally { busy.remove(); }
+    await alert(result.error ? "warning" : "info", VERA_DELETE_DATA.title, result.error || veraDeletedText(result), ["OK"]);
   }
 
 
@@ -18999,6 +19161,8 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     // existing owner/family devices on private vera-sync without touching fresh installs or explicit overrides.
     ENDPOINT_KEY: "vera.syncEndpoint",
     LAST_ENDPOINT_KEY: "vera.syncEndpointLast:",
+    // (the server in use when "off" was typed in as the server: Delete my data asks that one)
+    BEFORE_OFF_KEY: "vera.syncEndpointBeforeOff:",
     SYNC_SERVER_WARNING: "Warning: Vera sends your Stremio session token to your sync server to verify your account. Only enter a server you run yourself or completely trust.",
     persistSyncedEndpoint(auth = this.auth()) {
       if (!auth || !auth.id) return false;
@@ -19090,7 +19254,8 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
       if (!check.ok) return { ok: false, error: check.error };
       const prevActive = this.activeEndpoint();
       this.local(this.ENDPOINT_KEY, check.value || null);
-      const nextActive = this.activeEndpoint();
+      const nextActive = this.activeEndpoint(), id = this.auth()?.id;
+      if (id && prevActive && !nextActive) this.local(this.BEFORE_OFF_KEY + id, prevActive);
       if (nextActive !== prevActive) {
         this.migrateForEndpoint(nextActive);
         if (nextActive && this.on()) this.schedule(true);
@@ -19134,6 +19299,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         this.local("dxbi.syncSince:" + previous, null);
         this.local("vera.syncSettingsUpgrade:" + previous, null);
         this.local(this.LAST_ENDPOINT_KEY + previous, null);
+        this.local(this.BEFORE_OFF_KEY + previous, null);
         this.local("dxbi.syncAccount", auth.id);
         this.persistSyncedEndpoint(auth);
         return true;
@@ -19172,6 +19338,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         this.local("dxbi.syncSince:" + previous, null);
         this.local("vera.syncSettingsUpgrade:" + previous, null);
         this.local(this.LAST_ENDPOINT_KEY + previous, null);
+        this.local(this.BEFORE_OFF_KEY + previous, null);
         this.local("vera.syncRecovery:" + previous, null);
       }
       this.local("dxbi.syncAccount", null);
@@ -19324,8 +19491,10 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
           }
         }
         attempted = entries;
+        // (Cloud sync turned off meanwhile, still this account: what was taken off the queue goes back on it)
+        const requeue = () => { if (this.auth()?.id === auth.id) for (const e of entries) this.dirty.add(e.k); };
         let encoded = await veraVault.encode(auth.id, entries);
-        if (!stillHere()) return;
+        if (!stillHere()) { requeue(); return; }
         // Vera (REV 195): measured as the service measures it (the UTF-8 bytes of what goes up): one too big stays
         // queued here and the rest goes (tooBig)
         const sizes = encoded.map((e) => this.bytes(e.v === undefined ? null : e.v));
@@ -19346,7 +19515,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         } catch (err) {
           // Vera: another account signed in while this was on its way (claim): its answer was the last
           // account's, and is left out (asked again once the answer has been read, below)
-          if (isAccountDrift(err)) return;
+          if (isAccountDrift(err)) { requeue(); return; }
           r = null; // (offline, or no answer in 15 s: goes again, below)
         }
         if (!r || !r.ok) {
@@ -19415,13 +19584,13 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
           return;
         }
         const answer = await r.json().catch(() => ({}));
-        if (!stillHere()) return;
+        if (!stillHere()) { requeue(); return; } // (what it refused isn't noted yet)
         this.heardTime(answer.now);
         this.askClock = this.askClock === "ask" ? "asked" : "";
         const received = Array.isArray(answer.entries) ? answer.entries : [];
         const left = new Map();
         const decoded = await veraVault.decode(auth.id, received, left);
-        if (!stillHere()) return;
+        if (!stillHere()) { requeue(); return; }
         // (a recovery key saved while this was on its way: asked for again with it, from the start)
         if (veraVault.current(auth.id) !== recovery) {
           for (const e of entries) this.dirty.add(e.k);
@@ -21293,6 +21462,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
           </div>
           <div class="dxe-who-actions">
             ${!restrict.kidsAge() && !viewers.lockedNow() ? `<button class="dxe-who-btn" data-sync-server>Sync server</button>` : ""}
+            ${!restrict.kidsAge() && !viewers.lockedNow() && cloudSync.auth() ? `<button class="dxe-who-btn" data-delete-data>Delete my data</button>` : ""}
             ${!restrict.kidsAge() && !viewers.lockedNow() ? `<button class="dxe-who-btn" data-sync-vault>Encrypted API-key sync</button>` : ""}
             ${!(typeof veraStremio !== "undefined" && veraStremio.on()) || veraStremio.adminNow() ? `<button class="dxe-who-btn" data-manage>${this.managing ? "Done" : "Manage viewers"}</button>` : ""}
             ${this.managing ? `<button class="dxe-who-btn" data-pin>${parentPin.isSet() ? "Change parental PIN" : "Set parental PIN"}</button>` : ""}
@@ -21576,6 +21746,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
         return;
       }
       if (e.target.closest("[data-sync-server]")) { if (restrict.kidsAge() || viewers.lockedNow()) return; await veraSyncServerPrompt(); return; }
+      if (e.target.closest("[data-delete-data]")) { if (restrict.kidsAge() || viewers.lockedNow()) return; await veraDeleteDataPrompt(); return; }
       if (e.target.closest("[data-sync-vault]")) { if (restrict.kidsAge() || viewers.lockedNow()) return; await veraSyncVaultPrompt(); return; }
       // Vera (REV 195): the way on for a locked profile whose PIN can't be checked here: signing in again (the main
       // profile then opens: viewers.proven). The picker stays until the account is gone.
@@ -22938,7 +23109,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraSearchCancel", "phone.veraSearchConfig", "phone.veraSearchGenres", "phone.veraSearchList",
   "phone.veraSearchMarks", "phone.veraSearchPrefs", "phone.veraSearchSpotlight", "phone.veraSearchWatched",
   "phone.veraForgetPlayFails", "phone.veraContinueAsGuest", "phone.veraSetParentPin", "phone.veraSkipGaps", "phone.veraSoftRefresh", "phone.veraStreamWrong", "phone.veraStremioPin", "phone.veraSubtitleStart",
-  "phone.veraSyncServer", "phone.veraSyncVault", "phone.veraUnlock", "phone.veraUpgradeBillboard", "phone.viewers", "report.preview",
+  "phone.veraDeleteData", "phone.veraSyncServer", "phone.veraSyncVault", "phone.veraUnlock", "phone.veraUpgradeBillboard", "phone.viewers", "report.preview",
   // (REV 123: Share your setup)
   "phone.veraShareState", "phone.veraShareOptions", "phone.veraShareCode", "phone.veraShareCodeState", "phone.veraShareCancel",
   "phone.veraShareKeep", "phone.veraShareStop", "phone.veraShareLeave", "phone.veraSharePeek", "phone.veraShareTake", "phone.veraShareStep",
@@ -30216,6 +30387,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const v = viewers.list();
       const hasVault = typeof veraSyncVaultPrompt === "function" && !(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge());
       const hasSyncServer = typeof veraSyncServerPrompt === "function" && !(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge());
+      const hasDeleteData = hasSyncServer && typeof veraDeleteDataPrompt === "function" && typeof cloudSync !== "undefined" && !!cloudSync.auth();
       const canSetParentPin = typeof parentPin !== "undefined" && !!parentPin;
       const html = `
         <h2>Manage profiles</h2>
@@ -30230,6 +30402,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         ${canSetParentPin ? `<button type="button" class="vera-tv2-row" data-mg-pin><span>${hasParentPin() ? "Change parental PIN" : "Set parental PIN"}</span><b>${hasParentPin() ? "On" : "Off"}</b></button>` : ""}
         ${hasSyncServer ? `<button type="button" class="vera-tv2-row" data-mg-sync-server><span>Sync server</span><b>Open</b></button>` : ""}
         ${hasVault ? `<button type="button" class="vera-tv2-row" data-mg-vault><span>Encrypted API-key sync</span><b>Open</b></button>` : ""}
+        ${hasDeleteData ? `<button type="button" class="vera-tv2-row" data-mg-delete-data><span>Delete my data</span><b>Open</b></button>` : ""}
         <div class="vera-tv2-btns"><button type="button" class="vera-tv2-btn" data-mg-close>Back</button></div>`;
 
       VERA_TV2.openModal({
@@ -30265,6 +30438,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             if (e.target.closest("[data-mg-vault]")) {
               entry.close(true);
               await veraSyncVaultPrompt();
+              return;
+            }
+            if (e.target.closest("[data-mg-delete-data]")) {
+              entry.close(true);
+              await veraDeleteDataPrompt();
             }
           });
         },
@@ -70315,7 +70493,7 @@ function createMoods(deps = {}) {
     async ask(op, body = {}, session = this.session()) {
       // The lock can always be released with the credentials that acquired it, and its answer read after a switch.
       // (workerTransport checks the account before and after; this.check throws Share's own accountChanged)
-      const r = await workerTransport.post("/share", {
+      const r = await (session.transport || workerTransport).post("/share", {
         session, body: JSON.stringify({ ...body, op }), timeoutMs: 20000,
         guard: (s) => this.check(s), before: op !== "unlock", after: op !== "unlock" && op !== "lock",
       });
@@ -70936,6 +71114,33 @@ function createMoods(deps = {}) {
         if (synced && synced.error) return synced;
         return { ok: true, changed: !!(synced && synced.changed) };
       } catch (e) { return this.failed(e); }
+    },
+
+    // After Delete my data (veraDeleteNow, dxbi.plugin.js): every setup from someone else has ended on `transport`'s
+    // server, and `pending` of them still have addons in this Stremio account. Those come off, and the API keys they
+    // brought leave this device. One that fails doesn't stop the others. Cloud sync is off, so this asks that server
+    // through its own transport, and one session is kept throughout: another account signing in ends it. `started` is
+    // who confirmed: a Stremio profile of the same account opened since has its own addons, so those are left alone.
+    async cleanUpDeleted(started, transport, pending) {
+      // (background: whether this profile may was checked before the delete, and a child's may be open by now)
+      const session = { ...this.session({ background: true }), transport }, out = { addonsLeft: false, keysLeft: false };
+      if (session.id !== started.id) throw Object.assign(new Error("Account changed."), { reason: "accountChanged" });
+      try { await this.saveKeys([], session); }
+      catch (e) { out.keysLeft = true; log("keys from a shared setup not removed after the delete", e.message); }
+      if (!pending) return out;
+      if (session.self !== started.self) return { ...out, addonsLeft: true };
+      try {
+        const { from } = await this.ask("pull", { summary: true }, session);
+        for (const f of from.filter((each) => each.stopped)) {
+          this.check(session);
+          try {
+            let copy = null;
+            await this.withAddonLock({ ...this.work(f), stopped: true }, session, async (lock) => { copy = await this.copyAddons(f, session, lock); }, true);
+            await copy?.pullWait?.catch(() => {});
+          } catch (e) { out.addonsLeft = true; log("addons of a shared setup not removed after the delete", e.message); }
+        }
+      } catch (e) { out.addonsLeft = true; log("shared setups not read after the delete", e.message); }
+      return out;
     },
 
     // What Share your setup shows: this account, its choices, who gets its setup and whose it gets
@@ -72029,6 +72234,10 @@ function createMoods(deps = {}) {
         return done(false, "ok");
       },
       veraSyncServer(action, value) { return veraSyncServer(action, value); },
+      async veraDeleteData(action, account) {
+        const result = await veraDeleteData(action, account);
+        return result.deleted ? { ...result, text: veraDeletedText(result) } : result;
+      },
       veraSyncVault(action, key, account) { return veraSyncVault(action, key, account); },
       // (REV 144: Settings' "Forget failed stream kinds": how many kinds Play was skipping on this phone, then none)
       veraForgetPlayFails() { return { skipped: veraPick.forgetFails() }; },

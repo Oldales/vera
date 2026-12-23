@@ -412,6 +412,10 @@
         return done(false, "ok");
       },
       veraSyncServer(action, value) { return veraSyncServer(action, value); },
+      async veraDeleteData(action, account) {
+        const result = await veraDeleteData(action, account);
+        return result.deleted ? { ...result, text: veraDeletedText(result) } : result;
+      },
       veraSyncVault(action, key, account) { return veraSyncVault(action, key, account); },
       // (REV 144: Settings' "Forget failed stream kinds": how many kinds Play was skipping on this phone, then none)
       veraForgetPlayFails() { return { skipped: veraPick.forgetFails() }; },

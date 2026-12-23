@@ -116,6 +116,7 @@ Vera can sync profiles, settings, moods, and watch stats between your devices. R
   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Oldales/vera/tree/main/tools/profile-sync)
 
   Manual steps are in [tools/profile-sync/README.md](tools/profile-sync/README.md).
+- **Delete my data:** deletes what the sync server keeps for your Stremio account and turns Cloud sync off on that device. On Android it's in *Settings → Privacy & sync*, on Windows on *Who's watching?*, on TV in *Who's watching? → Manage profiles*, and on iPhone and iPad in *Profile*. With Stremio profiles, only the account's main one can use it.
 - **Encrypted API keys:** API keys never sync unless you turn on **Encrypted API-key sync**, which encrypts them on your device first.
 
 </details>

@@ -210,5 +210,7 @@ async function userOf(key) {
   if (!r.ok) throw new Error("Stremio unavailable");
   const answer = await r.json(), user = answer?.result;
   if (!user || typeof user._id !== "string" || !user._id) return null;
-  return { account: typeof user.parent_id === "string" && user.parent_id ? user.parent_id : user._id, email: typeof user.email === "string" ? user.email : "" };
+  const account = typeof user.parent_id === "string" && user.parent_id ? user.parent_id : user._id;
+  // (main: the account itself, not a Stremio profile of it)
+  return { account, main: account === user._id, email: typeof user.email === "string" ? user.email : "" };
 }

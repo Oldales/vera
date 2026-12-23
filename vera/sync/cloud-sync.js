@@ -794,6 +794,8 @@
     // existing owner/family devices on private vera-sync without touching fresh installs or explicit overrides.
     ENDPOINT_KEY: "vera.syncEndpoint",
     LAST_ENDPOINT_KEY: "vera.syncEndpointLast:",
+    // (the server in use when "off" was typed in as the server: Delete my data asks that one)
+    BEFORE_OFF_KEY: "vera.syncEndpointBeforeOff:",
     SYNC_SERVER_WARNING: "Warning: Vera sends your Stremio session token to your sync server to verify your account. Only enter a server you run yourself or completely trust.",
     persistSyncedEndpoint(auth = this.auth()) {
       if (!auth || !auth.id) return false;
@@ -885,7 +887,8 @@
       if (!check.ok) return { ok: false, error: check.error };
       const prevActive = this.activeEndpoint();
       this.local(this.ENDPOINT_KEY, check.value || null);
-      const nextActive = this.activeEndpoint();
+      const nextActive = this.activeEndpoint(), id = this.auth()?.id;
+      if (id && prevActive && !nextActive) this.local(this.BEFORE_OFF_KEY + id, prevActive);
       if (nextActive !== prevActive) {
         this.migrateForEndpoint(nextActive);
         if (nextActive && this.on()) this.schedule(true);
@@ -929,6 +932,7 @@
         this.local("dxbi.syncSince:" + previous, null);
         this.local("vera.syncSettingsUpgrade:" + previous, null);
         this.local(this.LAST_ENDPOINT_KEY + previous, null);
+        this.local(this.BEFORE_OFF_KEY + previous, null);
         this.local("dxbi.syncAccount", auth.id);
         this.persistSyncedEndpoint(auth);
         return true;
@@ -967,6 +971,7 @@
         this.local("dxbi.syncSince:" + previous, null);
         this.local("vera.syncSettingsUpgrade:" + previous, null);
         this.local(this.LAST_ENDPOINT_KEY + previous, null);
+        this.local(this.BEFORE_OFF_KEY + previous, null);
         this.local("vera.syncRecovery:" + previous, null);
       }
       this.local("dxbi.syncAccount", null);
@@ -1119,8 +1124,10 @@
           }
         }
         attempted = entries;
+        // (Cloud sync turned off meanwhile, still this account: what was taken off the queue goes back on it)
+        const requeue = () => { if (this.auth()?.id === auth.id) for (const e of entries) this.dirty.add(e.k); };
         let encoded = await veraVault.encode(auth.id, entries);
-        if (!stillHere()) return;
+        if (!stillHere()) { requeue(); return; }
         // Vera (REV 195): measured as the service measures it (the UTF-8 bytes of what goes up): one too big stays
         // queued here and the rest goes (tooBig)
         const sizes = encoded.map((e) => this.bytes(e.v === undefined ? null : e.v));
@@ -1141,7 +1148,7 @@
         } catch (err) {
           // Vera: another account signed in while this was on its way (claim): its answer was the last
           // account's, and is left out (asked again once the answer has been read, below)
-          if (isAccountDrift(err)) return;
+          if (isAccountDrift(err)) { requeue(); return; }
           r = null; // (offline, or no answer in 15 s: goes again, below)
         }
         if (!r || !r.ok) {
@@ -1210,13 +1217,13 @@
           return;
         }
         const answer = await r.json().catch(() => ({}));
-        if (!stillHere()) return;
+        if (!stillHere()) { requeue(); return; } // (what it refused isn't noted yet)
         this.heardTime(answer.now);
         this.askClock = this.askClock === "ask" ? "asked" : "";
         const received = Array.isArray(answer.entries) ? answer.entries : [];
         const left = new Map();
         const decoded = await veraVault.decode(auth.id, received, left);
-        if (!stillHere()) return;
+        if (!stillHere()) { requeue(); return; }
         // (a recovery key saved while this was on its way: asked for again with it, from the start)
         if (veraVault.current(auth.id) !== recovery) {
           for (const e of entries) this.dirty.add(e.k);

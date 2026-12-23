@@ -15,7 +15,7 @@ Cloud Sync is on by default once you're signed in to Stremio; you can turn it of
 
 ### How your account is verified
 
-- Each `/sync`, `/share`, and (when enabled on self-hosted servers) `/log` request sends your Stremio session token in the `Authorization` header so the sync server can verify your account identity live via `POST https://api.strem.io/api/getUser`.
+- Each `/sync`, `/share`, `/delete`, and (when enabled on self-hosted servers) `/log` request sends your Stremio session token in the `Authorization` header so the sync server can verify your account identity live via `POST https://api.strem.io/api/getUser`.
 - The sync server **never stores** your Stremio session token in its database or cache.
 - Because the sync server receives your Stremio session token in transit, **only configure a custom sync server URL that you run yourself or completely trust.**
 
@@ -52,10 +52,15 @@ When you use **Share your setup**:
 - `vera-sync-public` disables remote problem logging (`ENABLE_REMOTE_LOG = "false"`) and responds with a terminal HTTP `403`, causing clients to drop any queued log uploads instead of retrying.
 - If you self-host `tools/profile-sync` and explicitly set `ENABLE_REMOTE_LOG = "true"` and enable problem logging in Settings, redacted diagnostic entries are retained for 30 days and pruned automatically by the hourly cron.
 
-## 5. Retention & Idle-Account Cleanup
+## 5. Deleting Your Data, Retention & Idle-Account Cleanup
 
+- **Delete my data:** deletes everything your sync server stores for your Stremio account, at once: profiles, settings, encrypted API keys, moods, watch stats, problem logs, the activity timestamp, and setups you share. It's under **Settings → Privacy & sync** on Android, on **Who's watching?** on Windows, in **Who's watching? → Manage profiles** on TV, and in **Profile** on iPhone and iPad. Only the account's main Stremio profile can use it, and not from a profile that needs the parental PIN.
+  - Cloud sync turns off on the device you use. Your other devices keep their own copy and can save it again: what changes on them goes up, and one that was away for about three months sends all of it. Turn Cloud sync off there too to stop that.
+  - Your Stremio account, its library, and what's on your devices stay, except that a setup someone shared with you comes off: its addons and API keys go. A sync server you used before and no longer use isn't contacted.
+  - A few things stay for a while. If a shared setup's addons are still in someone's Stremio account, that link record stays until their Vera takes them off, a year at most. It holds the two account IDs and those addons' links, without the name and email of the account that was deleted. Addon links can contain keys, so change those keys if you shared any. One-way fingerprints of API keys that came with a shared setup stay for up to 180 days, with both account IDs, the kind of key, and a date. Counters that limit code guessing and log uploads stay for hours or days. If another device is changing your addons at that moment, a two-minute lock stays and is cleared within the hour.
+  - Cloudflare keeps restore points of every D1 database for [7 days (free plan) or 30 days (paid plan)](https://developers.cloudflare.com/d1/reference/time-travel/). Deleted data leaves those once they expire. Vera has no way to clear them sooner.
 - **Sync data:** an hourly cron checks `account_activity.last_seen` and prunes everything listed under "Exact data stored per Stremio account" (`entries`) for accounts with no sync activity for **120 days** (configurable between 90 and 180 days on self-hosted instances). Nothing is removed from your devices: one you open again later uploads its own copy again. This cleanup covers only that data; Share your setup records follow the times below.
-- **Until then** synced data stays as long as the account is in use. Deleting a profile clears that profile's data on the server. Turning Cloud sync off stops uploads but does not delete what is already stored; it goes with the idle cleanup above.
+- **Until then** synced data stays as long as the account is in use. Deleting a profile clears that profile's data on the server. Turning Cloud sync off stops uploads but does not delete what is already stored; use **Delete my data**, or it goes with the idle cleanup above.
 - **Shared setups:** kept as long as someone is linked to them, however long ago you last used Vera. With no link and no open code, the shared setup is removed 15 minutes after its last change; if you chose whether to share API keys, that yes/no choice stays.
 - **Codes:** removed one day after they expire. **Wrong-code counts:** removed after about 2 to 3 hours.
 - **Links:** kept while active. A stopped link is removed 60 days after it stopped, or 365 days if the member still has addons from it to remove.

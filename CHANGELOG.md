@@ -6,6 +6,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Delete my data (all devices):** Deletes everything the sync server stores for the Stremio account in one transaction
+  (`POST /delete`) and turns Cloud sync off on that device. Uploads already on their way finish first, so nothing lands
+  after the delete. Once the server has deleted, the addons and API keys of a setup shared by someone else come off too.
+  If the server refuses, nothing changes and Cloud sync comes back on. If no answer comes, Cloud sync stays off. The sync
+  Worker has to be redeployed first. Only the account's main Stremio profile can use it (`DeleteDataSpec.lean`).
 - **Screens fade with *Remove animations* on (Android phone and tablet):** switching tabs, opening a screen or a Settings
   section, and Back used to jump. They now fade into each other in 0.12 s, with nothing moving, and Settings no longer
   shows two pages on top of each other for a moment (`VeraCalmFade.kt`, `CalmFadeSpec.lean`). Needs Android 10 or later;

@@ -1,6 +1,6 @@
 # Vera Sync Service (`vera-sync`, Cloudflare Worker + D1)
 
-Cloudflare Worker + D1 service backing Vera's multi-device sync (`/sync`), Share your setup (`/share`), and optional redacted problem logs (`/log`). Derived from dx.bi's profile-sync Worker (originally Nathflix, GPL-3.0).
+Cloudflare Worker + D1 service backing Vera's multi-device sync (`/sync`), Share your setup (`/share`), Delete my data (`/delete`), and optional redacted problem logs (`/log`). Derived from dx.bi's profile-sync Worker (originally Nathflix, GPL-3.0).
 
 > **Important:** `tools/profile-sync/worker.js`, `tools/profile-sync/schema.sql`, and `tools/profile-sync/migrations/0001_initial.sql` are **generated artifacts** synced from `vera/sync/*` (`worker/*`, `quota.sql`, `share.sql`, `logs.sql`, `log-redact.js`, `vera/core/credentials.js`). Always edit the source modules under `vera/sync/` and run `node vera/sync-modules.mjs` — never edit the generated files directly.
 
@@ -12,6 +12,8 @@ Vera syncs for any signed-in Stremio account when Cloud Sync is enabled (includi
 - **Share your setup (`/share`):** owner addon lists (`transportUrl` + manifest, Home layout, and shared settings in `share_offers`), one-time codes (`share_codes`), active and pending-cleanup links (`share_links`), pending copy state (`share_copy`), and borrowed-key fingerprints (`share_key_history`). Note that configured Stremio addon URLs often embed debrid tokens inside their URLs; only share with people you trust, or self-host your own sync server.
 - **Problem log (`/log`, disabled by default):** when `ENABLE_REMOTE_LOG = "true"` on a self-hosted Worker, stores code-validated automatic failure logs, hourly operation timings, Android crash logs, and user-submitted redacted reports (30-day hourly cron retention). When disabled (`ENABLE_REMOTE_LOG = "false"`), `/log` returns a terminal HTTP `403`.
 - **Never stored:** Stremio session tokens (verified live on every request via `POST https://api.strem.io/api/getUser` with no isolate-local token cache), video stream links, or vault recovery keys.
+
+`POST /delete` with `{"confirm":"delete"}` deletes all of this for the signed-in account in one transaction (`vera/sync/worker/erase.js`, proved in `vera/proofs/DeleteDataSpec.lean`). A Stremio profile of the account (`parent_id` set) gets a 403: only the account itself can delete. It keeps link records whose addons are still in a member's Stremio account (without the deleted account's name and email), key fingerprints, rate-limit counters, and a two-minute addon lock. D1's own restore points (Time Travel, 7 or 30 days) still hold deleted rows until they expire. A table added with an `account` column must be listed in `ERASE_OWN`: `vera/test/sync/delete-data.test.mjs` fails until it is. Redeploy the Worker to get it: on an older one the app says the server needs an update and deletes nothing.
 
 ## Configuration Variables (`wrangler.toml`)
 
