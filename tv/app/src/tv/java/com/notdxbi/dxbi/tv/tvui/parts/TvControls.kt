@@ -192,7 +192,7 @@ internal fun TvCircle(id: String, icon: ImageVector, name: String, press: () -> 
 internal enum class TvPicked { NO, YES, OUT }
 
 @Composable
-internal fun TvChip(id: String, text: String, press: () -> Unit, modifier: Modifier = Modifier, picked: TvPicked = TvPicked.NO, icon: ImageVector? = null, first: Boolean = false, hold: (() -> Unit)? = null) {
+internal fun TvChip(id: String, text: String, press: () -> Unit, modifier: Modifier = Modifier, picked: TvPicked = TvPicked.NO, icon: ImageVector? = null, first: Boolean = false, hold: (() -> Unit)? = null, height: Int = 54) {
     TvTarget(id, press, modifier, hold = hold, selected = picked == TvPicked.YES, first = first, label = if (picked == TvPicked.OUT) "$text, left out" else text) { touch ->
         val on by touch.on
         val yes = picked == TvPicked.YES
@@ -201,7 +201,7 @@ internal fun TvChip(id: String, text: String, press: () -> Unit, modifier: Modif
         val ink = tvColour(if (yes) TvColour.Ink else if (on) TvColour.Ivory else if (out) TvColour.Text3 else TvColour.Text)
         Row(
             Modifier.tvScaled(tvScale(touch)).tvRing(touch.on).tvFill(back).then(if (out) Modifier.border(2.px, TvColour.Strong, RoundedCornerShape(50)) else Modifier)
-                .height(54.px).padding(horizontal = 24.px),
+                .height(height.px).padding(horizontal = 24.px),
             horizontalArrangement = Arrangement.spacedBy(10.px), verticalAlignment = Alignment.CenterVertically,
         ) {
             val shown = if (yes) TvIcons.Check else icon
@@ -305,10 +305,15 @@ internal fun TvKey(
         val on by touch.on
         // (from its own colour with no strength, not from black)
         val rest = if (fill == Color.Transparent) TvColour.Ivory.copy(alpha = 0f) else fill
+        val scale = tvScale(touch, if (wide) 1.04f else 1.10f)
         val turn = tvTurn(on)
         val back = tvColour(if (lit) TvColour.Lift else rest)
         val ink = tvColour(if (lit) TvColour.Ivory else TvColour.Text2)
-        Box(Modifier.tvFill({ turn.back(back.value) }).fillMaxWidth().height(66.px), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.tvScaled(scale).tvFill({ turn.back(back.value) }).fillMaxWidth().height(66.px),
+            horizontalArrangement = Arrangement.spacedBy(12.px, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             if (icon != null) TvIcon(icon, 30.px, { turn.ink(ink.value) })
             if (text != null) TvText(text, TvType.ui(if (wide) 22 else 27, FontWeight.Medium), colour = { turn.ink(ink.value) }, maxLines = 1)
         }
