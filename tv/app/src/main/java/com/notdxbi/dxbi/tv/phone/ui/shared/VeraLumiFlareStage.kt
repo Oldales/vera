@@ -735,8 +735,6 @@ fun VeraLumiFlareStage(
 
                     val rayStrokeW = (1.7f * s).coerceAtLeast(1.3f)
                     val rayStroke = Stroke(width = rayStrokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val angerStrokeW = (4.2f * u).coerceAtLeast(1.6f)
-                    val gloomStrokeW = (4.4f * u).coerceAtLeast(1.7f)
                     val dustBaseX = floatArrayOf(-0.26f, 0.24f, -0.10f, 0.14f, -0.20f, 0.28f)
                     val dustPhase = floatArrayOf(0.08f, 0.42f, 0.74f, 0.19f, 0.56f, 0.89f)
                     val pivot = Offset(cx, baseY)
@@ -1044,11 +1042,6 @@ fun VeraLumiFlareStage(
                         }
 
                         // ─── LAYER 4: LUMI CHARACTER RIG (Watching -> Surprised -> Cushion Squash -> Happy -> Interactive Awe) ───
-                        val react = if (calm) LumiStageReaction.Awe else physics.reaction
-                        val propReact = if (calm) LumiStageReaction.Awe else physics.propReaction
-                        val propAlpha = if (calm) 0f else smoothstep(physics.reactionBlend)
-                        val useInteractiveMood = !calm && (t >= LumiStagePhysics.FLARE_INTRO_DURATION_S || react != LumiStageReaction.Awe)
-
                         val shakePx = if (!calm && physics.shakeTimer > 0f) {
                             sin(physics.clock * 58f) * (6.5f * u) * (physics.shakeTimer / 0.42f).coerceIn(0f, 1f)
                         } else 0f
@@ -1065,11 +1058,7 @@ fun VeraLumiFlareStage(
                                 scale(scaleX = totalSX, scaleY = totalSY, pivot = pivot) {
 
                                     // Ease into live gaze without changing the scripted catch.
-                                    val live = when {
-                                        calm -> 0f
-                                        react != LumiStageReaction.Awe || physics.pointerActive -> 1f
-                                        else -> smoothstep((t - 3.84f) / 0.89f)
-                                    }
+                                    val live = if (calm) 0f else physics.live(smoothstep((t - 3.84f) / 0.89f))
                                     val faceDx = physics.faceX * 14f * u * live
                                     val faceDy = lerpF((5f * LumiFlarePose.gaze(t) + pose.faceY) * art.unit,
                                         (physics.faceY * 12.5f * (1f - physics.mood.sad.lift) - 3.5f * physics.mood.height) * u +
@@ -1077,45 +1066,12 @@ fun VeraLumiFlareStage(
 
                                     art.drawFlareBody(drawContext.canvas.nativeCanvas, pose, calm, faceDy / art.unit, totalSX, totalSY)
                                     translate(left = faceDx, top = appearance.faceOffsetY(faceDy, art.unit)) {
-                                        if (!useInteractiveMood) {
-                                            art.drawFlareFace(drawContext.canvas.nativeCanvas, pose)
-                                        } else {
-                                            art.drawFace(
-                                                drawContext.canvas.nativeCanvas, physics.blinkClose, react == LumiStageReaction.Happy,
-                                                mood = physics.mood,
-                                            )
-                                        }
+                                        art.drawFlareFace(
+                                            drawContext.canvas.nativeCanvas, pose,
+                                            blink = if (calm) 0f else physics.blinkClose, mood = if (calm) null else physics.mood,
+                                        )
                                         if (appearance.hasGlasses) {
                                             art.drawGlasses(drawContext.canvas.nativeCanvas)
-                                        }
-                                    }
-
-                                    // Settled interactive cartoon props (Happy hearts, Irritated steam/anger mark, Sad gloom lines)
-                                    if (useInteractiveMood && propReact != LumiStageReaction.Awe && propAlpha > 0.02f) {
-                                        val re = physics.reactionElapsed
-                                        when (propReact) {
-                                            LumiStageReaction.Happy -> {
-                                                drawFloatingHeart(scratchPath, cx - 72f * u, crownY - 16f * u, re, 0f, u, VeraTokens.LumiAngerCoral, propAlpha)
-                                                drawFloatingHeart(scratchPath, cx + 68f * u, crownY - 24f * u, re, 0.45f, u, VeraTokens.LumiBeamCore, propAlpha)
-                                            }
-                                            LumiStageReaction.Irritated -> {
-                                                val pulse = 0.88f + 0.16f * sin(physics.clock * 14f)
-                                                drawAngerMark(cx + 106f * u, crownY - 22f * u, 12.5f * u * pulse, angerStrokeW, VeraTokens.LumiAngerCoral.copy(alpha = propAlpha))
-                                                drawSteamCloud(scratchPath, cx - 90f * u, crownY - 20f * u, re, 0f, -1f, u, VeraTokens.LumiSteam, propAlpha)
-                                                drawSteamCloud(scratchPath, cx + 82f * u, crownY - 38f * u, re, 0.38f, 1f, u, VeraTokens.LumiSteam, propAlpha)
-                                            }
-                                            LumiStageReaction.Sad -> {
-                                                val drop = (re % 1.4f) / 1.4f
-                                                val gloomAlpha = (0.76f * sin(drop * PI.toFloat()).coerceAtLeast(0.28f)) * propAlpha
-                                                val gx = cx + 96f * u
-                                                val gy = crownY - 46f * u + drop * 18f * u
-                                                for (i in 0 until 3) {
-                                                    val lx = gx + i * 11f * u
-                                                    val len = (32f - i * 4f) * u
-                                                    drawLine(VeraTokens.LumiGloomBlue.copy(alpha = gloomAlpha), Offset(lx, gy), Offset(lx, gy + len), strokeWidth = gloomStrokeW, cap = StrokeCap.Round)
-                                                }
-                                            }
-                                            LumiStageReaction.Awe -> Unit
                                         }
                                     }
                                 }

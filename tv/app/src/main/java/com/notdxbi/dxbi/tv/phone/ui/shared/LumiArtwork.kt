@@ -230,13 +230,20 @@ internal class LumiArtwork(
      * The face, with its origin between the eyes. A dot compresses first, then its centre line bends into the
      * rounded Delight lid. Cozy rests under an arched lid, lower on the outside: a flat or sagging edge looks bored.
      * Smug wants that look: a flat, heavy lid that reaches past the eye. Both lids lift in wonder and hand over
-     * to the same arc. In a [mood] every look has the guide's plain dots, lids and mouth.
+     * to the same arc. In an Irritated or Sad [mood] every look has the guide's plain dots, lids and mouth. Happy shuts
+     * the look's own eyes into the Delight arc, and its smile follows.
      */
     fun drawSoftFace(
-        canvas: Canvas, lids: Float, joy: Float, wonder: Float, cheeks: Float, gazeX: Float,
+        canvas: Canvas, poseLids: Float, poseJoy: Float, poseWonder: Float, cheeks: Float, gazeX: Float,
         mood: LumiMoodFace? = null, settled: Float = 0f, concern: Float = 0f, curious: Boolean = false,
         showEyes: Boolean = true,
     ) {
+        val delight = mood?.happy?.eye ?: 0f
+        val lids = maxOf(poseLids, delight)
+        // The guide's lid bends all the way up from the start. Over a blink the bend grows with Happy's share of the lid.
+        val joy = if (delight > 0f) maxOf(poseJoy, delight / lids) else poseJoy
+        val smile = maxOf(poseJoy, mood?.happy?.mouth ?: 0f)
+        val wonder = poseWonder * (1f - delight)
         val lifted = maxOf(wonder, 1f - (mood?.rest ?: 1f))
         if (showEyes) for (side in -1..1 step 2) {
             val save = canvas.save()
@@ -305,7 +312,7 @@ internal class LumiArtwork(
         val sad = mood?.sad?.mouth ?: 0f
         fun toMood(own: Float, cross: Float, low: Float) = own + irritated * (cross - own) + sad * (low - own)
         fun own(i: Int): Float =
-            lerpF(lerpF(lerpF(mouth.rest[i], mouth.happy[i], joy), mouth.settled[i], settled), mouth.worried[i], concern)
+            lerpF(lerpF(lerpF(mouth.rest[i], mouth.happy[i], smile), mouth.settled[i], settled), mouth.worried[i], concern)
         fun point(i: Int): Float = toMood(own(i), LumiMoodFace.IRRITATED_MOUTH[i], LumiMoodFace.SAD_MOUTH[i])
         // Wonder uncurls the mouth into one round cap. A settled or worried mouth stays a line.
         val gasp = if (settled > 0f || concern > 0f) 0f else wonder * (1f - irritated - sad).coerceAtLeast(0f)
