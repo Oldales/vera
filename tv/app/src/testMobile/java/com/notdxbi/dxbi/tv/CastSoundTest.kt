@@ -4,6 +4,7 @@ import com.notdxbi.dxbi.tv.phone.StreamOption
 import com.notdxbi.dxbi.tv.playback.CastSound
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -20,10 +21,12 @@ class CastSoundTest {
 
     @Test fun onlyASoundTheTvMayNotPlayIsMentioned() {
         for (kind in listOf(CastSound.DTS, CastSound.DOLBY)) {
-            assertTrue(CastSound.starting(kind).contains("AAC"))
+            assertTrue(CastSound.risky(kind))
+            assertTrue(CastSound.starting(kind).contains("may not play"))
             assertNotNull(CastSound.note(kind))
         }
         for (kind in listOf(CastSound.PLAIN, "")) {
+            assertFalse(CastSound.risky(kind))
             assertEquals("Starting on the TV…", CastSound.starting(kind))
             assertNull(CastSound.note(kind))
         }
