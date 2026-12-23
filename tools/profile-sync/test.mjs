@@ -17,18 +17,20 @@ globalThis.fetch = async (url, init) => {
   return new Response(JSON.stringify(m ? { result: { _id: m[1], email: `${m[1]}@example.com` } } : { error: { message: "Session does not exist", code: 1 } }));
 };
 
-const env = { DB: d1() };
+const allowLimit = { limit: async () => ({ success: true }) };
+const env = { DB: d1(), IP_LIMIT: allowLimit, ACCOUNT_LIMIT: allowLimit };
 const failures = [];
 const check = (ok, what) => { console.log(`${ok ? "  ✓" : "  ✗"} ${what}`); if (!ok) failures.push(what); };
-const sync = async (key, body, origin = "https://web.stremio.com") => {
+const sync = async (key, body, origin = "https://web.stremio.com", customEnv = env) => {
   const headers = { "Content-Type": "application/json", Origin: origin };
   if (key) headers.Authorization = `Stremio ${key}`;
-  const r = await worker.fetch(new Request("https://sync.example/sync", { method: "POST", headers, body: JSON.stringify(body) }), env);
+  const r = await worker.fetch(new Request("https://sync.example/sync", { method: "POST", headers, body: JSON.stringify(body) }), customEnv);
   return { status: r.status, cors: r.headers.get("Access-Control-Allow-Origin"), json: await r.json() };
 };
 
 const pre = await worker.fetch(new Request("https://sync.example/sync", { method: "OPTIONS", headers: { Origin: "https://web.stremio.com" } }), env);
 check(pre.status === 204 && pre.headers.get("Access-Control-Allow-Origin") === "https://web.stremio.com" && /Authorization/.test(pre.headers.get("Access-Control-Allow-Headers")), "CORS preflight for web.stremio.com");
+check((await sync("key-u1", {}, "https://web.stremio.com", { DB: env.DB })).status === 503, "missing rate-limit bindings fail closed: 503");
 check((await sync(null, {})).status === 401, "no session key: 401");
 check((await sync("key-nobody", {})).status === 401, "a key Stremio doesn't know: 401");
 
@@ -60,7 +62,7 @@ check(r.json.entries.some((e) => e.k === "homeLayout:v2"), "since: later changes
 r = await sync("key-u1", { since: 0, entries: [{ k: "libraryOwners", t: Date.now(), v: { tt1: ["v2"] } }] });
 check(r.status === 200, "who owns a title is kept (libraryOwners)");
 r = await sync("key-u1", { since: 0, entries: [{ k: "parentPin", t: Date.now(), v: "hash" }] });
-check(r.status === 400, "the parental PIN is refused: it stays on each device");
+check(r.status === 200, "the hashed parental PIN syncs across the account's devices");
 r = await sync("key-u1", { since: 0, entries: [{ k: "dxbi.meta.tt1", t: Date.now(), v: {} }] });
 check(r.status === 400, "keys dx.bi doesn't sync are refused");
 r = await sync("key-u1", { since: 0, entries: [{ k: "hidden:v2", t: Date.now(), v: "x".repeat(110 * 1024) }] });
@@ -73,7 +75,7 @@ check(r.status === 400, "a time far in the future is refused");
 
 const callsBefore = stremioCalls;
 await sync("key-u1", { since: 0, entries: [] });
-check(stremioCalls === callsBefore, "Stremio isn't asked again for a key it just answered");
+check(stremioCalls === callsBefore + 1, "every request re-validates the session key with Stremio (no isolate cache)");
 
 const stored = JSON.stringify(env.DB.dump());
 check(!stored.includes("key-u1") && !stored.includes("key-u2"), "the session key is never stored");
