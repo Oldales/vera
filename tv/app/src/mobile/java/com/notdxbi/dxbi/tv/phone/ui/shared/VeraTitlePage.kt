@@ -32,6 +32,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.ProvidedValue
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -66,7 +68,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -169,7 +173,11 @@ internal object VeraPosters {
 
     fun add(p: VeraPoster) { shown += p }
 
-    fun remove(p: VeraPoster) { shown -= p }
+    fun remove(p: VeraPoster) {
+        shown -= p
+        // (a page can keep its poster for long: not the whole screen that one was on)
+        p.at = null
+    }
 
     fun placed(p: VeraPoster) {
         if (p !in before) laidOut++
@@ -285,9 +293,9 @@ internal class VeraTitlePage(val flight: TitleFlight) {
     /** The page's top picture, dp high */
     var hero = 430f
     /** Scrolled to its top (a swipe down there leaves) */
-    var atTop: () -> Boolean = { true }
+    var atTop: () -> Boolean = ALWAYS
     /** The page draws its hero, so the poster stands in there, under the facts, and scrolls with it */
-    var hasHero: () -> Boolean = { false }
+    var hasHero: () -> Boolean = NEVER
     /** The title's details as last shown, for the moment the model holds another title's (the page under a pulled one) */
     var seen: Details? = null
     /** The flight has moved this page, so it also takes care of the tab bar */
@@ -307,7 +315,8 @@ internal class VeraTitlePage(val flight: TitleFlight) {
     val standsIn get() = phase != FlightPhase.Rest || this[FlightValue.Poster] > 0f
 
     fun wake() {
-        phase = flight.phase
+        // (at rest since the last frame, turned as it opened: [fly] is the one to say so)
+        if (flight.phase != FlightPhase.Rest) phase = flight.phase
         tick++
         woken.trySend(Unit)
     }
@@ -316,6 +325,8 @@ internal class VeraTitlePage(val flight: TitleFlight) {
 
     /** Drives the flight, a frame at a time, for as long as the page is there */
     suspend fun run(changed: (FlightPhase) -> Unit) {
+        // (taken over in mid-flight, by a split series' merged show or as the page is composed again: it goes on)
+        if (flight.at.busy || flight.phase != FlightPhase.Rest || phase != FlightPhase.Rest) woken.trySend(Unit)
         for (go in woken) fly(changed)
     }
 
@@ -341,16 +352,29 @@ internal class VeraTitlePage(val flight: TitleFlight) {
         }
     }
 
-    private companion object { const val LONGEST_FRAME = 50f }
+    /** Off the screen and the back stack, but its tab may bring it back: what is big goes, which poster it had stays */
+    fun pack() {
+        kept = null
+        seen = null
+        poster?.drop()
+    }
+
+    companion object {
+        private const val LONGEST_FRAME = 50f
+        val ALWAYS = { true }
+        val NEVER = { false }
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ with the back stack
 
 internal class VeraTitleMotion(private val nav: NavHostController, private val scope: CoroutineScope) {
     private val pages = HashMap<String, VeraTitlePage>()
+    /** The entries whose page is composed */
+    private val framed = HashSet<String>()
 
     /** Upright: on its side the title page steps in as every screen does */
-    var on = true
+    var on by mutableStateOf(true)
     var calm = false
     var width = 0f
     var height = 0f
@@ -414,7 +438,10 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
     /** [id]'s page is on its way out: it no longer answers for the screen */
     fun leaving(id: String) = pages[id]?.let { it.phase == FlightPhase.Closing || it.phase == FlightPhase.Landed } == true
 
+    fun framed(id: String) { framed += id }
+
     fun forget(id: String) {
+        framed -= id
         if (nav.currentBackStack.value.any { it.id == id }) return
         val p = pages.remove(id) ?: return
         if (p.host != id) return
@@ -427,13 +454,28 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
         if (flying === p) flying = null
     }
 
+    /** The back stack is another one now */
+    fun stackChanged() {
+        val stack = nav.currentBackStack.value.mapTo(HashSet()) { it.id }
+        flying?.let { if (it.phase == FlightPhase.Landed && it.host !in stack) flying = null }
+        // (taken off from under another screen, as a tab switch does: its frame was gone already and can't say so)
+        for ((id, p) in pages) if (id !in stack && id !in framed && p.host == id) p.pack()
+    }
+
+    /** These screens are gone (another viewer's come) */
+    fun close() {
+        pages.values.forEach { it.poster?.drop() }
+        pages.clear()
+    }
+
     // -------------------------------------------------------------------------------------------- leaving
 
     /** Back, from the page's arrow or from Android */
     fun leave(id: String) {
         val entry = nav.currentBackStackEntry?.takeIf { it.id == id } ?: return
-        if (!on) { nav.popBackStack(); return }
         val p = page(id)
+        // (turned on its side while it moved: the flight still takes it off)
+        if (!on && !p.under) { nav.popBackStack(); return }
         when (p.phase) {
             // (Back again while it goes: gone at once)
             FlightPhase.Closing -> finish(p)
@@ -504,12 +546,23 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
             }
             FlightPhase.Landed -> {
                 VeraPosters.forget()
+                val there = { nav.currentBackStackEntry?.id == p.host }
                 if (!p.popped) {
-                    p.popped = true
-                    if (p.under) backs.onBackPressed() else nav.popBackStack()
+                    if (there()) {
+                        p.popped = true
+                        if (p.under) backs.onBackPressed() else nav.popBackStack()
+                    } else {
+                        // (off the stack by another way, or under a screen opened meanwhile: a Back now would take that one)
+                        if (p.under) backs.dispatchOnBackCancelled()
+                        if (nav.currentBackStack.value.any { it.id == p.host }) {
+                            p.flight.stay()
+                            p.wake()
+                        } else p.popped = true
+                    }
                 }
                 p.under = false
-                if (flying === p) flying = null
+                // (the NavHost takes it off a moment later: until then the tab bar still goes by this page: [stackChanged])
+                if (flying === p && !there()) flying = null
             }
             else -> {}
         }
@@ -520,18 +573,37 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
         if (p.phase != FlightPhase.Closing) return
         p.flight.cut()
         p.wake()
+        // (off the stack now, not when the NavHost gets to it: what cut it short, a tap on a tab, opens a screen next, and
+        // a late pop would take that one along)
+        if (p.under && !p.popped) {
+            p.under = false
+            backs.dispatchOnBackCancelled()
+        }
         changed(p, FlightPhase.Landed)
     }
 
-    fun settleNow() { flying?.let(::finish) }
+    private fun leavingNow(): VeraTitlePage? = flying?.takeIf { it.phase == FlightPhase.Closing || it.phase == FlightPhase.Landed }
 
     /** Something else is about to open: a page on its way out is gone first */
     suspend fun settle() {
-        val p = flying ?: return
-        if (p.phase != FlightPhase.Closing) return
-        val id = p.host
+        val p = leavingNow() ?: return
         finish(p)
-        repeat(LOOK_FRAMES) { if (nav.currentBackStackEntry?.id == id) withFrameNanos { } }
+        repeat(LOOK_FRAMES) { if (nav.currentBackStackEntry?.id == p.host) withFrameNanos { } }
+        if (flying === p) flying = null
+    }
+
+    /**
+     * True when a page is still on its way out: [go], which opens another screen, then runs once that page is gone (the
+     * NavHost would take the new screen off along with it). False: nothing is in the way.
+     */
+    fun opensAfter(go: () -> Unit): Boolean {
+        leavingNow() ?: return false
+        val poster = VeraPosters.tapped
+        scope.launch {
+            settle()
+            if (poster != null) poster.open(go) else go()
+        }
+        return true
     }
 
     // -------------------------------------------------------------------------------------------- by hand
@@ -558,6 +630,8 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
         val entry = top()
         if (leave && entry != null && p.host == entry.id) {
             callOff()
+            // (a Play that put up its cover while the page was in the hand)
+            if (VeraStarting.text.value != null) VeraStarting.cancel()
             close(p, entry, speed)
         } else {
             p.flight.comeBack(calm, speed)
@@ -573,8 +647,13 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
             val moving = flying?.takeIf { it.phase == FlightPhase.Closing }
             val p = moving ?: topPage() ?: return@awaitEachGesture
             val caught = moving != null && !p.popped && p.flight.catches(down.position.x / d, down.position.y / d)
-            // (a touch on the screen under it: the page is gone, and the touch is that screen's)
-            if (moving != null && !caught) { finish(p); return@awaitEachGesture }
+            // (the page is gone. A touch beside it is the screen's under it; one on it is nobody's: its buttons are still there)
+            if (moving != null && !caught) {
+                val onIt = p.flight.covers(down.position.x / d, down.position.y / d)
+                finish(p)
+                if (onIt) swallow(down)
+                return@awaitEachGesture
+            }
             if (caught) down.consume()
             else if ((p.phase != FlightPhase.Rest && p.phase != FlightPhase.Opening) || !p.atTop()) return@awaitEachGesture
             val from = down.position / d
@@ -593,7 +672,7 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
                         val speed = if (taken) 0f to 0f else p.flight.speed(c!!.uptimeMillis)
                         event.changes.forEach { it.consume() }
                         release(p, leave = !taken && p.flight.leaves(speed.second), speed = speed)
-                    }
+                    } else if (caught) event.changes.forEach { it.consume() } // (a tap on it: it goes on its way)
                     return@awaitEachGesture
                 }
                 if (!held) {
@@ -615,19 +694,36 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
         }
     }
 
+    /** The rest of this touch does nothing */
+    private suspend fun AwaitPointerEventScope.swallow(down: PointerInputChange) {
+        down.consume()
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            event.changes.forEach { it.consume() }
+        } while (event.changes.any { it.pressed })
+    }
+
     // -------------------------------------------------------------------------------------------- Android's Back
 
     /** What the NavHost and the screens in it listen to; [system] passes Android's Back on to it */
     private val backs = OnBackPressedDispatcher(null) { any -> system.isEnabled = any }
 
+    /**
+     * [backs], for the NavHost and the screens in it. A sheet or a dialog opened from one is a window of its own, and
+     * Android tells that window's dispatcher of Back: a BackHandler in it finds that one, as if nothing was provided here.
+     */
     @Composable
-    fun rememberOwner(): OnBackPressedDispatcherOwner {
+    fun rememberBacks(): ProvidedValue<OnBackPressedDispatcherOwner?> {
         val owner = LocalLifecycleOwner.current
-        return remember(this, owner) {
-            object : OnBackPressedDispatcherOwner {
+        val window = LocalView.current
+        return remember(this, owner, window) {
+            val mine = object : OnBackPressedDispatcherOwner {
                 override val lifecycle = owner.lifecycle
                 override val onBackPressedDispatcher = backs
             }
+            val local = LocalOnBackPressedDispatcherOwner.provides(mine).compositionLocal as ProvidableCompositionLocal<OnBackPressedDispatcherOwner?>
+            // (worked out where it's read)
+            local.providesComputed { mine.takeIf { LocalView.currentValue === window } }
         }
     }
 
@@ -641,6 +737,8 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
         private var side: VeraTitlePage? = null
 
         override fun handleOnBackStarted(backEvent: BackEventCompat) {
+            // (from a button, with no place on the screen: a plain Back)
+            if (!backEvent.touchX.isFinite() || !backEvent.touchY.isFinite()) return
             val p = topPage()?.takeIf { !calm && (it.phase == FlightPhase.Rest || it.phase == FlightPhase.Opening) } ?: return
             val d = VeraPosters.density
             grab(p, backEvent.touchX / d, backEvent.touchY / d, side = true, time = android.os.SystemClock.uptimeMillis())
@@ -691,7 +789,10 @@ internal fun VeraTitleFrame(motion: VeraTitleMotion, id: String, shown: Transiti
     // would be gone half way home: this one lasts)
     shown.animateFloat({ spring(stiffness = LASTING, visibilityThreshold = .01f) }, label = "held") { if (it == EnterExitState.Visible) 1f else 0f }
     val page = remember(id) { motion.page(id) }
-    DisposableEffect(id) { onDispose { motion.forget(id) } }
+    DisposableEffect(id) {
+        motion.framed(id)
+        onDispose { motion.forget(id) }
+    }
     if (page.host == id) LaunchedEffect(page) { page.run { motion.changed(page, it) } }
     Box(
         Modifier.fillMaxSize().layout { m, c ->
@@ -827,10 +928,12 @@ internal fun rememberVeraFacts(rises: Boolean = true): Modifier {
  * kids profile's page is never shown from here.
  */
 @Composable
-internal fun rememberVeraSeen(live: Details?, kids: Boolean): Details? {
+internal fun rememberVeraSeen(live: Details?, id: String, kids: Boolean): Details? {
     val page = LocalVeraTitlePage.current ?: return live
     SideEffect { if (live?.state == Load.Ready && !kids) page.seen = live }
-    return live ?: if (kids) null else remember(page.seen) { page.seen?.copy(coreReady = false) }
+    // (a merged show takes over its split's page: that one's details aren't its own)
+    val seen = page.seen?.takeIf { it.metaId == id }
+    return live ?: if (kids) null else remember(seen) { seen?.copy(coreReady = false) }
 }
 
 /** What [VeraTitlePage] needs to know of the page inside it: the list that scrolls it (null: nothing does) */
@@ -838,8 +941,10 @@ internal fun rememberVeraSeen(live: Details?, kids: Boolean): Details? {
 internal fun VeraTitlePageList(list: LazyListState?) {
     val page = LocalVeraTitlePage.current ?: return
     DisposableEffect(page, list) {
-        page.atTop = { list == null || (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) }
-        onDispose { page.atTop = { true } }
+        val mine = { list == null || (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) }
+        page.atTop = mine
+        // (a split's page goes after its merged show's has come: that one's answer stays)
+        onDispose { if (page.atTop === mine) page.atTop = VeraTitlePage.ALWAYS }
     }
 }
 
@@ -850,8 +955,9 @@ internal fun VeraTitlePageHero(height: Dp, pictureReady: Boolean, shown: () -> B
     val shownNow by rememberUpdatedState(shown)
     SideEffect { page.hero = height.value }
     DisposableEffect(page) {
-        page.hasHero = { shownNow() }
-        onDispose { page.hasHero = { false } }
+        val mine = { shownNow() }
+        page.hasHero = mine
+        onDispose { if (page.hasHero === mine) page.hasHero = VeraTitlePage.NEVER }
     }
     LaunchedEffect(page, pictureReady) {
         if (pictureReady && page.flight.waiting) {
@@ -877,6 +983,8 @@ internal fun rememberVeraTitleMotion(nav: NavHostController): VeraTitleMotion {
             VeraPosters.forget()
         }
     }
+    DisposableEffect(motion) { onDispose { motion.close() } }
+    LaunchedEffect(motion) { nav.currentBackStack.collect { motion.stackChanged() } }
     return motion
 }
 

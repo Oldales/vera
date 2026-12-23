@@ -262,6 +262,76 @@ class TitleFlightTest {
         assertEquals(FlightPhase.Landed, f.phase)
     }
 
+    @Test fun aSmallOrFadingPageCoversItsPlaceButIsntCaught() {
+        val f = opened()
+        f.beginClose(calm = false)
+        f.fly(poster)
+        f.run(200)
+        assertTrue(f[FlightValue.W] <= 130f)
+        val x = f[FlightValue.X] + f[FlightValue.W] / 2f
+        val y = f[FlightValue.Y] + f[FlightValue.W]
+        // (a touch here must not reach the page's buttons, one beside it is the screen's under it)
+        assertFalse(f.catches(x, y))
+        assertTrue(f.covers(x, y))
+        assertFalse(f.covers(f[FlightValue.X] - 4f, y))
+        assertFalse(f.covers(x, f[FlightValue.Y] + f[FlightValue.W] * f[FlightValue.K] + 4f))
+
+        val gone = opened()
+        gone.beginClose(calm = false)
+        gone.fly(null)
+        gone.run(48)
+        assertFalse(gone.catches(180f, 500f))
+        assertTrue(gone.covers(180f, 500f))
+    }
+
+    @Test fun aPageCoveredWhileItLeftIsWholeAgain() {
+        val f = opened()
+        f.stay()
+        assertFull(f)
+        f.beginClose(calm = false)
+        f.fly(poster)
+        f.run(40)
+        f.stay()
+        assertEquals(FlightPhase.Closing, f.phase)
+        f.run(168)
+        assertEquals(FlightPhase.Landed, f.phase)
+        f.stay()
+        assertFull(f)
+        assertEquals(0f, f[FlightValue.Poster], 0f)
+        assertEquals(1f, f[FlightValue.Logo], 0f)
+        f.run(400)
+        assertFull(f)
+    }
+
+    @Test fun aBackWithNoPlaceTakesHoldOfNothing() {
+        val f = opened()
+        f.grab(Float.NaN, Float.NaN, side = true, time = 0)
+        assertFull(f)
+        f.grab(180f, 300f, side = false, time = 0)
+        f.hold(180f, 400f, 16)
+        val y = f[FlightValue.Y]
+        f.hold(Float.NaN, Float.POSITIVE_INFINITY, 32)
+        assertEquals(y, f[FlightValue.Y], 0f)
+        assertTrue(f.speed(32).second.isFinite())
+    }
+
+    @Test fun aSpeedThatIsNoNumberStillLands() {
+        val f = opened()
+        f.grab(180f, 300f, side = false, time = 0)
+        f.hold(180f, 440f, 100)
+        f.beginClose(calm = false)
+        f.fly(poster, Float.NaN to Float.NaN)
+        f.run(1200)
+        assertHome(f)
+
+        val back = opened()
+        back.grab(180f, 300f, side = false, time = 0)
+        back.hold(180f, 380f, 16)
+        back.comeBack(calm = false, speed = Float.NaN to Float.POSITIVE_INFINITY)
+        back.run(800)
+        assertFull(back)
+    }
+
     @Test fun aFingerThatStoppedHasNoSpeed() {
         val t = FlightTrail()
         for (i in 0..10) t.add(0f, i * 10f, i * 10L)

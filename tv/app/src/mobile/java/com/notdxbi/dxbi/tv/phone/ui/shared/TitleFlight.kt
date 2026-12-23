@@ -135,11 +135,11 @@ internal object TitlePull {
 
     fun leaves(pull: Float, speed: Float) = pull + speed * CARRY > LEAVE
 
-    fun capped(speed: Float) = speed.coerceIn(-FASTEST, FASTEST)
+    fun capped(speed: Float) = if (speed.isFinite()) speed.coerceIn(-FASTEST, FASTEST) else 0f
 
     /** The speed a page [off] its place may bring back to it: as much as it can take without passing it */
     fun soft(speed: Float, off: Float, omega: Float): Float =
-        if (off > 0f) max(-omega * off, min(0f, speed)) else min(-omega * off, max(0f, speed))
+        if (!speed.isFinite()) 0f else if (off > 0f) max(-omega * off, min(0f, speed)) else min(-omega * off, max(0f, speed))
 }
 
 /** The finger's last moves, for its speed as it lets go (the last ~80 ms) */
@@ -365,17 +365,33 @@ internal class TitleFlight(var width: Float, var height: Float) {
         set(FlightValue.Dim, 0f)
     }
 
+    /** Landed, but another screen was opened over it: it isn't left, and is whole again under that one */
+    fun stay() {
+        if (phase != FlightPhase.Landed) return
+        waiting = false
+        set(FlightValue.Poster, 0f)
+        set(FlightValue.Logo, 1f)
+        phase = FlightPhase.Rest
+        rest()
+    }
+
     /** On its way out, and big enough to take hold of at [x], [y] */
-    fun catches(x: Float, y: Float): Boolean {
-        if (phase != FlightPhase.Closing || calm || (flying && slot == null) || at[FlightValue.W] <= SMALLEST_CATCH) return false
+    fun catches(x: Float, y: Float): Boolean =
+        phase == FlightPhase.Closing && !calm && !(flying && slot == null) && at[FlightValue.W] > SMALLEST_CATCH && covers(x, y)
+
+    /** [x], [y] is on the page as it is now */
+    fun covers(x: Float, y: Float): Boolean {
         val left = at[FlightValue.X]
         val top = at[FlightValue.Y]
         return x > left && x < left + at[FlightValue.W] && y > top && y < top + at[FlightValue.W] * at[FlightValue.K]
     }
 
-    /** The page is now in the hand, from wherever it was; [side]: Android's back swipe from the screen's side */
+    /**
+     * The page is now in the hand, from wherever it was; [side]: Android's back swipe from the screen's side. Not without
+     * a place to hold it at (a Back from a button has none: NaN)
+     */
     fun grab(x: Float, y: Float, side: Boolean, time: Long) {
-        if (phase == FlightPhase.Held || phase == FlightPhase.Landed) return
+        if (phase == FlightPhase.Held || phase == FlightPhase.Landed || !x.isFinite() || !y.isFinite()) return
         val size = at[FlightValue.W] / width
         if (phase == FlightPhase.Closing) {
             to(FlightValue.Logo, if (waiting) 0f else 1f, 0, 120, LinearEasing)
@@ -406,7 +422,7 @@ internal class TitleFlight(var width: Float, var height: Float) {
     }
 
     fun hold(x: Float, y: Float, time: Long) {
-        val g = grip ?: return
+        val g = grip?.takeIf { x.isFinite() && y.isFinite() } ?: return
         g.trail.add(x, y, time)
         val dx = x - g.x
         val dy = y - g.y

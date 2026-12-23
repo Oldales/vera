@@ -205,6 +205,7 @@ fun PhoneApp(engine: Engine) {
  * on top is already that title's); [replaceSame] replaces it instead, so a play=true page takes over.
  */
 private fun NavHostController.openTitle(t: Title, motion: VeraTitleMotion, play: Boolean = false, stremio: Stremio? = null, replaceSame: Boolean = false, resumeToken: Int = 0, resumeVideoId: String? = null) {
+    if (motion.opensAfter { openTitle(t, motion, play, stremio, replaceSame, resumeToken, resumeVideoId) }) return
     val here = currentBackStackEntry
     val same = here?.destination?.route?.startsWith("title/") == true &&
         here.arguments?.getString("type") == t.type && here.arguments?.getString("id") == t.id
@@ -390,8 +391,8 @@ private fun ScreensNav(
                         }
                     },
                 ) {
-                    motion.settleNow()
-                    nav.navigate(Tab.Addons.route) { launchSingleTop = true }
+                    val open = { nav.navigate(Tab.Addons.route) { launchSingleTop = true } }
+                    if (!motion.opensAfter(open)) open()
                 }
             }
         }
@@ -411,7 +412,7 @@ private fun ScreensNav(
         val veraTabRoutes = remember { setOf(Tab.Home.route, Tab.Library.route, Tab.Profile.route) }
         CompositionLocalProvider(
             LocalBarSpace provides if ((tab ?: under) != null && !sideways) BarSpace + bottom else 0.dp,
-            androidx.activity.compose.LocalOnBackPressedDispatcherOwner provides motion.rememberOwner(),
+            motion.rememberBacks(),
         ) {
             NavHost(
                 nav,

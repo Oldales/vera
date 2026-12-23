@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -182,6 +183,8 @@ internal fun SearchReachSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        // (from Android 13 Material's own Back could come before the one below, and close the sheet from Genres)
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
         containerColor = Dx.Surface,
         dragHandle = null,
         // (the navigation bar's space is inside the sheet's own height: see the Column)

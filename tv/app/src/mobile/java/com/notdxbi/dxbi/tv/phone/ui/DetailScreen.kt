@@ -119,7 +119,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     val episodic = type == "series" || type == "other"
     // (the name and logo the tapped poster showed stay once the title loads: swapping them for the loaded
     // title's flashed another name or logo, and the new logo was picked again)
-    val shown = com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraSeen(details, kids = stremio.viewer.collectAsState().value?.kids != false)
+    val shown = com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraSeen(details, id, kids = stremio.viewer.collectAsState().value?.kids != false)
     val title = remember(shown?.title, preview, id, type) { veraKeepPreview(shown?.title, preview?.takeIf { it.id == id }) ?: Title(id, type, "") }
     val context = LocalContext.current
     val config = LocalConfiguration.current
@@ -323,7 +323,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     val notifications = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
 
     fun play(option: StreamOption, target0: PlayTarget = PlayTarget.Player, veraManual: Boolean = false, fromStart: Boolean = false, veraEarly: Boolean = false) {
-        if (veraViewer == null || (details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") != "no") return // (Vera: fail-closed until viewer & kids verdict confirmed)
+        if (!isCurrent() || veraViewer == null || (details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") != "no") return // (Vera: fail-closed until viewer & kids verdict confirmed)
         // (Vera: the list's "Play the best stream" row, or the same stream tapped, is Vera's own pick: its
         // link checked, a spare kept, not saved as the series' choice)
         @Suppress("NAME_SHADOWING") val veraManual = veraManual && option.index != current?.pick
@@ -345,7 +345,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     var pendingDirectFallback by remember(type, id) { mutableStateOf<String?>(null) }
 
     fun start(videoId: String?, fromStart: Boolean = false, allowDirect: Boolean = true) {
-        if (resumeLookup) return
+        if (resumeLookup || !isCurrent()) return // (nothing starts once the page is leaving)
         // (Vera: only a kids profile's unconfirmed rating holds a download; streams also wait for the profile)
         if ((details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") != "no") return
         if (veraViewer?.kids == true && details?.vera == null) return
