@@ -31,9 +31,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
     or changes under your finger: new rows, Airing This Week and a new order wait until that part is off screen
     (`HomeQuietSpec.lean`). Only Continue Watching and the billboard always show their newest. Pull to refresh doesn't
     wait: everything new shows as soon as it arrives.
-  - A title you opened before shows its saved details at once while newer ones load, and its name no longer flashes in
-    plain words before the logo. It keeps the same logo whichever card you open it from. (If a white logo is slow to
-    arrive on the first visit, you get it from the second.)
+  - A title you opened before shows its saved details while newer ones load. Its name shows in plain words before
+    the logo only when the logo takes longer than 0.3 seconds. It keeps the same logo whichever card you open it from.
+    (If a white logo is slow to arrive on the first visit, you get it from the second.) The wait before a title page
+    opens is not clearly shorter.
   - Streams you just looked up are kept for 10 minutes (up to an hour when the addon allows it). The first title in Continue Watching, and one you press, are
     looked up a moment early. Nothing is downloaded or played early, and early lookups stay far below the addons'
     limits: at most 4 a minute and 20 an hour per addon server, none for a while after it says "too many requests"
