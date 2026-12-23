@@ -206,6 +206,17 @@ describe("timings", () => {
     assert.equal(queue().length, 0);
   });
 
+  test("with sync off, the page's requests are still read (their service has no address)", () => {
+    let observed;
+    class PerformanceObserver {
+      static supportedEntryTypes = ["resource"];
+      constructor(fn) { observed = fn; }
+      observe() {}
+    }
+    client({ PerformanceObserver, SYNC_ENDPOINT: "" });
+    assert.doesNotThrow(() => observed({ getEntries: () => [{ entryType: "resource", startTime: 0, name: "https://addon.example/catalog/movie/top.json", duration: 40, initiatorType: "fetch", responseStatus: 200 }] }));
+  });
+
   test("the page's requests are kept by kind only, with the ones the server refused counted", () => {
     let observed;
     const types = [];
@@ -651,6 +662,24 @@ describe("what a timing may say", () => {
     const { queue } = client({ PerformanceObserver });
     seen({ getEntries: () => [{ entryType: "resource", name: "https://a.example/catalog/movie/x.json", startTime: 5, duration: 12000, initiatorType: "fetch", responseStatus: 200 }] });
     assert.deepEqual(queue().map(e => e.text), ["Operation still waiting | catalog request | elapsed 12000 ms"]);
+  });
+
+  test("a title the catalog doesn't have is an answer, not a failed request", () => {
+    let seen;
+    function PerformanceObserver(fn) { seen = fn; }
+    PerformanceObserver.prototype.observe = () => {};
+    const { queue, advance, tick } = client({ PerformanceObserver });
+    const catalog = "https://vera-catalog.vera-sync.workers.dev";
+    const asked = (url, responseStatus) => ({ entryType: "resource", name: url, startTime: 5, duration: 40, initiatorType: "fetch", responseStatus });
+    seen({ getEntries: () => [asked(catalog + "/v1/title/tt1", 404), asked(catalog + "/v1/neighbors/movie:550?limit=18", 404),
+      asked(catalog + "/v1/franchise/tt1", 404), asked(catalog + "/v1/title/tt1", 503), asked(catalog + "/v1/moods/x", 404),
+      asked("https://api.tvmaze.com/v1/title/tt1", 404)] });
+    advance(3600000);
+    tick();
+    const op = queue()[0].details.ops[0];
+    assert.equal(op.samples, 6);
+    assert.equal(op.failures, 3);
+    assert.deepEqual(op.why.map(w => `${w.site} ${w.cause} ${w.count}`).sort(), ["TVmaze 404 1", "Vera Catalog 404 1", "Vera Catalog 503 1"]);
   });
 
   test("no more reasons than failures", () => {

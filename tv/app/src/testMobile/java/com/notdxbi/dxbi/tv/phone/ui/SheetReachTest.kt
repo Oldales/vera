@@ -79,6 +79,18 @@ class SheetReachTest {
         assertEquals(SheetReach.Stop.Rest, at(470f, -300f))
     }
 
+    @Test
+    fun `resizing keeps the active stop inside the new window bounds`() {
+        // Portrait -> landscape: both Rest and Max drop into the shorter landscape window.
+        val (landRest, landMax) = SheetReach.stops(1080f, step, 385f)
+        assertEquals(landRest, SheetReach.resize(SheetReach.Stop.Rest, landRest, landMax))
+        assertEquals(landMax, SheetReach.resize(SheetReach.Stop.Max, landRest, landMax))
+        // Landscape -> portrait: sheet expands to the taller portrait stop instead of staying stuck short.
+        val (portRest, portMax) = SheetReach.stops(2402f, step, 1010f)
+        assertEquals(portRest, SheetReach.resize(SheetReach.Stop.Rest, portRest, portMax))
+        assertEquals(portMax, SheetReach.resize(SheetReach.Stop.Max, portRest, portMax))
+    }
+
     private fun details(vararg rated: Pair<String, Double?>) = rated.associate { (id, r) ->
         id to JSONObject().apply { if (r == null) put("rating", JSONObject.NULL) else put("rating", r) }
     }

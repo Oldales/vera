@@ -560,3 +560,24 @@ export function writeShardedBlobs(outDir, prefix, entriesMap, { bits } = {}) {
 
   return { shardCount: shards.size, maxBytes, manifest };
 }
+
+// A shard whose titles all left is overwritten with "{}" (deploy-r2.mjs). A few at a time is normal; a quarter of a
+// prefix at once means a source came back empty, so the build stops before anything is uploaded.
+export const EMPTIED_SHARDS_MAX_RATIO = 0.25;
+const EMPTIED_SHARDS_MIN = 8;
+
+export function assertFewEmptiedShards(prevManifest, nextManifest) {
+  const byPrefix = new Map();
+  for (const rel of Object.keys(prevManifest || {})) {
+    const prefix = rel.slice(0, rel.indexOf("/"));
+    const n = byPrefix.get(prefix) || { prev: 0, emptied: 0 };
+    n.prev++;
+    if (!Object.hasOwn(nextManifest, rel)) n.emptied++;
+    byPrefix.set(prefix, n);
+  }
+  for (const [prefix, { prev, emptied }] of byPrefix) {
+    if (emptied > EMPTIED_SHARDS_MIN && emptied > prev * EMPTIED_SHARDS_MAX_RATIO) {
+      throw new Error(`R2 ${prefix}: ${emptied} of ${prev} shards would be emptied; a source probably failed (--allow-empty=true, or allow_empty when starting the workflow, to go on)`);
+    }
+  }
+}

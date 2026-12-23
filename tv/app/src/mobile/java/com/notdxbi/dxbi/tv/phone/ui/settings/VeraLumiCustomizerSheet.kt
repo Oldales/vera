@@ -115,7 +115,8 @@ internal fun LumiCustomizerSheet(
     val previewPhysics = remember(previewClassic, previewSpiral) {
         LumiStagePhysics(flareMode = !previewClassic && !previewSpiral, spiralMode = previewSpiral).apply {
             // Start settled so the user immediately sees Lumi clearly while editing, and can tap Replay anytime
-            setPreviewState(LumiStageReaction.Awe, 0.5f)
+            setPreviewState(LumiStageReaction.Awe)
+            naps = false
         }
     }
 
@@ -428,7 +429,7 @@ private fun Modifier.lumiSample(sample: LumiAppearance, slot: LumiSlot) = drawWi
             canvas.restoreToCount(save)
         } else {
             art.drawBody(canvas, starPop = 0f, calm = true)
-            art.drawFace(canvas, blink = 0f, happy = false, showEyes = slot != LumiSlot.Smile)
+            art.drawFace(canvas, showEyes = slot != LumiSlot.Smile)
             if (sample.hasGlasses) art.drawGlasses(canvas)
         }
     }

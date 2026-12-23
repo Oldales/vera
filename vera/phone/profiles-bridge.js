@@ -79,7 +79,11 @@
       // Vera: For you's newest titles, built with it (vera/search.js, forYou; patch.mjs section 17c). Asked after
       // phone.forYou, which builds them; empty when For you is off, for kids, or when it's dx.bi's own row
       veraNewForYou() {
-        if (!settings.forYou || viewers.current().kids) return { name: "New for you", items: [] };
+        const cur = viewers.current();
+        const isKids = typeof viewerIsRestricted === "function"
+          ? viewerIsRestricted(cur, typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" ? Number(restrict.kidsAge()) || 0 : 0)
+          : !!(cur && (cur.kids || Number(cur.maxAge) > 0)) || (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && Number(restrict.kidsAge()) > 0);
+        if (!settings.forYou || isKids) return { name: "New for you", items: [] };
         const seed = forYou.seed();
         const demoteBb = (items) => (typeof veraSearch !== "undefined" && typeof veraSearch.demoteCrossRow === "function" && typeof veraSearch.activeBillboardIds === "function"
           ? veraSearch.demoteCrossRow(items, veraSearch.activeBillboardIds())
@@ -106,7 +110,7 @@
         }
         const backdrop = !last ? "" : /^tt\d+$/.test(last._id) ? `https://images.metahub.space/background/medium/${last._id}/img` : /^https:\/\//.test(last.poster || "") ? last.poster : "";
         const list = v.list.map((x) => ({ id: x.id, name: x.name || "", colour: veraColour(x), icon: veraPicture(x) || null, image: veraImage(x) || null,
-          kids: Number(x.kids) || 0, accent: (ACCENTS[veraAccentKey(x.accent)] || x.accent === "poster") ? veraAccentKey(x.accent) : "", pinToOpen: viewers.pinLocked(x), autoplay: x.veraAutoplay !== "off",
+          kids: typeof viewerAgeCap === "function" ? viewerAgeCap(x) : (Number(x.kids) || (Number(x.maxAge) > 0 ? Number(x.maxAge) : 0)), accent: (ACCENTS[veraAccentKey(x.accent)] || x.accent === "poster") ? veraAccentKey(x.accent) : "", pinToOpen: viewers.pinLocked(x), autoplay: x.veraAutoplay !== "off",
           admin: x.stremioMaster === "1", stremioPin: x.stremioPin === "1", manageAddons: x.stremioAddons !== "" }));
         // Vera (REV 195): a locked viewer in use shows the picker at start (mustChoose: it stays until one is opened)
         const mustChoose = viewers.lockedNow();

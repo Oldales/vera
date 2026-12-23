@@ -36,6 +36,8 @@ import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraButton
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
+import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraPoster
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraPoster
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
@@ -108,17 +110,18 @@ internal fun searchKindLabel(kind: String) = when (kind) {
 internal fun SearchTitleRow(t: Title, kind: String, onOpen: (Title) -> Unit) {
     val art = rememberSearchArt(t)
     val year = t.year?.take(4)?.takeIf { it.length == 4 && it.all(Char::isDigit) }
+    val page = rememberVeraPoster(t, VeraRadius.Small)
     Row(
         Modifier.fillMaxWidth()
             .heightIn(min = VeraSize.titleRow)
             .veraPress(0.98f)
-            .clickable(role = Role.Button) { onOpen(art.preview(t)) }
+            .clickable(role = Role.Button) { if (page != null) page.open { onOpen(art.preview(t)) } else onOpen(art.preview(t)) }
             .padding(horizontal = VeraSpace.gutter),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(VeraSpace.md + VeraSpace.hair),
     ) {
         Box(
-            Modifier.size(VeraSize.titleThumbWidth, VeraSize.titleThumbHeight)
+            Modifier.size(VeraSize.titleThumbWidth, VeraSize.titleThumbHeight).veraPoster(page)
                 .clip(RoundedCornerShape(VeraRadius.Small))
                 .background(VeraLook.card()),
         ) {

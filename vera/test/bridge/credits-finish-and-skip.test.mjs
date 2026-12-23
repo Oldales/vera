@@ -105,7 +105,7 @@ test("Skip credits is opt-in: a setting off by default, the player hides the cre
   assert.match(plugin, /newSettingFields: \[[^\]]*"veraUpNextCard", "veraSkipCredits", "veraAiStreamCheck"\]/, "an older sync service still syncs the rest");
   assert.match(read("tools/profile-sync/worker.js"), /"skipButtons","autoSkip","veraSkipCredits",/);
   assert.match(read("ios/Dxbi/UI/AccountView.swift"), /"veraSkipCredits",\n\s+\]/);
-  assert.match(read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt"), /Group\("Skipping", listOf\("skipButtons", "autoSkip", "veraSkipCredits"\)\)/);
+  assert.match(read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt"), /Group\("Skipping", listOf\("skipButtons", "autoSkip", "veraSkipCredits"\)\)/);
   assert.match(tv, /skipCredits: !!\(settings && settings\.veraSkipCredits === true\),/);
   assert.match(player, /skipCredits = stream\.optBoolean\("skipCredits", false\)\n/);
   // (skipping automatically is decided on every part; the button only shows credits with the switch on)

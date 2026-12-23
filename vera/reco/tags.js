@@ -456,6 +456,43 @@ export function createTags(deps = {}) {
       return { at: Date.now(), net, ...(netId ? { netId } : {}), ...(year ? { year } : {}), ...(creators.length ? { creators } : {}), ...(kwIds.length ? { kwIds } : {}), tags, rateLimited, tmdb: !!d, tvdb: tvdbAsked, imdbEnriched: imdbOk, ...(validImdb && !rateLimited ? { imdbTried: imdbId } : {}) };
     },
 
+    // Merge a newly fetched tag record into an existing cached entry without dropping structured fields
+    // (creators, kwIds, netId, year, tmdb, catalog, tvdb, imdbEnriched, imdbTried).
+    mergeEntry(prev, r, { full = false } = {}) {
+      if (!r || typeof r !== "object") return prev || null;
+      const mergedTags = [];
+      const seen = new Set();
+      const addT = (t) => {
+        const low = String(t || "").toLowerCase();
+        if (!low || seen.has(low) || mergedTags.length >= this.TAGS_MAX) return;
+        seen.add(low);
+        mergedTags.push(t);
+      };
+      (r.tags || []).forEach(addT);
+      if (prev && Array.isArray(prev.tags)) prev.tags.forEach(addT);
+      const mergedCreators = (Array.isArray(r.creators) && r.creators.length)
+        ? r.creators
+        : (prev && Array.isArray(prev.creators) && prev.creators.length ? prev.creators : null);
+      const mergedKwIds = (Array.isArray(r.kwIds) && r.kwIds.length)
+        ? r.kwIds
+        : (prev && Array.isArray(prev.kwIds) && prev.kwIds.length ? prev.kwIds : null);
+      return {
+        at: r.at || Date.now(),
+        net: r.net || (prev && prev.net) || "",
+        tags: mergedTags,
+        full: !!(full || r.full || (prev && prev.full)),
+        ...(r.tmdb || (prev && prev.tmdb) ? { tmdb: 1 } : {}),
+        ...(r.catalog || (prev && prev.catalog) ? { catalog: 1 } : {}),
+        ...(r.netId || (prev && prev.netId) ? { netId: r.netId || prev.netId } : {}),
+        ...(r.year || (prev && prev.year) ? { year: r.year || prev.year } : {}),
+        ...(mergedCreators ? { creators: mergedCreators } : {}),
+        ...(mergedKwIds ? { kwIds: mergedKwIds } : {}),
+        ...(r.tvdb || (prev && prev.tvdb) ? { tvdb: 1 } : {}),
+        ...(r.imdbEnriched || (prev && prev.imdbEnriched) ? { imdbEnriched: 1 } : {}),
+        ...(r.imdbTried || (prev && prev.imdbTried) ? { imdbTried: r.imdbTried || prev.imdbTried } : {}),
+      };
+    },
+
     // Bounded deduped background warmer (concurrency 2, 600 ms pacing, 5-min cooldown + queue clear on HTTP 429).
     // Allows For You, Billboard, Moods, and More Like This to enqueue titles without dropping each other's jobs.
     warm(jobs, tmdbGet = null) {
@@ -569,31 +606,7 @@ export function createTags(deps = {}) {
               }
               if (r.rateLimited) { hit429 = true; return; }
               const prev = latest.items[j.key];
-              const mergedTags = [];
-              const seen = new Set();
-              const addT = (t) => {
-                const low = String(t || "").toLowerCase();
-                if (!low || seen.has(low) || mergedTags.length >= this.TAGS_MAX) return;
-                seen.add(low);
-                mergedTags.push(t);
-              };
-              (r.tags || []).forEach(addT);
-              if (prev && Array.isArray(prev.tags)) prev.tags.forEach(addT);
-              latest.items[j.key] = {
-                at: r.at,
-                net: r.net || (prev && prev.net) || "",
-                tags: mergedTags,
-                full: !!(j.full || (prev && prev.full)),
-                ...(r.tmdb || (prev && prev.tmdb) ? { tmdb: 1 } : {}),
-                ...(prev && prev.catalog ? { catalog: 1 } : {}),
-                ...(r.netId || (prev && prev.netId) ? { netId: r.netId || prev.netId } : {}),
-                ...(r.year || (prev && prev.year) ? { year: r.year || prev.year } : {}),
-                ...(r.creators && r.creators.length ? { creators: r.creators } : (prev && prev.creators ? { creators: prev.creators } : {})),
-                ...(r.kwIds && r.kwIds.length ? { kwIds: r.kwIds } : (prev && prev.kwIds ? { kwIds: prev.kwIds } : {})),
-                ...(r.tvdb || (prev && prev.tvdb) ? { tvdb: 1 } : {}),
-                ...(r.imdbEnriched || (prev && prev.imdbEnriched) ? { imdbEnriched: 1 } : {}),
-                ...(r.imdbTried || (prev && prev.imdbTried) ? { imdbTried: r.imdbTried || prev.imdbTried } : {}),
-              };
+              latest.items[j.key] = this.mergeEntry(prev, r, { full: !!j.full });
             });
             this.saveTags(latest);
             if (hit429) {

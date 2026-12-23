@@ -180,11 +180,27 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (wrap) wrap.scrollTop = 0;
     }
 
+    function focusTarget(el) {
+      if (!el || typeof el.focus !== "function") return false;
+      try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); }
+      return document.activeElement === el;
+    }
+
+    function browseEntryTarget(activeKey = state.lastFocusKey) {
+      if (!state.root) return null;
+      return (activeKey && state.root.querySelector(`[data-k="${CSS.escape(activeKey)}"]`))
+        || state.root.querySelector(".vera-tv2-gp")
+        || state.root.querySelector('[data-k="d-more"]')
+        || state.root.querySelector('[data-k="d-clear"]')
+        || state.root.querySelector('[data-k="dt-0"]')
+        || state.root.querySelector('[data-k="b-flt"]');
+    }
+
     function focusHeaderTab() {
       const pick = typeof VERA_TV2.pickVisible === "function" ? VERA_TV2.pickVisible : (s) => document.querySelector(s);
       const tab = pick('#app nav[class*="vertical-nav-bar"] a[href="#/discover"]')
         || pick('#app nav[class*="vertical-nav-bar"] a.selected');
-      if (tab && typeof tab.focus === "function") tab.focus();
+      return focusTarget(tab);
     }
 
     function cardHtml(it, i) {
@@ -382,41 +398,35 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       state.dwellEl = state.root.querySelector(".vera-tv2-dwell");
 
       if (!VERA_TV2.hasModal()) {
-        const target = (activeKey && state.root.querySelector(`[data-k="${CSS.escape(activeKey)}"]`))
-          || state.root.querySelector(".vera-tv2-gp")
-          || state.root.querySelector('[data-k="d-more"]')
-          || state.root.querySelector('[data-k="d-clear"]')
-          || state.root.querySelector('[data-k="dt-0"]');
-        if (target && typeof target.focus === "function") {
-          try { target.focus({ preventScroll: true }); } catch (_) { target.focus(); }
-        }
+        focusTarget(browseEntryTarget(activeKey));
       }
     }
 
     function onKeyDown(e) {
       if (!state.mounted || !state.root || VERA_TV2.hasModal()) return false;
       const cur = document.activeElement;
+      const isBack = e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || e.keyCode === 4;
       const inNav = !!(cur && cur.closest && cur.closest('nav[class*="vertical-nav-bar"], [class*="horizontal-nav-bar"]'));
       const menuOpen = !!(typeof VERA_TV2.hasNavMenu === "function" && VERA_TV2.hasNavMenu())
         || !!(cur && cur.closest && cur.closest('.vera-tv2-menu, [class*="popup-menu-container"], [class*="menu-container"]'));
-      if (inNav && !menuOpen && e.key === "ArrowDown") {
+      // The top bar, or nothing selected: a press is only taken when it selects something here
+      const lost = VERA_TV2.focusLost();
+      if ((inNav && !menuOpen && e.key === "ArrowDown") || (lost && /^Arrow/.test(e.key))) {
+        if (!focusTarget(browseEntryTarget())) return false;
         e.preventDefault();
         e.stopPropagation();
-        const target = (state.lastFocusKey && state.root.querySelector(`[data-k="${CSS.escape(state.lastFocusKey)}"]`))
-          || state.root.querySelector(".vera-tv2-gp")
-          || state.root.querySelector('[data-k="dt-0"]');
-        if (target) target.focus();
         return true;
       }
-      if (!cur || !state.root.contains(cur)) return false;
+      if (!lost && (!cur || !state.root.contains(cur))) return false;
 
-      if (e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || e.keyCode === 4) {
+      if (isBack) {
+        hideDwell();
+        if (!focusHeaderTab()) return false;
         e.preventDefault();
         e.stopPropagation();
-        hideDwell();
-        focusHeaderTab();
         return true;
       }
+      if (lost) return false;
 
       const row = cur.dataset.row;
       const barBtns = [...state.root.querySelectorAll('[data-row="dbar"]')];

@@ -723,8 +723,9 @@ theorem started_under_never_judges (evs : List JEv) :
   exact left_never_judges_again evs _ (by simp [jstep, leftOnStart])
 
 def restBase : Nat := 1000
-def restCap : Nat := 4000
-def titleEnter : Nat := 320
+def restCap : Nat := 8000
+/-- The longest a title page is held entering: `HOLD` in VeraTitlePage.kt -/
+def titleEnter : Nat := 720
 
 /-- The rest wait for an animator duration scale of [tenths] / 10. -/
 def restWait (tenths : Nat) : Nat := min restCap (max restBase (restBase * tenths / 10))
@@ -740,7 +741,7 @@ theorem restWait_mono (a b : Nat) (h : a ≤ b) : restWait a ≤ restWait b := b
 /-- At normal speed (or animations off) it is the 1 s it always was. -/
 theorem restWait_normal : restWait 10 = 1000 ∧ restWait 0 = 1000 := by decide
 
-/-- The wait outlasts the title page's slide at every scale up to 10x. -/
+/-- The wait outlasts the title page's way in at every scale up to 10x. -/
 theorem restWait_covers_enter (t : Nat) (h : t ≤ 100) : titleEnter * t / 10 < restWait t := by
   simp only [restWait, restBase, restCap, titleEnter]; omega
 

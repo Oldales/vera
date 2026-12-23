@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,9 +56,9 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shared.rememberViewerScope
+import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraCalmFade
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepIn
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut
-import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
 @Composable
 fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: () -> Unit, initialSection: String? = null, onLibraryCategories: () -> Unit = {}) {
@@ -66,21 +67,30 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     val me by VeraMe.me.collectAsState()
     val viewer = me?.id
     val scope = rememberViewerScope(viewer)
-    // (last time's list at once, if it was this profile's; then the page's. Another profile starts again.)
-    var list by remember(viewer) { mutableStateOf(VeraSettingsMemory.list.takeIf { VeraSettingsMemory.viewer == viewer }) }
+    // (another profile starts again)
+    val settings = remember(viewer) { VeraSettingsState(stremio, viewer, scope) }
     var vaultConfigured by remember(viewer) { mutableStateOf(if (VeraSettingsMemory.viewer == viewer) VeraSettingsMemory.vaultConfigured else false) }
     // (a sheet open when the profile changes closes, with what was typed in it)
     var sheet by remember(viewer) { mutableStateOf<String?>(null) }
     var vaultKey by remember(viewer) { mutableStateOf("") }
     var vaultAccount by remember(viewer) { mutableStateOf("") }
     var vaultError by remember(viewer) { mutableStateOf("") }
+    var vaultNote by remember(viewer) { mutableStateOf("") }
     var vaultBusy by remember(viewer) { mutableStateOf(false) }
+    var vaultLoading by remember(viewer) { mutableStateOf(false) }
+    var vaultEdited by remember(viewer) { mutableStateOf(false) }
+    val vaultLoadSeq = remember(viewer) { java.util.concurrent.atomic.AtomicInteger() }
     var syncServerStored by remember(viewer) { mutableStateOf("") }
     var syncServerBuiltIn by remember(viewer) { mutableStateOf("") }
     var syncServerActive by remember(viewer) { mutableStateOf("") }
+    // (the account's room on the sync server is used up: what waits here, in words)
+    var syncServerFull by remember(viewer) { mutableStateOf("") }
     var syncServerDraft by remember(viewer) { mutableStateOf("") }
     var syncServerError by remember(viewer) { mutableStateOf("") }
     var syncServerBusy by remember(viewer) { mutableStateOf(false) }
+    var syncServerLoading by remember(viewer) { mutableStateOf(false) }
+    var syncServerEdited by remember(viewer) { mutableStateOf(false) }
+    val syncServerLoadSeq = remember(viewer) { java.util.concurrent.atomic.AtomicInteger() }
     val directSection = remember(initialSection) { initialSection?.ifBlank { null } }
     var section by rememberSaveable { mutableStateOf<String?>(directSection) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -101,15 +111,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     }
     LaunchedEffect(viewer, lockState) {
         if (lockState != false) return@LaunchedEffect
-        if (!stremio.ready.value) stremio.ready.first { it }
-        val fresh = stremio.settings().filter { it.key !in NOT_ON_PHONE }
-        if (fresh.isNotEmpty()) {
-            list = fresh
-            VeraSettingsMemory.list = fresh
-            VeraSettingsMemory.viewer = viewer
-        } else if (list == null) {
-            list = emptyList()
-        }
+        settings.read(NOT_ON_PHONE)
         val vaultInfo = runCatching { stremio.veraCall("phone.veraSyncVault", "show") as? JSONObject }.getOrNull()
         val hasVault = !vaultInfo?.optString("key").isNullOrEmpty()
         vaultConfigured = hasVault
@@ -119,27 +121,12 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             syncServerStored = syncInfo.optString("stored").orEmpty()
             syncServerBuiltIn = syncInfo.optString("builtIn").orEmpty()
             syncServerActive = syncInfo.optString("active").orEmpty()
+            syncServerFull = syncInfo.optString("full")
         }
     }
     // (this viewer's 18+ opt-in; custom moods' per-mood 18+ switch depends on this being on: null while unknown and on kids viewers,
     // which can't turn it on, so the switch isn't shown there)
-    var adultOn by remember(viewer) { mutableStateOf<Boolean?>(null) }
-    var adultSaving by remember(viewer) { mutableStateOf(false) }
-    LaunchedEffect(viewer, me?.kids) {
-        adultOn = null
-        if (me?.kids == true) return@LaunchedEffect
-        val v = viewer ?: return@LaunchedEffect
-        if (!stremio.ready.value) stremio.ready.first { it }
-        val state = try {
-            stremio.veraCallForViewer(v, "phone.veraMoodsState") as? JSONObject
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-        if (stremio.viewer.value?.id != v) return@LaunchedEffect
-        adultOn = state?.optJSONObject("adultContent")?.takeIf { it.optBoolean("available") }?.optBoolean("on")
-    }
+    LaunchedEffect(viewer, me?.kids) { settings.readAdult(me?.kids == true) }
     // (the network's learned budget, for the limit lines: what the next pick would get, read without changing it, every few seconds)
     var netBudget by remember { mutableStateOf<VeraNetBudget?>(null) }
     LaunchedEffect(Unit) {
@@ -148,45 +135,26 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             kotlinx.coroutines.delay(5000)
         }
     }
+    val calmFade = rememberVeraCalmFade()
+    fun show(name: String?) {
+        calmFade.leave()
+        section = name
+    }
     // (Back: out of a section, then out of a search, then the page; direct deep-link returns straight to caller)
     val goBack: () -> Unit = {
         when {
             section != null && section == directSection -> onBack()
-            section != null -> section = null
+            section != null -> show(null)
             query.isNotEmpty() -> query = ""
             else -> onBack()
         }
     }
     BackHandler(enabled = (section != null && section != directSection) || query.isNotEmpty(), onBack = goBack)
 
-    fun saveDx(s: Setting, value: Any?) {
-        list = list?.map { if (it.key == s.key) it.copy(value = value) else it }
-        VeraSettingsMemory.list = list
-        scope.launch { stremio.saveSetting(s.key, value) }
-    }
-
-    // Stremio's settings: shown as chosen at once, until Stremio's own answer says the same (or, when it
-    // doesn't within 5 s, what Stremio has: a change that didn't go through doesn't look as if it had)
     val stremioSettings by stremio.profileSettings.collectAsState()
     val server by stremio.streamingServer.collectAsState()
-    // (each profile's own: a choice made just before a switch isn't shown on the next profile)
-    var chosenNow by remember(viewer) { mutableStateOf(mapOf<String, Any?>()) }
-    LaunchedEffect(stremioSettings) {
-        chosenNow = chosenNow.filterNot { (k, v) -> stremioSettings.opt(k).let { now -> now == v || (now == JSONObject.NULL && v == null) || (now is Number && v is Number && now.toLong() == v.toLong()) } }
-    }
-    fun stremioValue(key: String): Any? = if (key in chosenNow) chosenNow[key] else stremioSettings.opt(key).takeUnless { it == JSONObject.NULL }
-    val asked = remember(viewer) { java.util.concurrent.atomic.AtomicInteger() }
-    val askedFor = remember(viewer) { HashMap<String, Int>() }
-    fun setStremio(key: String, value: Any?) {
-        val n = asked.incrementAndGet()
-        askedFor[key] = n
-        chosenNow = chosenNow + (key to value)
-        stremio.updateSettings(JSONObject().put(key, value ?: JSONObject.NULL))
-        scope.launch {
-            kotlinx.coroutines.delay(5000)
-            if (askedFor[key] == n) chosenNow = chosenNow - key
-        }
-    }
+    LaunchedEffect(stremioSettings) { settings.answered(stremioSettings) }
+    fun stremioValue(key: String): Any? = settings.stremioValue(key, stremioSettings)
     fun stremioNumber(key: String, fallback: Long) = (stremioValue(key) as? Number)?.toLong() ?: fallback
 
     // Vera's own: where videos play, the gestures (and Continue Watching's same stream), the look
@@ -248,7 +216,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
         key == "look.librarySelect" -> Setting(key, "select", "Selecting titles", "Where ✕, the count and Confirm show while you pick titles.", "", VeraLook.LIBRARY_SELECT.map { it.first to it.second }, librarySelect)
         key == "look.libraryAddTo" -> Setting(key, "select", "Add to category", "How it shows when you hold a poster.", "", VeraLook.LIBRARY_ADD_TO.map { it.first to it.second }, libraryAddTo)
         key == "go.libraryCategories" -> Setting(key, "link", "Edit categories", "Order, rename and delete Library's categories.", "", emptyList(), libraryCatNames)
-        key == "viewer.adultContent" -> adultOn?.takeUnless { me?.kids == true }?.let { on ->
+        key == "viewer.adultContent" -> settings.adultOn?.takeUnless { me?.kids == true }?.let { on ->
             Setting(key, "toggle", "Include adult (18+)",
                 "Show adult titles in Browse, Search, Moods and recommendations for this viewer on this phone. Other titles still filter streams marked as adult.",
                 "", emptyList(), on)
@@ -270,15 +238,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                 }
             } ?: "Not set",
             "", emptyList(), null)
-        key == "st.audioLanguage" -> Setting(key, "select", "Audio language", "Played first when a video has several.", "", LANGUAGES, stremioValue("audioLanguage"))
-        key == "st.subtitlesLanguage" -> Setting(key, "select", "Subtitle language", "The language subtitles start in.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, stremioValue("subtitlesLanguage"))
-        key == "st.secondaryAudioLanguage" -> Setting(key, "select", "Second audio language", "Played when a video doesn't have the first.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, stremioValue("secondaryAudioLanguage"))
-        key == "st.secondarySubtitlesLanguage" -> Setting(key, "select", "Second subtitle language", "Subtitles start in this one when there are none in the first.", "", listOf<Pair<Any?, String>>(null to "None") + LANGUAGES, stremioValue("secondarySubtitlesLanguage"))
-        key == "st.subtitlesSize" -> Setting(key, "select", "Size", "How big subtitles are. The player's own Size (S to XL) scales this.", "", listOf(75L, 100L, 125L, 150L, 175L, 200L, 250L).map { it to "$it%" }, stremioNumber("subtitlesSize", 100))
-        key == "st.subtitlesBold" -> Setting(key, "toggle", "Bold", "", "", emptyList(), stremioValue("subtitlesBold") == true)
-        key == "st.subtitlesTextColor" -> colour(key, "Text colour", COLOURS.dropLast(1), stremioValue("subtitlesTextColor") as? String)
-        key == "st.subtitlesBackgroundColor" -> colour(key, "Background", COLOURS, stremioValue("subtitlesBackgroundColor") as? String)
-        key == "st.subtitlesOutlineColor" -> colour(key, "Outline", COLOURS, stremioValue("subtitlesOutlineColor") as? String, outline = true)
+        key.startsWith("st.") -> stremioSetting(key) { stremioValue(it) }
         else -> null
     }
 
@@ -304,41 +264,15 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             s.key == "look.searchAi" -> VeraLook.setSearchAi(v == true)
             s.key == "look.libraryAddTo" -> (v as? String)?.let { VeraLook.setLibraryAddTo(it) }
             s.key == "look.librarySelect" -> (v as? String)?.let { VeraLook.setLibrarySelect(it) }
-            s.key == "viewer.adultContent" -> viewer?.let { who ->
-                if (adultSaving || adultOn == null || me?.kids == true) return
-                adultSaving = true
-                val on = v == true
-                val was = adultOn
-                adultOn = on
-                // (Home's saved rows were made with the old choice too: gone even if the app closes before the answer)
-                stremio.veraForgetHomeRows()
-                scope.launch {
-                    val state = try {
-                        stremio.veraCallForViewer(who, "phone.veraAdultContent", on) as? JSONObject
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
-                    adultSaving = false
-                    if (stremio.viewer.value?.id != who) return@launch
-                    if (state != null) com.notdxbi.dxbi.tv.phone.ui.search.VeraFirstSeen.moods(who, state)
-                    val adult = state?.optJSONObject("adultContent")
-                    val now = adult?.takeIf { it.optBoolean("available") }?.optBoolean("on")
-                    // (Search's kept grids were made with the old choice)
-                    com.notdxbi.dxbi.tv.phone.ui.search.SearchGridKept.clear()
-                    if (now != on) {
-                        adultOn = if (adult == null) was else now
-                        VeraNotice.say(context, "Couldn't change Include adult (18+). Try again.")
-                    }
-                }
+            s.key == "viewer.adultContent" -> if (me?.kids != true) settings.saveAdult(v == true) {
+                VeraNotice.say(context, "Couldn't change Include adult (18+). Try again.")
             }
             s.key.startsWith("gesture.") -> {
                 VeraGestures.set(context, s.key.removePrefix("gesture."), v == true)
                 gestureOn = VeraGestures.state(context)
             }
-            s.key.startsWith("st.") -> setStremio(s.key.removePrefix("st."), v)
-            else -> saveDx(s, v)
+            s.key.startsWith("st.") -> settings.setStremio(s.key.removePrefix("st."), v)
+            else -> settings.save(s, v)
         }
     }
 
@@ -367,49 +301,56 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                 sheet = s.key
                 syncServerError = ""
                 syncServerDraft = syncServerStored
+                syncServerEdited = false
+                syncServerLoading = true
+                val seq = syncServerLoadSeq.incrementAndGet()
                 scope.launch {
-                    val result = stremio.veraCall("phone.veraSyncServer", "show") as? JSONObject
-                    if (result != null) {
-                        syncServerStored = result.optString("stored").orEmpty()
-                        syncServerBuiltIn = result.optString("builtIn").orEmpty()
-                        syncServerActive = result.optString("active").orEmpty()
-                        syncServerDraft = syncServerStored
+                    try {
+                        val result = stremio.veraCall("phone.veraSyncServer", "show") as? JSONObject
+                        if (syncServerLoadSeq.get() != seq) return@launch
+                        if (result != null) {
+                            syncServerStored = result.optString("stored").orEmpty()
+                            syncServerBuiltIn = result.optString("builtIn").orEmpty()
+                            syncServerActive = result.optString("active").orEmpty()
+                            syncServerFull = result.optString("full")
+                            if (!syncServerEdited) syncServerDraft = syncServerStored
+                        }
+                    } finally {
+                        if (syncServerLoadSeq.get() == seq) syncServerLoading = false
                     }
                 }
             }
             "go.syncVault" -> {
                 sheet = s.key
                 vaultError = ""
+                vaultNote = ""
                 vaultKey = ""
                 vaultAccount = ""
+                vaultEdited = false
+                vaultLoading = true
+                val seq = vaultLoadSeq.incrementAndGet()
                 scope.launch {
-                    val result = stremio.veraCall("phone.veraSyncVault", "show") as? JSONObject
-                    vaultKey = result?.optString("key").orEmpty()
-                    vaultAccount = result?.optString("account").orEmpty()
-                    vaultError = result?.optString("error").orEmpty()
+                    try {
+                        val result = stremio.veraCall("phone.veraSyncVault", "show") as? JSONObject
+                        if (vaultLoadSeq.get() != seq) return@launch
+                        if (!vaultEdited) vaultKey = result?.optString("key").orEmpty()
+                        vaultAccount = result?.optString("account").orEmpty()
+                        vaultError = result?.optString("error").orEmpty()
+                    } finally {
+                        if (vaultLoadSeq.get() == seq) vaultLoading = false
+                    }
                 }
             }
             else -> sheet = s.key
         }
     }
 
-    val loaded = list
+    val loaded = settings.list
     val byKey = loaded.orEmpty().associateBy { it.key }
-    fun hasKey(key: String): Boolean = byKey[key]?.let {
-        !(it.value as? String).isNullOrBlank() || it.sharedBy.isNotBlank()
-    } == true
-    val placed = SECTIONS.flatMap { it.keys }.toSet()
-    // (anything dx.bi adds later that has no place here yet)
-    val more = loaded.orEmpty().filter { it.key !in placed }
-    val sections = SECTIONS + if (more.isNotEmpty()) listOf(Section("More", VeraUiIcons.Tune, "Everything else", Group(null, more.map { it.key }))) else emptyList()
+    fun hasKey(key: String) = byKey.hasKey(key)
+    val sections = sectionsWith(loaded.orEmpty())
     fun settingOf(key: String): Setting? = own(key) ?: byKey[key]
-    // (why a setting can't be changed yet: the one it needs is off)
-    fun blocked(key: String): String? = NEEDS[key]?.let { (other, why) -> if (byKey[other]?.value == false) why else null }
-        ?: when {
-            key in NEEDS_OPENROUTER && (byKey["veraOpenRouterKey"]?.value as? String).isNullOrBlank() -> "Needs an OpenRouter key"
-            key == "veraAiBillboard" && !hasKey("tmdbKey") -> "Needs a TMDB key"
-            else -> null
-        }
+    fun blocked(key: String): String? = byKey.whyBlocked(key)
 
     @Composable
     fun SettingLine(s: Setting, top: Boolean) {
@@ -422,6 +363,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             "go.lumiCustomise" -> lumiAppearance.summaryLabel() to !lumiAppearance.isDefault
             "go.syncServer" -> when {
                 syncServerStored.equals("off", ignoreCase = true) || byKey["profileSync"]?.value == false -> "Off" to false
+                syncServerFull.isNotEmpty() -> "Full" to false
                 syncServerStored.isNotEmpty() -> "Custom" to true
                 syncServerActive.isNotEmpty() -> "Default" to true
                 else -> "Local only" to false
@@ -449,7 +391,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
 
     val calm = VeraCalm.current()
 
-    Column(Modifier.fillMaxSize().then(VeraLook.ground()).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Column(Modifier.fillMaxSize().then(with(calmFade) { Modifier.calmFade() }).then(VeraLook.ground()).windowInsetsPadding(WindowInsets.safeDrawing)) {
         // (the same title bar, and so the same Back, as every other pushed page: ScreenTitle)
         ScreenTitle(section ?: "Settings", onBack = goBack)
         if (lockState != false) {
@@ -480,7 +422,8 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             targetState = opened?.name,
             transitionSpec = {
                 if (calm) {
-                    EnterTransition.None togetherWith ExitTransition.None
+                    // (calmFade's fade is over them; it needs them without a clip)
+                    EnterTransition.None togetherWith ExitTransition.None using SizeTransform(clip = false)
                 } else {
                     val forward = targetState != null && initialState == null
                     veraStepIn(forward) togetherWith veraStepOut(forward)
@@ -519,7 +462,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                             val group = names.mapNotNull { name -> sections.firstOrNull { it.name == name } }
                             if (group.isNotEmpty()) item(key = "group$n") {
                                 GroupHeading(title, first = n == 0)
-                                SettingsGroup { group.forEachIndexed { i, sec -> SectionRow(sec, i == 0, sectionChips[sec.name].orEmpty()) { section = sec.name } } }
+                                SettingsGroup { group.forEachIndexed { i, sec -> SectionRow(sec, i == 0, sectionChips[sec.name].orEmpty()) { show(sec.name) } } }
                             }
                         }
                     } else if (found.isEmpty()) {
@@ -603,16 +546,17 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                     state = serverState,
                     onRetry = { stremio.reloadStreamingServer() },
                     onDismiss = close,
-                ) { url -> setStremio("streamingServerUrl", url.trim()); sheet = null }
+                ) { url -> settings.setStremio("streamingServerUrl", url.trim()); sheet = null }
             }
             open.key == "go.syncServer" -> SyncServerSheet(
                 url = syncServerDraft,
-                onUrl = { syncServerDraft = it; syncServerError = "" },
+                onUrl = { syncServerDraft = it; syncServerEdited = true; syncServerError = "" },
                 stored = syncServerStored,
                 builtIn = syncServerBuiltIn,
                 active = syncServerActive,
-                error = syncServerError,
+                error = syncServerError.ifEmpty { syncServerFull },
                 busy = syncServerBusy,
+                loading = syncServerLoading,
                 onDismiss = { if (!syncServerBusy) sheet = null },
                 onReset = {
                     syncServerBusy = true
@@ -644,32 +588,66 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                 },
             )
             open.key == "go.syncVault" -> VaultSheet(
-                vaultKey, { vaultKey = it }, vaultError, vaultBusy,
+                vaultKey, { vaultKey = it; vaultEdited = true }, vaultError, vaultBusy, vaultLoading,
                 onDismiss = { if (!vaultBusy) sheet = null },
                 onCreate = {
+                    if (vaultBusy || vaultLoading) return@VaultSheet
+                    vaultBusy = true
+                    vaultError = ""
                     scope.launch {
-                        val result = stremio.veraCall("phone.veraSyncVault", "generate", "", vaultAccount) as? JSONObject
-                        vaultKey = result?.optString("key").orEmpty()
-                        vaultError = result?.optString("error").orEmpty()
+                        try {
+                            val result = stremio.veraCall("phone.veraSyncVault", "generate", "", vaultAccount) as? JSONObject
+                            vaultKey = result?.optString("key").orEmpty()
+                            vaultEdited = vaultKey.isNotEmpty()
+                            vaultError = result?.optString("error").orEmpty()
+                        } finally {
+                            vaultBusy = false
+                        }
                     }
                 },
                 onSave = {
+                    if (vaultBusy || vaultLoading) return@VaultSheet
                     vaultBusy = true
                     scope.launch {
-                        val result = stremio.veraCall("phone.veraSyncVault", "save", vaultKey.trim(), vaultAccount) as? JSONObject
-                        vaultBusy = false
-                        if (result?.optBoolean("saved") == true) {
-                            vaultConfigured = true
-                            VeraSettingsMemory.vaultConfigured = true
-                            sheet = null
-                        } else vaultError = result?.optString("error").orEmpty().ifEmpty { "Sync did not answer. Try again." }
+                        try {
+                            val result = stremio.veraCall("phone.veraSyncVault", "save", vaultKey.trim(), vaultAccount) as? JSONObject
+                            if (result?.optBoolean("saved") == true) {
+                                vaultConfigured = true
+                                VeraSettingsMemory.vaultConfigured = true
+                                sheet = null
+                            } else vaultError = result?.optString("error").orEmpty().ifEmpty { "Sync did not answer. Try again." }
+                        } finally {
+                            vaultBusy = false
+                        }
                     }
                 },
+                // (the sheet stays open, with the new key in it to copy)
+                onStartOver = {
+                    if (vaultBusy || vaultLoading) return@VaultSheet
+                    vaultBusy = true
+                    vaultError = ""
+                    vaultNote = ""
+                    scope.launch {
+                        try {
+                            val result = stremio.veraCall("phone.veraSyncVault", "startOver", "", vaultAccount) as? JSONObject
+                            if (result?.optBoolean("saved") == true) {
+                                vaultKey = result.optString("key")
+                                vaultEdited = true
+                                vaultConfigured = true
+                                VeraSettingsMemory.vaultConfigured = true
+                                vaultNote = "New recovery key in use. Save a copy of it, then enter it on your other devices."
+                            } else vaultError = result?.optString("error").orEmpty().ifEmpty { "Sync did not answer. Try again." }
+                        } finally {
+                            vaultBusy = false
+                        }
+                    }
+                },
+                note = vaultNote,
             )
             open.type == "select" && open.key != "look.appIcon" && open.options.size > 12 -> VeraLanguagePickerSheet(open, onDismiss = close) { v -> pick(open, v); sheet = null }
             open.type == "select" -> ChoiceSheet(open, onDismiss = close) { v -> pick(open, v); sheet = null }
             open.type == "toggle" -> InfoSheet(open, blocked(open.key), onDismiss = close) { VeraHaptics.tick(view); pick(open, it) }
-            open.type == "input" -> TextSheet(open, onDismiss = close) { text -> saveDx(open, text.trim()); sheet = null }
+            open.type == "input" -> TextSheet(open, onDismiss = close) { text -> settings.save(open, text.trim()); sheet = null }
             // (a link opens its page, not a sheet)
             else -> LaunchedEffect(open.key) { sheet = null }
         }

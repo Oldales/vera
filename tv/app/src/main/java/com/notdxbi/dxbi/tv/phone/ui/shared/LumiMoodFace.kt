@@ -1,10 +1,9 @@
 package com.notdxbi.dxbi.tv.phone.ui.shared
 
 /**
- * Irritated and Sad from sheet 05 of the character guide, shared by every look. The guide's timing table sets how
- * each one arrives and leaves; the stage decides how long it stays. Irritated gives way to Sad exactly as fast as Sad
- * arrives, so the smile never shows in between. A poke back to Happy clears the lids and mouth at once, and the face
- * eases back up (LumiMoodSpec.lean).
+ * Happy (the guide's Delight), Irritated and Sad from sheet 05 of the character guide, shared by every look. The guide's
+ * timing table sets how each one arrives and leaves; the stage decides how long it stays. On a poke the last mood gives
+ * way exactly as fast as the next one arrives, so the resting face never shows in between (LumiMoodSpec.lean).
  */
 internal class LumiMoodFace {
     /** How far one mood has arrived (0..1). The eyes lead, then the whole face moves, then the mouth. */
@@ -47,14 +46,6 @@ internal class LumiMoodFace {
         /** Progress since this mood took over, which starts at 0 even when some of its last visit is still showing. */
         private fun arrival(lag: Float): Float = smoothstep((ms / enterMs - lag) / (1f - lag))
 
-        /** Happy's own eyes and smile take over now; only the face's position is left to ease out. */
-        fun clearFeatures() {
-            eye = 0f
-            mouth = 0f
-            fromEye = 0f
-            fromMouth = 0f
-        }
-
         fun set(active: Boolean) {
             on = active
             next = null
@@ -68,10 +59,11 @@ internal class LumiMoodFace {
         }
     }
 
+    val happy = Part(enterMs = 185f, releaseMs = 265f)
     val irritated = Part(enterMs = 145f, releaseMs = 280f)
     val sad = Part(enterMs = 355f, releaseMs = 390f)
 
-    /** What is left of the look's own eyes, smile and joy. */
+    /** What is left of the look's own eyes, smile and joy. Happy uses the look's own, so it doesn't count. */
     val rest: Float get() = (1f - irritated.eye - sad.eye).coerceIn(0f, 1f)
 
     /** What is left of the stage's own height for the face. */
@@ -81,17 +73,21 @@ internal class LumiMoodFace {
     val drop: Float get() = irritated.lift + 4f * sad.lift
 
     fun step(reaction: LumiStageReaction, dt: Float) {
-        val toSad = reaction == LumiStageReaction.Sad
-        sad.step(toSad, dt * 1000f)
-        irritated.step(reaction == LumiStageReaction.Irritated, dt * 1000f, if (toSad) sad else null)
-        if (reaction == LumiStageReaction.Happy) {
-            irritated.clearFeatures()
-            sad.clearFeatures()
+        val to = when (reaction) {
+            LumiStageReaction.Happy -> happy
+            LumiStageReaction.Irritated -> irritated
+            LumiStageReaction.Sad -> sad
+            LumiStageReaction.Awe -> null
         }
+        to?.step(true, dt * 1000f)
+        if (to !== happy) happy.step(false, dt * 1000f, to)
+        if (to !== irritated) irritated.step(false, dt * 1000f, to)
+        if (to !== sad) sad.step(false, dt * 1000f, to)
     }
 
     /** Jumps straight to a settled face. */
     fun set(reaction: LumiStageReaction) {
+        happy.set(reaction == LumiStageReaction.Happy)
         irritated.set(reaction == LumiStageReaction.Irritated)
         sad.set(reaction == LumiStageReaction.Sad)
     }
@@ -103,5 +99,6 @@ internal class LumiMoodFace {
         /** Half width, inner handle, start, first handle, second handle, end, stroke: the same order as the smiles. */
         val IRRITATED_MOUTH = floatArrayOf(5.3f, 2f, 8f, 8.6f, 8.6f, 8f, 4.25f)
         val SAD_MOUTH = floatArrayOf(7f, 3f, 11f, 4.5f, 4.5f, 11f, 4.25f)
+        val GIGGLE_MOUTH = floatArrayOf(5.5f, 3f, 6f, 10f, 10f, 6f, 7.15f)
     }
 }

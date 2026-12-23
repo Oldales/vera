@@ -43,7 +43,7 @@ test("Android phone UI uses VeraTokens.OnAccent / onColour on all Dx.Accent text
   const picker = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/StreamPicker.kt");
   const dl = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/DownloadUi.kt");
   const controls = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/PhoneControls.kt");
-  const who = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraProfileAvatars.kt");
+  const who = read("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraProfileAvatars.kt");
 
   assert.match(theme, /onPrimary = VeraTokens\.OnAccent/);
   assert.match(look, /fun onColour\(c: Color\): Color = if \(c\.luminance\(\) > 0\.179f\) Color\.Black else Color\.White/);
@@ -64,7 +64,7 @@ test("Dynamic Home poster accent and Accent billboard glow are wired cleanly and
   const theme = read("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/Theme.kt");
   const look = read("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/shared/VeraLook.kt");
   const billboard = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraBillboard.kt");
-  const settings = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettings.kt") + "\n" + read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt");
+  const settings = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettings.kt") + "\n" + read("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt");
   const settingsSheets = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsSheets.kt");
   const settingsComponents = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsComponents.kt");
   const who = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraProfileEditor.kt");

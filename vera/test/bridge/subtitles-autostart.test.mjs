@@ -10,7 +10,7 @@ import { DESKTOP_ONLY_SETTINGS } from "../../bridge/plugin-loader.js";
 import { createPluginAdapter } from "../../bridge/plugin-adapter.js";
 import { createPayloadHelper } from "../../bridge/playback/payload.js";
 import { createSubtitleHelper } from "../../bridge/playback/subtitles.js";
-import { repoRoot } from "../repo.mjs";
+import { repoRoot, sliceBetween } from "../repo.mjs";
 
 const helper = (settings) => createSubtitleHelper({
   core: () => ({ getState: async () => ({ profile: { settings: { subtitlesLanguage: "eng" } } }) }),
@@ -86,8 +86,7 @@ describe("as built", () => {
   const page = readFileSync(join(repoRoot, "tv", "app", "src", "main", "assets", "dxbi-tv.js"), "utf8");
 
   test("one setting, on every device, in the Subtitles group", () => {
-    const at = plugin.indexOf('key: "veraSubtitlesStart"');
-    const entry = plugin.slice(at, plugin.indexOf("\n    },", at));
+    const entry = sliceBetween(plugin, 'key: "veraSubtitlesStart"', "\n    },");
     assert.match(entry, /type: "select"/);
     assert.doesNotMatch(entry, /phoneOnly|tvOnly/);
     for (const value of ["off", "foreign", "always"]) assert.ok(entry.includes(`"${value}"`), value);

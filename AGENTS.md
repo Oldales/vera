@@ -34,7 +34,7 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   run `node vera/sync-modules.mjs`. It copies the modules into `dxbi.plugin.js`,
   `tools/profile-sync/{worker.js,schema.sql}`, `tv/app/src/main/assets/dxbi-tv.js` and
   `tv/app/src/main/assets/dxbi-engine.js`. `--check` verifies without writing.
-- After editing `dxbi.theme.css` or `vera/tv2/*.css`, run `node tools/bundle-theme.mjs`.
+- After editing `dxbi.theme.css`, run `node tools/bundle-theme.mjs` (`vera/tv2/*.css` is synced by `node vera/sync-modules.mjs`).
 - `node vera/build-bundles.mjs` builds the `mobile`, `tv` and `desktop` targets (`__VERA_TARGET__` is folded away).
   `mobile` leaves out `tv-shell.js`. `desktop` also emits `dxbi-desktop.js`, loaded before Stremio's scripts by
   `app/src/preload/index.ts`. Each target also gets `whats-new.md`, its part of `vera/notes/<version>.md`, for the
@@ -42,6 +42,16 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
 - **Native TV screens** are behind `BuildConfig.NATIVE_TV`: on in Vera TV Beta, off in released TV apps, and
   `-PveraNativeTv=true|false` sets it for a local TV build. With it on, the TV app draws `src/tv/.../tvui/` over a
   hidden page and bundles the `mobile` target, engine included. With it off, it is the web TV app (`vera/tv2`) as before.
+- **The remote on native TV screens** (`tvui/focus/`): the ring is `TvHost`'s own state, not Compose's focus. A page is a
+  `TvPlace` of `TvCluster`s of `TvTarget`s, each with an id; no `Modifier.focusable`, `clickable` or `FocusRequester`.
+  `TvNav` (pages, layers, what Back does) and `TvFocusRules` (where an arrow goes) are pure, proved in `TvNavSpec.lean`
+  and tested in `src/testTv`. Ids are also resource ids, so a device test reads which control has the ring. Sizes come
+  from the 1920×1080 mockup: `68.px`, `24.tx` inside `TvCanvas`.
+- **Building a native TV screen** (`tvui/`): one folder per screen, shown by `TvApp`. `LocalTvShell` opens titles, plays,
+  holds and says things; a menu, drawer or dialog is a `TvOver`; a page's own Back steps are a `TvBack`. A list that scrolls is a
+  `TvColumn`, `TvRow` or `TvPosterRow` over `TvRowOf`, never a plain lazy list: they tell the ring all their names, also
+  of what isn't drawn. The tabs keep a page's rows and scroll, except Discover. Shared rules the TV reads are in `main/`
+  (`VeraSettingsState`, `VeraTitleActions`, `VeraLibraryCategories`, `VeraStreamSort`, …).
 - Code that `dxbi-tv.js` runs is shared by phone and TV: gate it `!== "desktop"`, never `=== "mobile"`. A name one
   target block uses from another must be in both blocks' destructured `const { … }` and fallback objects
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
@@ -85,8 +95,8 @@ Always check a phone change in the running app: some crashes only show up there.
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`,
-`RecommendationSpec`, `MoreLikeCacheSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, …). Change the proof before the code, and keep each file clean:
+`RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
+`WhatsNewSpec`, `TvNavSpec`, `CastRelaySpec`, `PageHistorySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -107,6 +117,15 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   at the saved episode. Nothing is written to the account.
 - **Calls:** phone playback during calls lives in `mobile/.../playback/CallAudioFocus.kt`; TV keeps the player's
   normal audio focus. Check with `CallAudioFocusTest` and `lean vera/proofs/CallAudioFocusSpec.lean`.
+- **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
+  background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
+  start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.
+  Sound a TV may stay silent for goes through the phone: `CastRelay.kt` serves the video as HLS on the Wi-Fi, its picture
+  repacked (`CastFmp4.kt`) and its sound made AAC (`CastRelayStream.kt`, cuts and fallbacks in `CastRelayPlan.kt` and
+  `CastLoad.kt`; `CastRelaySpec.lean`, `CastLoadSpec.lean`). A TV reports no error for sound it can't decode, so check a
+  change on a TV or in Google's receiver page (`webkitAudioDecodedByteCount` stays 0 when it's silent).
+- **Stremio's page changes late:** its router pushes and replaces pages through view transitions, whose callbacks run
+  frames later. `vera/bridge/page-history.js` drops one that comes after a newer page (`PageHistorySpec.lean`).
 - **`MainActivity`** is `singleTop`. External links route through `VeraLink.kt` (`CLEAR_TOP | SINGLE_TOP`); a direct
   VIEW filter can open a second copy.
 - **Icons:** Search Mood and Genre icon art lives in `tools/icons/vera-icons.js`. Run `python3 tools/icons/icons2kt.py`
@@ -114,6 +133,13 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **Lumi** (the mascot) and its loading screens follow [DESIGN.md](DESIGN.md). `LumiLaunchTest` and `LumiPeekTest`
   pin the timings. Keep `LumiArtwork.kt`, `VeraLaunchIntro.kt`, `vera_splash_lumi.xml`, `ic_lumi_foreground.xml`,
   `ic_lumi_monochrome.xml`, and `vera/branding/make-mobile-icons.py` (`ic_lumi.png` / `lumi-banner-mark.png`) in step.
+  Touch on the three loading screens is shared: `LumiTouch.kt` (the finger), `LumiStagePlay.kt` (star, petting, nap,
+  goodbye), all owned by `LumiStagePhysics` so it survives the handover to the player. Rules in `LumiTouchSpec.lean`,
+  checked by `LumiTouchTest`; Flare's numbers by `LumiFlarePoseTest`. `LumiLife.kt` has the landing blow, the loose tuft
+  and the leading eyes (`LumiLifeSpec.lean`, `LumiLifeTest`). After a touch change, check all three screens.
+  Little Lumi's looks, tosses, sighs and springs are in `LumiMarkLife.kt`, under `LumiMarkPhysics` (`LumiMarkLifeTest`).
+  It asks for no frames while it rests: anything new that moves must keep it awake (`idleWaitS`). The TV shares this code
+  and the launch, and passes `lively = false` to keep its simple loops.
   `LumiAppearance` reads both five-field and eight-field looks, and `LumiCatalog.currentId` maps removed options to
   the ones that replaced them. Use `withHeadwear` and `withEars` to resolve
   overlaps. Eyewear stays independent. `LumiPortrait` shares the loading artwork with launch and Little Lumi.
@@ -122,6 +148,13 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   Only the newest Lumi on screen shows (`LumiOnScreen.kt`, `OneLumiSpec.lean`, `LumiLineupTest`). `LumiMark` and
   `LumiCompanion` follow this by themselves. Sheets and dialogs count as in front of the page without
   help. A new full-screen Lumi stage calls `LumiCoversScreen()`, a new pager wraps each page in `LumiPageOf`.
+- **Poster to title page** (`ui/shared/TitleFlight.kt` has the numbers, `VeraTitlePage.kt` the drawing;
+  `TitleFlightSpec.lean`, `TitleFlightTest`): a new poster that opens a title page takes `rememberVeraPoster(title)`,
+  `Modifier.veraPoster(it)` before its clip, `veraPosterWords(it)` around anything drawn over the picture, and opens
+  with `it.open { … }` (`VeraHoldBox(page = title)` does all but the words). The page is popped only once it has landed.
+  `VeraNav.kt`'s split wait and `SeriesMergeSpec.lean` count on the 720 ms hold in `veraHoldIn`/`veraHoldOut`: change
+  them together. Back handlers inside the NavHost listen to the page's own dispatcher, not the activity's; one in a sheet or dialog
+  listens to that window's. A sheet whose Back does more than close it also needs `shouldDismissOnBackPress = false`.
 - **Very large composables:** R8 can write a huge function in a way Android refuses to load. Unit tests and debug builds
   don't show it; the app closes when the screen opens (`DetailScreen`, 2026-12). Before shipping, install the optimised
   APK and open the screen, or push its `classes*.dex` to an emulator and run, as root,
@@ -131,6 +164,11 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 
 ### Compose traps seen here
 
+- With *Remove animations* on, the animation scale is 0 and every tween and spring ends in its first frame, so a
+  `tween(VeraMotion.Dur.Calm)` is never seen. Whole screens fade through `VeraCalmFade` (the NavHost, Settings' sections);
+  an `AnimatedContent` under it needs `SizeTransform(clip = false)`, since its clip is a layer that outlives the old
+  screen and already draws the new one.
+- `GraphicsLayer.toImageBitmap()` blocks the main thread: 20 ms and more on the emulator at any size, at times 200.
 - A text field inside a box shrunk to an icon still takes tap and focus before the box's click.
 - At the top of a list, Android's stretch eats the pull: `onPostScroll` gets nothing, `onPreScroll` only the first
   moment.

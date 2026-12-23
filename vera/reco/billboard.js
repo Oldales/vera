@@ -2,7 +2,7 @@
 // curated for the viewer by the AI (vera/ai/billboard.js). Movies use Digital/Physical releases (with_release_type
 // 4|5) plus well-voted releases 21 days out, to avoid CAM-only opening weekends; series stream day-and-date (0-180
 // days, no News/Talk). Seams: search, recs (taste snapshot, viewer taste), tags, ai, genres.
-import { resolveHost } from "./host.js";
+import { resolveHost, isAdultMetaRow } from "./host.js";
 import { tmdbImageUrl } from "./providers/tmdb-img.js";
 
 export function createBillboardPool(deps = {}) {
@@ -33,6 +33,7 @@ export function createBillboardPool(deps = {}) {
       const curViewer = host.viewer.current();
       const vid = viewerId || (curViewer ? curViewer.id : null);
       const sid = stremioId !== undefined ? (stremioId || null) : ((curViewer && curViewer.stremioId) || null);
+      const adultOn = adultOk();
       const freshCands = [];
       const forYouCands = [];
       const tmdbMem = typeof veraTags !== "undefined" ? veraTags.readTmdbMem() : null;
@@ -75,6 +76,7 @@ export function createBillboardPool(deps = {}) {
             popularity: Number(rec[8]) || 0,
             lang: rec[9] || "",
             overview: String(rec[10] || "").replace(/\s+/g, " ").trim().slice(0, 220),
+            adult: Boolean(rec[5]),
           };
         }
         const hit = tmdbIdsMap[imdbId];
@@ -82,16 +84,18 @@ export function createBillboardPool(deps = {}) {
           return {
             tmdbId: Number(hit[0]) || tid,
             genres: (Array.isArray(hit[1]) ? hit[1] : []).map((g) => veraGenres.TMDB_GENRE_NAMES[g]).filter(Boolean).slice(0, 3),
-            date: "", year: "", voteAverage: 0, voteCount: 0, popularity: 0, lang: hit[2] || "", overview: "",
+            date: "", year: "", voteAverage: 0, voteCount: 0, popularity: 0, lang: hit[2] || "", overview: "", adult: false,
           };
         }
-        return { tmdbId: tid, genres: [], date: "", year: "", voteAverage: 0, voteCount: 0, popularity: 0, lang: "", overview: "" };
+        return { tmdbId: tid, genres: [], date: "", year: "", voteAverage: 0, voteCount: 0, popularity: 0, lang: "", overview: "", adult: false };
       };
       try {
         const fy = JSON.parse(host.local.getItem("dxbi.forYou") || "null");
         const fyAgeOk = fy && (!Number.isFinite(Number(fy.t)) || now - Number(fy.t) <= 24 * 3600e3);
         const fyVerOk = fy && (fy.vera === undefined || fy.vera === 8 || fy.vera === 9 || fy.vera === 10 || fy.vera === 11 || fy.vera === 12);
-        if (fy && fyVerOk && fyAgeOk && (!vid || String(fy.sig || "").startsWith(vid + "|")) && (fy.profile || null) === sid) {
+        const fySig = fy ? String(fy.sig || "") : "";
+        const fyAdultAllowed = adultOn || !/(?:^|\|)ad(?:\||$)/.test(fySig);
+        if (fy && fyVerOk && fyAgeOk && fyAdultAllowed && (!vid || fySig.startsWith(vid + "|")) && (fy.profile || null) === sid) {
           const seenProfile = new Set();
           const recentDate = new Date(now - 75 * DAY).toISOString().slice(0, 10);
           if (Array.isArray(fy.fresh)) {
@@ -103,6 +107,8 @@ export function createBillboardPool(deps = {}) {
               if (seenProfile.has(k)) continue;
               seenProfile.add(k);
               const hm = hydrateFromMem(f.type, f._id);
+              const isAd = isAdultMetaRow(f) || hm.adult;
+              if (isAd && !adultOn) continue;
               freshCands.push({
                 key: k,
                 type: f.type,
@@ -121,6 +127,7 @@ export function createBillboardPool(deps = {}) {
                 poster: f.poster || "",
                 background: "",
                 _stock: true,
+                ...(isAd ? { adult: true } : {}),
               });
             }
           }
@@ -144,6 +151,8 @@ export function createBillboardPool(deps = {}) {
               if (seenProfile.has(k)) continue;
               seenProfile.add(k);
               const hm = hydrateFromMem(f.type, f._id);
+              const isAd = isAdultMetaRow(f) || hm.adult;
+              if (isAd && !adultOn) continue;
               forYouCands.push({
                 key: k,
                 type: f.type,
@@ -162,6 +171,7 @@ export function createBillboardPool(deps = {}) {
                 poster: f.poster || "",
                 background: "",
                 _stock: true,
+                ...(isAd ? { adult: true } : {}),
               });
             }
           }
@@ -172,14 +182,13 @@ export function createBillboardPool(deps = {}) {
       const writePool = (st) => { if (typeof veraAi !== "undefined") veraAi.writeStore("vera.billboardPool", st, 18, cacheTtl); };
       const poolStore = readPool();
       const newSlices = Object.create(null);
-      const adultOn = adultOk();
       const fetchSlice = async (baseKey, path, params) => {
         // (opted-in slices are cached apart from the plain ones)
         const sliceKey = adultOn ? `${baseKey}_a` : baseKey;
         const hit = poolStore.items[sliceKey];
         if (hit && Array.isArray(hit.list) && now - Number(hit.at || 0) <= cacheTtl) return hit.list;
         const j = await veraSearch.get(path, params).catch(() => null);
-        const list = ((j && j.results) || []).filter((r) => r && r.id && (!r.adult || adultOn) && r.backdrop_path && r.overview).slice(0, 20).map((r) => ({
+        const list = ((j && j.results) || []).filter((r) => r && r.id && (!isAdultMetaRow(r) || adultOn) && r.backdrop_path && r.overview).slice(0, 20).map((r) => ({
           id: r.id,
           name: r.title || r.name || "",
           date: r.release_date || r.first_air_date || "",
@@ -191,6 +200,7 @@ export function createBillboardPool(deps = {}) {
           overview: String(r.overview || "").replace(/\s+/g, " ").trim().slice(0, 220),
           posterPath: r.poster_path || "",
           backdropPath: r.backdrop_path || "",
+          ...(isAdultMetaRow(r) ? { adult: true } : {}),
         }));
         if (list.length) newSlices[sliceKey] = { at: now, list };
         return list;
@@ -461,12 +471,11 @@ export function createBillboardPool(deps = {}) {
         if (selfTask && this.billboardCurating.get(runKey) !== selfTask) return false;
         const curAi = typeof veraAi !== "undefined" && typeof veraAi.billboardAiEnabled === "function" && veraAi.billboardAiEnabled();
         if (curAi !== aiOn || cacheKeyFor() !== runKey) return false;
-        if (host.viewer.kidsAge()) return false;
+        if (host.viewer.isKids()) return false;
         const cur = host.viewer.current();
         if (cur) {
           if (vid && cur.id !== vid) return false;
           if ((cur.stremioId || null) !== sid) return false;
-          if (cur.kids) return false;
         }
         return true;
       };
@@ -510,12 +519,13 @@ export function createBillboardPool(deps = {}) {
         };
         const filterExcl = (list, excludeSet, excludeTmdb) => list.filter((c) => {
           if (!c || !c.name) return false;
+          if (!allowAdult && (isAdultMetaRow(c) || (c.raw && isAdultMetaRow(c.raw)))) return false;
           if (c.id && excludeSet.has(c.id)) return false;
           if (c.tmdbId && excludeTmdb.has(`${c.type === "movie" ? "movie" : "tv"}/${c.tmdbId}`)) return false;
           return true;
         });
         const stockAll = (Array.isArray(stockCandidates) ? stockCandidates : [])
-          .filter((m) => m && typeof m.id === "string" && m.name && (m.type === "movie" || m.type === "series"))
+          .filter((m) => m && typeof m.id === "string" && m.name && (m.type === "movie" || m.type === "series") && (allowAdult || !isAdultMetaRow(m)))
           .map(toStockCand);
         // Merge recent (~65%) + stock (~35%) for mixed/movie/series, or acclaimed stock only for "rated"
         const buildPool = (excludeSet, excludeTmdb) => {
@@ -614,6 +624,8 @@ export function createBillboardPool(deps = {}) {
             id = await veraSearch.resolveImdb(media, c.tmdbId).catch(() => null);
           }
           if (!id || neverShow.has(id) || (!relaxedWatched && taste.watchedImdbIds.has(id))) return null;
+          const isAd = isAdultMetaRow(c) || (c.raw && isAdultMetaRow(c.raw));
+          if (isAd && !allowAdult) return null;
           if (c.raw) {
             return {
               id,
@@ -628,6 +640,7 @@ export function createBillboardPool(deps = {}) {
               imdbRating: c.raw.imdbRating || undefined,
               runtime: c.raw.runtime || undefined,
               _stock: c.raw._stock !== false,
+              ...(isAd ? { adult: true } : {}),
             };
           }
           return {
@@ -640,6 +653,7 @@ export function createBillboardPool(deps = {}) {
             releaseInfo: c.year || "",
             genres: Array.isArray(c.genres) ? c.genres : [],
             _stock: true,
+            ...(isAd ? { adult: true } : {}),
           };
         }));
         if (!stillActive()) return null;

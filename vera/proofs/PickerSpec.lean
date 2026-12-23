@@ -114,6 +114,228 @@ theorem bare_ep_cases :
     classifyBareEp 7 22 221 8 none = .drop := by
   decide
 
+/-- A number with an episode's place but no season ("Show - 06", "EP06", "Cap.103", ".103.720p"): this episode's number
+    in its season, its number in the whole show, or season and episode run together ("103" for S1E3, where the season
+    has no episode 103). -/
+def numberFits (season episode absEp seasonMax n : Nat) : Bool :=
+  n == episode || (absEp > 0 && n == absEp) || (n > seasonMax && n ≥ 100 && n == season * 100 + episode)
+
+/-- The numbers a season lists run with no gap, from 1 or from where the season before stopped (some catalogs keep
+    counting through the seasons). -/
+def seasonRuns (before : Nat) (nums : List Nat) : Bool :=
+  match nums with
+  | [] => false
+  | first :: _ => (first == 1 || first == before + 1) && nums == List.range' first nums.length
+
+/-- The wanted episode's number in the whole show, counted over the seasons up to its own ([seasons], the last one cut
+    at the wanted episode); 0 when the list misses any of them, since it can't be counted then. A player link's title
+    may have no list at all: only the wanted episode is known, and it isn't the show's first. -/
+def wholeNumber (seasons : List (List Nat)) : Nat :=
+  go 0 0 seasons
+where
+  go (before count : Nat) : List (List Nat) → Nat
+    | [] => count
+    | nums :: rest => if seasonRuns before nums then go (nums.getLastD 0) (count + nums.length) rest else 0
+
+theorem a_missing_season_counts_nothing (before count : Nat) (rest : List (List Nat)) :
+    wholeNumber.go before count ([] :: rest) = 0 := by
+  simp [wholeNumber.go, seasonRuns]
+
+/-- In the first season the number in the whole show is the episode's own, or isn't known. -/
+theorem first_season_number_is_its_own (nums : List Nat) (h : nums.head? = some 1) :
+    wholeNumber [nums] = 0 ∨ wholeNumber [nums] = nums.length := by
+  cases nums with
+  | nil => simp at h
+  | cons a t =>
+    by_cases hr : seasonRuns 0 (a :: t) = true
+    · right; simp [wholeNumber, wholeNumber.go, hr]
+    · left; simp [wholeNumber, wholeNumber.go, hr]
+
+/-- S1E5 alone, S1E5 and E6 alone, a hole before it, S2E5 after ten, a second season that keeps counting. -/
+theorem whole_number_cases :
+    wholeNumber [[5]] = 0 ∧ wholeNumber [[5, 6]] = 0 ∧ wholeNumber [[1, 2, 4, 5]] = 0 ∧
+    wholeNumber [[1, 2, 3, 4, 5]] = 5 ∧ wholeNumber [List.range' 1 10, [1, 2, 3, 4, 5]] = 15 ∧
+    wholeNumber [[], [1, 2]] = 0 ∧ wholeNumber [List.range' 1 61, [62, 63]] = 63 := by
+  decide
+
+/-- "103" is season 1 episode 3 where the show has that episode and no season is long enough to reach 103 itself. -/
+def isTogether (season seasonMax n : Nat) : Bool :=
+  seasonMax < 100 && n / 100 == season && 1 ≤ n % 100 && n % 100 ≤ seasonMax
+
+/-- [absSeen]: a listed file carries this episode's number in the whole show as Vera counts it. When none does, the
+    addons may count otherwise (specials, double episodes), so a number past the season's last proves nothing.
+    [alone]: the title holds this season only, and its list is whole (Kitsu keeps each season as its own title; not a list
+    made up from a player link): files numbered through the whole show go past its last episode.
+    [laterPart]: "Part 2 - 02", "Cour 2 - 02": counted from the part's start, which is somewhere before the episode. -/
+def classifyNumber (season episode absEp seasonMax : Nat) (absSeen alone laterPart : Bool) (n : Nat) : BareVerdict :=
+  if numberFits season episode absEp seasonMax n then .single
+  else if laterPart && n < episode then .single
+  else if n > seasonMax && ((season > 1 && !absSeen) || (alone && !isTogether season seasonMax n)) then .single
+  else .drop
+
+theorem own_number_kept (season episode absEp seasonMax : Nat) (seen alone part : Bool) :
+    classifyNumber season episode absEp seasonMax seen alone part episode = .single := by
+  simp [classifyNumber, numberFits]
+
+theorem own_whole_show_number_kept (season episode absEp seasonMax : Nat) (seen alone part : Bool) (h : absEp > 0) :
+    classifyNumber season episode absEp seasonMax seen alone part absEp = .single := by
+  simp [classifyNumber, numberFits, h]
+
+/-- Another episode of the same season is dropped, whatever else is listed, unless a later part counts it from its own
+    start. -/
+theorem other_episode_number_dropped (season episode absEp seasonMax n : Nat) (seen alone : Bool)
+    (hn : n ≤ seasonMax) (he : n ≠ episode) (ha : n ≠ absEp) :
+    classifyNumber season episode absEp seasonMax seen alone false n = .drop := by
+  simp [classifyNumber, numberFits, he, ha, Nat.not_lt.mpr hn]
+
+/-- A part starts after the season's first episode, so its own number is below the episode's: one above it isn't it. -/
+theorem later_part_past_the_episode_dropped (season episode absEp seasonMax n : Nat) (seen alone : Bool)
+    (hn : n ≤ seasonMax) (he : episode < n) (ha : n ≠ absEp) :
+    classifyNumber season episode absEp seasonMax seen alone true n = .drop := by
+  have h1 : n ≠ episode := by omega
+  simp [classifyNumber, numberFits, h1, ha, Nat.not_lt.mpr hn, Nat.not_lt.mpr (Nat.le_of_lt he)]
+
+/-- A number tag also covers the wanted episode by its number in the whole show ("S21E1071", "S01E33" for S2E5), only
+    where the season it names has no such episode itself. From 1000 on no season counts that far on its own, so which one
+    the name puts it in ("S22E1089") says nothing: catalogs cut a show that long up differently, or not at all. -/
+def tagCovers (season episode absEp : Nat) (has : Nat → Nat → Bool) (s e : Nat) : Bool :=
+  (s == season && e == episode) ||
+  (!has s e && ((absEp > 0 && e == absEp && (s == season || s == 1)) || (e ≥ 1000 && (e == absEp || e == episode))))
+
+theorem tag_of_a_real_episode_is_that_episode (season episode absEp : Nat) (has : Nat → Nat → Bool) (s e : Nat)
+    (hh : has s e = true) (h : tagCovers season episode absEp has s e = true) : s = season ∧ e = episode := by
+  simpa [tagCovers, hh] using h
+
+/-- Whatever the tag, the number is the episode's own or its number in the whole show. -/
+theorem another_number_never_covers (season episode absEp : Nat) (has : Nat → Nat → Bool) (s e : Nat)
+    (h1 : e ≠ episode) (h2 : e ≠ absEp) : tagCovers season episode absEp has s e = false := by
+  simp [tagCovers, h1, h2]
+
+/-- With no whole number to go by, only the episode's own tag covers it, unless it's past 1000. -/
+theorem no_whole_number_covers_only_itself (season episode : Nat) (has : Nat → Nat → Bool) (s e : Nat)
+    (hn : e < 1000) (h : tagCovers season episode 0 has s e = true) : s = season ∧ e = episode := by
+  have : ¬ 1000 ≤ e := by omega
+  simpa [tagCovers, this] using h
+
+/-- One Piece's 1089th, in one long season (Kitsu) and as S21E198: "S21E1089", "S22E1089" and "S01E1089" are it, "S21E1090"
+    isn't. -/
+theorem long_show_tags :
+    let kitsu := fun s e => s == 1 && 1 ≤ e && e ≤ 1100
+    let imdb := fun s e => s == 21 && 1 ≤ e && e ≤ 200
+    tagCovers 1 1089 1089 kitsu 21 1089 = true ∧ tagCovers 1 1089 0 kitsu 22 1089 = true ∧
+    tagCovers 1 1089 1089 kitsu 21 1090 = false ∧ tagCovers 21 198 1089 imdb 22 1089 = true ∧
+    tagCovers 21 198 1089 imdb 1 1089 = true ∧ tagCovers 21 198 1089 imdb 21 1090 = false := by
+  decide
+
+/-- "S01E0102" is episodes 1 and 2, unless the show really has an episode 102 there (or it's the wanted one's number in
+    the whole show). [a] and [b]: the two halves. -/
+def pairCovers (season episode absEp : Nat) (has : Nat → Nat → Bool) (s a b : Nat) : BareVerdict :=
+  let whole := a * 100 + b
+  if has s whole || tagCovers season episode absEp has s whole then
+    if tagCovers season episode absEp has s whole then .single else .drop
+  else if s == season && (episode == a || episode == b) then .multi else .drop
+
+theorem a_real_episode_is_no_pair (season episode absEp : Nat) (has : Nat → Nat → Bool) (s a b : Nat)
+    (h : has s (a * 100 + b) = true) : pairCovers season episode absEp has s a b ≠ .multi := by
+  simp only [pairCovers, h, Bool.true_or, ite_true]
+  split <;> simp
+
+/-- Detective Conan's one long season has episode 102; Breaking Bad's first has seven. -/
+theorem pair_cases :
+    let conan := fun s e => s == 1 && 1 ≤ e && e ≤ 300
+    let bad := fun s e => s == 1 && 1 ≤ e && e ≤ 7
+    pairCovers 1 102 102 conan 1 1 2 = .single ∧ pairCovers 1 2 2 conan 1 1 2 = .drop ∧
+    pairCovers 1 2 2 bad 1 1 2 = .multi ∧ pairCovers 1 5 5 bad 1 1 2 = .drop := by
+  decide
+
+/-- A name's words with the show's own name taken out where it's first written in full: what's left is read for an
+    episode's number, so the title's numbers are never one, and one after the title is, even the same ("Station 19 - 19"). -/
+def withoutName (name : List Nat) : List Nat → List Nat
+  | [] => []
+  | w :: rest => if name.isPrefixOf (w :: rest) then (w :: rest).drop name.length else w :: withoutName name rest
+
+theorem the_name_alone_has_no_number (name : List Nat) : withoutName name name = [] := by
+  cases name <;> simp [withoutName]
+
+theorem what_follows_the_name_is_read (name rest : List Nat) (h : name ≠ []) : withoutName name (name ++ rest) = rest := by
+  cases name with
+  | nil => exact absurd rfl h
+  | cons a t => simp [withoutName]
+
+/-- The end of a span of numbers ("- 01-28"), 0 when what follows the number is a year ("- 02 - 2011") or a picture's
+    height ("- 05 - 1080"), or comes before it. -/
+def spanEnd (first last : Nat) : Nat :=
+  if last ≤ first || (1900 ≤ last && last < 2100) || ([2160, 1080, 720, 576, 540, 480].contains last && last > first + 100) then 0
+  else last
+
+theorem a_year_ends_no_span (first year : Nat) (h : 1900 ≤ year) (h2 : year < 2100) : spanEnd first year = 0 := by
+  simp [spanEnd, h, h2]
+
+theorem span_cases : spanEnd 1 28 = 28 ∧ spanEnd 2 2011 = 0 ∧ spanEnd 5 1080 = 0 ∧ spanEnd 5 4 = 0 ∧ spanEnd 700 720 = 720 := by
+  decide
+
+/-- Which of a name's numbers is read: one after a whole word for it, or with two digits ("EP05", "E05"), first. A bare
+    "E4" is also a TV network, so a number the name gives before it counts ("Misfits - 05 [E4 720p]"). -/
+def readNumber (word : Option Nat) (bareE : Bool) (before other : Option Nat) : Option Nat :=
+  match word with
+  | some n => if bareE then before.orElse (fun _ => some n) else some n
+  | none => before.orElse (fun _ => other)
+
+theorem a_clear_word_wins (n : Nat) (before other : Option Nat) : readNumber (some n) false before other = some n := rfl
+
+theorem network_cases :
+    readNumber (some 4) true (some 5) none = some 5 ∧ readNumber (some 4) true none (some 2) = some 4 ∧
+    readNumber none false none (some 2) = some 2 := by decide
+
+/-- A whole-season name ("Season 1 Complete", "S01-S03"): a pack when it holds the season. Another season's is dropped
+    only when the title really has that season (a catalog may keep each season as its own title). -/
+def classifySeasonPack (season : Nat) (known : Nat → Bool) (named : List Nat) : BareVerdict :=
+  if named.contains season then .multi else if named.all known then .drop else .multi
+
+theorem pack_with_the_season_is_kept (season : Nat) (known : Nat → Bool) (named : List Nat) (h : season ∈ named) :
+    classifySeasonPack season known named = .multi := by
+  simp [classifySeasonPack, h]
+
+/-- Frieren S1E5 (28 episodes) and S2E5 (33rd of the show); One Piece S21E180 as the show's 1071st; Attack on Titan S4E18
+    as "Part 2 - 02"; Jujutsu Kaisen's second season as its own title of 23, where the files say 29 for its fifth. -/
+theorem number_cases :
+    classifyNumber 1 5 5 28 false false false 6 = .drop ∧ classifyNumber 1 5 5 28 false false false 5 = .single ∧
+    classifyNumber 2 5 33 10 true false false 33 = .single ∧ classifyNumber 2 5 33 10 true false false 34 = .drop ∧
+    classifyNumber 2 5 33 10 false false false 34 = .single ∧
+    classifyNumber 21 180 1071 197 true false false 1072 = .drop ∧
+    classifyNumber 1 2 2 7 false true false 102 = .single ∧ classifyNumber 1 2 2 7 false true false 103 = .drop ∧
+    classifyNumber 4 18 77 30 true false true 2 = .single ∧ classifyNumber 4 18 77 30 true false true 20 = .drop ∧
+    classifyNumber 1 5 5 23 true true false 29 = .single ∧ classifyNumber 1 5 5 23 true true false 6 = .drop := by
+  decide
+
+/-- Whether a film's name says another film of its series: another part than its own after the film's words
+    (`namesOtherPart`); or no year that matches, and right after the name a number ("Rocky.II", "Toy.Story.3") or a word
+    that isn't the film's ("Alien.Covenant"), or "The" before it ("The.Arrival"). It ranks below the copies that name the film (`filmPool`); it is never dropped for it. -/
+def filmOffTitle (weakPlace yearMatches sequelNumber otherPart otherWord theBefore : Bool) : Bool :=
+  weakPlace || otherPart || (!yearMatches && (sequelNumber || otherWord || theBefore))
+
+theorem matching_year_is_no_sequel (sequelNumber otherWord theBefore : Bool) :
+    filmOffTitle false true sequelNumber false otherWord theBefore = false := by
+  simp [filmOffTitle]
+
+/-- A year a year off still counts as matching, and parts come out a year apart: another part is another film anyway. -/
+theorem other_part_whatever_the_year (weakPlace yearMatches sequelNumber otherWord theBefore : Bool) :
+    filmOffTitle weakPlace yearMatches sequelNumber true otherWord theBefore = true := by
+  simp [filmOffTitle]
+
+/-- "Part 1" for a film that is itself a "Part 2". A film with no part of its own may be sold as "Part One" ("Dune"). -/
+def namesOtherPart (own : List Nat) (said : Option Nat) : Bool :=
+  match said with
+  | some n => !own.isEmpty && !own.contains n
+  | none => false
+
+theorem own_part_is_no_other (own : List Nat) (n : Nat) (h : n ∈ own) : namesOtherPart own (some n) = false := by
+  simp [namesOtherPart, h]
+
+theorem part_cases :
+    namesOtherPart [2] (some 1) = true ∧ namesOtherPart [2] (some 2) = false ∧ namesOtherPart [] (some 1) = false := by
+  decide
+
 /-- What a stream says its sound is (`veraSoundOf`; the hardest to play when it names several). -/
 inductive Sound where
   | plain     -- AAC, Opus, MP3, FLAC, Vorbis: every cast device plays them

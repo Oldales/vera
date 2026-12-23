@@ -94,18 +94,48 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            app/package-lock.json
       - name: Install bundler dependencies
         run: npm ci
-      - name: Verify Vera modules, version, and bundles
+      - name: Verify Vera modules, icons, version, and bundles
         run: |
           node vera/sync-modules.mjs --check
+          python3 tools/icons/icons2kt.py --check
           node vera/version.mjs --check
           node vera/build-bundles.mjs --check
       - name: Vera's tests
         run: npm test
       - name: Core plugin & engine tests
         run: node vera/test/dxbi-tests.mjs
+      # As ci.yml: the tests read the built app (app/dist), so it is built first
+      - name: Build, typecheck, and test Desktop app
+        working-directory: app
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          npm ci
+          npm run dist
+          npx tsc --noEmit
+          node --test test/desktop-security.test.mjs test/security-hardening.test.mjs test/player-and-downloads.test.mjs
+
+  catalog-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+      - name: Catalog tests
+        run: |
+          node --test "tools/catalog-builder/test/*.test.mjs"
+          node --test "tools/catalog-worker/test/*.test.mjs"
+          node --test "tools/catalog-eval/test/*.test.mjs"
 
   build:
     needs: [check]
@@ -176,6 +206,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install bundler dependencies
+        run: npm ci
+
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -185,9 +224,9 @@ jobs:
         with:
           cache-read-only: false
 
-      - name: Android unit tests
+      - name: Android unit tests and API lint
         working-directory: tv
-        run: ./gradlew testMobileDebugUnitTest testTvDebugUnitTest -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" --build-cache --no-daemon
+        run: ./gradlew testMobileDebugUnitTest testTvDebugUnitTest lintMobileDebug lintTvDebug -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" --build-cache --no-daemon
 
   android-mobile:
     needs: [check]
@@ -358,7 +397,7 @@ jobs:
           retention-days: 3
 
   publish:
-    needs: [check, test, android-tests, build, android-mobile, android-tv, ios]
+    needs: [check, test, catalog-tests, android-tests, build, android-mobile, android-tv, ios]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -438,21 +477,26 @@ jobs:
           sha256sum "${sums[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
           for f in "${files[@]}"; do [ -s "$f" ] || { echo "::error::$f is missing"; exit 1; }; done
-          already_published=false
-          if info=$(gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" --json isDraft,assets 2> err.txt); then
+          skip_publish=false
+          tags=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName')
+          newest=$(sed 's/^v//' <<< "$tags" | sort -V | tail -1)
+          if [ -n "$newest" ] && [ "$newest" != "$VERSION" ] && [ "$({ echo "$newest"; echo "$VERSION"; } | sort -V | tail -1)" = "$newest" ]; then
+            echo "::warning::$name $VERSION is below $name $newest already published; skipping publish"
+            skip_publish=true
+          elif info=$(gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" --json isDraft,assets 2> err.txt); then
             have=$(jq --argjson want "$want" '[.assets[].name | select(. as $n | $want | index($n))] | length' <<< "$info")
             if [ "$(jq -r .isDraft <<< "$info")" = false ] && [ "$have" = "${#files[@]}" ]; then
               echo "$name $VERSION is already published complete; nothing to do"
-              already_published=true
+              skip_publish=true
             fi
           elif ! grep -qi "not found" err.txt; then
             cat err.txt; exit 1
           fi
           rm -f err.txt
-          echo "already_published=$already_published" >> "$GITHUB_OUTPUT"
+          echo "skip_publish=$skip_publish" >> "$GITHUB_OUTPUT"
 
       - name: Attest build provenance
-        if: steps.sums.outputs.already_published != 'true'
+        if: steps.sums.outputs.skip_publish != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -469,7 +513,7 @@ jobs:
             out/SHA256SUMS.txt
 
       - name: Publish
-        if: steps.sums.outputs.already_published != 'true'
+        if: steps.sums.outputs.skip_publish != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -480,6 +524,13 @@ jobs:
           want=$(printf '%s\n' "${files[@]}" | jq -R . | jq -sc .)
           cd out
           for f in "${files[@]}"; do [ -s "$f" ] || { echo "::error::$f is missing"; exit 1; }; done
+          # Guard against an older run finishing after a newer release: never replace newer files or steal "latest".
+          tags=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName')
+          newest=$(sed 's/^v//' <<< "$tags" | sort -V | tail -1)
+          if [ -n "$newest" ] && [ "$newest" != "$VERSION" ] && [ "$({ echo "$newest"; echo "$VERSION"; } | sort -V | tail -1)" = "$newest" ]; then
+            echo "::warning::$name $VERSION is below $name $newest already published; skipping publish"
+            exit 0
+          fi
           # A half-made release of this version (see "check") is replaced. Checked again here: a
           # complete one is never deleted, and any error other than "not found" stops.
           if info=$(gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" --json isDraft,assets 2> err.txt); then
@@ -494,5 +545,5 @@ jobs:
           fi
           node "$GITHUB_WORKSPACE/vera/release-notes.mjs" --render "$VERSION" > notes.md
           gh release create "v$VERSION" "${files[@]}" \
-            -R "$GITHUB_REPOSITORY" --draft --title "$name $VERSION" --notes-file notes.md
-          gh release edit "v$VERSION" -R "$GITHUB_REPOSITORY" --draft=false
+            -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "$name $VERSION" --notes-file notes.md
+          gh release edit "v$VERSION" -R "$GITHUB_REPOSITORY" --draft=false --latest

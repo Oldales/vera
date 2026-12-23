@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -64,8 +65,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 private val StreamCardShape = RoundedCornerShape(VeraRadius.Control)
 private val StreamTagShape = RoundedCornerShape(VeraRadius.Micro)
 
-private enum class Sort(val label: String) { Match("Best match"), Best("Best quality"), Seeds("Most seeds"), Largest("Largest first"), Smallest("Smallest first"), Addon("Addon order") }
-
 /**
  * The streams for one film or episode, the way dx.bi's stream list shows them: dx.bi's pick at the
  * top (Just press Play's choice: what you chose last time, else the best that's ready), then every
@@ -92,7 +91,7 @@ fun StreamPicker(
 ) {
     var quality by rememberSaveable { mutableStateOf<String?>(null) }
     var provider by rememberSaveable { mutableStateOf<String?>(null) }
-    var sort by rememberSaveable { mutableStateOf(Sort.Match) }
+    var sort by rememberSaveable { mutableStateOf(StreamSort.Match) }
     var instantOnly by rememberSaveable { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -107,21 +106,8 @@ fun StreamPicker(
             Unit
         }
     }
-    val shown = remember(all, quality, provider, sort, instantOnly) {
-        val kept = all.filter { (quality == null || it.quality == quality) && (provider == null || it.provider == provider) && (!instantOnly || it.instant) }
-        when (sort) {
-            // (Vera: canonical Best match order already places eligible preferred streams first; fallback for legacy lists without veraRank)
-            Sort.Match -> if (kept.any { it.veraRank != 0.0 }) kept.sortedByDescending { it.veraRank } else kept.sortedWith(StreamOption.BEST).let { list ->
-                val first = list.filter { it.veraPrefer }
-                if (first.isNotEmpty() && (first.any { it.instant } || list.none { it.instant })) first + list.filterNot { it.veraPrefer } else list
-            }
-            Sort.Best -> kept.sortedWith(StreamOption.BEST)
-            Sort.Seeds -> kept.sortedByDescending { it.seeds }
-            Sort.Largest -> kept.sortedByDescending { it.size }
-            Sort.Smallest -> kept.sortedBy { if (it.size > 0) it.size else Double.MAX_VALUE }
-            Sort.Addon -> kept
-        }
-    }
+    val shown = remember(all, quality, provider, sort, instantOnly) { all.sortedAs(sort, quality, provider, instantOnly) }
+    val shownKeys = remember(shown) { veraUniqueKeys(shown) { "stream:${it.index}" } }
     val searching = choices == null || !choices.settled
 
     LazyColumn(modifier, contentPadding = PaddingValues(bottom = bottom)) {
@@ -180,11 +166,11 @@ fun StreamPicker(
         }
         // filters, only for what this list has
         if (all.size > 1) item(key = "filters") {
-            val qualities = all.map { it.quality }.distinct().sortedByDescending { q -> all.first { it.quality == q }.res }
-            val providers = all.map { it.provider }.filter { it.isNotBlank() }.distinct()
+            val qualities = all.qualities()
+            val providers = all.providers()
             // (no vertical padding: each chip's 48 dp touch box already leaves 7 dp above and below the pill)
             LazyRow(contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm)) {
-                item { Menu(sort.label, Sort.entries.map { it to it.label }) { sort = it } }
+                item { Menu(sort.label, StreamSort.entries.map { it to it.label }) { sort = it } }
                 if (qualities.size > 1) item { Menu(quality ?: "Any quality", listOf<Pair<String?, String>>(null to "Any quality") + qualities.map { it to it }) { quality = it } }
                 if (providers.size > 1) item { Menu(provider ?: "Any source", listOf<Pair<String?, String>>(null to "Any source") + providers.map { it to it }) { provider = it } }
                 if (all.any { it.instant } && all.any { !it.instant }) item {
@@ -192,7 +178,7 @@ fun StreamPicker(
                 }
             }
         }
-        items(shown, key = { it.index }) { s -> StreamRow(s, picked = s.index == choices?.pick, casting = casting && !s.torrent, onPlayIn = { target -> onPlayIn(s, target) }, onWrong = wrongVideo?.takeIf { s.canHideFile }?.let { w -> { w(s) } }) { onPlay(s) } }
+        itemsIndexed(shown, key = { i, _ -> shownKeys[i] }) { _, s -> StreamRow(s, picked = s.index == choices?.pick, casting = casting && !s.torrent, onPlayIn = { target -> onPlayIn(s, target) }, onWrong = wrongVideo?.takeIf { s.canHideFile }?.let { w -> { w(s) } }) { onPlay(s) } }
         if (searching) item {
             Row(Modifier.fillMaxWidth().padding(VeraSpace.xl), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 VeraCinemaArc(color = Dx.Accent, size = 18.dp, strokeWidth = 1.8.dp)
@@ -297,12 +283,7 @@ private fun StreamRow(s: StreamOption, picked: Boolean, casting: Boolean, onPlay
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val facts = listOfNotNull(
-                s.sizeText,
-                s.seeds.takeIf { it >= 0 }?.let { "$it seeds" },
-                s.langs.filterNot { it.startsWith("Not listed") }.takeIf { it.isNotEmpty() }?.joinToString(", "),
-                s.addon.takeIf { it.isNotBlank() && it != s.provider },
-            )
+            val facts = s.facts()
             if (facts.isNotEmpty()) Text(facts.joinToString(" · "), color = Dx.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (casting) com.notdxbi.dxbi.tv.playback.CastSound.note(s.sound)?.let { Text(it, color = Dx.Faint, style = MaterialTheme.typography.bodySmall) }
             if (s.lesser) Text("Upscaled, high frame rate or 3D: may not look as good as it says", color = Dx.Faint, style = MaterialTheme.typography.bodySmall)

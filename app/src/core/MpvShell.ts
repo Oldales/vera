@@ -638,7 +638,9 @@ export default class MpvShell {
         const path = this.mpvPath();
         // Merged: mpv draws into the dx.bi window itself
         const target = this.merged ? this.mainWindow : this.videoWindow;
-        if (!path || !target || target.isDestroyed()) return;
+        if (!target || target.isDestroyed()) return;
+        // gone since Vera started (an antivirus can take it away)
+        if (!path) { queueMicrotask(() => this.mpvGone(null, "", "mpv.exe is missing")); return; }
         const handle = target.getNativeWindowHandle();
         const wid = process.platform === "win32" && handle.length >= 8 ? handle.readBigUInt64LE(0).toString() : handle.readUInt32LE(0).toString();
         const pipe = mpvSocketPath(`dxbi-mpv-${RUN_ID}`);
@@ -676,28 +678,52 @@ export default class MpvShell {
         // Development: no window at all (tests on a machine without a display to embed in)
         if (process.env.DXBI_MPV_HEADLESS === "1") args.splice(0, args.length, ...args.filter((a) => !/^--(wid|force-window|vo)=/.test(a)), "--vo=null", "--force-window=no");
         logger.info(`Starting mpv: ${path}`);
-        this.mpv = spawn(path, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+        try {
+            this.mpv = spawn(path, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+        } catch (err) {
+            queueMicrotask(() => this.mpvGone(null, pipe, `mpv didn't start: ${err}`));
+            return;
+        }
         this.mpv.stdout?.on("data", (d) => logger.info(`mpv: ${String(d).trim()}`));
         this.mpv.stderr?.on("data", (d) => logger.warn(`mpv: ${String(d).trim()}`));
         const mpv = this.mpv;
-        this.mpv.on("exit", (code) => {
-            logger.warn(`mpv exited (${code})`);
-            if (this.mpv && this.mpv !== mpv) return; // a newer one is running
-            discardMpvLog(true);
-            if (process.platform !== "win32") rmSync(pipe, { force: true });
-            this.stopFind();
-            this.queue = [];
-            for (const answer of this.answers.values()) {
-                try { answer({ error: "mpv exited" }); } catch { /* ignore */ }
-            }
-            this.answers.clear();
-            this.mpv = null;
-            this.socket = null;
-            this.mpvChild = null;
-            this.setPlaying(false);
+        this.mpv.on("exit", (code) => this.mpvGone(mpv, pipe, `mpv exited (${code})`));
+        this.mpv.on("error", (err) => {
+            // (without a process id it never started, and no "exit" follows; otherwise it's still running)
+            if (mpv.pid === undefined) this.mpvGone(mpv, pipe, `mpv didn't start: ${err}`);
+            else logger.warn(`mpv: ${err}`);
         });
         this.connect(pipe, 0);
         if (this.merged) this.findMpvChild();
+    }
+
+    /** mpv closed, or never started (null: there was no process at all). A film that was on ends with an error the player shows. */
+    private static mpvGone(mpv: ChildProcess | null, pipe: string, why: string): void {
+        logger.warn(why);
+        if (this.mpv && this.mpv !== mpv) return; // a newer one is running
+        const wasOn = this.mpv === mpv && this.playing; // (shutdown() lets go of mpv before it stops it)
+        discardMpvLog(true);
+        if (pipe && process.platform !== "win32") rmSync(pipe, { force: true });
+        this.stopFind();
+        this.queue = [];
+        for (const answer of this.answers.values()) {
+            try { answer({ error: "mpv exited" }); } catch { /* ignore */ }
+        }
+        this.answers.clear();
+        this.mpv = null;
+        this.socket = null;
+        this.mpvChild = null;
+        this.clearTimePosThrottle();
+        this.setPlaying(false);
+        if (wasOn) this.playerFailed("The video player stopped working. Go back and play it again, or restart Vera.");
+    }
+
+    /** Tells the page the video ended with an error (Stremio's player shows the message), and the problem log */
+    private static playerFailed(message: string): void {
+        void this.mainWindow?.webContents.executeJavaScript("window.veraLog?.add('player', 'mpv')").catch(() => {});
+        this.signal("mpv-event-ended", { reason: "error", error: { code: 3, message, critical: true } });
+        this.startedFile = null;
+        this.sendStartedFile();
     }
 
     private static connect(pipe: string, attempt: number): void {

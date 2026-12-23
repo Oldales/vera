@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Backend port at the Search session engine seam so paging, Source Pin, Mood browse,
@@ -43,6 +44,7 @@ internal class SearchSessionEngine(
     val state: SearchSessionState get() = _state.value
 
     private var typeAskSeq = 0
+    private val browseSeq = AtomicLong(0L)
 
     fun dispatch(action: SearchSessionAction): SearchTransition {
         val transition = reduceSearchSession(_state.value, action)
@@ -219,6 +221,7 @@ internal class SearchSessionEngine(
      * - non-cancellable `veraSearchCancel` cleanup
      */
     suspend fun loadBrowsePage(nameSearch: Boolean) {
+        val mySeq = browseSeq.incrementAndGet()
         val initial = state
         val f = initial.filters ?: return
         val viewerId = initial.viewerId
@@ -239,7 +242,8 @@ internal class SearchSessionEngine(
         }
 
         val isCurrent = {
-            state.filters?.let { veraSearchCacheKey(viewerId, it) } == cacheKey &&
+            browseSeq.get() == mySeq &&
+                state.filters?.let { veraSearchCacheKey(viewerId, it) } == cacheKey &&
                 port.isViewerStillActive(viewerId, viewerKids)
         }
         dispatch(SearchSessionAction.BrowseStarted(initial.page))

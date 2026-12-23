@@ -158,7 +158,7 @@ test("the phone's player takes skip times that come later, and its player starts
   assert.ok(activity.includes('"skips" -> {') && activity.includes('veraMergeSkips(segments, veraGapTypes, incoming, fromGaps)'));
   const phone = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/PhonePlayer.kt'), 'utf8');
   assert.ok(phone.includes('veraSkipGaps.start()') && phone.includes('veraSkipGaps.stop()'));
-  const gapsKt = join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/playback/VeraSkipGaps.kt');
+  const gapsKt = join(android, 'tv/app/src/main/java/com/notdxbi/dxbi/tv/playback/VeraSkipGaps.kt');
   assert.ok(existsSync(gapsKt));
   const gaps = readFileSync(gapsKt, 'utf8');
   // (REV 48: the hash goes to the plugin on the one ask it's worked out for, not on every ask after it)
@@ -314,7 +314,7 @@ test('skip gaps from a previous playback cannot send a hash into a same-route re
 });
 
 test('skip hash requests only send the stream headers to its own origin', { skip: !engineFile || !existsSync(engineFile) }, () => {
-  const skipCode = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/playback/VeraSkipGaps.kt'), 'utf8');
+  const skipCode = readFileSync(join(android, 'tv/app/src/main/java/com/notdxbi/dxbi/tv/playback/VeraSkipGaps.kt'), 'utf8');
   assert.match(skipCode, /VeraHttp\.sameOriginGet\(/);
   const httpCode = readFileSync(join(android, 'tv/app/src/main/java/com/notdxbi/dxbi/tv/diagnostics/VeraHttp.kt'), 'utf8');
   assert.match(httpCode, /val origin = startUrl\.toHttpUrlOrNull\(\)/);
@@ -329,7 +329,7 @@ test("the phone bridge checks for cancellation before treating an exception as a
 });
 
 test("the phone's skip hash checks the range's start and end before reading", { skip: !engineFile }, () => {
-  const code = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/playback/VeraSkipGaps.kt'), 'utf8');
+  const code = readFileSync(join(android, 'tv/app/src/main/java/com/notdxbi/dxbi/tv/playback/VeraSkipGaps.kt'), 'utf8');
   assert.match(code, /val range = c\.header\("Content-Range"\) \?: return@use null/);
   assert.match(code, /if \(!range\.substringBefore\('\/'\)\.equals\("bytes \$from-\$end", ignoreCase = true\)\) return@use null/);
 });

@@ -1,7 +1,7 @@
 /-
   Vera Account Watch State Machine Specification (Lean 4)
   Formalizes `AccountWatchState`, `AccountTransition`, `classifyAccountTransition`,
-  and `veraStartupMatchesAccount` (Android `Models.kt` / `Stremio.kt`, iOS `Models.swift` / `Stremio.swift`).
+  and `veraStartupMatchesAccount` (Android `Models.kt` / `VeraSignOut.kt` / `Stremio.kt`, iOS `Models.swift` / `Stremio.swift`).
 
   Core invariants proved:
   1. Switching between Stremio Premium sub-profiles sharing the same parent account ID
@@ -11,6 +11,7 @@
   3. A signed-in `ctx` carrying neither ID nor email preserves `prev` instead of wiping it.
   4. Distinct account IDs, guest sign-ins, and sign-outs always classify to their exact actions.
   5. Startup-profile account matching rejects signed-out, empty, and foreign-account tags.
+  6. A sign-out the page hasn't confirmed yet is never undone by a signed-in `ctx` it still sends (`heldSignOut`).
 -/
 
 namespace Vera.AccountWatch
@@ -87,6 +88,17 @@ def matchesAccountTag (savedAccount : String) (acct : Option Account) : Bool :=
         let key := accountKey a
         if key.isEmpty then false
         else savedAccount == key || (nonEmpty a.email == some savedAccount)
+
+/-- One `ctx` snapshot while a sign-out may still be on its way to the page: `held` (kept across restarts) is whether
+    it is, `signedIn` the snapshot's. Returns whether the app takes the snapshot, and whether the sign-out is still held. -/
+def heldSignOut (held signedIn : Bool) : Bool × Bool :=
+  if held && signedIn then (false, true) else (true, false)
+
+/-- The snapshots the app takes out of those the page sends -/
+def taken : Bool → List Bool → List Bool
+  | _, [] => []
+  | held, s :: rest =>
+    if (heldSignOut held s).1 then s :: taken (heldSignOut held s).2 rest else taken (heldSignOut held s).2 rest
 
 -- ---------------------------------------------------------------------------
 -- Lemmas & Theorems
@@ -183,5 +195,19 @@ theorem matches_tag_rejects_foreign
   have h1 : (tag == id) = false := beq_false_of_ne hneId
   have h2 : (email == tag) = false := beq_false_of_ne (Ne.symm hneEmail)
   simp [matchesAccountTag, accountKey, nonEmpty, htag, hid, hemail, h1, h2]
+
+/-- However many signed-in snapshots the page still sends, the first one taken after a sign-out is a signed-out one -/
+theorem sign_out_is_never_undone (snapshots : List Bool) : (taken true snapshots).head? ≠ some true := by
+  induction snapshots with
+  | nil => simp [taken]
+  | cons s rest ih => cases s <;> simp [taken, heldSignOut, ih]
+
+theorem signed_out_snapshot_ends_the_hold (held : Bool) : heldSignOut held false = (true, false) := by
+  simp [heldSignOut]
+
+theorem without_a_sign_out_every_snapshot_is_taken (snapshots : List Bool) : taken false snapshots = snapshots := by
+  induction snapshots with
+  | nil => rfl
+  | cons s rest ih => simp [taken, heldSignOut, ih]
 
 end Vera.AccountWatch

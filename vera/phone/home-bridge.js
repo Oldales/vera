@@ -4,11 +4,6 @@
       veraBillboardPending: null,
       // (each title's poster at the next change, by type:id: phone.billboard's veraNext)
       veraNext: new Map(),
-      // Vera: seconds between the phone card's titles (Settings → Home → Billboard rotation); 0: it doesn't change
-      veraBillboardSeconds() {
-        const n = parseInt(settings.billboardInterval, 10);
-        return Number.isFinite(n) && n >= 0 ? n : 9;
-      },
       veraBillboardEnabled() { return !!settings.billboard; },
       async billboard() {
         const gen = (this.veraBillboardGen = (this.veraBillboardGen || 0) + 1);

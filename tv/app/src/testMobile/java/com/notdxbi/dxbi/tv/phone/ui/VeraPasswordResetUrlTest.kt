@@ -20,4 +20,11 @@ class VeraPasswordResetUrlTest {
     fun noEmailYetGivesNoPage() {
         for (e in listOf("", "   ", "name", "@x.com", "name@", "a@b@c", "a b@c.com")) assertNull(e, veraPasswordResetUrl(e))
     }
+
+    @Test
+    fun openWebLinkReturnsFallbackWhenNoBrowserHandlesIntent() {
+        val msg = "No browser found to open Stremio's sign-up page."
+        assertEquals(msg, veraOpenWebLink(msg) { throw android.content.ActivityNotFoundException("no browser") })
+        assertNull(veraOpenWebLink(msg) {})
+    }
 }

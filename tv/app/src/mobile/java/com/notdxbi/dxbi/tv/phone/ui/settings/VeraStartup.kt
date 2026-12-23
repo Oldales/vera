@@ -19,11 +19,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.notdxbi.dxbi.tv.phone.Stremio
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import com.notdxbi.dxbi.tv.phone.ui.DownloadsScreen
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.Logo
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraBillboard
 import com.notdxbi.dxbi.tv.phone.ui.home.VeraHomeWarm
+import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCinemaArc
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntro
@@ -32,59 +34,24 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 
 /**
- * Stremio's library and account pulled again once a profile is chosen, and each time the app comes back to the
- * front (REV 44: nothing asked Stremio to sync a library that wasn't empty, so what other devices watched came
- * late). Stremio's own apps do it at start and on every focus; the plugin asks at most every 30 s
- * (vera/search.js, freshen).
- */
-@Composable
-private fun VeraFreshen(stremio: Stremio) {
-    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
-    DisposableEffect(owner) {
-        val watch = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) scope.launch { runCatching { stremio.veraCall("phone.veraFreshen") } }
-            else if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) stremio.veraFlushSignals()
-        }
-        owner.lifecycle.addObserver(watch)
-        onDispose { owner.lifecycle.removeObserver(watch) }
-    }
-}
-
-/**
- * Fail-closed check for opening cached Home before fresh engine profiles arrive:
- * requires an explicit [instantHomeSafe] snapshot proving a single unlocked non-kids profile
- * with no parental PIN or Stremio profile PIN (independent of Stremio's lock timeout).
- */
-internal fun veraStartupCanOpenCached(profiles: org.json.JSONObject?): Boolean {
-    if (profiles == null) return false
-    if (profiles.optBoolean("show", true)) return false
-    // (REV 195: the profile in use still locked never opens Home, whatever else the snapshot says)
-    if (profiles.optBoolean("mustChoose", false)) return false
-    if (!profiles.optBoolean("instantHomeSafe", false)) return false
-    if (profiles.optBoolean("pinSet", true)) return false
-    val list = profiles.optJSONArray("list") ?: return false
-    if (list.length() != 1) return false
-    val only = list.optJSONObject(0) ?: return false
-    if (only.optBoolean("pinToOpen", false) || only.optBoolean("stremioPin", false)) return false
-    if (only.optInt("kids", 0) > 0) return false
-    return true
-}
-
-/** The engine's own answer opens Home without the picker only when it isn't asked for and the profile in use isn't locked. */
-internal fun veraStartupFreshOpens(profiles: org.json.JSONObject): Boolean =
-    !profiles.optBoolean("show") && !profiles.optBoolean("mustChoose", false)
-
-/** The picker is asked for, or the profile in use is locked (a snapshot saying one without the other still shows it). */
-internal fun veraStartupWantsPicker(profiles: org.json.JSONObject): Boolean =
-    profiles.optBoolean("show") || profiles.optBoolean("mustChoose", false)
-
-/**
  * The startup loader (Lumi, the wordmark) stays until the picker asked for has drawn its first frame. Hidden as
  * soon as the picker was wanted, a picker opened just after the launch intro left the bare ground showing, about
  * 1.2 s of black on a cold start while its window made its first frame (#26).
  */
 internal fun veraStartupLoaderShown(showPicker: Boolean, pickerDrawn: Boolean): Boolean = !(showPicker && pickerDrawn)
+
+/**
+ * Whether Vera opens without asking who is watching. [wasOpen]: Android closed it in the background while it was open,
+ * so it comes back as it was, but never a profile with a PIN: that was typed in a run of the app that is gone. Asked
+ * again once the engine's own profiles are in ([fresh]); before that [notedPin], this phone's latest note of a PIN on the
+ * profile, goes first, as it can be newer than the saved profiles (ViewerSafetySpec.lean, `opensAgain`).
+ */
+internal fun veraStartupOpens(profiles: JSONObject, fresh: Boolean, wasOpen: Boolean, notedPin: Boolean): Boolean {
+    if (!fresh && notedPin) return false
+    if (if (fresh) veraStartupFreshOpens(profiles) else veraStartupCanOpenCached(profiles)) return true
+    // (a list that isn't there says nothing about a PIN)
+    return wasOpen && (profiles.optJSONArray("list")?.length() ?: 0) > 0 && !VeraSaved.isPinLockedProfile(profiles)
+}
 
 /** Home is not composed or fetched until the initial engine boot & profile choice have finished. */
 @Composable
@@ -101,8 +68,14 @@ fun VeraStartup(
     val fresh by stremio.veraStartupFresh.collectAsState()
     val problem by stremio.veraStartupProblem.collectAsState()
     val viewers by stremio.viewers.collectAsState()
-    var chosen by rememberSaveable { mutableStateOf(false) }
-    var selected by rememberSaveable { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // (only that Vera was open is kept when Android closes it, never that somebody was let in)
+    var keptOpen by rememberSaveable { mutableStateOf(false) }
+    var wasOpen by remember { mutableStateOf(keptOpen) }
+    fun opens(all: JSONObject) = veraStartupOpens(all, fresh, wasOpen, VeraSaved.lastPinLocked(context))
+    // (known in the first frame, or the picker would show for a moment before the app that comes back)
+    var chosen by remember { mutableStateOf(wasOpen && profiles?.let(::opens) == true) }
+    var selected by remember { mutableStateOf(false) }
     var offline by rememberSaveable { mutableStateOf(false) }
     fun finish() {
         selected = true
@@ -113,10 +86,9 @@ fun VeraStartup(
         if (engineReady && stremio.ready.value && (profiles == null || !fresh)) stremio.veraLoadStartup()
     }
     // Home's card, made ready while the profile is picked: its first posters and their colours (VeraBillboard)
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val offlineBlocked = com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.offlineDownloadsBlocked(context) ||
-        com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.isPinLockedProfile(profiles) ||
-        com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.isKidsProfile(profiles)
+    val offlineBlocked = VeraSaved.offlineDownloadsBlocked(context) ||
+        VeraSaved.isPinLockedProfile(profiles) ||
+        VeraSaved.isKidsProfile(profiles)
     LaunchedEffect(engineReady) {
         if (engineReady) VeraBillboard.warm(context, stremio.billboard.value)
     }
@@ -127,10 +99,18 @@ fun VeraStartup(
     }
     LaunchedEffect(engineReady, profiles, fresh, offline) {
         if (engineReady && !selected && !offline && profiles != null) {
-            if (fresh) chosen = veraStartupFreshOpens(profiles!!)
-            else if (veraStartupCanOpenCached(profiles)) chosen = true
+            if (opens(profiles!!)) {
+                chosen = true
+                // (it came back as it was: that is decided once, like a choice)
+                if (fresh && wasOpen) selected = true
+            } else {
+                if (fresh) chosen = false
+                // (asked now: the picker stays until somebody is picked, whatever comes in under it)
+                wasOpen = false
+            }
         }
     }
+    LaunchedEffect(chosen, wasOpen) { keptOpen = chosen || wasOpen }
     // A new device can receive the other viewers from sync after its first local snapshot.
     LaunchedEffect(engineReady, viewers.size) {
         if (engineReady && chosen && !selected && viewers.size > 1) stremio.veraLoadStartup()
@@ -144,7 +124,7 @@ fun VeraStartup(
         LaunchedEffect(stremio) { stremio.veraStartBrowsing() }
         VeraFreshen(stremio)
         // (after the picker, Home comes in whole: fading it in from nothing showed black until its slow first frames passed)
-        var appShown by remember { mutableStateOf(calm || selected) }
+        var appShown by remember { mutableStateOf(calm || selected || wasOpen) }
         LaunchedEffect(Unit) { appShown = true }
         val appAlpha by animateFloatAsState(if (appShown) 1f else 0f, tween(if (calm) 0 else VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut), label = "startupApp")
         // (not under the launch intro's flight: Home's slow first frame would stutter it; it comes in under the amber)
@@ -237,7 +217,9 @@ fun VeraStartup(
     // (Back here leaves the app, as a profile screen should: it never opens Home without a choice. In the same
     // place whether chosen or not, so the picker held over Home is the same one, not a new one starting over.)
     val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
-    val pickerProfiles = if (engineReady) profiles?.takeIf(::veraStartupWantsPicker) else null
+    // (coming back as it was: known here already, the effect above says it a frame later)
+    val comesBack = wasOpen && !selected && profiles?.let(::opens) == true
+    val pickerProfiles = if (engineReady && !comesBack) profiles?.takeIf(::veraStartupWantsPicker) else null
     // (on a cold start it opens under the launch intro as usual, hidden until the intro's light has gone out,
     // then rises in out of the black; opened after the intro, it comes up as it always does)
     val pickerWanted = pickerProfiles != null && (!chosen || pickerHeld) && !offline

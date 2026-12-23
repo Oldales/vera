@@ -8,6 +8,7 @@ import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.security.KeyStore
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -21,6 +22,9 @@ import javax.crypto.spec.GCMParameterSpec
  * If Android Keystore is unavailable, secret writes fail closed (never silently falling back to
  * plaintext SharedPreferences). Existing plaintext keys from older builds are migrated on first
  * read/write once encrypted storage succeeds.
+ *
+ * A vault this phone can no longer decrypt (its Keystore key was replaced) is lost for good: the next key the viewer
+ * saves starts a new one ([startsNewVault]). One that only couldn't be opened just now is never replaced.
  */
 object VeraPluginSecrets {
     private const val TAG = "VeraPluginSecrets"
@@ -33,6 +37,7 @@ object VeraPluginSecrets {
     private const val VAULT_KEY = "dxbi_secrets"
     private const val PLUGIN_PREFS = "plugin-settings"
     private const val DXBI_KEY = "dxbi"
+    private const val BORROWED_KEY = "veraBorrowedKey"
     internal const val SECRETS_REV_KEY = "dxbi_secrets_rev"
 
     val SECRET_KEYS: Set<String> = setOf(
@@ -56,7 +61,52 @@ object VeraPluginSecrets {
         return BLOB_PREFIX + iv.toByteString().base64() + ":" + ciphertext.toByteString().base64()
     }
 
-    internal fun decryptString(blob: String?, key: SecretKey): String? {
+    /** The vault as it was found: [Open] (empty when there's none yet), [Lost] for good, or [Unavailable] right now */
+    internal sealed class Vault {
+        class Open(val secrets: JSONObject) : Vault()
+        data object Lost : Vault()
+        data object Unavailable : Vault()
+    }
+
+    internal fun openVault(blob: String?, key: SecretKey): Vault {
+        if (blob == null) return Vault.Open(JSONObject())
+        val text = try {
+            decryptOrThrow(blob, key)
+        } catch (_: BadPaddingException) {
+            null // (GCM's own check failed: written with another key, or damaged)
+        } catch (_: Throwable) {
+            return Vault.Unavailable
+        } ?: return Vault.Lost
+        return runCatching { JSONObject(text) }.getOrNull()?.let { Vault.Open(it) } ?: Vault.Lost
+    }
+
+    /**
+     * Whether saving [keyName] may put a new vault in a lost one's place: a key the viewer has, or any removal.
+     * Not the borrowed key, which the page saves by itself.
+     */
+    internal fun startsNewVault(keyName: String, removing: Boolean): Boolean = removing || keyName != BORROWED_KEY
+
+    /** The vault's keys to write to when saving [keyName]; null when it can't be saved */
+    internal fun vaultForSave(vault: Vault, keyName: String, removing: Boolean): JSONObject? = when (vault) {
+        is Vault.Open -> vault.secrets
+        Vault.Lost -> if (startsNewVault(keyName, removing)) JSONObject() else null
+        Vault.Unavailable -> null
+    }
+
+    /** Whether the viewer hears that [keyName] wasn't saved: one they have, not a removal or the borrowed one */
+    internal fun tellsUnsaved(keyName: String, removing: Boolean): Boolean = !removing && keyName != BORROWED_KEY
+
+    internal fun isRemoval(value: Any?): Boolean =
+        value == null || value === JSONObject.NULL || (value is String && value.isEmpty())
+
+    internal fun decryptString(blob: String?, key: SecretKey): String? = try {
+        decryptOrThrow(blob, key)
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Null when [blob] isn't one of ours */
+    private fun decryptOrThrow(blob: String?, key: SecretKey): String? {
         if (blob.isNullOrEmpty() || !blob.startsWith(BLOB_PREFIX)) return null
         val rest = blob.substring(BLOB_PREFIX.length)
         val sep = rest.indexOf(':')
@@ -64,13 +114,9 @@ object VeraPluginSecrets {
         val iv = rest.substring(0, sep).decodeBase64()?.toByteArray() ?: return null
         val ciphertext = rest.substring(sep + 1).decodeBase64()?.toByteArray() ?: return null
         if (iv.size != 12 || ciphertext.size < 16) return null
-        return try {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-        } catch (_: Throwable) {
-            null
-        }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
     }
 
     private fun getOrCreateKey(): SecretKey? = try {
@@ -121,13 +167,8 @@ object VeraPluginSecrets {
         return if (removed) obj.toString() else rawPluginJson
     }
 
-    /** Returns empty JSONObject if no vault exists yet; returns null on decrypt/parse failure so callers never wipe existing keys. */
-    private fun readVaultUnlocked(context: Context, key: SecretKey): JSONObject? {
-        val vaultPrefs = context.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE)
-        val blob = vaultPrefs.getString(VAULT_KEY, null) ?: return JSONObject()
-        val decrypted = decryptString(blob, key) ?: return null
-        return runCatching { JSONObject(decrypted) }.getOrNull()
-    }
+    private fun readVaultUnlocked(context: Context, key: SecretKey): Vault =
+        openVault(context.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE).getString(VAULT_KEY, null), key)
 
     private fun writeVaultUnlocked(context: Context, key: SecretKey, secrets: JSONObject): Boolean {
         val encrypted = runCatching { encryptString(secrets.toString(), key) }.getOrNull() ?: return false
@@ -148,7 +189,7 @@ object VeraPluginSecrets {
             val raw = pluginPrefs.getString(DXBI_KEY, "{}") ?: "{}"
             val (legacy, hasLegacy) = extractLegacySecrets(raw)
             val key = getOrCreateKey() ?: return legacy
-            val vault = readVaultUnlocked(app, key) ?: return legacy
+            val vault = (readVaultUnlocked(app, key) as? Vault.Open)?.secrets ?: return legacy
             if (hasLegacy) {
                 for (k in SECRET_KEYS) {
                     if (legacy.has(k) && !vault.has(k)) {
@@ -171,7 +212,7 @@ object VeraPluginSecrets {
 
     /**
      * Saves or removes a single secret key in the encrypted vault. Fails closed (returns false and
-     * never writes plaintext to `plugin-settings`) when Android Keystore is unavailable.
+     * never writes plaintext to `plugin-settings`) when Android Keystore is unavailable: Bridge tells the viewer.
      */
     fun saveSecret(context: Context, keyName: String, value: Any?): Boolean {
         if (keyName !in SECRET_KEYS) return false
@@ -181,13 +222,14 @@ object VeraPluginSecrets {
             val pluginPrefs = app.getSharedPreferences(PLUGIN_PREFS, Context.MODE_PRIVATE)
             val raw = pluginPrefs.getString(DXBI_KEY, "{}") ?: "{}"
             val (legacy, hasLegacy) = extractLegacySecrets(raw)
-            val vault = readVaultUnlocked(app, key) ?: return false
+            val removing = isRemoval(value)
+            val vault = vaultForSave(readVaultUnlocked(app, key), keyName, removing) ?: return false
             if (hasLegacy) {
                 for (k in SECRET_KEYS) {
                     if (legacy.has(k) && !vault.has(k)) vault.put(k, legacy.opt(k))
                 }
             }
-            if (value == null || value === JSONObject.NULL || (value is String && value.isEmpty())) {
+            if (removing) {
                 vault.remove(keyName)
             } else {
                 vault.put(keyName, value)

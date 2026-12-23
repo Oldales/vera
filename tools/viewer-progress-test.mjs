@@ -20,7 +20,7 @@ function device(list, current, owners = {}) {
   const store = { get: (k, f) => (data.has(k) ? data.get(k) : f), set: (k, v) => data.set(k, v) };
   const viewers = { list: () => ({ list: list.map((id) => ({ id })) }), current: () => ({ id: current }), key: (s) => `${s}:${current}` };
   const localStorage = { getItem: (k) => (local.has(k) ? local.get(k) : null), setItem: (k, v) => local.set(k, String(v)) };
-  const ctx = { store, viewers, localStorage, JSON, Object, Map, Set, Array, Date, String, Number, Math, Promise, setTimeout, log() {}, core: () => ({}), window: {}, preview: { library: {} }, libraryWatched: {}, episodes: { index: new Map() }, scheduleSync() {}, accountSession: createAccountSession({ readAuth: () => null }) };
+  const ctx = { store, viewers, localStorage, JSON, Object, Map, Set, Array, Date, String, Number, Math, Promise, setTimeout, log() {}, core: () => ({}), window: {}, preview: { library: {} }, libraryWatched: {}, episodes: { index: new Map() }, scheduleSync() {}, cloudSync: { on: () => false, time: (was = 0) => Math.max(Date.now(), was + 1) }, accountSession: createAccountSession({ readAuth: () => null }) };
   const [progress] = vm.runInNewContext(`${source.slice(start, end)}\n[viewerProgress, viewerLibrary]`, ctx);
   return { progress, store, set: (id) => { current = id; } };
 }

@@ -66,6 +66,9 @@ def classify (srcs : List Src) (titles rec : Bool) : View :=
 /-- A view that offers Try again. -/
 def failed (v : View) : Bool := v == .allFailed || v == .partialFailed
 
+/-- A view that watches for the network to come back and retries by itself. -/
+def watchesOnline (v : View) : Bool := v == .allFailed
+
 /-- A new query (the words changed): a fresh ask, not a recovery. -/
 def query (s : State) : State := { ask := s.ask + 1, recovering := false, view := .loading }
 
@@ -178,6 +181,21 @@ theorem reconnect_quiet (s : State) (h : failed s.view = false) : reconnect s = 
 theorem reconnect_retries (a : Nat) (r : Bool) :
     reconnect ⟨a, r, .allFailed⟩ = ⟨a + 1, true, .loading⟩ := by
   simp [reconnect, retry, failed]
+
+/-- Auto-retry watches for connectivity iff the view is `allFailed` (decided from
+`sources`, so a late or AI row still loading never blocks it). -/
+theorem watchesOnline_iff (v : View) : watchesOnline v = true ↔ v = .allFailed := by
+  cases v <;> decide
+
+/-- Any view that watches for reconnect is a failed view and actually retries on reconnect. -/
+theorem watchesOnline_reconnects (s : State) (h : watchesOnline s.view = true) :
+    reconnect s = ⟨s.ask + 1, true, .loading⟩ := by
+  have hv : s.view = .allFailed := (watchesOnline_iff s.view).mp h
+  cases s with
+  | mk a r v =>
+    simp at hv
+    subst hv
+    exact reconnect_retries a r
 
 /-- After Try again, the old ask's failed answer is stale: it can't bring the error back. -/
 theorem stale_failure_ignored (s : State) (srcs : List Src) (t : Bool)

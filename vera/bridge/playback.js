@@ -560,6 +560,11 @@ export function createPlaybackHandoff({
     if (t || requestedHash) api.viewer.calledOff(requestedHash, t);
   };
 
+  // Vera: the page is at the player's address for a playback: one picked up after a restart, whose place is still being
+  // told, or one that plays now. The engine then leaves the page there (engine-rpc.js go): closeHandoff goes back itself.
+  let pickingUp = false;
+  tv.holdsPage = () => pickingUp || (/^#\/player\//.test(location.hash) && session.getActive()?.hash === location.hash);
+
   tv.playerShown = (playbackId) => {
     const active = session.getActive();
     if (active?.playbackId !== playbackId) return;
@@ -590,32 +595,39 @@ export function createPlaybackHandoff({
       veraResumeCarried: veraCarried && typeof veraCarried === "object" ? veraCarried : null,
     };
     session.beginRestoring(restored);
+    pickingUp = true;
     if (location.hash !== info.hash) location.hash = info.hash;
-    for (let i = 0; i < 60 && location.hash === info.hash; i++) {
-      const state = await playerState();
-      const selected = state?.selected;
-      if (PHONE && selected) break;
-      if (!PHONE && selected?.stream && selected.streamRequest?.path?.id === info.videoId) {
-        const current = () => session.isActive(restored) && location.hash === info.hash && veraViewerAt() === info.viewer;
-        if (current()) {
-          try { await api.streams.tvPlaying(info.videoId, info.hash, { state, automatic: true, current, refresh: false }); }
-          catch (err) { console.warn("[Vera] restored stream kept for next time", err); }
+    let told = null;
+    try {
+      // (15 s for the video to load, counted from when Stremio's core is there: a slow phone's page takes a while)
+      for (let i = 0; i < 60 && location.hash === info.hash; i += core().getState ? 1 : 0) {
+        const state = await playerState();
+        const selected = state?.selected;
+        if (PHONE && selected) break;
+        if (!PHONE && selected?.stream && selected.streamRequest?.path?.id === info.videoId) {
+          const current = () => session.isActive(restored) && location.hash === info.hash && veraViewerAt() === info.viewer;
+          if (current()) {
+            try { await api.streams.tvPlaying(info.videoId, info.hash, { state, automatic: true, current, refresh: false }); }
+            catch (err) { console.warn("[Vera] restored stream kept for next time", err); }
+          }
+          break;
         }
-        break;
+        await new Promise((r) => setTimeout(r, 250));
       }
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    silenceWebPlayer();
-    session.finishRestoring();
-    if (closed) {
-      stopPartyPoll();
-      closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0);
-    } else {
-      tv.partyVideo = new NativeVideo(info.playbackId, info.hash, info.videoId);
-      startPartyPoll();
-      if (!PHONE && info.videoId) startTvSkipPoll({ playbackId: info.playbackId }, info.hash, info.videoId, info.viewer || "");
-      if (!info.next && session.isActive(restored)) checkLateNext(restored, { poll: true });
-      tv.playerClosed();
+      silenceWebPlayer();
+      session.finishRestoring();
+      if (closed) {
+        stopPartyPoll();
+        told = closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0);
+      } else {
+        tv.partyVideo = new NativeVideo(info.playbackId, info.hash, info.videoId);
+        startPartyPoll();
+        if (!PHONE && info.videoId) startTvSkipPoll({ playbackId: info.playbackId }, info.hash, info.videoId, info.viewer || "");
+        if (!info.next && session.isActive(restored)) checkLateNext(restored, { poll: true });
+        tv.playerClosed();
+      }
+    } finally {
+      Promise.resolve(told).finally(() => { pickingUp = false; });
     }
   }
 

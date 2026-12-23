@@ -107,6 +107,7 @@ object Phone {
         PlaybackBus.fallbackCover = fallbackCoverPort
         com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.onCancel = { tok -> PlaybackBus.onFallbackCoverCancelled(tok) }
         // Another app playing a stream (VLC, mpv, MX Player…): it says where it got to when it closes
+        ExternalPlayer.attach(activity)
         external = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { ExternalPlayer.finished(it.data) }
         val engine = Engine(js).also { engine = it }
         // (where it draws nothing, touches reach the page: how the page shows through when it's needed)
@@ -161,6 +162,9 @@ object Phone {
 
     /** The phone's own screens are over the page (not on a TV or other device without them) */
     fun nativeScreens() = engine != null
+
+    /** Keys are Compose's own business here (the TV's screens read the remote themselves) */
+    fun key(event: android.view.KeyEvent) = false
 
     internal fun offerUpdate(activity: MainActivity, current: String, latest: Updates.Latest): Boolean {
         if (engine == null) return false
@@ -371,6 +375,8 @@ object Phone {
         engine?.onMessage("""{"type":"gone"}""")
     }
 
+    fun pageFailed() = Unit
+
     /** Vera (REV 92): current transport's learned safe bitrate budget JSON, or "{}" when unmeasured */
     fun netBudget(context: Context): String = VeraNetSpeed.budgetJson(context)
 
@@ -471,6 +477,14 @@ object Phone {
     @UnstableApi
     fun player(host: PlayerHost, stream: JSONObject): PlayerHooks? =
         if (isPhone(host.activity)) PhonePlayer(host, stream) else null
+
+    /**
+     * A player made again after Android closed Vera while its video played on in another app: where that app got to is
+     * kept for the page, which has to start again too
+     */
+    fun awaitElsewhere(activity: PlayerActivity, json: String) {
+        ExternalPlayer.launcher(activity) { ExternalPlayer.closedAfterRestart(json, it) }
+    }
 
     /** PhonePlayer looks up skip times itself (VeraNet's skip client): true exactly where [player] makes one */
     fun nativeSkips(context: Context) = isPhone(context)

@@ -5,6 +5,7 @@ import com.notdxbi.dxbi.tv.phone.ui.home.billboardHeldStill
 import com.notdxbi.dxbi.tv.phone.ui.home.billboardPage
 import com.notdxbi.dxbi.tv.phone.ui.home.billboardStill
 import com.notdxbi.dxbi.tv.phone.ui.home.billboardToggleTransition
+import com.notdxbi.dxbi.tv.phone.ui.home.billboardTurnWait
 import com.notdxbi.dxbi.tv.phone.ui.home.billboardTurns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,6 +76,22 @@ class VeraBillboardRotationTest {
         assertEquals(BillboardRotation.Playing, r.choice)
         assertTrue(r.sessionResume)
         assertTrue(r.showSessionResumeNotice)
+    }
+
+    /** vera/proofs/BillboardTurnSpec.lean: a wait above 0, or no timer at all */
+    @Test
+    fun waitsARealTimeOrNotAtAll() {
+        assertEquals(14, billboardTurnWait(turns = true, slideCount = 5, rawSeconds = 14, sessionResume = false, lastPositiveSeconds = 0))
+        // ("Don't rotate": nothing to wake for, until it's resumed for this visit)
+        assertNull(billboardTurnWait(true, 5, 0, false, 14))
+        assertEquals(14, billboardTurnWait(true, 5, 0, true, 14))
+        assertEquals(9, billboardTurnWait(true, 5, 0, true, 0))
+        // (held still, or nothing to turn to)
+        assertNull(billboardTurnWait(false, 5, 14, false, 14))
+        assertNull(billboardTurnWait(true, 1, 14, false, 14))
+        assertNull(billboardTurnWait(true, 0, 14, true, 14))
+        for (turns in listOf(true, false)) for (slides in 0..3) for (raw in -1..2) for (resume in listOf(true, false)) for (last in 0..2)
+            billboardTurnWait(turns, slides, raw, resume, last)?.let { assertTrue(it > 0) }
     }
 
     @Test

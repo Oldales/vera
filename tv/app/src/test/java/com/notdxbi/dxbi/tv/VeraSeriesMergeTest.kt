@@ -212,6 +212,18 @@ class VeraSeriesMergeTest {
     }
 
     @Test
+    fun daysAreWrittenWithoutJavaTimeAndReadBack() {
+        assertEquals("1970-01-01", VeraSeriesMerge.isoOfDay(0))
+        assertEquals("1969-12-31", VeraSeriesMerge.isoOfDay(-1))
+        assertEquals("2024-02-29", VeraSeriesMerge.isoOfDay(19782))
+        for (day in -40_000L..60_000L) {
+            val iso = VeraSeriesMerge.isoOfDay(day)
+            assertEquals(java.time.LocalDate.ofEpochDay(day).toString(), iso)
+            assertEquals(day, VeraSeriesMerge.dayOf(iso))
+        }
+    }
+
+    @Test
     fun pickMostTakesMostEpisodesFirstOnTies() {
         assertEquals(1, VeraSeriesMerge.pickMost(listOf(1019, 1023, 1023)))
         assertEquals(0, VeraSeriesMerge.pickMost(listOf(50, 50)))

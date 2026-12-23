@@ -33,7 +33,8 @@ export function isAdultMetaRow(row) {
   if (!row || typeof row !== "object") return false;
   if (row.adult === true || row.isAdult === true) return true;
   if (row.behaviorHints && typeof row.behaviorHints === "object" && row.behaviorHints.adult === true) return true;
-  if (Array.isArray(row.genres) && row.genres.some((g) => /^(?:adult|hentai|porn|xxx)$/i.test(String(g || "").trim()))) return true;
+  // (TheTVDB and TMDB give a title's genres as { id, name })
+  if (Array.isArray(row.genres) && row.genres.some((g) => /^(?:adult|hentai|porn|xxx)$/i.test(String((g && typeof g === "object" ? g.name : g) || "").trim()))) return true;
   if (/^(?:xxx|rx)$/i.test(String(row.certification || row.rated || "").trim())) return true;
   return false;
 }

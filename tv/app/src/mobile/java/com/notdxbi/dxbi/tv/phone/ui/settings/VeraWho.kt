@@ -91,26 +91,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraBlurredBackdrop
 
-/** Pure policy: editing profiles (and entering Edit mode) is disallowed while the active profile is locked (`mustChoose`). */
-internal fun veraCanEditProfiles(mustChoose: Boolean): Boolean = !mustChoose
-
-/** Pure policy: Add profile is hidden while locked (`mustChoose`) or on a kids profile unless PIN-verified. */
-internal fun veraCanShowAddProfile(
-    mustChoose: Boolean,
-    isKids: Boolean,
-    canAdd: Boolean,
-    canManage: Boolean,
-    pinVerified: Boolean,
-): Boolean = !mustChoose && canAdd && canManage && (!isKids || pinVerified)
-
-/** Formats a clear lockout wait message when a PIN verification response reports lockout (`locked: true`). */
-internal fun veraPinLockoutMessage(response: JSONObject?): String? {
-    if (response == null || !response.optBoolean("locked", false)) return null
-    val ms = response.optLong("retryAfterMs", 0L)
-    val secs = ((if (ms > 0L) ms else 30_000L) + 999L) / 1000L
-    return "Too many tries. Wait ${secs}s."
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 /**
@@ -415,7 +395,7 @@ fun WhoIsWatching(
     askEditPin?.let { p ->
         PinDialog("Editing profiles needs the parental PIN.", onCancel = { askEditPin = null }) { pin ->
             scope.launch {
-                val r = stremio.veraCall("phone.veraPinRight", pin)
+                val r = stremio.veraCall("phone.veraPinCheck", pin)
                 val obj = r as? JSONObject
                 if (r == true || obj?.optBoolean("ok") == true) { editPin = pin; askEditPin = null; editTarget = p }
                 else { askEditPin = null; problem = veraPinLockoutMessage(obj) ?: "That isn't the parental PIN." }
@@ -425,7 +405,7 @@ fun WhoIsWatching(
     if (askAddPin) {
         PinDialog("Adding a profile needs the parental PIN.", onCancel = { askAddPin = false }) { pin ->
             scope.launch {
-                val r = stremio.veraCall("phone.veraPinRight", pin)
+                val r = stremio.veraCall("phone.veraPinCheck", pin)
                 val obj = r as? JSONObject
                 if (r == true || obj?.optBoolean("ok") == true) { editPin = pin; askAddPin = false; adding = true }
                 else { askAddPin = false; problem = veraPinLockoutMessage(obj) ?: "That isn't the parental PIN." }
@@ -459,7 +439,7 @@ fun WhoIsWatching(
     editTarget?.let { p ->
         if (d != null && veraCanEditProfiles(d.mustChoose)) EditProfile(stremio, p, d, editPin, onPin = { editPin = it }) { changed ->
             editTarget = null
-            if (changed) { stremio.refreshExtras(); reloads++ }
+            if (changed) { stremio.refreshExtras(); stremio.veraLoadStartup(forNextStart = true); reloads++ }
             if (selfEdit && data?.mustChoose != true) onDone()
         }
     }

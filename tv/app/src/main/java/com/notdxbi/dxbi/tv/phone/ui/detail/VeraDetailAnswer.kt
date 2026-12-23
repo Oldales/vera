@@ -110,3 +110,45 @@ internal object RatingsReveal {
     fun revealed(aboutAnswered: Boolean, scoresAnswered: Boolean, elapsedMs: Long): Boolean =
         (aboutAnswered && scoresAnswered) || elapsedMs >= WAIT_MS
 }
+
+/**
+ * Tracks the active playback-curtain cover token on DetailScreen so each cover attempt can trigger
+ * auto-play at most once and a superseded attempt's late answer can never start a second playback.
+ */
+internal class DetailPlayGate {
+    var activeCover: Int = 0
+        private set
+    private var playedCover: Int = 0
+
+    fun begin(cover: Int) {
+        activeCover = cover
+        if (cover == 0) playedCover = 0
+    }
+
+    fun cancel() {
+        activeCover = 0
+        playedCover = 0
+    }
+
+    /** Returns true once for the active [cover]; false for stale covers or duplicate triggers. */
+    fun claim(cover: Int): Boolean {
+        if (cover <= 0 || cover != activeCover || cover == playedCover) return false
+        playedCover = cover
+        return true
+    }
+}
+
+/** Runs a title-page failure retry fade while guaranteeing [setLeaving] resets even if cancelled mid-fade. */
+internal suspend fun runDetailFailedRetry(
+    setLeaving: (Boolean) -> Unit,
+    fadeOut: suspend () -> Unit,
+    onRetry: () -> Unit,
+) {
+    setLeaving(true)
+    try {
+        fadeOut()
+        onRetry()
+    } finally {
+        setLeaving(false)
+    }
+}

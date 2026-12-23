@@ -24,19 +24,24 @@ Cloud Sync is on by default once you're signed in to Stremio; you can turn it of
 - **Viewer profiles & ownership:** profile names, colors, avatars, kids/age limits, salted PBKDF2 parental PIN hash (optional), library ownership (`libraryOwners`), hidden titles (`hidden:<profile>`), stats-hidden titles (`statsHidden:<profile>`), kids allowlist (`kidsAllow`), Continue Watching dismissals (`cwDismissed:<profile>`), Home layouts (`homeLayout:<profile>`), library categories (`libraryCategories:<profile>`), and per-profile progress (`progress:<profile>`).
 - **Non-secret shared settings:** UI, Home, playback, and skipping preferences (`settings`).
 - **Recommendations & stats:** custom moods (`veraMoods:<profile>`), For You caches (`forYou:<profile>`), watch-history marks (`watchMarks:<profile>_<device>`), per-device watch stats (`statsShare:<profile>_<device>`), and recommendation signals (`forYouSignals:<profile>_<device>`).
+- **When each of these changed:** the time of the change on your device and the time the server received it.
 - **Activity timestamp:** a throttled `account_activity.last_seen` timestamp (updated at most once every 24 hours on sync reads or writes) used solely for idle-account cleanup.
 
 ### API keys (`tmdbKey`, `mdblistKey`, `tvdbKey`, `veraOpenRouterKey`)
 
 - **API keys stay local to your device by default.** Vera skips syncing API keys until you explicitly turn on **Encrypted API-key sync** (on the phone: Settings → AI & API keys → Encrypted API-key sync).
 - When Encrypted API-key sync is enabled, API keys are encrypted client-side with AES-GCM using a 256-bit recovery key stored only on your devices. The sync server never receives the recovery key.
+- If you lose the recovery key you can start over with a new one. That replaces every encrypted key stored for your account; keys that were not on the device you start over from (or on another device that joins with the new key) have to be typed again.
 - `vera-sync-public` enforces `REQUIRE_ENCRYPTED_KEYS = "true"` and rejects any unencrypted API key upload.
 
 ## 3. Share Your Setup (`/share`)
 
 When you use **Share your setup**:
 
-- The sync server stores your shared addon list (`transportUrl` and manifest), optional Home layout, and optional non-secret settings (`share_offers`), one-time 6-character codes (`share_codes`, valid 15 minutes), and active or pending-cleanup link records (`share_links`) so addons can be removed if you stop sharing.
+- The sync server stores the name you share under, your shared addon list (`transportUrl` and manifest), optional Home layout, and optional non-secret settings (`share_offers`), and one-time 6-character codes with the account that made and the account that used each one (`share_codes`, valid 15 minutes).
+- For each person linked to a setup it stores a link record (`share_links`): both Stremio account ids, the member's profile name, the member's email address with everything before the `@` hidden except its first letter (for example `a••••@example.com`), what they agreed to receive, when they joined, last updated and stopped, and the addresses of the addons they added, so those can be removed when sharing stops. The person who shares sees the name and the masked email.
+- It also keeps the member's chosen Home profile and, until their first copy succeeds, the exact setup they accepted (`share_copy`); how many wrong codes an account typed in an hour (`share_tries`); and a short-lived lock while a device changes the addon list (`share_addon_locks`).
+- Where API-key sharing is on, it also stores which links include keys (`share_key_grants`) and fingerprints (SHA-256) of the keys a member received (`share_key_history`, the last 20 or so per link), so a shared key isn't passed on as the member's own. The fingerprints can't be turned back into the keys.
 - **Important warning about addon URLs:** Stremio addon URLs often contain embedded debrid tokens or personal configuration keys inside the URL itself. Only share your setup with people you trust, or self-host your own sync server.
 - `vera-sync-public` sets `ALLOW_SHARE_CREDENTIALS = "false"`, disabling separate API-key credential sharing while keeping addon-only setup sharing available. On self-hosted instances where `ALLOW_SHARE_CREDENTIALS = "true"`, shared TMDB/MDBList/TVDB keys are stored in the sync server's D1 database and delivered to linked member devices in plaintext so those devices can call the provider directly; owners who stop sharing should rotate any shared key to fully revoke access. OpenRouter keys are never shared.
 - A member's initial consent (one-time copy vs. ongoing updates, Home rows, settings) is enforced server-side: an owner cannot promote a one-time copy to ongoing updates without a new code, and members can leave/disconnect a shared setup at any time.
@@ -49,8 +54,13 @@ When you use **Share your setup**:
 
 ## 5. Retention & Idle-Account Cleanup
 
-- **Sync data:** an hourly cron checks `account_activity.last_seen` and prunes stored `entries` for accounts with no sync activity for **120 days** (configurable between 90 and 180 days on self-hosted instances). Pending `share_links` cleanup records are preserved until member devices complete addon removal.
-- **Unused Share offers & expired codes:** pruned automatically by the hourly cron.
+- **Sync data:** an hourly cron checks `account_activity.last_seen` and prunes everything listed under "Exact data stored per Stremio account" (`entries`) for accounts with no sync activity for **120 days** (configurable between 90 and 180 days on self-hosted instances). Nothing is removed from your devices: one you open again later uploads its own copy again. This cleanup covers only that data; Share your setup records follow the times below.
+- **Until then** synced data stays as long as the account is in use. Deleting a profile clears that profile's data on the server. Turning Cloud sync off stops uploads but does not delete what is already stored; it goes with the idle cleanup above.
+- **Shared setups:** kept as long as someone is linked to them, however long ago you last used Vera. With no link and no open code, the shared setup is removed 15 minutes after its last change; if you chose whether to share API keys, that yes/no choice stays.
+- **Codes:** removed one day after they expire. **Wrong-code counts:** removed after about 2 to 3 hours.
+- **Links:** kept while active. A stopped link is removed 60 days after it stopped, or 365 days if the member still has addons from it to remove.
+- **Accepted setup copy:** its contents are removed after the first successful copy or 30 days after joining, and the rest with the link.
+- **Key fingerprints:** removed 180 days after the key was last seen.
 - **Problem logs (when enabled on self-hosted servers):** pruned after 30 days.
 
 ## 6. Third-Party Services & Optional Features

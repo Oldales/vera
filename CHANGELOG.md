@@ -6,12 +6,74 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Screens fade with *Remove animations* on (Android phone and tablet):** switching tabs, opening a screen or a Settings
+  section, and Back used to jump. They now fade into each other in 0.12 s, with nothing moving, and Settings no longer
+  shows two pages on top of each other for a moment (`VeraCalmFade.kt`, `CalmFadeSpec.lean`). Needs Android 10 or later;
+  with the phone on its side, going between a tab and another screen still jumps.
+- **Player controls keep the app's timings (Android phone and tablet):** the controls, cards, spinner and menu ticks took
+  their own times to come and go; they now use the app's, 50 ms apart at most.
+- **Posters open into their title page (Android phone and tablet):** the poster you tap grows into the title page, and
+  Back shrinks the page into the same poster. Swipe down from the top of a title page to leave it: the page follows your
+  finger, and can be caught and pushed back while it's leaving. Android's back swipe moves the page the same way. Works
+  from Home, Search, Library, Stats and More Like This. With *Remove animations* on it only fades, and with the phone on
+  its side pages open as before (`TitleFlight.kt`, `VeraTitlePage.kt`, `TitleFlightSpec.lean`). Home's Series, Films and
+  Browse chips no longer flash when you come back to a scrolled Home.
+- **A profile with a PIN asks for it again (Android phone and tablet):** When Android closed Vera in the background, it
+  could come back inside a profile with a PIN without asking for it. It now shows **Who's watching?** first. A profile
+  without a PIN still comes back where you left it (`ViewerSafetySpec.lean`).
+- **Home's billboard rests when you can't see it (Android phone and tablet):** With Vera in the background on Home, the
+  big card at the top went on turning, and with **Don't rotate** on it still woke every 5 seconds to look at the
+  setting. It now turns only while Home is on screen, has no timer when there is nothing to turn to, and follows a
+  change to **Billboard rotation** at once (`BillboardTurnSpec.lean`).
+- **Problem log (nothing changes in the apps):** a title Vera's catalog doesn't have no longer counts as a failed
+  request.
+- **Sound when casting, for every file (Android phone and tablet):** A video whose sound the TV may not play (Dolby, DTS,
+  TrueHD) is now cast through the phone, which leaves the picture as it is and turns the sound into stereo AAC on the way
+  (`CastRelay.kt`, `CastRelaySpec.lean`). It starts, skips and subtitles as before. The phone has to stay on the same
+  Wi-Fi, and says it's busy in a notification. A video that can't be served like this, or that the TV can't get from the
+  phone, is cast straight from its link as before (`CastLoadSpec.lean`), and Vera says its sound may not play.
+- **Playing the next episode keeps your place (Android phone and tablet), and the first press on Play works (TV):**
+  Stremio's page changes pages a moment late, and could put the title page back over a player that had just opened. The
+  next episode's place was then never saved, so the title went back to the start of the one before; on TV the first press
+  on Play could do nothing, and Back had to be pressed several times after watching. A page change that comes too late is
+  now dropped (`vera/bridge/page-history.js`, `PageHistorySpec.lean`).
+- **Lumi feels alive on the loading screens (Android phone and tablet):** in Lumi flare, Lumi leans into the coming
+  light, holds its breath and starts at the burst, the light falls on its body, and the star lands with weight and
+  bounces once. On all three Lumi screens the body is soft under your finger: press it, pull it, or hold still to pet it
+  (quick strokes make it giggle). The star sways, and a tap throws it for a spin. After a long wait Lumi yawns and nods
+  off until you touch it (not in Lumi spiral, whose star never stops). When the video is ready Lumi ducks out of the way
+  in the same 180 ms the screen always took to fade (`LumiTouch.kt`, `LumiStagePlay.kt`, `LumiTouchSpec.lean`).
+- **Lumi moves less in one block (Android phone and tablet):** on the loading screens the star's landing travels through
+  Lumi from the tuft to the cheeks, and in Lumi and Lumi spiral it no longer lands like a feather. The tuft trails and
+  settles, the eyes move before the face, and Lumi always breathes a little. In Lumi spiral the star's loops change
+  direction and size (`LumiLife.kt`, `LumiLifeSpec.lean`).
+- **Little Lumi has more to do (Android phone and tablet):** on Home and empty pages it looks around for a reason, never
+  the same way twice in a row. While something loads it keeps its star up, and when something went wrong it sighs. It gives
+  as soon as your finger lands, and its tuft and star follow a moment later (`LumiMarkLife.kt`, `LumiMarkSpec.lean`).
+  A second tap in the middle of a hop no longer makes it snap to another shape.
+- **Vera's launch animation is shorter (Android phone and tablet):** 1.9 seconds instead of 2.3. Lumi's hop keeps its time,
+  only the star's flight is quicker, and Lumi follows it with its eyes first.
+- **Lumi spiral:** playing it again no longer whirls the star through Lumi's face.
 - **Lumi's angry and sad faces follow the character guide (Android phone and tablet):** poke Lumi on a loading
   screen and the lids now cut across the eyes, with the guide's small mouths, instead of the first set's eyebrow
   lines, and no tears. All three Lumi loading screens share them, and they ease in and out on the guide's times
   (`LumiMoodFace.kt`, `LumiMoodSpec.lean`).
+- **Lumi's happy face and blink follow the character guide too (Android phone and tablet):** on the loading screens the
+  happy eyes now ease shut and open instead of snapping, each mood turns straight into the next, and blinks close fast
+  and open slower. The hearts, anger mark, steam and gloom lines are gone: the face says it alone.
+  Touching Lumi during the Peek or Flare entrance no longer shifts the whole face in one frame.
+- **Triple-tap cheer:** Lumi comes down from it upright, without the tilt that could follow straight after.
+- **The first title page opens sooner (Android phone and tablet):** the first title opened from a poster or Search after
+  starting Vera waited for Google Cast to start. Cast now starts once the page is up, mostly in the background, and its
+  button fades in when it's ready: about 0.17 s from tap to page instead of 0.35 s on the test emulator
+  (`CastStartSpec.lean`). Titles opened after that were already quick, and stay so.
 - **Development (nothing changes in the apps):** `tools/phone-check.py` checks many titles on the phone emulator in one
   app start, Kotlin gets 4 GB when building, and the security tests run on Windows.
+- **Native TV app, step 1 (Vera TV Beta only):** The TV's own start, **Sign in** and **Who's watching?** screens, with
+  the top bar, the avatar menu, dialogs and messages every later screen uses. Sign in by pointing a phone's camera at a
+  code, or type an email and password with the remote or a keyboard. PINs are typed on the TV; adding and editing
+  profiles is done on a phone. The selection ring is Vera's own (`TvNavSpec.lean`), so it can't be lost when something on
+  the screen changes. Home, Search, Discover and Library are still empty pages. Released TV apps are unchanged.
 
 ## 2.38.629
 

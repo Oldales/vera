@@ -28,6 +28,8 @@ import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import com.notdxbi.dxbi.tv.phone.ui.veraUniqueKeys
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -369,6 +371,13 @@ internal fun SearchGrid(
     header: LazyGridScope.() -> Unit = {},
 ) {
     val mappedRows = remember(rows) { rows.map { it to Title.from(it) } }
+    val rowKeys = remember(mappedRows) {
+        veraUniqueKeys(mappedRows) { (o, _) ->
+            val t = o.optString("type")
+            val i = o.optString("id")
+            if (t.isBlank() || i.isBlank()) "" else "row:$t:$i"
+        }
+    }
     val today = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
     VeraHoldScrolls(grid, topPx = { VeraSearchHeader.bottom }) {
         LazyVerticalGrid(
@@ -380,7 +389,7 @@ internal fun SearchGrid(
             verticalArrangement = Arrangement.spacedBy(com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gridRowGap),
         ) {
             header()
-            items(mappedRows, key = { (o, _) -> o.optString("type") + o.optString("id") }, contentType = { "poster" }) { (o, t) ->
+            itemsIndexed(mappedRows, key = { i, _ -> rowKeys[i] }, contentType = { _, _ -> "poster" }) { _, (o, t) ->
                 val art = rememberSearchArt(t)
                 Column(Modifier.fillMaxWidth()) {
                     VeraHoldBox(
@@ -388,6 +397,7 @@ internal fun SearchGrid(
                         RoundedCornerShape(VeraRadius.Poster),
                         onOpen = { onOpen(art.preview(t)) },
                         onHold = { onHold(o) },
+                        page = t,
                     ) {
                         SearchPoster(t, art)
                         if (t.watched) {
@@ -420,7 +430,7 @@ internal fun SearchGrid(
                 }
             }
             if (!loading && more) {
-                item(span = { GridItemSpan(3) }, contentType = "more") {
+                item(span = { GridItemSpan(maxLineSpan) }, contentType = "more") {
                     TextButton(modifier = Modifier.veraPress(0.95f), onClick = onMore) { Text("Load more") }
                 }
             }

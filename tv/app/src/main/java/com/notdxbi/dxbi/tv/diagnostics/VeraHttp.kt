@@ -416,7 +416,7 @@ object VeraHttp {
             // (the phone's own copy isn't a request; a canceled caller's thread is interrupted: not a failed one)
             if (address != null && !why.canceled && (got?.fromCache != true || got.stale) && (got != null || !Thread.currentThread().isInterrupted)) {
                 val kind = VeraOpTimes.kindOf(address.host, address.pathSegments)
-                val failed = got == null || got.stale || got.code >= 400
+                val failed = got == null || got.stale || (got.code >= 400 && !VeraOpTimes.catalogMiss(address.host, address.pathSegments, got.code))
                 val ms = (System.nanoTime() - since) / 1_000_000
                 // (REV 122: one that took 10 s or more has its own entry, as a call has)
                 if (ms >= 10_000) VeraOpTimes.note(if (failed) "failed" else "waiting", kind, ms)

@@ -689,11 +689,13 @@ describe("Settings follow the account (patch section 17)", { skip }, () => {
 
   test("a key a device already has isn't wiped by the defaults another device sent first", () => accounts(async (service, db, log) => {
     const vaultKeys = { u1: "A".repeat(43) };
-    // the TV, with nothing set, is first on the sync service: its defaults go up (counting for nothing)
+    // the TV, with nothing set, is first on the sync service: its defaults go up (counting for nothing), but no API key
     const tv = device("tv", { inTv: true, vaultKeys }, service, log);
     tv.sharedSettings.start();
     await settle([tv], 2);
-    assert.equal(JSON.parse(db.dump().find((r) => r.k === "settings").v).tmdbKey.at, 0);
+    const first = JSON.parse(db.dump().find((r) => r.k === "settings").v);
+    assert.equal(first.forYou.at, 0);
+    assert.ok(!("tmdbKey" in first), "a key never typed isn't sealed and sent");
 
     // the computer hears from the service before its own settings have loaded, then loads its key
     const pc = device("pc", { settings: { tmdbKey: "PC-KEY" }, vaultKeys }, service, log);

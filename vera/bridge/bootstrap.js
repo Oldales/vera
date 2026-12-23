@@ -5,6 +5,7 @@
 import { BRIDGE_VERSION } from "./contract.js";
 import { createCoreHub } from "./core-hub.js";
 import { createHostAdapter } from "./host.js";
+import { keepNewestPage, markEpisodePages } from "./page-history.js";
 import { createPlaybackHandoff } from "./playback.js";
 import { createPluginHost } from "./plugin-loader.js";
 
@@ -54,6 +55,10 @@ export function bootBridgeRuntime({
     native.veraProblemsQueued(account, queued);
   };
   window.__veraProblemAccount = (account) => native.veraProblemAccount(account);
+
+  // (before the wrap below, so the page it tells is the entry as Stremio's router reads it)
+  keepNewestPage(document, window.location);
+  markEpisodePages(window);
 
   // Stremio's router changes the address with pushState, which fires no event: dx.bi listens for hashchange
   if (window.history) {

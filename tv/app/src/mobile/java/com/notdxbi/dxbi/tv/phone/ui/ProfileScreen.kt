@@ -379,6 +379,14 @@ internal fun veraPasswordResetUrl(email: String): String? {
 
 internal const val RESET_NEEDS_EMAIL = "Type your email above first, then tap Forgot password? again."
 
+/** Launches an external web link; returns [noBrowserMessage] if no browser activity can handle it. */
+internal fun veraOpenWebLink(noBrowserMessage: String, launch: () -> Unit): String? = try {
+    launch()
+    null
+} catch (_: android.content.ActivityNotFoundException) {
+    noBrowserMessage
+}
+
 internal const val SIGN_IN_AGAIN = "Vera now runs its own copy of Stremio's web app, so please sign in once more. " +
     "Your library, progress and addons come back with your account."
 
@@ -440,11 +448,8 @@ fun SignInScreen(stremio: Stremio) {
             modifier = Modifier.veraPress(0.95f).align(Alignment.End),
             onClick = {
                 val url = veraPasswordResetUrl(email)
-                problem = if (url == null) RESET_NEEDS_EMAIL else try {
+                problem = if (url == null) RESET_NEEDS_EMAIL else veraOpenWebLink("No browser found to open Stremio's reset page.") {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    null
-                } catch (_: android.content.ActivityNotFoundException) {
-                    "No browser found to open Stremio's reset page."
                 }
             },
         ) {
@@ -472,7 +477,14 @@ fun SignInScreen(stremio: Stremio) {
             else Text("Sign In", style = MaterialTheme.typography.labelLarge)
         }
         Spacer(Modifier.height(VeraSpace.lg))
-        TextButton(modifier = Modifier.veraPress(0.95f), onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.stremio.com/register"))) }) {
+        TextButton(
+            modifier = Modifier.veraPress(0.95f),
+            onClick = {
+                problem = veraOpenWebLink("No browser found to open Stremio's sign-up page.") {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.stremio.com/register")))
+                }
+            },
+        ) {
             Text("No account yet? Create a free Stremio account", color = Dx.Muted)
         }
         TextButton(modifier = Modifier.veraPress(0.95f, enabled = !busy), enabled = !busy, onClick = {

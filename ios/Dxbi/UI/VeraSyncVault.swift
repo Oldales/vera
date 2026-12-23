@@ -7,6 +7,7 @@ struct VeraSyncVaultView: View {
     @State private var account = ""
     @State private var problem = ""
     @State private var busy = false
+    @State private var confirmStartOver = false
 
     var body: some View {
         Form {
@@ -38,6 +39,28 @@ struct VeraSyncVaultView: View {
                     }
                 }
                 .disabled(key.isEmpty)
+            }
+            .disabled(busy)
+            Section {
+                Button("Lost the key? Start over", role: .destructive) { confirmStartOver = true }
+                    .confirmationDialog("Start over with a new recovery key?", isPresented: $confirmStartOver, titleVisibility: .visible) {
+                        Button("Start over", role: .destructive) {
+                            busy = true
+                            problem = ""
+                            Task {
+                                let result = await stremio.veraSyncVault("startOver", "", account)
+                                busy = false
+                                if result?.bool("saved") == true {
+                                    key = result?.string("key") ?? ""
+                                    problem = "New recovery key in use. Save a copy of it, then enter it on your other devices."
+                                } else {
+                                    problem = result?.string("error") ?? "Sync did not answer. Try again."
+                                }
+                            }
+                        }
+                    } message: {
+                        Text("The old key stops working on every device. API keys saved on this device are kept; any others have to be typed again.")
+                    }
             }
             .disabled(busy)
         }

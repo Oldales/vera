@@ -5,18 +5,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
 import android.view.View
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -36,12 +32,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -397,9 +391,10 @@ fun VeraLumiFlareStage(
     modifier: Modifier = Modifier,
     appearance: LumiAppearance = VeraLook.lumiAppearance.value,
     consumeDrag: Boolean = false,
+    exit: LumiExit = LumiStays,
 ) {
     val frameTick = remember { mutableLongStateOf(0L) }
-    val domeHitBounds = remember { FloatArray(4) }
+    val hit = remember { LumiHit() }
     val hostView = LocalView.current
 
     // Vote for native 120Hz (high refresh rate) on LTPO displays while the flare animation is visible,
@@ -438,74 +433,8 @@ fun VeraLumiFlareStage(
         }
     }
 
-    LaunchedEffect(calm, physics) {
-        if (calm) {
-            physics.resetToCalm()
-            frameTick.longValue = frameTick.longValue + 1L
-            return@LaunchedEffect
-        }
-        while (true) {
-            withFrameNanos { nowNs ->
-                if (physics.advanceTo(nowNs)) {
-                    frameTick.longValue = nowNs
-                }
-            }
-        }
-    }
-
-    val touchMod = if (calm) {
-        Modifier
-    } else {
-        Modifier.pointerInput(physics, consumeDrag) {
-            val slop = viewConfiguration.touchSlop
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val cx = domeHitBounds[0]
-                val topY = domeHitBounds[1]
-                val rx = domeHitBounds[2].coerceAtLeast(1f)
-                val ry = domeHitBounds[3].coerceAtLeast(1f)
-                val downPos = down.position
-                var moved = false
-
-                fun updatePointer(p: Offset) {
-                    val nx = ((p.x - cx) / (size.width * 0.46f).coerceAtLeast(1f)).coerceIn(-1f, 1f)
-                    val ny = ((p.y - (topY + ry * 0.45f)) / (size.height * 0.42f).coerceAtLeast(1f)).coerceIn(-1f, 0.7f)
-                    physics.pointerActive = true
-                    physics.pointerX = nx
-                    physics.pointerY = ny
-                }
-
-                try {
-                    updatePointer(downPos)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        if (hypot(change.position.x - downPos.x, change.position.y - downPos.y) > slop) {
-                            moved = true
-                        }
-                        if (consumeDrag) change.consume()
-                        updatePointer(change.position)
-                    }
-                } finally {
-                    physics.pointerActive = false
-                }
-
-                if (!moved) {
-                    val dx = (downPos.x - cx) / (rx * 1.06f)
-                    val dy = (downPos.y - (topY + ry * 0.62f)) / (ry * 0.85f)
-                    val insideDome = downPos.y >= topY - ry * 0.06f && (dx * dx + dy * dy) <= 1.05f
-                    val isLandscape = size.width > size.height
-                    val replayTopLimit = size.height * if (isLandscape) 0.34f else 0.25f
-                    if (insideDome) {
-                        physics.pokeDome()
-                    } else if (downPos.y < topY && downPos.y > replayTopLimit && abs(downPos.x - cx) <= size.width * 0.36f) {
-                        physics.replayIntro()
-                    }
-                }
-            }
-        }
-    }
+    LumiStageFrames(physics, calm, frameTick)
+    val touchMod = if (calm) Modifier else Modifier.lumiTouch(physics, hit, consumeDrag)
 
     Box(modifier.fillMaxSize().clearAndSetSemantics {}.then(touchMod)) {
         // Layer A: Reuse the exact 3 GPU-cached tungsten projector beam layers (Normal, Irritated, Sad)
@@ -514,7 +443,7 @@ fun VeraLumiFlareStage(
             frameTick = frameTick,
             flame = appearance.flame,
             alphaProvider = {
-                val base = LumiFlarePose.BEAM * computeStageBeamAlpha(physics, apertureIntensity, calm)
+                val base = LumiFlarePose.BEAM * computeStageBeamAlpha(physics, apertureIntensity, calm) * curtainFade(exit.now())
                 base * if (calm) 1f else physics.normalBeamW
             },
         )
@@ -522,14 +451,14 @@ fun VeraLumiFlareStage(
             variant = LumiStageReaction.Irritated,
             frameTick = frameTick,
             alphaProvider = {
-                if (calm) 0f else LumiFlarePose.BEAM * computeStageBeamAlpha(physics, apertureIntensity, false) * physics.irritatedBeamW
+                if (calm) 0f else LumiFlarePose.BEAM * computeStageBeamAlpha(physics, apertureIntensity, false) * physics.irritatedBeamW * curtainFade(exit.now())
             },
         )
         StageBeamLayer(
             variant = LumiStageReaction.Sad,
             frameTick = frameTick,
             alphaProvider = {
-                if (calm) 0f else LumiFlarePose.BEAM * computeStageBeamAlpha(physics, apertureIntensity, false) * physics.sadBeamW
+                if (calm) 0f else LumiFlarePose.BEAM * computeStageBeamAlpha(physics, apertureIntensity, false) * physics.sadBeamW * curtainFade(exit.now())
             },
         )
 
@@ -562,10 +491,14 @@ fun VeraLumiFlareStage(
                         fun mapX(dx: Float): Float = cx + (dx - 195f) * s
                         fun mapY(dy: Float): Float = apexY + (dy - 267.55f) * s
 
-                        domeHitBounds[0] = cx
-                        domeHitBounds[1] = baseY - domeH
-                        domeHitBounds[2] = domeW * 0.5f
-                        domeHitBounds[3] = domeH
+                        hit.x = cx
+                        hit.top = baseY - domeH
+                        hit.rx = domeW * 0.5f
+                        hit.ry = domeH
+                        hit.unit = art.unit
+                        hit.replayTop = h * if (isLandscape) 0.34f else 0.25f
+                        hit.replayReach = w * 0.36f
+                        val bodyLight = LumiBodyLight(flamePreset)
 
                     // 6 settled wavy side rays (rippling softly outward like warm light waves)
                     val rTop = 118f * u
@@ -735,8 +668,6 @@ fun VeraLumiFlareStage(
 
                     val rayStrokeW = (1.7f * s).coerceAtLeast(1.3f)
                     val rayStroke = Stroke(width = rayStrokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val angerStrokeW = (4.2f * u).coerceAtLeast(1.6f)
-                    val gloomStrokeW = (4.4f * u).coerceAtLeast(1.7f)
                     val dustBaseX = floatArrayOf(-0.26f, 0.24f, -0.10f, 0.14f, -0.20f, 0.28f)
                     val dustPhase = floatArrayOf(0.08f, 0.42f, 0.74f, 0.19f, 0.56f, 0.89f)
                     val pivot = Offset(cx, baseY)
@@ -755,10 +686,28 @@ fun VeraLumiFlareStage(
                         val replayKeep = 1f - dipProgress
                         val beamAlpha = LumiFlarePose.BEAM * computeStageBeamAlpha(physics, apertureIntensity, calm)
                         pose.sample(t, headwear.coversWick, dipProgress, calm)
-                        val introOffsetY = pose.dy * art.unit
-                        val totalSX = (pose.sx * (1f + physics.pokeSX)).coerceIn(0.80f, 1.24f)
-                        val totalSY = (pose.sy * (1f + physics.pokeSY)).coerceIn(0.78f, 1.24f)
+                        if (!calm) {
+                            // Shallow while the entrance is on, then a breath you can see.
+                            val deep = physics.depth * lerpF(0.55f, 1f, smoothstep((t - 3.4f) / 1.2f))
+                            pose.breathe(physics.empty() * deep, physics.airOfFace * deep)
+                        }
+                        val exitNow = exit.now()
+                        val fade = curtainFade(exitNow)
+                        val leaving = exitNow * LumiGoodbye.MS
+                        val pop = LumiGoodbye.pop(leaving)
+                        val seat = if (t >= LumiFlarePose.LAND) 1f else 0f
+                        // Down past the bottom edge, star and all.
+                        val introOffsetY = (pose.dy + LumiGoodbye.duck(leaving) * 160f) * art.unit
+                        val totalSX = (pose.sx * physics.playSX * (1f - 0.040f * pop)).coerceIn(0.80f, 1.24f)
+                        val totalSY = (pose.sy * physics.playSY * (1f + 0.075f * pop)).coerceIn(0.74f, 1.26f)
                         val liveCrownTopY = baseY + introOffsetY - domeH * totalSY
+
+                        // While the curtain leaves, everything but Lumi fades together.
+                        val stageLayer = if (exitNow > 0f) {
+                            drawContext.canvas.nativeCanvas.saveLayerAlpha(0f, 0f, w, h, (255f * fade).toInt())
+                        } else {
+                            -1
+                        }
 
                         val confettiCenterDesignY = sampleKeys(f, KEYS_CONFETTI_Y, smooth = true)
                         val confettiCenterY = mapY(confettiCenterDesignY)
@@ -1043,98 +992,96 @@ fun VeraLumiFlareStage(
                             }
                         }
 
-                        // ─── LAYER 4: LUMI CHARACTER RIG (Watching -> Surprised -> Cushion Squash -> Happy -> Interactive Awe) ───
-                        val react = if (calm) LumiStageReaction.Awe else physics.reaction
-                        val propReact = if (calm) LumiStageReaction.Awe else physics.propReaction
-                        val propAlpha = if (calm) 0f else smoothstep(physics.reactionBlend)
-                        val useInteractiveMood = !calm && (t >= LumiStagePhysics.FLARE_INTRO_DURATION_S || react != LumiStageReaction.Awe)
+                        if (stageLayer != -1) drawContext.canvas.nativeCanvas.restoreToCount(stageLayer)
 
+                        // ─── LAYER 4: LUMI CHARACTER RIG (Watching -> Surprised -> Cushion Squash -> Happy -> Interactive Awe) ───
                         val shakePx = if (!calm && physics.shakeTimer > 0f) {
                             sin(physics.clock * 58f) * (6.5f * u) * (physics.shakeTimer / 0.42f).coerceIn(0f, 1f)
                         } else 0f
-                        val leanXPx = if (calm) 0f else (physics.leanX * 12f * u) + shakePx
-                        val rotDeg = (if (calm) 0f else (physics.leanRot * 2.8f) + pose.tilt + physics.moodTiltDeg).coerceIn(-8f, 8f)
+                        val leanXPx = if (calm) 0f else (physics.leanX * 12f * u) + shakePx + physics.playX * art.unit
+                        val rotDeg = if (calm) 0f else {
+                            ((physics.leanRot * 2.8f + pose.tilt + physics.moodTiltDeg).coerceIn(-8f, 8f) + physics.playLean)
+                                .coerceIn(-14f, 14f)
+                        }
 
-                        domeHitBounds[0] = cx + leanXPx
-                        domeHitBounds[1] = liveCrownTopY
-                        domeHitBounds[2] = domeW * 0.5f * totalSX
-                        domeHitBounds[3] = domeH * totalSY
+                        hit.x = cx + leanXPx
+                        hit.top = liveCrownTopY
+                        hit.rx = domeW * 0.5f * totalSX
+                        hit.ry = domeH * totalSY
+
+                        if (!headwear.coversWick) {
+                            pose.wickDy += physics.playWick
+                            if (!calm) {
+                                val turn = rotDeg / RAD_TO_DEG
+                                physics.tuft.follow(
+                                    physics.clock, leanXPx / art.unit + 81f * totalSY * sin(turn),
+                                    introOffsetY / art.unit - 81f * totalSY * cos(turn), 1f,
+                                )
+                                pose.trail(physics.tuft)
+                            }
+                        }
+                        pose.puff += 0.29f * physics.petting.stroke
+                        val starShown = t > LumiFlarePose.REVEAL && replayKeep > 0f
+                        if (starShown) {
+                            pose.placeStar(
+                                t, cx, apexY, s, art.unit, headwear.liftAt(totalSY),
+                                cx + leanXPx, baseY + introOffsetY, totalSX, totalSY, rotDeg, physics.star,
+                            )
+                        }
+                        hit.starX = pose.starX
+                        hit.starY = pose.starY
+                        hit.starR = if (!calm && physics.starThere) physics.star.reach * art.unit else 0f
+                        bodyLight.top = pose.litTop
+                        bodyLight.all = pose.litAll
+                        bodyLight.near = pose.litNear
+                        if (pose.litNear > 0f) {
+                            bodyLight.place((pose.starX - cx - leanXPx) / art.unit, (pose.starY - baseY - introOffsetY) / art.unit)
+                        }
 
                         translate(left = leanXPx, top = introOffsetY) {
                             rotate(degrees = rotDeg, pivot = pivot) {
                                 scale(scaleX = totalSX, scaleY = totalSY, pivot = pivot) {
 
                                     // Ease into live gaze without changing the scripted catch.
-                                    val live = when {
-                                        calm -> 0f
-                                        react != LumiStageReaction.Awe || physics.pointerActive -> 1f
-                                        else -> smoothstep((t - 3.84f) / 0.89f)
-                                    }
-                                    val faceDx = physics.faceX * 14f * u * live
-                                    val faceDy = lerpF((5f * LumiFlarePose.gaze(t) + pose.faceY) * art.unit,
+                                    val live = if (calm) 0f else physics.live(smoothstep((t - 3.84f) / 0.89f))
+                                    val faceDx = (physics.faceX * 14f * u + physics.playFaceX * art.unit) * live
+                                    val faceDy = lerpF(5f * LumiFlarePose.gaze(t) * art.unit,
                                         (physics.faceY * 12.5f * (1f - physics.mood.sad.lift) - 3.5f * physics.mood.height) * u +
-                                            physics.mood.drop * art.unit, live)
+                                            physics.mood.drop * art.unit, live) + (pose.faceY + physics.playFaceY) * art.unit
 
-                                    art.drawFlareBody(drawContext.canvas.nativeCanvas, pose, calm, faceDy / art.unit, totalSX, totalSY)
+                                    art.drawFlareBody(
+                                        drawContext.canvas.nativeCanvas, pose, calm, faceDy / art.unit, totalSX, totalSY, bodyLight,
+                                    )
                                     translate(left = faceDx, top = appearance.faceOffsetY(faceDy, art.unit)) {
-                                        if (!useInteractiveMood) {
-                                            art.drawFlareFace(drawContext.canvas.nativeCanvas, pose)
-                                        } else {
-                                            art.drawFace(
-                                                drawContext.canvas.nativeCanvas, physics.blinkClose, react == LumiStageReaction.Happy,
-                                                mood = physics.mood,
-                                            )
-                                        }
+                                        art.drawStageFace(
+                                            drawContext.canvas.nativeCanvas, if (calm) null else physics,
+                                            pose.cheeks, pose.lids, pose.joy, pose.wonder, blink = physics.blinkClose,
+                                            startled = pose.startled, bye = LumiGoodbye.joy(leaving),
+                                            eyeDx = if (calm) 0f else physics.eyeDx(live),
+                                            eyeDy = if (calm) 0f else physics.eyeDy(live, LumiFlarePose.lead(t)),
+                                        )
                                         if (appearance.hasGlasses) {
                                             art.drawGlasses(drawContext.canvas.nativeCanvas)
-                                        }
-                                    }
-
-                                    // Settled interactive cartoon props (Happy hearts, Irritated steam/anger mark, Sad gloom lines)
-                                    if (useInteractiveMood && propReact != LumiStageReaction.Awe && propAlpha > 0.02f) {
-                                        val re = physics.reactionElapsed
-                                        when (propReact) {
-                                            LumiStageReaction.Happy -> {
-                                                drawFloatingHeart(scratchPath, cx - 72f * u, crownY - 16f * u, re, 0f, u, VeraTokens.LumiAngerCoral, propAlpha)
-                                                drawFloatingHeart(scratchPath, cx + 68f * u, crownY - 24f * u, re, 0.45f, u, VeraTokens.LumiBeamCore, propAlpha)
-                                            }
-                                            LumiStageReaction.Irritated -> {
-                                                val pulse = 0.88f + 0.16f * sin(physics.clock * 14f)
-                                                drawAngerMark(cx + 106f * u, crownY - 22f * u, 12.5f * u * pulse, angerStrokeW, VeraTokens.LumiAngerCoral.copy(alpha = propAlpha))
-                                                drawSteamCloud(scratchPath, cx - 90f * u, crownY - 20f * u, re, 0f, -1f, u, VeraTokens.LumiSteam, propAlpha)
-                                                drawSteamCloud(scratchPath, cx + 82f * u, crownY - 38f * u, re, 0.38f, 1f, u, VeraTokens.LumiSteam, propAlpha)
-                                            }
-                                            LumiStageReaction.Sad -> {
-                                                val drop = (re % 1.4f) / 1.4f
-                                                val gloomAlpha = (0.76f * sin(drop * PI.toFloat()).coerceAtLeast(0.28f)) * propAlpha
-                                                val gx = cx + 96f * u
-                                                val gy = crownY - 46f * u + drop * 18f * u
-                                                for (i in 0 until 3) {
-                                                    val lx = gx + i * 11f * u
-                                                    val len = (32f - i * 4f) * u
-                                                    drawLine(VeraTokens.LumiGloomBlue.copy(alpha = gloomAlpha), Offset(lx, gy), Offset(lx, gy + len), strokeWidth = gloomStrokeW, cap = StrokeCap.Round)
-                                                }
-                                            }
-                                            LumiStageReaction.Awe -> Unit
                                         }
                                     }
                                 }
                             }
                         }
 
-                        if (t > LumiFlarePose.REVEAL && replayKeep > 0f) {
-                            pose.placeStar(
-                                t, cx, apexY, s, art.unit, headwear.liftAt(totalSY),
-                                cx + leanXPx, baseY + introOffsetY, totalSX, totalSY, rotDeg,
-                            )
-                            translate(pose.starX, pose.starY) {
+                        if (starShown) {
+                            // A star still on its way in fades with the screen instead of ducking with Lumi.
+                            if (leaving <= 0f) physics.starStays = seat
+                            val starAlpha = replayKeep * lerpF(fade, 1f, physics.starStays)
+                            // A star in the air has further to fall, and is home as Lumi goes.
+                            val fall = LumiGoodbye.duck(leaving) * physics.star.lift * art.unit
+                            translate(pose.starX, pose.starY + fall) {
                                 if (pose.flash > 0f) {
-                                    drawCircle(revealGlow, 106f * s, Offset.Zero, 0.34f * pose.flash * replayKeep)
+                                    drawCircle(revealGlow, 106f * s, Offset.Zero, 0.34f * pose.flash * starAlpha)
                                 }
                                 rotate(pose.angle, Offset.Zero) {
                                     scale(pose.radius / pose.stretch, pose.radius * pose.stretch, Offset.Zero) {
                                         val tint = lerp(starStart, starEnd, pose.warmth)
-                                        art.drawStarShape(drawContext.canvas.nativeCanvas, tint.toArgb(), replayKeep)
+                                        art.drawStarShape(drawContext.canvas.nativeCanvas, tint.toArgb(), starAlpha)
                                     }
                                 }
                             }

@@ -33,17 +33,20 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
         const val STAR = "M-1.9 -34 Q0 -40 1.9 -34 C7 -12 11 -8 31 -2 Q37 0 31 2 C11 8 7 12 1.9 34 Q0 40 -1.9 34 C-7 12 -11 8 -31 2 Q-37 0 -31 -2 C-11 -8 -7 -12 -1.9 -34Z"
     }
 
-    private class Shape(val path: Path, val fill: Color?, val edge: Color?, val weight: Float) {
-        constructor(data: String, fill: Color?, edge: Color?, weight: Float) :
-            this(PathParser().parsePathString(data).toPath().asAndroidPath(), fill, edge, weight)
+    private class Shape(val path: Path, val fill: Color?, val edge: Color?, val weight: Float, val skin: Boolean = false) {
+        constructor(data: String, fill: Color?, edge: Color?, weight: Float, skin: Boolean = false) :
+            this(PathParser().parsePathString(data).toPath().asAndroidPath(), fill, edge, weight, skin)
     }
+
+    /** The scene's light, on the ears as on the body they belong to. */
+    var scene: LumiBodyLight? = null
 
     private fun piece(data: String, fill: Color, edge: Color?, width: Float = 0f) =
         Shape(data, fill, edge, width)
     private fun paper(data: String, fill: Color) = Shape(data, fill, null, 0f)
     /** An ear in the body colour, with the same edge as the dome. */
-    private fun skin(path: Path) = Shape(path, body.swatch, body.rim, LUMI_RIM)
-    private fun skin(data: String) = Shape(data, body.swatch, body.rim, LUMI_RIM)
+    private fun skin(path: Path) = Shape(path, body.swatch, body.rim, LUMI_RIM, skin = true)
+    private fun skin(data: String) = Shape(data, body.swatch, body.rim, LUMI_RIM, skin = true)
     private fun line(data: String, color: Color, width: Float) = Shape(data, null, color, width)
     private fun dot(x: Float, y: Float, radius: Float, color: Color) =
         Shape(Path().apply { addCircle(x, y, radius, Path.Direction.CW) }, color, null, 0f)
@@ -55,6 +58,7 @@ internal class LumiCostume(look: LumiAppearance, private val body: LumiBodyPrese
                 paint.style = Paint.Style.FILL
                 paint.color = shape.fill.toArgb()
                 drawPath(shape.path, paint)
+                if (shape.skin) scene?.draw(this, shape.path)
             }
             if (shape.edge != null) {
                 paint.style = Paint.Style.STROKE

@@ -458,6 +458,8 @@ fun VeraPreVideoCurtain(
     modifier: Modifier = Modifier,
     startStyle: String = VeraLook.startScreenStyle.value,
     stagePhysics: LumiStagePhysics? = null,
+    /** 0..1 while the player takes the curtain away: everything fades, and Lumi ducks out on its own ([LumiGoodbye]). */
+    exit: LumiExit = LumiStays,
 ) {
     val useLumi = startStyle == "lumi" || startStyle == "lumi_flare" || startStyle == "lumi_spiral"
     // Read Ken Burns scale strictly inside graphicsLayer so the screen NEVER recomposes per frame.
@@ -477,42 +479,49 @@ fun VeraPreVideoCurtain(
     Box(
         modifier
             .fillMaxSize()
-            .background(Color.Black)
             .pointerInput(Unit) { detectTapGestures { } },
         contentAlignment = Alignment.Center,
     ) {
-        // 1. Static blurred film backdrop scaled strictly in GPU graphicsLayer (never re-blurred per frame!)
-        if (!backdropUrl.isNullOrBlank() && !timedOut) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val s = kenBurnsState?.value ?: 1.02f
-                        scaleX = s
-                        scaleY = s
-                        alpha = if (Build.VERSION.SDK_INT >= 31) 0.22f else 0.14f
-                    },
-            ) {
-                AsyncImage(
-                    model = backdropUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
+        // 1. The dark ground and the film's backdrop. They fade as one while Lumi leaves over them.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = curtainFade(exit.now()) }
+                .background(Color.Black),
+        ) {
+            // Static blurred film backdrop scaled strictly in GPU graphicsLayer (never re-blurred per frame!)
+            if (!backdropUrl.isNullOrBlank() && !timedOut) {
+                Box(
+                    Modifier
                         .fillMaxSize()
-                        .then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(26.dp) else Modifier),
+                        .graphicsLayer {
+                            val s = kenBurnsState?.value ?: 1.02f
+                            scaleX = s
+                            scaleY = s
+                            alpha = if (Build.VERSION.SDK_INT >= 31) 0.22f else 0.14f
+                        },
+                ) {
+                    AsyncImage(
+                        model = backdropUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(26.dp) else Modifier),
+                    )
+                }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.72f),
+                                0.45f to Color.Black.copy(alpha = 0.58f),
+                                1f to Color.Black.copy(alpha = 0.94f),
+                            ),
+                        ),
                 )
             }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.72f),
-                            0.45f to Color.Black.copy(alpha = 0.58f),
-                            1f to Color.Black.copy(alpha = 0.94f),
-                        ),
-                    ),
-            )
         }
 
         // 2. Stage layer: Projection Darkroom aperture ("cinema"), classic Lumi ("lumi"), ember-flare Lumi ("lumi_flare")
@@ -526,6 +535,7 @@ fun VeraPreVideoCurtain(
                         physics = activePhysics,
                         apertureIntensity = apertureIntensity,
                         calm = calm,
+                        exit = exit,
                     )
                 }
                 "lumi_spiral" -> {
@@ -535,6 +545,7 @@ fun VeraPreVideoCurtain(
                         physics = activePhysics,
                         apertureIntensity = apertureIntensity,
                         calm = calm,
+                        exit = exit,
                     )
                 }
                 "lumi" -> {
@@ -544,6 +555,7 @@ fun VeraPreVideoCurtain(
                         physics = activePhysics,
                         apertureIntensity = apertureIntensity,
                         calm = calm,
+                        exit = exit,
                     )
                 }
                 else -> {
@@ -616,6 +628,7 @@ fun VeraPreVideoCurtain(
             // and keep compact 1-line layout in landscape so title/status never collide with kinetic rays even at 1.3x font scale.
             Box(
                 modifier = Modifier
+                    .graphicsLayer { alpha = curtainFade(exit.now()) }
                     .then(
                         if (useLumi) {
                             Modifier
@@ -723,6 +736,7 @@ fun VeraPreVideoCurtain(
         Box(
             Modifier
                 .align(Alignment.TopStart)
+                .graphicsLayer { alpha = curtainFade(exit.now()) }
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = VeraSpace.md, vertical = VeraSpace.sm)
                 .size(48.dp)

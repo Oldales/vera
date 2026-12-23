@@ -15,16 +15,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.PlayerActivity
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.phone.Stremio
 
 /**
  * Vera: Stremio's own skip intro and credits for any series (its Premium "skip gaps", which Stremio builds
- * from what its viewers skip), on the phone's player. Stremio's core asks for them once its player has the
+ * from what its viewers skip), on Vera's player. Stremio's core asks for them once its player has the
  * video's OpenSubtitles hash, which Stremio's apps get from their streaming server: the phone works it out
  * here from two small reads of the video (its first and last 64 KB and its size), and the plugin hands it to
  * the core (vera/profiles.js, skipGaps). What comes back fills in only the parts the episode has no times for
  * yet (TheIntroDB's and, for anime, AniSkip's come first), through the player's "skips" command.
  */
-class VeraSkipGaps(private val player: PlayerActivity, private val stream: JSONObject) {
+class VeraSkipGaps(private val player: PlayerActivity, private val stream: JSONObject, private val stremioNow: () -> Stremio?) {
     private val scope: CoroutineScope = MainScope()
     private var job: Job? = null
 
@@ -36,7 +37,7 @@ class VeraSkipGaps(private val player: PlayerActivity, private val stream: JSONO
         val videoId = stream.optString("videoId")
         // (a download played without the page has no Stremio player to ask)
         if (!url.startsWith("http") || route.isEmpty() || videoId.isEmpty() || stream.optString("offline").isNotEmpty()) return
-        val stremio = com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.stremio ?: return
+        val stremio = stremioNow() ?: return
         val headers = mutableMapOf<String, String>()
         stream.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
         job = scope.launch {

@@ -40,6 +40,16 @@ export function createSignalStore(deps = {}) {
             .forEach((k) => delete map[k]);
         }
       }
+      if (sigStore.ignoredRatings && typeof sigStore.ignoredRatings === "object") {
+        for (const [vid, map] of Object.entries(sigStore.ignoredRatings)) {
+          if (!map || typeof map !== "object") { delete sigStore.ignoredRatings[vid]; continue; }
+          const keys = Object.keys(map);
+          if (!keys.length) { delete sigStore.ignoredRatings[vid]; continue; }
+          if (keys.length > this.SIGNAL_MAX) {
+            keys.slice(0, keys.length - this.SIGNAL_MAX).forEach((k) => delete map[k]);
+          }
+        }
+      }
       try {
         host.local.setItem("vera.forYouSignals", JSON.stringify(sigStore));
         return true;
@@ -106,7 +116,7 @@ export function createSignalStore(deps = {}) {
     // Record per-profile Home row impressions (session-bucketed every 2h) and title-page dwell time
     noteForYouSignal(viewerId, payload) {
       const cur = host.viewer.current();
-      if (!viewerId || !cur || viewerId !== cur.id || cur.kids || !payload || typeof payload !== "object") return { ok: false };
+      if (!viewerId || !cur || viewerId !== cur.id || host.viewer.isKids() || !payload || typeof payload !== "object") return { ok: false };
       if (payload.kind === "flush") {
         this.flushForYouSignals(true);
         return { ok: true, changed: false };
