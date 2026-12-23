@@ -32,54 +32,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 
 /**
- * Stremio's library and account pulled again once a profile is chosen, and each time the app comes back to the
- * front (REV 44: nothing asked Stremio to sync a library that wasn't empty, so what other devices watched came
- * late). Stremio's own apps do it at start and on every focus; the plugin asks at most every 30 s
- * (vera/search.js, freshen).
- */
-@Composable
-private fun VeraFreshen(stremio: Stremio) {
-    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
-    DisposableEffect(owner) {
-        val watch = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) scope.launch { runCatching { stremio.veraCall("phone.veraFreshen") } }
-            else if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) stremio.veraFlushSignals()
-        }
-        owner.lifecycle.addObserver(watch)
-        onDispose { owner.lifecycle.removeObserver(watch) }
-    }
-}
-
-/**
- * Fail-closed check for opening cached Home before fresh engine profiles arrive:
- * requires an explicit [instantHomeSafe] snapshot proving a single unlocked non-kids profile
- * with no parental PIN or Stremio profile PIN (independent of Stremio's lock timeout).
- */
-internal fun veraStartupCanOpenCached(profiles: org.json.JSONObject?): Boolean {
-    if (profiles == null) return false
-    if (profiles.optBoolean("show", true)) return false
-    // (REV 195: the profile in use still locked never opens Home, whatever else the snapshot says)
-    if (profiles.optBoolean("mustChoose", false)) return false
-    if (!profiles.optBoolean("instantHomeSafe", false)) return false
-    if (profiles.optBoolean("pinSet", true)) return false
-    val list = profiles.optJSONArray("list") ?: return false
-    if (list.length() != 1) return false
-    val only = list.optJSONObject(0) ?: return false
-    if (only.optBoolean("pinToOpen", false) || only.optBoolean("stremioPin", false)) return false
-    if (only.optInt("kids", 0) > 0) return false
-    return true
-}
-
-/** The engine's own answer opens Home without the picker only when it isn't asked for and the profile in use isn't locked. */
-internal fun veraStartupFreshOpens(profiles: org.json.JSONObject): Boolean =
-    !profiles.optBoolean("show") && !profiles.optBoolean("mustChoose", false)
-
-/** The picker is asked for, or the profile in use is locked (a snapshot saying one without the other still shows it). */
-internal fun veraStartupWantsPicker(profiles: org.json.JSONObject): Boolean =
-    profiles.optBoolean("show") || profiles.optBoolean("mustChoose", false)
-
-/**
  * The startup loader (Lumi, the wordmark) stays until the picker asked for has drawn its first frame. Hidden as
  * soon as the picker was wanted, a picker opened just after the launch intro left the bare ground showing, about
  * 1.2 s of black on a cold start while its window made its first frame (#26).

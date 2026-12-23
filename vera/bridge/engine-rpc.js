@@ -729,8 +729,10 @@ export function createEngineRpc({
       await core().dispatch({ action: "Ctx", args: { action: "UpdateSettings", args: Object.assign({}, settings, changes) } });
       push("ctx");
     },
-    async signIn({ email, password }) {
-      await core().dispatch({ action: "Ctx", args: { action: "Authenticate", args: { type: "Login", email, password } } });
+    // (token: what link.stremio.com hands the TV once a phone has said yes to its code)
+    async signIn({ email, password, token }) {
+      const who = token ? { type: "LoginWithToken", token } : { type: "Login", email, password };
+      await core().dispatch({ action: "Ctx", args: { action: "Authenticate", args: who } });
     },
     async signOut() {
       // (Vera: from now nothing the app records belongs to the account signing out, REV 65 review)
