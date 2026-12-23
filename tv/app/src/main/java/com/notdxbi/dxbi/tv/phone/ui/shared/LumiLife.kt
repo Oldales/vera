@@ -112,6 +112,9 @@ internal class LumiTuft {
         y = DOWN * tanh(bendY / DOWN) + 0.10f * abs(x)
     }
 
+    /** Too little left of it to see. */
+    val still: Boolean get() = abs(bendX) < 0.25f && abs(bendY) < 0.25f && abs(bendVX) < 3f && abs(bendVY) < 3f
+
     private fun settle() {
         x = 0f
         y = 0f

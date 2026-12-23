@@ -26,6 +26,7 @@ internal fun TvLumi(mood: LumiMood, size: Dp, modifier: Modifier = Modifier, dep
         depth = depth,
         greet = greet,
         leaving = leaving,
+        lively = false,
     )
 }
 

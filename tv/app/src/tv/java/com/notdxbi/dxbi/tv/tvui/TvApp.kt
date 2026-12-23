@@ -194,7 +194,7 @@ internal fun TvApp(engine: Engine, load: TvPageLoad) {
                     }
                 }
             }
-            VeraLaunchIntroOverlay()
+            VeraLaunchIntroOverlay(lively = false)
         }
     }
 }

@@ -35,6 +35,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   Lumi from the tuft to the cheeks, and in Lumi and Lumi spiral it no longer lands like a feather. The tuft trails and
   settles, the eyes move before the face, and Lumi always breathes a little. In Lumi spiral the star's loops change
   direction and size (`LumiLife.kt`, `LumiLifeSpec.lean`).
+- **Little Lumi has more to do (Android phone and tablet):** on Home and empty pages it looks around for a reason, never
+  the same way twice in a row. While something loads it keeps its star up, and when something went wrong it sighs. It gives
+  as soon as your finger lands, and its tuft and star follow a moment later (`LumiMarkLife.kt`, `LumiMarkSpec.lean`).
+  A second tap in the middle of a hop no longer makes it snap to another shape.
+- **Vera's launch animation is shorter (Android phone and tablet):** 1.9 seconds instead of 2.3. Lumi's hop keeps its time,
+  only the star's flight is quicker, and Lumi follows it with its eyes first.
 - **Lumi spiral:** playing it again no longer whirls the star through Lumi's face.
 - **Lumi's angry and sad faces follow the character guide (Android phone and tablet):** poke Lumi on a loading
   screen and the lids now cut across the eyes, with the guide's small mouths, instead of the first set's eyebrow

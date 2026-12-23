@@ -20,9 +20,11 @@ internal class LumiPortrait(
     /** Origin between the eyes. The frames move with the whole face. */
     fun face(
         c: Canvas, p: LumiSpiralChoreo.Pose, settled: Float = 0f, concern: Float = 0f,
-        curious: Boolean = false,
+        curious: Boolean = false, eyeDx: Float = 0f, eyeDy: Float = 0f,
     ) = fromBelly(c) {
-        stage.drawFacePose(c, p.cheeks, p.lids, p.joy, p.wonder, p.gazeX, null, settled, concern, curious)
+        stage.drawFacePose(
+            c, p.cheeks, p.lids, p.joy, p.wonder, p.gazeX, null, settled, concern, curious, eyeDx = eyeDx, eyeDy = eyeDy,
+        )
         if (glasses) stage.drawGlasses(c)
     }
 

@@ -80,6 +80,22 @@ Eyes are **Dots**, **Cozy** (the same dot under an arched lid, lower on the outs
 - Vibration only answers a finger: a press, a hold, a giggle, letting go of a pull, a caught star. With *Remove
   animations* on, none of this runs.
 
+**How little Lumi moves (Android phone and tablet).** The same rules, for the small Lumi on Home, empty pages, errors and
+sheets (`LumiMarkLife.kt`, `LumiMarkSpec.lean`). The TV keeps its simple loops for now (`lively = false`).
+
+- **A look with a reason:** right, left, up at its star, a double blink, all the way across, with uneven rests between
+  (`1.5` to `4 s`). No two in a row are alike. On an empty page it searches side to side. The eyes go first, the face
+  follows, the body tips last. It sleeps between looks to save the battery, so it does not breathe.
+- **Loading:** it keeps its star up, a small toss to each side, and every fourth one turns.
+- **Something went wrong:** a sigh. The eyes drop, a breath in, a longer one out, the tuft droops. The next one goes the
+  other way.
+- **Touch:** the body gives as the finger lands, and a scroll lets it go again without a hop. A tap in mid-hop flows into
+  the next hop. The tuft trails, and the star comes down a moment after Lumi. The star always fits its slot.
+- **The cheer** (three quick taps) and petting are as they were. Lumi stands upright for `2.48 s` after a cheer.
+- **Launch:** the eyes keep up with the star, the face is a moment behind, the body turns last. Both landings travel up to
+  the cheeks and the tuft. Everything after the first landing (`650 ms`) runs `1.28` times as fast as it was drawn, so the
+  light is out after `1.93 s`: people see this at every cold start.
+
 The system splash always shows the default look. Fade in the saved look between 95 and 210 ms. Headwear,
 ears or wings, and glasses occupy separate layers. Keep glasses below low brims and fit the whole silhouette
 inside compact marks. When two pieces overlap, show which one will be removed before applying the new choice.
