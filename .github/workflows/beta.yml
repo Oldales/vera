@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Private ubuntu-latest runners have 7-8 GB RAM: 4g Gradle heap + 2g Kotlin daemon leaves headroom for OS/metaspace
+  # Public ubuntu-latest runners have 16 GB RAM: 4g Gradle heap + 4g Kotlin daemon (tv/gradle.properties) fit. Private ones have less: use 2g for Kotlin there
   CI_GRADLE_JVMARGS: "-Xmx4g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
   # Offset above historical private-repo beta run numbers so public beta versionCode & tags stay strictly greater.
   VERA_BETA_RUN_OFFSET: "300"
