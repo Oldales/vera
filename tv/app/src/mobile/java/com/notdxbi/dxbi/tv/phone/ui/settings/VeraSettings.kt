@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +56,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shared.rememberViewerScope
+import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraCalmFade
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepIn
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut
 
@@ -133,11 +135,16 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             kotlinx.coroutines.delay(5000)
         }
     }
+    val calmFade = rememberVeraCalmFade()
+    fun show(name: String?) {
+        calmFade.leave()
+        section = name
+    }
     // (Back: out of a section, then out of a search, then the page; direct deep-link returns straight to caller)
     val goBack: () -> Unit = {
         when {
             section != null && section == directSection -> onBack()
-            section != null -> section = null
+            section != null -> show(null)
             query.isNotEmpty() -> query = ""
             else -> onBack()
         }
@@ -384,7 +391,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
 
     val calm = VeraCalm.current()
 
-    Column(Modifier.fillMaxSize().then(VeraLook.ground()).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Column(Modifier.fillMaxSize().then(with(calmFade) { Modifier.calmFade() }).then(VeraLook.ground()).windowInsetsPadding(WindowInsets.safeDrawing)) {
         // (the same title bar, and so the same Back, as every other pushed page: ScreenTitle)
         ScreenTitle(section ?: "Settings", onBack = goBack)
         if (lockState != false) {
@@ -415,7 +422,8 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
             targetState = opened?.name,
             transitionSpec = {
                 if (calm) {
-                    EnterTransition.None togetherWith ExitTransition.None
+                    // (calmFade's fade is over them; it needs them without a clip)
+                    EnterTransition.None togetherWith ExitTransition.None using SizeTransform(clip = false)
                 } else {
                     val forward = targetState != null && initialState == null
                     veraStepIn(forward) togetherWith veraStepOut(forward)
@@ -454,7 +462,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                             val group = names.mapNotNull { name -> sections.firstOrNull { it.name == name } }
                             if (group.isNotEmpty()) item(key = "group$n") {
                                 GroupHeading(title, first = n == 0)
-                                SettingsGroup { group.forEachIndexed { i, sec -> SectionRow(sec, i == 0, sectionChips[sec.name].orEmpty()) { section = sec.name } } }
+                                SettingsGroup { group.forEachIndexed { i, sec -> SectionRow(sec, i == 0, sectionChips[sec.name].orEmpty()) { show(sec.name) } } }
                             }
                         }
                     } else if (found.isEmpty()) {

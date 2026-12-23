@@ -7,6 +7,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraPageOnTop
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraPosters
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTitleFrame
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTitleMotion
+import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraCalmFade
 import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraTitleMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraHoldIn
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraHoldOut
@@ -367,6 +368,8 @@ private fun ScreensNav(
     val config = LocalConfiguration.current
     // on its side, the tabs go down the left: the screen's height is too precious for a bar
     val sideways = config.screenWidthDp > config.screenHeightDp
+    // Vera: with Remove animations on, the screen being left fades out over the next one (VeraCalmFade.kt)
+    val calmFade = rememberVeraCalmFade(nav, motion) { r -> sideways && tabs.any { it.route == r?.substringBefore('?') } }
     val updateAvailable by com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.availableVersion.collectAsState()
     val hasUpdateBadge = updateAvailable != null
 
@@ -411,15 +414,26 @@ private fun ScreensNav(
         val veraCalm = com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm.current()
         val veraTabRoutes = remember { setOf(Tab.Home.route, Tab.Library.route, Tab.Profile.route) }
         CompositionLocalProvider(
-            LocalBarSpace provides if ((tab ?: under) != null && !sideways) BarSpace + bottom else 0.dp,
+            // (by the screen that asks: one being left keeps its room, or its list would jump on its way out;
+            // a window of its own, a dialog or a popup, isn't in a screen and goes by the one in front)
+            LocalBarSpace providesComputed {
+                val asks = androidx.lifecycle.compose.LocalLifecycleOwner.currentValue as? androidx.navigation.NavBackStackEntry
+                val has = if (asks == null) (tab ?: under) != null else tabs.any { it.route == asks.destination.route?.substringBefore('?') }
+                if (has && !sideways) BarSpace + bottom else 0.dp
+            },
             motion.rememberBacks(),
         ) {
             NavHost(
                 nav,
                 startDestination = Tab.Home.route,
-                modifier = Modifier.fillMaxSize().haze(haze),
+                // (under reduced motion each screen fades with its ground, so nothing of the next shows through it)
+                modifier = Modifier.fillMaxSize().haze(haze).then(with(calmFade) { Modifier.calmFade() })
+                    .then(if (calmFade.on) com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.ground() else Modifier),
+                // (nor may a clip of the NavHost's own outlive them there: VeraCalmFade.kt)
+                sizeTransform = { if (calmFade.on) androidx.compose.animation.SizeTransform(clip = false) else null },
                 // Vera: tabs cross-dissolve; pushed routes step along a shared X axis, the two screens overlapping
-                // (veraStepIn/veraStepOut: VeraMotion.kt); nothing moves under reduced motion (VeraCalm)
+                // (veraStepIn/veraStepOut: VeraMotion.kt); under reduced motion (VeraCalm) they change at once,
+                // beneath the fade of calmFade
                 // (a title page grows out of its poster over a screen that stays where it is: VeraTitlePage.kt)
                 enterTransition = {
                     when {
@@ -729,15 +743,18 @@ private fun ScreensNav(
         val flew = tab == null && motion.known(entry?.id)?.flew == true
         val barShown = tab ?: under.takeIf { flying != null }
         val barTab = remember { arrayOf(tab ?: Tab.Home) }
-        androidx.compose.runtime.SideEffect { if (barShown != null) barTab[0] = barShown }
+        androidx.compose.runtime.SideEffect {
+            if (barShown != null) barTab[0] = barShown
+            calmFade.hasBar = barShown != null
+        }
         // (the screen dims under the bar's open profile capsule; drawn, not composed, as it grows)
         if (!sideways) Box(Modifier.fillMaxSize().drawBehind {
             val d = com.notdxbi.dxbi.tv.phone.ui.shared.VeraBarEdge.dim.floatValue
             if (d > 0f) drawRect(com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens.BarDim, alpha = d)
         })
         if (!sideways) androidx.compose.animation.AnimatedVisibility(
-            barShown != null,
-            Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = flying?.get(FlightValue.Tab)?.coerceIn(0f, 1f) ?: if (flew) 0f else 1f },
+            barShown != null || calmFade.keepsBar,
+            Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = flying?.get(FlightValue.Tab)?.coerceIn(0f, 1f) ?: if (flew && !calmFade.on) 0f else calmFade.bar(barShown != null) },
             enter = if (veraCalm || flying != null) androidx.compose.animation.EnterTransition.None
                 else androidx.compose.animation.slideInVertically(tween(VeraMotion.Dur.Move, easing = com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion.Decelerate)) { it } + fadeIn(tween(VeraMotion.Dur.Ui)),
             exit = if (veraCalm || flew) androidx.compose.animation.ExitTransition.None

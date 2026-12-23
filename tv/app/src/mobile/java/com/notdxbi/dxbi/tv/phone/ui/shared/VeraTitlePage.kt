@@ -395,10 +395,16 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
     /** The page on top of the stack, when it flies */
     private fun topPage(): VeraTitlePage? = if (!on) null else top()?.let { page(it.id) }
 
+    private fun from(poster: VeraPoster?): FlightSlot? = poster?.takeIf { on && width > 0f }?.let(VeraPosters::slot)
+
+    /** Whether a page opened from [poster] grows out of it */
+    fun grows(poster: VeraPoster?) = from(poster) != null
+
     /** Just navigated to a title's page from [poster] (null: it steps in) */
     fun opened(poster: VeraPoster?) {
+        if (poster == null) return
         val entry = top() ?: return
-        val slot = poster?.takeIf { on && width > 0f }?.let(VeraPosters::slot) ?: return
+        val slot = from(poster) ?: return
         val p = page(entry.id)
         if (p.phase != FlightPhase.Rest || p.flew) return
         flying?.let(::finish)

@@ -95,7 +95,7 @@ Always check a phone change in the running app: some crashes only show up there.
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`,
-`RecommendationSpec`, `MoreLikeCacheSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
+`RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `TvNavSpec`, `CastRelaySpec`, `PageHistorySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
@@ -164,6 +164,11 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 
 ### Compose traps seen here
 
+- With *Remove animations* on, the animation scale is 0 and every tween and spring ends in its first frame, so a
+  `tween(VeraMotion.Dur.Calm)` is never seen. Whole screens fade through `VeraCalmFade` (the NavHost, Settings' sections);
+  an `AnimatedContent` under it needs `SizeTransform(clip = false)`, since its clip is a layer that outlives the old
+  screen and already draws the new one.
+- `GraphicsLayer.toImageBitmap()` blocks the main thread: 20 ms and more on the emulator at any size, at times 200.
 - A text field inside a box shrunk to an icon still takes tap and focus before the box's click.
 - At the top of a list, Android's stretch eats the pull: `onPostScroll` gets nothing, `onPreScroll` only the first
   moment.
