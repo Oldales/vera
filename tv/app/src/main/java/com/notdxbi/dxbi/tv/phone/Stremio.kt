@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Vera: "Sign In" or "Continue without an account" when Stremio's page hasn't confirmed no one is signed in yet */
-internal const val VERA_GUEST_UNCONFIRMED = "Stremio hasn't finished signing out on this phone yet. Try again in a moment."
+internal const val VERA_GUEST_UNCONFIRMED = "Stremio hasn't finished signing out yet. Try again in a moment."
 
 /**
  * Stremio as the phone app's screens see it: what to show (kept current, and remembered between
@@ -1882,14 +1882,25 @@ class Stremio(
     // Account and viewers
 
     /** Signs in; null when it worked, else what went wrong */
-    suspend fun signIn(email: String, password: String): String? {
+    suspend fun signIn(email: String, password: String): String? =
+        authenticate(JSONObject().put("email", email).put("password", password), refused = "That email and password didn't work.")
+
+    /** Signs in with what link.stremio.com gave for a code a phone said yes to (TV) */
+    suspend fun signInWithToken(token: String): String? =
+        authenticate(JSONObject().put("token", token), refused = "Vera couldn't sign in with that code. Try again.")
+
+    private suspend fun authenticate(who: JSONObject, refused: String): String? {
         if (!veraSignOut.settled()) return VERA_GUEST_UNCONFIRMED
-        ask("signIn", JSONObject().put("email", email).put("password", password))
+        ask("signIn", who)
         val answer = withTimeoutOrNull(20_000) {
-            engine.events.filter { it.first == "UserAuthenticated" || it.first == "Error" }.first()
+            // (an error of something else, such as the addons' update, says nothing about this sign-in)
+            engine.events.filter { (name, about) ->
+                name == "UserAuthenticated" ||
+                    name == "Error" && (about?.optJSONObject("source")?.text("event") ?: "UserAuthenticated") == "UserAuthenticated"
+            }.first()
         } ?: return "Vera couldn't connect. Check your connection and try again."
         if (answer.first == "UserAuthenticated") return null
-        return answer.second?.optJSONObject("error")?.text("message") ?: "That email and password didn't work."
+        return answer.second?.optJSONObject("error")?.text("message") ?: refused
     }
 
     fun signOut() = scope.launch {

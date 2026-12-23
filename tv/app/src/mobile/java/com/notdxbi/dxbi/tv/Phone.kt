@@ -163,6 +163,9 @@ object Phone {
     /** The phone's own screens are over the page (not on a TV or other device without them) */
     fun nativeScreens() = engine != null
 
+    /** Keys are Compose's own business here (the TV's screens read the remote themselves) */
+    fun key(event: android.view.KeyEvent) = false
+
     internal fun offerUpdate(activity: MainActivity, current: String, latest: Updates.Latest): Boolean {
         if (engine == null) return false
         com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt.show(
@@ -371,6 +374,8 @@ object Phone {
     fun pageGone() {
         engine?.onMessage("""{"type":"gone"}""")
     }
+
+    fun pageFailed() = Unit
 
     /** Vera (REV 92): current transport's learned safe bitrate budget JSON, or "{}" when unmeasured */
     fun netBudget(context: Context): String = VeraNetSpeed.budgetJson(context)

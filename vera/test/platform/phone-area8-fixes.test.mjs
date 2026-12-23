@@ -87,7 +87,7 @@ test("Finding 4: VeraShare reverts failed option toggles and surfaces Keep turn-
 });
 
 test("Finding 5: VeraPics bounds image downloads and evicts pruned files from in-memory cache", () => {
-  const avatars = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraProfileAvatars.kt");
+  const avatars = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraProfileAvatars.kt");
   assert.match(avatars, /internal const val MAX_DOWNLOAD_BYTES = 10 \* 1024 \* 1024/);
   assert.match(avatars, /internal fun readBoundedBytes\(/);
   assert.match(avatars, /mem\.entries\.removeIf \{ it\.value\.path in deleted \}/);

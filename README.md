@@ -81,6 +81,14 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 
 </details>
 
+### Profiles on your phone
+
+Profiles are added and edited on a phone or tablet. Your TV shows them once they're saved.
+
+1. Open **Vera** on your phone or tablet, signed in to the same Stremio account as your TV.
+2. Open **Profile** (your picture at the bottom right), touch your picture there, then **Manage**.
+3. Touch **Add profile**, or **Edit** and then a profile, to choose its name, picture, colour, PIN and Kids age limit.
+
 <details>
 <summary>Optional API keys & Share your setup</summary>
 

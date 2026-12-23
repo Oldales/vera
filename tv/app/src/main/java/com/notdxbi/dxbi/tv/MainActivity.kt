@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
@@ -16,6 +17,8 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -459,6 +462,21 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
+            // Native screens say so and load it again; the page itself shows WebView's own error
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) Phone.pageFailed()
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                if (request.isForMainFrame) Phone.pageFailed()
+            }
+
+            // (a TV whose clock is wrong trusts no certificate)
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                super.onReceivedSslError(view, handler, error)
+                if (isStremioPageUrl(error.url)) Phone.pageFailed()
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 // Embedded trailers stay in the page
@@ -540,6 +558,8 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // Play/pause keys on the Home screen do nothing useful in the page: keep them from scrolling it
         if (event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) return true
+        // Native TV screens keep the focus themselves (tvui/focus): the page under them can't have it
+        if (Phone.key(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
@@ -721,6 +741,11 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             Toast.makeText(this, "No app on this TV can open that link", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /** Loads Stremio's page again after it failed */
+    internal fun reloadPage() {
+        if (pageAlive && ::web.isInitialized) web.loadUrl(stremioEntryUrl)
     }
 
     private fun openStremioLink(uri: Uri) {

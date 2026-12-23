@@ -66,12 +66,7 @@ internal class LumiMarkPhysics(
         releaseAge = 900f
         taps = if (nowNs - lastTapNs <= 1_400_000_000L) taps + 1 else 1
         lastTapNs = nowNs
-        // A second tap can arrive in flight. Ease back into anticipation from that height.
-        previousY = pose.bodyDy
-        previousRound = pose.round
-        previousDrop = pose.drop
-        previousJoy = pose.joy
-        tapAge = 0f
+        hop()
         if (taps == 3) {
             taps = 0
             comboTimer = 1.25f
@@ -79,6 +74,16 @@ internal class LumiMarkPhysics(
             bounce.v = -26f
             pop.v = 4.2f
         }
+    }
+
+    /** One hop: a tap's, or a hello (TV: a move to another face). */
+    fun hop() {
+        // A second one can arrive in flight. Ease back into anticipation from that height.
+        previousY = pose.bodyDy
+        previousRound = pose.round
+        previousDrop = pose.drop
+        previousJoy = pose.joy
+        tapAge = 0f
     }
 
     fun onHoldStart(nx: Float) {

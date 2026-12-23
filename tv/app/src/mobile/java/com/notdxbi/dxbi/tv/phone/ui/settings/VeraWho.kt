@@ -91,26 +91,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraBlurredBackdrop
 
-/** Pure policy: editing profiles (and entering Edit mode) is disallowed while the active profile is locked (`mustChoose`). */
-internal fun veraCanEditProfiles(mustChoose: Boolean): Boolean = !mustChoose
-
-/** Pure policy: Add profile is hidden while locked (`mustChoose`) or on a kids profile unless PIN-verified. */
-internal fun veraCanShowAddProfile(
-    mustChoose: Boolean,
-    isKids: Boolean,
-    canAdd: Boolean,
-    canManage: Boolean,
-    pinVerified: Boolean,
-): Boolean = !mustChoose && canAdd && canManage && (!isKids || pinVerified)
-
-/** Formats a clear lockout wait message when a PIN verification response reports lockout (`locked: true`). */
-internal fun veraPinLockoutMessage(response: JSONObject?): String? {
-    if (response == null || !response.optBoolean("locked", false)) return null
-    val ms = response.optLong("retryAfterMs", 0L)
-    val secs = ((if (ms > 0L) ms else 30_000L) + 999L) / 1000L
-    return "Too many tries. Wait ${secs}s."
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 /**

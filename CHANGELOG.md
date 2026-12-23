@@ -10,8 +10,17 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   screen and the lids now cut across the eyes, with the guide's small mouths, instead of the first set's eyebrow
   lines, and no tears. All three Lumi loading screens share them, and they ease in and out on the guide's times
   (`LumiMoodFace.kt`, `LumiMoodSpec.lean`).
+- **The first title page opens sooner (Android phone and tablet):** the first title opened from a poster or Search after
+  starting Vera waited for Google Cast to start. Cast now starts once the page is up, mostly in the background, and its
+  button fades in when it's ready: about 0.17 s from tap to page instead of 0.35 s on the test emulator
+  (`CastStartSpec.lean`). Titles opened after that were already quick, and stay so.
 - **Development (nothing changes in the apps):** `tools/phone-check.py` checks many titles on the phone emulator in one
   app start, Kotlin gets 4 GB when building, and the security tests run on Windows.
+- **Native TV app, step 1 (Vera TV Beta only):** The TV's own start, **Sign in** and **Who's watching?** screens, with
+  the top bar, the avatar menu, dialogs and messages every later screen uses. Sign in by pointing a phone's camera at a
+  code, or type an email and password with the remote or a keyboard. PINs are typed on the TV; adding and editing
+  profiles is done on a phone. The selection ring is Vera's own (`TvNavSpec.lean`), so it can't be lost when something on
+  the screen changes. Home, Search, Discover and Library are still empty pages. Released TV apps are unchanged.
 
 ## 2.38.629
 

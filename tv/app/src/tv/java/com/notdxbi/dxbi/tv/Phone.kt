@@ -1,9 +1,10 @@
 package com.notdxbi.dxbi.tv
 
-import android.app.ActivityManager
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.KeyEvent
 import android.widget.FrameLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.compose.ui.platform.ComposeView
@@ -32,7 +33,11 @@ import java.lang.ref.WeakReference
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.phone.Engine
 import com.notdxbi.dxbi.tv.phone.Stremio
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntro
 import com.notdxbi.dxbi.tv.tvui.TvApp
+import com.notdxbi.dxbi.tv.tvui.TvPageLoad
+import com.notdxbi.dxbi.tv.tvui.focus.TvHost
+import com.notdxbi.dxbi.tv.tvui.tvWeak
 import com.notdxbi.dxbi.tv.playback.VeraNetSpeed
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
 
@@ -44,6 +49,10 @@ object Phone {
 
     /** The screens' way into the page (null while the page is what shows) */
     private var engine: Engine? = null
+    private var page: TvPageLoad? = null
+
+    /** What the remote's keys go to while the native screens are up ([TvApp] puts it here) */
+    internal var remote: TvHost? = null
     private var screenRoot: WeakReference<FrameLayout>? = null
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var screensInit = false
@@ -73,11 +82,8 @@ object Phone {
 
     /** Pictures kept in memory: less on the many TVs with 1.5 to 2 GB, where Android takes the page's memory back first */
     private fun pictureMemory(context: Context): Long {
-        val manager = context.getSystemService(ActivityManager::class.java)
-        val total = ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }.totalMem
         val heap = Runtime.getRuntime().maxMemory()
-        val small = manager.isLowRamDevice || total < 2560L * 1024 * 1024
-        return if (small) minOf(40L * 1024 * 1024, heap / 8) else minOf(80L * 1024 * 1024, heap / 6)
+        return if (tvWeak(context)) minOf(40L * 1024 * 1024, heap / 8) else minOf(80L * 1024 * 1024, heap / 6)
     }
 
     fun attach(activity: MainActivity, root: FrameLayout, js: (String) -> Unit) {
@@ -85,9 +91,18 @@ object Phone {
         initApp(activity)
         screenRoot = WeakReference(root)
         val engine = Engine(js).also { engine = it }
-        val screens = ComposeView(activity).apply { setContent { TvApp(engine) } }
+        val page = TvPageLoad(activity::reloadPage).also { page = it }
+        // (as on the phone: the launch film's first picture is the splash's own, and it's claimed before a screen draws)
+        if (VeraLaunchIntro.claim() && Build.VERSION.SDK_INT >= 31) {
+            VeraLaunchIntro.splashHandedOver()
+            activity.splashScreen.setOnExitAnimationListener { it.remove(); VeraLaunchIntro.splashGone() }
+        }
+        val screens = ComposeView(activity).apply { setContent { TvApp(engine, page) } }
         root.addView(screens, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
+
+    /** True when the native screens used the key. Without them every key is the page's. */
+    fun key(event: KeyEvent): Boolean = remote?.key(event) == true
 
     /** Native screens are over the page; without them the page is what shows */
     fun nativeScreens() = engine != null
@@ -106,12 +121,19 @@ object Phone {
     /** The TV leaves every request of the page to the page */
     fun intercept(request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? = null
 
+    fun pageFailed() {
+        page?.failed()
+    }
+
     fun detach(activity: MainActivity) {
         // (a screen being rebuilt attaches the new one before the old one is gone)
-        if (screenRoot?.get()?.context !== activity) return
+        val root = screenRoot?.get()
+        if (root?.context !== activity) return
+        (root.getChildAt(0) as? MainActivity.VeraWebView)?.coveredForAccessibility = false
         pageGone()
         screenRoot = null
         engine = null
+        page = null
     }
 
     fun addonLink(link: android.net.Uri) = false
