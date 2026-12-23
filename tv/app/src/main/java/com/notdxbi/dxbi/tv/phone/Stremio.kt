@@ -2360,10 +2360,13 @@ class Stremio(
     private var veraKeyPrints: Map<String, String> = veraReadKeyPrints()
     private val veraKeyListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == "dxbi" || key == com.notdxbi.dxbi.tv.diagnostics.VeraPluginSecrets.SECRETS_REV_KEY) veraCheckKeys()
-        if (key == null || key == "dxbi") veraBillboardSeconds.value = VeraPluginSettings.read(app).billboardSeconds
+        if (key == null || key == "dxbi") veraBillboardSeconds.value = veraReadBillboardSeconds()
     }
     /** Seconds between the phone card's titles, 0: it doesn't change. It follows the saved setting, so Home never asks the page */
-    val veraBillboardSeconds = MutableStateFlow(VeraPluginSettings.read(app).billboardSeconds)
+    val veraBillboardSeconds = MutableStateFlow(veraReadBillboardSeconds())
+    // (from what is saved now, not VeraPluginSettings.read: synced settings are saved one after another, and its cache can
+    // keep the values from before the last one)
+    private fun veraReadBillboardSeconds(): Int = VeraPluginSettings.fromJson(veraPluginPrefs.getString("dxbi", null)).billboardSeconds
     init {
         // (held in a field: SharedPreferences keeps its listeners weakly)
         veraPluginPrefs.registerOnSharedPreferenceChangeListener(veraKeyListener)
