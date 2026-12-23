@@ -29,12 +29,15 @@ import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.cast.framework.media.widget.ExpandedControllerActivity
 import com.google.android.gms.common.images.WebImage
 import java.lang.ref.WeakReference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.playback.CastLoad
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 import com.notdxbi.dxbi.tv.playback.CastSound
+import com.notdxbi.dxbi.tv.playback.CastStart
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 
 /**
@@ -114,13 +117,37 @@ object Cast {
         runCatching { cast?.sessionManager?.removeSessionManagerListener(l, CastSession::class.java) }
     }
 
+    // Vera: the first start takes 0.15 to 0.25 s, which the first title page used to wait for
+    private val castStart = CastStart()
+
+    /**
+     * Cast is there, so [context], [connected] and [watch] answer at once. Compose follows it. Main thread only.
+     * (Google's own notification and controls can have started it before any page asks.)
+     */
+    val ready get() = castStart.ready || CastContext.getSharedInstance() != null
+
+    /**
+     * Starts Cast, if nothing has yet, and [ready] says when it's there. Most of it runs in the background; Google does
+     * the first part here, on the main thread (about 0.05 s), so a page calls this once it's drawn.
+     */
+    fun start(context: Context) {
+        if (!castStart.wanted()) return
+        try {
+            CastContext.getSharedInstance(context.applicationContext, Dispatchers.IO.asExecutor())
+                .addOnCompleteListener { if (it.isSuccessful) castStart.found() else castStart.failed() }
+        } catch (_: Exception) {
+            castStart.failed() // no Google Play services (Fire TV, some phones)
+        }
+    }
+
+    /** Cast, waiting for its start if it isn't [ready]: for Play and the player, never while a screen is drawn */
     fun context(context: Context): CastContext? = try {
-        @Suppress("DEPRECATION") CastContext.getSharedInstance(context)
+        @Suppress("DEPRECATION") CastContext.getSharedInstance(context).also { castStart.found() }
     } catch (_: Exception) {
         null // no Google Play services (Fire TV, some phones)
     }
 
-    /** Whether a Chromecast is connected right now (Play then goes to it) */
+    /** Whether a Chromecast is connected right now (Play then goes to it). Waits like [context]. */
     fun connected(context: Context): Boolean = context(context)?.sessionManager?.currentCastSession?.isConnected == true
 
     /** Tells [onChange] whether a Chromecast is connected as it comes and goes, until the answer is called */

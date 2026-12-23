@@ -107,6 +107,9 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   at the saved episode. Nothing is written to the account.
 - **Calls:** phone playback during calls lives in `mobile/.../playback/CallAudioFocus.kt`; TV keeps the player's
   normal audio focus. Check with `CallAudioFocusTest` and `lean vera/proofs/CallAudioFocusSpec.lean`.
+- **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
+  background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
+  start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.
 - **`MainActivity`** is `singleTop`. External links route through `VeraLink.kt` (`CLEAR_TOP | SINGLE_TOP`); a direct
   VIEW filter can open a second copy.
 - **Icons:** Search Mood and Genre icon art lives in `tools/icons/vera-icons.js`. Run `python3 tools/icons/icons2kt.py`
