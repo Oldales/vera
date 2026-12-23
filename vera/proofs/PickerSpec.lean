@@ -58,7 +58,10 @@
   12. Sound while casting (REV 229, `Sound`, `playableOn`, `castTier`): with no cast device nothing changes
      (`not_casting_changes_nothing`). With one, DTS and TrueHD count as not playable, so Play never picks them while
      another usable, playable stream is listed (`cast_pick_is_heard`), and Dolby comes after sound every device plays
-     only at the same resolution (`cast_sound_after_resolution`, `cast_sound_orders_same_resolution`).
+     only at the same resolution (`cast_sound_after_resolution`, `cast_sound_orders_same_resolution`). The sound
+     never lets another film in (`film_pool_right_film`, `cast_film_before_sound`), and a torrent, which only plays
+     on the phone, gives way to a stream the TV can reach that is no worse in film, language and decoding (`cast_choose_tv`,
+     `cast_choose_right_film`, `cast_choose_keeps_language`, `cast_choose_decodes`).
 -/
 
 namespace VeraPicker
@@ -2461,6 +2464,88 @@ theorem film_equal_placement_preserves (a b : Stream) (cfg : Config) (offTitle :
     lexDesc (withFilmPlacement (rankKey cfg a) offTitle) (withFilmPlacement (rankKey cfg b) offTitle) =
     compareStream cfg a b := by
   simp [withFilmPlacement, compareStream, rankKey, prefixKey, lexDesc]
+
+/-- `veraPick.filmPool`: streams that name another film stay only when no usable stream of the right one is listed that
+    this device decodes. [decodes] is the device's part of `playableOn` alone: no sound is asked about here. -/
+def filmPool {α : Type} (offTitle usable decodes : α → Bool) (xs : List α) : List α :=
+  if xs.any (fun x => !offTitle x && usable x && decodes x) then xs.filter (fun x => !offTitle x) else xs
+
+/-- The right film listed, whatever its sound: nothing of another film is left to pick. -/
+theorem film_pool_right_film {α : Type} (offTitle usable decodes : α → Bool) (xs : List α) (w : α) (hw : w ∈ xs)
+    (hn : offTitle w = false) (hu : usable w = true) (hd : decodes w = true) :
+    ∀ x ∈ filmPool offTitle usable decodes xs, offTitle x = false := by
+  have hany : xs.any (fun x => !offTitle x && usable x && decodes x) = true :=
+    List.any_eq_true.mpr ⟨w, hw, by simp [hn, hu, hd]⟩
+  intro x hx
+  simp only [filmPool, hany, ite_true] at hx
+  simpa using (List.mem_filter.mp hx).2
+
+/-- (REV 229) `compareHead`'s first steps: usable, decoded here, the right film, then (while casting) a sound the TV
+    plays, then the rest of the key. -/
+def castFilmKey (cfg : Config) (casting device : Bool) (snd : Sound) (offTitle : Bool) (s : Stream) : List Int :=
+  b2i (isUsable cfg s) :: b2i device :: b2i (!offTitle) :: b2i (playableOn casting device snd) :: (rankKey cfg s).drop 2
+
+/-- The right film in DTS comes before another film in AAC. -/
+theorem cast_film_before_sound (cfg : Config) (casting d : Bool) (sa sb : Sound) (a b : Stream)
+    (hu : isUsable cfg a = isUsable cfg b) :
+    lexDesc (castFilmKey cfg casting d sa false a) (castFilmKey cfg casting d sb true b) = .lt := by
+  simp [castFilmKey, hu, lexDesc, b2i]
+
+/-- With nothing cast the order is the one from before. -/
+theorem cast_film_key_off (cfg : Config) (sa sb : Sound) (oa ob : Bool) (a b : Stream) :
+    lexDesc (castFilmKey cfg false a.playable sa oa a) (castFilmKey cfg false b.playable sb ob b) =
+    lexDesc (withFilmPlacement (rankKey cfg a) oa) (withFilmPlacement (rankKey cfg b) ob) := by
+  cases hp : a.playable <;> cases hq : b.playable <;> cases oa <;> cases ob <;>
+    simp [castFilmKey, withFilmPlacement, rankKey, prefixKey, playableOn, lexDesc, b2i, hp, hq]
+
+/-- (REV 229) While casting: the pick from the whole list ([all]) against the one with no torrents, which only play on
+    the phone ([tv]). [lang] is `castLang`: 0 another film, then 1 another language, 2 a wanted one, 3 the one
+    remembered for the series. [decodes]: what this device decodes. -/
+def castChoose {α : Type} (decodes : α → Bool) (lang : α → Nat) (all : α) (tv : Option α) : α :=
+  match tv with
+  | some d => if (decodes d || !decodes all) && decide (lang all ≤ lang d) then d else all
+  | none => all
+
+/-- Leaving torrents out never costs the language, nor (language 0) the film. -/
+theorem cast_choose_keeps_language {α : Type} (decodes : α → Bool) (lang : α → Nat) (all : α) (tv : Option α) :
+    lang all ≤ lang (castChoose decodes lang all tv) := by
+  cases tv with
+  | none => exact Nat.le_refl _
+  | some d =>
+    simp only [castChoose]
+    split
+    · rename_i h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      exact h.2
+    · exact Nat.le_refl _
+
+theorem cast_choose_right_film {α : Type} (decodes offTitle : α → Bool) (lang : α → Nat) (all : α) (tv : Option α)
+    (hl : ∀ x, lang x = 0 ↔ offTitle x = true) (h : offTitle all = false) :
+    offTitle (castChoose decodes lang all tv) = false := by
+  have hk := cast_choose_keeps_language decodes lang all tv
+  cases hc : offTitle (castChoose decodes lang all tv) with
+  | false => rfl
+  | true =>
+    have h0 := (hl _).mpr hc
+    have ha : lang all = 0 := by omega
+    simp [(hl all).mp ha] at h
+
+theorem cast_choose_decodes {α : Type} (decodes : α → Bool) (lang : α → Nat) (all : α) (tv : Option α)
+    (h : decodes all = true) : decodes (castChoose decodes lang all tv) = true := by
+  cases tv with
+  | none => exact h
+  | some d =>
+    simp only [castChoose]
+    split
+    · rename_i hc
+      simp only [h, Bool.not_true, Bool.or_false, Bool.and_eq_true] at hc
+      exact hc.1
+    · exact h
+
+/-- A stream the TV can reach, no worse in either, is the pick: no torrent takes its place. -/
+theorem cast_choose_tv {α : Type} (decodes : α → Bool) (lang : α → Nat) (all d : α)
+    (hd : decodes d = true) (hl : lang all ≤ lang d) : castChoose decodes lang all (some d) = d := by
+  simp [castChoose, hd, hl]
 
 def allowFilmCandidate (hasNamed offTitle spare : Bool) : Bool :=
   !offTitle || (!hasNamed && !spare)

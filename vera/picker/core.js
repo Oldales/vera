@@ -122,7 +122,7 @@ export function veraRateInfo(text, size, extra) {
 export function veraSoundOf(text) {
   const t = String(text || "").replace(/_/g, " ");
   if (/\bdts(?![a-z])|\bdts[ .:-]?(?:hd|x|ma|es)(?![a-z])|\btrue[ .-]?hd/i.test(t)) return "dts";
-  if (/\be?-?ac-?[34](?![a-z0-9])|\bddp(?:a|lus)?(?![a-z])|\bdd\+|\bdd(?:[ .-]?ex)?[ .]?[257][ .]?[01](?![0-9])|\bdolby[ .-]?(?:digital|atmos|audio|[257][ .][01])|\batmos\b/i.test(t)) return "dolby";
+  if (/\be?-?ac-?[34](?![a-z0-9])|\bddp(?:a|lus)?(?![a-z])|\bdd\+|\bdd(?:[ .-]?ex)?[ .-]?[257][ .]?[01](?![0-9])|\bdolby[ .-]?(?:digital|atmos|audio|[257][ .][01])|\batmos\b/i.test(t)) return "dolby";
   if (/\b(?:he-?)?aac(?![a-z])|\bopus(?![a-z])|\bmp3\b|\bflac(?![a-z])|\bvorbis\b/i.test(t)) return "plain";
   return "";
 }
@@ -398,11 +398,12 @@ export function createStreamPicker(deps = {}) {
       return bestItem;
     },
     // PickerSpec §9. Keep weaker names available for manual selection. A playable match
-    // wins before language, cache, preferences and quality, even if it later fails.
+    // wins before language, cache, preferences and quality, even if it later fails. (REV 229: whatever its sound while
+    // casting, film_pool_right_film: a sound the TV can't play never lets another film in.)
     filmPool(list, torrents) {
       if (!list.some((x) => x?.d?.offTitle)) return list;
       const named = list.filter((x) => !x?.d?.offTitle);
-      return named.some((x) => isUsableStream(x, torrents) && this.playable(x.d)) ? named : list;
+      return named.some((x) => isUsableStream(x, torrents) && this.decodes(x.d)) ? named : list;
     },
     // items: [{ hint, d, torrent }]. memory: what this viewer chose last. Returns { item, how } or null.
     choose(items, memory, rawOpts = {}) {
@@ -639,9 +640,21 @@ export function createStreamPicker(deps = {}) {
       const s = (d && d.sound) || "";
       return s === "plain" ? 2 : s ? 0 : 1;
     },
-    // Whether this device can decode the stream's picture and, while casting, the TV its sound (PickerSpec's playableOn)
+    // Whether this device can play the stream and, while casting, the TV its sound (PickerSpec's playableOn)
     playable(d) {
-      if (this.casting && d.sound === "dts") return false;
+      return !(this.casting && d.sound === "dts") && this.decodes(d);
+    },
+    // (PickerSpec.lean's castChoose: how good a pick's language is, 0 for another film, for leaving torrents out)
+    castLang(x, memory, options) {
+      if (x.d.offTitle) return 0;
+      const spoken = memory ? this.spokenLangs(memory.langs, options, PICKER_NOT_LISTED) : [];
+      const own = this.desiredLangs(options);
+      const foreign = spoken.filter((l) => !own.some((w) => this.langMatch(l, w)));
+      if ((x.d.langs || []).some((l) => foreign.some((f) => this.langMatch(l, f)))) return 3;
+      return this.langFit(x.d, options).tier + 1;
+    },
+    // Whether this device itself can decode it
+    decodes(d) {
       const dev = this.device();
       if (!dev) return true;
       if (this.failsHere(d)) return false;
@@ -816,9 +829,12 @@ export function createStreamPicker(deps = {}) {
       const ub = isUsableStream(b, torrents, { allowMissingD: true });
       let diff = (ub ? 1 : 0) - (ua ? 1 : 0);
       if (diff) return diff;
-      diff = (this.playable(db) ? 1 : 0) - (this.playable(da) ? 1 : 0);
+      // (REV 229, castFilmKey: the right film before a sound the TV plays; with nothing cast the third step always ties)
+      diff = (this.decodes(db) ? 1 : 0) - (this.decodes(da) ? 1 : 0);
       if (diff) return diff;
       diff = (da.offTitle ? 1 : 0) - (db.offTitle ? 1 : 0);
+      if (diff) return diff;
+      diff = (this.playable(db) ? 1 : 0) - (this.playable(da) ? 1 : 0);
       if (diff) return diff;
       const la = this.langFit(da, options), lb = this.langFit(db, options);
       if (lb.tier !== la.tier) return lb.tier - la.tier;
@@ -925,6 +941,7 @@ export function createStreamPicker(deps = {}) {
       const rate = d.rate > 0 ? d.rate : 0;
       return {
         usable: isUsableStream(x, ctx.torrents, { allowMissingD: true }) ? 1 : 0,
+        decodes: this.decodes(d) ? 1 : 0,
         playable: this.playable(d) ? 1 : 0,
         langTier: lf.tier,
         inLimit: ctx.limit ? (res <= ctx.limit ? 1 : 0) : 1,
@@ -955,8 +972,9 @@ export function createStreamPicker(deps = {}) {
     },
     _cmpKeys(a, b, ctx) {
       let diff = b.usable - a.usable; if (diff) return diff;
-      diff = b.playable - a.playable; if (diff) return diff;
+      diff = b.decodes - a.decodes; if (diff) return diff;
       diff = a.offTitle - b.offTitle; if (diff) return diff;
+      diff = b.playable - a.playable; if (diff) return diff;
       diff = b.langTier - a.langTier; if (diff) return diff;
       if (ctx.limit) {
         diff = b.inLimit - a.inLimit; if (diff) return diff;
@@ -1029,9 +1047,11 @@ export function createStreamPicker(deps = {}) {
       const opts = options || {};
       const torrents = opts.torrents !== false;
       let usable = (list || []).filter((x) => isUsableStream(x, torrents));
+      const decoded = usable.filter((x) => this.decodes(x.d));
+      if (decoded.length) usable = decoded;
+      usable = this.filmPool(usable, torrents);
       const playable = usable.filter((x) => this.playable(x.d));
       if (playable.length) usable = playable;
-      usable = this.filmPool(usable, torrents);
       const tiers = usable.map((x) => this.langFit(x.d, opts).tier);
       const topLang = tiers.length ? Math.max(...tiers) : 0;
       const langPool = usable.filter((_, i) => tiers[i] === topLang);
@@ -1095,8 +1115,9 @@ export function createStreamPicker(deps = {}) {
       const torrents = !options || options.torrents !== false;
       const ua = isUsableStream(a, torrents), ub = isUsableStream(b, torrents);
       if (!!da.clip !== !!db.clip && ua !== ub) return "clip";
-      if (ua !== ub || this.playable(da) !== this.playable(db)) return "playable";
+      if (ua !== ub || this.decodes(da) !== this.decodes(db)) return "playable";
       if (!!da.offTitle !== !!db.offTitle) return "offTitle";
+      if (this.playable(da) !== this.playable(db)) return "playable";
       if (this.langFit(da, options).tier !== this.langFit(db, options).tier) return "lang";
       const limit = options && Number.isFinite(options.limit) && options.limit > 0 ? options.limit : 0;
       if (limit && ((da.res || 0) > limit || (db.res || 0) > limit) && (da.res || 0) !== (db.res || 0)) return "limit";
@@ -1212,7 +1233,18 @@ export function createStreamPicker(deps = {}) {
     const list = Array.isArray(items) ? items : [];
     const h = hints && typeof hints === "object" ? hints : {};
     const mode = h.mode || "playback";
-    if (casting && !veraPick.casting) return veraPick.withCasting(true, () => selectPlaybackStreams(arguments[0]));
+    if (casting && !veraPick.casting) {
+      const asked = arguments[0];
+      return veraPick.withCasting(true, () => {
+        const all = selectPlaybackStreams(asked);
+        if (!all.item) return all;
+        // (a torrent plays on the phone, never on the TV: the pick without them, when it's no worse, PickerSpec's castChoose)
+        const tv = selectPlaybackStreams({ ...asked, torrents: false });
+        const memo = asked.isMovie ? null : asked.memory;
+        const langOf = (x) => veraPick.castLang(x, memo, all.options);
+        return tv.item && (veraPick.decodes(tv.item.d) || !veraPick.decodes(all.item.d)) && langOf(all.item) <= langOf(tv.item) ? tv : all;
+      });
+    }
     const useTorrents = typeof torrents === "boolean" ? torrents : (options && options.torrents !== undefined ? !!options.torrents : true);
     const hasNamesake = veraPick.hasNamesakeOf(options, list);
     const baseOpts = { ...(options || {}), torrents: useTorrents, hasNamesake };
@@ -1296,11 +1328,6 @@ export function createStreamPicker(deps = {}) {
     for (const x of shown) {
       if (isDead(x)) failed.push(x);
       else healthy.push(x);
-    }
-
-    // (a torrent plays on the phone, never on the TV: while casting, only when nothing the TV can reach will do)
-    if (casting && useTorrents && healthy.some((x) => !x.torrent && isUsableStream(x, false) && !x.d.offTitle && veraPick.langFit(x.d, baseOpts).tier === 1)) {
-      return selectPlaybackStreams({ ...arguments[0], torrents: false });
     }
 
     const opts = veraPick.rankOpts(baseOpts);

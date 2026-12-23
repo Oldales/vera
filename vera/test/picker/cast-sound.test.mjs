@@ -30,7 +30,7 @@ describe("what a stream says its sound is", () => {
   for (const [text, want] of [
     ["Film.2023.1080p.BluRay.DTS.x264-GRP.mkv", "dts"], ["DTS-HD MA 7.1", "dts"], ["DTS5.1", "dts"], ["DTS:X", "dts"], ["DTSX", "dts"],
     ["DTS-ES", "dts"], ["TrueHD.7.1.Atmos", "dts"], ["TrueHD7.1", "dts"], ["DTS and AAC", "dts"],
-    ["1080p NF WEB-DL DDP5.1 H.264", "dolby"], ["DDPA5.1", "dolby"], ["DD+ 5.1", "dolby"], ["DD5.1", "dolby"], ["DD 5.1", "dolby"],
+    ["1080p NF WEB-DL DDP5.1 H.264", "dolby"], ["DDPA5.1", "dolby"], ["DD+ 5.1", "dolby"], ["DD5.1", "dolby"], ["DD 5.1", "dolby"], ["DD-5.1", "dolby"],
     ["EAC3", "dolby"], ["E-AC-3", "dolby"], ["AC3", "dolby"], ["AC-3", "dolby"], ["Dolby Digital Plus", "dolby"], ["Atmos", "dolby"],
     ["Film_2019_1080p_DTS_x264", "dts"], ["1080p_DDP5.1", "dolby"], ["DDPlus5.1", "dolby"], ["DD51", "dolby"], ["DD.EX.5.1", "dolby"],
     ["Dolby 5.1", "dolby"], ["AC4", "dolby"], ["OPUS5.1", "plain"], ["AAC2.0", "plain"], ["HE-AAC", "plain"], ["AAC", "plain"], ["Opus", "plain"], ["FLAC2.0", "plain"], ["MP3", "plain"],
@@ -120,10 +120,58 @@ describe("the pick while casting", () => {
     assert.equal(go([WRONG, T1080]).item, T1080, "another film is no reason to leave it out");
     const HINDI = stream("Film.2160p.WEB-DL.AAC.Hindi.mkv", { langs: ["Hindi"] });
     assert.equal(go([HINDI, T1080]).item, T1080, "nor one in another language");
+    const KOREAN = stream("Film.1080p.WEB-DL.AAC.Korean.mkv", { langs: ["Korean"] });
+    const T4KOREAN = torrent(stream("Film.2160p.WEB-DL.AAC.Korean.mkv", { langs: ["Korean"] }));
+    assert.equal(go([KOREAN, T4KOREAN]).item, KOREAN, "a film only in Korean: the TV's copy is in as good a language");
+    assert.equal(go([KOREAN, T4KOREAN], false).item, T4KOREAN, "not casting: as ever");
+    const show = (items) => selectPlaybackStreams({ items, videoId: "tt1:1:1", isMovie: false, options: { torrents: true }, casting: true, memory: { langs: ["Japanese"], res: 1080 } }).item;
+    const JAPANESE = stream("Show.S01E01.1080p.WEB-DL.AAC.Japanese.mkv", { langs: ["Japanese"] });
+    const T4JAPANESE = torrent(stream("Show.S01E01.2160p.WEB-DL.AAC.Japanese.mkv", { langs: ["Japanese"] }));
+    assert.equal(show([JAPANESE, T4JAPANESE]), JAPANESE, "a series remembered in Japanese");
+    assert.equal(show([AAC, T4JAPANESE]), T4JAPANESE, "the remembered language only as a torrent: on the phone");
+    assert.equal(show([AAC, JAPANESE, T4JAPANESE]), JAPANESE);
+    const JAPDTS = stream("Show.S01E01.1080p.BluRay.DTS.Japanese.mkv", { langs: ["Japanese"] });
+    assert.equal(show([AAC, JAPDTS, T4JAPANESE]), T4JAPANESE, "never English for want of a Japanese sound the TV plays");
+    assert.equal(show([JAPDTS, T4JAPANESE]), JAPDTS, "cast, with its warning");
     const quiet = stream("Film.1080p.WEB-DL.mkv", { instant: false }), top = torrent(stream("Film.2160p.WEB-DL.AAC.mkv", { instant: false }));
     assert.equal(go([quiet, top], false).item, top, "not casting: torrents as ever");
     assert.equal(go([quiet, top], true).item, quiet);
   });
+});
+
+describe("leaving torrents out never lets another film in", () => {
+  const WRONG = stream("Other.Film.1080p.WEB-DL.AAC2.0.mkv", { offTitle: true });
+  const T = { ...AAC, torrent: true, st: { ...AAC.st, url: undefined, infoHash: "a", deepLinks: { player: "#/player/torrent" } }, hint: { ...AAC.hint, infoHash: "a" } };
+  const go = (picker, items, extra = {}) => picker.selectPlaybackStreams({ items, videoId: "tt1", isMovie: true, options: { torrents: true }, casting: true, ...extra }).item;
+  test("the right film's direct stream is one this phone can't decode", () => {
+    const picker = createStreamPicker({ settings: { veraMaxRate: "0", veraHdrScreen: "auto" }, win: { matchMedia: () => ({ matches: true }), __dxbiTv: { deviceInfo: () => ({ phone: true, veraDecoders: { dv: false } }) } } });
+    const DV = stream("Film.2160p.WEB-DL.DV.AAC.mkv", { dv: true });
+    assert.equal(picker.veraPick.decodes(DV.d), false);
+    assert.equal(go(picker, [DV, T, WRONG]), T);
+    assert.equal(go(picker, [DV, T]), T);
+  });
+  test("the right film's torrent already failed", () => {
+    const routeHealth = { find: () => null, remembers: () => false, isFailedRoute: (_id, link) => link === "#/player/torrent" };
+    for (const casting of [true, false]) assert.equal(go(load(), [T, WRONG], { routeHealth, casting }), null);
+  });
+});
+
+describe("another film never takes the right one's place because of its sound", () => {
+  const { veraPick, selectPlaybackStreams } = load();
+  const WRONG = stream("Other.Film.1080p.WEB-DL.AAC2.0.mkv", { offTitle: true });
+  const WRONG4K = stream("Other.Film.2160p.WEB-DL.AAC2.0.mkv", { offTitle: true });
+  for (const casting of [true, false]) test(casting ? "casting" : "not casting", () => {
+    const sel = selectPlaybackStreams({ items: [WRONG4K, TRUEHD, WRONG], videoId: "tt1", isMovie: true, options: {}, casting });
+    assert.equal(sel.item, TRUEHD);
+    assert.equal(sel.ordered[0], TRUEHD);
+    assert.ok(sel.spares.every((x) => !x.d.offTitle));
+  });
+  test("order, compare(), stages and the reason agree", () => veraPick.withCasting(true, () => {
+    assert.ok(veraPick.compare(TRUEHD, WRONG4K, {}) < 0);
+    assert.equal(veraPick.order([WRONG4K, TRUEHD, WRONG], {})[0], TRUEHD);
+    assert.deepEqual(veraPick.stages([WRONG4K, TRUEHD], {}).eligible, [TRUEHD]);
+    assert.equal(veraPick.whyAhead(TRUEHD, WRONG4K, {}), "offTitle");
+  }));
 });
 
 test("the phone says whether a TV is connected with each list it asks for, and the cast says its sound", () => {

@@ -252,7 +252,6 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     // for the other isn't used meanwhile, and a download is always the phone's.
     val casting = rememberCasting() && !downloadMode
     var choicesCasting by remember(type, id) { mutableStateOf(casting) }
-    var fetching by remember(type, id) { mutableStateOf(false) }
     val hideWrong: suspend (StreamOption) -> Boolean = { option ->
         val saved = stremio.veraWrongVideo(veraViewer?.id, option)
         if (saved) {
@@ -266,15 +265,13 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     LaunchedEffect(details, isDirect, waitingFromStart, waitingResuming, streamRevision, casting) {
         val d = details ?: return@LaunchedEffect
         if (d.videoId == null) return@LaunchedEffect
-        // ([fetching]: the last one was called off before it answered)
-        val detailsChanged = d !== lastFetchedDetails || casting != choicesCasting || fetching
+        val detailsChanged = d !== lastFetchedDetails || casting != choicesCasting
         if (!detailsChanged && !isDirect) return@LaunchedEffect
-        lastFetchedDetails = d
-        fetching = true
         val fromStart = waitingFromStart
         val resuming = waitingResuming
         val fetched = stremio.streams(immediate = isDirect, fromStart = fromStart, resuming = resuming, casting = casting)
-        fetching = false
+        // (only once answered: one called off by a TV connecting is asked again)
+        lastFetchedDetails = d
         choices = fetched
         choicesCasting = casting
         choicesFromStart = if (fetched != null && fetched.videoId == d.videoId) fromStart else null

@@ -232,7 +232,8 @@
             const veraHowPlayed = veraManual || !veraAt ? "manual" : veraItem !== item ? "fallback" : veraAt.how || "best";
             const veraPlayedEarly = veraEarly === true && veraHowPlayed !== "manual" && veraHowPlayed !== "fallback";
             if (veraPlayedEarly && typeof veraPick.noteEarly === "function") veraPick.noteEarly("phone", veraVid, veraItem);
-            veraPick.logPlay("phone.play", veraVid, veraHowPlayed, veraItem, veraPs.items, veraAt ? veraAt.options : veraPs.options, { early: veraPlayedEarly, cap: veraAt ? veraAt.cap : veraPs.veraCap, target: veraAt ? veraAt.target : veraPs.veraTarget });
+            const veraLogPlay = () => veraPick.logPlay("phone.play", veraVid, veraHowPlayed, veraItem, veraPs.items, veraAt ? veraAt.options : veraPs.options, { early: veraPlayedEarly, cap: veraAt ? veraAt.cap : veraPs.veraCap, target: veraAt ? veraAt.target : veraPs.veraTarget });
+            if (veraPs.casting) veraPick.withCasting(true, veraLogPlay); else veraLogPlay();
           }
           quickPlay.play(veraItem);
           // Vera: a stream tapped in the list plays as it is, with no spares (the app opens the list again when
