@@ -86,7 +86,6 @@ object VeraTokens {
     val LumiErrorAmber = Color(0xFFA68854)
     val LumiErrorCopper = Color(0xFF6B5233)
     val LumiAngerCoral = Color(0xFFE06B5E)
-    val LumiSteam = Color(0xFFD8D2C8)
     val LumiGloomBlue = Color(0xFF7FA3C7)
     val OnLight = Color(0xFF09090B)
     val OnAccent: Color get() = onColour(Dx.Accent)
