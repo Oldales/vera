@@ -1217,13 +1217,13 @@
           return;
         }
         const answer = await r.json().catch(() => ({}));
-        if (!stillHere()) return;
+        if (!stillHere()) { requeue(); return; } // (what it refused isn't noted yet)
         this.heardTime(answer.now);
         this.askClock = this.askClock === "ask" ? "asked" : "";
         const received = Array.isArray(answer.entries) ? answer.entries : [];
         const left = new Map();
         const decoded = await veraVault.decode(auth.id, received, left);
-        if (!stillHere()) return;
+        if (!stillHere()) { requeue(); return; }
         // (a recovery key saved while this was on its way: asked for again with it, from the start)
         if (veraVault.current(auth.id) !== recovery) {
           for (const e of entries) this.dirty.add(e.k);

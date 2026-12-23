@@ -120,13 +120,18 @@ async function shareKeyFingerprints(keys) {
   }));
 }
 
+/** One statement that remembers the keys in all of `copies` ({ member, v, owner }), or null when they have none. */
+async function shareRememberCopies(db, copies, now) {
+  const seen = (await Promise.all(copies.map(async ({ member, v, owner }) =>
+    (await shareKeyFingerprints(v && JSON.parse(v).keys)).map(({ key, hash }) => [member, key, hash, now, owner || ""])))).flat();
+  return seen.length ? db.prepare(
+    "INSERT INTO share_key_history(member, field, fingerprint, seen_at, owner) " +
+    "SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4 FROM json_each(?) WHERE true " +
+    "ON CONFLICT(member, field, fingerprint) DO UPDATE SET seen_at = MAX(share_key_history.seen_at, excluded.seen_at)",
+  ).bind(JSON.stringify(seen)) : null;
+}
 async function shareRememberCopy(db, member, v, now = Date.now(), owner = "") {
-  for (const { key, hash } of await shareKeyFingerprints(v && JSON.parse(v).keys)) {
-    await db.prepare(
-      "INSERT INTO share_key_history(member, field, fingerprint, seen_at, owner) VALUES (?, ?, ?, ?, ?) " +
-      "ON CONFLICT(member, field, fingerprint) DO UPDATE SET seen_at = MAX(share_key_history.seen_at, excluded.seen_at)"
-    ).bind(member, key, hash, now, owner).run();
-  }
+  await (await shareRememberCopies(db, [{ member, v, owner }], now))?.run();
 }
 
 // Preview returned before taking a code: names, types, host (including non-default port; never path/query/tokens), and setting keys.

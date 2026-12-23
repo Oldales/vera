@@ -18011,7 +18011,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     title: "Delete my data",
     text: "This deletes what the sync server keeps for your Stremio account: profiles, settings, saved API keys, moods, watch stats, problem logs and setups you share.\n\n" +
       "Cloud sync turns off on this device. If you use a setup someone shared with you, its addons and API keys come off.\n\n" +
-      "Your Stremio account, its library and what's on this device stay. Turn Cloud sync off on your other devices too, or they will save their data there again.",
+      "Your Stremio account, its library and what's on this device stay. Turn Cloud sync off on your other devices too, or they can save data there again.",
   };
   let veraDeleting = null; // { account, run }
   let veraDeleteUnsure = ""; // the account a delete got no clear answer for: a refusal after that can't say nothing was deleted
@@ -19584,13 +19584,13 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
           return;
         }
         const answer = await r.json().catch(() => ({}));
-        if (!stillHere()) return;
+        if (!stillHere()) { requeue(); return; } // (what it refused isn't noted yet)
         this.heardTime(answer.now);
         this.askClock = this.askClock === "ask" ? "asked" : "";
         const received = Array.isArray(answer.entries) ? answer.entries : [];
         const left = new Map();
         const decoded = await veraVault.decode(auth.id, received, left);
-        if (!stillHere()) return;
+        if (!stillHere()) { requeue(); return; }
         // (a recovery key saved while this was on its way: asked for again with it, from the start)
         if (veraVault.current(auth.id) !== recovery) {
           for (const e of entries) this.dirty.add(e.k);

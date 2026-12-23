@@ -39,7 +39,9 @@ async function eraseRows(db, account, now) {
       "UNION ALL SELECT l.owner, l.member, o.v FROM share_links l JOIN share_offers o ON o.owner = l.owner " +
       "JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
       "WHERE l.owner = ?1 OR l.member = ?1").bind(account).all();
-    for (const copy of copies.results) await shareRememberCopy(db, copy.member, copy.v, now, copy.owner);
+    // (one statement: D1 only allows so many in a request, and an owner can have 20 members with 3 keys each)
+    const remember = await shareRememberCopies(db, copies.results, now);
+    if (remember) work.push(remember);
     work.push(
       db.prepare("DELETE FROM share_offers WHERE owner = ?").bind(account),
       db.prepare("DELETE FROM share_codes WHERE owner = ?").bind(account), // (share_key_codes go with them)

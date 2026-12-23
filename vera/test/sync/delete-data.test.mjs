@@ -183,6 +183,29 @@ describe("Delete my data: the Worker", () => {
     assert.ok(!(await rows("SELECT * FROM share_codes")).some((c) => c.used_by === "sam"));
   }));
 
+  test("an owner with twenty members and three keys: every key is remembered, in few statements", () => server(async ({ env, erase, rows }) => {
+    const run = (sql, ...args) => env.DB.prepare(sql).bind(...args).run();
+    const keys = { tmdbKey: "k1", tvdbKey: "k2", mdblistKey: "k3" };
+    await run("INSERT INTO share_offers(owner, name, v, rev, at) VALUES ('alex', 'A', ?, 1, 1)", JSON.stringify(offer({ shareKeys: true, keys })));
+    for (let i = 0; i < 20; i++) {
+      await run("INSERT INTO share_links(owner, member, name, email, keep, since, added) VALUES ('alex', ?, 'M', 'm', 1, 7, '[]')", "m" + i);
+      await run("INSERT INTO share_key_grants(owner, member, since) VALUES ('alex', ?, 7)", "m" + i);
+    }
+    // (D1's own limit is 50 statements in a request on its free plan)
+    let asked = 0;
+    const { prepare, batch } = env.DB;
+    const counted = (st) => new Proxy(st, { get: (t, k) => (k === "bind" ? (...a) => counted(t.bind(...a)) : k === "run" || k === "all" ? () => { asked++; return t[k](); } : t[k]) });
+    env.DB.prepare = (sql) => counted(prepare(sql));
+    env.DB.batch = (list) => { asked += list.length; return batch(list); };
+    try { assert.equal((await erase("alex")).status, 200); } finally { Object.assign(env.DB, { prepare, batch }); }
+    assert.ok(asked < 50, `${asked} statements`);
+    const kept = await rows("SELECT * FROM share_key_history WHERE owner = 'alex'");
+    assert.equal(kept.length, 60);
+    assert.ok(kept.every((r) => /^[0-9a-f]{64}$/.test(r.fingerprint) && r.seen_at > 1e12 && keys[r.field] && /^m\d+$/.test(r.member)));
+    assert.equal(new Set(kept.map((r) => r.fingerprint)).size, 3);
+    assert.deepEqual(await rows("SELECT * FROM share_links"), []);
+  }));
+
   test("a server without the newest tables still deletes what it has", () => server(async ({ env, erase, fill, count, tables }) => {
     await fill("alex");
     for (const table of (await tables()).filter((t) => /^(diary|share)_/.test(t)).reverse()) await env.DB.prepare(`DROP TABLE ${table}`).run();
@@ -405,6 +428,30 @@ describe("Delete my data: the app", () => {
     assert.equal(syncOff, undefined);
     assert.equal(dev.file.profileSync, true);
     assert.ok((await s.count("alex")).entries > 0);
+  }));
+
+  test("a change the server had no room for still waits here after a refused delete", () => server(async (s) => {
+    let open, reading;
+    const gate = new Promise((r) => { open = r; }), read = new Promise((r) => { reading = r; });
+    let hold = false;
+    const dev = device({ data: watched(), fetch: through(s, [], async (path, body, go) => {
+      if (path === "/delete") { open(); await new Promise((r) => setTimeout(r, 20)); return new Response('{"error":"not found"}', { status: 404 }); }
+      if (!hold || !body.entries.length) return null;
+      hold = false;
+      const r = await go(), answer = { ...(await r.json()), refused: ["watchMarks:main"] };
+      const slow = new Response("{}", { status: 200 });
+      slow.json = async () => { reading(); await gate; return answer; };
+      return slow;
+    }) });
+    await upload(s, dev);
+    hold = true;
+    dev.set("watchMarks:main", { watched: 4 });
+    const run = dev.cloudSync.run();
+    await read;
+    assert.match((await dev.veraDeleteData("delete", "alex")).error, /Nothing was deleted\./);
+    await run;
+    assert.equal(dev.file.profileSync, true);
+    assert.ok(dev.cloudSync.dirty.has("watchMarks:main"), "it goes up again later");
   }));
 
   test("no clear answer: Cloud sync stays off, so a delete that did happen isn't undone", () => server(async (s) => {
