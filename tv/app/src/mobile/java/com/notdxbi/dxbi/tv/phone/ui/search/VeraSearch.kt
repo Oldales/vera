@@ -399,9 +399,9 @@ fun VeraSearch(
                             ":curtain-flare-f37" -> stage?.setIntroPreviewTime(com.notdxbi.dxbi.tv.phone.ui.shared.LumiStagePhysics.flareFrameToSec(37f))
                             ":curtain-flare-f47" -> stage?.setIntroPreviewTime(com.notdxbi.dxbi.tv.phone.ui.shared.LumiStagePhysics.flareFrameToSec(47f))
                             ":curtain-flare-f57" -> stage?.setIntroPreviewTime(com.notdxbi.dxbi.tv.phone.ui.shared.LumiStagePhysics.flareFrameToSec(57f))
-                            ":curtain-happy" -> stage?.setPreviewState(com.notdxbi.dxbi.tv.phone.ui.shared.LumiStageReaction.Happy, 0.70f)
-                            ":curtain-irritated" -> stage?.setPreviewState(com.notdxbi.dxbi.tv.phone.ui.shared.LumiStageReaction.Irritated, 0.55f)
-                            ":curtain-sad" -> stage?.setPreviewState(com.notdxbi.dxbi.tv.phone.ui.shared.LumiStageReaction.Sad, 0.65f)
+                            ":curtain-happy" -> stage?.setPreviewState(com.notdxbi.dxbi.tv.phone.ui.shared.LumiStageReaction.Happy)
+                            ":curtain-irritated" -> stage?.setPreviewState(com.notdxbi.dxbi.tv.phone.ui.shared.LumiStageReaction.Irritated)
+                            ":curtain-sad" -> stage?.setPreviewState(com.notdxbi.dxbi.tv.phone.ui.shared.LumiStageReaction.Sad)
                             ":curtain-timeout" -> com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.markTimedOut()
                         }
                     }
