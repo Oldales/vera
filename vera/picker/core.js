@@ -120,10 +120,10 @@ export function veraRateInfo(text, size, extra) {
 // Google's list for cast devices), "dolby" (only where the TV or its receiver decodes it), "plain" (every cast device
 // plays it) or "" when it doesn't say. The hardest to play wins when it names several.
 export function veraSoundOf(text) {
-  const t = String(text || "");
+  const t = String(text || "").replace(/_/g, " ");
   if (/\bdts(?![a-z])|\bdts[ .:-]?(?:hd|x|ma|es)(?![a-z])|\btrue[ .-]?hd/i.test(t)) return "dts";
-  if (/\be?-?ac-?3(?![a-z0-9])|\bddpa?(?![a-z])|\bdd\+|\bdd[ .]?[257][ .][01](?![0-9])|\bdolby[ .-]?(?:digital|atmos|audio)|\batmos\b/i.test(t)) return "dolby";
-  if (/\b(?:he-?)?aac(?![a-z])|\bopus\b|\bmp3\b|\bflac(?![a-z])|\bvorbis\b/i.test(t)) return "plain";
+  if (/\be?-?ac-?[34](?![a-z0-9])|\bddp(?:a|lus)?(?![a-z])|\bdd\+|\bdd(?:[ .-]?ex)?[ .]?[257][ .]?[01](?![0-9])|\bdolby[ .-]?(?:digital|atmos|audio|[257][ .][01])|\batmos\b/i.test(t)) return "dolby";
+  if (/\b(?:he-?)?aac(?![a-z])|\bopus(?![a-z])|\bmp3\b|\bflac(?![a-z])|\bvorbis\b/i.test(t)) return "plain";
   return "";
 }
 
@@ -626,8 +626,13 @@ export function createStreamPicker(deps = {}) {
       const info = this.info();
       return !!(info && info.phone === true);
     },
-    // (REV 229) A cast device is connected (the phone says so with each list it asks for): what plays there counts
+    // (REV 229) On only while a list for a cast device is picked (withCasting): what plays there counts then
     casting: false,
+    withCasting(on, pick) {
+      const was = this.casting;
+      this.casting = !!on;
+      try { return pick(); } finally { this.casting = was; }
+    },
     // PickerSpec.lean's castTier: 2 for every stream with nothing cast
     castTier(d) {
       if (!this.casting) return 2;
@@ -1202,15 +1207,12 @@ export function createStreamPicker(deps = {}) {
     fromStart = false,
     torrents,
     hints = {},
+    casting = false,
   } = {}) {
     const list = Array.isArray(items) ? items : [];
     const h = hints && typeof hints === "object" ? hints : {};
     const mode = h.mode || "playback";
-    // (a download plays on the phone, whatever is cast now)
-    if (veraPick.casting && mode !== "playback") {
-      veraPick.casting = false;
-      try { return selectPlaybackStreams(arguments[0]); } finally { veraPick.casting = true; }
-    }
+    if (casting && !veraPick.casting) return veraPick.withCasting(true, () => selectPlaybackStreams(arguments[0]));
     const useTorrents = typeof torrents === "boolean" ? torrents : (options && options.torrents !== undefined ? !!options.torrents : true);
     const hasNamesake = veraPick.hasNamesakeOf(options, list);
     const baseOpts = { ...(options || {}), torrents: useTorrents, hasNamesake };
@@ -1294,6 +1296,11 @@ export function createStreamPicker(deps = {}) {
     for (const x of shown) {
       if (isDead(x)) failed.push(x);
       else healthy.push(x);
+    }
+
+    // (a torrent plays on the phone, never on the TV: while casting, only when nothing the TV can reach will do)
+    if (casting && useTorrents && healthy.some((x) => !x.torrent && isUsableStream(x, false) && !x.d.offTitle && veraPick.langFit(x.d, baseOpts).tier === 1)) {
+      return selectPlaybackStreams({ ...arguments[0], torrents: false });
     }
 
     const opts = veraPick.rankOpts(baseOpts);

@@ -18,6 +18,7 @@ import com.google.android.gms.cast.MediaTrack
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.framework.CastSession
+import com.google.android.gms.cast.framework.CastState
 import com.google.android.gms.cast.framework.CastStateListener
 import com.google.android.gms.cast.framework.OptionsProvider
 import com.google.android.gms.cast.framework.SessionManagerListener
@@ -122,10 +123,10 @@ object Cast {
     /** Whether a Chromecast is connected right now (Play then goes to it) */
     fun connected(context: Context): Boolean = context(context)?.sessionManager?.currentCastSession?.isConnected == true
 
-    /** Tells [onChange] when a Chromecast connects or goes, until the answer is called */
-    fun watch(context: Context, onChange: () -> Unit): () -> Unit {
+    /** Tells [onChange] whether a Chromecast is connected as it comes and goes, until the answer is called */
+    fun watch(context: Context, onChange: (Boolean) -> Unit): () -> Unit {
         val cast = context(context) ?: return {}
-        val listener = CastStateListener { onChange() }
+        val listener = CastStateListener { state -> onChange(state == CastState.CONNECTED) }
         cast.addCastStateListener(listener)
         return { cast.removeCastStateListener(listener) }
     }

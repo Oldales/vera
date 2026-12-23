@@ -72,7 +72,8 @@
         const veraResuming = !veraFromStart && !!(veraLibSt && (veraFilm || veraLibSt.video_id === veraShownId) &&
           veraLibSt.timeOffset >= 60000 && (!veraLibSt.duration || veraLibSt.timeOffset < veraLibSt.duration * 0.9)) ||
           (!veraFromStart && !!arguments[1]?.resuming);
-        veraPick.casting = !!(arguments[1] && arguments[1].casting);
+        const veraCasting = !!(arguments[1] && arguments[1].casting);
+        const forTv = (pick) => (veraCasting ? veraPick.withCasting(true, pick) : pick());
         const sel = veraStreamPicker.selectStreams({
           items,
           videoId: veraShownId,
@@ -83,6 +84,7 @@
           resuming: veraResuming,
           fromStart: veraFromStart,
           hints: { useLastStream: true },
+          casting: veraCasting,
         });
         const choice = sel.choice;
         const options = sel.options;
@@ -94,8 +96,8 @@
         const veraRankMap = new Map(veraOrdered.map((x, i) => [x, veraOrdered.length - i]));
         const veraDirect = !!(arguments[1] && arguments[1].direct);
         // (Track A: "[vera:pick]" in Vera's own log when the phone's pick changes, never on every identical refresh)
-        veraPick.trace("phone", veraShownId, choice ? choice.how : null, veraOrdered, choice ? choice.item : null, options, { ordered: true, pickIdx: choice ? items.indexOf(choice.item) : -1 });
-        phoneStreams = { items, options, library, state: veraShownState, veraPick: choice ? choice.item : null, veraHow: choice ? choice.how : null, veraCap: veraCapNow, veraTarget: sel.target, videoId: veraShownId };
+        forTv(() => veraPick.trace("phone", veraShownId, choice ? choice.how : null, veraOrdered, choice ? choice.item : null, options, { ordered: true, pickIdx: choice ? items.indexOf(choice.item) : -1 }));
+        phoneStreams = { items, options, library, state: veraShownState, veraPick: choice ? choice.item : null, veraHow: choice ? choice.how : null, veraCap: veraCapNow, veraTarget: sel.target, videoId: veraShownId, casting: veraCasting };
         // (REV 143: what each recent answer picked, kept under the answer's own number, which the screen hands back with a
         // Play started from it (its veraWant): a Play from an older answer is still logged as that answer's pick, with
         // the options, limit and target it was made under, even when a newer answer picked the same link under others)
@@ -202,14 +204,18 @@
           // (M4: a confirmed dead route is never a spare; one the viewer taps in the list still plays as it is)
           // (P0-A #8: nor one the viewer may not play now)
           const veraSparePool = (list) => list.filter((x) => !veraIsDead(x) && veraItemAdultVerdict(x, veraMetaNow) === "allow");
-          let spares = veraPick.spares(veraSparePool(veraPs.items), item, veraPs.options);
+          const veraSparesOf = (list, picked) => {
+            const pick = () => veraPick.spares(veraSparePool(list), picked, veraPs.options);
+            return veraPs.casting ? veraPick.withCasting(true, pick) : pick();
+          };
+          let spares = veraSparesOf(veraPs.items, item);
           if (!veraManual && item === veraPs.veraPick && typeof veraStreamPicker !== "undefined") {
             const veraBad = new Set();
             const good = await veraStreamPicker.probeFirst([item, ...spares], { bad: veraBad, live: current, budgetMs: 12000 });
             if (!current()) return null;
             if (good) {
               veraItem = good;
-              spares = veraPick.spares(veraSparePool(veraPs.items.filter((x) => !veraBad.has(x))), good, veraPs.options);
+              spares = veraSparesOf(veraPs.items.filter((x) => !veraBad.has(x)), good);
             }
           }
           quickPlay.from = from;

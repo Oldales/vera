@@ -321,7 +321,7 @@ fun rememberCasting(): Boolean {
     }
     androidx.compose.runtime.DisposableEffect(context) {
         casting = com.notdxbi.dxbi.tv.Cast.connected(context)
-        val stop = com.notdxbi.dxbi.tv.Cast.watch(context) { casting = com.notdxbi.dxbi.tv.Cast.connected(context) }
+        val stop = com.notdxbi.dxbi.tv.Cast.watch(context) { casting = it }
         onDispose { stop() }
     }
     return casting

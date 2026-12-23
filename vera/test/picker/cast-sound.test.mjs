@@ -32,7 +32,8 @@ describe("what a stream says its sound is", () => {
     ["DTS-ES", "dts"], ["TrueHD.7.1.Atmos", "dts"], ["TrueHD7.1", "dts"], ["DTS and AAC", "dts"],
     ["1080p NF WEB-DL DDP5.1 H.264", "dolby"], ["DDPA5.1", "dolby"], ["DD+ 5.1", "dolby"], ["DD5.1", "dolby"], ["DD 5.1", "dolby"],
     ["EAC3", "dolby"], ["E-AC-3", "dolby"], ["AC3", "dolby"], ["AC-3", "dolby"], ["Dolby Digital Plus", "dolby"], ["Atmos", "dolby"],
-    ["AAC2.0", "plain"], ["HE-AAC", "plain"], ["AAC", "plain"], ["Opus", "plain"], ["FLAC2.0", "plain"], ["MP3", "plain"],
+    ["Film_2019_1080p_DTS_x264", "dts"], ["1080p_DDP5.1", "dolby"], ["DDPlus5.1", "dolby"], ["DD51", "dolby"], ["DD.EX.5.1", "dolby"],
+    ["Dolby 5.1", "dolby"], ["AC4", "dolby"], ["OPUS5.1", "plain"], ["AAC2.0", "plain"], ["HE-AAC", "plain"], ["AAC", "plain"], ["Opus", "plain"], ["FLAC2.0", "plain"], ["MP3", "plain"],
     ["Film.2160p.WEB-DL.Dolby.Vision.HEVC", ""], ["Film.1080p.WEB.h264-GRP", ""], ["Dodgeball.2004.1080p", ""], ["Addts", ""], ["", ""],
   ]) test(`${JSON.stringify(text)}: ${want || "doesn't say"}`, () => assert.equal(veraSoundOf(text), want));
   test("read from the file's name too, with the rest of the stream's details", () => {
@@ -81,11 +82,11 @@ describe("the pick while casting", () => {
   test("last time's Dolby stream gives way to one the TV plays, resuming too", () => {
     const { veraPick, selectPlaybackStreams } = load();
     const routeHealth = { find: () => DDP, remembers: () => true, isFailedRoute: () => false };
-    const go = (resuming) => selectPlaybackStreams({ items: [DDP, AAC], videoId: "tt1", isMovie: true, options: {}, routeHealth, resuming, hints: { useLastStream: true } }).item;
-    assert.equal(go(true), DDP);
+    const go = (resuming, casting) => selectPlaybackStreams({ items: [DDP, AAC], videoId: "tt1", isMovie: true, options: {}, routeHealth, resuming, hints: { useLastStream: true }, casting }).item;
+    assert.equal(go(true, false), DDP);
+    assert.equal(go(true, true), AAC);
+    assert.equal(go(false, true), AAC);
     veraPick.casting = true;
-    assert.equal(go(true), AAC);
-    assert.equal(go(false), AAC);
     assert.equal(pick(veraPick, [DDP, AAC], { filename: DDP.hint.filename, langs: ["English"], res: 1080 }), AAC, "a series' remembered file");
   });
   test("Play doesn't start early on a sound the TV may not play", () => {
@@ -97,17 +98,41 @@ describe("the pick while casting", () => {
     assert.equal(quick(top(DDP)), false);
     assert.equal(quick(top(AAC)), true);
   });
-  test("a download is picked for the phone, and casting is still on after it", () => {
+  test("only the list asked for a TV is picked for one: nothing is left on after it, or after an error", () => {
     const { veraPick, selectPlaybackStreams } = load();
-    veraPick.casting = true;
-    assert.equal(selectPlaybackStreams({ items: [AAC, DTS4K], options: {}, hints: { mode: "download" } }).item, DTS4K);
-    assert.equal(veraPick.casting, true);
+    const go = (casting) => selectPlaybackStreams({ items: [AAC, DTS4K], videoId: "tt1", options: {}, casting }).item;
+    assert.equal(go(true), AAC);
+    assert.equal(veraPick.casting, false);
+    assert.equal(go(false), DTS4K);
+    assert.throws(() => veraPick.withCasting(true, () => { throw new Error("x"); }));
+    assert.equal(veraPick.casting, false);
+  });
+  test("a torrent, which only the phone can play, never takes the TV's place", () => {
+    const { selectPlaybackStreams } = load();
+    const torrent = (x) => ({ ...x, torrent: true, st: { ...x.st, url: undefined, infoHash: "a" }, hint: { ...x.hint, infoHash: "a" } });
+    const go = (items, casting = true) => selectPlaybackStreams({ items, videoId: "tt1", options: { torrents: true }, casting });
+    const T1080 = torrent(AAC);
+    assert.equal(go([DTS4K, T1080]).item, DTS4K, "cast, with its warning, as before");
+    assert.equal(go([DDP, torrent(stream("Film.2160p.WEB-DL.AAC.mkv"))]).item, DDP);
+    assert.ok(!go([DTS4K, DDP, T1080]).spares.includes(T1080));
+    assert.equal(go([T1080]).item, T1080, "nothing the TV can reach: the torrent, on the phone");
+    const WRONG = stream("Other.Film.2160p.WEB-DL.AAC.mkv", { offTitle: true });
+    assert.equal(go([WRONG, T1080]).item, T1080, "another film is no reason to leave it out");
+    const HINDI = stream("Film.2160p.WEB-DL.AAC.Hindi.mkv", { langs: ["Hindi"] });
+    assert.equal(go([HINDI, T1080]).item, T1080, "nor one in another language");
+    const quiet = stream("Film.1080p.WEB-DL.mkv", { instant: false }), top = torrent(stream("Film.2160p.WEB-DL.AAC.mkv", { instant: false }));
+    assert.equal(go([quiet, top], false).item, top, "not casting: torrents as ever");
+    assert.equal(go([quiet, top], true).item, quiet);
   });
 });
 
 test("the phone says whether a TV is connected with each list it asks for, and the cast says its sound", () => {
   const read = (p) => readFileSync(join(repoRoot, p), "utf8");
-  assert.match(read("vera/phone/streams-bridge.js"), /veraPick\.casting = !!\(arguments\[1\] && arguments\[1\]\.casting\);\r?\n\s+const sel = veraStreamPicker\.selectStreams/);
-  assert.match(read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), /\.put\("casting", DevicePlatform\.castConnected\(app\)\)/);
+  const bridge = read("vera/phone/streams-bridge.js");
+  assert.match(bridge, /const veraCasting = !!\(arguments\[1\] && arguments\[1\]\.casting\);/);
+  assert.match(bridge, /casting: veraCasting,\r?\n\s+\}\);/);
+  assert.doesNotMatch(bridge, /veraPick\.casting\s*=/, "never left on");
+  assert.match(read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), /\.put\("casting", casting\)/);
+  assert.match(read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/DetailScreen.kt"), /val casting = rememberCasting\(\) && !downloadMode/);
   assert.match(read("vera/bridge/playback/payload.js"), /veraSound: typeof api\.streams\.soundOfLabel/);
 });

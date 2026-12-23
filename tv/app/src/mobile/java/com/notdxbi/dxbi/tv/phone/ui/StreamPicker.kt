@@ -192,7 +192,7 @@ fun StreamPicker(
                 }
             }
         }
-        items(shown, key = { it.index }) { s -> StreamRow(s, picked = s.index == choices?.pick, casting = casting && !downloading, onPlayIn = { target -> onPlayIn(s, target) }, onWrong = wrongVideo?.takeIf { s.canHideFile }?.let { w -> { w(s) } }) { onPlay(s) } }
+        items(shown, key = { it.index }) { s -> StreamRow(s, picked = s.index == choices?.pick, casting = casting && !s.torrent, onPlayIn = { target -> onPlayIn(s, target) }, onWrong = wrongVideo?.takeIf { s.canHideFile }?.let { w -> { w(s) } }) { onPlay(s) } }
         if (searching) item {
             Row(Modifier.fillMaxWidth().padding(VeraSpace.xl), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 VeraCinemaArc(color = Dx.Accent, size = 18.dp, strokeWidth = 1.8.dp)
