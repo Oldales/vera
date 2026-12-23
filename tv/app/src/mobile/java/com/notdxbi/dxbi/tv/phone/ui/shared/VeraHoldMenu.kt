@@ -96,8 +96,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
 import kotlin.math.roundToInt
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.library.VeraCategoryPick
@@ -554,18 +552,6 @@ private fun VeraHoldLine(label: String, icon: ImageVector, onClick: () -> Unit, 
 fun veraHoldLine(type: String, year: String?, vararg more: String?): String =
     listOfNotNull(if (type == "movie") "Film" else "Series", year?.takeIf { it.isNotBlank() }, *more).joinToString(" · ")
 
-/** A title as the plugin's hold-menu calls take it (veraSearchWatched, veraSearchList) */
-fun veraHoldItem(t: Title): JSONObject =
-    JSONObject().put("id", t.id).put("type", t.type).put("name", t.name).put("poster", t.poster).put("background", t.background)
-        .putOpt("veraOpenVideoId", t.veraOpenVideoId)
-
-/**
- * Whether a held card offers Mark as watched. A season card (Search's merged split series, labelled "Season 7", which
- * opens on [openVideoId]) stands for the whole parent show: marking it would mark every season watched, so it offers
- * My List (the parent) and Not interested only.
- */
-internal fun veraHoldShowsWatched(openVideoId: String?): Boolean = openVideoId.isNullOrEmpty()
-
 /**
  * A held title outside Library and Search (Home's rows and Continue Watching, a title page's More Like This): Mark as
  * watched, Add to (or Remove from) My List and Not interested, each with Undo, as Search's do, for the profile that
@@ -594,31 +580,31 @@ fun VeraTitleHold(
     last: List<VeraHoldAction> = emptyList(),
 ) {
     val view = LocalView.current
-    var marks by remember(t.id) { mutableStateOf<JSONObject?>(null) }
+    var marks by remember(t.id) { mutableStateOf<VeraTitleMarks?>(null) }
     val dismissNow by rememberUpdatedState(onDismiss)
     // (another profile on: the menu closes, so nothing in it acts for the wrong one)
     LaunchedEffect(who) { stremio.viewer.collect { if (it?.id != who) dismissNow() } }
     LaunchedEffect(t.id) {
         try {
-            val answer = stremio.veraCallForViewer(who, "phone.veraSearchMarks", JSONArray().put(t.id)) as? JSONObject
+            val answer = stremio.veraTitleMarks(who, t)
             if (stremio.viewer.value?.id != who) { dismissNow(); return@LaunchedEffect }
             // (the profile's library still coming: no guess at what's saved)
-            if (answer?.optBoolean("loading") == true) {
+            if (answer == null) {
                 dismissNow()
                 scope.launch { snackbar.showSnackbar("Your library is still loading. Try again in a moment.") }
                 return@LaunchedEffect
             }
-            marks = answer?.optJSONObject("marks")?.optJSONObject(t.id) ?: throw IllegalStateException("no marks")
+            marks = answer
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             dismissNow()
-            scope.launch { snackbar.showSnackbar("Couldn't load the title's actions. Try again.") }
+            // (another profile on meanwhile: nothing to tell them)
+            if (stremio.viewer.value?.id == who) scope.launch { snackbar.showSnackbar("Couldn't load the title's actions. Try again.") }
         }
     }
     val m = marks ?: return
-    val watched = m.optBoolean("watched")
-    val inList = m.optBoolean("inList")
-    val o = remember(t.id) { veraHoldItem(t) }
+    val watched = m.watched
+    val inList = m.inList
     val confirm = if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
     fun note(text: String, undo: suspend () -> Boolean) {
         scope.launch {
@@ -635,13 +621,13 @@ fun VeraTitleHold(
             val to = !watched
             scope.launch {
                 try {
-                    val r = stremio.veraCall("phone.veraSearchWatched", o, to, who) as? JSONObject
+                    val direct = stremio.veraMarkWatched(who, t, to)
                     if (stremio.viewer.value?.id != who) return@launch
                     // (marked where it is, as Library's and Search's are; the title's page only when it can't be)
-                    if (r?.optBoolean("direct") != true) { onOpen(t); return@launch }
+                    if (!direct) { onOpen(t); return@launch }
                     view.performHapticFeedback(confirm)
                     note(if (to) "${t.name} marked as watched" else "${t.name} marked as not watched") {
-                        (stremio.veraCall("phone.veraSearchWatched", o, !to, who, true) as? JSONObject)?.optBoolean("direct") == true
+                        stremio.veraMarkWatched(who, t, !to, undo = true)
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -653,12 +639,12 @@ fun VeraTitleHold(
             onDismiss()
             scope.launch {
                 try {
-                    val changed = stremio.veraCallForViewer(who, "phone.veraSearchList", o, !inList) as? JSONObject
+                    val changed = stremio.veraKeepInList(who, t, !inList)
                     if (stremio.viewer.value?.id != who) return@launch
-                    check(changed?.optBoolean("ok") == true) { "Couldn't change My List" }
+                    check(changed) { "Couldn't change My List" }
                     view.performHapticFeedback(confirm)
                     note(if (inList) "${t.name} removed from My List" else "${t.name} added to My List") {
-                        (stremio.veraCallForViewer(who, "phone.veraSearchList", o, inList) as? JSONObject)?.optBoolean("ok") == true
+                        stremio.veraKeepInList(who, t, inList)
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -676,15 +662,14 @@ fun VeraTitleHold(
             onDismiss()
             scope.launch {
                 try {
-                    val hidden = stremio.veraCallForViewer(who, "phone.veraHide", t.type, t.id, t.name, t.poster, true) as? JSONObject
+                    val hidden = stremio.veraHideTitle(who, t, true)
                     if (stremio.viewer.value?.id != who) return@launch
-                    check(hidden?.optBoolean("hidden") == true) { "Couldn't hide the title" }
+                    check(hidden) { "Couldn't hide the title" }
                     view.performHapticFeedback(confirm)
                     gone(t, true)
                     stremio.refreshExtras()
                     note("${t.name} won't show again") {
-                        val undone = stremio.veraCallForViewer(who, "phone.veraHide", t.type, t.id, t.name, t.poster, false) as? JSONObject
-                        val back = undone?.optBoolean("hidden", true) == false
+                        val back = stremio.veraHideTitle(who, t, false)
                         if (back && stremio.viewer.value?.id == who) { gone(t, false); stremio.refreshExtras() }
                         back
                     }
@@ -713,17 +698,10 @@ fun VeraTitleHold(
  */
 class VeraHomeHeld(val t: Title, val c: Continue? = null, val who: String? = null)
 
-/** A row's titles without the ones just marked Not interested ("type:id"), until the row comes again without them */
-fun List<Title>.veraShown(gone: Collection<String>): List<Title> = if (gone.isEmpty()) this else filter { (it.type + ":" + it.id) !in gone }
-
-private val HoldEpisode = Regex("([0-9]+):([0-9]+)")
-
 private fun veraContinueLine(c: Continue): String {
-    val prefix = "${c.title.id}:"
-    val ep = c.videoId?.takeIf { c.title.type == "series" && it.startsWith(prefix) }
-        ?.let { HoldEpisode.matchEntire(it.removePrefix(prefix)) }
+    val ep = c.veraEpisode()
     // (Vera, REV 140: nothing begun, as the next episode Continue Watching moved on to: "Up next", not "0% in")
-    return if (ep != null) "S${ep.groupValues[1]} E${ep.groupValues[2]}" else (c.progress * 100).roundToInt().takeIf { it > 0 }?.let { "$it% in" } ?: "Up next"
+    return if (ep != null) "S${ep.first} E${ep.second}" else (c.progress * 100).roundToInt().takeIf { it > 0 }?.let { "$it% in" } ?: "Up next"
 }
 
 /**
@@ -759,13 +737,11 @@ fun BoxScope.VeraHomeHold(
                 addTo = true,
                 notInterested = false,
                 first = listOf(VeraHoldAction("Details", VeraUiIcons.Info) { onDismiss(); onOpen(c.title) }),
-                // (dx.bi's own dismiss acts on whichever profile is on when it runs: the plugin's checks the profile
-                // that held the card before each change, Vera's and Stremio's, search.js dismiss)
                 last = listOf(VeraHoldAction("Remove from row", VeraUiIcons.Close) {
                     onDismiss()
                     scope.launch {
                         val done = try {
-                            (stremio.veraCallForViewer(who, "phone.veraContinueDismiss", c.title.id, who) as? JSONObject)?.optBoolean("ok") == true
+                            stremio.veraRemoveContinue(who, c.title.id)
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
                             false

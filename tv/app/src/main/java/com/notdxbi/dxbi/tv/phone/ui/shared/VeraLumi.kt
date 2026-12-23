@@ -111,6 +111,8 @@ fun LumiMark(
     greet: Int = 0,
     /** What it's on is closing: the Lumi before it comes back now, while this one fades with the rest */
     leaving: Boolean = false,
+    /** The phone's Lumi: looks around with a reason, gives under a finger, and its tuft and star hang loose. The TV's doesn't yet */
+    lively: Boolean = true,
 ) {
     val calm = VeraCalm.current() || still
     val view = LocalView.current
@@ -120,7 +122,7 @@ fun LumiMark(
     if (leaving) SideEffect { LumiLineup.app.leave(spot) }
     val presence = rememberLumiPresence(spot)
     val starStays by rememberUpdatedState(depth == LumiDepth.Frame)
-    val physics = remember(mood, calm, look) { LumiMarkPhysics(mood, look) }
+    val physics = remember(mood, calm, look, lively) { LumiMarkPhysics(mood, look, lively) }
     val frameTick = remember { mutableLongStateOf(0L) }
     val allowTouch by rememberUpdatedState(interactive && !calm)
     // Wakes the sleeping frame loop on a touch.
@@ -185,6 +187,8 @@ fun LumiMark(
 
             var petStarted = false
             var cancelledByDrag = false
+            physics.onPress(normX(downPos.x))
+            wake.trySend(Unit)
 
             try {
                 while (true) {
@@ -241,10 +245,9 @@ fun LumiMark(
                     }
                 }
             } finally {
-                if (physics.holding) {
-                    physics.onHoldEnd(wasPetted = false)
-                    wake.trySend(Unit)
-                }
+                physics.onRelease()
+                if (physics.holding) physics.onHoldEnd(wasPetted = false)
+                wake.trySend(Unit)
             }
         }
     }
@@ -313,6 +316,7 @@ fun LumiMark(
                                                 it.nativeCanvas, p,
                                                 settled = physics.settled, concern = physics.concern,
                                                 curious = mood == LumiMood.Empty,
+                                                eyeDx = physics.eyeDx, eyeDy = physics.eyeDy,
                                             )
                                         }
                                     }

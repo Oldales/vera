@@ -171,10 +171,6 @@ internal fun veraCaptionLines(fontScale: Float): Int = when {
     else -> 3
 }
 
-/** An addon's own "no poster" picture (AIOMetadata's missing_poster.png…): loads fine, but isn't a poster */
-internal val veraPosterPlaceholder =
-    Regex("missing|placeholder|no[-_]?(poster|image|img|art)|default[-_]?poster", RegexOption.IGNORE_CASE)
-
 internal class SearchArt(val url: String?, val looking: Boolean, val onError: () -> Unit) {
     fun preview(title: Title): Title = if (url != null && url != title.background) title.copy(poster = url) else title
 }

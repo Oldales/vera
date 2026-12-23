@@ -6,10 +6,12 @@ import android.os.Looper
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -118,6 +120,8 @@ import com.notdxbi.dxbi.tv.phone.ui.VeraHeading
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCinemaArc
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiGoodbye
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraPreVideoCurtain
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
@@ -272,6 +276,8 @@ class PhoneControls(
         )
     private var curtainStartMs by mutableLongStateOf(initialHandoff.sinceMs.takeIf { it > 0L } ?: android.os.SystemClock.elapsedRealtime())
     private var curtainTimedOut by mutableStateOf(false)
+    /** The video came after all, over the "taking too long" screen: there was no Lumi to say goodbye. */
+    private var curtainRecovered = false
 
     // the intro, recap and credits (from the skip times), as parts of the bar
     private class Part(val type: String, val start: Double, val end: Double)
@@ -467,6 +473,7 @@ class PhoneControls(
     }
 
     override fun onFirstFrameRendered() {
+        curtainRecovered = curtainTimedOut
         firstFrameRendered = true
         curtainTimedOut = false
     }
@@ -574,13 +581,21 @@ class PhoneControls(
             val controlsOut = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate))
 
             // Identical shared VeraPreVideoCurtain composable continuing seamlessly from VeraStarting (same backdrop,
-            // aperture, BrandAmber arc, typography, on-screen Back exit, and 40s timeout recovery), dissolving out in 150ms
-            // the exact millisecond ExoPlayer commits frame 1.
+            // aperture, BrandAmber arc, typography, on-screen Back exit, and 40s timeout recovery), dissolving out in 180ms
+            // the exact millisecond ExoPlayer commits frame 1. With Lumi on it, the curtain fades itself in the same time and
+            // Lumi ducks out in front of the picture. Only for the picture: a stream that failed fades like any other.
+            val lumiOn = !calm && VeraLook.startScreenStyle.value.startsWith("lumi")
+            val lumiLeaves = lumiOn && firstFrameRendered && !curtainRecovered
             AnimatedVisibility(
                 visible = !firstFrameRendered && transitionLabel == null,
                 enter = androidx.compose.animation.EnterTransition.None,
-                exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.EaseOut)),
+                exit = if (calm || lumiLeaves) androidx.compose.animation.ExitTransition.None
+                    else fadeOut(tween(LumiGoodbye.MS, easing = VeraMotion.EaseOut)),
             ) {
+                // AnimatedVisibility waits for this one before it takes the curtain away.
+                val leaving = if (!lumiOn) null else transition.animateFloat(
+                    transitionSpec = { tween(LumiGoodbye.MS, easing = LinearEasing) }, label = "lumiGoodbye",
+                ) { if (it == EnterExitState.PostExit) 1f else 0f }
                 VeraPreVideoCurtain(
                     titleText = title.ifBlank { null },
                     statusText = curtainStatus,
@@ -590,6 +605,7 @@ class PhoneControls(
                     timedOut = curtainTimedOut,
                     onBack = { leave(false) },
                     stagePhysics = curtainLumiStage,
+                    exit = { if (lumiLeaves) leaving?.value ?: 0f else 0f },
                     onRetry = {
                         curtainTimedOut = false
                         curtainStartMs = android.os.SystemClock.elapsedRealtime()

@@ -2446,8 +2446,10 @@ class Stremio(
     }
 
     // Vera: "Who's watching?" (ui/VeraWho.kt), with the computer's rules (dx.bi's plugin, phone.vera*)
-    fun veraLoadStartup() = scope.launch {
-        veraStartupProblem.value = false
+    // ([forNextStart]: a profile was changed while Vera is open. The next start goes by the saved profiles until the engine
+    // has answered, so a new PIN has to be in them; what is on screen now isn't decided again)
+    fun veraLoadStartup(forNextStart: Boolean = false) = scope.launch {
+        if (!forNextStart) veraStartupProblem.value = false
         val gen = synchronized(veraLock) { session.accountGeneration.get() }
         val before = AccountWatchState.from(account.value)
         val profiles = dx("phone.veraProfiles") as? JSONObject
@@ -2455,9 +2457,14 @@ class Stremio(
             // (the account changed while they were asked for: they were the last one's)
             if (gen != session.accountGeneration.get()) return@launch
             // (not loaded: "Try again" unless a picker is there to choose from)
-            if (profiles == null) { veraStartupProblem.value = !veraStartupFresh.value && veraStartupProfiles.value?.optBoolean("show") != true; return@launch }
-            veraStartupProfiles.value = profiles
-            veraStartupFresh.value = true
+            if (profiles == null) {
+                if (!forNextStart) veraStartupProblem.value = !veraStartupFresh.value && veraStartupProfiles.value?.optBoolean("show") != true
+                return@launch
+            }
+            if (!forNextStart) {
+                veraStartupProfiles.value = profiles
+                veraStartupFresh.value = true
+            }
         }
         DevicePlatform.noteProfiles(app, profiles)
         // (kept for the next start, with the account they're for: the picker opens with them while the

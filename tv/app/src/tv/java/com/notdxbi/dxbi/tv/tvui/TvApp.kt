@@ -12,11 +12,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -39,23 +44,33 @@ import com.notdxbi.dxbi.tv.phone.ui.settings.VeraFreshen
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntro
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntroOverlay
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
+import com.notdxbi.dxbi.tv.tvui.browse.TvDiscoverPage
+import com.notdxbi.dxbi.tv.tvui.browse.TvLibraryPage
 import com.notdxbi.dxbi.tv.tvui.focus.LocalTvHost
-import com.notdxbi.dxbi.tv.tvui.focus.TvHere
+import com.notdxbi.dxbi.tv.tvui.focus.TvFocus
 import com.notdxbi.dxbi.tv.tvui.focus.TvHost
 import com.notdxbi.dxbi.tv.tvui.focus.TvRoute
 import com.notdxbi.dxbi.tv.tvui.focus.TvScreen
 import com.notdxbi.dxbi.tv.tvui.focus.TvStep
+import com.notdxbi.dxbi.tv.tvui.home.TvHomePage
+import com.notdxbi.dxbi.tv.tvui.me.TvMeMenu
 import com.notdxbi.dxbi.tv.tvui.parts.TvBar
 import com.notdxbi.dxbi.tv.tvui.parts.TvToast
 import com.notdxbi.dxbi.tv.tvui.parts.TvToastPlace
-import com.notdxbi.dxbi.tv.tvui.parts.tvBarId
-import com.notdxbi.dxbi.tv.tvui.screens.TvEmptyPage
-import com.notdxbi.dxbi.tv.tvui.screens.TvOpenLayer
+import com.notdxbi.dxbi.tv.tvui.parts.tvHasBar
+import com.notdxbi.dxbi.tv.tvui.party.TvPartyPage
+import com.notdxbi.dxbi.tv.tvui.player.TvFindingPage
 import com.notdxbi.dxbi.tv.tvui.screens.TvSignInPage
 import com.notdxbi.dxbi.tv.tvui.screens.TvStartPage
 import com.notdxbi.dxbi.tv.tvui.screens.TvWhoPage
+import com.notdxbi.dxbi.tv.tvui.search.TvSearchPage
+import com.notdxbi.dxbi.tv.tvui.settings.TvSettingsPage
+import com.notdxbi.dxbi.tv.tvui.stats.TvStatsPage
+import com.notdxbi.dxbi.tv.tvui.title.TvTitlePage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.mapNotNull
 
 /** The TV's native screens over Stremio's page ([Engine]). */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -64,9 +79,14 @@ internal fun TvApp(engine: Engine, load: TvPageLoad) {
     val context = LocalContext.current
     // (Stremio's state is read and turned into screens' data off the main thread, as on the phone)
     val scope = rememberCoroutineScope { Dispatchers.Default }
+    // (each time an account's state is cleared: signed out, or another one signed in. Never skipped, as a state's value can be)
+    val accountLeft = remember { Channel<Unit>(Channel.UNLIMITED) }
     val stremio = remember {
         val app = context.applicationContext
-        Stremio(app, engine, scope) { registry -> PhoneUiSessionAdapter.register(app, scope, registry) }
+        Stremio(app, engine, scope) { registry ->
+            PhoneUiSessionAdapter.register(app, scope, registry)
+            registry.registerAccountCleanup("tv.pages") { accountLeft.trySend(Unit) }
+        }
     }
     val mainScope = rememberCoroutineScope()
     val host = remember { TvHost(mainScope) }
@@ -74,15 +94,14 @@ internal fun TvApp(engine: Engine, load: TvPageLoad) {
     // (never saved: Stremio's page asks for the PINs again once Android has closed Vera, so the TV does too)
     var picked by remember { mutableStateOf(false) }
     val people = remember { TvPeople(stremio, host, mainScope, toast::say) { picked = true } }
-    // (the email and password form over the sign-in code)
-    var typing by remember { mutableStateOf(false) }
+    val shell = remember { TvShell(stremio, host, people, mainScope, toast) }
 
     val ready by stremio.ready.collectAsState()
     load.Watch(ready)
     val first = first(stremio, picked, load.unreachable)
     val signedOut = first == TvFirst.SIGN_IN
     LaunchedEffect(signedOut) {
-        if (signedOut) picked = false else typing = false
+        if (signedOut) picked = false
     }
     val gate = when (first) {
         TvFirst.LOADING, TvFirst.PROBLEM -> TvRoute(TvScreen.START)
@@ -96,6 +115,13 @@ internal fun TvApp(engine: Engine, load: TvPageLoad) {
         VeraFreshen(stremio)
     }
     KeepPeople(stremio, people)
+    LaunchedEffect(stremio) { stremio.viewer.mapNotNull { it?.id }.collect(people::changed) }
+    LaunchedEffect(stremio) {
+        for (one in accountLeft) {
+            picked = false
+            people.left()
+        }
+    }
     LaunchFilm(picking = first == TvFirst.WHO)
 
     val view = LocalView.current
@@ -114,56 +140,88 @@ internal fun TvApp(engine: Engine, load: TvPageLoad) {
         if (host.held()) return@BackHandler
         val nav = host.nav
         people.problem = null
-        when (nav.step(TvHere(typing = typing && nav.gate?.screen == TvScreen.SIGN_IN, told = toast.said?.text == LEAVE_TEXT))) {
+        // (what there is to undo on the page itself is the page's to say, and to do: [TvBack])
+        when (val step = nav.step(host.here().copy(told = toast.said?.text == LEAVE_TEXT))) {
             TvStep.CLOSE_LAYER -> host.close()
-            TvStep.TO_CODE -> typing = false
             TvStep.PREVIOUS -> host.update(nav.previous())
             TvStep.HOME -> host.update(nav.home())
             TvStep.TELL -> toast.say(LEAVE_TEXT, LEAVE_MS)
             // (with nobody chosen yet Vera is only put away: it's still starting, or waiting for a phone)
             TvStep.LEAVE -> if (nav.gate != null) activity?.moveTaskToBack(true) else activity?.finish()
-            // (the steps of pages that aren't here yet)
-            else -> Unit
+            else -> host.back(step)
         }
     }
 
+    // (kept while Vera runs, and never by Android: once it has closed Vera, everything starts anew)
+    val kept = remember { SaveableStateRegistry(null) { true } }
     DxTheme {
         // (tags as resource ids: a test on a device finds a control, and the one the ring is on, by its name)
         Box(Modifier.fillMaxSize().background(TvColour.Ground).semantics { testTagsAsResourceId = true }) {
             TvCanvas {
-                CompositionLocalProvider(LocalTvHost provides host) {
+                CompositionLocalProvider(LocalTvHost provides host, LocalTvShell provides shell, LocalSaveableStateRegistry provides kept) {
+                    val pages = rememberSaveableStateHolder()
                     Box(Modifier.fillMaxSize()) {
-                        val open = host.nav.layers
+                        // (the ring is part of [TvHost.nav] too: only what changes a page or a layer composes this again)
+                        val open by remember { derivedStateOf { host.nav.layers.map { it.copy(focus = TvFocus()) } } }
                         Box(Modifier.fillMaxSize().covered(open.isNotEmpty())) {
-                            val page = host.nav.page
-                            key(page) {
+                            val page by remember { derivedStateOf { host.nav.page } }
+                            val visit by remember { derivedStateOf { host.nav.visit } }
+                            pages.SaveableStateProvider(visit) {
                                 when (page.screen) {
                                     TvScreen.START -> UnderFilm {
                                         val problem = if (first != TvFirst.PROBLEM) null else if (ready) "Couldn't load profiles." else "Couldn't reach Stremio. Check the TV's internet connection."
                                         TvStartPage(page, problem) { if (ready) stremio.veraLoadStartup() else load.again() }
                                     }
-                                    TvScreen.SIGN_IN -> UnderFilm { TvSignInPage(stremio, page, typing) { typing = it } }
+                                    TvScreen.SIGN_IN -> UnderFilm { TvSignInPage(page) }
                                     TvScreen.WHO -> TvWhoPage(people, page, shown = !VeraLaunchIntro.holdsPicker)
                                     // (not under the film: a page's first pictures would make it stutter)
-                                    else -> if (!VeraLaunchIntro.holdsHome) TvEmptyPage(page)
+                                    else -> if (!VeraLaunchIntro.holdsHome) Page(page)
                                 }
                             }
-                            if (tvBarId(page.screen) != null && !VeraLaunchIntro.holdsHome) {
+                            Forget(host, pages)
+                            if (tvHasBar(page.screen) && !VeraLaunchIntro.holdsHome) {
                                 val viewer by stremio.viewer.collectAsState()
-                                TvBar(page.screen, viewer, solid = page.screen != TvScreen.HOME) { host.open(TvOpen.Me) }
+                                val clear by remember { derivedStateOf { shell.clearBar?.invoke() == true } }
+                                TvBar(page.screen, viewer, clear) { host.open(TvMeMenu) }
                             }
                         }
                         for (layer in (open + host.closing).distinctBy { it.key }.sortedBy { it.key }) key(layer.key) {
                             Box(Modifier.fillMaxSize().covered(layer.key != open.lastOrNull()?.key)) {
-                                TvOpenLayer(layer, leaving = open.none { it.key == layer.key }, stremio, people)
+                                layer.what.Layer(layer.key, leaving = open.none { it.key == layer.key })
                             }
                         }
                         TvToastPlace(toast)
                     }
                 }
             }
-            VeraLaunchIntroOverlay()
+            VeraLaunchIntroOverlay(lively = false)
         }
+    }
+}
+
+@Composable
+private fun Page(page: TvRoute) = when (page.screen) {
+    TvScreen.HOME -> TvHomePage(page)
+    TvScreen.SEARCH -> TvSearchPage(page)
+    TvScreen.DISCOVER -> TvDiscoverPage(page)
+    TvScreen.LIBRARY -> TvLibraryPage(page)
+    TvScreen.PARTY -> TvPartyPage(page)
+    TvScreen.SETTINGS -> TvSettingsPage(page)
+    TvScreen.TITLE -> TvTitlePage(page)
+    TvScreen.STATS -> TvStatsPage(page)
+    TvScreen.FINDING -> TvFindingPage(page)
+    TvScreen.START, TvScreen.SIGN_IN, TvScreen.WHO -> Unit
+}
+
+/** What a page kept (how far it was scrolled) goes once Back can't come to it any more. */
+@Composable
+private fun Forget(host: TvHost, pages: SaveableStateHolder) {
+    val had = remember { HashSet<String>() }
+    val kept by remember { derivedStateOf { host.nav.kept } }
+    LaunchedEffect(kept) {
+        (had - kept).forEach(pages::removeState)
+        had.retainAll(kept)
+        had += kept
     }
 }
 

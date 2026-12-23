@@ -41,7 +41,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     private val activity get() = host.activity
     // Vera: Stremio's own skip intro and credits, for the parts the episode has no times for (VeraSkipGaps.kt)
-    private val veraSkipGaps = VeraSkipGaps(host.activity, stream)
+    private val veraSkipGaps = VeraSkipGaps(host.activity, stream) { com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.stremio }
     private val skipScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var skipJob: Job? = null
     private var exo: ExoPlayer? = null

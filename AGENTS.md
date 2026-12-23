@@ -47,6 +47,11 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   `TvNav` (pages, layers, what Back does) and `TvFocusRules` (where an arrow goes) are pure, proved in `TvNavSpec.lean`
   and tested in `src/testTv`. Ids are also resource ids, so a device test reads which control has the ring. Sizes come
   from the 1920×1080 mockup: `68.px`, `24.tx` inside `TvCanvas`.
+- **Building a native TV screen** (`tvui/`): one folder per screen, shown by `TvApp`. `LocalTvShell` opens titles, plays,
+  holds and says things; a menu, drawer or dialog is a `TvOver`; a page's own Back steps are a `TvBack`. A list that scrolls is a
+  `TvColumn`, `TvRow` or `TvPosterRow` over `TvRowOf`, never a plain lazy list: they tell the ring all their names, also
+  of what isn't drawn. The tabs keep a page's rows and scroll, except Discover. Shared rules the TV reads are in `main/`
+  (`VeraSettingsState`, `VeraTitleActions`, `VeraLibraryCategories`, `VeraStreamSort`, …).
 - Code that `dxbi-tv.js` runs is shared by phone and TV: gate it `!== "desktop"`, never `=== "mobile"`. A name one
   target block uses from another must be in both blocks' destructured `const { … }` and fallback objects
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
@@ -128,6 +133,13 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **Lumi** (the mascot) and its loading screens follow [DESIGN.md](DESIGN.md). `LumiLaunchTest` and `LumiPeekTest`
   pin the timings. Keep `LumiArtwork.kt`, `VeraLaunchIntro.kt`, `vera_splash_lumi.xml`, `ic_lumi_foreground.xml`,
   `ic_lumi_monochrome.xml`, and `vera/branding/make-mobile-icons.py` (`ic_lumi.png` / `lumi-banner-mark.png`) in step.
+  Touch on the three loading screens is shared: `LumiTouch.kt` (the finger), `LumiStagePlay.kt` (star, petting, nap,
+  goodbye), all owned by `LumiStagePhysics` so it survives the handover to the player. Rules in `LumiTouchSpec.lean`,
+  checked by `LumiTouchTest`; Flare's numbers by `LumiFlarePoseTest`. `LumiLife.kt` has the landing blow, the loose tuft
+  and the leading eyes (`LumiLifeSpec.lean`, `LumiLifeTest`). After a touch change, check all three screens.
+  Little Lumi's looks, tosses, sighs and springs are in `LumiMarkLife.kt`, under `LumiMarkPhysics` (`LumiMarkLifeTest`).
+  It asks for no frames while it rests: anything new that moves must keep it awake (`idleWaitS`). The TV shares this code
+  and the launch, and passes `lively = false` to keep its simple loops.
   `LumiAppearance` reads both five-field and eight-field looks, and `LumiCatalog.currentId` maps removed options to
   the ones that replaced them. Use `withHeadwear` and `withEars` to resolve
   overlaps. Eyewear stays independent. `LumiPortrait` shares the loading artwork with launch and Little Lumi.

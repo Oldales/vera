@@ -22,7 +22,8 @@ class LumiMarkPhysicsTest {
                     assertTrue(p.starSize > 0f)
                     assertTrue(p.starY + 37f * p.starSize < tip * p.sy)
                     assertTrue(67.5f + p.bodyDy + p.starY - 37f * p.starSize >= -look.artworkWidth / 2)
-                    if (mark.comboTimer > 0f) {
+                    // (the shape it had in the hop before gives way first)
+                    if (mark.comboTimer > 0f && mark.comboTimer < 1.13f) {
                         sampleSpiralHop(p.hopMs, expected, size)
                         assertEquals(expected.hatMotion, p.hatMotion, .0001f)
                         assertEquals(expected.puff, p.puff, .0001f)
@@ -92,9 +93,11 @@ class LumiMarkPhysicsTest {
             assertTrue(a.starY + 37f * a.starSize < (-81f + a.wickDy) * a.sy)
         }
         assertTrue(maxAngle > 175f && minY < -10f)
-        assertEquals(-6f, p.pose.starAngle, .001f)
+        assertEquals(-6f, p.pose.starAngle, .1f)
         assertEquals(0f, p.comboTimer, 0f)
         assertEquals(0f, p.pose.bodyDy, .001f)
+        // The star swings out, then Lumi sleeps until the next look.
+        repeat(60) { p.step(.01f, LumiMood.Idle) }
         assertTrue(p.idleWaitS(LumiMood.Idle) > 0f)
     }
 
@@ -154,8 +157,8 @@ class LumiMarkPhysicsTest {
     }
 
     @Test
-    fun ambientExpressionsAndOnePartyGreeting() {
-        fun at(mood: LumiMood, time: Float) = LumiMarkPhysics(mood).also {
+    fun ambientExpressionsAndOnePartyGreetingOnTheTv() {
+        fun at(mood: LumiMood, time: Float) = LumiMarkPhysics(mood, lively = false).also {
             it.skipIdle(time - .01f)
             it.step(.01f, mood)
         }

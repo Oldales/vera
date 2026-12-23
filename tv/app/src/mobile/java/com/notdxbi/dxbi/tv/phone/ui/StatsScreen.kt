@@ -56,14 +56,6 @@ import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
 
-/** What Your stats can show: still asking, Watch stats switched off, the page not answering, or the stats */
-private sealed interface StatsState {
-    data object Loading : StatsState
-    data object Off : StatsState
-    data object Failed : StatsState
-    data class Ready(val s: JSONObject) : StatsState
-}
-
 /** Your stats: how long this profile has watched, what and when (dx.bi's Watch stats, every device's added up) */
 @Composable
 fun StatsScreen(stremio: Stremio, onBack: () -> Unit, onOpen: (Title) -> Unit) {
@@ -114,32 +106,13 @@ private fun StatsList(s: JSONObject, viewerName: String?, onOpen: (Title) -> Uni
     val sinceText = remember(s, viewerName) {
         val since = DateFormat.getDateInstance(DateFormat.LONG).format(Date(s.optLong("since")))
         val who = viewerName?.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
-        "$who${hours(s.optDouble("total"))} in total · since $since"
+        "$who${statsHours(s.optDouble("total"))} in total · since $since"
     }
     val tileRows = remember(s) {
-        s.optJSONArray("tiles").objects().map { it.optString("label") to hours(it.optDouble("sec")) }.chunked(2)
+        s.optJSONArray("tiles").objects().map { it.optString("label") to statsHours(it.optDouble("sec")) }.chunked(2)
     }
     val streak = remember(s) { s.optJSONObject("streak").let { (it?.optInt("current") ?: 0) to (it?.optInt("best") ?: 0) } }
-    val daysSummary = remember(s) {
-        val dayList = s.optJSONArray("days").objects()
-        val days = dayList.map { it.optDouble("sec") }
-        val peak = (days.maxOrNull() ?: 0.0).coerceAtLeast(1.0)
-        // Vera: the dates at both ends and the busiest day's time; TalkBack reads it all as one line
-        val shortDate = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
-        val dayKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
-        val todayKey = dayKey.format(java.util.Date())
-        fun dayName(o: JSONObject?): String {
-            val key = o?.optString("day").orEmpty()
-            if (key == todayKey) return "Today"
-            return runCatching { shortDate.format(dayKey.parse(key)!!) }.getOrDefault("")
-        }
-        val busiest = dayList.maxByOrNull { it.optDouble("sec") }?.takeIf { it.optDouble("sec") > 0 }
-        val busiestLine = busiest?.let { "Most: ${hours(it.optDouble("sec"))} on ${dayName(it)}" }
-        val watchedOn = days.count { it >= 60 }
-        val said = "Last 30 days: watched on ${plural(watchedOn, "day")}" +
-            (busiest?.let { ", most on ${dayName(it)}, ${hours(it.optDouble("sec"))}" } ?: "")
-        StatsDaysSummary(days, peak, busiestLine, said, dayName(dayList.firstOrNull()), dayName(dayList.lastOrNull()))
-    }
+    val daysSummary = remember(s) { statsDays(s) }
     val top = remember(s) { s.optJSONArray("top").objects() }
     val genres = remember(s) { s.optJSONArray("genres").objects() }
     val genreTotal = remember(genres) { genres.sumOf { it.optDouble("sec") }.coerceAtLeast(1.0) }
@@ -201,7 +174,7 @@ private fun StatsList(s: JSONObject, viewerName: String?, onOpen: (Title) -> Uni
                     Spacer(Modifier.width(VeraSpace.md))
                     Column {
                         Text(t.optString("name"), color = Dx.Text, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("${typeName(type)} · ${hours(t.optDouble("sec"))}", color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
+                        Text("${statsTypeName(type)} · ${statsHours(t.optDouble("sec"))}", color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -240,7 +213,7 @@ private fun StatsList(s: JSONObject, viewerName: String?, onOpen: (Title) -> Uni
             // Vera: titles these stats counted in that year (Stremio's own record, read here before, showed 0 for
             // most profiles and counted watched titles, not the Library)
             val watched = s.optJSONObject("watched")
-            if (watched != null) Fact("Watched in $year", "${plural(watched.optInt("movies"), "film")} · ${plural(watched.optInt("series"), "series", "series")}")
+            if (watched != null) Fact("Watched in $year", "${statsPlural(watched.optInt("movies"), "film")} · ${statsPlural(watched.optInt("series"), "series", "series")}")
         }
         item {
             Text(
@@ -250,15 +223,6 @@ private fun StatsList(s: JSONObject, viewerName: String?, onOpen: (Title) -> Uni
         }
     }
 }
-
-private data class StatsDaysSummary(
-    val days: List<Double>,
-    val peak: Double,
-    val busiestLine: String?,
-    val said: String,
-    val firstLabel: String,
-    val lastLabel: String,
-)
 
 @Composable
 private fun Tile(label: String, value: String, modifier: Modifier) {
@@ -274,16 +238,16 @@ private fun Tile(label: String, value: String, modifier: Modifier) {
 private fun StreakTile(current: Int, best: Int) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(VeraRadius.Sheet)).background(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.card()).padding(VeraSpace.lg)
-            .semantics(mergeDescendants = true) { contentDescription = "Streak: ${plural(current, "day")}, best ${plural(best, "day")}" },
+            .semantics(mergeDescendants = true) { contentDescription = "Streak: ${statsPlural(current, "day")}, best ${statsPlural(best, "day")}" },
         verticalAlignment = Alignment.Top,
     ) {
         Column(Modifier.weight(1f)) {
             Text("Streak", color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
-            Text(plural(current, "day"), color = Dx.Text, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(statsPlural(current, "day"), color = Dx.Text, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = VeraSpace.md)) {
             Text("Best", color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
-            Text(plural(best, "day"), color = Dx.Text, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = TextAlign.End)
+            Text(statsPlural(best, "day"), color = Dx.Text, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = TextAlign.End)
         }
     }
 }
@@ -298,23 +262,4 @@ private fun Fact(label: String, value: String) {
         Text(label, color = Dx.Muted, modifier = Modifier.weight(1f).padding(end = VeraSpace.md))
         Text(value, color = Dx.Text, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End)
     }
-}
-
-private fun plural(n: Int, one: String, many: String = one + "s") = "$n ${if (n == 1) one else many}"
-
-/** What a title is, from Stremio's type: anything that isn't a series used to read "Film" */
-private fun typeName(type: String) = when (type) {
-    "series" -> "Series"
-    "movie" -> "Film"
-    "tv", "channel" -> "TV"
-    "anime" -> "Anime"
-    else -> type.replaceFirstChar { it.uppercase() }.ifEmpty { "Title" }
-}
-
-private fun hours(sec: Double): String {
-    val s = Math.round(sec).toInt()
-    if (s < 60) return if (s > 0) "<1m" else "0m"
-    val h = s / 3600
-    val m = s % 3600 / 60
-    return if (h > 0) "${h}h %02dm".format(m) else "${m}m"
 }

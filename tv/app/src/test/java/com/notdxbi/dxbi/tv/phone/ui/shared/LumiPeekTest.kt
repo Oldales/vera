@@ -16,7 +16,11 @@ class LumiPeekTest {
         assertTrue(p.gazeX < -0.7f && p.wonder > 0.99f && p.bodyDy > 0f)
         motion.sample(940f)
         assertEquals(29.4781f, p.clearance, 0.001f)
-        assertTrue(motion.open < 0.02f && p.wonder > 0.95f)
+        assertTrue(motion.open < 0.02f)
+        motion.sample(908f)
+        assertTrue("eyes on the star until it touches", p.wonder > 0.95f && p.lids < 0.05f)
+        motion.sample(985f)
+        assertEquals("then shut", 1f, p.lids, 0f)
         motion.sample(1120f)
         assertEquals(1f, motion.open, 0f)
         assertTrue(p.cheeks > 0f)
@@ -47,7 +51,7 @@ class LumiPeekTest {
                 val y = (-81 + p.wickDy - hat.liftAt(p.sy)) * p.sy
                 val radius = (3.8 + 33.2 * motion.open) * 0.86
                 assertEquals(p.bodyDx + x * cos(lean) - y * sin(lean), p.starX - radius * sin(turn), 0.001)
-                assertEquals(p.bodyDy + y * cos(lean) + x * sin(lean) - 4, p.starY + radius * cos(turn), 0.001)
+                assertEquals(p.bodyDy + y * cos(lean) + x * sin(lean) - 4 - p.starHop, p.starY + radius * cos(turn), 0.001)
             }
         }
     }

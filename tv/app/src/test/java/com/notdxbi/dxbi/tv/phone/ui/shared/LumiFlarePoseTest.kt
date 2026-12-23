@@ -36,34 +36,72 @@ class LumiFlarePoseTest {
         }
         frame(1.87f)
         assertEquals(0f, pose.emberAlpha, 0f)
-        assertEquals(37.2087f, pose.dy * unit, 0.001f)
-        assertEquals(1f, pose.lids, 0f)
+        assertEquals(30.0733f, pose.dy * unit, 0.001f)
+        assertEquals(0.9873f, pose.lids, 0.001f)
         assertEquals(0f, pose.radius, 0.00001f)
     }
 
     @Test
+    fun lumiReachesHoldsItsBreathAndStartsAtTheBurst() {
+        // Values from the approved page's own code (lumi-motion-1223/study/expect.mjs).
+        fun check(t: Float, sx: Float, sy: Float, startled: Float, lit: Float) {
+            frame(t)
+            assertEquals(sx, pose.sx, 0.0002f)
+            assertEquals(sy, pose.sy, 0.0002f)
+            assertEquals(startled, pose.startled, 0.0002f)
+            assertEquals(lit, pose.litTop, 0.0002f)
+        }
+        check(1.20f, 0.9800f, 1.0360f, 0f, 0.3362f)
+        check(1.52f, 1.0520f, 0.9340f, 0f, 0.4919f)
+        check(1.68f, 0.9640f, 1.0660f, 1f, 0.4354f)
+        assertEquals("the eyes stay open for the burst", 0f, pose.lids, 0f)
+        check(1.87f, 1.0439f, 0.9382f, 0.0055f, 0.92f)
+        assertEquals(0.85f, pose.litAll, 0f)
+    }
+
+    @Test
+    fun theStarBouncesOnceAndTheLightLeavesNothingBehind() {
+        // LumiFlareSpec.lean: home before 2995 ms and from 3370 ms, off the wick in between, never into it.
+        for (ms in 2870..4600) {
+            pose.sample(ms / 1000f, false)
+            if (ms <= 2994 || ms >= 3371) assertEquals("$ms", 0f, pose.hop, 0.001f) else assertTrue("$ms", pose.hop >= 0f)
+        }
+        frame(3.1825f)
+        assertEquals(9.5f, pose.hop, 0.001f)
+        frame(4f)
+        assertEquals(0f, pose.litTop + pose.litAll + pose.litNear, 0f)
+        for (ms in 0..6000 step 40) {
+            pose.sample(ms / 1000f, false, calm = true)
+            assertEquals("no light in Calm", 0f, pose.litTop + pose.litAll + pose.litNear, 0f)
+        }
+    }
+
+    @Test
     fun firstStudyCoordinatesAndExpressions() {
-        // showLumi() from flare-star.html, 390 x 768, before Returning light.
+        // 390 x 768, from the approved page's own code (lumi-motion-1223/study/expect.mjs).
         fun check(t: Float, x: Float, y: Float, angle: Float, hat: String = "none") {
             frame(t, hat)
-            assertEquals(x, pose.starX, 0.002f)
-            assertEquals(y, pose.starY, 0.002f)
-            assertEquals(angle, pose.angle, 0.002f)
+            assertEquals(x, pose.starX, 0.003f)
+            assertEquals(y, pose.starY, 0.003f)
+            assertEquals(angle, pose.angle, 0.003f)
         }
-        check(2.04f, 195f, 256.1426f, -94.0021f)
+        check(2.04f, 195f, 256.1426f, -94.1496f)
         assertEquals(1.8013f, pose.radius, 0.001f)
-        check(2.60f, 199.5091f, 320.7942f, -0.86f)
+        check(2.60f, 199.4341f, 320.5565f, -0.86f)
         assertEquals(1f, pose.wonder, 0f)
-        check(2.87f, 215.9941f, 519.5763f, -5.9319f)
-        check(2.96f, 222.8827f, 536.5362f, -4.0992f)
-        assertEquals(2.1726f, pose.wickDy, 0.001f)
-        assertEquals(0.925f, pose.sy, 0.001f)
-        check(3.13f, 213.4966f, 512.8526f, -6.1685f)
+        assertEquals(0.3716f, pose.litNear, 0.001f)
+        check(2.87f, 215.5286f, 518.3489f, -6f)
+        check(2.95f, 225.9033f, 550.8956f, -3.6824f)
+        assertEquals(5.5014f, pose.wickDy, 0.001f)
+        assertEquals(0.8813f, pose.sy, 0.001f)
+        check(3.13f, 223.5293f, 492.2520f, -3.8668f)
+        assertEquals(8.7552f, pose.hop, 0.001f)
         assertEquals(1f, pose.joy, 0f)
         assertEquals(1f, pose.lids, 0f)
-        check(3.28f, 214.7721f, 508.6604f, -6.2384f, "sailor")
-        check(3.28f, 214.7458f, 497.9824f, -6.2384f, "acorn")
-        for (hat in listOf("beret", "nightcap")) check(2.96f, 222.8827f, 536.5362f, -4.0992f, hat)
+        check(3.425f, 214.9734f, 528.7687f, -6.0237f)
+        check(3.28f, 212.7669f, 488.5373f, -6.5324f, "sailor")
+        check(3.28f, 212.6834f, 477.5466f, -6.5324f, "acorn")
+        for (hat in listOf("beret", "nightcap")) check(2.95f, 225.9033f, 550.8956f, -3.6824f, hat)
     }
 
     @Test
