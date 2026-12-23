@@ -839,8 +839,11 @@ export function createEngineRpc({
     veraTimings({ list, account, id, notes }) { return !!window.veraLog?.timedBatch?.(list, account, id, notes); },
     resumeSync() { return runResumeSync(); },
     go({ hash }) {
-      ++veraPlaybackRequest;
       if (!/^#\//.test(hash || "")) throw new Error("not a page address");
+      // Vera: as the page starts, the app parks it. A playback being picked up (playback.js resumePlayback: Android closed
+      // Vera or restarted the page meanwhile) has it at the player's address by then: moved away, its place was lost
+      if (hash === "#/dxbi" && window.__veraBridge?.tv?.holdsPage?.()) return;
+      ++veraPlaybackRequest;
       window.location.hash = hash;
     },
     async settings() { await veraPlugin; return window.__dxbiTv && window.__dxbiTv.settings ? window.__dxbiTv.settings() : []; },

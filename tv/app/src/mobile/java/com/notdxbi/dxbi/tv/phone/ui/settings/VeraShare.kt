@@ -105,6 +105,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import com.notdxbi.dxbi.tv.phone.Stremio
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -360,15 +361,38 @@ private fun VeraShareLockGuard(
 // ---------------------------------------------------------------------------------------------------
 // Share your setup: what they get, Make a code, who you share with (and a way in for someone who has a code)
 
+/** Sharing choices on their way to the service: what a switch shows once the answers are in */
+internal class ShareOptionTries {
+    private var last = 0
+    private val latest = HashMap<String, Int>()
+    private val confirmed = HashMap<String, Boolean>()
+
+    /** A choice goes out; [shown] is what the switch said before it */
+    fun begin(key: String, shown: Boolean): Int {
+        confirmed.getOrPut(key) { shown }
+        latest[key] = ++last
+        return last
+    }
+
+    /**
+     * Its answer: [saved] is what the service has now, null when it failed. Returns what the switch shows, or null while
+     * a newer choice is still on its way (two quick ones that both fail go back to what the service has).
+     */
+    fun end(key: String, id: Int, saved: Boolean?): Boolean? {
+        if (saved != null) confirmed[key] = saved
+        return if (latest[key] == id) confirmed.remove(key) else null
+    }
+}
+
 @Composable
-fun VeraShareScreen(stremio: Stremio, onBack: () -> Unit, onCode: () -> Unit, onEnter: () -> Unit) {
+fun VeraShareScreen(stremio: Stremio, onBack: () -> Unit, onCode: (Boolean) -> Unit, onEnter: () -> Unit) {
     VeraShareLockGuard(stremio, "Share your setup", onBack) {
         VeraShareScreenUnlocked(stremio, onBack, onCode, onEnter)
     }
 }
 
 @Composable
-private fun VeraShareScreenUnlocked(stremio: Stremio, onBack: () -> Unit, onCode: () -> Unit, onEnter: () -> Unit) {
+private fun VeraShareScreenUnlocked(stremio: Stremio, onBack: () -> Unit, onCode: (Boolean) -> Unit, onEnter: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var state by remember { mutableStateOf<JSONObject?>(null) }
@@ -388,6 +412,7 @@ private fun VeraShareScreenUnlocked(stremio: Stremio, onBack: () -> Unit, onCode
     }
     val options = state?.optJSONObject("options")
     var savingKeyChoice by remember { mutableStateOf(false) }
+    val optionTries = remember { ShareOptionTries() }
     fun option(key: String) = options?.optBoolean(key) == true
     fun setOption(key: String, on: Boolean) {
         val s = state ?: return
@@ -416,17 +441,23 @@ private fun VeraShareScreenUnlocked(stremio: Stremio, onBack: () -> Unit, onCode
             }
             return
         }
+        val id = optionTries.begin(key, s.optJSONObject("options")?.optBoolean(key) == true)
         val next = JSONObject(s.toString())
         next.getJSONObject("options").put(key, on)
         state = next
         problem = null
         scope.launch {
             val result = stremio.veraShare("Options", JSONObject().put(key, on))
-            if (state === next) {
-                problem = when {
-                    result == null -> "Vera couldn't confirm the new sharing options yet."
-                    result.has("error") -> result.optString("error")
-                    else -> null
+            val err = when {
+                result == null -> "Vera couldn't confirm the new sharing options yet."
+                result.has("error") -> result.optString("error")
+                else -> null
+            }
+            if (err != null) problem = err
+            val now = optionTries.end(key, id, if (err != null) null else if (result?.has(key) == true) result.optBoolean(key) else on)
+            if (now != null) {
+                state = state?.let { latest ->
+                    JSONObject(latest.toString()).also { it.getJSONObject("options").put(key, now) }
                 }
             }
         }
@@ -470,7 +501,7 @@ private fun VeraShareScreenUnlocked(stremio: Stremio, onBack: () -> Unit, onCode
             problem?.let { Note(it) }
             Note("Addon URLs may contain embedded debrid tokens or keys — only share with people you trust, or self-host your own sync server.", VeraUiIcons.Info)
             Box(Modifier.padding(start = Gutter, end = Gutter, top = VeraSpace.lg, bottom = VeraSpace.xs)) {
-                Pill("Make a code", VeraShareParts.QrCode, enabled = !savingKeyChoice, onClick = onCode)
+                Pill("Make a code", VeraShareParts.QrCode, enabled = !savingKeyChoice, onClick = { onCode(keysAllowed && option("keys")) })
             }
 
             val links = s.optJSONArray("links") ?: JSONArray()
@@ -518,6 +549,7 @@ private fun VeraShareScreenUnlocked(stremio: Stremio, onBack: () -> Unit, onCode
             },
         ) { Text("Your addons come off $who's account the next time their Vera opens. Until then they still stream through your addons.") } else {
             var keep by remember(p) { mutableStateOf(p.optBoolean("keep")) }
+            var savingKeep by remember(p) { mutableStateOf(false) }
             val s = state
             val gets = VeraShareParts.what(s?.optJSONObject("options")?.optBoolean("home") == true && s.optBoolean("hasHome"),
                 s?.optJSONObject("options")?.optBoolean("settings") == true)
@@ -542,9 +574,23 @@ private fun VeraShareScreenUnlocked(stremio: Stremio, onBack: () -> Unit, onCode
                             pulled > 0 -> "Last opened Vera " + VeraShareParts.ago(pulled)
                             else -> "Hasn't opened Vera since"
                         }
-                        if (keep) {
-                            Row(Modifier.fillMaxWidth().veraPress(0.982f).toggleable(keep, role = Role.Switch) {
-                                if (!it) { keep = false; scope.launch { stremio.veraShare("Keep", p.optString("id"), false); asks++ } }
+                        if (keep || savingKeep) {
+                            Row(Modifier.fillMaxWidth().veraPress(0.982f, enabled = !savingKeep).toggleable(keep, enabled = !savingKeep, role = Role.Switch) {
+                                if (!it && !savingKeep) {
+                                    savingKeep = true
+                                    keep = false
+                                    scope.launch {
+                                        val r = stremio.veraShare("Keep", p.optString("id"), false)
+                                        savingKeep = false
+                                        if (r == null || r.has("error")) {
+                                            keep = true
+                                            VeraNotice.say(context, r?.optString("error")?.takeIf { msg -> msg.isNotEmpty() }
+                                                ?: "Couldn't turn off automatic updates. Try again.")
+                                        } else {
+                                            asks++
+                                        }
+                                    }
+                                }
                             }.padding(vertical = VeraSpace.md),
                             verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -552,7 +598,7 @@ private fun VeraShareScreenUnlocked(stremio: Stremio, onBack: () -> Unit, onCode
                                 Text(latest, color = Dx.Muted, style = MaterialTheme.typography.bodySmall)
                             }
                             Spacer(Modifier.width(VeraSpace.lg))
-                            VeraSwitch(keep)
+                            VeraSwitch(keep, enabled = !savingKeep)
                         }
                         }
                     }
@@ -585,32 +631,35 @@ private fun VeraShareScreenUnlocked(stremio: Stremio, onBack: () -> Unit, onCode
 // Your code: the letters, a QR code, the 15 minutes, and who used it
 
 @Composable
-fun VeraShareCodeScreen(stremio: Stremio, onBack: () -> Unit) {
+fun VeraShareCodeScreen(stremio: Stremio, expectedKeys: Boolean = false, onBack: () -> Unit) {
     VeraShareLockGuard(stremio, "Your code", onBack) {
-        VeraShareCodeScreenUnlocked(stremio, onBack)
+        VeraShareCodeScreenUnlocked(stremio, expectedKeys, onBack)
     }
 }
 
 @Composable
-private fun VeraShareCodeScreenUnlocked(stremio: Stremio, onBack: () -> Unit) {
+private fun VeraShareCodeScreenUnlocked(stremio: Stremio, expectedKeys: Boolean, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var attempt by remember { mutableIntStateOf(0) }
     var code by remember { mutableStateOf<String?>(null) }
     var canceling by remember { mutableStateOf(false) }
     var stage by remember { mutableStateOf("making") } // making, waiting, used, ended, failed
     var problem by remember { mutableStateOf("") }
+    var needBack by remember { mutableStateOf(false) }
     var member by remember { mutableStateOf<JSONObject?>(null) }
     var expires by remember { mutableLongStateOf(0L) }
     var skew by remember { mutableLongStateOf(0L) } // (the server's clock less this phone's)
     var left by remember { mutableLongStateOf(15 * 60_000L) }
 
     LaunchedEffect(attempt) {
-        stage = "making"; code = null; member = null
-        val r = stremio.veraShare("Code")
+        stage = "making"; code = null; member = null; needBack = false
+        val r = stremio.veraShare("Code", expectedKeys)
         val c = r?.optString("code").orEmpty()
         if (r == null || c.length != 6) {
             problem = r?.optString("error")?.takeIf { it.isNotEmpty() } ?: "Couldn't make a code. Try again."
+            needBack = r?.optString("reason") in setOf("staleKeys", "noKeys")
             stage = "failed"
             return@LaunchedEffect
         }
@@ -619,24 +668,37 @@ private fun VeraShareCodeScreenUnlocked(stremio: Stremio, onBack: () -> Unit) {
         code = c
         stage = "waiting"
     }
-    // (the countdown, and asking every few seconds whether they've used it)
-    LaunchedEffect(code, stage) {
+    // (the countdown, and asking every few seconds whether they've used it, only while foregrounded)
+    LaunchedEffect(code, stage, lifecycle) {
         if (stage != "waiting") return@LaunchedEffect
-        while (true) {
-            left = (expires - (System.currentTimeMillis() + skew)).coerceAtLeast(0)
-            if (left == 0L) { stage = "ended"; break }
-            delay(1000)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                left = (expires - (System.currentTimeMillis() + skew)).coerceAtLeast(0)
+                if (left == 0L) { stage = "ended"; break }
+                delay(1000)
+            }
         }
     }
-    LaunchedEffect(code, stage) {
+    LaunchedEffect(code, stage, lifecycle) {
         val c = code ?: return@LaunchedEffect
         if (stage != "waiting") return@LaunchedEffect
-        while (true) {
-            delay(4000)
-            val r = stremio.veraShare("CodeState", c) ?: continue
-            when (r.optString("state")) {
-                "used" -> { member = r.optJSONObject("member"); stage = "used"; break }
-                "ended" -> { stage = "ended"; break }
+        var firstStart = true
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (!firstStart) {
+                val r = stremio.veraShare("CodeState", c)
+                when (r?.optString("state")) {
+                    "used" -> { member = r.optJSONObject("member"); stage = "used"; return@repeatOnLifecycle }
+                    "ended" -> { stage = "ended"; return@repeatOnLifecycle }
+                }
+            }
+            firstStart = false
+            while (true) {
+                delay(4000)
+                val r = stremio.veraShare("CodeState", c) ?: continue
+                when (r.optString("state")) {
+                    "used" -> { member = r.optJSONObject("member"); stage = "used"; break }
+                    "ended" -> { stage = "ended"; break }
+                }
             }
         }
     }
@@ -705,7 +767,7 @@ private fun VeraShareCodeScreenUnlocked(stremio: Stremio, onBack: () -> Unit) {
         Column(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = VeraSpace.md, bottom = VeraSpace.xxl), horizontalAlignment = Alignment.CenterHorizontally) {
             when (stage) {
                 "used" -> Pill("Done", onClick = onBack)
-                "ended", "failed" -> Pill("Make a new code", onClick = { attempt++ })
+                "ended", "failed" -> if (needBack) Pill("Back to Share", onClick = onBack) else Pill("Make a new code", onClick = { attempt++ })
                 else -> Pill("Send the code", VeraUiIcons.Share, enabled = code != null) {
                     val c = code ?: return@Pill
                     val text = "My Vera code: ${VeraShareParts.shown(c)}\nIn Vera: Profile, Share your setup, Use a code. It works once, for 15 minutes."

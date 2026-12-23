@@ -52,6 +52,7 @@ structure RawEntry where
   id : String
   mediaType : MediaType
   releaseDate : Option DateSpec
+  adult : Bool := false
   deriving DecidableEq, Repr
 
 structure CollectionItem where
@@ -60,6 +61,7 @@ structure CollectionItem where
   releaseDate : Option DateSpec
   current : Bool
   upcoming : Bool
+  adult : Bool := false
   deriving DecidableEq, Repr
 
 structure Collection where
@@ -129,7 +131,8 @@ def toItem (currentType : MediaType) (currentId : String) (today : Nat) (e : Raw
     mediaType := e.mediaType
     releaseDate := e.releaseDate
     current := e.mediaType == currentType && e.id == currentId
-    upcoming := isUpcoming today e.releaseDate }
+    upcoming := isUpcoming today e.releaseDate
+    adult := e.adult }
 
 def isPinned (extraPinned : CollectionItem -> Bool) (item : CollectionItem) : Bool :=
   item.current || item.upcoming || extraPinned item
@@ -1230,5 +1233,40 @@ theorem unifiedFranchise_alias_symmetry
     (aliasOf tmdbCid).bind rosterOf = (franchiseOf a).bind rosterOf := by
   rw [ha, hb, halias]
   exact ⟨rfl, rfl⟩
+
+-- ---------------------------------------------------------------------------
+-- Adult-flag preservation & fail-closed 18+ filtering in collections
+-- ---------------------------------------------------------------------------
+
+/-- `toItem` preserves `RawEntry.adult` so `buildCollection` never strips the 18+ flag
+    before downstream read-time / viewer filtering. -/
+theorem toItem_preserves_adult (currentType : MediaType) (currentId : String)
+    (today : Nat) (e : RawEntry) :
+    (toItem currentType currentId today e).adult = e.adult := rfl
+
+/-- Fail-closed adult filter over a built collection (matching `more-like.js` and
+    `tvdbCollection` post-enrichment filtering): when `allowAdult = false`, every item
+    marked `adult = true` is removed, and a collection with fewer than 2 remaining items
+    is dropped. -/
+def filterAdultCollection (allowAdult : Bool) (col : Collection) : Option Collection :=
+  let kept := if allowAdult then col.items else col.items.filter (fun x => !x.adult)
+  if kept.length ≥ 2 then some { col with items := kept } else none
+
+/-- Theorem 33: With `allowAdult = false`, no item emitted by `filterAdultCollection`
+    is marked `adult = true`, and any emitted collection still has at least 2 items. -/
+theorem filterAdultCollection_off_no_adult (col out : Collection)
+    (h : filterAdultCollection false col = some out) :
+    (∀ x ∈ out.items, x.adult = false) ∧ out.items.length ≥ 2 := by
+  unfold filterAdultCollection at h
+  simp only [Bool.false_eq_true, ↓reduceIte] at h
+  split at h
+  · rename_i hlen
+    injection h with heq
+    subst heq
+    refine ⟨?_, hlen⟩
+    intro x hx
+    have hfilt := (List.mem_filter.mp hx).2
+    simpa using hfilt
+  · contradiction
 
 end Vera.Collection

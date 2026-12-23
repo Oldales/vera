@@ -453,7 +453,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           e.preventDefault();
           e.stopPropagation();
           draft += e.key;
-          const focusSel = e.key === " " ? '[data-k="lk-sp"]' : `[data-k="lk-${e.key.toLowerCase()}"]`;
+          const k = e.key.toLowerCase();
+          const focusSel = e.key === " "
+            ? '[data-k="lk-sp"]'
+            : (/^[a-z0-9]$/.test(k) ? `[data-k="lk-${k}"]` : '[data-k="lk-done"]');
           activeModal.update(buildHtml(), activeSheet.querySelector(focusSel) ? focusSel : '[data-k="lk-done"]');
           return true;
         }
@@ -626,11 +629,26 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       });
     }
 
+    function focusTarget(el) {
+      if (!el || typeof el.focus !== "function") return false;
+      try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); }
+      return document.activeElement === el;
+    }
+
+    function libraryEntryTarget(activeKey = state.lastFocusKey) {
+      if (!state.root) return null;
+      return (activeKey && state.root.querySelector(`[data-k="${CSS.escape(activeKey)}"]`))
+        || state.root.querySelector(".vera-tv2-gp")
+        || state.root.querySelector('[data-row="lempty"]')
+        || state.root.querySelector('[data-k="lt-0"]')
+        || state.root.querySelector('[data-k="l-srch"]');
+    }
+
     function focusHeaderTab() {
       const pick = typeof VERA_TV2.pickVisible === "function" ? VERA_TV2.pickVisible : (s) => document.querySelector(s);
       const tab = pick('#app nav[class*="vertical-nav-bar"] a[href="#/library"]')
         || pick('#app nav[class*="vertical-nav-bar"] a.selected');
-      if (tab && typeof tab.focus === "function") tab.focus();
+      return focusTarget(tab);
     }
 
     function ensureRootBound() {
@@ -769,26 +787,27 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function onKeyDown(e) {
       if (!state.mounted || !state.root || VERA_TV2.hasModal()) return false;
       const cur = document.activeElement;
+      const isBack = e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || e.keyCode === 4;
       const inNav = !!(cur && cur.closest && cur.closest('nav[class*="vertical-nav-bar"], [class*="horizontal-nav-bar"]'));
       const menuOpen = !!(typeof VERA_TV2.hasNavMenu === "function" && VERA_TV2.hasNavMenu())
         || !!(cur && cur.closest && cur.closest('.vera-tv2-menu, [class*="popup-menu-container"], [class*="menu-container"]'));
-      if (inNav && !menuOpen && e.key === "ArrowDown") {
+      // The top bar, or nothing selected: a press is only taken when it selects something here
+      const lost = VERA_TV2.focusLost();
+      if ((inNav && !menuOpen && e.key === "ArrowDown") || (lost && /^Arrow/.test(e.key))) {
+        if (!focusTarget(libraryEntryTarget())) return false;
         e.preventDefault();
         e.stopPropagation();
-        const target = (state.lastFocusKey && state.root.querySelector(`[data-k="${CSS.escape(state.lastFocusKey)}"]`))
-          || state.root.querySelector(".vera-tv2-gp")
-          || state.root.querySelector('[data-k="lt-0"]');
-        if (target) target.focus();
         return true;
       }
-      if (!cur || !state.root.contains(cur)) return false;
+      if (!lost && (!cur || !state.root.contains(cur))) return false;
 
-      if (e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || e.keyCode === 4) {
+      if (isBack) {
+        if (!focusHeaderTab()) return false;
         e.preventDefault();
         e.stopPropagation();
-        focusHeaderTab();
         return true;
       }
+      if (lost) return false;
 
       const row = cur.dataset.row;
       const barBtns = [...state.root.querySelectorAll('[data-row="lbar"]')];

@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -282,11 +283,14 @@ fun PosterRow(title: String, items: List<Title>, loading: Boolean = false, onMor
                 }
         }
     }
+    val itemKeys = remember(items) {
+        veraUniqueKeys(items) { if (it.type.isBlank() || it.id.isBlank()) "" else "${it.type}:${it.id}" }
+    }
     Column(Modifier.padding(bottom = VeraSpace.rowBottom)) {
         RowHeader(title, onMore, options)
         LazyRow(state = rowState, contentPadding = PaddingValues(horizontal = VeraSpace.gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.posterGap)) {
             if (items.isEmpty() && loading) items(5, contentType = { "placeholder" }) { PosterPlaceholder() }
-            items(items, key = { "${it.type}:${it.id}" }, contentType = { "poster" }) { t ->
+            itemsIndexed(items, key = { i, _ -> itemKeys[i] }, contentType = { _, _ -> "poster" }) { _, t ->
                 val card = t.copy(poster = veraGridPoster(t.poster))
                 PosterCard(card, onLongClick = onLongClick?.let { { it(t) } }) { onOpen(card) }
             }

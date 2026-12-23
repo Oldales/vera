@@ -219,7 +219,8 @@ class MainActivity : AppCompatActivity() {
         // second copy of this screen over the player
         // (not a link handed on by VeraLink: that one is the only copy, when the task has none left)
         if (BuildConfig.PHONE_UI && !isTaskRoot && intent?.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) && !intent.hasExtra("vera.link")) { finish(); return }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // (a phone's screen sleeps as in any app while browsing; the player keeps it on, VeraKeepScreen.kt)
+        if (!BuildConfig.PHONE_UI || !bridge.isPhone()) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
 
         if (!webViewIsRecentEnough()) return
@@ -451,9 +452,10 @@ class MainActivity : AppCompatActivity() {
             // The page's engine crashed, or Android took its memory back (TVs with 1.5–2 GB): without
             // this, Android closes dx.bi straight back to the home screen
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                if (detail.didCrash()) VeraCrashLog.record(this@MainActivity, "crash", "renderer")
+                val crashed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail.didCrash()
+                if (crashed) VeraCrashLog.record(this@MainActivity, "crash", "renderer")
                 Phone.pageGone()
-                recoverFromCrash(detail.didCrash())
+                recoverFromCrash(crashed)
                 return true
             }
 

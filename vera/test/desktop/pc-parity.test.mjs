@@ -683,7 +683,7 @@ describe("the computer app's own files", () => {
   test("the window says when it's minimised, and the page's plugin listens", () => {
     assert.match(read("app/src/main.ts"), /send\(IPC_CHANNELS\.WINDOW_MINIMIZED, minimised\)/);
     assert.match(read("app/src/preload/index.ts"), /IPC_CHANNELS\.WINDOW_MINIMIZED[\s\S]{0,200}dx-window-minimised/);
-    assert.match(plugin, /addEventListener\("dx-window-minimised", onMinimised\)/);
+    assert.match(plugin, /addEventListener\("dx-window-minimised", onMinimised, on\(\)\)/);
     assert.match(read("dxbi.theme.css"), /\.dx-hero\.is-paused[\s\S]{0,200}animation-play-state: paused/);
   });
 });

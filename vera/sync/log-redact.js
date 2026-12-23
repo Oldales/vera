@@ -409,7 +409,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraAdultContent", "phone.veraMoodRestore", "phone.veraMoodRows", "phone.veraMoodSearchConsent", "phone.veraMoodSeeds",
   "phone.veraMoodSuggestions",
   "phone.veraMoodUpdate", "phone.veraMoodsState", "phone.veraMore", "phone.veraNewForYou",
-  "phone.veraPinRight", "phone.veraProfiles", "phone.veraRemoveProfile", "phone.veraSaveLayout",
+  "phone.veraPinCheck", "phone.veraPinRight", "phone.veraProfiles", "phone.veraRemoveProfile", "phone.veraSaveLayout",
   "phone.veraSaveProfile", "phone.veraSaveProfilePhoto", "phone.veraSavedLink", "phone.veraSearchBrowse",
   "phone.veraSearchCancel", "phone.veraSearchConfig", "phone.veraSearchGenres", "phone.veraSearchList",
   "phone.veraSearchMarks", "phone.veraSearchPrefs", "phone.veraSearchSpotlight", "phone.veraSearchWatched",

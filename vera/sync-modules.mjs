@@ -56,7 +56,6 @@ const statsBlock = (marker) => {
 };
 
 const pluginModules = [
-    ["vera/core/platform.js", stripEsmSyntax],
     ["vera/core/episodes.js", stripEsmSyntax],
     ["vera/playback/subtitle-start.js", stripEsmSyntax],
     ["vera/core/title-metadata.js", stripEsmSyntax],

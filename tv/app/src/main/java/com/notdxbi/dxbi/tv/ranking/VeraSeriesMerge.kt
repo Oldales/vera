@@ -141,6 +141,20 @@ object VeraSeriesMerge {
         return (yoe + era * 400 + if (month <= 2) 1 else 0).toInt()
     }
 
+    /** An epoch day as yyyy-MM-dd (civil from days, the inverse of [dayOf]). */
+    fun isoOfDay(epochDay: Long): String {
+        val z = epochDay + 719468
+        val era = Math.floorDiv(z, 146097L)
+        val doe = z - era * 146097
+        val yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        val mp = (5 * doy + 2) / 153
+        val d = doy - (153 * mp + 2) / 5 + 1
+        val m = if (mp < 10) mp + 3 else mp - 9
+        val y = yoe + era * 400 + (if (m <= 2) 1 else 0)
+        return "%04d-%02d-%02d".format(Locale.ROOT, y, m, d)
+    }
+
     /** Today's epoch day in UTC. */
     fun todayEpochDay(nowMs: Long = System.currentTimeMillis()): Long = Math.floorDiv(nowMs, 86_400_000L)
 

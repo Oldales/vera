@@ -11,6 +11,7 @@ import { createPluginAdapter } from "../../bridge/plugin-adapter.js";
 import { createRetryCloseController } from "../../bridge/playback/retry-close.js";
 import { createPayloadHelper, isAiredNext, nextLink } from "../../bridge/playback/payload.js";
 import { adultCtx } from "../adult-globals.mjs";
+import { findStreamDeps } from "../stream-globals.mjs";
 import { veraMadeIn } from "../../playback/subtitle-start.js";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -25,7 +26,7 @@ function between(source, start, end) {
   return source.slice(from, to);
 }
 // (the plugin's veraLinkVerdict is new in P0-A: without it, as before, a harness runs the rest so the gap shows as what plays)
-const linkVerdictSrc = () => (plugin.includes("    veraLinkVerdict: async (link) => {") ? between(plugin, "    veraLinkVerdict: async (link) => {", "    veraTraitsOfLabel:") : "");
+const linkVerdictSrc = () => (plugin.includes("    veraLinkVerdict: async (link") ? between(plugin, "    veraLinkVerdict: async (link", "    veraTraitsOfLabel:") : "");
 
 const DENIED = "That isn't available on this profile.";
 const UNAVAILABLE = "Couldn't check that title. Try again.";
@@ -170,7 +171,7 @@ function qualityApi(w, meta, items) {
 function playNext(w, meta, link, { veraSavedTo = null, listedMeta = meta } = {}) {
   const dx = qualityApi(w, listedMeta || ARRIVAL, []).api;
   if (!listedMeta) dx.__noPage = true;
-  const win = { __dxbi: { veraLinkVerdict: listedMeta ? dx.veraLinkVerdict : vm.runInNewContext(`({ ${between(plugin, "    veraLinkVerdict: async (link) => {", "    veraTraitsOfLabel:")} }).veraLinkVerdict`, { ...adultCtx(), phoneStreams: null }) } };
+  const win = { __dxbi: { veraLinkVerdict: listedMeta ? dx.veraLinkVerdict : vm.runInNewContext(`({ ${between(plugin, "    veraLinkVerdict: async (link", "    veraTraitsOfLabel:")} }).veraLinkVerdict`, { ...adultCtx(), phoneStreams: null }) } };
   const adapter = createPluginAdapter({ win });
   const api = {
     viewer: { current: () => w.current },
@@ -183,8 +184,10 @@ function playNext(w, meta, link, { veraSavedTo = null, listedMeta = meta } = {})
 
 function findStream(w, meta, streams, { metaState = "Ready", hints = {} } = {}) {
   let reads = 0;
+  const streamHints = (st) => ({ infoHash: st.infoHash || "", filename: (st.behaviorHints && st.behaviorHints.filename) || "", bingeGroup: "", quality: "1080p" });
   const fn = vm.runInNewContext(`${between(plugin, "    async function findStream(", "\n    // -------")}\nfindStream`, {
     ...adultCtx(),
+    ...findStreamDeps({ streamHints }),
     navigate: () => {},
     location: { hash: `#/detail/${meta.type}/${meta.id}/${meta.id}` },
     history: { state: null, replaceState: () => {} },
@@ -198,7 +201,7 @@ function findStream(w, meta, streams, { metaState = "Ready", hints = {} } = {}) 
         streams: [{ content: { type: "Ready", content: streams } }],
       };
     } }),
-    streamHints: (st) => ({ infoHash: st.infoHash || "", filename: (st.behaviorHints && st.behaviorHints.filename) || "", bingeGroup: "", quality: "1080p" }),
+    streamHints,
     setTimeout: (f) => globalThis.setImmediate(f), clearTimeout() {},
   });
   return { call: () => fn({ type: meta.type, metaId: meta.id, videoId: meta.id, hints }, () => true, { replace: true, timeoutMs: 2000 }), reads: () => reads };
@@ -586,7 +589,7 @@ describe("#6 Play Next and Watch Party matching", () => {
       const { nextLinkFor } = createRetryCloseController({ api: { ...createPluginAdapter({ win }), viewer: { current: () => "A" } }, isPhone: true, nextLink, isAiredNext, win });
       return nextLinkFor({ selected: { metaRequest: { path: { type: "series", id: show.id } } }, nextVideo: { id: "tt7000001:1:2", released: "2020-01-01T00:00:00Z", deepLinks: { player: link } } });
     };
-    const verdict = vm.runInNewContext(`({ ${between(plugin, "    veraLinkVerdict: async (link) => {", "    veraTraitsOfLabel:")} }).veraLinkVerdict`, {
+    const verdict = vm.runInNewContext(`({ ${between(plugin, "    veraLinkVerdict: async (link", "    veraTraitsOfLabel:")} }).veraLinkVerdict`, {
       ...adultCtx(), phoneStreams: { state: { metaItem: { content: { type: "Ready", content: show } } } },
     });
     assert.equal(await run(make("Show.S01E02.mkv"), verdict), make("Show.S01E02.mkv"));
@@ -715,7 +718,7 @@ describe("TV parity: stream window pick and Quick Play", () => {
 // P0-A HIGH 1: a new iPhone download keeps the play payload as it is: the payload carries what the download keeps
 // about itself (AdultSafetySpec storedAtSave), from the plugin's own check through the real adapter
 describe("the play payload carries a download's class (iPhone downloads save it)", () => {
-  const storedOf = vm.runInNewContext(`({ ${between(plugin, "    veraAdultStoredOf: (stream, meta) => {", "    // Vera: the stream Quality picked")} }).veraAdultStoredOf`, adultCtx());
+  const storedOf = vm.runInNewContext(`({ ${between(plugin, "    veraAdultStoredOf: (stream, meta", "    // Vera: the stream Quality picked")} }).veraAdultStoredOf`, adultCtx());
   const payloadOf = async (st, state, { win = { __dxbi: { veraAdultStoredOf: storedOf } } } = {}) => {
     const adapter = createPluginAdapter({ win });
     const api = {

@@ -488,6 +488,31 @@ test("the route video ID is checked before the release and anime IDs never query
   assert.deepEqual(inspected, ["kitsu:10:3"]);
 });
 
+test("a saved stream numbered through the whole show resumes with no details at hand: they're looked up first", async () => {
+  const action = between(plugin, "      async veraLinkHidden(", "      veraSyncVault(");
+  const { veraStreamMatchesVideo } = await import("../../picker/normalize.js");
+  const details = { id: "tt1", type: "series", name: "Frieren", genres: ["Drama"], videos: [28, 10].flatMap((n, s) => Array.from({ length: n }, (_, e) => ({ id: `tt1:${s + 1}:${e + 1}`, season: s + 1, episode: e + 1 }))) };
+  const check = async (file, videoId, found = details) => {
+    let asked = 0;
+    const api = vm.runInNewContext(`({ ${action} })`, {
+      ...adultCtx(), atob, Blob, Response, DecompressionStream, log() {},
+      core: () => ({ getState: async () => null }),
+      veraStreamRules: { hidden: () => false },
+      veraStreamAdultVerdict: () => "allow",
+      veraAdultTitleLookup: async () => { asked++; return found; },
+      veraStreamMatchesVideo,
+    });
+    const st = encodeURIComponent(deflateSync(JSON.stringify({ name: "x", url: "https://x.test/1", behaviorHints: { filename: file } })).toString("base64"));
+    const hidden = await api.veraLinkHidden(`#/player/${st}/a/b/series/tt1/${encodeURIComponent(videoId)}`, videoId);
+    return [hidden, asked];
+  };
+  assert.deepEqual(await check("Frieren.S01E33.mkv", "tt1:2:5"), [false, 1]);
+  assert.deepEqual(await check("Frieren.S01E32.mkv", "tt1:2:5"), [true, 1], "another episode's");
+  assert.deepEqual(await check("Frieren.S01E33.mkv", "tt1:2:5", null), [true, 1], "nothing found: the usual pick, as before");
+  assert.deepEqual(await check("Frieren.S02E05.mkv", "tt1:2:5"), [false, 0], "nothing to look up");
+  assert.deepEqual(await check("Frieren.S01E04.mkv", "tt1:1:5"), [true, 0]);
+});
+
 test("an explicit resume before one minute features the saved release over Prefer", async () => {
   const action = between(plugin, "      async streams(field = ", "      // Playing one of those:");
   const saved = { ...release(request.link, "Saved.S02E03.mkv"), d: { res: 1080, instant: true, source: "WEB" } };
@@ -2584,11 +2609,12 @@ function r4Restored({ active = null, closed = null, dx }) {
     window: win, location: { hash: (active || closed) ? JSON.parse(active || closed).hash : "" }, console,
     PHONE: true, setTimeout: (fn) => setTimeout(fn, 0),
     note() {}, native,
-    playerState: async () => ({ selected: {} }),
+    playerState: async () => ({ selected: {} }), core: () => ({ getState() {} }),
   };
   const api = vm.runInNewContext(`
     const tv = {};
     const closes = [];
+    let pickingUp = false;
     function closeHandoff(...args) { closes.push(args); }
     function silenceWebPlayer() {}
     class NativeVideo {}

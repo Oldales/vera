@@ -1,4 +1,4 @@
-import { fork, execFileSync } from "child_process";
+import { fork, execFileSync, type ChildProcess } from "child_process";
 import { createWriteStream, existsSync, mkdirSync, chmodSync, unlinkSync, readFileSync, writeFileSync, statSync, lstatSync, mkdtempSync, renameSync, rmSync } from "fs";
 import { basename, join } from "path";
 import { getLogger } from "./logger";
@@ -506,6 +506,33 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
         }
     }
 
+    private static child: ChildProcess | null = null;
+    private static quitting = false;
+
+    /**
+     * Vera is closing: the server goes now, with any ffmpeg it started. Left running, it keeps its port, and
+     * Vera.exe itself, from the next start or an update.
+     */
+    public static stop(): void {
+        this.quitting = true;
+        const child = this.child;
+        if (!child) return;
+        this.child = null;
+        this.logger.info("Shutting down streaming server...");
+        if (process.platform === "win32" && child.pid !== undefined) {
+            try {
+                // (kill() would end only the server and leave its ffmpeg)
+                execFileSync(windowsSystemTool("taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 3000, stdio: "ignore" });
+                return;
+            } catch (error) {
+                this.logger.warn("taskkill couldn't stop the streaming server: " + error);
+            }
+        }
+        child.kill("SIGINT");
+        // one that ignores that doesn't outlive Vera
+        process.once("exit", () => { child.kill("SIGKILL"); });
+    }
+
     public static start(bins?: { ffmpeg: string; ffprobe: string }) {
         if (!existsSync(this.streamingServerDir)) {
             this.logger.warn(`Streaming server directory not found, creating: ${this.streamingServerDir}.`);
@@ -544,6 +571,7 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
         }
 
         setTimeout(() => {
+            if (this.quitting) return;
             const startedAt = Date.now();
             const child = fork(this.serverScriptPath, [], {
                 stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -555,7 +583,15 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
                 },
             });
 
+            this.child = child;
+            // (without a listener, a server that can't start takes Vera down with it)
+            child.on("error", (error) => {
+                this.logger.error("Streaming server: " + error);
+                if (child.pid === undefined && this.child === child) this.child = null;
+            });
+
             child.on("exit", (code) => {
+                if (this.child === child) this.child = null;
                 if (code !== 0 && code !== null && Date.now() - startedAt < 5000) {
                     try {
                         if (existsSync(this.binsCachePath)) unlinkSync(this.binsCachePath);
@@ -569,9 +605,8 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
             this.logger.info("Streaming server started with PID: " + child.pid);
 
             process.on("exit", () => {
-                this.logger.info("Shutting down streaming server...");
                 logStream.end();
-                if (child && !child.killed) child.kill("SIGINT");
+                this.stop();
             });
         }, 0);
     }

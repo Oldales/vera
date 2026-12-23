@@ -134,6 +134,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.playback.PlayerTrackController
 import com.notdxbi.dxbi.tv.playback.VeraGestures
+import com.notdxbi.dxbi.tv.playback.VeraPlaySpeed
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraQuality
@@ -237,6 +238,8 @@ class PhoneControls(
     private val hideUnlock = Runnable { unlockShown = false }
 
     private val prefs = VeraPlayerPrefs(activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") })
+    // (a watch party plays at normal speed for everyone, whatever this viewer saved)
+    internal val speed = VeraPlaySpeed(stream.optBoolean("party"), { prefs.speed }, { prefs.speed = it }, { exo.setPlaybackSpeed(it) })
     private val tracks = createExoTrackController(
         exo = exo,
         prefs = prefs,
@@ -392,7 +395,6 @@ class PhoneControls(
         prefs.sound?.let { name -> SoundMode.MODES.firstOrNull { it.label == name }?.let { sound.mode = it } }
         prefs.fit?.let { playerView.resizeMode = it }
         prefs.zoom?.let { zoom.set(it) }
-        prefs.speed?.let { exo.setPlaybackSpeed(it) }
         // (after the player has drawn Stremio's subtitle style, which sets the size this scales)
         playerView.post { applySize() }
         playerView.addOnLayoutChangeListener(subtitleLayoutListener)
@@ -452,6 +454,7 @@ class PhoneControls(
     override fun panelKey(code: Int) = false
 
     override fun party(on: Boolean, code: String, people: List<String>) {
+        speed.party(on)
         partyCode = if (on) code else null
         partyPeople = people
     }
@@ -1292,7 +1295,7 @@ class PhoneControls(
     private fun androidx.compose.foundation.lazy.LazyListScope.mainRows() {
         item { Row1(VeraUiIcons.Subtitles, "Subtitles", subtitleSummary()) { page = Page.Subtitles } }
         item { Row1(VeraUiIcons.AudioTrack, "Audio", listOf(audioSummary(), sound.mode.label.takeIf { it != "Normal" } ?: "").filter { it.isNotEmpty() }.joinToString(" · ")) { page = Page.Audio } }
-        item { Row1(VeraUiIcons.Speed, "Speed", speedText(exo.playbackParameters.speed)) { page = Page.Speed } }
+        item { Row1(VeraUiIcons.Speed, "Speed", if (partyCode != null) "Normal" else speedText(exo.playbackParameters.speed)) { page = Page.Speed } }
         if (choices.size > 1) item { Row1(VeraUiIcons.HighQuality, "Quality", choices.firstOrNull { it.current }?.label ?: stream.optString("quality")) { page = Page.Quality } }
         item { Row1(VeraUiIcons.AspectRatio, "Picture", fitName(playerView.resizeMode) + " · " + zoomName(zoom.mode)) { page = Page.Picture } }
         if (partyCode != null) item { Row1(VeraUiIcons.WatchParty, "Watch party", partyCode ?: "") { page = Page.Party } }
@@ -1369,8 +1372,13 @@ class PhoneControls(
     }
 
     private fun androidx.compose.foundation.lazy.LazyListScope.speedRows() {
+        if (partyCode != null) {
+            item { Pick(null, "Normal", "", true) {} }
+            item { Text(VeraPlaySpeed.PARTY_NOTE, color = VeraTokens.TextTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) }
+            return
+        }
         items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)) { s ->
-            Pick(null, speedText(s), "", exo.playbackParameters.speed == s) { exo.setPlaybackSpeed(s); prefs.speed = s }
+            Pick(null, speedText(s), "", exo.playbackParameters.speed == s) { speed.pick(s) }
         }
         item { Text("Hold the video for 2x while you hold (if it's on in Settings → Player).", color = VeraTokens.TextTertiary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) }
     }

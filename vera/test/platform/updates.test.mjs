@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import vm from "node:vm";
-import { androidRoot, buildRoot, iosRoot, repoRoot } from "../repo.mjs";
+import { androidRoot, buildRoot, iosRoot, repoRoot, sliceBetween } from "../repo.mjs";
 
 const readme = readFileSync(join(repoRoot, "README.md"), "utf8");
 const updatesKt = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/Updates.kt"), "utf8").replace(/\r\n/g, "\n");
@@ -75,7 +75,7 @@ test("Step 0.1 transition: iOS and Android updaters fall back cleanly when priva
     assert.match(updatesKt, /private const val VERA_PRIVATE = false/);
     assert.match(updatesKt, /private const val PLUGIN_SELF_UPDATE = false/);
     assert.match(updatesKt, /if \(!ENABLED \|\| !PLUGIN_SELF_UPDATE\) return@thread/);
-    const fromPageSection = updatesKt.slice(updatesKt.indexOf("fun fromPage("), updatesKt.indexOf("private val veraLock"));
+    const fromPageSection = sliceBetween(updatesKt, "fun fromPage(", "private val veraLock");
     assert.doesNotMatch(fromPageSection, /if \(VERA_PRIVATE\) return null/);
     assert.match(updatesKt, /firstRes\.code == 401 \|\| firstRes\.code == 403/);
 });

@@ -1813,11 +1813,11 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
     hints: (stream) => window.__dxbi?.streamHints?.(stream) || {},
     // (P0-A HIGH 1) What a download of [stream] would keep about itself: "clean" | "adult" | "legacy". A plugin
     // without the check, or one that fails, is "legacy": never stored as clean.
-    adultStored: (stream, meta) => {
+    adultStored: (stream, meta, videoId) => {
       const dx = window.__dxbi;
       if (typeof dx?.veraAdultStoredOf !== "function") return "legacy";
       try {
-        const s = dx.veraAdultStoredOf(stream, meta);
+        const s = dx.veraAdultStoredOf(stream, meta, videoId);
         return s === "clean" || s === "adult" ? s : "legacy";
       } catch (_) {
         return "legacy";
@@ -1827,11 +1827,11 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
     findStream: (media, stillWanted, opts) => window.__dxbi?.findStream?.(media, stillWanted, opts),
     // (P0-A, AdultSafetySpec playAnswer) one player link checked now against its title: "allow" | "deny" |
     // "unavailable". A plugin without the check, or one that fails, is "unavailable": never played as allowed.
-    linkVerdict: async (link) => {
+    linkVerdict: async (link, opts) => {
       const dx = window.__dxbi;
       if (typeof dx?.veraLinkVerdict !== "function") return "unavailable";
       try {
-        const v = await dx.veraLinkVerdict(link);
+        const v = await dx.veraLinkVerdict(link, opts);
         return v === "allow" || v === "deny" ? v : "unavailable";
       } catch (_) {
         return "unavailable";
@@ -2170,14 +2170,14 @@ function veraSignsOnly(label) {
 
 // The desktop, where Stremio picks a subtitle itself: "hide" its pick, "show" the one hidden before, or "" to leave
 // things as they are. shown: the subtitle on now ({ lang, label }), or null. Signs in the viewer's language stay
-// under audio in their language.
+// under audio in their language, and any subtitle in it under audio nobody can name (SubtitleAutoSpec unknown_audio).
 function veraStremioPick(mode, subtitleLanguage, audioKind, shown, hidden) {
   const want = veraSubtitlesFor(mode, subtitleLanguage, audioKind);
   if (want === "on") return !shown && hidden ? "show" : "";
   if (want !== "off" || !shown) return "";
-  const signs = mode === "foreign" && audioKind === "mine" && veraSignsOnly(shown.label)
+  const stays = mode === "foreign" && (audioKind === "unknown" || (audioKind === "mine" && veraSignsOnly(shown.label)))
     && veraAudioKind(subtitleLanguage, shown.lang) === "mine";
-  return signs ? "" : "hide";
+  return stays ? "" : "hide";
 }
 
 // The language a title was made in, from its countries as Cinemeta writes them ("Japan", "United Kingdom, United
@@ -2961,7 +2961,7 @@ function createPayloadHelper({
     // the player's own ready details of this title count: anything else is "legacy", checked when connected)
     const titleMeta = state && state.metaItem && state.metaItem.type === "Ready" && meta &&
       (!metaPath || !metaPath.id || !meta.id || meta.id === metaPath.id) ? meta : null;
-    const veraAdult = titleMeta && typeof api.streams.adultStored === "function" ? api.streams.adultStored(stream, titleMeta) : "legacy";
+    const veraAdult = titleMeta && typeof api.streams.adultStored === "function" ? api.streams.adultStored(stream, titleMeta, videoId) : "legacy";
     const playback = {
       playbackId: Date.now().toString(36) + ":" + Math.random().toString(36).slice(2),
       nextToken: pending.nextToken || 0,
@@ -3513,7 +3513,7 @@ function createRetryCloseController({
   // (P0-A) A player link may play only when its own stream is allowed for its title now (a detail route opens the
   // title page, whose list is already filtered)
   const isPlayerLink = (link) => /^#?\/player\//.test(String(link || ""));
-  const linkAllowed = async (link) => !isPlayerLink(link) || (await api.streams.linkVerdict(link).catch(() => "unavailable")) === "allow";
+  const linkAllowed = async (link, opts) => !isPlayerLink(link) || (await api.streams.linkVerdict(link, opts).catch(() => "unavailable")) === "allow";
 
   async function nextLinkFor(state, stillWanted = () => true) {
     const sel = state && state.selected;
@@ -3527,10 +3527,11 @@ function createRetryCloseController({
       if (found && found.link) return found.link.startsWith("#") ? found.link : `#${found.link}`;
     }
     if (!stillWanted()) return null;
-    // (P0-A #6: Stremio's own next-episode link is the last fallback; one not allowed now ends autoplay)
+    // (P0-A #6: Stremio's own next-episode link is the last fallback; one not allowed now, or whose file is another
+    // episode's, ends autoplay)
     const fallback = nextLink(state) || null;
     if (!fallback) return null;
-    const ok = await linkAllowed(fallback);
+    const ok = await linkAllowed(fallback, { sameVideo: true });
     return ok && stillWanted() ? fallback : null;
   }
 
@@ -3973,10 +3974,8 @@ function createRetryCloseController({
       session.clearActive();
       stopPartyPoll();
       if (veraNextCandidate) link = api.nextUp.commit(PHONE, veraNextCandidate);
-      if (next && PHONE && !(link && /^#\/player\//.test(link))) {
-        endTransition();
-        if (!link && allowNext && !nextCancelled && typeof toast === "function") toast("Couldn't find a stream for the next episode.", 5000);
-      }
+      if (next && PHONE && !(link && /^#\/player\//.test(link))) endTransition();
+      if (!link && allowNext && !nextCancelled && (PHONE || nextTarget) && typeof toast === "function") toast("Couldn't find a stream for the next episode.", 5000);
       if (link) {
         const switched = veraRestarted ? { hash: link, ms: -1, viewer: closing.viewer, retry: null, tried: [], restarted: true } : null;
         if (!allowNext || !replaceWith(link, switched, { unload: true })) loc.replace(link);
@@ -4561,6 +4560,11 @@ function createPlaybackHandoff({
     if (t || requestedHash) api.viewer.calledOff(requestedHash, t);
   };
 
+  // Vera: the page is at the player's address for a playback: one picked up after a restart, whose place is still being
+  // told, or one that plays now. The engine then leaves the page there (engine-rpc.js go): closeHandoff goes back itself.
+  let pickingUp = false;
+  tv.holdsPage = () => pickingUp || (/^#\/player\//.test(location.hash) && session.getActive()?.hash === location.hash);
+
   tv.playerShown = (playbackId) => {
     const active = session.getActive();
     if (active?.playbackId !== playbackId) return;
@@ -4591,32 +4595,39 @@ function createPlaybackHandoff({
       veraResumeCarried: veraCarried && typeof veraCarried === "object" ? veraCarried : null,
     };
     session.beginRestoring(restored);
+    pickingUp = true;
     if (location.hash !== info.hash) location.hash = info.hash;
-    for (let i = 0; i < 60 && location.hash === info.hash; i++) {
-      const state = await playerState();
-      const selected = state?.selected;
-      if (PHONE && selected) break;
-      if (!PHONE && selected?.stream && selected.streamRequest?.path?.id === info.videoId) {
-        const current = () => session.isActive(restored) && location.hash === info.hash && veraViewerAt() === info.viewer;
-        if (current()) {
-          try { await api.streams.tvPlaying(info.videoId, info.hash, { state, automatic: true, current, refresh: false }); }
-          catch (err) { console.warn("[Vera] restored stream kept for next time", err); }
+    let told = null;
+    try {
+      // (15 s for the video to load, counted from when Stremio's core is there: a slow phone's page takes a while)
+      for (let i = 0; i < 60 && location.hash === info.hash; i += core().getState ? 1 : 0) {
+        const state = await playerState();
+        const selected = state?.selected;
+        if (PHONE && selected) break;
+        if (!PHONE && selected?.stream && selected.streamRequest?.path?.id === info.videoId) {
+          const current = () => session.isActive(restored) && location.hash === info.hash && veraViewerAt() === info.viewer;
+          if (current()) {
+            try { await api.streams.tvPlaying(info.videoId, info.hash, { state, automatic: true, current, refresh: false }); }
+            catch (err) { console.warn("[Vera] restored stream kept for next time", err); }
+          }
+          break;
         }
-        break;
+        await new Promise((r) => setTimeout(r, 250));
       }
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    silenceWebPlayer();
-    session.finishRestoring();
-    if (closed) {
-      stopPartyPoll();
-      closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0);
-    } else {
-      tv.partyVideo = new NativeVideo(info.playbackId, info.hash, info.videoId);
-      startPartyPoll();
-      if (!PHONE && info.videoId) startTvSkipPoll({ playbackId: info.playbackId }, info.hash, info.videoId, info.viewer || "");
-      if (!info.next && session.isActive(restored)) checkLateNext(restored, { poll: true });
-      tv.playerClosed();
+      silenceWebPlayer();
+      session.finishRestoring();
+      if (closed) {
+        stopPartyPoll();
+        told = closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0);
+      } else {
+        tv.partyVideo = new NativeVideo(info.playbackId, info.hash, info.videoId);
+        startPartyPoll();
+        if (!PHONE && info.videoId) startTvSkipPoll({ playbackId: info.playbackId }, info.hash, info.videoId, info.viewer || "");
+        if (!info.next && session.isActive(restored)) checkLateNext(restored, { poll: true });
+        tv.playerClosed();
+      }
+    } finally {
+      Promise.resolve(told).finally(() => { pickingUp = false; });
     }
   }
 

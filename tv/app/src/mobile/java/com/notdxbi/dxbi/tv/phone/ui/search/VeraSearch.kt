@@ -479,7 +479,7 @@ fun VeraSearch(
                             else SearchGridKept.of(veraSearchCacheKey(viewerId, searchTypeSwitch(cur, pageType, names, cachedGenres)), viewerKids)
                         },
                         onSwitchType = @DontMemoize { switchType(it) },
-                        onOpenSheet = ::openSheet,
+                        onOpenSheet = @DontMemoize { openSheet(it) },
                         onChangeFilters = @DontMemoize { engine.changeFilters(it) },
                         onClearChoices = @DontMemoize { cur -> engine.changeFilters(veraClearChoices(cur, engine.state.gridSort())) },
                         onRetry = { engine.dispatch(SearchSessionAction.Retry) },

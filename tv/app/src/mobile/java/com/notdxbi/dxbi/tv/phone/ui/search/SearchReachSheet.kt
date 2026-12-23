@@ -17,21 +17,27 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import android.view.View
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
@@ -92,6 +98,12 @@ internal object SheetReach {
         h <= rest -> Stop.Rest
         else -> if (h - rest < max - h) Stop.Rest else Stop.Max
     }
+
+    /** Height after a window resize or rotation: keeps the active stop inside the new [rest]..[max] bounds. */
+    fun resize(stop: Stop, rest: Float, max: Float): Float = when (stop) {
+        Stop.Max -> max
+        Stop.Rest, Stop.Close -> rest
+    }.coerceIn(rest, max)
 }
 
 /** What a Filter/Sort sheet's content gets: its list's scroll (one for every page) and the drag for its tabs or header */
@@ -111,8 +123,21 @@ internal fun SearchReachSheet(
     content: @Composable ColumnScope.(SearchReachScope) -> Unit,
 ) {
     val density = LocalDensity.current
-    // (the window's height, read outside the sheet's own window)
-    val windowPx = LocalView.current.rootView.height.toFloat()
+    val config = LocalConfiguration.current
+    val rootView = LocalView.current.rootView
+    // (the window's height, read outside the sheet's own window and updated on rotation or split-screen resize)
+    val fallbackPx = with(density) { config.screenHeightDp.dp.toPx() }
+    var windowPx by remember(rootView) { mutableFloatStateOf(rootView.height.toFloat().takeIf { it > 0f } ?: fallbackPx) }
+    DisposableEffect(rootView) {
+        val update = {
+            val hNow = rootView.height.toFloat()
+            if (hNow > 0f && hNow != windowPx) windowPx = hNow
+        }
+        update()
+        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> update() }
+        rootView.addOnLayoutChangeListener(listener)
+        onDispose { rootView.removeOnLayoutChangeListener(listener) }
+    }
     val calm = VeraCalm.current()
     val (rest, max) = with(density) { SheetReach.stops(windowPx, VeraSize.sheetStep.toPx(), sortHeight.toPx()) }
     val closeDrop = with(density) { VeraSize.sheetCloseDrop.toPx() }
@@ -132,7 +157,12 @@ internal fun SearchReachSheet(
     val dismiss by rememberUpdatedState(onDismiss)
     // (the sheet's height in px, from the screen's bottom edge, the navigation bar's space included)
     var h by remember { mutableFloatStateOf(rest) }
+    var settledStop by remember { mutableStateOf(SheetReach.Stop.Rest) }
     val reach = remember { object { var job: Job? = null; var moved = false } }
+    LaunchedEffect(rest, max) {
+        reach.job?.cancel()
+        h = SheetReach.resize(settledStop, rest, max)
+    }
 
     fun stopAt(v: Float) {
         reach.moved = false
@@ -144,6 +174,7 @@ internal fun SearchReachSheet(
                 dismiss()
                 return@launch
             }
+            settledStop = target
             val to = if (target == SheetReach.Stop.Max) max else rest
             if (calm) h = to
             // (h grows upward: the finger's downward speed is its speed the other way)

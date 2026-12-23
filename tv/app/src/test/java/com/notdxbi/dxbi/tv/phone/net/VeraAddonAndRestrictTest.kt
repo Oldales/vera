@@ -410,6 +410,68 @@ class VeraAddonAndRestrictTest {
         }
     }
 
+    /** Without a TMDB key "no rating" only means the other sites had none: it's asked again once there's a key. */
+    @Test
+    fun ageLookupAsksAgainWhenATmdbKeyIsAddedAfterAKeylessAnswer() = runBlocking {
+        VeraHttp.initApiCacheDir(tmp.newFolder("age_key_http"))
+        val disk = VeraDiskCache(tmp.newFolder("age_key_disk"), maxEntries = 100)
+        val hasKey = java.util.concurrent.atomic.AtomicBoolean(false)
+        val addKeyDuringLookup = java.util.concurrent.atomic.AtomicBoolean(false)
+        LocalHttpServer { _, path, _, _ ->
+            if (addKeyDuringLookup.get()) hasKey.set(true)
+            if (path.startsWith("/sparql")) jsonResp(200, """{"results":{"bindings":[]}}""") else jsonResp(404, "{}")
+        }.use { srv ->
+            val base = "http://127.0.0.1:${srv.port}"
+            fun make() = VeraAgeLookup(
+                diskCache = disk,
+                tmdbAgeLookup = { _, id -> if (!hasKey.get() || id == "tt62") null else 17 },
+                wikidataUrl = "$base/sparql",
+                kitsuBase = "$base/kitsu",
+                cinemetaBase = "$base/cinemeta",
+                hasTmdbKey = { hasKey.get() },
+            )
+            val lookup = make()
+            suspend fun ask(id: String, on: VeraAgeLookup = lookup) = on.resolveBatch(listOf(Triple("movie", id, listOf("Drama"))))
+
+            ask("tt60")
+            assertEquals(AgeState.Unrated, lookup.known("movie", "tt60"))
+            assertEquals("kept for as long as there's no key", AgeState.Unrated, make().known("movie", "tt60"))
+
+            hasKey.set(true)
+            lookup.onKeysChanged()
+            assertEquals(AgeState.Unknown, lookup.known("movie", "tt60"))
+            assertEquals(AgeState.Unknown, make().known("movie", "tt60"))
+            ask("tt60")
+            assertEquals(AgeState.Rated(17), lookup.known("movie", "tt60"))
+
+            // Asked with a key: a real "no rating", which another key change leaves alone
+            ask("tt62")
+            lookup.onKeysChanged()
+            assertEquals(AgeState.Unrated, lookup.known("movie", "tt62"))
+            assertEquals(AgeState.Unrated, make().known("movie", "tt62"))
+
+            // Saved by a version that didn't say whether there was a key: asked for again once there is one
+            disk.put("age:v1:movie:tt64", JSONObject().put("a", JSONObject.NULL), 3_600_000L)
+            assertEquals(AgeState.Unknown, make().known("movie", "tt64"))
+            hasKey.set(false)
+            assertEquals(AgeState.Unrated, make().known("movie", "tt64"))
+
+            // The key arrives while a keyless lookup runs: not an answer
+            addKeyDuringLookup.set(true)
+            val racing = VeraAgeLookup(
+                diskCache = disk,
+                tmdbAgeLookup = { _, _ -> null },
+                wikidataUrl = "$base/sparql",
+                kitsuBase = "$base/kitsu",
+                cinemetaBase = "$base/cinemeta",
+                hasTmdbKey = { hasKey.get() },
+            )
+            ask("tt63", racing)
+            assertEquals(AgeState.Unknown, racing.known("movie", "tt63"))
+            assertNull(disk.getJsonObject("age:v1:movie:tt63"))
+        }
+    }
+
     // -------------------------------------------------------------------------
     // VeraAddonClient: loadBoard & applyRowFilter
     // -------------------------------------------------------------------------
@@ -913,6 +975,43 @@ class VeraAddonAndRestrictTest {
             client.clearMemory()
             client.fetchMeta(addons, "series", "tt12345", forceNetwork = true)
             assertTrue(srv.recorded.count { it.path.startsWith("/metahub/") } > probesBefore)
+        }
+    }
+
+    /** Addons that gave no pictures the first time (slow, offline) are asked again, not remembered as having none. */
+    @Test
+    fun fetchMetaAsksForFallbackPicturesAgainAfterAnEmptyAnswer() = runBlocking {
+        VeraHttp.initApiCacheDir(tmp.newFolder("meta_empty_http"))
+        val ageLookup = VeraAgeLookup(VeraDiskCache(tmp.newFolder("meta_empty_disk")), { _, _ -> null })
+        val fallbackUp = java.util.concurrent.atomic.AtomicBoolean(false)
+        LocalHttpServer { _, path, _, _ ->
+            when {
+                path == "/primary/meta/series/tt777.json" -> jsonResp(
+                    200,
+                    """{"meta":{"id":"tt777","type":"series","name":"Show","videos":[
+                      {"id":"tt777:1:1","title":"One","season":1,"episode":1,"thumbnail":"https://episodes.metahub.space/tt777/1/1"},
+                      {"id":"tt777:1:2","title":"Two","season":1,"episode":2,"thumbnail":"https://episodes.metahub.space/tt777/1/2"}]}}""",
+                )
+                path.startsWith("/fallback/") -> {
+                    Thread.sleep(80)
+                    if (!fallbackUp.get()) jsonResp(503, "{}")
+                    else jsonResp(200, """{"meta":{"videos":[{"id":"tt777:1:1","season":1,"thumbnail":"https://cdn.example/1.jpg"},{"id":"tt777:1:2","season":1,"thumbnail":"https://cdn.example/2.jpg"}]}}""")
+                }
+                else -> Triple(404, emptyMap(), ByteArray(0))
+            }
+        }.use { srv ->
+            val base = "http://127.0.0.1:${srv.port}"
+            val client = VeraAddonClient(ageLookup, clientOverride = makeClientRoutingMetahub(srv.port))
+            fun addon(path: String, id: String) = AddonDescriptor(
+                "$base/$path/manifest.json", id, id, listOf("series"), listOf("tt"), listOf(AddonResource("meta", null, null)), emptyList(),
+            )
+            val addons = listOf(addon("primary", "primary.addon"), addon("fallback", "aio.meta"))
+
+            assertFalse(client.fetchMeta(addons, "series", "tt777", forceNetwork = true).repairedThumbnails)
+            fallbackUp.set(true)
+            val again = client.fetchMeta(addons, "series", "tt777", forceNetwork = false)
+            assertTrue(again.repairedThumbnails)
+            assertEquals("https://cdn.example/1.jpg", Details.from(metaJsonToDetailsJson(again.metaJson!!))!!.videos[0].thumbnail)
         }
     }
 

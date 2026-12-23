@@ -330,6 +330,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     function ensure() {
       if (!VERA_TV2.on()) return;
       const route = currentRoute();
+      if (route === "intro") cleanupSignedOut();
       document.documentElement.classList.toggle("vera-tv2-on-addons", route === "addons");
       document.documentElement.classList.toggle("vera-tv2-on-settings", route === "settings");
     }

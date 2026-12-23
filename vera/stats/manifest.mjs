@@ -65,7 +65,7 @@ export const STATS_WIRING = `const veraStats = createVeraStats({
   tmdbKey: () => apiKey("tmdbKey"),
   adultTitleClass: (meta) => veraAdultTitleClass(meta),
   adultStored: (title, marked) => veraAdultStored(title, marked),
-  streamAdultMarked: (stream, meta) => veraStreamAdultMarked(stream, meta),
+  streamAdultMarked: (stream, meta, videoId) => veraStreamAdultMarked(stream, meta, { videoId }),
   fetch: (url, init) => fetch(url, init),
   indexedDB: () => (typeof indexedDB === "undefined" ? null : indexedDB),
   localStorage: () => (typeof localStorage === "undefined" ? null : localStorage),

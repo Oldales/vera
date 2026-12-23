@@ -11,6 +11,8 @@
 //   veraAdultVerdict({ allowAdult, title, marked })
 //                                         -> "allow" | "deny" | "unavailable". "deny": explicitly not for this
 //                                            viewer; "unavailable": not known yet (look the title up first).
+//                                            A "deny" for a title not looked up yet isn't final either: the marker
+//                                            may be the title's own word (AdultSafetySpec lookedUp).
 //                                            Neither plays. With 18+ off only a clean title's unmarked stream is
 //                                            "allow".
 //   veraAdultDenial(verdict)              -> { veraDenied: verdict, message } for a native caller to show, or null
@@ -23,8 +25,10 @@
 //   VERA_ADULT_VERIFY_MESSAGE             -> the offline message for a download saved before P0 (no classification).
 //
 // Stream-level helpers live with the picker (vera/picker/normalize.js) because they read the picker's markers:
-//   veraStreamAdultMarked(st, meta, { aliases }) / veraStreamAdultVerdict(st, meta, { allowAdult })
-//   veraItemAdultVerdict(item, meta)      -> the verdict for a listed { st, d } item now
+//   veraStreamAdultMarked(st, meta, { videoId }) / veraStreamAdultVerdict(st, meta, { videoId, allowAdult })
+//                                         (videoId: the episode, whose own title may hold a marker word)
+//   veraItemAdultVerdict(item, meta, { videoId })
+//                                         -> the verdict for a listed { st, d } item now
 //   veraReadyMeta(state)                  -> a Stremio state's Ready title details, else null
 //   veraAdultTitleLookup(type, metaId)    -> async: the title's details (open page, else addons), null on failure
 //   veraPlayerLinkVerdict(link, { meta }) -> async { verdict, st, meta } for a "#/player/..." link
@@ -51,7 +55,8 @@ export function veraAdultTitleMarked(meta) {
     meta.adult === true || meta.isAdult === true ||
     // (an addon's own flag, as Search and Reco read it: vera/reco/host.js, vera/search/index.js)
     (meta.behaviorHints && typeof meta.behaviorHints === "object" && meta.behaviorHints.adult === true) ||
-    (Array.isArray(meta.genres) && meta.genres.some((g) => _VERA_ADULT_GENRE_RE.test(String(g || "").trim()))) ||
+    // (a genre may be { id, name }, as TheTVDB and TMDB give it)
+    (Array.isArray(meta.genres) && meta.genres.some((g) => _VERA_ADULT_GENRE_RE.test(String((g && typeof g === "object" ? g.name : g) || "").trim()))) ||
     _VERA_ADULT_CERT_RE.test(String(meta.certification || meta.rated || "").trim())
   );
 }

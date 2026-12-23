@@ -34,8 +34,8 @@ export function matchesAudienceMeta(
 ) {
   if (maxAge !== null) {
     if (Number(isAdult) === 1 || Number(kidsBlocked) !== 0) return false;
-    if (ageRating !== null && ageRating !== undefined && Number.isInteger(Number(ageRating)) && Number(ageRating) >= 0) {
-      return Number(ageRating) <= maxAge;
+    if (typeof ageRating === "number" && Number.isInteger(ageRating) && ageRating >= 0) {
+      return ageRating <= maxAge;
     }
     return Number(unratedKidsSafe) === 1;
   }

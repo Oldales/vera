@@ -13,8 +13,9 @@ import { createRetryCloseController } from "../../bridge/playback/retry-close.js
 import { createStreamResolver } from "../../bridge/playback/stream-resolve.js";
 import { createSubtitleHelper } from "../../bridge/playback/subtitles.js";
 import { playbackBindings } from "../playback-vm.mjs";
-import { androidRoot, createScaledClock, repoRoot } from "../repo.mjs";
+import { androidRoot, createScaledClock, repoRoot, sliceBetween } from "../repo.mjs";
 import { adultCtx, readyMeta } from "../adult-globals.mjs";
+import { findStreamDeps } from "../stream-globals.mjs";
 
 const read = (base, rel) => readFileSync(join(base, rel), "utf8").replace(/\r\n/g, "\n");
 const hasEsbuild = existsSync(join(repoRoot, "node_modules", "esbuild"));
@@ -1557,6 +1558,7 @@ describe("REV 128 Play Next picker, short-show timing, Watch Party & lifecycle r
       findStream
     `, {
       ...adultCtx(),
+      ...findStreamDeps({ streamHints: () => ({ infoHash: "", filename: "", bingeGroup: "", quality: "1080p" }) }),
       navigate: () => {},
       location: { hash: "#/detail/series/tt1/tt1%3A1%3A2" },
       history: { state: null, replaceState: () => {} },
@@ -1676,7 +1678,7 @@ describe("REV 128 Play Next picker, short-show timing, Watch Party & lifecycle r
     assert.match(mobilePhone, /PlaybackBus\.onFallbackCoverCancelled\(tok\)/);
     assert.match(coord, /fun onFallbackCoverCancelled\(token: Int\)/);
     assert.match(main, /launch\.fallback && !PlaybackBus\.isFallbackCurrent\(rawToken\)/);
-    const queue = main.slice(main.indexOf("    private fun launchOrQueue("), main.indexOf("    private fun cancelPendingPlayerLaunch("));
+    const queue = sliceBetween(main, "    private fun launchOrQueue(", "    private fun cancelPendingPlayerLaunch(");
     assert.match(queue, /pendingPlayerLaunch = launch\s+return/);
     assert.doesNotMatch(queue, /postDelayed/);
     assert.match(main, /PlaybackBus\.activePlayback == launch\.json\) launchPlayer\(launch\)/);

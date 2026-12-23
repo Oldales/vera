@@ -10,6 +10,7 @@ import vm from "node:vm";
 import { AI_MODULES, moduleScript } from "../../module-script.mjs";
 import { isUsableStream } from "../../picker/core.js";
 import { adultCtx, readyMeta } from "../adult-globals.mjs";
+import { sliceBetween } from "../repo.mjs";
 
 const dir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "picker");
 const pluginText = readFileSync(join(dir, "..", "..", "dxbi.plugin.js"), "utf8").replace(/\r\n/g, "\n");
@@ -1861,7 +1862,7 @@ describe("search.js: TMDB episode aliases (warm, align, store, detect)", () => {
     const many = [raw("Pora.S04E11.PL.mkv"), raw("Pora.S04E11.PLDUB.mkv"), raw("Hora.S04E11.ESP.mkv"), raw("X.S04E11.ITA.mkv"), raw("X.S04E11.GER.mkv")];
     assert.deepEqual(plain(s.detectStreamAliasLangs(many)), ["pl-PL", "es-ES", "es-MX", "it-IT"], "the most named first, at most 4");
     assert.deepEqual(plain(s.detectStreamAliasLangs(null)), []);
-    assert.doesNotMatch(searchSrc.slice(searchSrc.indexOf("detectStreamAliasLangs(entries)"), searchSrc.indexOf("_readAliasStore()")), /monstruito|hora de aventura/i, "no show's own words");
+    assert.doesNotMatch(sliceBetween(aliasesSrc, "detectStreamAliasLangs(entries)", "_readAliasStore()"), /monstruito|hora de aventura/i, "no show's own words");
   });
 
   test("season alignment requires 1-to-1 episode numbers, checks provider signature, and aborts en-US fetch on account switch", async () => {
@@ -2500,7 +2501,7 @@ describe("Plugin hand-over, instant-first season boundaries & downloads picker",
       URL, Map, Set, Date, Math, Number, String, Array, Object, RegExp, JSON, Promise,
     };
     const pickerSrc = block("  const FLAG_LANG =", "  const streamTools =");
-    const pickMethod = block("    pick(items, quality, torrents, desiredLangs) {", "\n    // The viewer's subtitle language");
+    const pickMethod = block("    pick(items, quality, torrents, desiredLangs, metaCtx = null) {", "\n    // The viewer's subtitle language");
     return vm.runInNewContext(`${pickerSrc}\nconst downloads = {\n${pickMethod}\n};\n({ describeStream, veraPick, veraStreamRules, downloads })`, ctx);
   }
   const makeDlItem = (api, { name, desc, url = "https://cdn.example/video.mkv", infoHash = null, bingeGroup = null, filename = null }) => {

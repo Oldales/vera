@@ -43,7 +43,7 @@ import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Vera (REV 195): "Continue without an account" when Stremio's page hasn't confirmed no one is signed in yet */
+/** Vera: "Sign In" or "Continue without an account" when Stremio's page hasn't confirmed no one is signed in yet */
 internal const val VERA_GUEST_UNCONFIRMED = "Stremio hasn't finished signing out on this phone yet. Try again in a moment."
 
 /**
@@ -69,15 +69,30 @@ class Stremio(
     private val session = ViewerSession(scope)
     private val veraSwitchLock get() = session.switchLock
 
+    // (kept across restarts: VeraSignOut.kt)
+    private val veraSignOut = VeraSignOut(
+        scope,
+        engine.ready,
+        heldBefore = cache.getBoolean("signingOut", false),
+        askPage = { ask("signOut") },
+        confirmed = {
+            // (whatever the page still sent of the account meanwhile goes too)
+            veraClearAccountState(signingOut = true)
+            cache.edit().remove("signingOut").apply()
+        },
+    )
+
     // The last of each, from this launch or the one before (ctx stays sync so veraStartAccount/veraAccountWatch never misfire;
     // large Home JSON blobs hydrate off the main thread guarded by liveArrived flags).
     private fun remembered(field: String, liveFlag: AtomicBoolean? = null): MutableStateFlow<JSONObject?> {
         val saved = if (field == "ctx") {
             val raw = takePreloadedCtx() ?: cache.getString(field, null)
-            raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+            if (veraSignOut.waiting) JSONObject().put("signedIn", false)
+            else raw?.let { runCatching { JSONObject(it) }.getOrNull() }
         } else null
         val flow = MutableStateFlow(saved)
-        val take = { live: JSONObject ->
+        val take = take@{ live: JSONObject ->
+            if (field == "ctx" && !veraSignOut.takes(live.optBoolean("signedIn"))) return@take
             liveFlag?.set(true)
             flow.value = live
             val ed = cache.edit()
@@ -578,6 +593,7 @@ class Stremio(
 
     init {
         registerDefaultSessionCleanups()
+        if (veraSignOut.waiting) veraSignOut.finish()
         // Hydrate large cached Home JSON blobs off the main thread unless live state or viewer switch already arrived
         session.launchForViewer(Dispatchers.IO) {
             val hasCacheViewer = cache.getString("x.cacheViewer", null) != null
@@ -678,6 +694,8 @@ class Stremio(
                 // The page itself waits on an empty screen: its own Home (billboard, rows, posters) would
                 // keep working away out of sight. First, so leaving its Home doesn't unload ours.
                 ask("go", JSONObject().put("hash", PARKED))
+                // (a sign-out still on its way first, so nothing more of that account is loaded)
+                if (veraSignOut.waiting) veraSignOut.finish().join()
                 veraParked()
                 veraLoadStartup()
                 veraLoadHome()
@@ -1288,11 +1306,19 @@ class Stremio(
      * core keeps an addon's failed answer for the same request, so a failed core page is unloaded first; [open]
      * drops Vera's own failed answer and asks again.
      */
-    fun retryDetails(type: String, id: String, videoId: String?) {
+    fun retryDetails(type: String, id: String, videoId: String?) =
+        askAgain(type, id, videoId) { details.value?.let { it.metaId == id && it.state == Load.Err } == true }
+
+    /**
+     * Try again after the wait for streams ran out: always unloaded first, since the core also keeps a stream request
+     * that failed or never answered, and loading the same episode again would only wait on that one.
+     */
+    fun retryStreams(type: String, id: String, videoId: String?) = askAgain(type, id, videoId) { true }
+
+    private fun askAgain(type: String, id: String, videoId: String?, unload: () -> Boolean) {
         com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.forget(id, videoId)
         session.launchForViewer {
-            val coreFailed = details.value?.let { it.metaId == id && it.state == Load.Err } == true
-            if (coreFailed) ask("unload", JSONObject().put("field", "meta_details"))
+            if (unload()) ask("unload", JSONObject().put("field", "meta_details"))
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                 open(type, id, videoId, refreshStreams = true)
             }
@@ -1857,6 +1883,7 @@ class Stremio(
 
     /** Signs in; null when it worked, else what went wrong */
     suspend fun signIn(email: String, password: String): String? {
+        if (!veraSignOut.settled()) return VERA_GUEST_UNCONFIRMED
         ask("signIn", JSONObject().put("email", email).put("password", password))
         val answer = withTimeoutOrNull(20_000) {
             engine.events.filter { it.first == "UserAuthenticated" || it.first == "Error" }.first()
@@ -1866,13 +1893,15 @@ class Stremio(
     }
 
     fun signOut() = scope.launch {
+        // (written before anything else: closing the app right after the tap can't lose it)
+        veraSignOut.begin()
+        withContext(Dispatchers.IO) { cache.edit().putBoolean("signingOut", true).putBoolean("guest", false).commit() }
         // Vera (REV 88): wipe all per-account & per-viewer state, secrets, caches, and offline replays
         veraClearAccountState(signingOut = true)
         veraSignInSettled()
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { veraStartupFile.delete() } }
         guest.value = false
-        cache.edit().putBoolean("guest", false).apply()
-        ask("signOut")
+        veraSignOut.finish()
     }
 
     /** Vera settings → Play videos in: another app (VLC, mpv…) rather than dx.bi's player */
@@ -1892,6 +1921,7 @@ class Stremio(
     // couldn't confirm left the last account's viewers on show, and what the guest made went to that account on its
     // next sign-in. Returns the problem to show (the page keeps the choice and carries it out once it confirms).
     suspend fun continueAsGuest(): String? {
+        if (!veraSignOut.settled()) return VERA_GUEST_UNCONFIRMED
         val ok = (dx("phone.veraContinueAsGuest") as? JSONObject)?.optBoolean("ok") == true
         if (!ok) return VERA_GUEST_UNCONFIRMED
         veraSignInSettled()

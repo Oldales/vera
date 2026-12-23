@@ -274,14 +274,16 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       });
     }
 
-    function openEditProfile(viewerId, anchorEl = null) {
+    function openEditProfile(viewerId, anchorEl = null, release = null) {
+      const doneRelease = () => { if (release) release(); };
       const v = viewers.list();
       const viewer = v.list.find((x) => x.id === viewerId);
-      if (!viewer) return;
+      if (!viewer) { doneRelease(); return; }
       const stremioOn = hasStremio();
       const ownLookOnly = stremioOn && !veraStremio.adminNow();
       if (ownLookOnly && viewer.id !== viewers.current().id) {
         notify("Only the main profile can edit other profiles.");
+        doneRelease();
         return;
       }
 
@@ -349,6 +351,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         anchorEl,
         html: buildHtml(),
         onKeyDown: modalOnKeyDown,
+        onClose: doneRelease,
         onMount(sheet, entry) {
           const refresh = (focusSel, status = "") => entry.update(buildHtml(status), focusSel);
 
@@ -523,11 +526,17 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       });
     }
 
-    async function openEditWithPinCheck(viewerId, anchorEl) {
-      const viewer = viewers.list().list.find((x) => x.id === viewerId);
-      if (!viewer) return;
-      if (!(await authorizeEdit(viewer, anchorEl))) return;
-      openEditProfile(viewerId, anchorEl);
+    async function openEditWithPinCheck(viewerId, anchorEl, release = null) {
+      let handedOff = false;
+      try {
+        const viewer = viewers.list().list.find((x) => x.id === viewerId);
+        if (!viewer) return;
+        if (!(await authorizeEdit(viewer, anchorEl))) return;
+        openEditProfile(viewerId, anchorEl, release);
+        handedOff = true;
+      } finally {
+        if (!handedOff && release) release();
+      }
     }
 
     async function openAddProfile(anchorEl = null) {

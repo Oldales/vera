@@ -482,7 +482,7 @@ fun VeraLibraryCategoriesScreen(stremio: Stremio, onBack: () -> Unit) {
     val viewerId = viewer?.id
     LaunchedEffect(viewerId) { runCatching { VeraLibraryCategories.load(stremio, viewerId) }.onFailure { if (it is CancellationException) throw it } }
     val all by VeraLibraryCategories.state.collectAsState()
-    val cats = all.takeIf { it.viewer == viewerId }?.list.orEmpty()
+    val cats = all.takeIf { it.viewer == viewerId }?.list.orEmpty().distinctBy { it.id }
     val library = remember(viewerId) { VeraLibraryMemory.all(viewerId)?.map { it.optString("id") }?.toSet() }
     val scope = rememberCoroutineScope()
     var failed by remember { mutableStateOf(false) }

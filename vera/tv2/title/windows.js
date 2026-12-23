@@ -137,7 +137,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             data && (typeof apiKey === "function" ? apiKey("tmdbKey") : (conf().tmdbKey || "").trim()) && (data.ids.imdb || data.ids.tmdb) && reviews.tmdb ? reviews.tmdb(data.ids).catch(() => null) : null,
           ]);
           const out = [head];
-          const scores = (data && data.scores) || [];
+          const scores = [...((data && data.scores) || [])]; // (a copy: the answer is the cached one)
           if (m.ratings.imdb !== DASH) scores.unshift({ name: "IMDb", value: `${m.ratings.imdb} / 10` });
           if (scores.length) out.push(`<div class="vt-facts-list">${scores.map((s) => `<div tabindex="0"><span>${esc(s.name || s.source)}</span><b>${esc(s.value)}</b></div>`).join("")}</div>`);
           if (wiki && wiki.text && wiki.text.length) out.push(`<p class="vt-quote" tabindex="0">${esc(String(wiki.text[0]).slice(0, 420))}</p>`);
@@ -275,6 +275,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const head = `<h2>Streams</h2><p>${esc(title)}</p>`;
         const entry = this.window(anchor, `${head}<p class="vt-wait-line">Finding streams…</p>${btns([["Back", "close", true]])}`, "vt-streams");
         const token = this.token;
+        const open = () => token === this.token && entry.backdrop && entry.backdrop.isConnected;
         const started = Date.now();
         let shown = "";
         let items = [], state = null, options = null;
@@ -282,7 +283,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const item = items[i];
           if (!item || !item.st || !item.st.deepLinks) return false;
           // (P0-A: a picked row is checked against its title now, as the phone's Play is; a failed check never plays)
-          const adult = typeof veraItemAdultVerdict === "function" ? veraItemAdultVerdict(item, veraReadyMeta(state)) : "unavailable";
+          const adult = typeof veraItemAdultVerdict === "function" ? veraItemAdultVerdict(item, veraReadyMeta(state), { videoId: state?.selected?.streamPath?.id }) : "unavailable";
           if (adult !== "allow") { T.toast(typeof veraAdultDenial === "function" ? veraAdultDenial(adult).message : "Couldn't check that title. Try again."); return true; }
           if (typeof veraTvList !== "undefined" && veraTvList) veraTvList.take(state, items, options);
           if (typeof quickPlay !== "undefined" && quickPlay) { quickPlay.from = location.hash; quickPlay.spares = []; }
@@ -292,9 +293,10 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         };
         this.selectVideo(videoId);
         const poll = async () => {
-          if (token !== this.token || !entry.backdrop || !entry.backdrop.isConnected) return;
+          if (!open()) return;
           const origin = typeof veraStreamCheckOrigin === "function" ? veraStreamCheckOrigin() : undefined;
           const s = await this.read();
+          if (!open()) return;
           let loading = true;
           if (s && s.selected && s.selected.streamPath && s.selected.streamPath.id === videoId) {
             if (typeof veraStreamPicker !== "undefined" && veraStreamPicker) {
@@ -308,11 +310,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               }
               if (warms.length) {
                 await Promise.all(warms);
-                if (token !== this.token || !entry.backdrop || !entry.backdrop.isConnected) return;
+                if (!open()) return;
               }
             }
             const built = typeof veraTvList !== "undefined" && veraTvList ? veraTvList.build(s, origin) || [] : [];
             const opts = typeof veraTvList !== "undefined" && veraTvList ? await veraTvList.options(s).catch(() => ({})) : {};
+            if (!open()) return;
             const sel = typeof veraStreamPicker !== "undefined" && veraStreamPicker
               ? veraStreamPicker.selectStreams({ items: built, videoId, isMovie: !m.series, options: opts, hints: { useLastStream: false } })
               : null;

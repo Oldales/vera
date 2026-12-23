@@ -79,7 +79,11 @@ describe("Stremio's own pick, on the desktop", () => {
     for (const [mine, lang, want] of [["eng", "en-US", ""], ["pt-BR", "por", ""], ["eng", "fr-CA", "hide"], ["eng", "und", "hide"], ["eng", "", "hide"]]) {
       assert.equal(veraStremioPick("foreign", mine, "mine", { lang, label: "Signs & Songs" }, false), want, `${mine} ${lang}`);
     }
-    assert.equal(veraStremioPick("foreign", "eng", "unknown", eng, false), "hide");
+    // (SubtitleAutoSpec unknown_audio) audio nobody can name: one in the viewer's language stays, another's goes
+    assert.equal(veraStremioPick("foreign", "eng", "unknown", eng, false), "");
+    assert.equal(veraStremioPick("foreign", "fre", "unknown", eng, false), "hide");
+    assert.equal(veraStremioPick("foreign", "eng", "unknown", { lang: "und" }, false), "hide");
+    assert.equal(veraStremioPick("foreign", "eng", "unknown", null, true), "");
     assert.equal(veraStremioPick("foreign", "eng", "foreign", eng, false), "");
     assert.equal(veraStremioPick("foreign", "eng", "foreign", null, true), "show");
     assert.equal(veraStremioPick("foreign", "eng", "foreign", null, false), "");

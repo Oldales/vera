@@ -20,7 +20,7 @@ Vera syncs for any signed-in Stremio account when Cloud Sync is enabled (includi
 | `REQUIRE_ENCRYPTED_KEYS` | `"false"` | `"true"` | Rejects unencrypted API keys (`tmdbKey`, `mdblistKey`, `tvdbKey`, `veraOpenRouterKey`) inside `settings` with HTTP `403`. |
 | `ALLOW_SHARE_CREDENTIALS` | `"true"` | `"false"` | Rejects Share API-key credential uploads with HTTP `403` while keeping addon-only Share working. |
 | `ENABLE_REMOTE_LOG` | `"false"` | `"false"` | When not `"true"`, rejects `/log` with terminal HTTP `403` so clients drop queued uploads instead of retrying. |
-| `IDLE_ACCOUNT_DAYS` | `120` (default) | `120` (default) | Hourly cron prunes `entries` for accounts whose `account_activity.last_seen` is older than 90–180 days (default 120) while preserving pending `share_links` cleanup records. |
+| `IDLE_ACCOUNT_DAYS` | `120` (default) | `120` (default) | Hourly cron prunes `entries` for accounts whose `account_activity.last_seen` is older than 90–180 days (default 120) while preserving pending `share_links` cleanup records. A device back after that gets `reset: true` and uploads its own copy again. |
 
 Both `IP_LIMIT` and `ACCOUNT_LIMIT` rate-limit bindings are required; the Worker returns HTTP `503` if either binding is missing.
 

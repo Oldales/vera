@@ -415,7 +415,7 @@ fun WhoIsWatching(
     askEditPin?.let { p ->
         PinDialog("Editing profiles needs the parental PIN.", onCancel = { askEditPin = null }) { pin ->
             scope.launch {
-                val r = stremio.veraCall("phone.veraPinRight", pin)
+                val r = stremio.veraCall("phone.veraPinCheck", pin)
                 val obj = r as? JSONObject
                 if (r == true || obj?.optBoolean("ok") == true) { editPin = pin; askEditPin = null; editTarget = p }
                 else { askEditPin = null; problem = veraPinLockoutMessage(obj) ?: "That isn't the parental PIN." }
@@ -425,7 +425,7 @@ fun WhoIsWatching(
     if (askAddPin) {
         PinDialog("Adding a profile needs the parental PIN.", onCancel = { askAddPin = false }) { pin ->
             scope.launch {
-                val r = stremio.veraCall("phone.veraPinRight", pin)
+                val r = stremio.veraCall("phone.veraPinCheck", pin)
                 val obj = r as? JSONObject
                 if (r == true || obj?.optBoolean("ok") == true) { editPin = pin; askAddPin = false; adding = true }
                 else { askAddPin = false; problem = veraPinLockoutMessage(obj) ?: "That isn't the parental PIN." }

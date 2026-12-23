@@ -29,11 +29,15 @@ class VeraAgeLookup(
     private val clientOverride: OkHttpClient? = null,
     // (Wikimedia asks every client to name itself: OkHttp's own "okhttp/<version>" can be refused)
     private val userAgent: String = WIKIDATA_USER_AGENT,
+    /** Whether TMDB can be asked now: without a key, "no rating" only means the other sites had none */
+    private val hasTmdbKey: () -> Boolean = { true },
 ) {
     private val ageCache = CoalescedCache<String, AgeState>(maxSize = MAX_MEMORY_ENTRIES)
     private val genreCache = CoalescedCache<String, List<String>>(maxSize = MAX_MEMORY_ENTRIES)
     val version = java.util.concurrent.atomic.AtomicLong(0L)
     private val batchCoalescer = BatchCoalescer<String>()
+    // Titles kept as unrated while there was no TMDB key ([onKeysChanged] forgets them)
+    private val unratedWithoutKey: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** Synchronous age state lookup checking memory first, then [diskCache], else [AgeState.Unknown]. */
     fun known(type: String, id: String): AgeState {
@@ -43,6 +47,11 @@ class VeraAgeLookup(
         val saved = diskCache?.getJsonObject("$AGE_CACHE_PREFIX$type:$id") ?: return AgeState.Unknown
         if (!saved.has("a")) return AgeState.Unknown
         val state = if (saved.isNull("a")) {
+            // (one saved before this was kept could be either: asked for again once there's a key)
+            if (saved.optBoolean(NO_KEY, true)) {
+                if (hasTmdbKey()) return AgeState.Unknown
+                unratedWithoutKey.add(key)
+            }
             AgeState.Unrated
         } else {
             val age = (saved.opt("a") as? Number)?.toInt() ?: return AgeState.Unknown
@@ -99,6 +108,19 @@ class VeraAgeLookup(
     fun clearMemory() {
         ageCache.clear(cancelInFlight = false)
         genreCache.clear(cancelInFlight = false)
+        unratedWithoutKey.clear()
+        version.incrementAndGet()
+    }
+
+    /** A TMDB key was added or changed: titles kept as unrated without one are looked up again. Real ages stay. */
+    fun onKeysChanged() {
+        if (!hasTmdbKey()) return
+        val stale = unratedWithoutKey.toList()
+        if (stale.isEmpty()) return
+        for (key in stale) {
+            unratedWithoutKey.remove(key)
+            ageCache.remove(key)
+        }
         version.incrementAndGet()
     }
 
@@ -169,6 +191,7 @@ class VeraAgeLookup(
     }
 
     private suspend fun resolveOwnedBatch(candidates: List<Candidate>) {
+        val keyed = hasTmdbKey()
         val transientAgeErrors = HashSet<String>()
         val imdbNeed = ArrayList<Candidate>()
         val kitsuNeed = ArrayList<Pair<Candidate, String>>()
@@ -181,7 +204,7 @@ class VeraAgeLookup(
                 IMDB_ID_RE.matches(c.baseId) -> imdbNeed.add(c)
                 kitsuMatch != null -> kitsuNeed.add(c to kitsuMatch.groupValues[1])
                 TMDB_ID_RE.matches(c.id) -> tmdbDirectNeed.add(c)
-                else -> storeAge(c.type, c.id, AgeState.Unrated)
+                else -> storeUnrated(c, keyed)
             }
         }
 
@@ -231,7 +254,7 @@ class VeraAgeLookup(
                     } else if (failed) {
                         transientAgeErrors.add(c.key)
                     } else {
-                        storeAge(c.type, c.id, AgeState.Unrated)
+                        storeUnrated(c, keyed)
                     }
                 }
             }
@@ -276,7 +299,7 @@ class VeraAgeLookup(
         for (c in candidates) {
             if (!c.needsAge) continue
             if (known(c.type, c.id) == AgeState.Unknown && c.key !in transientAgeErrors) {
-                storeAge(c.type, c.id, AgeState.Unrated)
+                storeUnrated(c, keyed)
             }
         }
 
@@ -444,8 +467,15 @@ class VeraAgeLookup(
         storeGenres(type, id, genres)
     }
 
+    /** [keyed]: whether there was a TMDB key when the lookup began. One added since hasn't been asked: left unknown. */
+    private fun storeUnrated(c: Candidate, keyed: Boolean) {
+        if (keyed || !hasTmdbKey()) storeAge(c.type, c.id, AgeState.Unrated)
+    }
+
     private fun storeAge(type: String, id: String, state: AgeState) {
         val key = "$type:$id"
+        val keyless = state == AgeState.Unrated && !hasTmdbKey()
+        if (keyless) unratedWithoutKey.add(key) else unratedWithoutKey.remove(key)
         ageCache.put(key, state)
         version.incrementAndGet()
         val value: Any = when (state) {
@@ -453,7 +483,7 @@ class VeraAgeLookup(
             AgeState.Unrated -> JSONObject.NULL
             AgeState.Unknown -> return
         }
-        diskCache?.put("$AGE_CACHE_PREFIX$type:$id", JSONObject().put("a", value), AGE_TTL_MS)
+        diskCache?.put("$AGE_CACHE_PREFIX$type:$id", JSONObject().put("a", value).apply { if (state == AgeState.Unrated) put(NO_KEY, keyless) }, AGE_TTL_MS)
     }
 
     private fun storeGenres(type: String, id: String, genres: List<String>) {
@@ -507,6 +537,7 @@ class VeraAgeLookup(
         private const val AGE_TTL_MS = 30L * 86400_000L
         private const val AGE_CACHE_PREFIX = "age:v1:"
         private const val GENRE_CACHE_PREFIX = "age-genres:v1:"
+        private const val NO_KEY = "nk"
         private val IMDB_ID_RE = Regex("^tt\\d+$")
         private val KITSU_ID_RE = Regex("^kitsu:(\\d+)(?::.*)?$")
         private val TMDB_ID_RE = Regex("^tmdb:\\d+$")

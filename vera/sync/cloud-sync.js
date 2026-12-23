@@ -280,6 +280,18 @@
       for (const [id, r] of Object.entries(mine || {})) if (r && (!out[id] || (Number(r.at) || 0) > (Number(out[id].at) || 0))) out[id] = r;
       return out;
     },
+
+    // Vera: settings one by one, the newest wins. An API key this device has isn't replaced by the empty one of a start
+    // over made without it (vacant, vera/sync/vault.mjs): it goes up again, later than that. Proved in
+    // vera/proofs/SyncEndpointSpec.lean (removal_arrives, vacant_never_beats_a_key)
+    settings(mine, theirs) {
+      const out = this.progress(mine, theirs);
+      for (const [k, r] of Object.entries(theirs || {})) {
+        const own = mine && mine[k];
+        if (r && r.vacant && own && own.v && !((Number(own.at) || 0) > r.at)) out[k] = { v: own.v, at: r.at + 1 };
+      }
+      return out;
+    },
   };
 
   const cloudSync = {
@@ -354,17 +366,145 @@
 
     settingsForService(v, accountId = this.auth()?.id) {
       if (!v || typeof v !== "object") return v;
-      // Proved in vera/proofs/SyncEndpointSpec.lean (no_vault_omits_credentials): skip CREDENTIAL_KEYS until vault is enabled.
-      const stripCredentials = typeof CREDENTIAL_KEYS !== "undefined" && !this.hasVault(accountId);
-      if (!this.droppedSettingTiers && !stripCredentials) return v;
+      // Proved in vera/proofs/SyncEndpointSpec.lean (no_vault_omits_credentials, unreadable_never_overwritten): skip
+      // CREDENTIAL_KEYS until vault is enabled; then one the account has but this device can't open, and one never typed
+      // (at 0: only a key taken out goes up empty)
+      const vault = this.hasVault(accountId);
+      const left = vault ? this.leftOut(accountId) : {};
+      const skip = typeof CREDENTIAL_KEYS === "undefined" ? [] : CREDENTIAL_KEYS.filter((f) => v[f] && (!vault || left[f] === "sealed" || (v[f].v === "" && !(Number(v[f].at) > 0))));
+      if (!this.droppedSettingTiers && !skip.length) return v;
       const supported = { ...v };
       if (this.droppedSettingTiers) {
         for (const f of this.droppedSettingFields()) delete supported[f];
       }
-      if (stripCredentials) {
-        for (const f of CREDENTIAL_KEYS) delete supported[f];
-      }
+      for (const f of skip) delete supported[f];
       return supported;
+    },
+
+    // Vera: the account's API keys this device couldn't take in ({ field: "sealed" | "plain" }), kept over restarts: the
+    // rest syncs on, and theirs stays as it is until the right recovery key is saved here (recoveryKeySaved)
+    LEFT_OUT: "vera.syncLeftOut:",
+    leftOut(accountId) {
+      try { return JSON.parse(this.local(this.LEFT_OUT + accountId) || "{}") || {}; } catch (_) { return {}; }
+    },
+    noteLeftOut(accountId, left) {
+      this.local(this.LEFT_OUT + accountId, left.size ? JSON.stringify(Object.fromEntries(left)) : null);
+    },
+    leftOutMessage(accountId) {
+      const kinds = Object.values(this.leftOut(accountId));
+      if (kinds.includes("sealed")) return this.hasVault(accountId)
+        ? "This device's recovery key doesn't open all of the account's API keys. Enter the key your other devices use, or start over with a new one."
+        : "Enter this account's sync recovery key to sync API keys.";
+      return kinds.length ? "The sync server sent an API key that isn't encrypted. It was left out." : "";
+    },
+
+    // Vera: a recovery key saved on this device: everything is asked for again (what was left out while the cursor moved
+    // on comes back), and the settings go up encrypted. known: the account's API keys it doesn't open though what's inside
+    // is known (vault.configure): merged here as if they had come, and up again under this recovery key, later than they
+    // were. Proved in vera/proofs/SyncEndpointSpec.lean (skipped_arrives_after_key, saved_key_opens_known, mixed_keys_heal)
+    recoveryKeySaved(accountId, known = {}) {
+      this.local(this.LEFT_OUT + accountId, null);
+      const sinceKey = "vera.syncSince:" + accountId;
+      if (this.local(sinceKey)) this.local(sinceKey, "0");
+      const had = store.data.settings, fields = Object.keys(known);
+      if (fields.length) {
+        const v = syncMerge.settings(had && had.v, known);
+        for (const f of fields) v[f] = { ...v[f], at: Math.max(Number(v[f].at) || 0, known[f].at + 1) };
+        store.put("settings", { ...had, t: this.time(had && had.t), v });
+      }
+      this.dirty.add("settings");
+      this.saveQueue();
+    },
+
+    // Vera: the account's room on the service is used up: what didn't fit (noRoom) stays queued here and is tried again
+    // in an hour, and the rest goes. These never wait for it, nor does something being cleared, which makes room.
+    // Proved in vera/proofs/SyncEndpointSpec.lean (refused_takes_no_room, urgent_fits_beside_growth)
+    noRoom: new Set(),
+    noRoomUntil: 0,
+    urgent(k) {
+      const e = store.data[k];
+      return /^(viewers|kidsAllow|parentPin|hidden:[\w-]{1,40})$/.test(k) || !e || e.v === undefined || e.v === null;
+    },
+    held(k) {
+      return this.tooBig.has(k) || (this.noRoom.has(k) && Date.now() < this.noRoomUntil);
+    },
+    holdNoRoom(keys) {
+      for (const k of keys) { this.dirty.add(k); this.noRoom.add(k); }
+      this.noRoomUntil = Date.now() + 3600000;
+      globalThis.veraLog?.add("sync", "http", { errorCode: 413 });
+      this.tellNoRoom();
+    },
+    fullMessage() {
+      return this.noRoom.size ? "Your account's sync space is full. Profiles, kids settings and hidden titles go first; newer watch stats, places and lists stay on this device for now. Deleting a profile you don't use makes room." : "";
+    },
+    // (once a week at most, and never over a video)
+    tellNoRoom() {
+      const key = "vera.syncFullTold:" + ((this.auth() || {}).id || "");
+      const show = typeof window !== "undefined" && window.StremioEnhancedAPI && window.StremioEnhancedAPI.showAlert;
+      if (!show || Date.now() - (Number(this.local(key)) || 0) < 7 * 86400000 || /^#\/player/.test((window.location && window.location.hash) || "")) return;
+      this.local(key, String(Date.now()));
+      show("warning", "Sync is full", this.fullMessage(), ["OK"]);
+    },
+
+    // Vera: a time set while this device's clock was ahead is refused by the service for as long as it lies ahead, and
+    // everything sent with it. It becomes now (the change was made no later), so a change made afterwards on another
+    // device still wins, and no earlier than the account's copy it was made from. The times inside (each setting, each
+    // place, each dismissed row) go with it, or they would beat every other device's for as long.
+    // Now is the service's, never this device's own clock alone: by a slow one the account's own times look ahead, and by
+    // a fast one its own don't. Proved in vera/proofs/SyncEndpointSpec.lean (clamp_accepted, clamp_after_base,
+    // later_edit_wins, accounts_times_stay)
+    AHEAD: 23 * 3600000,
+    clock: null, // the service's time less this device's, by its last answer
+    seenNow: 0, // the service's time in that answer
+    askClock: "", // "ask": the next exchange only receives, for the service's time; "asked": it came
+    heardWall: 0, // this device's clock and a steady timer, at that answer
+    heardSteady: 0,
+    steady: () => (typeof performance !== "undefined" ? performance.now() : NaN),
+    // since: the service's time in an earlier start's last answer. Infinity: not known at all, so nothing is ahead of it.
+    // Once the steady timer disagrees with this device's clock (it was set right meanwhile, or the device slept), the
+    // difference to the service's says nothing until the next answer. Proved in SyncEndpointSpec.lean
+    // (corrected_clock_not_ahead)
+    serverNow(since = 0) {
+      const seen = Math.max(since, this.seenNow);
+      const jumped = Math.abs((Date.now() - this.heardWall) - (this.steady() - this.heardSteady)) > 600000;
+      if (this.clock === null || jumped) return seen ? Math.max(Date.now(), seen) : Infinity;
+      return Math.max(Date.now() + this.clock, seen);
+    },
+    heardTime(now) {
+      if (!(Number(now) > 0)) return;
+      this.heardWall = Date.now();
+      this.heardSteady = this.steady();
+      this.clock = Number(now) - this.heardWall;
+      this.seenNow = Number(now);
+    },
+    // The time of something done now: the service's where it's known, and always after what it replaces (was), so a place
+    // saved here isn't lost to the one it was watched on from because this device's clock is slow.
+    // Proved in vera/proofs/SyncEndpointSpec.lean (place_moves_on, later_place_wins)
+    time(was = 0) {
+      const now = this.serverNow(Number(this.local("vera.syncSince:" + ((this.auth() || {}).id || ""))) || 0);
+      return Math.max(Number.isFinite(now) ? now : Date.now(), (Number(was) || 0) + 1);
+    },
+    clampTimes(since = 0) {
+      const now = this.serverNow(since), ahead = (t) => Number(t) > now + this.AHEAD;
+      for (const [k, e] of Object.entries(store.data)) {
+        if (!SYNCED.test(k) || !e) continue;
+        const late = ahead(e.t);
+        let v = e.v, changed = late;
+        if ((late || k === "settings") && v && typeof v === "object" && /^(settings$|progress:|cwDismissed:)/.test(k)) {
+          v = Object.fromEntries(Object.entries(v).map(([id, r]) => {
+            if (typeof r === "number" && ahead(r)) return (changed = true), [id, now];
+            if (r && typeof r === "object" && ahead(r.at)) return (changed = true), [id, { ...r, at: now }];
+            return [id, r];
+          }));
+        }
+        if (changed) store.put(k, { ...e, t: late ? Math.max(now, (Number(e.base && e.base.t) || 0) + 1) : e.t, v });
+      }
+    },
+
+    // (the base of a key merged by its times alone is only when the account had it: a second copy of every place would
+    // double what this device stores)
+    baseOf(k, t, v) {
+      return /^(progress|cwDismissed):/.test(k) ? { t, v: null } : { t, v: syncMerge.copy(v) };
     },
 
     builtInEndpoint() {
@@ -429,6 +569,7 @@
     changed(key) {
       if (!SYNCED.test(key) || !this.auth()) return; // (signed out: nothing is meant to leave the device)
       this.tooBig.delete(key); // (REV 195: changed: measured again)
+      if (this.urgent(key)) this.noRoom.delete(key);
       this.dirty.add(key);
       this.saveQueue();
       if (this.on()) this.schedule(key === "settings");
@@ -602,9 +743,11 @@
         this.local(this.PURGE + previous, null);
         this.local(this.STASH + previous, null);
         this.local("vera.syncRecovery:" + previous, null);
+        this.local(this.LEFT_OUT + previous, null);
       }
       this.purgeMem = [];
       this.tooBig.clear(); // (REV 195: the last account's)
+      this.noRoom = new Set();
       this.batchMax = 200;
       this.stashMem = {};
       this.queueLoaded = "";
@@ -667,6 +810,22 @@
     // Switching endpoints bumps the session epoch (rejecting in-flight replies from the old server),
     // resets `since` to 0, drops stale remote `e.b` bases, clears cached Share state, and marks all
     // existing local synced keys dirty for a clean full resync against the new server.
+    // Vera: another server, or the same one with the account cleared: nothing here was made from what it has, and all of
+    // it goes up. (kidsAllow keeps the list it had, at 0: a title taken back on another device stays taken back when the
+    // two are merged, reset_never_loosens in SyncEndpointSpec.lean)
+    dropBases() {
+      for (const k of Object.keys(store.data)) {
+        if (!SYNCED.test(k)) continue;
+        const entry = store.data[k];
+        if (!entry) continue;
+        if (entry.base !== undefined) {
+          const { base, ...rest } = entry;
+          store.put(k, k === "kidsAllow" && base && Array.isArray(base.v) ? { ...rest, base: { t: 0, v: base.v } } : rest);
+        }
+        if (entry.v !== undefined) this.dirty.add(k);
+      }
+    },
+
     migrateForEndpoint(nextEndpoint, auth = this.auth()) {
       if (typeof accountSession !== "undefined" && typeof accountSession.bumpEpoch === "function") {
         accountSession.bumpEpoch();
@@ -677,6 +836,7 @@
       this.settingsMarkFor = "";
       this.unknownKeys.clear();
       this.tooBig.clear();
+      this.noRoom = new Set();
       this.batchMax = 200;
       this.retryAt = 0;
       this.failures = 0;
@@ -687,18 +847,13 @@
         this.local("dxbi.syncSince:" + accountId, null);
         this.local("vera.syncSettingsUpgrade:" + accountId, null);
         this.local("vera.moodsShared:" + accountId, null);
+        this.local(this.LEFT_OUT + accountId, null);
         this.local(this.LAST_ENDPOINT_KEY + accountId, nextEndpoint || null);
       }
-      for (const k of Object.keys(store.data)) {
-        if (!SYNCED.test(k)) continue;
-        const entry = store.data[k];
-        if (!entry) continue;
-        if (entry.base !== undefined) {
-          const { base: _dropBase, ...rest } = entry;
-          store.put(k, rest);
-        }
-        if (entry.v !== undefined) this.dirty.add(k);
-      }
+      this.clock = null;
+      this.seenNow = 0;
+      this.askClock = "";
+      this.dropBases();
       this.saveQueue();
       if (typeof veraShare !== "undefined" && veraShare && typeof veraShare.resetForEndpoint === "function") {
         veraShare.resetForEndpoint();
@@ -901,6 +1056,8 @@
         if (this.reconcileEndpoint(auth)) epoch = accountSession.epoch; // (this run's own endpoint migration)
         if (!this.activeEndpoint()) return;
         this.loadQueue(); // (Vera, REV 195: what an earlier start couldn't send)
+        this.clampTimes(Number(this.local("vera.syncSince:" + auth.id)) || 0);
+        const recovery = veraVault.current(auth.id);
         const sinceKey = "vera.syncSince:" + auth.id; // Vera: its own sync service, started afresh
         const first = !this.local(sinceKey);
         // Vera (REV 117): an API key an older Vera kept in the account's encrypted envelope (it didn't know the field, so
@@ -945,9 +1102,10 @@
         }
         const entries = [];
         // Vera: the first exchange only receives; what this device has goes up after the merge (below)
-        for (const k of first ? [] : [...this.dirty]) {
+        // (the urgent ones first: a full account may have to take them on their own)
+        for (const k of first || this.askClock === "ask" ? [] : [...this.dirty].sort((a, b) => this.urgent(b) - this.urgent(a))) {
           if (entries.length >= this.batchMax) break;
-          if (this.tooBig.has(k)) continue; // (REV 195: kept queued, not sent: see tooBig)
+          if (this.held(k)) continue; // (REV 195: kept queued, not sent: see tooBig, noRoom)
           this.dirty.delete(k);
           if (this.unknownKeys.has(k)) continue;
           const entry = store.data[k];
@@ -974,7 +1132,7 @@
           entries.length = 0;
           entries.push(...sent);
         }
-        const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2 });
+        const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2, partial: true });
         let r;
         try {
           r = await workerTransport.post("/sync", {
@@ -999,6 +1157,22 @@
             this.schedule();
             return;
           }
+          // Vera: no room for all of it, and an older service refuses the whole request: it goes again in halves, the
+          // urgent ones first, and what doesn't fit by itself waits
+          if (r && r.status === 413 && /^These profiles are too big to sync\.$/.test(refusal)) {
+            if (entries.length > 1 && entries.some((e) => !this.urgent(e.k))) this.batchMax = Math.max(1, Math.floor(entries.length / 2));
+            else this.holdNoRoom(entries.map((e) => e.k));
+            this.schedule(true);
+            return;
+          }
+          // Vera: a time further ahead than the service takes: this device's clock is off. Its time is asked for first,
+          // what was ahead is brought back by it (clampTimes), and all of it goes again
+          if (/^Invalid sync revision/.test(refusal) && !this.askClock) {
+            this.askClock = "ask";
+            this.schedule();
+            return;
+          }
+          this.askClock = "";
           const unknown = refusal.match(/^Not something dx\.bi syncs: (\S+)$/);
           // (an older service that doesn't know a setting this Vera added: strip newest tier first so already-supported settings still sync)
           const remainingTiers = this.newSettingTiers.slice(this.droppedSettingTiers);
@@ -1037,24 +1211,48 @@
         }
         const answer = await r.json().catch(() => ({}));
         if (!stillHere()) return;
+        this.heardTime(answer.now);
+        this.askClock = this.askClock === "ask" ? "asked" : "";
         const received = Array.isArray(answer.entries) ? answer.entries : [];
-        const decoded = await veraVault.decode(auth.id, received);
+        const left = new Map();
+        const decoded = await veraVault.decode(auth.id, received, left);
         if (!stillHere()) return;
+        // (a recovery key saved while this was on its way: asked for again with it, from the start)
+        if (veraVault.current(auth.id) !== recovery) {
+          for (const e of entries) this.dirty.add(e.k);
+          return;
+        }
+        const refused = new Set(Array.isArray(answer.refused) ? answer.refused : []);
+        // (settings that went up and didn't come back are the account's: nothing of it is left out)
+        if (received.some((e) => e && e.k === "settings") || (entries.some((e) => e.k === "settings") && !refused.has("settings"))) this.noteLeftOut(auth.id, left);
         this.lastOk = Date.now();
         this.lastOkAccount = auth.id;
-        this.batchMax = 200;
-        this.failures = 0;
+        if (!this.noRoom.size || Date.now() >= this.noRoomUntil) this.batchMax = 200;
+        // (an exchange that only asked for the time says nothing about what was refused before it)
+        if (this.askClock !== "asked") this.failures = 0;
         this.retryAt = 0;
+        // Vera: the service cleared the account while this device was away: the copies this device's were made from are
+        // gone with it. Without them, what another device sent since is added to, not taken for what was removed there
+        if (answer.reset === true) this.dropBases();
         // (what went up and didn't come back is the account's copy now: the base for the next merge)
         const back = new Set(received.map((x) => x && x.k));
         for (const e of entries) {
           const d = store.data[e.k];
-          if (SYNC_BASED.test(e.k) && !back.has(e.k) && d && d.t === e.t) store.put(e.k, { ...d, base: { t: e.t, v: syncMerge.copy(e.v) } });
+          if (refused.has(e.k)) continue;
+          if (SYNC_BASED.test(e.k) && !back.has(e.k) && d && d.t === e.t) store.put(e.k, { ...d, base: this.baseOf(e.k, e.t, e.v) });
+          this.noRoom.delete(e.k);
+          if (e.v === null) this.noRoomUntil = 0; // (cleared: there may be room now)
         }
         this.merge(decoded, new Set(entries.map((e) => e.k)));
+        if (refused.size) this.holdNoRoom(entries.map((e) => e.k).filter((k) => refused.has(k)));
         if (!first && stillHere()) this.purgeDeleted(); // (Vera, REV 195: deletions the account now has)
-        this.vaultError = "";
-        if (Number(answer.now)) {
+        this.vaultError = this.leftOutMessage(auth.id);
+        if (answer.reset === true) {
+          // (all it has goes up again, over an exchange from the start. Nothing is removed here. Proved in
+          // SyncEndpointSpec.lean: reset_wipes_nothing, reset_drops_bases, reset_once)
+          for (const k of Object.keys(store.data)) if (SYNCED.test(k) && store.data[k] && store.data[k].v !== undefined) this.dirty.add(k);
+          this.local(sinceKey, "0");
+        } else if (Number(answer.now)) {
           this.local(sinceKey, String(answer.now));
           this.persistSyncedEndpoint(auth);
         }
@@ -1092,7 +1290,7 @@
         this.firstDirty = 0;
         this.fastDirty = this.dirty.has("settings");
         // (REV 195: one held back as too big alone doesn't bring the next run on)
-        if ([...this.dirty].some((k) => !this.tooBig.has(k)) && !this.retryAt) this.schedule();
+        if ([...this.dirty].some((k) => !this.held(k)) && !this.retryAt) this.schedule();
       }
     },
 
@@ -1204,13 +1402,13 @@
         } else if (key === "settings" && e.v && typeof e.v === "object") {
           // Vera: the newest choice of each setting wins, then the device takes it
           const accountId = this.auth()?.id;
-          if (!this.keep(key, e, before, syncMerge.progress(before, e.v), v => this.settingsForService(v, accountId))) continue;
+          if (!this.keep(key, e, before, syncMerge.settings(before, e.v), v => this.settingsForService(v, accountId))) continue;
         } else if (/^veraMoods:/.test(key) && e.v && typeof e.v === "object") {
           // Vera (REV 117): pinned Mood rows, own moods and favourites, one by one (no base yet: both devices' stay)
           if (!this.keep(key, e, before, syncMerge.moods(base && base.v, before, e.v, newer), undefined, key !== e.k)) continue;
         } else if (base && Array.isArray(base.v) && Array.isArray(before) && Array.isArray(e.v)) {
-          // Vera: kidsAllow, hidden:<viewer>
-          if (!this.keep(key, e, before, syncMerge.titles(base.v, before, e.v, newer), undefined, key !== e.k)) continue;
+          // Vera: kidsAllow, hidden:<viewer> (a base at 0, dropBases: what the other device has counts as known)
+          if (!this.keep(key, e, before, syncMerge.titles(base.t ? base.v : [...base.v, ...e.v], before, e.v, newer), undefined, key !== e.k)) continue;
         } else if ((key === "kidsAllow" || /^hidden:/.test(key)) && Array.isArray(before) && Array.isArray(e.v) && (key !== e.k || this.dirty.has(key) || !!(sent && sent.has(key)))) {
           // Vera (REV 151): aliased incoming key (key !== e.k) or behind echo of an unbased edit (b=0);
           // merge against [] and re-queue. Plain receives without base fall through below so newer server
@@ -1230,7 +1428,7 @@
       // Vera: the account's copy, for the next merge (a copy: what's kept here is changed in place)
       for (const e of incoming) {
         const d = store.data[e.k];
-        if (d && SYNC_BASED.test(e.k) && !(d.base && d.base.t >= e.t)) store.put(e.k, { ...d, base: { t: e.t, v: syncMerge.copy(e.v) } });
+        if (d && SYNC_BASED.test(e.k) && !(d.base && d.base.t >= e.t)) store.put(e.k, { ...d, base: this.baseOf(e.k, e.t, e.v) });
       }
       });
       if (changed.has("settings")) sharedSettings.apply(); // Vera

@@ -75,6 +75,28 @@ export function readBuiltPlugin() {
 }
 
 /**
+ * Slices `src` from `start` (or index `0` when `start === 0`) to `end` (or end-of-string when `end` is null/omitted),
+ * throwing if either marker is missing so negative assertions can never pass on an empty or wrapped slice.
+ */
+export function sliceBetween(src, start, end = null, label = "") {
+    const tag = label ? ` (${label})` : "";
+    let from;
+    let searchFrom;
+    if (start === 0) {
+        from = 0;
+        searchFrom = 0;
+    } else {
+        from = src.indexOf(start);
+        if (from < 0) throw new Error(`sliceBetween: missing start marker ${JSON.stringify(start)}${tag}`);
+        searchFrom = from + start.length;
+    }
+    if (end === null || end === undefined) return src.slice(from);
+    const to = src.indexOf(end, searchFrom);
+    if (to < 0) throw new Error(`sliceBetween: missing end marker ${JSON.stringify(end)} after ${JSON.stringify(start)}${tag}`);
+    return src.slice(from, to);
+}
+
+/**
  * Scaled wall clock for async VM/timer tests: advances Date.now() and shrinks
  * setTimeout/setInterval delays by the same factor so multi-second timeout
  * checks run in tens of milliseconds while preserving relative timing.

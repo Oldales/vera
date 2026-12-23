@@ -32,6 +32,11 @@ on:
         required: false
         default: "0"
         type: string
+      allow_empty:
+        description: "Go on when many titles are really gone from their sources (a run that would empty many catalog files stops otherwise)"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: vera-catalog-sync
@@ -113,6 +118,7 @@ jobs:
         run: |
           node --test "tools/catalog-builder/test/*.test.mjs"
           node --test "tools/catalog-worker/test/*.test.mjs"
+          node --test "tools/catalog-eval/test/*.test.mjs"
 
       - name: Download persistent caches & previous hashes from R2
         if: steps.cfg.outputs.dry_run != 'true'
@@ -158,6 +164,7 @@ jobs:
           LIMIT: ${{ steps.cfg.outputs.limit }}
           MAX_D1_WRITES: ${{ steps.cfg.outputs.max_d1_writes }}
           DRY_RUN: ${{ steps.cfg.outputs.dry_run }}
+          ALLOW_EMPTY: ${{ inputs.allow_empty }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
         run: |
@@ -174,11 +181,17 @@ jobs:
           if [ -f .catalog-cache/latest-hashes.json ]; then
             ARGS+=("--prev-hashes=.catalog-cache/latest-hashes.json")
           fi
+          if [ -f .catalog-cache/r2-manifest.json ]; then
+            ARGS+=("--prev-manifest=.catalog-cache/r2-manifest.json")
+          fi
           if [ -f .catalog-cache/catalog.sqlite ]; then
             ARGS+=("--prev-db=.catalog-cache/catalog.sqlite")
           fi
           if [ "$MAX_D1_WRITES" != "0" ]; then
             ARGS+=("--max-d1-writes=$MAX_D1_WRITES")
+          fi
+          if [ "$ALLOW_EMPTY" = "true" ]; then
+            ARGS+=("--allow-empty=true")
           fi
           if [ "$DRY_RUN" = "true" ] && [ "$LIMIT" = "0" ]; then
             ARGS+=("--limit=100")

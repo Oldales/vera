@@ -258,7 +258,10 @@ fun AddonsScreen(stremio: Stremio, onBack: (() -> Unit)? = null) {
 
     val installedUrls = remember(installed) { installed.map { it.transportUrl }.toSet() }
     val shown = remember(list, installed, remote, installedUrls) {
-        if (list == 0) installed else remote?.optJSONArray("items").objects().map(Addon::from).map { it.copy(installed = it.transportUrl in installedUrls) }
+        Addon.dedupe(
+            if (list == 0) installed
+            else remote?.optJSONArray("items").objects().map(Addon::from).map { it.copy(installed = it.transportUrl in installedUrls) },
+        )
     }
     val loading = list != 0 && (remote == null || remote?.optString("state") == "Loading")
 
@@ -300,13 +303,14 @@ fun AddonsScreen(stremio: Stremio, onBack: (() -> Unit)? = null) {
         VeraTabPager(typePager, Modifier.fillMaxSize()) { key, _ ->
             val wanted = listOf(null, "movie", "series")[key.toInt()]
             val addons = shown.filter { wanted == null || wanted in it.types }
+            val addonKeys = remember(addons) { veraUniqueKeys(addons) { it.transportUrl } }
             LazyColumn(
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = Gutter, end = Gutter, top = VeraSpace.xs, bottom = VeraSpace.xxl + LocalBarSpace.current),
                 verticalArrangement = Arrangement.spacedBy(VeraSpace.md),
             ) {
                 if (loading) item { Box(Modifier.fillMaxWidth().padding(VeraSpace.xxl), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Dx.Accent) } }
-                items(addons, key = { it.transportUrl }) { a ->
+                itemsIndexed(addons, key = { i, _ -> addonKeys[i] }) { _, a ->
                     AddonCard(
                         veraItem(),
                         a,

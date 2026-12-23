@@ -30,14 +30,17 @@ export function createTasteSnapshot(deps = {}) {
       if (cfg.forYou === false) return out;
       const cur = host.viewer.current();
       const vid = viewerId || (cur ? cur.id : null);
-      if (cur && cur.id === vid && cur.kids) return out;
+      if (cur && cur.id === vid && host.viewer.isKids()) return out;
       const sid = stremioId !== undefined ? (stremioId || null) : ((cur && cur.stremioId) || null);
+      const allowAdult = !host.viewer.isKids() && !(host.viewer.kidsAge() > 0) && typeof host.viewer.allowAdult === "function" && host.viewer.allowAdult() === true;
       let fy = null;
       try { fy = JSON.parse(host.local.getItem("dxbi.forYou") || "null"); } catch (_) { fy = null; }
       if (!fy || typeof fy !== "object") return out;
       if (!(fy.vera === 8 || fy.vera === 9 || fy.vera === 10 || fy.vera === 11 || fy.vera === 12)) return out;
       if (!(now - Number(fy.t) < 24 * 3600e3)) return out;
-      if (!vid || !String(fy.sig || "").startsWith(vid + "|")) return out;
+      const fySig = String(fy.sig || "");
+      if (!vid || !fySig.startsWith(vid + "|")) return out;
+      if (!allowAdult && /(?:^|\|)ad(?:\||$)/.test(fySig)) return out;
       if ((fy.profile || null) !== (sid || null)) return out;
       const ok = (x) => x && /^tt\d+$/.test(x._id || "");
       if (Array.isArray(fy.list)) {
@@ -67,7 +70,7 @@ export function createTasteSnapshot(deps = {}) {
       const cfg = host.settings();
       if (cfg.billboard === false) return out;
       const cur = host.viewer.current();
-      if (!cur || cur.kids) return out;
+      if (!cur || host.viewer.isKids()) return out;
       const take = (list) => {
         for (const x of list || []) {
           if (out.size >= 6) break;
