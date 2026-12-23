@@ -38,6 +38,8 @@ class CastRelayQueue {
         ask in line
     }
 
+    fun wants(ask: Ask): Boolean = lock.withLock { ask in line }
+
     /** Sent, or given up by the TV */
     fun done(ask: Ask) = lock.withLock {
         if (line.remove(ask)) moved.signalAll()

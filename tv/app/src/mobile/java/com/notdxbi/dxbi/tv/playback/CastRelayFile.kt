@@ -141,8 +141,9 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
         val index = index!!
         val points = if (index is TrackAwareSeekMap) index.getSeekPoints(cutUs, picture!!.id) else index.getSeekPoints(cutUs)
         val position = when {
-            // (an MKV's index begins at the first keyframe it names: sound, or a picture, can come before that)
-            mkv -> if (points.first.timeUs > cutUs) 0L else points.first.position
+            // (an MKV's index begins at the first keyframe it names: sound, or a picture, can come well before that. Not for
+            // a moment's difference: what comes first in the file can be megabytes of fonts.)
+            mkv -> if (points.first.timeUs > cutUs + LATE_US) 0L else points.first.position
             // (an MP4's reader doesn't go back for the sound just before the picture until it's far past it)
             index is TrackAwareSeekMap -> minOf(points.first.position, index.getSeekPoints(cutUs, sound!!.id).first.position)
             else -> points.first.position
@@ -255,5 +256,6 @@ class CastRelayFile(private val http: OkHttpClient, private val url: String, pri
         /** How far in what the file has is looked for (its index, at the end, doesn't count) */
         const val LOOK_BYTES = 32L * 1024 * 1024
         const val RETRIES = 4
+        const val LATE_US = 500_000L
     }
 }

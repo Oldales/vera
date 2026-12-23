@@ -84,6 +84,8 @@ object Cast {
     /** How long a file is looked into before it's cast as it is, and how long the TV has to ask the phone for it */
     private const val LOOK_MS = 15_000L
     private const val UNASKED_MS = 15_000L
+    /** In the problem log: the video through the phone failed, and its own link was cast instead */
+    private const val THROUGH_PHONE_FAILED = 2190
 
     private fun clearChooser() {
         dismissRunnable?.let(handler::removeCallbacks)
@@ -323,6 +325,7 @@ object Cast {
                 val found = look.run()
                 handler.post {
                     handler.removeCallbacks(late)
+                    if (this.look === look) this.look = null // (it holds the file's whole index)
                     val to = still()
                     if (to == null) { found.relay?.stop(); return@post }
                     // (as it is, when it can't be changed or needn't be)
@@ -443,6 +446,8 @@ object Cast {
             when (step) {
                 CastLoad.Step.NONE -> Unit
                 CastLoad.Step.DIRECT -> {
+                    // (its sound may be gone from here on)
+                    logFailure(context, stream, THROUGH_PHONE_FAILED, through?.failed)
                     Downloads.toast(context, "The TV couldn't play this through your phone. Trying it as it is…", long = true)
                     CastControls.close()
                     // (from where it got to, when it had begun)
@@ -541,9 +546,9 @@ object Cast {
         }
     }
 
-    /** A cast that failed, in the problem log as the player's own failures are (codes 2100 and 2104 are only a cast's) */
-    private fun logFailure(context: Context, stream: JSONObject, code: Int) = VeraCrashLog.record(
-        context, "player", "failed", null, code,
+    /** A cast that failed, in the problem log as the player's own failures are (codes 2100, 2104 and 2190 are only a cast's) */
+    private fun logFailure(context: Context, stream: JSONObject, code: Int, error: String? = null) = VeraCrashLog.record(
+        context, "player", "failed", error, code,
         stream.optString("veraRelease").ifEmpty { null }, "http", stream.optString("veraLogAttempt").ifEmpty { null },
         title = stream.optString("veraLogTitle").ifEmpty { null }, position = (lastMs / 1000).toInt(),
         length = durationMs.takeIf { it > 0 }?.let { (it / 1000).toInt() }, startedUnder = stream.optString("veraLogAccount"),

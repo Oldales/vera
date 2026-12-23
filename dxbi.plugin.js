@@ -23107,6 +23107,8 @@ const VERA_LOG_PLAYER_CODES = {
   2000: "input/output error", 2001: "connection failed", 2002: "connection timed out", 2003: "wrong content type",
   2004: "bad HTTP status", 2005: "file not found", 2006: "no permission", 2007: "cleartext not permitted",
   2008: "read past the end",
+  // (a cast's own, Cast.kt: 2190 went on from the video's own link, maybe without its sound)
+  2100: "the cast device refused it", 2104: "the cast device couldn't play it", 2190: "cast through the phone failed",
   3001: "container malformed", 3002: "manifest malformed", 3003: "container not supported", 3004: "manifest not supported",
   4001: "decoder failed to start", 4002: "decoder query failed", 4003: "decoding failed", 4004: "format beyond the device",
   4005: "format not supported", 4006: "decoder taken away",

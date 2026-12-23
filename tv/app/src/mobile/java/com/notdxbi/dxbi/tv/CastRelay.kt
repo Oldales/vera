@@ -62,6 +62,10 @@ class CastRelay private constructor(
     private var wifi: WifiManager.WifiLock? = null
     @Volatile private var stopped = false
 
+    /** The kind of the last thing that went wrong with a part the TV wanted, for the problem log */
+    @Volatile var failed: String? = null
+        private set
+
     /** The TV asked for the video */
     @Volatile var asked = false
         private set
@@ -134,6 +138,8 @@ class CastRelay private constructor(
                     stream.piece()
                 } catch (e: Exception) {
                     Log.w(TAG, "part $part", e)
+                    // (a skip cuts off the part before it: nothing wrong with that)
+                    if (!stopped && queue.wants(ask)) failed = e.javaClass.name.let { if (it.startsWith("java")) it.substringAfterLast('.') else "IOException" }
                     throw if (e is IOException) e else IOException(e)
                 }
             }
