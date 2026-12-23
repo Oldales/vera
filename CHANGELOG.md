@@ -9,6 +9,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Development (nothing changes in the apps):** `tools/phone-check.py` checks many titles on the phone emulator in one
   app start, Kotlin gets 4 GB when building, and the security tests run on Windows.
 
+## 2.38.629
+
+- **Sound when casting (Android phone and tablet):** A TV can show a video and stay silent when it can't decode the
+  file's sound. While a TV is connected, Play now leaves DTS and TrueHD for last and, at the same resolution, prefers
+  AAC to Dolby (`PickerSpec.lean`, point 12). The stream list marks the sources that may be silent there, and starting
+  one says to pick a source with AAC. Files whose name doesn't say what sound they have can't be told apart.
+
 ## 2.38.628
 
 - **Subtitles no longer keep a cast from starting (Android phone and tablet):** A Cast device refuses a video with

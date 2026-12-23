@@ -241,6 +241,7 @@
       } catch (_) { return false; }
     },
     veraTraitsOfLabel: (text) => veraTraitsOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
+    veraSoundOfLabel: (text) => veraSoundOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
     // (P0-A HIGH 1) What a download of [stream] keeps about itself, as phone.download's spec stores it on Android
     // (AdultSafetySpec storedAtSave): "clean" | "adult" | "legacy" (the title isn't known: checked when connected).
     // The iPhone's downloads keep the play payload, which carries it.

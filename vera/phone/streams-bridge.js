@@ -72,6 +72,7 @@
         const veraResuming = !veraFromStart && !!(veraLibSt && (veraFilm || veraLibSt.video_id === veraShownId) &&
           veraLibSt.timeOffset >= 60000 && (!veraLibSt.duration || veraLibSt.timeOffset < veraLibSt.duration * 0.9)) ||
           (!veraFromStart && !!arguments[1]?.resuming);
+        veraPick.casting = !!(arguments[1] && arguments[1].casting);
         const sel = veraStreamPicker.selectStreams({
           items,
           videoId: veraShownId,

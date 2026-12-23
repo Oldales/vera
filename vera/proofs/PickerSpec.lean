@@ -55,6 +55,10 @@
      (`failures_forgiven`), all after 30 days (`failures_expire`), forgetting only goes one way
      (`skipped_later_skipped_earlier`), a new version starts over (`new_version_starts_over`), and a stream that
      played two minutes is never skipped for what came before (`played_is_not_skipped`).
+  12. Sound while casting (REV 229, `Sound`, `playableOn`, `castTier`): with no cast device nothing changes
+     (`not_casting_changes_nothing`). With one, DTS and TrueHD count as not playable, so Play never picks them while
+     another usable, playable stream is listed (`cast_pick_is_heard`), and Dolby comes after sound every device plays
+     only at the same resolution (`cast_sound_after_resolution`, `cast_sound_orders_same_resolution`).
 -/
 
 namespace VeraPicker
@@ -107,6 +111,35 @@ theorem bare_ep_cases :
     classifyBareEp 7 22 221 8 none = .drop := by
   decide
 
+/-- What a stream says its sound is (`veraSoundOf`; the hardest to play when it names several). -/
+inductive Sound where
+  | plain     -- AAC, Opus, MP3, FLAC, Vorbis: every cast device plays them
+  | unstated
+  | dolby     -- Dolby Digital, Digital Plus, Atmos: only where the TV or its receiver decodes them
+  | dts       -- DTS and TrueHD: not in Google's list for cast devices
+  deriving Repr, DecidableEq
+
+/-- `veraPick.playable`: what this device decodes ([device]); while casting, not a sound the TV can't play. -/
+def playableOn (casting device : Bool) (snd : Sound) : Bool :=
+  device && !(casting && snd == .dts)
+
+/-- `veraPick.castTier`: 2 for every stream with no cast device. -/
+def castTier (casting : Bool) (snd : Sound) : Nat :=
+  if casting then
+    match snd with
+    | .plain => 2
+    | .unstated => 1
+    | .dolby => 0
+    | .dts => 0
+  else 2
+
+theorem not_casting_changes_nothing (device : Bool) (snd : Sound) :
+    playableOn false device snd = device ∧ castTier false snd = 2 := by
+  simp [playableOn, castTier]
+
+theorem castTier_le_two (casting : Bool) (snd : Sound) : castTier casting snd ≤ 2 := by
+  cases casting <;> cases snd <;> decide
+
 /-- Normalized stream descriptor used by `compare`, `stages`, `prefer`, and `choose`. -/
 structure Stream where
   id           : Nat
@@ -133,6 +166,7 @@ structure Stream where
   size         : Nat   -- 0 = unknown
   preferred    : Bool  -- matches viewer's "Prefer streams with"
   idConfirmed  : Bool := false -- positively confirms requested title on a namesake collision (year or epTitled)
+  castSound    : Nat := 2 -- (REV 229) `castTier`: 2 whenever nothing is cast
   deriving Repr, DecidableEq
 
 structure Config where
@@ -207,6 +241,7 @@ def suffixKey (cfg : Config) (s : Stream) : List Int :=
   , targetGroup cfg.target s.res
   , targetDist cfg.target s.res
   , (capTier cfg.net s.rate s.rateEst : Int)
+  , (s.castSound : Int)
   , s.look
   , (s.sourceScore : Int)
   , b2i s.epTitled
@@ -352,10 +387,10 @@ theorem lexDesc_append (p1 p2 s1 s2 : List Int) (hp : p1.length = p2.length) :
 theorem prefixKey_length (cfg : Config) (s : Stream) : (prefixKey cfg s).length = 9 := by
   simp [prefixKey]
 
-theorem suffixKey_length (cfg : Config) (s : Stream) : (suffixKey cfg s).length = 17 := by
+theorem suffixKey_length (cfg : Config) (s : Stream) : (suffixKey cfg s).length = 18 := by
   simp [suffixKey]
 
-theorem rankKey_length (cfg : Config) (s : Stream) : (rankKey cfg s).length = 26 := by
+theorem rankKey_length (cfg : Config) (s : Stream) : (rankKey cfg s).length = 27 := by
   simp [rankKey, prefixKey_length, suffixKey_length]
 
 theorem compareStream_refl (cfg : Config) (a : Stream) : compareStream cfg a a = .eq :=
@@ -484,6 +519,22 @@ theorem network_orders_same_resolution (cfg : Config) (a b : Stream) (hp : prefi
     exact_mod_cast hn
   simp [suffixKey, hl, hres, lexDesc, hn']
 
+/-- (REV 229) While casting, a better resolution still comes first, whatever the sound of either
+    (among streams `playableOn` keeps). -/
+theorem cast_sound_after_resolution (cfg : Config) (a b : Stream) (hp : prefixKey cfg a = prefixKey cfg b)
+    (hl : a.lesser = b.lesser) (hres : a.res > b.res) (ht : cfg.target = 0) (_ : a.castSound < b.castSound) :
+    compareStream cfg a b = .lt :=
+  network_after_resolution cfg a b hp hl hres ht
+
+/-- (REV 229) At the same resolution and network step, the sound more cast devices play is first, before HDR,
+    source and bitrate. -/
+theorem cast_sound_orders_same_resolution (cfg : Config) (a b : Stream) (hp : prefixKey cfg a = prefixKey cfg b)
+    (hl : a.lesser = b.lesser) (hres : a.res = b.res)
+    (hn : capTier cfg.net a.rate a.rateEst = capTier cfg.net b.rate b.rateEst) (hs : b.castSound < a.castSound) :
+    compareStream cfg a b = .lt := by
+  rw [compare_of_prefix_eq cfg a b hp]
+  simp [suffixKey, hl, hres, hn, lexDesc, hs]
+
 theorem target_first (cfg : Config) (a b : Stream) (hp : prefixKey cfg a = prefixKey cfg b) (hl : a.lesser = b.lesser)
     (ht : cfg.target ≠ 0) (ha : a.res = cfg.target) (hb : b.res ≠ cfg.target) :
     compareStream cfg a b = .lt := by
@@ -592,16 +643,18 @@ def limOf (cfg : Config) : Nat := if cfg.limit == 0 then 4320 else cfg.limit
     series' remembered choice, that the answers so far don't hold: when it comes, it is Play's pick before anything
     Best match orders), it already tops every step before the target's (usable, playable, the viewer's language,
     within the quality limit, ready, within the bitrate cap, one episode, not a lesser copy), it is a Prefer match
-    whenever Prefer has words ([rules]), and it is at the best resolution the target allows (`settledRes`). -/
+    whenever Prefer has words ([rules]), and it is at the best resolution the target allows (`settledRes`). While
+    casting, its sound is also one every cast device plays. -/
 def quickStart (cfg : Config) (remembered rules : Bool) (s : Stream) : Bool :=
   !remembered && isUsable cfg s && s.playable && s.langTier == 1 && (cfg.limit == 0 || decide (s.res ≤ cfg.limit)) && s.instant &&
   capTier cfg.cap s.rate s.rateEst == 2 && !s.multiEp && (!cfg.hasNamesake || s.idConfirmed) && !s.lesser && (!rules || s.preferred) &&
-  settledRes cfg.target (limOf cfg) s.res && capTier cfg.net s.rate s.rateEst == 2
+  settledRes cfg.target (limOf cfg) s.res && capTier cfg.net s.rate s.rateEst == 2 && s.castSound == 2
 
-/-- What decides before the tiebreaks after the target: the eligibility steps, `lesser`, then the target's two. -/
+/-- What decides before the tiebreaks after the target: the eligibility steps, `lesser`, the target's two, the
+    network's, then the cast device's sound. -/
 def headKey (cfg : Config) (s : Stream) : List Int :=
   prefixKey cfg s ++ [b2i (!s.lesser), targetGroup cfg.target s.res, targetDist cfg.target s.res,
-    (capTier cfg.net s.rate s.rateEst : Int)]
+    (capTier cfg.net s.rate s.rateEst : Int), (s.castSound : Int)]
 
 /-- A remembered stream still to come always waits: Play never starts early ahead of it. -/
 theorem quick_start_waits_for_remembered (cfg : Config) (rules : Bool) (s : Stream) : quickStart cfg true rules s = false := by
@@ -611,10 +664,10 @@ theorem quick_start_waits_for_remembered (cfg : Config) (rules : Bool) (s : Stre
     only tie, and then the remaining tiebreaks (look, source, ...) decide, as they would have anyway. (Prefer, applied
     after the order, can't put a later stream first either: with words, the early start is itself a Prefer match.) -/
 theorem quick_start_top (cfg : Config) (remembered rules : Bool) (s r : Stream) (hq : quickStart cfg remembered rules s = true)
-    (hs2 : s.res ≤ 2160) (hl : r.langTier ≤ 1) (hr2 : r.res ≤ 2160) :
+    (hs2 : s.res ≤ 2160) (hl : r.langTier ≤ 1) (hr2 : r.res ≤ 2160) (hrs : r.castSound ≤ 2) :
     lexDesc (headKey cfg s) (headKey cfg r) ≠ .gt := by
   simp only [quickStart, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', Bool.or_eq_true, decide_eq_true_eq] at hq
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hu⟩, hp⟩, hlang⟩, hlim⟩, hi⟩, hcap⟩, hm⟩, hid⟩, hles⟩, _⟩, hset⟩, hnet⟩ := hq
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, hu⟩, hp⟩, hlang⟩, hlim⟩, hi⟩, hcap⟩, hm⟩, hid⟩, hles⟩, _⟩, hset⟩, hnet⟩, hsnd⟩ := hq
   have hsl : limitPair cfg s = (1, 0) := by
     unfold limitPair
     rcases hlim with h0 | h0
@@ -682,6 +735,7 @@ theorem quick_start_top (cfg : Config) (remembered rules : Bool) (s r : Stream) 
   · apply lex_cons_ne_gt (Int.le_of_lt hg); intro he; omega
   · apply lex_cons_ne_gt (Int.le_of_eq hg); intro _
     apply lex_cons_ne_gt hd; intro _
+    apply lex_cons_ne_gt (by omega); intro _
     apply lex_cons_ne_gt (by omega); intro _
     simp [lexDesc]
 
@@ -1598,7 +1652,7 @@ theorem headKey_of_rankKey (cfg : Config) (a b : Stream) (h : rankKey cfg a = ra
   obtain ⟨hp, hs⟩ := List.append_inj h (by rw [prefixKey_length, prefixKey_length])
   simp only [suffixKey, List.cons.injEq] at hs
   unfold headKey
-  rw [hp, hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1]
+  rw [hp, hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1, hs.2.2.2.2.1]
 
 /-- Theorem 10 (the remembered pick is as good as Best match): with any usable stream listed, whenever a memory
     picks, Best match exists and the pick ties it on `headKey`, so it has the same resolution. -/
@@ -1692,6 +1746,19 @@ theorem stages_usable_playable (cfg : Config) (xs : List Stream) (w : Stream) (h
     cases hsp : s.playable with
     | false => exact absurd (by simp [prefixKey, lexDesc, b2i, hsu, hwu, hsp, hwp]) hne
     | true => exact ⟨rfl, rfl⟩
+
+/-- (REV 229) Casting: with a usable stream listed that this device decodes and whose sound isn't DTS or TrueHD, Just
+    press Play's pick isn't DTS or TrueHD either. [snd], [device]: each stream's sound and what this device decodes. -/
+theorem cast_pick_is_heard (cfg : Config) (xs : List Stream) (snd : Stream → Sound) (device : Stream → Bool)
+    (hplay : ∀ s ∈ xs, s.playable = playableOn true (device s) (snd s))
+    (w a : Stream) (hw : w ∈ xs) (hwu : isUsable cfg w = true) (hwd : device w = true) (hws : snd w ≠ .dts)
+    (h : bestOf cfg (stages cfg xs) = some a) : snd a ≠ .dts := by
+  have hwp : w.playable = true := by simp [hplay w hw, playableOn, hwd, hws]
+  have hm := bestOf_mem cfg _ a h
+  have hp := (stages_usable_playable cfg xs w hw hwu hwp a hm).2
+  rw [hplay a (stages_sub cfg xs a hm)] at hp
+  intro hd
+  simp [playableOn, hd] at hp
 
 /-- Theorem 11c (the remembered language never costs a playable stream): when it narrows the list, the pick is
     playable here. -/
@@ -2459,7 +2526,7 @@ def main : IO Unit := do
                  for remembered in [false, true] do
                   let cfg : Config := ⟨limit, true, 0, true, t, 0, false⟩
                   let st : Stream := ⟨0, false, false, false, false, true, res, true, 0, false, lang, 0, multi, lesser, 0, 0,
-                    false, 0, 0, false, false, 0, pref, false⟩
+                    false, 0, 0, false, false, 0, pref, false, 2⟩
                   quick := quick.push s!"\{\"target\":{t},\"limit\":{limit},\"res\":{res},\"lang\":{lang},\"multiEp\":{multi},\"lesser\":{lesser},\"rules\":{rules},\"preferred\":{pref},\"remembered\":{remembered},\"quick\":{quickStart cfg remembered rules st}}"
   -- (REV 144) a failed kind's count over time (`effFails`), and whether a remembered choice is still fresh (`fresh`)
   let day : Nat := 86400000

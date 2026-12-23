@@ -18,6 +18,7 @@ import com.google.android.gms.cast.MediaTrack
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.framework.CastSession
+import com.google.android.gms.cast.framework.CastStateListener
 import com.google.android.gms.cast.framework.OptionsProvider
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.SessionProvider
@@ -32,6 +33,7 @@ import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.playback.CastLoad
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
+import com.notdxbi.dxbi.tv.playback.CastSound
 import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 
 /**
@@ -119,6 +121,14 @@ object Cast {
 
     /** Whether a Chromecast is connected right now (Play then goes to it) */
     fun connected(context: Context): Boolean = context(context)?.sessionManager?.currentCastSession?.isConnected == true
+
+    /** Tells [onChange] when a Chromecast connects or goes, until the answer is called */
+    fun watch(context: Context, onChange: () -> Unit): () -> Unit {
+        val cast = context(context) ?: return {}
+        val listener = CastStateListener { onChange() }
+        cast.addCastStateListener(listener)
+        return { cast.removeCastStateListener(listener) }
+    }
 
     fun play(activity: MainActivity, json: String) {
         clearChooser()
@@ -254,7 +264,7 @@ object Cast {
                         probedResolvedUrl = res.resolvedUrl,
                         probed = true,
                     )
-                    Downloads.toast(context, "Starting on the TV…")
+                    stream.optString("veraSound").let { Downloads.toast(context, CastSound.starting(it), long = CastSound.note(it) != null) }
                     sendToRemote(context, currentRemote, stream, probedSpec)
                     onSent?.invoke()
                 }
@@ -272,7 +282,7 @@ object Cast {
         } else {
             initialSpec
         }
-        Downloads.toast(context, "Starting on the TV…")
+        stream.optString("veraSound").let { Downloads.toast(context, CastSound.starting(it), long = CastSound.note(it) != null) }
         sendToRemote(context, remote, stream, readySpec)
         onSent?.invoke()
     }

@@ -248,6 +248,9 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     var choicesFromStart by remember(type, id, details?.videoId) { mutableStateOf<Boolean?>(null) }
     var choicesResuming by remember(type, id, details?.videoId) { mutableStateOf(false) }
     var streamRevision by remember(type, id) { mutableStateOf(0) }
+    // Vera: connecting to a TV (or leaving it) picks again: the pick depends on the sound the TV plays
+    val casting = rememberCasting()
+    var lastFetchedCasting by remember(type, id) { mutableStateOf(casting) }
     val hideWrong: suspend (StreamOption) -> Boolean = { option ->
         val saved = stremio.veraWrongVideo(veraViewer?.id, option)
         if (saved) {
@@ -258,12 +261,13 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         saved
     }
     // dx.bi's reading of them, again as more addons answer
-    LaunchedEffect(details, isDirect, waitingFromStart, waitingResuming, streamRevision) {
+    LaunchedEffect(details, isDirect, waitingFromStart, waitingResuming, streamRevision, casting) {
         val d = details ?: return@LaunchedEffect
         if (d.videoId == null) return@LaunchedEffect
-        val detailsChanged = d !== lastFetchedDetails
+        val detailsChanged = d !== lastFetchedDetails || casting != lastFetchedCasting
         if (!detailsChanged && !isDirect) return@LaunchedEffect
         lastFetchedDetails = d
+        lastFetchedCasting = casting
         val fromStart = waitingFromStart
         val resuming = waitingResuming
         val fetched = stremio.streams(immediate = isDirect, fromStart = fromStart, resuming = resuming)
@@ -545,7 +549,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         androidx.compose.runtime.key(wide) {
             val streamsPane: (@Composable () -> Unit)? = if (!wide) null else {
                 {
-                    StreamPicker(pickerChoices, if (episodic) episodeLine else "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = if (!episodic) movieReleaseBadge else null, onWrongVideo = hideWrong)
+                    StreamPicker(pickerChoices, if (episodic) episodeLine else "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = if (!episodic) movieReleaseBadge else null, onWrongVideo = hideWrong, casting = casting)
                 }
             }
             if (!episodic) {
@@ -608,6 +612,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                 downloading = downloadMode,
                 releaseBadge = if (!episodic) movieReleaseBadge else null,
                 onWrongVideo = hideWrong,
+                casting = casting,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp),
                 bottom = 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
             )

@@ -64,6 +64,7 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     traitsOfLabel: (label) => {
       try { return window.__dxbi?.veraTraitsOfLabel?.(label) || []; } catch (_) { return []; }
     },
+    soundOfLabel: (label) => window.__dxbi?.veraSoundOfLabel?.(label) || "",
     resolvedUrl: (url) => {
       const dx = window.__dxbi;
       return dx && typeof dx.veraResolvedUrl === "function" ? dx.veraResolvedUrl(url) : "";

@@ -312,6 +312,21 @@ private val DefaultBottomScrim: Brush = buildBottomScrim(0.92f)
 fun bottomScrim(strength: Float = 0.92f): Brush =
     if (strength == 0.92f) DefaultBottomScrim else buildBottomScrim(strength)
 
+/** Whether a Chromecast is connected, as it comes and goes */
+@Composable
+fun rememberCasting(): Boolean {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var casting by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(com.notdxbi.dxbi.tv.Cast.connected(context))
+    }
+    androidx.compose.runtime.DisposableEffect(context) {
+        casting = com.notdxbi.dxbi.tv.Cast.connected(context)
+        val stop = com.notdxbi.dxbi.tv.Cast.watch(context) { casting = com.notdxbi.dxbi.tv.Cast.connected(context) }
+        onDispose { stop() }
+    }
+    return casting
+}
+
 /** The cast button (Google's own: it opens the device list, and shows when one is connected) */
 @Composable
 fun CastButton(modifier: Modifier = Modifier) {

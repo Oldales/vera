@@ -116,6 +116,17 @@ export function veraRateInfo(text, size, extra) {
   return { rate: stated, rateEst: false, clip };
 }
 
+// (REV 229) What a stream says its sound is, for a cast device (PickerSpec.lean's Sound): "dts" (DTS or TrueHD, not in
+// Google's list for cast devices), "dolby" (only where the TV or its receiver decodes it), "plain" (every cast device
+// plays it) or "" when it doesn't say. The hardest to play wins when it names several.
+export function veraSoundOf(text) {
+  const t = String(text || "");
+  if (/\bdts(?![a-z])|\bdts[ .:-]?(?:hd|x|ma|es)(?![a-z])|\btrue[ .-]?hd/i.test(t)) return "dts";
+  if (/\be?-?ac-?3(?![a-z0-9])|\bddpa?(?![a-z])|\bdd\+|\bdd[ .]?[257][ .][01](?![0-9])|\bdolby[ .-]?(?:digital|atmos|audio)|\batmos\b/i.test(t)) return "dolby";
+  if (/\b(?:he-?)?aac(?![a-z])|\bopus\b|\bmp3\b|\bflac(?![a-z])|\bvorbis\b/i.test(t)) return "plain";
+  return "";
+}
+
 // Extra stream traits read with optional filename + runtime metadata (REV 91):
 // - webRip: distinguishes re-encoded WEBRip from untouched WEB-DL while letting explicit filename WEB-DL override
 //   mislabeled addon badges (e.g. MediaFusion/Peerflix tagging AMZN.WEB-DL-NTb as WEBRip).
@@ -135,7 +146,7 @@ export function veraExtra(text, size, source, res, extra) {
   const audioText = fname ? text + "\n" + fname : text;
   const losslessAudio = /\b(?:true[ .-]?hd|dts[ .-]?hd|dts[ .-]?(?:ma|x))\b/i.test(audioText);
   const info = veraRateInfo(text, size, ex ? { ...ex, res } : { res });
-  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, clip: info.clip };
+  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, sound: veraSoundOf(audioText), clip: info.clip };
 }
 
 // Map ISO audio language codes (Stremio profile settings) or language names to describeStream's canonical names
@@ -615,8 +626,17 @@ export function createStreamPicker(deps = {}) {
       const info = this.info();
       return !!(info && info.phone === true);
     },
-    // Whether this device can decode the stream's picture.
+    // (REV 229) A cast device is connected (the phone says so with each list it asks for): what plays there counts
+    casting: false,
+    // PickerSpec.lean's castTier: 2 for every stream with nothing cast
+    castTier(d) {
+      if (!this.casting) return 2;
+      const s = (d && d.sound) || "";
+      return s === "plain" ? 2 : s ? 0 : 1;
+    },
+    // Whether this device can decode the stream's picture and, while casting, the TV its sound (PickerSpec's playableOn)
     playable(d) {
+      if (this.casting && d.sound === "dts") return false;
       const dev = this.device();
       if (!dev) return true;
       if (this.failsHere(d)) return false;
@@ -662,7 +682,7 @@ export function createStreamPicker(deps = {}) {
         preferred = rules && veraStreamRules.preferred(x);
       } catch (_) { rules = false; }
       if (rules && !preferred) return false;
-      if (this.capTier(d, this.netOf(options)) !== 2) return false;
+      if (this.capTier(d, this.netOf(options)) !== 2 || this.castTier(d) !== 2) return false;
       return this.settledRes(d.res || 0, limit, options && options._target !== undefined ? options._target : undefined);
     },
     earlySeen: null,
@@ -783,7 +803,7 @@ export function createStreamPicker(deps = {}) {
       if (head) return head;
       return this.compareTail(a, b, options);
     },
-    // (REV 144) PickerSpec.lean's headKey: every eligibility step, not a lesser copy, target/resolution, netTier.
+    // (REV 144) PickerSpec.lean's headKey: every eligibility step, not a lesser copy, target/resolution, netTier, castTier.
     compareHead(a, b, options) {
       const da = (a && a.d) || {}, db = (b && b.d) || {};
       const torrents = !options || options.torrents !== false;
@@ -829,7 +849,8 @@ export function createStreamPicker(deps = {}) {
       diff = this.targetDist(target, db.res || 0) - this.targetDist(target, da.res || 0);
       if (diff) return diff;
       const net = this.netOf(options);
-      return net ? this.capTier(db, net) - this.capTier(da, net) : 0;
+      diff = net ? this.capTier(db, net) - this.capTier(da, net) : 0;
+      return diff || this.castTier(db) - this.castTier(da);
     },
     netOf(options) { return options && options._net !== undefined ? options._net : this.net(); },
     headTie(x, top, options) {
@@ -912,6 +933,7 @@ export function createStreamPicker(deps = {}) {
         tGroup: this.targetGroup(ctx.target, res),
         tDist: this.targetDist(ctx.target, res),
         netTier: ctx.net ? this.capTier(d, ctx.net) : 0,
+        castTier: this.castTier(d),
         look: this.look(d),
         srcScore: this.sourceScore(d),
         epTitled: d.epTitled ? 1 : 0,
@@ -943,6 +965,7 @@ export function createStreamPicker(deps = {}) {
       diff = b.tGroup - a.tGroup; if (diff) return diff;
       diff = b.tDist - a.tDist; if (diff) return diff;
       if (ctx.net) { diff = b.netTier - a.netTier; if (diff) return diff; }
+      diff = b.castTier - a.castTier; if (diff) return diff;
       diff = b.look - a.look; if (diff) return diff;
       diff = b.srcScore - a.srcScore; if (diff) return diff;
       diff = b.epTitled - a.epTitled; if (diff) return diff;
@@ -1085,6 +1108,7 @@ export function createStreamPicker(deps = {}) {
       }
       const net = this.netOf(options);
       if (net && this.capTier(da, net) !== this.capTier(db, net)) return "net";
+      if (this.castTier(da) !== this.castTier(db)) return "playable";
       if (this.look(da) !== this.look(db) || this.sourceScore(da) !== this.sourceScore(db)) return "quality";
       if (!!da.epTitled !== !!db.epTitled) return "epTitled";
       return this.compare(a, b, options) ? "quality" : "none";
@@ -1182,6 +1206,11 @@ export function createStreamPicker(deps = {}) {
     const list = Array.isArray(items) ? items : [];
     const h = hints && typeof hints === "object" ? hints : {};
     const mode = h.mode || "playback";
+    // (a download plays on the phone, whatever is cast now)
+    if (veraPick.casting && mode !== "playback") {
+      veraPick.casting = false;
+      try { return selectPlaybackStreams(arguments[0]); } finally { veraPick.casting = true; }
+    }
     const useTorrents = typeof torrents === "boolean" ? torrents : (options && options.torrents !== undefined ? !!options.torrents : true);
     const hasNamesake = veraPick.hasNamesakeOf(options, list);
     const baseOpts = { ...(options || {}), torrents: useTorrents, hasNamesake };
@@ -1281,6 +1310,8 @@ export function createStreamPicker(deps = {}) {
         && (effResuming || !choice || !veraStreamRules.preferred(choice.item) || veraStreamRules.preferred(mineRaw) || (mineRaw.d && mineRaw.d.instant && choice.item.d && !choice.item.d.instant))
         && veraPick.mineFitsEligible(mineRaw, healthy, opts)
         && (effResuming || !choice || veraPick.headTie(mineRaw, choice.item, opts))
+        // (while casting, resuming too: last time's stream may only have been heard on the phone)
+        && (!choice || veraPick.castTier(mineRaw.d) >= veraPick.castTier(choice.item.d))
         ? mineRaw : null;
       const limit = Number.isFinite(opts.limit) && opts.limit > 0 ? opts.limit : Infinity;
       const mineOk = !!mine

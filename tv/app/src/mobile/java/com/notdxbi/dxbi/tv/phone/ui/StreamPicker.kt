@@ -87,6 +87,8 @@ fun StreamPicker(
     releaseBadge: VeraTitleMetadata.ReleaseBadge? = null,
     /** The ⋮'s "Wrong video": hides that file name (Stremio.veraWrongVideo); true once it's saved */
     onWrongVideo: (suspend (StreamOption) -> Boolean)? = null,
+    /** A TV is connected: each stream says when its sound may not play there */
+    casting: Boolean = false,
 ) {
     var quality by rememberSaveable { mutableStateOf<String?>(null) }
     var provider by rememberSaveable { mutableStateOf<String?>(null) }
@@ -190,7 +192,7 @@ fun StreamPicker(
                 }
             }
         }
-        items(shown, key = { it.index }) { s -> StreamRow(s, picked = s.index == choices?.pick, onPlayIn = { target -> onPlayIn(s, target) }, onWrong = wrongVideo?.takeIf { s.canHideFile }?.let { w -> { w(s) } }) { onPlay(s) } }
+        items(shown, key = { it.index }) { s -> StreamRow(s, picked = s.index == choices?.pick, casting = casting && !downloading, onPlayIn = { target -> onPlayIn(s, target) }, onWrong = wrongVideo?.takeIf { s.canHideFile }?.let { w -> { w(s) } }) { onPlay(s) } }
         if (searching) item {
             Row(Modifier.fillMaxWidth().padding(VeraSpace.xl), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 VeraCinemaArc(color = Dx.Accent, size = 18.dp, strokeWidth = 1.8.dp)
@@ -258,7 +260,7 @@ private fun <T> Menu(label: String, options: List<Pair<T, String>>, onPick: (T) 
 }
 
 @Composable
-private fun StreamRow(s: StreamOption, picked: Boolean, onPlayIn: (PlayTarget) -> Unit, onWrong: (() -> Unit)? = null, onPlay: () -> Unit) {
+private fun StreamRow(s: StreamOption, picked: Boolean, casting: Boolean, onPlayIn: (PlayTarget) -> Unit, onWrong: (() -> Unit)? = null, onPlay: () -> Unit) {
     val view = LocalView.current
     var menu by remember { mutableStateOf(false) }
     Box(
@@ -302,6 +304,7 @@ private fun StreamRow(s: StreamOption, picked: Boolean, onPlayIn: (PlayTarget) -
                 s.addon.takeIf { it.isNotBlank() && it != s.provider },
             )
             if (facts.isNotEmpty()) Text(facts.joinToString(" · "), color = Dx.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (casting) com.notdxbi.dxbi.tv.playback.CastSound.note(s.sound)?.let { Text(it, color = Dx.Faint, style = MaterialTheme.typography.bodySmall) }
             if (s.lesser) Text("Upscaled, high frame rate or 3D: may not look as good as it says", color = Dx.Faint, style = MaterialTheme.typography.bodySmall)
         }
         // The ⋮: 48 dp to touch in the card's top corner, 22 dp to see where it was (the card's 12 dp padding
