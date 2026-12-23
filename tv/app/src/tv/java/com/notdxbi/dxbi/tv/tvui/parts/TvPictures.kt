@@ -12,12 +12,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowRgb565
 import coil3.size.Precision
 import com.notdxbi.dxbi.tv.phone.Title
+import com.notdxbi.dxbi.tv.phone.ui.veraGridPoster
+import com.notdxbi.dxbi.tv.phone.ui.veraPosterPlaceholder
+import com.notdxbi.dxbi.tv.phone.ui.veraTmdbPosterSize
 import com.notdxbi.dxbi.tv.tvui.TvText
 import com.notdxbi.dxbi.tv.tvui.TvType
 import com.notdxbi.dxbi.tv.tvui.tvWeak
@@ -25,6 +30,16 @@ import com.notdxbi.dxbi.tv.tvui.tvWeak
 /** A picture's request; it's decoded at the size it's shown (or [width] x [height] pixels), in half the memory on a weak TV. */
 internal fun tvPicture(context: Context, url: String?, width: Int = 0, height: Int = 0): ImageRequest =
     ImageRequest.Builder(context).data(url).allowRgb565(tvWeak(context)).apply { if (width > 0) size(width, height).precision(Precision.INEXACT) }.build()
+
+/**
+ * A title's poster in the size a card [width] wide needs: the sources' big ones are slow to fetch and unpack. None when
+ * it's only an addon's "no poster" picture: the card then says the title's name.
+ */
+@Composable
+internal fun tvPosterArt(title: Title, width: Dp): String? {
+    val pixels = with(LocalDensity.current) { width.toPx() }
+    return remember(title.art, pixels) { veraGridPoster(title.art, veraTmdbPosterSize(pixels))?.takeUnless(veraPosterPlaceholder::containsMatchIn) }
+}
 
 /** Loads a picture before it's shown, true once it's decoded. */
 internal suspend fun tvReady(context: Context, url: String, width: Int, height: Int): Boolean =

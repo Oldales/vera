@@ -67,8 +67,8 @@ data class TvNav<L>(
     val visit: String get() = visitOf(page)
     fun visitOf(route: TvRoute): String = "${route.screen}:${route.arg}:${visits[route] ?: since}"
 
-    /** The visits Back can still come to: what was kept of any other can go. */
-    val kept: Set<String> get() = (back + route + page + HOME).mapTo(HashSet(), ::visitOf)
+    /** The visits Back or a tab can still come to: what was kept of any other can go. */
+    val kept: Set<String> get() = (back + route + page + TABS).mapTo(HashSet(), ::visitOf)
 
     /** Where the remote is on what's in front. */
     val current: TvFocus get() = top?.focus ?: focus[page] ?: TvFocus()
@@ -89,16 +89,25 @@ data class TvNav<L>(
     /** [route] starts at its own first control, scrolled to its top. */
     private fun anew(route: TvRoute): TvNav<L> = copy(focus = focus - route, visits = visits + (route to nextKey), nextKey = nextKey + 1)
 
-    /** A tab of the top bar: nothing is under it, so Back goes Home. The remote stays on the tab. */
+    /**
+     * A tab of the top bar: nothing is under it, so Back goes Home. The remote stays on the tab, and under it is what
+     * was left there: its rows are where they were. Discover starts anew, as it does with its choices.
+     */
     fun tab(to: TvRoute): TvNav<L> {
         if (to == route) return copy(layers = emptyList())
         val here = current
-        val next = anew(to)
-        return next.copy(route = to, back = emptyList(), layers = emptyList(), focus = next.focus + (to to TvFocus(wanted = here.shown, shown = here.shown)))
+        val next = if (to in TABS) this else anew(to)
+        val there = next.focus[to] ?: TvFocus()
+        return next.copy(route = to, back = emptyList(), layers = emptyList(), focus = next.focus + (to to there.copy(wanted = here.shown, shown = here.shown)))
     }
 
-    /** Another viewer: nothing of the one before is kept. */
-    fun enterViewer(): TvNav<L> = TvNav(gate = gate, nextKey = nextKey + 1, since = nextKey)
+    /** Another viewer: nothing of the one before is kept. What is up instead of the app ([gate]) stays as it is. */
+    fun enterViewer(): TvNav<L> = TvNav(
+        gate = gate, nextKey = nextKey + 1, since = nextKey,
+        layers = if (gate == null) emptyList() else layers,
+        focus = focus.filterKeys { it == gate },
+        visits = if (gate == null) emptyMap() else mapOf(gate to (visits[gate] ?: since)),
+    )
 
     fun gated(to: TvRoute?): TvNav<L> = when {
         to == gate -> this
@@ -129,10 +138,16 @@ data class TvNav<L>(
     /** The page under this one, where it was left. */
     fun previous(): TvNav<L> = copy(route = back.lastOrNull() ?: HOME, back = back.dropLast(1), layers = emptyList())
 
-    /** Home from another tab, on its Play button. */
-    fun home(): TvNav<L> = anew(HOME).copy(route = HOME, back = emptyList(), layers = emptyList())
+    /** Home from another tab, on its Play button. Its rows are where they were. */
+    fun home(): TvNav<L> = copy(
+        route = HOME, back = emptyList(), layers = emptyList(),
+        focus = focus + (HOME to (focus[HOME] ?: TvFocus()).copy(wanted = null, shown = null, body = null)),
+    )
 
     companion object {
         val HOME = TvRoute(TvScreen.HOME)
+
+        /** The tabs that keep what was done on them until another viewer comes */
+        private val TABS = setOf(HOME, TvRoute(TvScreen.SEARCH), TvRoute(TvScreen.LIBRARY))
     }
 }

@@ -90,7 +90,7 @@ private fun CategoryPick(stremio: Stremio, a: VeraCategoryPick.Ask, scope: Corou
             ready = marks.inList to library
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            VeraNotice.say(context, "Couldn't load your categories. Try again.")
+            if (stremio.viewer.value?.id == a.who) VeraNotice.say(context, "Couldn't load your categories. Try again.")
             closeNow()
         }
     }

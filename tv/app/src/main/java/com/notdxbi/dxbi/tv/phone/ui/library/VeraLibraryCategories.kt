@@ -50,7 +50,8 @@ internal object VeraLibraryCategories {
 
     /** Shown at once; true once the plugin kept it. False: the list is read again, so what shows is what's saved */
     suspend fun save(stremio: Stremio, viewer: String?, list: List<LibraryCategory>): Boolean {
-        if (viewer == null) return false
+        // (somebody else is watching by now: their list is the one that's kept)
+        if (viewer == null || stremio.viewer.value?.id != viewer) return false
         kept.value = Kept(viewer, list)
         val r = try {
             stremio.veraCallForViewer(viewer, "phone.veraSaveLibraryCategories", toJson(list)) as? JSONObject

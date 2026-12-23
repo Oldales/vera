@@ -52,15 +52,16 @@ data class TvGroup(
 data class TvPage(val groups: List<TvGroup> = emptyList(), val layer: Boolean = false) {
     val ids: Set<String> by lazy { groups.flatMapTo(HashSet()) { g -> g.items.map { it.id } } }
 
-    operator fun contains(id: String): Boolean = groups.any { id in it }
+    operator fun contains(id: String): Boolean = id in ids
     val empty: Boolean get() = groups.all { it.items.isEmpty() }
 
     fun groupOf(id: String?): TvGroup? = id?.let { groups.firstOrNull { g -> id in g } }
     fun group(id: String?): TvGroup? = id?.let { groups.firstOrNull { g -> g.id == id && g.items.isNotEmpty() } }
 
-    /** The page's own first control: not the top bar's while there is another. */
+    /** The page's own first control: not the top bar's while there is another. With nothing else there, its own tab. */
     val first: String?
         get() = (groups.filter { !it.nav }.firstNotNullOfOrNull { it.items.firstOrNull() }
+            ?: groups.firstNotNullOfOrNull { it.items.firstOrNull { item -> item.selected } }
             ?: groups.firstNotNullOfOrNull { it.items.firstOrNull() })?.id
 }
 
@@ -127,7 +128,7 @@ object TvFocusRules {
             yield(page.group(group.way(dir))?.let { enter(it, focus.last) })
             if (dir.sideways) return@sequence
             if (group.nav && dir == TvDir.DOWN) {
-                yield(focus.body)
+                yield(focus.body.takeIf { page.groupOf(it)?.nav == false })
                 // (a page with nothing of its own yet starts on its tab: that's the bar again)
                 yield(start.takeIf { page.groupOf(it)?.nav == false })
                 yield(page.groups.filter { !it.nav }.firstNotNullOfOrNull { it.items.firstOrNull() }?.id)

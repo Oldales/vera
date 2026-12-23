@@ -41,6 +41,8 @@ structure Group where
   nav : Bool := false
   /-- its place from the top in a column of rows (`TvColumn`) -/
   line : Option Nat := none
+  /-- the one that is on: the top bar's tab of this page -/
+  on : Option Id := none
 deriving Repr, DecidableEq
 
 /-- What the remote can reach: one screen, or the top layer over it. -/
@@ -81,9 +83,9 @@ structure Focus where
   shown : Option Id
 deriving Repr, DecidableEq
 
-/-- The page's own first control: not the top bar's while there is another. -/
+/-- The page's own first control: not the top bar's while there is another. With nothing else there, its own tab. -/
 def first (p : Page) : Option Id :=
-  (ids (p.filter (!·.nav))).head? <|> (ids p).head?
+  (ids (p.filter (!·.nav))).head? <|> p.findSome? (fun g => has g.items g.on) <|> (ids p).head?
 
 /-- Where the ring is after the page changed from `before` to `after`. `start`: the screen's own first choice. -/
 def place (into : Group → Option Id) (before after : Page) (start : Option Id) (f : Focus) : Option Id :=
@@ -100,8 +102,15 @@ theorem first_mem {p : Page} {x : Id} (h : first p = some x) : x ∈ ids p := by
   unfold first at h
   cases hb : (ids (p.filter (!·.nav))).head? with
   | none =>
-    simp [hb] at h
-    exact List.mem_of_mem_head? h
+    cases ho : p.findSome? (fun g => has g.items g.on) with
+    | none =>
+      simp [hb, ho] at h
+      exact List.mem_of_mem_head? h
+    | some y =>
+      simp [hb, ho] at h
+      subst h
+      obtain ⟨g, hg, hy⟩ := List.exists_of_findSome?_eq_some ho
+      exact List.mem_flatMap.mpr ⟨g, hg, has_mem hy⟩
   | some y =>
     simp [hb] at h
     subst h
@@ -115,9 +124,17 @@ theorem first_some {p : Page} (h : ids p ≠ []) : (first p).isSome := by
   cases (ids (p.filter (!·.nav))).head? with
   | some _ => rfl
   | none =>
-    cases hi : ids p with
-    | nil => exact absurd hi h
-    | cons _ _ => rfl
+    cases p.findSome? (fun g => has g.items g.on) with
+    | some _ => rfl
+    | none =>
+      cases hi : ids p with
+      | nil => exact absurd hi h
+      | cons _ _ => rfl
+
+/-- A page with nothing of its own (it only says something) has the ring on its own tab, not on the first one. -/
+theorem first_tab {bar : Group} {t : Id} (hn : bar.nav) (ht : bar.on = some t) (hm : t ∈ bar.items) :
+    first [bar] = some t := by
+  simp [first, ids, hn, ht, has_self hm]
 
 /-- **Focus is never lost**: a page with anything on it has the ring on one of its own controls. -/
 theorem settle_on_page (into : Group → Option Id) (before after : Page) (start : Option Id) (f : Focus) (h : ids after ≠ []) :
@@ -889,5 +906,75 @@ theorem unreachable_over (s : Start) (hr : s.ready = true) :
 theorem signed_out (s : Start) (hr : s.ready = true) (h1 : s.signedIn = false) (h2 : s.guest = false) :
     firstScreen s = .signIn := by
   simp [firstScreen, hr, h1, h2]
+
+/-! ## Whose pages these are
+
+Stremio's own word of who is watching and the answer to a pick on this TV come in any order. `pages` counts how often the
+pages began anew, `cleared` how often what the last viewer did went as well. -/
+
+structure Whose where
+  who : Option Nat := none
+  pages : Nat := 0
+  cleared : Nat := 0
+
+/-- What Stremio says: a viewer, or that the account went (with who is watching now, if anyone). -/
+inductive Word where
+  | seen (v : Nat)
+  | left (v : Option Nat)
+
+def Whose.anew (s : Whose) (who : Option Nat) : Whose := ⟨who, s.pages + 1, s.cleared + 1⟩
+
+def hear (s : Whose) : Word → Whose
+  | .seen v => if s.who = some v then s else if s.who = none then { s with who := some v } else s.anew (some v)
+  | .left v => s.anew v
+
+/-- The answer to picking `v`; `at'` is how it was when it was picked. -/
+def pick (at' s : Whose) (v : Nat) : Whose :=
+  if s.pages ≠ at'.pages then { s with who := some v }
+  else if at'.who = some v then { s with who := some v, pages := s.pages + 1 }
+  else s.anew (some v)
+
+theorem hear_step (s : Whose) (w : Word) :
+    s.pages ≤ (hear s w).pages ∧ (hear s w).pages - s.pages = (hear s w).cleared - s.cleared ∧
+      s.cleared ≤ (hear s w).cleared := by
+  cases w <;> simp only [hear, Whose.anew] <;> (repeat' split) <;> simp <;> omega
+
+theorem heard (ws : List Word) : ∀ s : Whose,
+    s.pages ≤ (ws.foldl hear s).pages ∧ (ws.foldl hear s).pages - s.pages = (ws.foldl hear s).cleared - s.cleared ∧
+      s.cleared ≤ (ws.foldl hear s).cleared := by
+  induction ws with
+  | nil => intro s; simp
+  | cons w ws ih =>
+    intro s
+    have h1 := hear_step s w
+    have h2 := ih (hear s w)
+    simp only [List.foldl_cons]
+    omega
+
+/-- **A pick always opens on Home**, whatever Stremio said while it was being answered. -/
+theorem pick_begins (s : Whose) (ws : List Word) (v : Nat) : s.pages < (pick s (ws.foldl hear s) v).pages := by
+  have h := heard ws s
+  simp only [pick, Whose.anew]
+  (repeat' split) <;> simp <;> omega
+
+/-- **Somebody else finds nothing of who was here**, also when it wasn't known yet who that was. -/
+theorem pick_clears (s : Whose) (ws : List Word) (v : Nat) (hv : s.who ≠ some v) :
+    s.cleared < (pick s (ws.foldl hear s) v).cleared := by
+  have h := heard ws s
+  simp only [pick, Whose.anew, hv, ite_false]
+  split <;> simp <;> omega
+
+/-- Picking yourself keeps what you did (a title you just hid stays hidden). -/
+theorem pick_self (s : Whose) (v : Nat) (hv : s.who = some v) :
+    (pick s (hear s (.seen v)) v).cleared = s.cleared := by
+  simp [pick, hear, hv]
+
+/-- The first word of who is watching moves nothing. -/
+theorem first_word (s : Whose) (v : Nat) (hs : s.who = none) : (hear s (.seen v)).pages = s.pages := by
+  simp [hear, hs]
+
+/-- Another account clears, also with the same viewer id. -/
+theorem left_clears (s : Whose) (v : Option Nat) : s.cleared < (hear s (.left v)).cleared := by
+  simp [hear, Whose.anew]
 
 end TvNav

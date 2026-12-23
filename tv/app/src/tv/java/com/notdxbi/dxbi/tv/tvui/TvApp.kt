@@ -47,6 +47,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
 import com.notdxbi.dxbi.tv.tvui.browse.TvDiscoverPage
 import com.notdxbi.dxbi.tv.tvui.browse.TvLibraryPage
 import com.notdxbi.dxbi.tv.tvui.focus.LocalTvHost
+import com.notdxbi.dxbi.tv.tvui.focus.TvFocus
 import com.notdxbi.dxbi.tv.tvui.focus.TvHost
 import com.notdxbi.dxbi.tv.tvui.focus.TvRoute
 import com.notdxbi.dxbi.tv.tvui.focus.TvScreen
@@ -67,10 +68,9 @@ import com.notdxbi.dxbi.tv.tvui.settings.TvSettingsPage
 import com.notdxbi.dxbi.tv.tvui.stats.TvStatsPage
 import com.notdxbi.dxbi.tv.tvui.title.TvTitlePage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 
 /** The TV's native screens over Stremio's page ([Engine]). */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -79,9 +79,14 @@ internal fun TvApp(engine: Engine, load: TvPageLoad) {
     val context = LocalContext.current
     // (Stremio's state is read and turned into screens' data off the main thread, as on the phone)
     val scope = rememberCoroutineScope { Dispatchers.Default }
+    // (each time an account's state is cleared: signed out, or another one signed in. Never skipped, as a state's value can be)
+    val accountLeft = remember { Channel<Unit>(Channel.UNLIMITED) }
     val stremio = remember {
         val app = context.applicationContext
-        Stremio(app, engine, scope) { registry -> PhoneUiSessionAdapter.register(app, scope, registry) }
+        Stremio(app, engine, scope) { registry ->
+            PhoneUiSessionAdapter.register(app, scope, registry)
+            registry.registerAccountCleanup("tv.pages") { accountLeft.trySend(Unit) }
+        }
     }
     val mainScope = rememberCoroutineScope()
     val host = remember { TvHost(mainScope) }
@@ -110,7 +115,13 @@ internal fun TvApp(engine: Engine, load: TvPageLoad) {
         VeraFreshen(stremio)
     }
     KeepPeople(stremio, people)
-    LaunchedEffect(stremio) { stremio.viewer.map { it?.id }.distinctUntilChanged().drop(1).collect { shell.viewerChanged() } }
+    LaunchedEffect(stremio) { stremio.viewer.mapNotNull { it?.id }.collect(people::changed) }
+    LaunchedEffect(stremio) {
+        for (one in accountLeft) {
+            picked = false
+            people.left()
+        }
+    }
     LaunchFilm(picking = first == TvFirst.WHO)
 
     val view = LocalView.current
@@ -150,10 +161,11 @@ internal fun TvApp(engine: Engine, load: TvPageLoad) {
                 CompositionLocalProvider(LocalTvHost provides host, LocalTvShell provides shell, LocalSaveableStateRegistry provides kept) {
                     val pages = rememberSaveableStateHolder()
                     Box(Modifier.fillMaxSize()) {
-                        val open = host.nav.layers
+                        // (the ring is part of [TvHost.nav] too: only what changes a page or a layer composes this again)
+                        val open by remember { derivedStateOf { host.nav.layers.map { it.copy(focus = TvFocus()) } } }
                         Box(Modifier.fillMaxSize().covered(open.isNotEmpty())) {
-                            val page = host.nav.page
-                            val visit = host.nav.visit
+                            val page by remember { derivedStateOf { host.nav.page } }
+                            val visit by remember { derivedStateOf { host.nav.visit } }
                             pages.SaveableStateProvider(visit) {
                                 when (page.screen) {
                                     TvScreen.START -> UnderFilm {
@@ -205,7 +217,7 @@ private fun Page(page: TvRoute) = when (page.screen) {
 @Composable
 private fun Forget(host: TvHost, pages: SaveableStateHolder) {
     val had = remember { HashSet<String>() }
-    val kept = host.nav.kept
+    val kept by remember { derivedStateOf { host.nav.kept } }
     LaunchedEffect(kept) {
         (had - kept).forEach(pages::removeState)
         had.retainAll(kept)

@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -96,7 +97,8 @@ internal fun TvWhoPage(people: TvPeople, route: TvRoute, shown: Boolean) {
             }
             Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 60.px), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.px)) {
                 // (a wrong PIN is told on the PIN)
-                val why = people.problem?.takeIf { host.nav.top == null }
+                val covered by remember { derivedStateOf { host.nav.top != null } }
+                val why = people.problem?.takeIf { !covered }
                 if (why != null) TvText(why, TvType.Body, TvColour.Bad)
                 Rise(3, rises, shown) {
                     if (people.opening != null) VeraCinemaArc(size = 40.px, strokeWidth = 4.px, color = TvColour.Amber)

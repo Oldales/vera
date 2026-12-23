@@ -16,9 +16,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,7 +53,7 @@ import com.notdxbi.dxbi.tv.tvui.focus.TvPlace
 import com.notdxbi.dxbi.tv.tvui.px
 import com.notdxbi.dxbi.tv.tvui.title.TvStreams
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /** A card OK was held on, as it's seen: [picture] is lifted off the page while its menu is open. [logo]: with its name over it. */
@@ -74,14 +74,21 @@ private fun Hold(key: Int, leaving: Boolean, menu: TvHoldMenu) {
     val host = shell.host
     val stremio = shell.stremio
     val title = menu.held.title
-    val scope = rememberCoroutineScope()
     var marks by remember { mutableStateOf<VeraTitleMarks?>(null) }
-    LaunchedEffect(Unit) {
-        marks = try {
-            stremio.veraTitleMarks(menu.who, title)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            null
+    // (no guess at what's saved while the library is coming: asked again until it's there)
+    var asked by remember { mutableIntStateOf(0) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(asked) {
+        failed = false
+        while (marks == null) {
+            try {
+                marks = stremio.veraTitleMarks(menu.who, title)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                failed = true
+                return@LaunchedEffect
+            }
+            if (marks == null) delay(AGAIN_MS)
         }
     }
     TvReadCategories(menu.who)
@@ -92,7 +99,7 @@ private fun Hold(key: Int, leaving: Boolean, menu: TvHoldMenu) {
     fun act(failed: String, what: suspend () -> Boolean) {
         if (busy) return
         busy = true
-        scope.launch {
+        shell.finish {
             try {
                 if (!what() && stremio.viewer.value?.id == menu.who) shell.say(failed)
             } catch (e: Exception) {
@@ -103,7 +110,13 @@ private fun Hold(key: Int, leaving: Boolean, menu: TvHoldMenu) {
             }
         }
     }
-    fun marked(act: (VeraTitleMarks) -> Unit) = marks?.let(act) ?: shell.say("Your library is still loading. Try again in a moment.")
+    fun marked(act: (VeraTitleMarks) -> Unit) {
+        marks?.let { return act(it) }
+        shell.say(if (failed) "Couldn't load your library. Try again." else "Your library is still loading. Try again in a moment.")
+        if (failed) asked++
+    }
+    // (marked by this menu: taking it back is an undo, which is also right before the library has the title)
+    var seen by remember { mutableStateOf(false) }
     val removed = title.id in shell.removed
     val hidden = "${title.type}:${title.id}" in shell.gone
     // (taken out for real once the menu is gone: until then Undo only has to say so)
@@ -131,9 +144,15 @@ private fun Hold(key: Int, leaving: Boolean, menu: TvHoldMenu) {
                     marked { now ->
                         act("Couldn't change watched status. Try again.") {
                             // (marked where it is; on the title's own page only when it can't be)
-                            if (stremio.veraMarkWatched(menu.who, title, !now.watched)) marks = marks?.copy(watched = !now.watched)
-                            else if (stremio.viewer.value?.id == menu.who) shell.openTitle(title)
-                            true
+                            val undo = now.watched && seen
+                            val done = stremio.veraMarkWatched(menu.who, title, !now.watched, undo)
+                            val open = !done && !undo && stremio.viewer.value?.id == menu.who && host.nav.top?.key == key
+                            if (done) {
+                                marks = marks?.copy(watched = !now.watched)
+                                seen = !now.watched
+                            }
+                            if (open) shell.openTitle(title)
+                            done || open
                         }
                     }
                 }, icon = if (watched) TvIcons.Undo else TvIcons.Seen, place = TvLineIn.HOLD)
@@ -148,7 +167,7 @@ private fun Hold(key: Int, leaving: Boolean, menu: TvHoldMenu) {
                     val key = "${title.type}:${title.id}"
                     act(if (hidden) "Couldn't undo. Try again in a moment." else "Couldn't hide the title. Try again.") {
                         stremio.veraHideTitle(menu.who, title, !hidden).also {
-                            if (it) {
+                            if (it && stremio.viewer.value?.id == menu.who) {
                                 if (hidden) shell.gone -= key else shell.gone += key
                                 stremio.refreshExtras()
                             }
@@ -178,7 +197,7 @@ internal fun HoldCard(leaving: Boolean, out: () -> Unit, held: TvHeld, at: TvBox
                 scaleY = scaleX
             }.size(held.width, held.height).shadow(40.px, RoundedCornerShape(held.corner)).clip(RoundedCornerShape(held.corner)).background(Blank),
         ) {
-            TvPicture(held.picture)
+            TvPicture(held.picture, width = held.width.px, height = held.height.px)
             if (held.logo) TvNamed(held.title)
         }
         Column(
@@ -208,6 +227,7 @@ internal fun HoldCard(leaving: Boolean, out: () -> Unit, held: TvHeld, at: TvBox
 /** Back to the mockup's pixels */
 private val Dp.px: Int get() = (value * 2).roundToInt()
 
+private const val AGAIN_MS = 1000L
 private const val WIDTH = 560
 private const val SIDE = 34
 private val SoftDim = Color(0x9409090B)

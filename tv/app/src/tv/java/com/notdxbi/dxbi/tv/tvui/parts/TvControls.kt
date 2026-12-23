@@ -252,7 +252,13 @@ internal fun TvSetting(
     TvTarget(id, press, modifier.fillMaxWidth(), hold = hold, label = said, align = Alignment.CenterStart) { touch ->
         val back = tvColour(if (touch.on.value) TvColour.Raised2 else TvColour.Raised2.copy(alpha = 0f))
         Row(
-            Modifier.drawBehind { if (line && !touch.on.value) drawRect(TvColour.Hairline, Offset(30.px.toPx(), 0f), Size(size.width - 60.px.toPx(), 1.px.toPx())) }
+            Modifier.drawBehind {
+                val at = Offset(30.px.toPx(), 0f)
+                val hairline = Size(size.width - 60.px.toPx(), 1.px.toPx())
+                if (!touch.on.value) { if (line) drawRect(TvColour.Hairline, at, hairline) }
+                // (the one under it too: that's the next setting's, and this one is drawn over it)
+                else drawRect(TvColour.Ground, at.copy(y = size.height), hairline)
+            }
                 .tvFill(back, 28.px).tvRing(touch.on, corner = 28.px, gap = (-2).dp).fillMaxWidth().heightIn(min = 84.px)
                 .graphicsLayer { alpha = if (enabled) 1f else .45f }.padding(horizontal = 30.px, vertical = 14.px),
             horizontalArrangement = Arrangement.spacedBy(28.px), verticalAlignment = Alignment.CenterVertically,
@@ -273,10 +279,10 @@ private fun TvSwitch(on: Boolean) {
     val calm = VeraCalm.current()
     val at = animateFloatAsState(if (on) 1f else 0f, tween(if (calm) 0 else COLOUR_MS, easing = VeraMotion.EaseOut), label = "tvSwitch")
     Box(Modifier.size(68.px, 38.px).drawBehind {
-        drawRoundRect(lerp(TvColour.Lift, TvColour.Ivory, at.value), cornerRadius = CornerRadius(size.height / 2))
-        val round = 15.px.toPx()
-        val from = 4.px.toPx() + round
-        drawCircle(lerp(TvColour.Text2, TvColour.Ink, at.value), round, Offset(from + (size.width - from * 2) * at.value, size.height / 2))
+        drawRoundRect(lerp(SwitchOff, TvColour.Ivory, at.value), cornerRadius = CornerRadius(size.height / 2))
+        val round = 14.px.toPx()
+        val from = 5.px.toPx() + round
+        drawCircle(lerp(KnobOff, TvColour.Ink, at.value), round, Offset(from + (size.width - from * 2) * at.value, size.height / 2))
     })
 }
 
@@ -309,5 +315,7 @@ internal fun TvKey(
     }
 }
 
+private val SwitchOff = Color(0xFF3A3A43)
+private val KnobOff = Color(0xFFD6D6DC)
 private const val LIFT_MS = 200
 private const val COLOUR_MS = 160

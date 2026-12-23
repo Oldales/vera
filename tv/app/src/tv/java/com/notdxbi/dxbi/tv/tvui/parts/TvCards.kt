@@ -92,7 +92,7 @@ internal fun TvHeading(name: String, sub: String? = null, modifier: Modifier = M
 
 /**
  * A title's poster. [line]: under its name while the ring is on it. [progress]: how far it was watched, 0 to 1.
- * [caption]: its name and [line] under it. [open], [place]: the row whose posters open wide, and its place there.
+ * [caption]: its name and [line] under it. [open]: the row whose posters open wide.
  */
 @Composable
 internal fun TvPoster(
@@ -107,18 +107,18 @@ internal fun TvPoster(
     height: Dp = 348.px,
     caption: Boolean = true,
     open: TvRowOpen? = null,
-    place: Int = -1,
     landed: (() -> Unit)? = null,
 ) {
+    val art = tvPosterArt(title, width)
     val held: (() -> Unit)? = hold?.let {
         {
             // (what's lifted off the page is what's seen on it: the wide picture, once it's open)
-            val opened = open != null && open.at == place && open.ringed
-            it(TvHeld(title, id, if (opened) WIDE else width, height, 10.px, if (opened) title.backdrop else title.art, logo = opened))
+            val opened = open != null && open.id == id && open.ringed
+            it(TvHeld(title, id, if (opened) WIDE else width, height, 10.px, if (opened) title.backdrop else art, logo = opened))
         }
     }
     TvTarget(id, press, hold = held, landed = landed, align = Alignment.TopStart, label = listOf(title.name, line, if (watched) "Watched" else "").filter { it.isNotEmpty() }.joinToString(", ")) { touch ->
-        val wide by remember(open, place) { derivedStateOf { open != null && open.at == place } }
+        val wide by remember(open, id) { derivedStateOf { open != null && open.id == id } }
         val scale = animateFloatAsState(
             if (touch.down.value) .96f else if (touch.on.value && !wide) 1.06f else 1f,
             tween(if (VeraCalm.current()) 0 else if (wide) TvRowOpen.MS else 200, easing = VeraMotion.EaseOut), label = "tvPoster",
@@ -126,10 +126,10 @@ internal fun TvPoster(
         Column(Modifier.graphicsLayer { origin(scale.value) }) {
             Box(Modifier.size(width, height)) {
                 // (while it's open the ring is the wide picture's)
-                val ring = remember(touch, open, place) { derivedStateOf { touch.on.value && !(open != null && open.at == place) } }
+                val ring = remember(touch, open, id) { derivedStateOf { touch.on.value && !(open != null && open.id == id) } }
                 Box(Modifier.fillMaxSize().tvRing(ring, corner = 10.px).clip(RoundedCornerShape(10.px)).background(Blank)) {
                     TvText(title.name, TvType.ui(24, FontWeight.SemiBold), TvColour.Text2, Modifier.align(Alignment.Center).padding(20.px), align = TextAlign.Center, maxLines = 5)
-                    TvPicture(title.art)
+                    TvPicture(art)
                     if (watched) Watched()
                     else if (progress != null && progress > 0f) TvProgress(progress)
                 }
@@ -151,10 +151,12 @@ private fun GraphicsLayerScope.origin(scale: Float) {
 @Composable
 private fun Wide(title: Title, open: TvRowOpen, touch: TvTouch, height: Dp) {
     val ring = remember(open, touch) { derivedStateOf { touch.on.value && open.ringed } }
+    val path = remember { Path() }
     Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).requiredSize(WIDE, height).tvRing(ring, corner = 10.px)) {
         Box(
             Modifier.fillMaxSize().graphicsLayer { alpha = (open.shown * 2).coerceAtMost(1f) }.drawWithContent {
-                val path = Path().apply { addRoundRect(RoundRect(0f, 0f, lerp(232.px.toPx(), size.width, open.shown), size.height, CornerRadius(10.px.toPx()))) }
+                path.rewind()
+                path.addRoundRect(RoundRect(0f, 0f, lerp(232.px.toPx(), size.width, open.shown), size.height, CornerRadius(10.px.toPx())))
                 clipPath(path) { this@drawWithContent.drawContent() }
             }.background(Blank),
         ) {
@@ -203,7 +205,7 @@ internal fun BoxScope.TvProgress(much: Float) {
 
 /**
  * A row of posters. Resting on one opens it into its wide picture, once that is decoded; what comes after it moves
- * over. [end]: a last card that opens the whole list ("See all").
+ * over. [all]: what its last card does, "See all": given exactly when [of] has that card ([TvRowOf.all]).
  */
 @Composable
 internal fun TvPosterRow(
@@ -211,13 +213,12 @@ internal fun TvPosterRow(
     press: (Title) -> Unit,
     hold: ((TvHeld) -> Unit)? = null,
     opens: Boolean = true,
-    poster: @Composable (index: Int, title: Title, id: String, open: TvRowOpen?) -> Unit = { i, title, id, open ->
-        TvPoster(id, title, { press(title) }, hold, open = open, place = i)
-    },
+    all: (() -> Unit)? = null,
+    poster: @Composable (title: Title, id: String, open: TvRowOpen?) -> Unit = { title, id, open -> TvPoster(id, title, { press(title) }, hold, open = open) },
 ) {
     val open = remember { TvRowOpen(WIDE - 232.px) }
     if (opens) Opens(of, open)
-    TvRow(of, gap = 24.px, start = 72.px, end = 480.px, open = open.takeIf { opens }) { i, title, id -> poster(i, title, id, open.takeIf { opens }) }
+    TvRow(of, gap = 24.px, start = 72.px, end = 480.px, open = open.takeIf { opens }, last = all?.let { press -> { id -> TvAllCard(id, press) } }) { _, title, id -> poster(title, id, open.takeIf { opens }) }
 }
 
 /** Posters in lines, for Discover, Library and Search */
@@ -246,7 +247,7 @@ private fun Opens(of: TvRowOf<Title>, open: TvRowOpen) {
     val on by remember(host, area) { derivedStateOf { host.ringOn(area.key).takeIf { ring -> names.names.any { it.id == ring } } } }
     val scope = rememberCoroutineScope()
     LaunchedEffect(on) {
-        if (open.at >= 0) scope.launch { open.close(calm) }
+        if (open.id != null) scope.launch { open.close(calm) }
         val at = names.names.indexOfFirst { it.id == on }
         val picture = names.items.getOrNull(at)?.backdrop ?: return@LaunchedEffect
         // (not while something is open over the page, or the page is on its way out)
@@ -254,9 +255,9 @@ private fun Opens(of: TvRowOf<Title>, open: TvRowOpen) {
         val ready = async { tvReady(context, picture, 619, 348) }
         delay(REST_MS)
         if (!ready.await()) return@LaunchedEffect
-        // (its place now: others may have come or gone meanwhile)
-        val now = names.names.indexOfFirst { it.id == on }
-        if (now >= 0 && host.nav.top == null) scope.launch { open.open(now, calm) }
+        // (it may have gone meanwhile)
+        val still = on?.takeIf { id -> names.names.any { it.id == id } } ?: return@LaunchedEffect
+        if (host.nav.top == null) scope.launch { open.open(still, calm) }
     }
 }
 

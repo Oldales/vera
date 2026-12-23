@@ -595,7 +595,8 @@ fun VeraTitleHold(
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             dismissNow()
-            scope.launch { snackbar.showSnackbar("Couldn't load the title's actions. Try again.") }
+            // (another profile on meanwhile: nothing to tell them)
+            if (stremio.viewer.value?.id == who) scope.launch { snackbar.showSnackbar("Couldn't load the title's actions. Try again.") }
         }
     }
     val m = marks ?: return

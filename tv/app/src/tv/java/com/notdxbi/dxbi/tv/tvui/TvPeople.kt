@@ -59,11 +59,28 @@ internal class TvPeople(
         (stremio.veraCall("phone.veraProfiles") as? JSONObject)?.let(::show)
     }
 
+    /** What else goes with the pages of the one before ([TvShell]) */
+    var forget: () -> Unit = {}
+
+    /** The one place where somebody begins: nothing stays of who was here. */
+    private val whose = TvWhose { other ->
+        problem = null
+        if (other) forget()
+        host.update(host.nav.enterViewer())
+    }
+
+    /** Stremio's own word of who is watching */
+    fun changed(viewer: String) = whose.seen(viewer)
+
+    /** Signed out, or another account */
+    fun left() = whose.left(stremio.viewer.value?.id)
+
     fun choose(who: Profile, pin: String? = null) {
         if (opening != null) return
         opening = who.id
         problem = null
         val from = host.nav
+        val at = whose.now()
         scope.launch {
             val answer = try {
                 stremio.veraChooseViewer(who.id, pin)
@@ -74,7 +91,9 @@ internal class TvPeople(
                 answer == null -> refused("Couldn't switch right now. Try again in a moment.")
                 answer.optBoolean("ok") -> {
                     VeraWelcome.picked(who.name)
-                    host.update(host.nav.enterViewer())
+                    whose.picked(who.id, at)
+                    // (its PIN)
+                    host.update(host.nav.copy(layers = emptyList()))
                     chosen()
                     reload()
                 }

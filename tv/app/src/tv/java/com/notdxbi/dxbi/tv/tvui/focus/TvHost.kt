@@ -1,5 +1,6 @@
 package com.notdxbi.dxbi.tv.tvui.focus
 
+import android.util.Log
 import android.view.KeyEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -9,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
+import com.notdxbi.dxbi.tv.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -59,6 +61,8 @@ internal class TvArea(val key: Any) {
     var typed: ((TvTyped) -> Unit)? = null
     /** Its page as it was when the ring was last put on it */
     var before = TvPage()
+    /** Which visit of its page this is */
+    var visit: String? = null
 }
 
 /**
@@ -78,6 +82,9 @@ class TvHost(private val scope: CoroutineScope) {
     private var ok by mutableStateOf(TvOkKey())
     private var okTimer: Job? = null
     private val areas = HashMap<Any, TvArea>()
+
+    /** Pages under the one that's up, as they were: when Back comes to one whose control has gone, a neighbour gets the ring */
+    private val left = HashMap<String, TvPage>()
     private val changes = Channel<Unit>(Channel.CONFLATED)
 
     /** A control the ring went to before it was drawn: it's told so once it is */
@@ -141,11 +148,15 @@ class TvHost(private val scope: CoroutineScope) {
 
     internal fun enter(area: TvArea) {
         areas[area.key] = area
+        area.visit = (area.key as? TvRoute)?.let(nav::visitOf)
+        left.remove(area.visit)?.let { area.before = it }
         changed()
     }
 
     internal fun leave(area: TvArea) {
         if (areas[area.key] === area) areas.remove(area.key)
+        area.visit?.let { left[it] = area.before }
+        left.keys.retainAll(nav.kept)
         changed()
     }
 
@@ -181,7 +192,7 @@ class TvHost(private val scope: CoroutineScope) {
 
     private fun group(pack: TvPack): TvGroup {
         if (pack.rules.items.isNotEmpty()) return named(pack.rules, pack.spots)
-        val items = pack.spots.map { TvItem(it.id, box(it.place), it.selected, it.first) }
+        val items = pack.spots.distinctBy { it.id }.map { TvItem(it.id, box(it.place), it.selected, it.first) }
         if (items.any { it.box == null }) return pack.rules.copy(items = items)
         return pack.rules.copy(
             items = when (pack.rules.axis) {
@@ -209,15 +220,23 @@ class TvHost(private val scope: CoroutineScope) {
     }
 
     /** The ring onto something that's there. A page not on the screen yet is waited for: the ring isn't sent to the bar meanwhile. */
-    private fun settle() {
-        val area = front() ?: return
+    private fun settle(): TvPage {
+        val area = front() ?: return TvPage()
         val now = page()
-        if (now.empty) return
+        if (now.empty) return now
+        if (BuildConfig.DEBUG) twice(now)
         val to = nav.current.settle(area.before, now, area.start)
         area.before = now
         val moved = to.shown != nav.current.shown
         update(nav.focused(to))
         if (moved) landed(to.shown) else awaited?.let { if (it == to.shown) landed(it) else awaited = null }
+        return now
+    }
+
+    /** Two controls with one name: the ring would be on both, and an arrow from the second goes from the first. */
+    private fun twice(page: TvPage) {
+        val names = page.groups.flatMap { group -> group.items.map { it.id } }
+        if (names.size != page.ids.size) Log.e("VeraTv", "More than one control called ${names.groupBy { it }.filter { it.value.size > 1 }.keys}")
     }
 
     private fun landed(id: String?) {
@@ -229,8 +248,9 @@ class TvHost(private val scope: CoroutineScope) {
     }
 
     /** The viewer put the ring on [id]. */
-    fun focus(id: String) {
-        val page = page()
+    fun focus(id: String) = focus(id, page())
+
+    private fun focus(id: String, page: TvPage) {
         if (id !in page) return
         val moved = nav.current.shown != id
         update(nav.focused(nav.current.moved(page, id)))
@@ -264,10 +284,10 @@ class TvHost(private val scope: CoroutineScope) {
         }
         when {
             // (a held arrow waits for what it's on to be drawn: it can't run ahead of a long list)
-            way != null -> if (down) ready { if (event.repeatCount == 0 || drawn()) move(way) }
+            way != null -> if (down) ready { page -> if (event.repeatCount == 0 || drawn()) move(way, page) }
             event.keyCode in OK_KEYS -> when {
                 !down -> up()
-                event.repeatCount == 0 -> ready { push() }
+                event.repeatCount == 0 -> ready { page -> push(page) }
                 // (the system's own long press, for a remote whose key-down came late)
                 event.isLongPress -> time()
             }
@@ -281,22 +301,21 @@ class TvHost(private val scope: CoroutineScope) {
         return true
     }
 
-    private inline fun ready(act: () -> Unit) {
+    private inline fun ready(act: (TvPage) -> Unit) {
         if (held()) return
-        settle()
-        act()
+        act(settle())
     }
 
     private fun drawn(): Boolean = nav.current.shown?.let(::spot)?.place?.isAttached == true
 
-    private fun move(way: TvDir) {
+    private fun move(way: TvDir, page: TvPage) {
         val start = front()?.start
-        TvFocusRules.move(page(), nav.current, start, way)?.let(::focus)
+        TvFocusRules.move(page, nav.current, start, way)?.let { focus(it, page) }
     }
 
-    private fun push() {
+    private fun push(page: TvPage) {
         val id = nav.current.shown?.takeIf { spot(it) != null } ?: return
-        update(nav.focused(nav.current.chosen(page())))
+        update(nav.focused(nav.current.chosen(page)))
         ok = ok.push(id)
         okTimer?.cancel()
         okTimer = scope.launch {

@@ -24,7 +24,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -50,17 +50,21 @@ import kotlin.math.exp
  * (TvFocusRules) and the list goes to the ring: never the other way round.
  */
 
-/** A row's things and their controls' names (`id-key`), each once: what draws the row and what lists it read the same. */
+/**
+ * A row's things and their controls' names (`id-key`), each once: what draws the row and what lists it read the same.
+ * [all]: the row ends in one more card, `id-all`, for the whole list ([TvRow]'s `last`).
+ */
 @Stable
-class TvRowOf<T>(val id: String, items: List<T>, selected: String? = null, val remembers: Boolean = true, key: (T) -> String) {
+class TvRowOf<T>(val id: String, items: List<T>, selected: String? = null, val remembers: Boolean = true, val all: Boolean = false, key: (T) -> String) {
     val items: List<T>
     val names: List<TvItem>
 
     init {
         val seen = HashSet<String>()
+        if (all) seen += "$id-all"
         val kept = items.mapNotNull { item -> "$id-${key(item)}".takeIf(seen::add)?.let { it to item } }
         this.items = kept.map { it.second }
-        names = kept.map { (name, _) -> TvItem(name, selected = name == selected) }
+        names = kept.map { (name, _) -> TvItem(name, selected = name == selected) } + listOfNotNull(TvItem("$id-all").takeIf { all && kept.isNotEmpty() })
     }
 
     val group: TvGroup get() = TvGroup(id, TvAxis.X, names, remembers = remembers)
@@ -101,6 +105,7 @@ class TvColumnScope internal constructor(private val id: String, private val lan
 
     /** One group, one control to a line: settings, streams, a long menu. */
     fun <T> lines(of: TvRowOf<T>, pane: String? = null, left: String? = null, right: String? = null, item: @Composable (T, String) -> Unit) {
+        require(!of.all) { "${of.id}: only a row ends in a card for the whole list" }
         if (of.items.isEmpty()) return
         val group = TvGroup(of.id, TvAxis.Y, of.names, remembers = of.remembers, pane = pane, left = left, right = right)
         list(group)
@@ -123,6 +128,7 @@ class TvColumnScope internal constructor(private val id: String, private val lan
         right: String? = null,
         item: @Composable (T, String) -> Unit,
     ) {
+        require(!of.all) { "${of.id}: only a row ends in a card for the whole list" }
         if (of.items.isEmpty()) return
         list(TvGroup(of.id, TvAxis.GRID, of.names, remembers = of.remembers, pane = pane, left = left, right = right, columns = columns))
         for (from in of.items.indices step columns) {
@@ -177,7 +183,7 @@ fun TvColumn(
     }
     // (the first line with a control brings back all that's above it)
     val first by remember { derivedStateOf { parts.indexOfFirst { it.type != "plain" } } }
-    TvFollow(state, { if (at == first && parts[at].land is TvLand.Within) 0 else at }) { to, item, space ->
+    TvFollow(state, { if (at >= 0 && at == first && parts[at].land is TvLand.Within) 0 else at }) { to, item, space ->
         when (val land = parts.getOrNull(maxOf(to, first))?.land) {
             null -> 0f
             is TvLand.At -> item.offset - land.top.toPx()
@@ -199,8 +205,8 @@ fun TvColumn(
 /** One of a row's controls opened wider: those after it move over. Only positions change, so nothing is measured again. */
 @Stable
 class TvRowOpen(val by: Dp) {
-    /** Which one, -1: none. It stays known until it has closed: the ones after it are on their way back. */
-    var at by mutableIntStateOf(-1)
+    /** Which control, null: none. It stays known until it has closed: the ones after it are on their way back. */
+    var id by mutableStateOf<String?>(null)
         private set
     private val much = Animatable(0f)
     private val ring = Animatable(0f)
@@ -211,19 +217,19 @@ class TvRowOpen(val by: Dp) {
     /** It's open far enough for the ring to be around all of it. */
     val ringed: Boolean get() = ring.value > 0f
 
-    suspend fun open(index: Int, calm: Boolean) = coroutineScope {
+    suspend fun open(which: String, calm: Boolean) = coroutineScope {
         much.snapTo(0f)
         ring.snapTo(0f)
-        at = index
+        id = which
         launch { ring.animateTo(1f, tween(if (calm) 0 else MS - RING_MS, delayMillis = if (calm) 0 else RING_MS)) }
         much.animateTo(1f, tween(if (calm) 0 else MS, easing = VeraMotion.EaseOut))
     }
 
     suspend fun close(calm: Boolean) {
-        if (at < 0) return
+        if (id == null) return
         ring.snapTo(0f)
         much.animateTo(0f, tween(if (calm) 0 else MS, easing = VeraMotion.EaseOut))
-        at = -1
+        id = null
     }
 
     companion object {
@@ -235,7 +241,8 @@ class TvRowOpen(val by: Dp) {
 /**
  * A row that draws only what's near the screen. The ring's control stays [start] from the left edge or further, and
  * half of the next one shows at the right. [end]: how far past its last one it can go (room for one that opened).
- * [pane], [left], [right]: as in [TvGroup], for a row in a panel.
+ * [pane], [left], [right]: as in [TvGroup], for a row in a panel. [last]: draws the card for the whole list, for a row
+ * that has one ([TvRowOf]).
  */
 @Composable
 fun <T> TvRow(
@@ -249,8 +256,10 @@ fun <T> TvRow(
     left: String? = null,
     right: String? = null,
     state: LazyListState = rememberLazyListState(),
+    last: (@Composable (name: String) -> Unit)? = null,
     item: @Composable (index: Int, thing: T, name: String) -> Unit,
 ) {
+    require((last != null) == of.all) { "${of.id}: its last card is both named (TvRowOf's all) and drawn (last), or neither" }
     val host = LocalTvHost.current
     val area = LocalTvArea.current
     TvCluster(of.id, TvAxis.X, remembers = of.remembers, pane = pane, left = left, right = right, names = of.names) {
@@ -262,7 +271,7 @@ fun <T> TvRow(
         TvFollow(state, { at }) { to, item, space ->
             val from = start.toPx()
             val room = item.size * .5f + from
-            val wide = if (open != null && open.at == to) item.offset + item.size + open.by.toPx() + OPEN_ROOM.toPx() - space else 0f
+            val wide = if (open != null && open.id != null && names.getOrNull(to)?.id == open.id) item.offset + item.size + open.by.toPx() + OPEN_ROOM.toPx() - space else 0f
             when {
                 item.offset < from -> item.offset - from
                 wide > 0 -> wide
@@ -270,12 +279,21 @@ fun <T> TvRow(
                 else -> 0f
             }
         }
+        // (by its name: its place changes when others come or go)
+        val opened by remember(open) { derivedStateOf { open?.id?.let { id -> names.indexOfFirst { it.id == id } } ?: -1 } }
+        // (one control's own share of what the ring does: only those it comes to or leaves are composed again)
+        @Composable
+        fun Place(i: Int, content: @Composable () -> Unit) {
+            if (open == null) return content()
+            val on by remember(i) { derivedStateOf { at == i } }
+            Box(Modifier.zIndex(if (on) 1f else 0f).graphicsLayer { translationX = if (opened in 0 until i) open.by.toPx() * open.shown else 0f }) { content() }
+        }
         CompositionLocalProvider(LocalTvLed provides true) {
             LazyRow(modifier.fillMaxWidth(), state, PaddingValues(start = start, end = end), horizontalArrangement = Arrangement.spacedBy(gap), userScrollEnabled = false) {
                 itemsIndexed(of.items, { i, _ -> of.names[i].id }, { _, _ -> of.id }) { i, thing ->
-                    if (open == null) item(i, thing, of.names[i].id)
-                    else Box(Modifier.zIndex(if (at == i) 1f else 0f).graphicsLayer { translationX = if (open.at in 0 until i) open.by.toPx() * open.shown else 0f }) { item(i, thing, of.names[i].id) }
+                    Place(i) { item(i, thing, of.names[i].id) }
                 }
+                if (last != null && of.names.size > of.items.size) item(of.names.last().id, "all") { Place(of.items.size) { last(of.names.last().id) } }
             }
         }
     }
@@ -303,23 +321,25 @@ private fun TvFollow(state: LazyListState, at: () -> Int, left: Density.(at: Int
         }
         // (from far away it starts close by: what's between them isn't drawn on the way)
         fun far(to: Int) = state.layoutInfo.visibleItemsInfo.let { it.isNotEmpty() && (to < it.first().index - FAR || to > it.last().index + FAR) }
-        var to = -1
         snapshotFlow { state.layoutInfo.visibleItemsInfo.isNotEmpty() }.first { it }
         var placed = ring() < 0 || abs(left(ring())) < .5f
         // (at the end of the list there's no going further: no trying again until something has changed)
+        var ended = -1
         var stuck = 0f
         while (true) {
-            snapshotFlow { ring().let { if (it < 0) to else it }.let { it to left(it) } }.first { (goal, much) -> abs(much) >= .5f && !(goal == to && much == stuck) }
+            // (once the ring has left, the list stays as it is, whatever comes or goes in it)
+            snapshotFlow { ring().let { it to left(it) } }.first { (goal, much) -> goal >= 0 && abs(much) >= .5f && !(goal == ended && much == stuck) }
             stuck = 0f
             val still = calm || !placed
-            val goal = ring().let { if (it < 0) to else it }
+            val goal = ring()
+            if (goal < 0) continue
+            var to = goal
             if (far(goal)) state.scrollToItem(if (goal > state.firstVisibleItemIndex) (goal - FAR).coerceAtLeast(0) else (goal + FAR).coerceAtMost(state.layoutInfo.totalItemsCount - 1))
             state.scroll {
                 var since = 0L
                 var before = 0L
                 // (time to go: until the next one, if a held arrow goes on as it did)
                 var time = 0f
-                to = goal
                 while (true) {
                     val now = if (still) 0L else withFrameNanos { it }
                     val next = ring()
@@ -345,7 +365,7 @@ private fun TvFollow(state: LazyListState, at: () -> Int, left: Density.(at: Int
                 }
             }
             placed = true
-            if (ring() < 0) to = -1
+            ended = to
         }
     }
 }

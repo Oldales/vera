@@ -79,7 +79,7 @@ internal class VeraSettingsState(private val stremio: Stremio, val viewer: Strin
 
     suspend fun readAdult(kids: Boolean) {
         adultOn = null
-        if (kids) return
+        if (kids || stremio.viewer.value?.kids == true) return
         val who = viewer ?: return
         if (!stremio.ready.value) stremio.ready.first { it }
         val state = ask(who, "phone.veraMoodsState")

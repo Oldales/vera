@@ -44,8 +44,8 @@ internal class TvShell(val stremio: Stremio, val host: TvHost, val people: TvPeo
     /** A title's page. It has what [title] knows at once; the rest comes in on it. */
     fun openTitle(title: Title) {
         val route = TvRoute(TvScreen.TITLE, "${title.type}/${title.id}")
-        host.update(host.nav.go(route))
         titles[route] = title
+        host.update(host.nav.go(route))
         titles.keys.retainAll((host.nav.back + host.nav.route).toSet())
     }
 
@@ -62,6 +62,9 @@ internal class TvShell(val stremio: Stremio, val host: TvHost, val people: TvPeo
 
     fun playOf(route: TvRoute): TvPlay? = plays?.takeIf { it.first == route }?.second
 
+    /** Finishes [what] also when the page or menu that asked for it has gone: a change that was made is always told. */
+    fun finish(what: suspend CoroutineScope.() -> Unit) = scope.launch(block = what)
+
     // ---- the hold menu ----
 
     /** OK was held on a card: what can be done with its title. [going]: from Continue watching. [here]: on its own page. */
@@ -74,9 +77,13 @@ internal class TvShell(val stremio: Stremio, val host: TvHost, val people: TvPeo
     /** Ids just taken out of Continue watching: its row leaves them out at once */
     val removed = mutableStateListOf<String>()
 
+    /** Whose title is being taken out right now: once is enough */
+    private val settling = HashSet<Pair<String?, String>>()
+
     /** The menu closed: what it took out of Continue watching goes for real. */
     fun settleRemoved(who: String?, title: Title) {
-        if (title.id !in removed) return
+        val one = who to title.id
+        if (stremio.viewer.value?.id != who || title.id !in removed || !settling.add(one)) return
         scope.launch {
             val done = try {
                 stremio.veraRemoveContinue(who, title.id)
@@ -87,14 +94,20 @@ internal class TvShell(val stremio: Stremio, val host: TvHost, val people: TvPeo
             // (kept out until the list itself has gone without it, so it can come back when it's watched again)
             if (done) withTimeoutOrNull(LIST_MS) { stremio.continueWatching.first { list -> list.none { it.title.id == title.id } } }
             else if (stremio.viewer.value?.id == who) say("Couldn't remove it. Try again.")
-            removed -= title.id
+            settling -= one
+            // (somebody else's by now has nothing to do with this one)
+            if (stremio.viewer.value?.id == who) removed -= title.id
         }
     }
 
-    /** Somebody else is watching. */
-    fun viewerChanged() {
-        gone.clear()
-        removed.clear()
+    init {
+        // (somebody else: nothing the one before had open or was about to play stays)
+        people.forget = {
+            titles.clear()
+            plays = null
+            gone.clear()
+            removed.clear()
+        }
     }
 }
 

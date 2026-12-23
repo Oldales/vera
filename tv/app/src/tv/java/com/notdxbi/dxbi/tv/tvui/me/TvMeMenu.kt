@@ -48,11 +48,11 @@ private fun Me(key: Int, leaving: Boolean) {
     val now = people.now
     var at by remember { mutableStateOf(now) }
     TvPlace(key, start = now?.let(::faceId) ?: "me-who") {
-        TvMenu(leaving, host::close, place = { Modifier.align(Alignment.TopEnd).padding(top = 118.px, end = 72.px).width(500.px) }) {
+        TvMenu(leaving, host::close, place = { Modifier.align(Alignment.TopEnd).padding(top = 108.px, end = 72.px).width(500.px) }) {
             TvCluster("mf", TvAxis.X, remembers = true) {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 14.px, end = 14.px, top = 6.px, bottom = 18.px), horizontalArrangement = Arrangement.spacedBy(16.px)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 14.px, end = 14.px, top = 14.px, bottom = 18.px), horizontalArrangement = Arrangement.spacedBy(16.px)) {
                     for (who in list) TvFace(
-                        faceId(who), who.name, who.colour, who.icon, who.image, 52,
+                        faceId(who), who.name, who.colour, who.icon, who.image, 56,
                         press = { if (who.id == now?.id && !people.mustChoose) host.close() else people.choose(who) },
                         selected = who.id == now?.id, landed = { at = who },
                     )
@@ -66,7 +66,7 @@ private fun Me(key: Int, leaving: Boolean) {
                 }
             }
             TvText(note ?: " ", TvType.ui(22), TvColour.Text2, Modifier.padding(start = 18.px, end = 18.px, bottom = 12.px), maxLines = 1)
-            TvHairline(Modifier.padding(bottom = 8.px))
+            TvHairline(Modifier.padding(start = 22.px, end = 22.px, bottom = 10.px))
             TvCluster("ml", TvAxis.Y) {
                 val who = {
                     // (what was said of a switch from this menu is over)
