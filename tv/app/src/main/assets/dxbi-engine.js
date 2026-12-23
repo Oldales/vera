@@ -1694,11 +1694,22 @@ function createEngineRpc({
         },
       });
     },
-    // The player closed (dxbi-tv.js):
-    async afterPlaying(videoId, finished) {
+    // The player closed (dxbi-tv.js): the title's page moves on to the episode it was on, or to the one after it
+    async afterPlaying(videoId, finished, title) {
       try {
         await coreReady;
-        const s = await core().getState("meta_details");
+        let s = await core().getState("meta_details");
+        // (Play Next finds its stream on the title's page, and Stremio unloads that title once the page is left: its
+        // details are asked for again, or the phone's page would have none)
+        if (title?.type && title.id && s && !s.selected) {
+          const request = (resource, id) => ({ resource, type: title.type, id, extra: [] });
+          await ops.load({ field: "meta_details", model: "MetaDetails", args: { metaPath: request("meta", title.id), streamPath: finished ? null : request("stream", videoId), guessStream: false } });
+          for (let i = 0; finished && i < 40; i++) {
+            s = await core().getState("meta_details");
+            if (s?.selected?.metaPath?.id !== title.id || s.metaItem?.content?.type !== "Loading") break;
+            await new Promise((r) => setTimeout(r, 250));
+          }
+        }
         const meta = s && s.metaItem && s.metaItem.content;
         const sel = s && s.selected;
         if (!meta || meta.type !== "Ready" || !sel || !sel.metaPath) return;

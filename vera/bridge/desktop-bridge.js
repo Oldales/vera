@@ -9,6 +9,7 @@
 import { createAddonRetry, isAddonsPullResult } from "./addon-retry.js";
 import { BRIDGE_VERSION } from "./contract.js";
 import { createCoreHub } from "./core-hub.js";
+import { keepNewestPage } from "./page-history.js";
 import { addonsSettled } from "./views.js";
 
 export function bootDesktopBridge({
@@ -20,6 +21,7 @@ export function bootDesktopBridge({
   if (window.__veraBridge) return null;
   // The picture-in-picture window is a second page on the same account: the main window does the syncing
   if (mini) window.__veraOnlineResumeSync = true;
+  keepNewestPage(window.document, window.location);
   const hub = createCoreHub(window, { setTimeout, clearTimeout });
   window.__veraBridge = { version: BRIDGE_VERSION, target: "desktop", coreReady: hub.coreReady, resumeSync: hub.safeResumeSync };
   window.__veraResumeSync = hub.safeResumeSync;

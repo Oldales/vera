@@ -259,7 +259,7 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     viewOf: (field, state) => eng()?.veraViewOf?.(field, state),
     verdict: (type, id) => eng()?.veraVerdict?.(type, id),
     hasAfterPlaying: () => typeof eng()?.afterPlaying === "function",
-    afterPlaying: (videoId, finished) => eng()?.afterPlaying?.(videoId, finished),
+    afterPlaying: (videoId, finished, title) => eng()?.afterPlaying?.(videoId, finished, title),
     hasPickFailed: () => typeof eng()?.veraPickFailed === "function",
     pickFailed: (videoId) => eng()?.veraPickFailed?.(videoId),
     hasResumeFailed: () => typeof eng()?.veraResumeFailed === "function",

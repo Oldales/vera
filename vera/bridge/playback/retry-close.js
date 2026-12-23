@@ -554,7 +554,7 @@ export function createRetryCloseController({
         loc.replace(veraExpectedDetail);
       } else if (loc.hash === hash) hist?.back();
       if (phone && api.engine.hasAfterPlaying() && !(link && /^#\/player\//.test(link))) {
-        setTimeout(() => api.engine.afterPlaying(videoId, finished), 1200);
+        setTimeout(() => api.engine.afterPlaying(videoId, finished, parseDetailRoute(veraExpectedDetail)), 1200);
       }
       closing._veraExpectedDetail = veraExpectedDetail;
 
