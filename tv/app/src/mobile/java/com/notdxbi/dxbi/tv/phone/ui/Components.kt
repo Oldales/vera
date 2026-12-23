@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -43,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -57,6 +59,7 @@ import com.notdxbi.dxbi.tv.phone.ui.detail.veraPrefetchPress
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHoldBox
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
@@ -312,17 +315,29 @@ private val DefaultBottomScrim: Brush = buildBottomScrim(0.92f)
 fun bottomScrim(strength: Float = 0.92f): Brush =
     if (strength == 0.92f) DefaultBottomScrim else buildBottomScrim(strength)
 
+/** Whether Google Cast is there. The first screen that asks is drawn first, then Cast starts in the background. */
+@Composable
+private fun rememberCastReady(): Boolean {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(context) {
+        androidx.compose.runtime.withFrameNanos {}
+        com.notdxbi.dxbi.tv.Cast.start(context)
+    }
+    return com.notdxbi.dxbi.tv.Cast.ready
+}
+
 /** Whether a Chromecast is connected, as it comes and goes */
 @Composable
 fun rememberCasting(): Boolean {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val ready = rememberCastReady()
     var casting by androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf(com.notdxbi.dxbi.tv.Cast.connected(context))
+        androidx.compose.runtime.mutableStateOf(ready && com.notdxbi.dxbi.tv.Cast.connected(context))
     }
-    androidx.compose.runtime.DisposableEffect(context) {
-        casting = com.notdxbi.dxbi.tv.Cast.connected(context)
-        val stop = com.notdxbi.dxbi.tv.Cast.watch(context) { casting = it }
-        onDispose { stop() }
+    androidx.compose.runtime.DisposableEffect(context, ready) {
+        if (ready) casting = com.notdxbi.dxbi.tv.Cast.connected(context)
+        val stop = if (ready) com.notdxbi.dxbi.tv.Cast.watch(context) { casting = it } else null
+        onDispose { stop?.invoke() }
     }
     return casting
 }
@@ -330,16 +345,19 @@ fun rememberCasting(): Boolean {
 /** The cast button (Google's own: it opens the device list, and shows when one is connected) */
 @Composable
 fun CastButton(modifier: Modifier = Modifier) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val ready = rememberCastReady()
+    // (on the first page Cast comes a moment later, and the button fades in; on the pages after it's simply there)
+    val shown = animateFloatAsState(
+        if (ready) 1f else 0f, tween(if (VeraCalm.current()) VeraMotion.Dur.Calm else VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut), label = "castButton",
+    )
     // (no button without Google Play services: nothing to cast with)
-    val available = androidx.compose.runtime.remember { com.notdxbi.dxbi.tv.Cast.context(context) != null }
-    if (!available) return
+    if (!ready) return
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
             androidx.mediarouter.app.MediaRouteButton(android.view.ContextThemeWrapper(ctx, androidx.mediarouter.R.style.Theme_MediaRouter)).also {
                 com.google.android.gms.cast.framework.CastButtonFactory.setUpMediaRouteButton(ctx, it)
             }
         },
-        modifier = modifier.size(48.dp).veraPress(0.92f),
+        modifier = Modifier.graphicsLayer { alpha = shown.value }.then(modifier).size(48.dp).veraPress(0.92f),
     )
 }
