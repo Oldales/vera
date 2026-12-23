@@ -34,7 +34,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.LumiMood
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCinemaArc
 import com.notdxbi.dxbi.tv.tvui.TvColour
-import com.notdxbi.dxbi.tv.tvui.TvOpen
 import com.notdxbi.dxbi.tv.tvui.TvPeople
 import com.notdxbi.dxbi.tv.tvui.TvText
 import com.notdxbi.dxbi.tv.tvui.TvType
@@ -45,7 +44,6 @@ import com.notdxbi.dxbi.tv.tvui.focus.TvPlace
 import com.notdxbi.dxbi.tv.tvui.focus.TvRoute
 import com.notdxbi.dxbi.tv.tvui.focus.TvTarget
 import com.notdxbi.dxbi.tv.tvui.focus.TvTouch
-import com.notdxbi.dxbi.tv.tvui.open
 import com.notdxbi.dxbi.tv.tvui.parts.TvButton
 import com.notdxbi.dxbi.tv.tvui.parts.TvIcon
 import com.notdxbi.dxbi.tv.tvui.parts.TvIcons
@@ -93,7 +91,7 @@ internal fun TvWhoPage(people: TvPeople, route: TvRoute, shown: Boolean) {
                     }
                 }
                 if (people.mustChoose) Rise(3, rises, shown) {
-                    TvCluster("who-out", TvAxis.X) { TvButton("who-out", "Sign out", { host.open(TvOpen.SignOut) }, Modifier.padding(top = 26.px), small = true) }
+                    TvCluster("who-out", TvAxis.X) { TvButton("who-out", "Sign out", { host.open(TvSignOut) }, Modifier.padding(top = 26.px), small = true) }
                 }
             }
             Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 60.px), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.px)) {

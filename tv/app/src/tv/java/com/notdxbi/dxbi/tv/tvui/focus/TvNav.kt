@@ -1,6 +1,11 @@
 package com.notdxbi.dxbi.tv.tvui.focus
 
-enum class TvScreen { START, SIGN_IN, WHO, HOME, SEARCH, DISCOVER, LIBRARY, PARTY, SETTINGS }
+enum class TvScreen {
+    START, SIGN_IN, WHO,
+    HOME, SEARCH, DISCOVER, LIBRARY, PARTY, SETTINGS, TITLE, STATS,
+    /** Finding a stream, until the player opens */
+    FINDING,
+}
 
 /** A page of the app. [arg] tells two of the same kind apart (a title's id). */
 data class TvRoute(val screen: TvScreen, val arg: String = "")
@@ -42,7 +47,8 @@ enum class TvStep {
 
 /**
  * Which page is up, the ones under it, and what's open over it, each with where the remote was. [gate]: the page shown
- * instead while Vera isn't open yet (starting, sign in, a viewer to pick); what's under it waits.
+ * instead while Vera isn't open yet (starting, sign in, a viewer to pick); what's under it waits. [visits]: a page that
+ * starts anew gets a new number, so nothing of its last visit is kept (how far it was scrolled).
  */
 data class TvNav<L>(
     val gate: TvRoute? = null,
@@ -51,9 +57,18 @@ data class TvNav<L>(
     val layers: List<TvLayer<L>> = emptyList(),
     val focus: Map<TvRoute, TvFocus> = emptyMap(),
     private val nextKey: Int = 1,
+    private val visits: Map<TvRoute, Int> = emptyMap(),
+    private val since: Int = 0,
 ) {
     val page: TvRoute get() = gate ?: route
     val top: TvLayer<L>? get() = layers.lastOrNull()
+
+    /** The visit of the page that's up. */
+    val visit: String get() = visitOf(page)
+    fun visitOf(route: TvRoute): String = "${route.screen}:${route.arg}:${visits[route] ?: since}"
+
+    /** The visits Back can still come to: what was kept of any other can go. */
+    val kept: Set<String> get() = (back + route + page + HOME).mapTo(HashSet(), ::visitOf)
 
     /** Where the remote is on what's in front. */
     val current: TvFocus get() = top?.focus ?: focus[page] ?: TvFocus()
@@ -69,22 +84,26 @@ data class TvNav<L>(
     /** A page opened from this one: Back comes back here. It starts at its own first control, Home where you left it. */
     fun go(to: TvRoute): TvNav<L> =
         if (to == route) copy(layers = emptyList())
-        else copy(route = to, back = back + route, layers = emptyList(), focus = if (to == HOME) focus else focus - to)
+        else (if (to == HOME) this else anew(to)).copy(route = to, back = back + route, layers = emptyList())
+
+    /** [route] starts at its own first control, scrolled to its top. */
+    private fun anew(route: TvRoute): TvNav<L> = copy(focus = focus - route, visits = visits + (route to nextKey), nextKey = nextKey + 1)
 
     /** A tab of the top bar: nothing is under it, so Back goes Home. The remote stays on the tab. */
     fun tab(to: TvRoute): TvNav<L> {
         if (to == route) return copy(layers = emptyList())
         val here = current
-        return copy(route = to, back = emptyList(), layers = emptyList(), focus = focus + (to to TvFocus(wanted = here.shown, shown = here.shown)))
+        val next = anew(to)
+        return next.copy(route = to, back = emptyList(), layers = emptyList(), focus = next.focus + (to to TvFocus(wanted = here.shown, shown = here.shown)))
     }
 
     /** Another viewer: nothing of the one before is kept. */
-    fun enterViewer(): TvNav<L> = TvNav(gate = gate, nextKey = nextKey)
+    fun enterViewer(): TvNav<L> = TvNav(gate = gate, nextKey = nextKey + 1, since = nextKey)
 
     fun gated(to: TvRoute?): TvNav<L> = when {
         to == gate -> this
         to == null -> copy(gate = null, layers = emptyList())
-        else -> copy(gate = to, layers = emptyList(), focus = focus - to)
+        else -> anew(to).copy(gate = to, layers = emptyList())
     }
 
     /** What Back does, first match wins (vera/proofs/TvNavSpec.lean, `back`). */
@@ -111,7 +130,7 @@ data class TvNav<L>(
     fun previous(): TvNav<L> = copy(route = back.lastOrNull() ?: HOME, back = back.dropLast(1), layers = emptyList())
 
     /** Home from another tab, on its Play button. */
-    fun home(): TvNav<L> = copy(route = HOME, back = emptyList(), layers = emptyList(), focus = focus - HOME)
+    fun home(): TvNav<L> = anew(HOME).copy(route = HOME, back = emptyList(), layers = emptyList())
 
     companion object {
         val HOME = TvRoute(TvScreen.HOME)

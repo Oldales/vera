@@ -25,6 +25,10 @@ data class TvItem(val id: String, val box: TvBox? = null, val selected: Boolean 
  * Controls that belong together, in the order the eye reads them. [remembers]: coming back into it goes to the one you
  * left. [nav]: the top bar. [pane]: Up and Down stay among the groups of the same pane. [left], [right], [up] and
  * [down] name the group a direction goes to when this one has nothing more that way.
+ *
+ * A long list draws only what's near the screen, so it says all its controls instead ([TvColumn], [TvRow]): then the
+ * ones without a [TvItem.box] aren't drawn, and their order decides. [column] and [line]: the list of rows it's in, and
+ * its place there from the top. [columns]: how many a line of a grid has.
  */
 data class TvGroup(
     val id: String,
@@ -37,13 +41,21 @@ data class TvGroup(
     val right: String? = null,
     val up: String? = null,
     val down: String? = null,
-)
+    val column: String? = null,
+    val line: Int = 0,
+    val columns: Int = 0,
+) {
+    operator fun contains(id: String): Boolean = items.any { it.id == id }
+}
 
 /** What the remote can reach: one screen, or the top layer over it. */
 data class TvPage(val groups: List<TvGroup> = emptyList(), val layer: Boolean = false) {
     val ids: Set<String> by lazy { groups.flatMapTo(HashSet()) { g -> g.items.map { it.id } } }
 
-    fun groupOf(id: String?): TvGroup? = id?.let { groups.firstOrNull { g -> g.items.any { it.id == id } } }
+    operator fun contains(id: String): Boolean = groups.any { id in it }
+    val empty: Boolean get() = groups.all { it.items.isEmpty() }
+
+    fun groupOf(id: String?): TvGroup? = id?.let { groups.firstOrNull { g -> id in g } }
     fun group(id: String?): TvGroup? = id?.let { groups.firstOrNull { g -> g.id == id && g.items.isNotEmpty() } }
 
     /** The page's own first control: not the top bar's while there is another. */
@@ -62,10 +74,12 @@ data class TvFocus(
     val last: Map<String, String> = emptyMap(),
     val body: String? = null,
 ) {
-    /** The viewer moved to [id]. */
+    /** The viewer moved to [id]. A group left from a control that only stood in is come back to there (TvNavSpec.lean, `leaves`). */
     fun moved(page: TvPage, id: String): TvFocus {
         val group = page.groupOf(id) ?: return this
-        return copy(wanted = id, shown = id, last = last + (group.id to id), body = if (group.nav) body else id)
+        val from = page.groupOf(shown)?.takeIf { it.id != group.id && last[it.id]?.let(it::contains) != true }
+        val left = if (from == null) last else last + (from.id to shown!!)
+        return copy(wanted = id, shown = id, last = left + (group.id to id), body = if (group.nav) body else id)
     }
 
     /** OK on the control with the ring: from then on it's the viewer's own choice, also when it only stood in. */
@@ -76,19 +90,27 @@ data class TvFocus(
 
     /**
      * The ring after the page changed from [before] to [after]: on the wanted control if it's there, else it stays, else
-     * on what stands in the same place now, else on [start] (the screen's first choice), else on the first control. So
-     * a page with anything on it always has it somewhere (vera/proofs/TvNavSpec.lean, settle_on_page).
+     * on what stands in the same place now (for a row that went with its last control: the row after it, or before),
+     * else on [start] (the screen's first choice), else on the first control. So a page with anything on it always has
+     * it somewhere (vera/proofs/TvNavSpec.lean, settle_on_page).
      */
     fun settle(before: TvPage, after: TvPage, start: String?): TvFocus {
-        fun String?.there() = takeIf { it in after.ids }
+        fun String?.there() = takeIf { it != null && it in after }
         val to = wanted.there() ?: shown.there() ?: neighbour(before, after, shown).there() ?: start.there() ?: after.first
         return if (to == shown) this else copy(shown = to)
     }
 
     private fun neighbour(before: TvPage, after: TvPage, id: String?): String? {
         val was = before.groupOf(id) ?: return null
-        val now = after.group(was.id) ?: return null
+        val now = after.group(was.id) ?: return if (was.column == null) null else standIn(before, after, was)?.let { TvFocusRules.enter(it, last) }
         return now.items[min(was.items.indexOfFirst { it.id == id }, now.items.lastIndex)].id
+    }
+
+    /** The row of the same column that takes the place of [gone]: the next one still there, else the one before. */
+    private fun standIn(before: TvPage, after: TvPage, gone: TvGroup): TvGroup? {
+        val rows = before.groups.filter { it.column == gone.column }
+        val at = rows.indexOfFirst { it.id == gone.id }
+        return (rows.drop(at + 1) + rows.take(at).reversed()).firstNotNullOfOrNull { after.group(it.id) }
     }
 }
 
@@ -113,6 +135,7 @@ object TvFocusRules {
             }
             // (nothing is above the bar, also when the page has been scrolled up behind it)
             if (group.nav) return@sequence
+            if (group.column != null) yield(along(page, group, item, dir, focus.last))
             yield(nearest(page, group, item, dir)?.let { to ->
                 val into = page.groupOf(to)!!
                 if (into.remembers) enter(into, focus.last) else to
@@ -121,7 +144,7 @@ object TvFocusRules {
                 yield(page.groups.firstOrNull { it.nav && it.items.isNotEmpty() }?.let { nav -> (nav.items.firstOrNull { it.selected } ?: nav.items.first()).id })
             }
         }
-        return answers.firstOrNull { it != null && it in page.ids }
+        return answers.firstOrNull { it != null && it in page }
     }
 
     /** Coming into a group: its last control, else the one that is on, else its first choice, else its first. */
@@ -140,18 +163,56 @@ object TvFocusRules {
 
     private fun inGroup(group: TvGroup, item: TvItem, dir: TvDir): String? {
         val step = if (dir == TvDir.LEFT || dir == TvDir.UP) -1 else 1
-        val next = group.items.getOrNull(group.items.indexOf(item) + step)
+        val at = group.items.indexOf(item)
+        val next = group.items.getOrNull(at + step)
         return when (group.axis) {
             TvAxis.X -> next.takeIf { dir.sideways }
             TvAxis.Y -> next.takeIf { !dir.sideways }
             // (at the end of a line of a grid, on to the next line, as reading goes; not where Right has its own way out)
-            TvAxis.GRID -> best(group.items - item, item.box, dir, straight = dir.sideways)
+            TvAxis.GRID -> if (group.columns > 0) when {
+                !dir.sideways -> group.items.getOrNull((if (dir == TvDir.UP) gridUp(group.columns, at) else gridDown(group.items.size, group.columns, at)) ?: -1)
+                next == null || at / group.columns == (at + step) / group.columns || group.way(dir) == null -> next
+                else -> null
+            } else best(group.items - item, item.box, dir, straight = dir.sideways)
                 ?: next.takeIf { dir.sideways && group.way(dir) == null }
         }?.id
     }
 
+    /** The control under [at] in a grid of [count], [columns] to a line; the last one when the line under it is too short. */
+    fun gridDown(count: Int, columns: Int, at: Int): Int? = when {
+        at + columns < count -> at + columns
+        at / columns < (count - 1) / columns -> count - 1
+        else -> null
+    }
+
+    fun gridUp(columns: Int, at: Int): Int? = (at - columns).takeIf { it >= 0 }
+
+    /** Up or Down in a column of rows: to the next row with anything in it, drawn or not (TvNavSpec.lean, `below`). */
+    private fun along(page: TvPage, group: TvGroup, item: TvItem, dir: TvDir, last: Map<String, String>): String? {
+        val rows = page.groups.filter { it.column == group.column && it.id != group.id && it.items.isNotEmpty() }
+        // (two groups in one part of the page, one above the other)
+        rows.filter { it.line == group.line }.takeIf { it.isNotEmpty() }?.let { into(it, item, dir, last)?.let { to -> return to } }
+        val down = dir == TvDir.DOWN
+        val line = if (down) rows.filter { it.line > group.line }.minOfOrNull { it.line } else rows.filter { it.line < group.line }.maxOfOrNull { it.line }
+        val there = rows.filter { it.line == line }
+        if (there.isEmpty()) return null
+        into(there, item, dir, last)?.let { return it }
+        // (not drawn, so nothing is nearest)
+        val to = if (down) there.first() else there.last()
+        return if (down || to.remembers || to.axis == TvAxis.X) enter(to, last) else to.items.last().id
+    }
+
+    /** The nearest control of [groups]; one that remembers is entered its own way. */
+    private fun into(groups: List<TvGroup>, item: TvItem, dir: TvDir, last: Map<String, String>): String? {
+        val to = best(groups.flatMap { it.items }, item.box, dir, straight = false) ?: return null
+        val group = groups.first { to.id in it }
+        return if (group.remembers) enter(group, last) else to.id
+    }
+
     private fun nearest(page: TvPage, group: TvGroup, item: TvItem, dir: TvDir): String? {
-        val others = page.groups.filter { it.id != group.id && !it.nav && (group.pane == null || it.pane == group.pane) }
+        val others = page.groups.filter {
+            it.id != group.id && !it.nav && (group.pane == null || it.pane == group.pane) && (group.column == null || it.column != group.column)
+        }
         return best(others.flatMap { it.items }, item.box, dir, straight = false)?.id
     }
 

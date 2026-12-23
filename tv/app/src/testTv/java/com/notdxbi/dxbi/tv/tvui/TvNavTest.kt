@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /** Pages, layers and Back (vera/proofs/TvNavSpec.lean, `back`). */
@@ -123,5 +124,20 @@ class TvNavTest {
             }
             assertEquals(TvNav.HOME, nav.route)
         }
+    }
+
+    @Test
+    fun `a page keeps its place while Back can come to it, and starts anew when it's opened again`() {
+        val title = TvRoute(TvScreen.TITLE, "movie/a")
+        val home = TvNav<String>()
+        val was = home.visit
+        val open = home.go(title)
+        assertTrue(was in open.kept)
+        assertEquals(was, open.previous().visit)
+        val again = open.previous().go(title)
+        assertNotEquals(open.visit, again.visit)
+        assertFalse(open.visit in again.kept)
+        // (another viewer: nothing of the pages before)
+        assertNotEquals(was, open.enterViewer().visit)
     }
 }
