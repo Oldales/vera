@@ -72,7 +72,8 @@ test("the stream picker draws with tokens: VeraRadius corners, the theme's text 
   assert.match(picker, /val ink = VeraTokens\.onColour\(Dx\.Text\)/);
   assert.match(picker, /strong -> VeraTokens\.onColour\(Dx\.Text\)/);
   // (proved order and filters untouched: vera/proofs/PickerSpec.lean)
-  assert.match(picker, /Sort\.Match -> if \(kept\.any \{ it\.veraRank != 0\.0 \}\) kept\.sortedByDescending \{ it\.veraRank \}/);
+  assert.match(picker, /all\.sortedAs\(sort, quality, provider, instantOnly\)/);
+  assert.match(read("VeraStreamSort.kt"), /StreamSort\.Match -> if \(kept\.any \{ it\.veraRank != 0\.0 \}\) kept\.sortedByDescending \{ it\.veraRank \}/);
 });
 
 test("chips, menus and the ⋮ are 48 dp to touch, drawn at their old size", () => {

@@ -582,7 +582,7 @@ test("REV 183: fetchForYouVectors sends catalog IDs, honors quiet cooldowns, and
   assert.equal(veraVectors.maySendForYou({ switchOn: true, kids: true, hasSeeds: true }), false);
   assert.equal(veraVectors.maySendForYou({ switchOn: true, kids: false, hasSeeds: true }), true);
   assert.match(plugin, /settings\.veraVectorForYou === true \? "\|vfy" : ""/, "For You cache signature separates Tower D mode");
-  const settingsKt = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt");
+  const settingsKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt");
   assert.match(settingsKt, /"veraVectorForYou"/, "Android phone Settings exposes veraVectorForYou in beta");
 
   // End-to-end For You build: Tower D injects vector picks (passing localDropped as negIds, never

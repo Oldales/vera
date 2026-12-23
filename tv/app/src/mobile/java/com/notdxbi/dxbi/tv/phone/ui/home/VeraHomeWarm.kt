@@ -5,10 +5,7 @@ import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import coil3.size.Scale
-import com.notdxbi.dxbi.tv.phone.HomeLayout
-import com.notdxbi.dxbi.tv.phone.ListRow
 import com.notdxbi.dxbi.tv.phone.Load
-import com.notdxbi.dxbi.tv.phone.Row
 import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPosterColumns
@@ -17,54 +14,6 @@ import com.notdxbi.dxbi.tv.phone.ui.veraGridPoster
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-
-/** Home's rows under Continue Watching, Vera's own and the addons', in the viewer's order. [fits]: Films or Series only. */
-internal fun veraHomeRows(
-    who: String?,
-    forYou: Pair<String, ListRow?>?,
-    fresh: Pair<String, ListRow?>?,
-    moods: Pair<String, List<Stremio.VeraMoodRow>>?,
-    catalogs: List<Row>,
-    layout: HomeLayout,
-    fits: (String) -> Boolean = { true },
-): List<VeraHomeEntry> {
-    val entries = buildList<VeraHomeEntry> {
-        forYou.takeIf { it?.first == who }?.second?.let { row ->
-            val films = row.items.filter { it.type == "movie" && fits(it.type) }
-            val series = row.items.filter { it.type != "movie" && fits(it.type) }
-            if (films.isNotEmpty()) add(VeraHomeEntry.ForYouMovie(films))
-            if (series.isNotEmpty()) add(VeraHomeEntry.ForYouSeries(series))
-        }
-        fresh.takeIf { it?.first == who }?.second?.let { row ->
-            val items = row.items.filter { fits(it.type) }
-            if (items.isNotEmpty()) add(VeraHomeEntry.NewForYou(row.name, items))
-        }
-        moods.takeIf { it?.first == who }?.second.orEmpty().forEach { mood ->
-            val items = mood.items.filter { fits(it.type) }
-            if (items.isNotEmpty()) add(VeraHomeEntry.Mood(mood, items))
-        }
-        catalogs.forEach { row ->
-            if (row.state != Load.Ready || row.items.isNotEmpty()) add(VeraHomeEntry.Catalog(row))
-        }
-    }
-    return veraArrangeHome(
-        items = entries,
-        layout = layout,
-        keyOf = { it.layoutKey },
-        catalogRankOf = { _, i -> i },
-        canonicalVeraOrder = entries.filter { it.layoutKey.startsWith("vera:") }.map { it.layoutKey },
-        filterHidden = true,
-    )
-}
-
-private val VeraHomeEntry.warmTitles: List<Title>
-    get() = when (this) {
-        is VeraHomeEntry.ForYouMovie -> items
-        is VeraHomeEntry.ForYouSeries -> items
-        is VeraHomeEntry.NewForYou -> items
-        is VeraHomeEntry.Mood -> items
-        is VeraHomeEntry.Catalog -> row.items
-    }
 
 /**
  * The posters Home opens with, read from the phone's disk and decoded at the cards' own size while the launch intro
@@ -75,7 +24,7 @@ internal object VeraHomeWarm {
 
     /** Continue Watching's first cards, then the first rows', [across] from each */
     fun pictures(resume: List<Title>, rows: List<VeraHomeEntry>, across: Int): List<String> =
-        (listOf(resume) + rows.map { it.warmTitles }.filter { it.isNotEmpty() }.take(ROWS))
+        (listOf(resume) + rows.map { it.titles }.filter { it.isNotEmpty() }.take(ROWS))
             .flatMap { row -> row.take(across).mapNotNull { veraGridPoster(it.art) } }
             .distinct()
 

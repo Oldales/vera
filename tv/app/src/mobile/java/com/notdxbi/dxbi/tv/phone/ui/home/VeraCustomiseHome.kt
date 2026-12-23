@@ -62,9 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.notdxbi.dxbi.tv.phone.HomeLayout
-import com.notdxbi.dxbi.tv.phone.Row as CatalogRow
 import com.notdxbi.dxbi.tv.phone.Stremio
-import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.veraName
 import com.notdxbi.dxbi.tv.phone.veraRank
 import org.json.JSONObject
@@ -78,82 +76,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraItem
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
-
-/** Stable virtual HomeLayout keys for Vera's personalized Home rows (REV 84). */
-internal const val VERA_HOME_FOR_YOU_MOVIE = "vera:forYou:movie"
-internal const val VERA_HOME_FOR_YOU_SERIES = "vera:forYou:series"
-internal const val VERA_HOME_NEW_FOR_YOU = "vera:newForYou"
-internal fun veraMoodRowKey(id: String): String = "vera:mood:$id"
-
-/** Unified Home row entry rendered after Continue Watching and Airing in HomeScreen.kt. */
-internal sealed class VeraHomeEntry(val layoutKey: String, val itemKey: String) {
-    class ForYouMovie(val items: List<Title>) : VeraHomeEntry(VERA_HOME_FOR_YOU_MOVIE, "foryou:movie")
-    class ForYouSeries(val items: List<Title>) : VeraHomeEntry(VERA_HOME_FOR_YOU_SERIES, "foryou:series")
-    class NewForYou(val name: String, val items: List<Title>) : VeraHomeEntry(VERA_HOME_NEW_FOR_YOU, "verafresh")
-    class Mood(val row: Stremio.VeraMoodRow, val items: List<Title>) : VeraHomeEntry(veraMoodRowKey(row.id), "veramood:${row.id}")
-    class Catalog(val row: CatalogRow) : VeraHomeEntry(row.key, "row:${row.key}:${row.index}")
-}
-
-/**
- * Arranges unified Home rows (personalized + addon catalogs) using [layout].
- * - Keys explicitly present in `layout.order` keep their exact interleaved position.
- * - Unpositioned `vera:*` keys (existing users who customized addon rows before REV 84, or newly pinned moods)
- *   sort above addon rows in canonical order so they never drop below 20 addon rows until moved.
- * - Addon catalog rows keep `veraRank` order when `layout.order` is empty, else `order.size + row.index`.
- * - Hidden keys in `layout.hidden` are omitted when [filterHidden] is true.
- */
-internal fun <T> veraArrangeHome(
-    items: List<T>,
-    layout: HomeLayout,
-    keyOf: (T) -> String,
-    catalogRankOf: (T, Int) -> Int,
-    canonicalVeraOrder: List<String>,
-    filterHidden: Boolean = true,
-): List<T> {
-    val visible = if (filterHidden) items.filter { keyOf(it) !in layout.hidden } else items
-    val place = layout.order.withIndex().associate { (i, k) -> k to i }
-    val veraPos = canonicalVeraOrder.withIndex().associate { (i, k) -> k to i }
-    return visible.withIndex().sortedWith(
-        compareBy<IndexedValue<T>> { (idx, item) ->
-            val k = keyOf(item)
-            val explicit = place[k]
-            when {
-                explicit != null -> explicit
-                k.startsWith("vera:") -> -1000 + (veraPos[k] ?: idx)
-                layout.order.isEmpty() -> catalogRankOf(item, idx)
-                else -> layout.order.size + idx
-            }
-        }.thenBy { it.index },
-    ).map { it.value }
-}
-
-/**
- * Merges a newly ordered list of visible row keys into [existingOrder] while keeping any unshown keys
- * (such as still-loading `vera:mood:*` rows or temporarily unloaded/other-device catalogs) anchored
- * beside their original visible neighbor instead of dropping them.
- */
-internal fun veraMergeHomeOrder(existingOrder: List<String>, visibleKeys: List<String>): List<String> {
-    val visible = visibleKeys.distinct()
-    val visibleSet = visible.toHashSet()
-    val existing = existingOrder.distinct()
-    val out = visible.toMutableList()
-    var i = 0
-    while (i < existing.size) {
-        if (existing[i] in visibleSet) { i++; continue }
-        val start = i
-        while (i < existing.size && existing[i] !in visibleSet) i++
-        val block = existing.subList(start, i)
-        val prevVis = (start - 1 downTo 0).firstOrNull { existing[it] in visibleSet }?.let { existing[it] }
-        val insertAt = if (prevVis != null) {
-            out.indexOf(prevVis).let { if (it >= 0) it + 1 else out.size }
-        } else {
-            val nextVis = (i until existing.size).firstOrNull { existing[it] in visibleSet }?.let { existing[it] }
-            if (nextVis != null) out.indexOf(nextVis).coerceAtLeast(0) else 0
-        }
-        out.addAll(insertAt, block)
-    }
-    return out
-}
 
 private data class CustomiseRowItem(
     val key: String,

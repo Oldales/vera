@@ -48,12 +48,15 @@ internal fun tvBarId(screen: TvScreen): String? = when (screen) {
     else -> Tabs.firstOrNull { it.screen == screen }?.id
 }
 
-/** The top bar, over every page but the first screens and the player. [solid]: no fade into the page under it. */
+/** The pages under the top bar: all but the first screens, a title's own, Your stats and finding a stream */
+internal fun tvHasBar(screen: TvScreen): Boolean = tvBarId(screen) != null
+
+/** The top bar. [clear]: the page under it shows through, with only a fade between them. */
 @Composable
-internal fun TvBar(on: TvScreen, viewer: Viewer?, solid: Boolean, me: () -> Unit) {
+internal fun TvBar(on: TvScreen, viewer: Viewer?, clear: Boolean, me: () -> Unit) {
     val host = LocalTvHost.current
     val kids = viewer?.kids == true
-    val back = if (solid) Modifier.background(TvColour.Ground) else Modifier.background(Fade)
+    val back = if (clear) Modifier.background(Fade) else Modifier.background(TvColour.Ground)
     TvPlace(TvHost.BAR, start = null) {
         TvCluster("nav", TvAxis.X, nav = true) {
             Row(

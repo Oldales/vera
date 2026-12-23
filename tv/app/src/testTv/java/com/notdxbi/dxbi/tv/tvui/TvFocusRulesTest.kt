@@ -143,10 +143,10 @@ class TvFocusRulesTest {
         val page = TvPage(listOf(bar, row("r", 100, "a", "b", "c")))
         val bare = TvPage(listOf(bar))
         val waiting = page.at("c").settle(page, bare, "a")
-        assertEquals("home", waiting.shown)
+        assertEquals("search", waiting.shown)
         val half = TvPage(listOf(bar, row("r", 100, "a", "b")))
         // (it doesn't jump about while the page comes in)
-        assertEquals("home", waiting.settle(bare, half, "a").shown)
+        assertEquals("search", waiting.settle(bare, half, "a").shown)
         assertEquals("c", waiting.settle(bare, half, "a").settle(half, page, "a").shown)
     }
 
@@ -157,6 +157,8 @@ class TvFocusRulesTest {
         assertEquals("a", TvFocus().settle(TvPage(), page, null).shown)
         assertEquals("a", TvFocus().settle(TvPage(), page, "gone").shown)
         assertNull(TvFocus().settle(TvPage(), TvPage(), "a").shown)
+        // (nothing on it but words: its own tab, not the first one)
+        assertEquals("search", TvFocus().settle(TvPage(), TvPage(listOf(bar)), "a").shown)
     }
 
     @Test

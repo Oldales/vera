@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -60,10 +61,10 @@ internal fun tvShown(leaving: Boolean, ms: Int): Animatable<Float, AnimationVect
     return shown
 }
 
-/** What's behind something open: nothing to see ([dim] false) or dark, and a tap on it closes what's open, once. */
+/** What's behind something open: nothing to see (no [dim]) or dark, and a tap on it closes what's open, once. */
 @Composable
-private fun Behind(dim: Boolean, leaving: Boolean, out: () -> Unit) {
-    Box(Modifier.fillMaxSize().then(if (dim) Modifier.background(TvColour.Dim) else Modifier).pointerInput(leaving, out) { detectTapGestures { if (!leaving) out() } })
+internal fun TvBehind(dim: Color?, leaving: Boolean, out: () -> Unit) {
+    Box(Modifier.fillMaxSize().then(if (dim != null) Modifier.background(dim) else Modifier).pointerInput(leaving, out) { detectTapGestures { if (!leaving) out() } })
 }
 
 /** (a tap on the card itself isn't one outside it) */
@@ -78,7 +79,7 @@ private fun Modifier.card(corner: Dp) = this
 internal fun TvDialog(leaving: Boolean, out: () -> Unit, width: Dp = 940.px, top: Dp = 210.px, content: @Composable ColumnScope.() -> Unit) {
     val shown = tvShown(leaving, 160)
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown.value }) {
-        Behind(dim = true, leaving, out)
+        TvBehind(TvColour.Dim, leaving, out)
         Column(Modifier.align(Alignment.TopCenter).padding(top = top).width(width).card(18.dp).padding(48.px), content = content)
     }
 }
@@ -88,12 +89,12 @@ internal fun TvDialog(leaving: Boolean, out: () -> Unit, width: Dp = 940.px, top
 internal fun TvMenu(leaving: Boolean, out: () -> Unit, place: BoxScope.() -> Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shown = tvShown(leaving, 140)
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown.value }) {
-        Behind(dim = false, leaving, out)
+        TvBehind(null, leaving, out)
         Column(place().card(15.dp).padding(start = 12.px, end = 12.px, top = 20.px, bottom = 12.px), content = content)
     }
 }
 
-/** The panel that slides in from the right */
+/** The panel that slides in from the right. [long]: its [content] is a [TvColumn][com.notdxbi.dxbi.tv.tvui.focus.TvColumn], which scrolls by itself. */
 @Composable
 internal fun TvDrawer(
     leaving: Boolean,
@@ -101,13 +102,14 @@ internal fun TvDrawer(
     title: String,
     sub: String? = null,
     wide: Boolean = false,
+    long: Boolean = false,
     footer: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shown = tvShown(leaving, 160)
     val slid = tvShown(leaving = false, 240)
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown.value }) {
-        Behind(dim = true, leaving, out)
+        TvBehind(TvColour.Dim, leaving, out)
         Column(
             Modifier.align(Alignment.CenterEnd).padding(28.px).graphicsLayer { translationX = (1 - slid.value) * 80.px.toPx() }
                 .width(if (wide) 820.px else 640.px).fillMaxHeight().card(18.dp).padding(top = 44.px),
@@ -116,7 +118,7 @@ internal fun TvDrawer(
                 TvText(title, TvType.heading(40))
                 if (sub != null) TvText(sub, TvType.ui(22), TvColour.Text2)
             }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 48.px, end = 48.px, top = 6.px, bottom = 60.px), content = content)
+            Column(Modifier.weight(1f).then(if (long) Modifier else Modifier.verticalScroll(rememberScrollState()).padding(start = 48.px, end = 48.px, top = 6.px, bottom = 60.px)), content = content)
             if (footer != null) {
                 TvHairline()
                 Row(Modifier.padding(start = 48.px, end = 48.px, top = 22.px, bottom = 32.px), horizontalArrangement = Arrangement.spacedBy(16.px), content = footer)

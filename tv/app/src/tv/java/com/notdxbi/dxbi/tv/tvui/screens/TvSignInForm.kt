@@ -29,6 +29,7 @@ import com.notdxbi.dxbi.tv.tvui.TvType
 import com.notdxbi.dxbi.tv.tvui.focus.LocalTvHost
 import com.notdxbi.dxbi.tv.tvui.focus.TvAxis
 import com.notdxbi.dxbi.tv.tvui.focus.TvCluster
+import com.notdxbi.dxbi.tv.tvui.focus.TvBack
 import com.notdxbi.dxbi.tv.tvui.focus.TvPlace
 import com.notdxbi.dxbi.tv.tvui.focus.TvRoute
 import com.notdxbi.dxbi.tv.tvui.focus.TvTarget
@@ -87,7 +88,7 @@ internal class TvTyping {
 }
 
 @Composable
-internal fun TvSignInForm(stremio: Stremio, route: TvRoute) {
+internal fun TvSignInForm(stremio: Stremio, route: TvRoute, back: TvBack) {
     val host = LocalTvHost.current
     val scope = rememberCoroutineScope()
     val typing = remember { TvTyping() }
@@ -119,7 +120,7 @@ internal fun TvSignInForm(stremio: Stremio, route: TvRoute) {
         host.keep("si-pass")
     }
 
-    TvPlace(route, start = "k-a", typed = { key ->
+    TvPlace(route, start = "k-a", back = back, typed = { key ->
         when (key) {
             is TvTyped.Letter -> typing.type(key.char.toString())
             TvTyped.Delete -> typing.delete()
