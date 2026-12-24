@@ -160,6 +160,73 @@ class VeraPlaybackBusTest {
         assertEquals(emptyList<String>(), PlaybackBus.drainControls("p1"))
     }
 
+    /** With no player open these would wait 15 s for one, and then be gone */
+    @Test
+    fun whatThePageSaysAboutACastGoesToTheCast() {
+        start("p1")
+        val heard = mutableListOf<String>()
+        PlaybackBus.cast = object : PlaybackBus.ControlSink {
+            override fun matches(playbackId: String) = playbackId == "p1"
+            override fun control(json: String) { heard += json }
+        }
+        val late = JSONObject().put("cmd", "subtitles").put("playbackId", "p1").toString()
+        val other = JSONObject().put("cmd", "subtitles").put("playbackId", "p2").toString()
+        val unscoped = JSONObject().put("cmd", "party").toString()
+        listOf(late, closeJson("p1"), other, unscoped).forEach(PlaybackBus::dispatchControl)
+        assertEquals(listOf(late, closeJson("p1")), heard)
+        assertEquals(emptyList<String>(), PlaybackBus.drainControls("p1").filter { it != unscoped })
+        assertEquals(listOf(other), PlaybackBus.drainControls("p2"))
+        assertFalse(PlaybackBus.takeQueuedClose("p1"))
+    }
+
+    /** The page is told where the video goes on, and a page that restarts finds it there */
+    @Test
+    fun aVideoThatMovesToTheTvIsStillThePages() {
+        start("p1")
+        val moves = mutableListOf<Pair<String, String>>()
+        PlaybackBus.listener = object : PlaybackBus.Listener {
+            override fun onProgress(positionMs: Long, durationMs: Long, paused: Boolean, playbackId: String, creditsAtSec: Double, seek: Boolean) {}
+            override fun onClosed() {}
+            override fun onPartyTick(positionMs: Long, durationMs: Long, paused: Boolean, buffering: Boolean, rate: Float, playbackId: String) {}
+            override fun onPartyLeave() {}
+            override fun onMoved(playbackId: String, target: String) { moves += playbackId to target }
+        }
+        PlaybackBus.moved("p1", "Cast")
+        assertEquals("Cast", JSONObject(PlaybackBus.activePlayback!!).getString("veraTarget"))
+        PlaybackBus.moved("other", null)
+        PlaybackBus.moved("p1", null)
+        assertFalse(JSONObject(PlaybackBus.activePlayback!!).has("veraTarget"))
+        assertEquals(listOf("p1" to "Cast", "p1" to ""), moves)
+    }
+
+    /** A cast from before Vera was closed: the page reads it here, as playing or as closed, whichever it is by then */
+    @Test
+    fun aPlaybackFromBeforeIsThePagesAgain() {
+        val heard = mutableListOf<String>()
+        PlaybackBus.listener = object : PlaybackBus.Listener {
+            override fun onProgress(positionMs: Long, durationMs: Long, paused: Boolean, playbackId: String, creditsAtSec: Double, seek: Boolean) {}
+            override fun onClosed() { heard += "closed" }
+            override fun onPartyTick(positionMs: Long, durationMs: Long, paused: Boolean, buffering: Boolean, rate: Float, playbackId: String) {}
+            override fun onPartyLeave() {}
+            override fun onPickedUp() { heard += "picked up" }
+        }
+        PlaybackBus.pickUp(JSONObject().put("playbackId", "p1").put("viewer", "one").toString())
+        assertTrue(PlaybackBus.ownsPlayback("p1"))
+        PlaybackBus.closed(60_000, 100_000, ended = false, error = null, playbackId = "p1")
+        assertEquals(listOf("picked up", "closed"), heard)
+        assertEquals("one", JSONObject(PlaybackBus.takePendingClose()!!).getString("viewer"))
+    }
+
+    @Test
+    fun aCastsCloseSaysWhereItPlayed() {
+        start("p1")
+        PlaybackBus.closed(1, 2, ended = false, error = null, playbackId = "p1", veraTarget = "Cast")
+        assertEquals("Cast", JSONObject(PlaybackBus.takePendingClose()!!).getString("veraTarget"))
+        start("p2")
+        PlaybackBus.closed(1, 2, ended = false, error = null, playbackId = "p2")
+        assertFalse(JSONObject(PlaybackBus.takePendingClose()!!).has("veraTarget"))
+    }
+
     @Test
     fun deferredLaunchRetainsItsCloseWhileBackgroundedAndOtherControlsExpire() {
         start("p1")

@@ -220,8 +220,10 @@
         <activity
             android:name=".CastControls"
             android:exported="false"
-            android:launchMode="singleTask"
-            android:theme="@style/Theme.AppCompat.NoActionBar" />
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
 
         <!-- How installing an update went (Updates.install) and post-update relaunch/confirmation -->
         <receiver
@@ -243,7 +245,7 @@
         </service>
 
         <service
-            android:name=".CastRelayService"
+            android:name=".CastService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
     </application>

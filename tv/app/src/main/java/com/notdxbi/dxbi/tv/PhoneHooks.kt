@@ -5,6 +5,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import org.json.JSONArray
+import org.json.JSONObject
 
 // Where dx.bi for phones (the `mobile` flavor) joins dx.bi TV's code. Each flavor has its own `Phone`
 // object: dx.bi TV's (src/tv) does nothing, so dx.bi TV runs as it always has, unless BuildConfig.NATIVE_TV gives it
@@ -77,6 +79,21 @@ internal fun veraUpNextCardWindowMs(durationMs: Long, cardMs: Long, countdownMs:
     return (winSec * 1000.0).toLong()
 }
 
+/**
+ * Vera: the [stream] the page handed over, as its player has it by now, so that another player can go on with it: with the
+ * subtitles that addons brought meanwhile, the next episode (null: none) and the times to skip.
+ */
+internal fun veraStreamNow(stream: JSONObject, subtitles: List<LateSubtitle>, next: JSONObject?, skips: List<Segment>): JSONObject {
+    val now = JSONObject(stream.toString())
+    val all = now.optJSONArray("subtitles") ?: JSONArray().also { now.put("subtitles", it) }
+    val have = (0 until all.length()).mapNotNullTo(HashSet()) { all.optJSONObject(it)?.optString("url") }
+    for (s in subtitles) if (have.add(s.url)) all.put(JSONObject().put("url", s.url).put("lang", s.lang).put("label", s.label).put("source", s.source))
+    if (next == null) now.remove("next") else now.put("next", next)
+    return now.put("skips", JSONArray().apply {
+        for (s in skips) put(JSONObject().put("type", s.type).put("start", s.start).put("end", if (s.end < 0) JSONObject.NULL else s.end))
+    })
+}
+
 data class LateSubtitle(
     val url: String,
     val lang: String,
@@ -104,6 +121,8 @@ interface PlayerHost {
     fun activeResolvedHint(uri: String): String? = null
     fun consumeResolvedHint(uri: String): String? = null
     fun activeExternalSubtitle(): SelectedSubtitle? = null
+    /** [stream] with all that came after the player opened: the TV goes on with that (Cast.takeOver) */
+    fun streamNow(stream: JSONObject): JSONObject = stream
     fun attachLateSubtitlesAndSelect(lang: String?, label: String?, url: String?, all: List<LateSubtitle> = emptyList()) {}
     fun userSubtitleAction() {}
 }

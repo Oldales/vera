@@ -55,7 +55,7 @@
     // time once it plays (the phone's title page says so itself, phone.play)
     veraTvPlaying: (videoId, link, playback) => veraTvList?.playing(videoId, link, playback),
     // Vera (REV 124): Vera's next-episode pick for the TV's player as for the phone's (veraNextApp)
-    veraNextTick: (timeMs, durationMs, playbackId, creditsAtSec, nextCardSec) => veraNextApp.tick(timeMs, durationMs, playbackId, creditsAtSec, nextCardSec),
+    veraNextTick: (timeMs, durationMs, playbackId, creditsAtSec, nextCardSec, opts) => veraNextApp.tick(timeMs, durationMs, playbackId, creditsAtSec, nextCardSec, opts),
     veraNextPeek: (playbackId, opts) => veraNextApp.peek(playbackId, opts),
     veraNextPeekAsync: (timeoutMs, opts) => veraNextApp.peekAsync(timeoutMs, opts),
     veraNextCommit: (r) => veraNextApp.commit(r),
@@ -92,11 +92,16 @@
       veraTv2Back: () => (typeof VERA_TV2 !== "undefined" && VERA_TV2 && typeof VERA_TV2.handleBack === "function" ? VERA_TV2.handleBack() : false),
       veraTv2HasModal: () => (typeof VERA_TV2 !== "undefined" && VERA_TV2 && typeof VERA_TV2.hasModal === "function" ? VERA_TV2.hasModal() : false),
     } : {}),
-    veraQuickPlayNext: async (videoId, expectedHash, { current: stillWanted, replaceWith } = {}) => {
+    veraQuickPlayNext: async (videoId, expectedHash, { current: stillWanted, replaceWith, target } = {}) => {
+      const castOnly = target === "Cast";
+      const castOk = (x) => (typeof isCastableStream === "function" ? isCastableStream(x) : false);
       // Android phone WebView also includes `dxbi-tv` in UA; scope strict videoId guard to TV only
       const isTvOnly = IN_TV && (typeof window === "undefined" || !window.__dxbiEngine) && (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv");
       if ((isTvOnly || replaceWith) && (!videoId || quickPlay.veraSparesVideoId !== videoId)) return "";
       if (isTvOnly && expectedHash && location.hash !== expectedHash) return "";
+      if (castOnly && quickPlay.spares.length) {
+        quickPlay.spares = quickPlay.spares.filter(castOk);
+      }
       if (typeof veraLink !== "undefined" && quickPlay.spares.length) {
         // (those spares only: another Play meanwhile replaces them, and then this one is over)
         const list = quickPlay.spares;
@@ -153,6 +158,8 @@
           current: pick === now,
           res: pick.d.res || 0,
           mbps: pick.d.rate > 0 ? Math.round(pick.d.rate * 10) / 10 : 0,
+          // (any stream of that quality: veraQualityLink finds the TV that one)
+          castable: typeof isCastableStream === "function" && usable.some((x) => x.d.res === r && isCastableStream(x)),
         };
       }).filter(Boolean);
     },
@@ -258,11 +265,14 @@
       try { return veraAdultStored(veraAdultTitleClass(meta), veraStreamAdultMarked(stream, meta, { videoId })); }
       catch (_) { return "legacy"; }
     },
+    veraIsCastableStream: (entry) => (typeof isCastableStream === "function" ? isCastableStream(entry) : false),
     // Vera: the stream Quality picked, its link checked as Play's pick is (veraLink): it, else the next of
     // the same quality this device can play whose link answers with the file; null when every one was
     // checked and none answers; as picked when it isn't known here or the check can't run.
     // (REV 132) exact: that stream alone (an automatic retry already has its own order), and not kept as chosen
-    veraQualityLink: async (link, { exact = false, resumedPlaybackId, current } = {}) => {
+    veraQualityLink: async (link, { exact = false, resumedPlaybackId, current, target } = {}) => {
+      const castOnly = target === "Cast";
+      const castOk = (x) => (typeof isCastableStream === "function" ? isCastableStream(x) : false);
       const ps = phoneStreams;
       const hash = (l) => (String(l).startsWith("#") ? String(l) : `#${l}`);
       const key = (l) => String(l || "").split("?")[0];
@@ -270,18 +280,28 @@
       // name the title is never an automatic retry nor a same-quality stand-in)
       const veraMeta = ps ? veraReadyMeta(ps.state) : null;
       const item = ps ? ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(link)) : null;
-      if (!item) return (await veraPlayerLinkVerdict(link, { meta: veraMeta })).verdict === "allow" ? link : null;
+      if (!item) {
+        const checked = await veraPlayerLinkVerdict(link, { meta: veraMeta });
+        if (checked.verdict !== "allow") return null;
+        return !castOnly || castOk(checked.st) ? link : null;
+      }
       const videoId = ps.state?.selected?.streamPath?.id;
       if (veraItemAdultVerdict(item, veraMeta, { videoId }) !== "allow") return null;
-      const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => veraPick.playable(d) : null;
+      if (castOnly && exact && !castOk(item)) return null;
+      const forTarget = (fn) => (castOnly && typeof veraPick !== "undefined" && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
+      const veraPlayable = typeof veraPick !== "undefined" && typeof veraPick.playable === "function" ? (d) => forTarget(() => veraPick.playable(d)) : null;
+      // (which copies name the title is asked of all of them, also those a TV can't play)
       const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"), veraPlayable);
       if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return null;
-      if (typeof veraLink === "undefined") return link;
-      const samePool = veraNamed.filter((x) => x !== item && x.d.res === item.d.res && veraPick.playable(x.d) && !(x.d && x.d.offTitle));
-      const same = typeof veraPick !== "undefined" && typeof veraPick.order === "function"
-        ? veraPick.order(samePool, ps.options)
-        : samePool.sort((a, b) => veraPick.rank(b.d) - veraPick.rank(a.d));
-      const good = await veraStreamPicker.probeFirst(exact ? [item] : [item, ...same], { budgetMs: 8000 });
+      if (typeof veraLink === "undefined") return castOnly && !castOk(item) ? null : link;
+      const samePool = veraNamed.filter((x) => x !== item && x.d.res === item.d.res && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
+      const orderOpts = castOnly ? { ...ps.options, torrents: false } : ps.options;
+      const same = forTarget(() => (typeof veraPick !== "undefined" && typeof veraPick.order === "function"
+        ? veraPick.order(samePool, orderOpts)
+        : samePool.sort((a, b) => veraPick.rank(b.d) - veraPick.rank(a.d))));
+      const candidates = exact ? [item] : [...(castOnly && !castOk(item) ? [] : [item]), ...same];
+      if (!candidates.length) return null;
+      const good = await veraStreamPicker.probeFirst(candidates, { budgetMs: 8000 });
       if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
       return good ? hash(good.st.deepLinks.player) : null;
     },

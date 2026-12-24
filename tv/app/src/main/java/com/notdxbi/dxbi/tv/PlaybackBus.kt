@@ -32,6 +32,8 @@ object PlaybackBus {
         fun onPartyLeave()
         fun onCancelNext(nextToken: Int) {}
         fun onPlayerShown(playbackId: String) {}
+        fun onMoved(playbackId: String, veraTarget: String) {}
+        fun onPickedUp() {}
         fun onTransitionAwake(awake: Boolean) {}
         fun onFallbackLaunch(json: String) {}
         fun onFallbackCancelled(token: Int) {}
@@ -42,6 +44,16 @@ object PlaybackBus {
     /** The open player, for what the page's watch party asks of it */
     @Volatile
     var player: PlayerActivity? = null
+
+    /** Vera: what plays on a TV, or is on its way there (a phone's Cast.kt): the page's messages for it go there */
+    interface ControlSink {
+        /** Main thread */
+        fun matches(playbackId: String): Boolean
+        fun control(json: String)
+    }
+
+    @Volatile
+    var cast: ControlSink? = null
 
     @Volatile
     var listener: Listener? = null
@@ -197,7 +209,7 @@ object PlaybackBus {
     fun ownsPlayback(playbackId: String): Boolean =
         activePlayback != null && playbackId == activePlaybackId()
 
-    fun closed(positionMs: Long, durationMs: Long, ended: Boolean, error: String?, next: Boolean = false, playbackId: String? = null, veraFailed: String? = null, veraRendered: Boolean = false, veraLogCode: Int? = null, creditsAt: Double = 0.0, nextToken: Int = 0, veraAtZero: Boolean = false): Boolean {
+    fun closed(positionMs: Long, durationMs: Long, ended: Boolean, error: String?, next: Boolean = false, playbackId: String? = null, veraFailed: String? = null, veraRendered: Boolean = false, veraLogCode: Int? = null, creditsAt: Double = 0.0, nextToken: Int = 0, veraAtZero: Boolean = false, veraTarget: String? = null): Boolean {
         if (activePlayback == null) return false
         val stream = try { JSONObject(activePlayback ?: "{}") } catch (_: Exception) { JSONObject() }
         if (playbackId != null && playbackId != stream.optString("playbackId")) return false
@@ -237,6 +249,8 @@ object PlaybackBus {
             .apply { if (nextToken > 0) put("nextToken", nextToken) }
             // (Vera, REV 140: the player was really at 0:00, played and brought back there, not a close before the start)
             .apply { if (veraAtZero) put("veraAtZero", true) }
+            // (Vera: "Cast" when it played on a TV last: what comes after it plays there too)
+            .apply { if (veraTarget != null) put("veraTarget", veraTarget) }
             .toString()
         activePlayback = null
         veraSwitch = null
@@ -248,6 +262,27 @@ object PlaybackBus {
         coordinator.cancelMainLaunchTimeout(closedPid.ifEmpty { null })
         listener?.onClosed()
         return true
+    }
+
+    /**
+     * Vera: what plays goes on somewhere else: on a TV ("Cast"), or in the phone's player again (null). The page looks for the
+     * next episode among what can play there, and a page that restarts picks it up as playing there.
+     */
+    fun moved(playbackId: String, veraTarget: String?) {
+        if (!ownsPlayback(playbackId)) return
+        val stream = JSONObject(activePlayback ?: return)
+        if (veraTarget == null) stream.remove("veraTarget") else stream.put("veraTarget", veraTarget)
+        activePlayback = stream.toString()
+        listener?.onMoved(playbackId, veraTarget.orEmpty())
+    }
+
+    /**
+     * Vera: a playback from before Vera was closed goes on, or its end is told now ([closed]). The page doesn't know it any
+     * more: it takes it from here, as it does when it restarts while a video plays.
+     */
+    fun pickUp(json: String) {
+        started(json)
+        listener?.onPickedUp()
     }
 
     // -----------------------------------------------------------------------------------------
@@ -355,12 +390,16 @@ object PlaybackBus {
         val parsed = try { JSONObject(json) } catch (_: Exception) { null }
         val cmd = parsed?.optString("cmd").orEmpty()
         val pid = parsed?.optString("playbackId").orEmpty()
+        // (while the phone's player hands its video over, both have it)
+        val toCast = cast?.takeIf { pid.isNotEmpty() && it.matches(pid) }
+        toCast?.control(json)
         val target = player
         if (target != null && !target.isClosing &&
             (if (cmd == "close" && pid.isNotEmpty()) target.playbackIdForBus() == pid else target.matchesPlaybackId(pid))) {
             target.runOnUiThread { target.control(json) }
             return
         }
+        if (toCast != null) return
         val queueClose = cmd == "close" && pid.isNotEmpty() && pid == activePlaybackId() &&
             (target == null || target.isClosing || target.playbackIdForBus() != pid)
         if (!queueClose && cmd !in setOf("skips", "subtitles", "party", "next")) return
@@ -415,6 +454,7 @@ object PlaybackBus {
     internal fun reset() {
         synchronized(this) {
             player = null
+            cast = null
             listener = null
             activePlayback = null
             pendingClose = null

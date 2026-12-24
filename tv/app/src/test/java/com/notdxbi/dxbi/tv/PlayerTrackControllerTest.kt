@@ -13,6 +13,7 @@ import com.notdxbi.dxbi.tv.playback.PlayerTrackController
 import com.notdxbi.dxbi.tv.playback.SavedSubtitles
 import com.notdxbi.dxbi.tv.playback.SpokenAudio
 import com.notdxbi.dxbi.tv.playback.SubtitleChoice
+import com.notdxbi.dxbi.tv.playback.SubtitleFromTv
 import com.notdxbi.dxbi.tv.playback.TrackClock
 import com.notdxbi.dxbi.tv.playback.TrackPlayerPort
 import com.notdxbi.dxbi.tv.playback.TrackPrefs
@@ -191,6 +192,7 @@ class PlayerTrackControllerTest {
         subtitlesStartOff: Boolean = false,
         subtitlesForeign: Boolean = false,
         originalLanguage: String = "",
+        fromTv: SubtitleFromTv? = null,
     ) = PlayerTrackController(
         player = player,
         prefs = prefs,
@@ -203,11 +205,30 @@ class PlayerTrackControllerTest {
         subtitlesStartOff = subtitlesStartOff,
         subtitlesForeign = subtitlesForeign,
         originalLanguage = originalLanguage,
+        fromTv = fromTv,
         defaultLanguageProvider = { defaultLanguage },
     )
 
     private fun lateChoiceAttached(late: LateSubtitle, index: Int, isSelected: Boolean) =
         attachedSub(index, late.lang, late.label, id = "$index:${VeraSubtitles.lateId(late)}", source = VeraSubtitles.lateSource(late.source), isSelected = isSelected)
+
+    // -----------------------------------------------------------------------------------------------
+    // A video that comes back from the TV
+
+    /** The very subtitle the TV showed, not another that fits as well, and off when it showed none */
+    @Test
+    fun backFromTheTvSubtitlesAreAsTheyWereThere() {
+        val first = attachedSub(0, "en", "English", id = "1:addon:0", source = VeraSubtitles.FROM_ADDON, isSelected = true)
+        val second = attachedSub(1, "en", "English", id = "2:addon:1", source = VeraSubtitles.FROM_ADDON)
+        fun played(fromTv: SubtitleFromTv?) = FakePlayer(TrackSnapshot(emptyList(), listOf(first, second), subtitlesOn = true)).also {
+            controller(it, FakePrefs(subtitles = "on:en|addon"), subtitleLanguage = "eng", fromTv = fromTv).onTracksChanged()
+        }
+        assertEquals(emptyList<SubtitleChoice>(), played(null).selectedSubtitles)
+        assertEquals(listOf(second), played(SubtitleFromTv("addon:1")).selectedSubtitles)
+        assertEquals(1, played(SubtitleFromTv(null)).disableSubtitlesCount)
+        val gone = played(SubtitleFromTv("addon:7"))
+        assertEquals("as without the TV", listOf(0, 0), listOf(gone.selectedSubtitles.size, gone.disableSubtitlesCount))
+    }
 
     // -----------------------------------------------------------------------------------------------
     // Audio restoration & commentary avoidance

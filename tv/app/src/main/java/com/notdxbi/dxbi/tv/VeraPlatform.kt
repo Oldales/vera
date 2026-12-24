@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv
 
 import android.content.Context
+import com.notdxbi.dxbi.tv.phone.StreamOption
 import org.json.JSONObject
 
 /** Where a stream the page hands over goes. The screens set this on their own request; the page passes the name on. */
@@ -14,6 +15,18 @@ enum class PlayTarget { Player, External, Cast, Download }
 internal interface VeraPlatform {
     /** A Chromecast is connected, so Play goes there */
     fun castConnected(context: Context): Boolean
+
+    /** Why a TV can't play this stream; null when it can. Asked before anything makes room for it. */
+    fun castRefusal(stream: StreamOption): String?
+
+    /** A TV plays something this phone sent, or is about to: that's the page's playback then. Main thread, as [saveCast]. */
+    fun casting(): Boolean
+
+    /** The page writes where the TV is, while what the TV plays is still the page's own playback */
+    fun saveCast()
+
+    /** The page is another profile's now: what a TV plays for the last one stops. On any thread. */
+    fun viewerSwitched()
 
     /** Downloads the stream in [json] */
     fun addDownload(context: Context, json: String)

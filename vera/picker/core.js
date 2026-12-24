@@ -198,7 +198,7 @@ export function veraDesiredLangs(profile, meta, opts = null) {
     const country = String(meta.country || (typeof veraCachedCountry === "function" && veraCachedCountry(meta.type, meta.id)) || "").toLowerCase();
     const genres = Array.isArray(meta.genres) ? meta.genres.map((g) => String(g).toLowerCase()) : [];
     const id = String(meta.id || "");
-    if (id.startsWith("kitsu:") || id.startsWith("mal:") || genres.includes("anime") || (/\bjapan\b/.test(country) && genres.includes("animation"))) add("jpn");
+    if (id.startsWith("kitsu:") || id.startsWith("mal:") || genres.includes("anime") || (/\bjapan\b/.test(country) && genres.includes("animation")) || /^\W*japan\b/.test(country)) add("jpn");
     else if (/\bkorea\b/.test(country)) add("kor");
     if (meta.language) for (const part of String(meta.language).split(/[,/]+/)) add(part);
   }

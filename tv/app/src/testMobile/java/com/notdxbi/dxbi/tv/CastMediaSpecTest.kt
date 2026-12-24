@@ -9,6 +9,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.notdxbi.dxbi.tv.phone.StreamOption
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 
 class CastMediaSpecTest {
@@ -244,5 +245,58 @@ class CastMediaSpecTest {
             .put("headers", JSONObject())
         assertFalse(CastMediaSpec.hasCustomHeaders(emptyHeaders))
         assertNull(CastMediaSpec.refusalReason(emptyHeaders))
+    }
+
+    /** Asked with what the list of streams knows, before the cast there is makes room (refusedPlayLeavesTheCast) */
+    @Test
+    fun aStreamTheTvCantPlayIsRefusedFromTheList() {
+        fun refusal(o: JSONObject) = DevicePlatform.castRefusal(StreamOption.from(0, o))
+        assertNull(refusal(JSONObject().put("castable", true)))
+        assertNull("a page that doesn't say", refusal(JSONObject()))
+        assertEquals(CastMediaSpec.REFUSE_TORRENT, refusal(JSONObject().put("torrent", true).put("castable", false)))
+        assertNotNull(refusal(JSONObject().put("castable", false)))
+    }
+
+    /** With the phone in between any kind of subtitle will do; without it only WebVTT the TV can open itself */
+    @Test
+    fun theSubtitleACastStartsWith() {
+        val stream = JSONObject().put("url", "https://cdn.example/movie.mp4").put(
+            "subtitles",
+            JSONArray()
+                .put(JSONObject().put("url", "content://phone/file.srt").put("lang", "eng").put("start", true))
+                .put(JSONObject().put("url", "http://127.0.0.1:11470/en.srt").put("lang", "eng").put("start", true))
+                .put(JSONObject().put("url", "https://subs.example/en.vtt").put("lang", "eng").put("start", true)),
+        )
+        fun start(any: Boolean, saved: String? = null) =
+            CastMediaSpec.startingSubtitle(stream, saved = saved, any = any)
+        assertEquals("http://127.0.0.1:11470/en.srt", start(any = true))
+        assertEquals("https://subs.example/en.vtt", start(any = false))
+        assertNull("turned off for this title", start(any = true, saved = "off"))
+    }
+
+    /** A slow addon's subtitles never carry the page's "start" */
+    @Test
+    fun aSubtitleThatCameLateStartsInTheLanguagesOfTheSettings() {
+        fun late(vararg languages: String) = org.json.JSONArray(languages.map { JSONObject().put("url", "https://subs.example/$it.srt").put("lang", it).put("start", false) })
+        val always = JSONObject().put("subtitleLanguage", "eng").put("subtitleLanguage2", "fre")
+        fun start(stream: JSONObject, vararg languages: String) = CastMediaSpec.startingSubtitle(stream.put("subtitles", late(*languages)), saved = null, any = true)
+        assertEquals("https://subs.example/eng.srt", start(always, "ger", "fre", "eng"))
+        assertEquals("https://subs.example/fre.srt", start(always, "ger", "fre"))
+        assertNull(start(always, "ger"))
+        assertNull("they don't start", start(JSONObject().put("subtitleMenuLanguage", "eng"), "eng"))
+    }
+
+    @Test
+    fun aSubtitleIsWantedByWhatWasSavedAndElseByTheSettings() {
+        val always = JSONObject().put("subtitleLanguage", "eng")
+        val foreign = JSONObject().put("subtitlesForeign", true).put("subtitleMenuLanguage", "eng")
+        assertTrue(CastMediaSpec.wantsSubtitle(always, null))
+        assertFalse(CastMediaSpec.wantsSubtitle(always, "off"))
+        assertFalse(CastMediaSpec.wantsSubtitle(JSONObject(), null))
+        assertTrue(CastMediaSpec.wantsSubtitle(JSONObject(), "on:eng|addon"))
+        assertFalse("on, in no language: none would start", CastMediaSpec.wantsSubtitle(JSONObject(), "on:|addon"))
+        assertTrue(CastMediaSpec.wantsSubtitle(JSONObject().put("subtitlesStartOff", true), "on:|addon"))
+        assertTrue(CastMediaSpec.wantsSubtitle(foreign.put("originalLanguage", "ko"), null))
+        assertFalse(CastMediaSpec.wantsSubtitle(foreign.put("originalLanguage", "en"), null))
     }
 }

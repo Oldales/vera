@@ -230,7 +230,7 @@ test("an offline replay's close goes to its own playback only", { skip }, () => 
     assert.match(v, /val id = handed\.optString\("playbackId"\)/);
     assert.match(v, /val replayId = handed\.optString\("veraSavedReplay"\)\.takeIf \{ it\.isNotEmpty\(\) \} \?: return false/);
     assert.match(v, /replaying\?\.takeIf \{ it\.id == replayId \}/);
-    assert.match(v, /!quiet\(s\) \|\| id\.isEmpty\(\)[\s\S]*?reject\(id\)\s+return true[\s\S]*?PlaybackBus\.started\(json\)/);
+    assert.match(v, /!replayMayRun\(s\) \|\| id\.isEmpty\(\)[\s\S]*?reject\(id\)\s+return true[\s\S]*?PlaybackBus\.started\(json\)/);
     assert.equal(v.match(/PlaybackBus\.closed\([\s\S]*?playbackId = id,/g)?.length, 1);
     const bus = read("main/java/com/notdxbi/dxbi/tv/PlaybackBus.kt");
     assert.match(bus, /if \(playbackId != null && playbackId != stream\.optString\("playbackId"\)\) return/);

@@ -21,6 +21,12 @@ internal fun List<StreamOption>.sortedAs(sort: StreamSort, quality: String?, pro
     }
 }
 
+/** With a TV connected: [first] on top, and no other filter than the one that list offers */
+internal fun List<StreamOption>.forTv(sort: StreamSort, quality: String?, first: StreamOption?): List<StreamOption> {
+    val sorted = sortedAs(sort, quality, provider = null, instantOnly = false)
+    return if (first == null || first !in sorted) sorted else listOf(first) + (sorted - first)
+}
+
 /** What there is to filter by, best quality first */
 internal fun List<StreamOption>.qualities(): List<String> = map { it.quality }.distinct().sortedByDescending { q -> first { it.quality == q }.res }
 internal fun List<StreamOption>.providers(): List<String> = map { it.provider }.filter { it.isNotBlank() }.distinct()

@@ -140,7 +140,7 @@ test("the phone: the player says it failed, the page notes it, the hand-over goe
   assert.match(t, /const veraLabel = closing\.veraTraitLabel \|\| closing\.veraRelease;\n\s+if \(isDecoderFailure\(veraFailed, error, veraResumed\)\) api\.streams\.playNote\(veraLabel, true\);\n\s+else if \(!error && \(closing\.veraPlayedMs \|\| 0\) >= 120000\) api\.streams\.playNote\(veraLabel, false\);/);
   assert.match(t, /veraTraitLabel: \[stream\.name, stream\.description \|\| stream\.title\]\.filter\(Boolean\)\.join\("\\n"\),/);
   assert.match(t, /function isDecoderFailure\(code, err, resumed\) \{\n\s+const kind = String\(code \|\| ""\)\.toUpperCase\(\);\n\s+if \(kind\) return \/\^ERROR_CODE_\(\?:DECOD\|AUDIO_TRACK\)\/\.test\(kind\);/);
-  assert.match(t, /closeHandoff\(c\.timeMs[^\n]+c\.playbackId, c\.veraFailed, c\.veraRendered, c\.veraLogCode, c\.nextToken \|\| 0\)/);
+  assert.match(t, /closeHandoff\(c\.timeMs[^\n]+c\.playbackId, c\.veraFailed, c\.veraRendered, c\.veraLogCode, c\.nextToken \|\| 0, c\.veraTarget\)/);
   const bus = read("main/java/com/notdxbi/dxbi/tv/PlaybackBus.kt");
   assert.match(bus, /\.put\("veraFailed", veraFailed \?: JSONObject\.NULL\)/);
   assert.match(bus, /\.put\("veraTried", stream\.optJSONArray\("veraTried"\)\)/);

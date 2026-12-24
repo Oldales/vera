@@ -319,7 +319,7 @@ describe("REV 143: logging Adapt to connection speed and Target resolution", () 
     const waiting = readFileSync(join(repoRoot, "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/detail/VeraDetailPlayback.kt"), "utf8");
     assert.match(waiting, /onPlay\(pick, waitingFromStart, c\.early && !c\.sameAsLastTime && !veraLate\)/);
     assert.match(detail, /\{ option, fromStart, early -> play\(option, fromStart = fromStart, veraEarly = early\) \}/);
-    assert.match(detail, /veraEarly = veraEarly && !veraManual\)/);
+    assert.match(detail, /veraEarly = veraEarly && !veraManual, onPhone = tvConnected && !onTv, /);
     const stremio = readFileSync(join(repoRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), "utf8");
     assert.match(stremio, /dx\("phone\.play", option\.index, veraManual, option\.veraWant\(\), veraToken, veraEarly,/);
     assert.match(stremio, /\.apply \{ if \(veraAnswer > 0\) put\("answer", veraAnswer\) \}/);

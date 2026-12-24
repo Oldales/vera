@@ -33,6 +33,7 @@ import org.json.JSONObject
 import java.io.File
 import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 import com.notdxbi.dxbi.tv.playback.FallbackCoverPort
 import com.notdxbi.dxbi.tv.playback.NoOpFallbackCoverPort
 import com.notdxbi.dxbi.tv.playback.VeraNetSpeed
@@ -387,6 +388,10 @@ object Phone {
         if (target == PlayTarget.Cast.name || target == PlayTarget.External.name) {
             PlaybackBus.player?.veraHandOver(stream.optBoolean("torrent"))
         }
+        // (one playback at a time: what the TV plays makes room, but not for one the TV can't play, and not for a download,
+        // which plays nothing)
+        val refused = target == PlayTarget.Cast.name && CastMediaSpec.refusalReason(stream) != null
+        if (target != PlayTarget.Download.name && !refused) Cast.makeRoom(stream.optString("playbackId"), stream.optInt("nextToken"))
     }
 
     internal enum class PlayDecision { BuiltIn, External, Cast, Download, BlockedDownload }

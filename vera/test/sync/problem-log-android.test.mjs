@@ -108,7 +108,7 @@ describe("Android problem log", { skip: !root && "VERA_ANDROID_BUILD not set" },
     assert.match(main("PlayerActivity.kt"), /override fun onRenderedFirstFrame\(\) \{[\s\S]*?if \(!veraRendered && stream\.optBoolean\("veraLogRetry"\)\) VeraCrashLog\.record\(this@PlayerActivity, "player", "played", null, null,[\s\S]*?stream\.optString\("veraLogAttempt"\)\.ifEmpty \{ null \},\n\s+title = stream\.optString\("veraLogTitle"\)\.ifEmpty \{ null \}, startedUnder = stream\.optString\("veraLogAccount"\)\)\n\s+veraRendered = true/);
     assert.match(main("PlayerActivity.kt"), /PlaybackBus\.closed\(position, duration, ended, error, next, veraPlaybackId, veraFailed, veraRendered, veraLogCode, creditsAt, nextToken, atZero\)/);
     assert.match(main("PlaybackBus.kt"), /\.put\("veraRendered", veraRendered\)/);
-    assert.match(page(), /c\.veraFailed, c\.veraRendered, c\.veraLogCode, c\.nextToken \|\| 0\)/);
+    assert.match(page(), /c\.veraFailed, c\.veraRendered, c\.veraLogCode, c\.nextToken \|\| 0, c\.veraTarget\)/);
     assert.match(page(), /api\.diagnostics\.logAdd\("player", "trying", \{/);
     const hook = page().match(/  function veraLogPlayerClose\(closing, rendered, failed, code\) \{[\s\S]*?\n  \}/)?.[0];
     assert.ok(hook);

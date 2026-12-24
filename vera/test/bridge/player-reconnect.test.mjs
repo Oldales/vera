@@ -165,7 +165,7 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
     assert.match(tvPhone, /override fun subtitleId\(source: String, index: Int\): String = "\$source:\$index"/);
     const phone = read("mobile/java/com/notdxbi/dxbi/tv/PhonePlayer.kt");
     assert.match(phone, /VeraPlayback\(host, stream, saved = veraSavedId != null\)/);
-    assert.match(phone, /this\.exo = exo\n[\s\S]{0,300}veraSkipGaps\.start\(\)\n\s+veraPlayback\.started\(exo\)/);
+    assert.match(phone, /this\.exo = exo\n[\s\S]{0,300}veraSkipTimes\.start\(\)\n\s+veraPlayback\.started\(exo\)/);
     assert.match(phone, /override fun release\(\) \{\n\s+veraPlayback\.release\(\)/);
     assert.match(phone, /veraPlayback\.dataSource\(online\)/);
     const mainPlayback = read("main/java/com/notdxbi/dxbi/tv/playback/VeraPlayback.kt");

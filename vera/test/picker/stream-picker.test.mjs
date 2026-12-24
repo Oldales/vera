@@ -122,6 +122,12 @@ describe("vera/picker/core.js: PickerSpec.lean invariants and selection modes", 
     assert.equal(veraClipOf(true, true, 2160, 22000, 170, 173 * 60), false);
     assert.equal(veraExtra("WEBRip 1080p", 4e9, "WEB", 1080, { filename: "Show.S01E01.AMZN.WEB-DL-NTb.mkv", runtimeSec: 3600 }).webRip, false);
     assert.deepEqual(veraDesiredLangs({ audioLanguage: "spa" }, { id: "kitsu:1", genres: ["Anime"] }, { originalAudio: true }), ["Spanish", "Japanese"]);
+    // (a film from Japan needn't be animated; one that Japan only had a part in is in its own first country's language)
+    const from = (country, originalAudio = true) => veraDesiredLangs({ audioLanguage: "eng" }, { id: "tt1", genres: ["Drama"], country }, { originalAudio });
+    assert.deepEqual(from("Japan"), ["English", "Japanese"]);
+    assert.deepEqual(from("United States, Japan"), ["English"]);
+    assert.deepEqual(from("Japan", false), ["English"]);
+    assert.deepEqual(from("South Korea"), ["English", "Korean"]);
     assert.deepEqual(veraTraitsOf("2160p HEVC 10bit DV Atmos"), ["hevc", "10bit", "dv", "atmos", "2160p"]);
   });
 

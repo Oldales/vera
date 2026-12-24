@@ -266,6 +266,14 @@ class MainActivity : AppCompatActivity() {
                 js("window.__dxbiTv?.playerShown?.(${JSONObject.quote(playbackId)})")
             }
 
+            override fun onMoved(playbackId: String, veraTarget: String) {
+                js("window.__dxbiTv?.playbackMoved?.(${JSONObject.quote(playbackId)}, ${JSONObject.quote(veraTarget)})")
+            }
+
+            override fun onPickedUp() {
+                js("window.__dxbiTv?.restoreCastPlayback?.()")
+            }
+
             override fun onTransitionAwake(awake: Boolean) {
                 runOnUiThread {
                     if (ownsPlaybackPage()) setTransitionAwake(PlaybackBus.isTransitionAwake())

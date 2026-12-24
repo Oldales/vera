@@ -758,14 +758,15 @@ export function createEngineRpc({
         throw err;
       }
     },
-    play({ link, fromStart, nextToken, target, viewer, savedReplay }) {
+    // (veraCastAuto: Vera picked the stream for the TV, so the viewer isn't asked for the subtitles either)
+    play({ link, fromStart, nextToken, target, viewer, savedReplay, veraCastAuto }) {
       if (!/^#\/player\//.test(link || "")) throw new Error("not a player link");
       if (viewer != null && viewer !== window.__dxbi?.veraViewer?.()) return false;
       if (window.__dxbiTv.playCalledOff(nextToken)) return false;
       if (savedReplay && !window.__dxbiTv.canReplaySaved()) return false;
       link = window.__dxbiTv.playHash(link);
       ++veraPlaybackRequest;
-      window.__dxbiTv.playRoute(link, nextToken, target, savedReplay, { fromStart: !!fromStart, resume: null });
+      window.__dxbiTv.playRoute(link, nextToken, target, savedReplay, { fromStart: !!fromStart, resume: null, ...(target === "Cast" && veraCastAuto === true ? { veraCastAuto: true } : {}) });
       return true;
     },
     async veraResume({ link, type, id, nextToken, viewer = window.__dxbi?.veraViewer?.(), videoId }) {

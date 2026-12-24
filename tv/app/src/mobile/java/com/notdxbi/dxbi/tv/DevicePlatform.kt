@@ -1,13 +1,27 @@
 package com.notdxbi.dxbi.tv
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import com.notdxbi.dxbi.tv.phone.StreamOption
 import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraAppIcon
+import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 import org.json.JSONObject
 
 /** The phone's and tablet's [VeraPlatform] */
 internal object DevicePlatform : VeraPlatform {
     override fun castConnected(context: Context) = Cast.connected(context)
+
+    override fun castRefusal(stream: StreamOption) = when {
+        stream.torrent -> CastMediaSpec.REFUSE_TORRENT
+        !stream.castable -> "The TV can't play this stream. Play it on your phone or pick another one."
+        else -> null
+    }
+
+    override fun casting() = Cast.busy
+    override fun saveCast() = Cast.save()
+    override fun viewerSwitched() { Handler(Looper.getMainLooper()).post { Cast.viewerSwitched() } }
 
     override fun addDownload(context: Context, json: String) {
         Downloads.add(context, json)
@@ -26,5 +40,8 @@ internal object DevicePlatform : VeraPlatform {
 
     override fun appIcon(context: Context) = VeraAppIcon.currentId(context)
 
-    override fun signedOut(context: Context) = VeraSaved.onSignOut(context)
+    override fun signedOut(context: Context) {
+        VeraSaved.onSignOut(context)
+        Handler(Looper.getMainLooper()).post { Cast.forget(context) }
+    }
 }

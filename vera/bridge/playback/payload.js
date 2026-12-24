@@ -180,6 +180,7 @@ export function createPayloadHelper({
       playbackId: Date.now().toString(36) + ":" + Math.random().toString(36).slice(2),
       nextToken: pending.nextToken || 0,
       ...(pending.target ? { veraTarget: pending.target } : {}),
+      ...(pending.veraCastAuto === true ? { veraCastAuto: true } : {}),
       // (REV 229: what its sound says it is, veraSoundOf: a cast device can't play every kind)
       veraSound: typeof api.streams.soundOfLabel === "function"
         ? api.streams.soundOfLabel([stream.name, stream.description || stream.title, stream.behaviorHints?.filename].filter(Boolean).join("\n")) : "",

@@ -28,6 +28,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -88,6 +89,11 @@ import com.notdxbi.dxbi.tv.phone.ui.DxTheme
 import com.notdxbi.dxbi.tv.phone.ui.HomeScreen
 import com.notdxbi.dxbi.tv.phone.ui.LibraryScreen
 import com.notdxbi.dxbi.tv.phone.ui.LocalBarSpace
+import com.notdxbi.dxbi.tv.phone.ui.cast.CastBarPlace
+import com.notdxbi.dxbi.tv.phone.ui.cast.CastLayer
+import com.notdxbi.dxbi.tv.phone.ui.cast.CastScreens
+import com.notdxbi.dxbi.tv.phone.ui.cast.castBarRoom
+import com.notdxbi.dxbi.tv.phone.ui.cast.rememberCastBarShown
 import com.notdxbi.dxbi.tv.phone.ui.Logo
 import com.notdxbi.dxbi.tv.phone.ui.ProfileScreen
 import com.notdxbi.dxbi.tv.phone.ui.SearchScreen
@@ -157,6 +163,8 @@ fun PhoneApp(engine: Engine) {
     com.notdxbi.dxbi.tv.phone.ui.settings.VeraShareParts.OnResume { stremio.veraShareOpened() }
     // Vera: tell the current page what played on its own (stop when its screen is gone)
     LaunchedEffect(stremio) { com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.runReplays(context, stremio) }
+    // Vera: and what a TV plays since before Vera was closed goes on
+    LaunchedEffect(stremio) { com.notdxbi.dxbi.tv.Cast.pickUps(context, stremio) }
     DxTheme {
         val account by stremio.account.collectAsState()
         val ready by stremio.ready.collectAsState()
@@ -165,8 +173,10 @@ fun PhoneApp(engine: Engine) {
         // no internet: the downloads still play (Stremio's page may never start without it)
         var offline by remember { mutableStateOf(false) }
         var snackbarBarInset by remember { mutableStateOf(0.dp) }
+        val castCovers by remember { androidx.compose.runtime.derivedStateOf { CastScreens.covers } }
         Box(Modifier.fillMaxSize()) {
-            when {
+            // (TalkBack reads nothing of the app while the cast screen is over it)
+            Box(Modifier.fillMaxSize().then(if (castCovers) Modifier.clearAndSetSemantics {} else Modifier)) { when {
                 offline -> com.notdxbi.dxbi.tv.phone.ui.DownloadsScreen(onBack = { offline = false }, offline = true)
                 a != null && !a.signedIn && !guest -> SignInScreen(stremio)
                 else -> com.notdxbi.dxbi.tv.phone.ui.settings.VeraStartup(
@@ -178,8 +188,10 @@ fun PhoneApp(engine: Engine) {
                         }
                     },
                 ) { Screens(stremio, onSnackbarBarInset = { snackbarBarInset = it }) }
-            }
+            } }
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraStartingScreen()
+            // Vera: what the TV plays, over all of the app (phone/ui/cast)
+            CastLayer()
             // Vera: the launch intro, over whatever opens first, once a process (a cold start)
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntroOverlay()
             // Vera: in-app update sheet hosted once at the top level so Sign-in, offline Downloads, and startup screens get it too
@@ -195,7 +207,7 @@ fun PhoneApp(engine: Engine) {
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraSnackbarHost(
                 notices,
                 Modifier.align(Alignment.BottomCenter).padding(horizontal = VeraSpace.gutter).then(
-                    if (snackbarBarInset > 0.dp) Modifier.padding(bottom = snackbarBarInset)
+                    if (snackbarBarInset > 0.dp && !castCovers) Modifier.padding(bottom = snackbarBarInset)
                     else Modifier.windowInsetsPadding(WindowInsets.navigationBars),
                 ),
             )
@@ -414,7 +426,14 @@ private fun ScreensNav(
     // (the rail has already kept clear of the camera on its side: a screen that did too started that much further in)
     Box(Modifier.weight(1f).fillMaxHeight().then(if (tab != null && sideways) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier)) {
         val bottom = barBottom()
-        val barInset = if (tab != null && !sideways) BarSpace + bottom else 0.dp
+        // Vera: the bar with what the TV plays, over the tab bar or in the corner beside the rail
+        val castBar = castBarRoom(rememberCastBarShown(), sideways)
+        fun barRoom(onTab: Boolean) = when {
+            !onTab -> 0.dp
+            sideways -> castBar
+            else -> BarSpace + bottom + castBar
+        }
+        val barInset = barRoom(tab != null)
         androidx.compose.runtime.DisposableEffect(Unit) {
             onDispose { onSnackbarBarInset(0.dp) }
         }
@@ -427,7 +446,7 @@ private fun ScreensNav(
             LocalBarSpace providesComputed {
                 val asks = androidx.lifecycle.compose.LocalLifecycleOwner.currentValue as? androidx.navigation.NavBackStackEntry
                 val has = if (asks == null) (tab ?: under) != null else tabs.any { it.route == asks.destination.route?.substringBefore('?') }
-                if (has && !sideways) BarSpace + bottom else 0.dp
+                barRoom(has)
             },
             motion.rememberBacks(),
         ) {
@@ -760,6 +779,8 @@ private fun ScreensNav(
             if (barShown != null) barTab[0] = barShown
             calmFade.hasBar = barShown != null
         }
+        // (under the profile capsule, which opens over it)
+        CastBarPlace(tab != null, haze, sideways, over = if (sideways) 0.dp else com.notdxbi.dxbi.tv.phone.ui.shared.veraBarHeight(androidx.compose.ui.platform.LocalDensity.current.fontScale) + bottom)
         // (the screen dims under the bar's open profile capsule; drawn, not composed, as it grows)
         if (!sideways) Box(Modifier.fillMaxSize().drawBehind {
             val d = com.notdxbi.dxbi.tv.phone.ui.shared.VeraBarEdge.dim.floatValue

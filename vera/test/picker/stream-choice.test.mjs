@@ -50,7 +50,7 @@ describe("a tap plays the stream the phone showed (api.phone.veraFind)", () => {
   test("play and downloadOption use it, and the phone sends what it showed", () => {
     assert.match(source, /async play\(index, veraManual, veraWant, nextToken\) \{\n\s+const veraFound = this\.veraFind\(index, veraWant\);/);
     assert.match(source, /async downloadOption\(index, veraWant\) \{\n(?:\s+\/\/[^\n]*\n)?\s+const veraFound = this\.veraFind\(index, veraWant\);/);
-    assert.match(stremioKt, /dx\("phone\.play", option\.index, veraManual, option\.veraWant\(\), veraToken, veraEarly, veraViewer = requestViewer\)/);
+    assert.match(stremioKt, /dx\("phone\.play", option\.index, veraManual, option\.veraWant\(\), veraToken, veraEarly, destination\.name, veraViewer = requestViewer\)/);
     assert.match(stremioKt, /"phone\.downloadOption"\)\.put\("viewer", requestViewer\)\s+\.put\("args", JSONArray\(\)\.put\(option\.index\)\.put\(option\.veraWant\(\)\)\)/);
     assert.match(stremioKt, /fun StreamOption\.veraWant\(\) = JSONObject\(\)\.put\("play", play\)\.put\("addon", addon\)\.put\("filename", filename\)/);
   });
@@ -144,7 +144,7 @@ describe("the remembered stream keeps to the quality limit and what this device 
   });
 
   test("the sheet's \"Play the best stream\" row isn't a hand pick", () => {
-    assert.match(detailKt, /val veraManual = veraManual && option\.index != current\?\.pick/);
+    assert.match(detailKt, /val veraManual = veraManual && option\.index != \(if \(casting\) current\?\.castPick else current\?\.pick\)/);
   });
 });
 

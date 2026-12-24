@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 
@@ -32,18 +33,20 @@ class VeraLink : Activity() {
                 finish()
                 return
             }
-            // (exactly the start a launcher's icon makes, no package in it: Android 13 and older compare that too
-            // when matching the icon to the task)
-            startActivity(
-                Intent.makeMainActivity(main)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    .putExtra(EXTRA, link.toString()),
-            )
+            startActivity(toMain(main).putExtra(EXTRA, link.toString()))
         }
         finish()
     }
 
     companion object {
         const val EXTRA = "vera.link"
+
+        /**
+         * Brings Vera's own screens to the front, never a second copy of them.
+         * (Exactly the start a launcher's icon makes, no package in it: Android 13 and older compare that too
+         * when matching the icon to the task)
+         */
+        fun toMain(main: ComponentName): Intent = Intent.makeMainActivity(main)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 }

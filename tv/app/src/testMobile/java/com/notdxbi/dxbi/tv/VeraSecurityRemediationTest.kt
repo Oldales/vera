@@ -159,6 +159,17 @@ class VeraSecurityRemediationTest {
         }
     }
 
+    /** A download during a cast went through the player route: the page then opened the phone's player and stopped the TV */
+    @Test
+    fun aDownloadLeavesWhatPlaysAlone() {
+        val beside = com.notdxbi.dxbi.tv.phone.Stremio.Companion::downloadsBeside
+        assertTrue(beside(PlayTarget.Download, false, false, true))
+        assertTrue(beside(PlayTarget.Download, false, true, false))
+        assertTrue(beside(PlayTarget.Download, true, false, false))
+        assertFalse(beside(PlayTarget.Download, false, false, false))
+        assertFalse(beside(PlayTarget.Cast, false, false, true))
+    }
+
     // ---- Pass 2A #5: Kids profile external player & download bypass blocks ----
 
     @Test
@@ -211,6 +222,18 @@ class VeraSecurityRemediationTest {
                 torrent = false,
                 castConnected = false,
                 playInOtherApp = false,
+            ),
+        )
+
+        // (picked for the TV, which dropped since: never on the phone instead)
+        assertEquals(
+            PlayTarget.Cast,
+            com.notdxbi.dxbi.tv.phone.Stremio.resolvePlaybackDestination(
+                target = PlayTarget.Cast,
+                isKids = false,
+                torrent = false,
+                castConnected = false,
+                playInOtherApp = true,
             ),
         )
 

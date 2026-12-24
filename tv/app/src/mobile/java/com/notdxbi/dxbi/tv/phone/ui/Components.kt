@@ -342,7 +342,7 @@ fun rememberCasting(): Boolean {
     return casting
 }
 
-/** The cast button (Google's own: it opens the device list, and shows when one is connected) */
+/** The cast button (Google's own: it opens the device list, and shows when one is connected; Vera's cast screen while something plays there) */
 @Composable
 fun CastButton(modifier: Modifier = Modifier) {
     val ready = rememberCastReady()
@@ -354,7 +354,10 @@ fun CastButton(modifier: Modifier = Modifier) {
     if (!ready) return
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
-            androidx.mediarouter.app.MediaRouteButton(android.view.ContextThemeWrapper(ctx, androidx.mediarouter.R.style.Theme_MediaRouter)).also {
+            // (while the TV plays something, the button opens Vera's own cast screen instead of Google's dialog)
+            object : androidx.mediarouter.app.MediaRouteButton(android.view.ContextThemeWrapper(ctx, androidx.mediarouter.R.style.Theme_MediaRouter)) {
+                override fun performClick(): Boolean = com.notdxbi.dxbi.tv.phone.ui.cast.CastScreens.openIfCast() || super.performClick()
+            }.also {
                 com.google.android.gms.cast.framework.CastButtonFactory.setUpMediaRouteButton(ctx, it)
             }
         },

@@ -163,3 +163,21 @@ describe("after the next episode was played", () => {
     assert.equal(loads.length, 0);
   });
 });
+
+describe("a stream Vera picked for the TV", () => {
+  test("goes there without a question about subtitles, and only there", async () => {
+    const routes = [];
+    const window = {
+      location: { hash: "#/dxbi" }, addEventListener() {}, setTimeout, clearTimeout,
+      __dxbi: { veraViewer: () => "me" },
+      __dxbiTv: { playCalledOff: () => false, playHash: (link) => link, playRoute: (link, token, target, replay, opts) => routes.push([target, opts.veraCastAuto]) },
+    };
+    const rpc = createEngineRpc({ win: window, send() {}, coreReady: Promise.resolve() });
+    const play = (more) => rpc.handle({ op: "play", args: { link: "#/player/x", viewer: "me", ...more } });
+    await play({ target: "Cast", veraCastAuto: true });
+    await play({ target: "Cast", veraCastAuto: false });
+    await play({ target: "Cast" });
+    await play({ target: "Player", veraCastAuto: true });
+    assert.deepEqual(routes, [["Cast", true], ["Cast", undefined], ["Cast", undefined], ["Player", undefined]]);
+  });
+});

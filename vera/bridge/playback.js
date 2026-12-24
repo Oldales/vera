@@ -225,6 +225,7 @@ export function createPlaybackHandoff({
       hash,
       nextToken: token,
       target,
+      veraCastAuto: opts && opts.veraCastAuto === true ? true : undefined,
       savedReplay,
       viewer,
       fromStart: !!(opts && opts.fromStart),
@@ -263,6 +264,7 @@ export function createPlaybackHandoff({
       nextToken: launch.nextToken,
       requestToken: launch.nextToken,
       ...(launch.target !== undefined ? { target: launch.target } : {}),
+      ...(launch.veraCastAuto === true ? { veraCastAuto: true } : {}),
       ...(launch.savedReplay !== undefined ? { savedReplay: launch.savedReplay } : {}),
       ...(launch.resume ? { resume: launch.resume } : {}),
       startZero: launch.startZero,
@@ -503,7 +505,9 @@ export function createPlaybackHandoff({
     if (!guestInParty && !active.hasNextSent) {
       checkLateNext(active, { poll: false });
     }
-    if (!guestInParty && !(veraSaved && veraSaved.link) && (typeof navigator === "undefined" || navigator?.onLine !== false)) {
+    // (a download plays next by itself on the phone, but no TV can play it)
+    const savedNext = !!(veraSaved && veraSaved.link) && active.veraTarget !== "Cast";
+    if (!guestInParty && !savedNext && (typeof navigator === "undefined" || navigator?.onLine !== false)) {
       const nextCardSec = Number.isFinite(active.nextCardMs) ? active.nextCardMs / 1000 : 50;
       api.nextUp.tick(PHONE, timeMs, durationMs, playbackId, Number(creditsAtSec) || 0, nextCardSec);
     }
@@ -522,7 +526,7 @@ export function createPlaybackHandoff({
       const veraResumed = active?.playbackId === c.playbackId
         ? active.veraResume || session.takePendingResume(c.hash) || veraRestoreResume(active, c)
         : null;
-      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0);
+      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0, c.veraTarget);
     } catch (err) {
       console.warn("[dx.bi TV] couldn't read how the player closed", err);
     }
@@ -564,6 +568,17 @@ export function createPlaybackHandoff({
   // told, or one that plays now. The engine then leaves the page there (engine-rpc.js go): closeHandoff goes back itself.
   let pickingUp = false;
   tv.holdsPage = () => pickingUp || (/^#\/player\//.test(location.hash) && session.getActive()?.hash === location.hash);
+  // (also while it closes: its last tick would otherwise drop the next episode prepared for the TV)
+  tv.activeTarget = () => session.getActive()?.veraTarget || "";
+
+  // Vera: what plays goes on somewhere else: on a TV ("Cast"), or in the phone's player again ("")
+  tv.playbackMoved = (playbackId, target) => {
+    const active = session.getActive();
+    if (active && playbackId && active.playbackId === playbackId) active.veraTarget = target || undefined;
+  };
+
+  // Vera: a cast from before the app was closed: the page takes it up as it does a playback it lost in a restart
+  tv.restoreCastPlayback = () => { if (!session.isRestoring() && !session.getActive()) resumePlayback(); };
 
   tv.playerShown = (playbackId) => {
     const active = session.getActive();
@@ -618,7 +633,7 @@ export function createPlaybackHandoff({
       session.finishRestoring();
       if (closed) {
         stopPartyPoll();
-        told = closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0);
+        told = closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0, info.veraTarget);
       } else {
         tv.partyVideo = new NativeVideo(info.playbackId, info.hash, info.videoId);
         startPartyPoll();

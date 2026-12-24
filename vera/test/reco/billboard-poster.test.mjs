@@ -501,7 +501,7 @@ test("REV 88: Android sign-out, multi-account cleanup, and VeraSaved account sco
     stremio.includes("VeraMe.clear()") &&
     stremio.includes("VeraWelcome.reset()") &&
     stremio.includes("VeraLook.onSignOut()") &&
-    stremio.includes("DevicePlatform.signedOut(app)") && devicePlatform.includes("signedOut(context: Context) = VeraSaved.onSignOut(context)") &&
+    stremio.includes("DevicePlatform.signedOut(app)") && devicePlatform.includes("VeraSaved.onSignOut(context)") && devicePlatform.includes("Cast.forget(context)") &&
     stremio.includes("VeraSearchMemory.clear()") &&
     stremio.includes("VeraRecent.clearAll(app)") &&
     stremio.includes("VeraLibraryPrefs.clearAll(app)") &&
