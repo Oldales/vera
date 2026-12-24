@@ -6,6 +6,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+## 2.38.631
+
 - **Vera's own cast screen (Android phone and tablet):** Casting now has a screen of its own in place of Google's: the
   picture, a seek bar cut where the intro and the credits are, when it ends, the TV's volume, and Subtitles, Audio,
   Streams and More under it. It says what it is waiting for and offers a way on when a stream fails: try it again, or pick
