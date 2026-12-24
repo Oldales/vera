@@ -31,6 +31,12 @@ class VeraSettingsCatalogTest {
     }
 
     @Test
+    fun deleteMyDataIsWithPrivacyAndSync() {
+        assertEquals("go.deleteData", keysOf("Privacy & sync").last())
+        assertTrue(SHORT.containsKey("go.deleteData"))
+    }
+
+    @Test
     fun aKeysRowSaysWhetherItIsThereAndNeverShowsIt() {
         for (key in SECRET) {
             val use = KEY_USES.getValue(key)

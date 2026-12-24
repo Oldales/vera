@@ -148,6 +148,7 @@ const workerFiles = [
     "vera/sync/worker/logs.js",
     ...STATS_WORKER_FILES,
     "vera/sync/worker/diary.js",
+    "vera/sync/worker/erase.js",
     "vera/sync/worker/index.js",
 ];
 // (the Worker files are joined as plain script: the vera/stats modules, which the plugin shares, lose their exports)

@@ -114,7 +114,7 @@ internal fun TvPoster(
         {
             // (what's lifted off the page is what's seen on it: the wide picture, once it's open)
             val opened = open != null && open.id == id && open.ringed
-            it(TvHeld(title, id, if (opened) WIDE else width, height, 10.px, if (opened) title.backdrop else art, logo = opened))
+            it(TvHeld(title, id, if (opened) WIDE else width, height, 10.px, if (opened) tvWide(title) else art, logo = opened))
         }
     }
     TvTarget(id, press, hold = held, landed = landed, align = Alignment.TopStart, label = listOf(title.name, line, if (watched) "Watched" else "").filter { it.isNotEmpty() }.joinToString(", ")) { touch ->
@@ -160,7 +160,7 @@ private fun Wide(title: Title, open: TvRowOpen, touch: TvTouch, height: Dp) {
                 clipPath(path) { this@drawWithContent.drawContent() }
             }.background(Blank),
         ) {
-            TvPicture(title.backdrop, width = 619, height = 348)
+            TvPicture(tvWide(title), width = 619, height = 348)
             TvNamed(title)
         }
     }
@@ -170,7 +170,7 @@ private fun Wide(title: Title, open: TvRowOpen, touch: TvTouch, height: Dp) {
 @Composable
 internal fun BoxScope.TvNamed(title: Title) {
     Box(Modifier.fillMaxSize().background(Under))
-    TvLogo(title, 38, Modifier.align(Alignment.BottomStart).padding(start = 26.px, bottom = 24.px).size(330.px, 104.px))
+    TvReadableLogo(title, tvWide(title), 38, Modifier.align(Alignment.BottomStart).padding(start = 26.px, bottom = 24.px).size(330.px, 104.px))
 }
 
 @Composable
@@ -249,7 +249,8 @@ private fun Opens(of: TvRowOf<Title>, open: TvRowOpen) {
     LaunchedEffect(on) {
         if (open.id != null) scope.launch { open.close(calm) }
         val at = names.names.indexOfFirst { it.id == on }
-        val picture = names.items.getOrNull(at)?.backdrop ?: return@LaunchedEffect
+        // (one without a wide picture of its own stays as it is: its poster cut wide isn't one)
+        val picture = names.items.getOrNull(at)?.let(::tvWide) ?: return@LaunchedEffect
         // (not while something is open over the page, or the page is on its way out)
         snapshotFlow { host.nav.top == null && host.nav.page == area.key }.first { it }
         val ready = async { tvReady(context, picture, 619, 348) }

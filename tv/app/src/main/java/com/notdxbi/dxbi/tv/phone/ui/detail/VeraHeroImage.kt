@@ -7,10 +7,13 @@ import coil3.BitmapImage
 import coil3.SingletonImageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.size.Size
 import coil3.transform.Transformation
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.phone.net.CoalescedCache
+import com.notdxbi.dxbi.tv.phone.net.CoalescingMode
 import com.notdxbi.dxbi.tv.phone.net.VeraDiskCache
 import com.notdxbi.dxbi.tv.phone.net.VeraPluginSettings
 import com.notdxbi.dxbi.tv.phone.ui.veraGridPoster
@@ -19,6 +22,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -30,24 +34,71 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * The title page's hero: About's first textless poster that isn't the card's own artwork (VeraHeroSimilarity.kt),
  * so the page shows another picture than the one tapped. All of them the same artwork: the best one anyway.
- * Chosen while the card is on screen (VeraTitlePrefetch.kt) or as the page opens, and kept in memory.
+ * Chosen while the card is on screen (VeraTitlePrefetch.kt) or as the page opens, and kept in memory. A tap starts both
+ * at almost the same time: they share one comparison and one download.
  */
 internal object VeraHeroPick {
     private const val MAX = 300
-    private val chosen = object : LinkedHashMap<String, String>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > MAX
-    }
+    private val chosen = CoalescedCache<String, String>(MAX, mode = CoalescingMode.REF_COUNTED)
+    /** The posters downloaded this session (Coil keeps them on disk) */
+    private val fetched = CoalescedCache<String, Boolean>(MAX, mode = CoalescingMode.REF_COUNTED)
 
     // (the card at grid size, as Search, the rows and the prefetch have it: the banner's w1280 poster is the same)
     fun key(type: String, id: String, card: String?) = "$type:$id|${veraGridPoster(card).orEmpty()}"
 
-    fun cached(key: String): String? = synchronized(chosen) { chosen[key] }
+    fun cached(key: String): String? = chosen.get(key)
 
-    fun clear() = synchronized(chosen) { chosen.clear() }
+    /** (what's being compared or downloaded goes on: a page may be waiting for it) */
+    fun clear() {
+        chosen.clear(cancelInFlight = false)
+        fetched.clear(cancelInFlight = false)
+    }
+
+    private class Pick(val url: String, val decided: Boolean)
 
     suspend fun choose(context: Context, key: String, card: String?, candidates: List<VeraHeroCandidate>): String? {
         if (candidates.isEmpty()) return null
-        cached(key)?.takeIf { c -> candidates.any { it.url == c } }?.let { return it }
+        cached(key)?.let { c ->
+            if (candidates.any { it.url == c }) return c
+            chosen.remove(key)
+        }
+        return chosen.getOrFetchMapped(
+            key,
+            flightKey = key to candidates.map { it.url },
+            fromCached = { Pick(it, true) },
+            extractCacheValue = { p -> p.url.takeIf { p.decided } },
+        ) { compare(context, card, candidates) }.url
+    }
+
+    /**
+     * [choose], and the chosen poster downloaded: ready to be shown. [ahead]: the likeliest one is already downloaded
+     * while they're compared (thrown away when another one is chosen, so not on mobile data). [onLost]: the chosen one
+     * didn't come, so whoever shows it goes on to the next without waiting for it a second time.
+     */
+    suspend fun ready(
+        context: Context,
+        key: String,
+        card: String?,
+        candidates: List<VeraHeroCandidate>,
+        ahead: Boolean,
+        onLost: (String) -> Unit = {},
+    ): String? = coroutineScope {
+        val likeliest = candidates.firstOrNull()?.url?.takeIf { ahead && cached(key) == null }
+        val early = likeliest?.let { launch { fetch(context, it) } }
+        val pick = choose(context, key, card, candidates)
+        if (pick != likeliest) early?.cancel()
+        if (pick != null && !fetch(context, pick)) onLost(pick)
+        pick
+    }
+
+    /** Downloads [url] to Coil's disk cache; false when it didn't come (not remembered: the next one to ask tries again) */
+    suspend fun fetch(context: Context, url: String): Boolean = fetched.getOrFetch(url, shouldCache = { it }) {
+        SingletonImageLoader.get(context).execute(
+            ImageRequest.Builder(context).data(url).size(96).memoryCachePolicy(CachePolicy.DISABLED).build(),
+        ) is SuccessResult
+    }
+
+    private suspend fun compare(context: Context, card: String?, candidates: List<VeraHeroCandidate>): Pick {
         // (kept only when it was really decided: a picture that didn't load, on a bad connection, leaves the choice
         // to be made again next time instead of keeping the fallback for the session)
         var decided = true
@@ -85,8 +136,7 @@ internal object VeraHeroPick {
                 chosenUrl ?: candidates.first().url
             }
         }
-        if (decided) synchronized(chosen) { chosen[key] = pick }
-        return pick
+        return Pick(pick, decided)
     }
 
     private suspend fun signatureOf(context: Context, url: String): FloatArray? = try {

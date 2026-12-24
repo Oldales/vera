@@ -8,7 +8,8 @@
 * a pull never makes the page smaller than 58 % or bigger than full;
 * a page let go too early comes back to full without passing it;
 * a Back from a button, which has no place on the screen, never takes hold of the page;
-* a touch on a page on its way out catches it or goes nowhere: never to the page's own buttons.
+* a touch on a page on its way out catches it or goes nowhere: never to the page's own buttons;
+* the title's name is there on time, however late the page's picture is.
 -/
 
 namespace TitleFlight
@@ -150,5 +151,41 @@ theorem back_never_passes (w off v t : Int) (ho : 0 ≤ off) (ht : 0 ≤ t) :
     0 ≤ off + (limited w off v + w * off) * t := by
   have hb : 0 ≤ limited w off v + w * off := by unfold limited; omega
   exact Int.add_nonneg ho (Int.mul_nonneg hb ht)
+
+/-! ## The name and the picture -/
+
+structure Name where
+  /-- the page's own picture isn't there yet: the poster stands in for it -/
+  waiting : Bool
+  leaving : Bool
+  /-- where the logo is going: in, or out -/
+  logo : Bool
+  deriving DecidableEq, Repr
+
+inductive Moment
+  | picture  -- the page's picture is drawn
+  | leave    -- Back, or a pull let go far enough
+  | caught   -- caught on its way out
+  | kept     -- landed, but another screen was opened over it
+  deriving DecidableEq, Repr
+
+/-- `open`: the logo is on its way in from the start. -/
+def named : Name := ⟨true, false, true⟩
+
+def Name.on (s : Name) : Moment → Name
+  | .picture => { s with waiting := false }
+  | .leave => { s with leaving := true, logo := false }
+  | .caught => if s.leaving then { s with leaving := false, logo := true } else s
+  | .kept => if s.leaving then ⟨false, false, true⟩ else s
+
+/-- Whatever happened, and whether the picture came or not, a page that isn't leaving has its name. -/
+theorem always_named (ms : List Moment) : (ms.foldl Name.on named).logo = !(ms.foldl Name.on named).leaving := by
+  suffices h : ∀ s : Name, s.logo = !s.leaving → (ms.foldl Name.on s).logo = !(ms.foldl Name.on s).leaving from h _ rfl
+  induction ms with
+  | nil => exact fun _ h => h
+  | cons m ms ih =>
+    intro s h
+    refine ih _ ?_
+    cases m <;> simp only [Name.on] <;> (try split) <;> simp_all
 
 end TitleFlight

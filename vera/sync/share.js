@@ -76,7 +76,7 @@
     async ask(op, body = {}, session = this.session()) {
       // The lock can always be released with the credentials that acquired it, and its answer read after a switch.
       // (workerTransport checks the account before and after; this.check throws Share's own accountChanged)
-      const r = await workerTransport.post("/share", {
+      const r = await (session.transport || workerTransport).post("/share", {
         session, body: JSON.stringify({ ...body, op }), timeoutMs: 20000,
         guard: (s) => this.check(s), before: op !== "unlock", after: op !== "unlock" && op !== "lock",
       });
@@ -697,6 +697,33 @@
         if (synced && synced.error) return synced;
         return { ok: true, changed: !!(synced && synced.changed) };
       } catch (e) { return this.failed(e); }
+    },
+
+    // After Delete my data (veraDeleteNow, dxbi.plugin.js): every setup from someone else has ended on `transport`'s
+    // server, and `pending` of them still have addons in this Stremio account. Those come off, and the API keys they
+    // brought leave this device. One that fails doesn't stop the others. Cloud sync is off, so this asks that server
+    // through its own transport, and one session is kept throughout: another account signing in ends it. `started` is
+    // who confirmed: a Stremio profile of the same account opened since has its own addons, so those are left alone.
+    async cleanUpDeleted(started, transport, pending) {
+      // (background: whether this profile may was checked before the delete, and a child's may be open by now)
+      const session = { ...this.session({ background: true }), transport }, out = { addonsLeft: false, keysLeft: false };
+      if (session.id !== started.id) throw Object.assign(new Error("Account changed."), { reason: "accountChanged" });
+      try { await this.saveKeys([], session); }
+      catch (e) { out.keysLeft = true; log("keys from a shared setup not removed after the delete", e.message); }
+      if (!pending) return out;
+      if (session.self !== started.self) return { ...out, addonsLeft: true };
+      try {
+        const { from } = await this.ask("pull", { summary: true }, session);
+        for (const f of from.filter((each) => each.stopped)) {
+          this.check(session);
+          try {
+            let copy = null;
+            await this.withAddonLock({ ...this.work(f), stopped: true }, session, async (lock) => { copy = await this.copyAddons(f, session, lock); }, true);
+            await copy?.pullWait?.catch(() => {});
+          } catch (e) { out.addonsLeft = true; log("addons of a shared setup not removed after the delete", e.message); }
+        }
+      } catch (e) { out.addonsLeft = true; log("shared setups not read after the delete", e.message); }
+      return out;
     },
 
     // What Share your setup shows: this account, its choices, who gets its setup and whose it gets

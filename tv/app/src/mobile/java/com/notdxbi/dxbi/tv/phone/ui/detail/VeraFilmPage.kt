@@ -455,7 +455,7 @@ internal fun VeraFilmPage(
         if (candidates.isEmpty()) return@LaunchedEffect
         if (heroPick == null || candidates.none { it.url == heroPick }) {
             pickDone = false
-            heroPick = VeraHeroPick.choose(context, heroKey, heroCard, candidates)
+            heroPick = VeraHeroPick.ready(context, heroKey, heroCard, candidates, ahead = com.notdxbi.dxbi.tv.phone.net.VeraPreload.now(context) == com.notdxbi.dxbi.tv.phone.net.VeraPreload.Full) { failedArt = failedArt + it }
         }
         pickDone = true
     }

@@ -43,19 +43,84 @@ class VeraPrefetchQueueTest {
         q.want("a", VeraPrefetchLevel.Seen)
         eventually("a starts") { started == listOf("a") }
         q.want("b", VeraPrefetchLevel.Seen)
+        q.want("d", VeraPrefetchLevel.Seen)
         q.want("c", VeraPrefetchLevel.Likely)
-        q.want("d", VeraPrefetchLevel.Pressed)
         assertEquals("one at a time", listOf("a"), started.toList())
-        for ((k, next) in listOf("a" to "d", "d" to "c", "c" to "b")) {
+        for ((k, next) in listOf("a" to "c", "c" to "b", "b" to "d")) {
             gates.getOrPut(k) { CompletableDeferred() }.complete(Unit)
             eventually("$next after $k") { started.lastOrNull() == next }
         }
-        gates.getOrPut("b") { CompletableDeferred() }.complete(Unit)
+        gates.getOrPut("d") { CompletableDeferred() }.complete(Unit)
         eventually("all done") { listOf("a", "b", "c", "d").all { q.state(it) == "done" } }
         // Done stays done: asked again, it isn't fetched again
         q.want("a", VeraPrefetchLevel.Pressed)
         delay(50)
-        assertEquals(listOf("a", "d", "c", "b"), started.toList())
+        assertEquals(listOf("a", "c", "b", "d"), started.toList())
+        scope.cancel()
+    }
+
+    @Test
+    fun aTitleUnderAFingerStartsAtOnceAndTheOthersWaitForIt() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val gates = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        val started = Collections.synchronizedList(ArrayList<String>())
+        val q = VeraPrefetchQueue(scope, parallel = 2, graceMs = 60_000) { key, _ ->
+            started += key
+            gates.getOrPut(key) { CompletableDeferred() }.await()
+            true
+        }
+        listOf("a", "b", "c").forEach { q.show(it); q.want(it, VeraPrefetchLevel.Seen) }
+        eventually("two at a time") { started.toSet() == setOf("a", "b") }
+        q.want("tapped", VeraPrefetchLevel.Pressed)
+        eventually("the tapped one doesn't wait") { "tapped" in started }
+        // One place is free, but the tapped one has it: the next on screen waits for another
+        gates.getOrPut("a") { CompletableDeferred() }.complete(Unit)
+        eventually("a is done") { q.state("a") == "done" }
+        delay(50)
+        assertEquals("queued", q.state("c"))
+        gates.getOrPut("tapped") { CompletableDeferred() }.complete(Unit)
+        eventually("then it goes") { "c" in started }
+        scope.cancel()
+    }
+
+    @Test
+    fun aFingerOnOnePosterAfterAnotherIsOneTitleMoreAtMost() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val gates = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        val going = Collections.synchronizedSet(HashSet<String>())
+        val q = VeraPrefetchQueue(scope, parallel = 2, graceMs = 60_000) { key, _ ->
+            going += key
+            try {
+                gates.getOrPut(key) { CompletableDeferred() }.await()
+                true
+            } finally {
+                going -= key
+            }
+        }
+        listOf("a", "b").forEach { q.show(it); q.want(it, VeraPrefetchLevel.Seen) }
+        eventually("two at a time") { going.toSet() == setOf("a", "b") }
+        // (five flicks, each starting on another poster)
+        for (n in 1..5) {
+            q.show("flick$n")
+            q.want("flick$n", VeraPrefetchLevel.Pressed)
+            eventually("flick$n goes, and only it") { going.toSet() == setOf("a", "b", "flick$n") }
+        }
+        // The ones before it are still wanted, as the cards they are
+        assertEquals("queued", q.state("flick1"))
+        // A finger on one of them again: it goes at once
+        q.want("flick1", VeraPrefetchLevel.Pressed)
+        eventually("flick1 again") { going.toSet() == setOf("a", "b", "flick1") }
+        listOf("a", "b", "flick1").forEach { gates.getOrPut(it) { CompletableDeferred() }.complete(Unit) }
+        eventually("the others get their turn") { going.toSet() == setOf("flick2", "flick3") }
+        // With only two going there is room for two fingers' titles before one makes way, and then the earlier does
+        q.want("flick4", VeraPrefetchLevel.Pressed)
+        eventually("one more") { going.toSet() == setOf("flick2", "flick3", "flick4") }
+        gates.getOrPut("flick2") { CompletableDeferred() }.complete(Unit)
+        eventually("flick2 is done") { going.toSet() == setOf("flick3", "flick4") }
+        q.want("flick5", VeraPrefetchLevel.Pressed)
+        eventually("nothing makes way") { going.toSet() == setOf("flick3", "flick4", "flick5") }
+        q.want("late", VeraPrefetchLevel.Pressed)
+        eventually("the earlier one does") { going.toSet() == setOf("flick3", "flick5", "late") }
         scope.cancel()
     }
 

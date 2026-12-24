@@ -677,6 +677,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const v = viewers.list();
       const hasVault = typeof veraSyncVaultPrompt === "function" && !(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge());
       const hasSyncServer = typeof veraSyncServerPrompt === "function" && !(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge());
+      const hasDeleteData = hasSyncServer && typeof veraDeleteDataPrompt === "function" && typeof cloudSync !== "undefined" && !!cloudSync.auth();
       const canSetParentPin = typeof parentPin !== "undefined" && !!parentPin;
       const html = `
         <h2>Manage profiles</h2>
@@ -691,6 +692,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         ${canSetParentPin ? `<button type="button" class="vera-tv2-row" data-mg-pin><span>${hasParentPin() ? "Change parental PIN" : "Set parental PIN"}</span><b>${hasParentPin() ? "On" : "Off"}</b></button>` : ""}
         ${hasSyncServer ? `<button type="button" class="vera-tv2-row" data-mg-sync-server><span>Sync server</span><b>Open</b></button>` : ""}
         ${hasVault ? `<button type="button" class="vera-tv2-row" data-mg-vault><span>Encrypted API-key sync</span><b>Open</b></button>` : ""}
+        ${hasDeleteData ? `<button type="button" class="vera-tv2-row" data-mg-delete-data><span>Delete my data</span><b>Open</b></button>` : ""}
         <div class="vera-tv2-btns"><button type="button" class="vera-tv2-btn" data-mg-close>Back</button></div>`;
 
       VERA_TV2.openModal({
@@ -726,6 +728,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             if (e.target.closest("[data-mg-vault]")) {
               entry.close(true);
               await veraSyncVaultPrompt();
+              return;
+            }
+            if (e.target.closest("[data-mg-delete-data]")) {
+              entry.close(true);
+              await veraDeleteDataPrompt();
             }
           });
         },
