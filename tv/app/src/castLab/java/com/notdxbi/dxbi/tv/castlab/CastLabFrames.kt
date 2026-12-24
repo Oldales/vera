@@ -152,7 +152,7 @@ internal object LabFrames {
         LabFrame("06b", connected, open = false, pending = pending),
         LabFrame("06c", connected, open = false, pending = pending.copy(best = null)),
         LabFrame("06d", connected, open = false, asks = choices),
-        LabFrame("06e", connected, open = false, asks = choices.copy(settled = false)),
+        LabFrame("06e", connected, open = false, asks = choices.copy(settled = false, allIn = false)),
         LabFrame("06f", connected, open = false, asks = choices.copy(castPick = -1, castQualities = emptyList())),
         LabFrame("06g", connected, open = false, asks = choices, text = 2f),
         LabFrame("06h", connected, open = false, asks = choices, wide = 915, tall = 412),

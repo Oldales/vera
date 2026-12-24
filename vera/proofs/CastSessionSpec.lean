@@ -1631,19 +1631,22 @@ example :
 /-! ## Which quality goes to the TV
 
 Play with a TV connected first asks for a quality, or for the list. Streams still come in meanwhile. A tap on a quality waits until
-Vera is sure of its best stream there: every addon answered, or 4 s after Play. With none in that quality by 15 s the question is
+Vera is sure of its best stream there: every addon answered, 4 s after Play, or nothing still to come can beat it (Vera's own
+pick alone, `quickStart` in PickerSpec). With none in that quality by 15 s the question is
 back, and that quality's row says so. -/
 
 inductive Chooser | off | asking | picked (quality : Nat)
   deriving DecidableEq
 
 /-- What is known of the streams, for the Play that asks. `late`: 4 s are over; `tooLong`: 15 s are; `all`: every addon answered;
-    `best`: the best one for the TV in each quality, of those there are (`castQualityPick` in PickerSpec). -/
+    `best`: the best one for the TV in each quality, of those there are (`castQualityPick` in PickerSpec); `sure`: nothing still
+    to come can beat it. An early `sure` in one quality says nothing about another. -/
 structure Streams where
   late : Bool
   tooLong : Bool
   all : Bool
   best : Nat → Option Nat
+  sure : Nat → Bool
 
 /-- A list belongs to a video and to a way to start it (from 0:00 or where it was left). Another Play's says nothing. -/
 def Streams.of (asked list : Nat × Bool) (s : Streams) : Streams :=
@@ -1661,7 +1664,7 @@ inductive Chosen | cast (stream : Nat) | list
 /-- After a tap: that quality's best stream once Vera is sure of it; the question again when there is none. -/
 def Chooser.look (q : Nat) (s : Streams) : Chooser × List Chosen :=
   match s.best q with
-  | some n => if s.late || s.all then (.off, [.cast n]) else (.picked q, [])
+  | some n => if s.late || s.all || s.sure q then (.off, [.cast n]) else (.picked q, [])
   | none => if s.tooLong || s.all then (.asking, []) else (.picked q, [])
 
 /-- Another quality can be tapped while the first one is waited for. -/
@@ -1713,13 +1716,13 @@ theorem Chooser.nothingBeforeATap (known : List Streams) : Chooser.asking.run (k
   | cons s rest ih => simp [Chooser.run, Chooser.on, ih]
 
 theorem Chooser.looksAtTheQuality (q : Nat) (s : Streams) (n : Nat) (h : .cast n ∈ (Chooser.look q s).2) :
-    s.best q = some n ∧ (s.late || s.all) = true := by
+    s.best q = some n ∧ (s.late || s.all || s.sure q) = true := by
   unfold Chooser.look at h
   split at h <;> split at h <;> simp_all
 
 /-- What is sent is the best stream in the quality that was tapped, of those there are at that moment, and only when it's sure. -/
 theorem Chooser.sendsTheQuality (c : Chooser) (e : Choosing) (n : Nat) (h : .cast n ∈ (c.on e).2) :
-    ∃ q s, (e = .pick q s ∨ (c = .picked q ∧ e = .know s)) ∧ s.best q = some n ∧ (s.late || s.all) = true := by
+    ∃ q s, (e = .pick q s ∨ (c = .picked q ∧ e = .know s)) ∧ s.best q = some n ∧ (s.late || s.all || s.sure q) = true := by
   cases c <;> cases e <;> first
     | exact ⟨_, _, .inl rfl, Chooser.looksAtTheQuality _ _ n h⟩
     | exact ⟨_, _, .inr ⟨rfl, rfl⟩, Chooser.looksAtTheQuality _ _ n h⟩
@@ -1739,6 +1742,12 @@ theorem Chooser.neverWaitsForEver (q q' : Nat) (s : Streams) (h : s.all = true �
   simp only [Chooser.on, Chooser.look]
   split <;> split <;> simp_all
 
+/-- While addons still answer, being sure of one quality neither sends another one nor takes its row away. -/
+theorem Chooser.sureOfOneOnly (q : Nat) (s : Streams) (hs : s.sure q = false) (hl : s.late = false) (ht : s.tooLong = false)
+    (ha : s.all = false) : Chooser.look q s = (.picked q, []) := by
+  unfold Chooser.look
+  split <;> simp_all
+
 /-- An empty quality never closes the question, nor starts another one in its place. -/
 theorem Chooser.emptyQualityAsksAgain (q : Nat) (s : Streams) (hn : s.best q = none) (h : s.all = true) :
     (Chooser.picked q).on (.know s) = (.asking, []) := by
@@ -1746,11 +1755,12 @@ theorem Chooser.emptyQualityAsksAgain (q : Nat) (s : Streams) (hn : s.best q = n
 
 /-- 4K (2160) is stream 1, 1080p is stream 2 -/
 private def two : Nat → Option Nat := fun q => if q = 2160 then some 1 else if q = 1080 then some 2 else none
+private def never : Nat → Bool := fun _ => false
 
 example :
-    (Chooser.asking.run [.know ⟨false, false, false, two⟩, .pick 1080 ⟨false, false, false, two⟩, .know ⟨true, false, false, two⟩, .list]).2 = [.cast 2] ∧
-    (Chooser.asking.run [.pick 2160 ⟨false, false, false, two⟩, .pick 1080 ⟨false, false, true, two⟩]).2 = [.cast 2] ∧
-    (Chooser.asking.run [.pick 720 ⟨true, false, false, two⟩, .know ⟨true, true, false, two⟩]) = (.asking, []) ∧
-    (Chooser.asking.run [.pick 2160 ⟨false, false, false, fun _ => none⟩, .away, .know ⟨true, true, true, two⟩]).2 = [] := by decide
+    (Chooser.asking.run [.know ⟨false, false, false, two, never⟩, .pick 1080 ⟨false, false, false, two, never⟩, .know ⟨true, false, false, two, never⟩, .list]).2 = [.cast 2] ∧
+    (Chooser.asking.run [.pick 2160 ⟨false, false, false, two, never⟩, .pick 1080 ⟨false, false, true, two, never⟩]).2 = [.cast 2] ∧
+    (Chooser.asking.run [.pick 720 ⟨true, false, false, two, never⟩, .know ⟨true, true, false, two, never⟩]) = (.asking, []) ∧
+    (Chooser.asking.run [.pick 2160 ⟨false, false, false, fun _ => none, never⟩, .away, .know ⟨true, true, true, two, never⟩]).2 = [] := by decide
 
 end CastSession

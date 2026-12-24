@@ -848,7 +848,7 @@ describe("vera/phone/streams-bridge.js: castable flag, castPick, link check, and
       `${predSrc}\nlet phoneStreams = null;\nconst phone = ({ ${streamsSrc}\nlibraryStreams: async () => [] });\n({ phone, getPhoneStreams: () => phoneStreams })`,
       ctx,
     );
-    return { ...api, quickPlay, probedLists, loggedPlays, lastPlayedCalls, picker };
+    return { ...api, state, quickPlay, probedLists, loggedPlays, lastPlayedCalls, picker };
   }
 
   test("flags castable on every StreamOption, computes castPick under veraPick.withCasting, and keeps link check + castable-only spares as automatic pick", async () => {
@@ -968,6 +968,36 @@ describe("vera/phone/streams-bridge.js: castable flag, castPick, link check, and
       assert.equal(h.lastPlayedCalls.at(-1).manual, false);
       assert.equal(h.loggedPlays.at(-1).how, "best");
       assert.deepEqual({ ...h.quickPlay.veraCastQuality }, { metaId: META.id, res: 1080 });
+    });
+
+    // castStandIns in PickerSpec.lean
+    test("a stand-in is never above the quality tapped, Vera's own pick or not", async () => {
+      const tried = async (items, i, settings) => {
+        const h = makeStreamsBridgeHarness(items, settings);
+        const res = await h.phone.streams("meta_details", { casting: true });
+        await tap(h, res, i);
+        return [res.castPick, ...h.probedLists[0].map((x) => items.indexOf(x))];
+      };
+      // (4K isn't Vera's pick: not ready, in another language, or over the limit)
+      const wait = makeStreamItem("Arrival.2016.2160p.WEB-DL.AAC2.0-WAIT.mkv", { res: 2160, d: { instant: false } });
+      const russian = makeStreamItem("Arrival.2016.2160p.WEB-DL.AAC2.0-RUS.mkv", { res: 2160, d: { langs: ["Russian"] } });
+      assert.deepEqual(await tried([wait, fhd(), hd()], 1), [1, 1, 2]);
+      assert.deepEqual(await tried([russian, fhd()], 1), [1, 1]);
+      assert.deepEqual(await tried([uhd(), fhd(), hd()], 1, { settings: { quickPlayQuality: "1080" } }), [1, 1, 2]);
+      // (the same quality first, a lesser copy too; not one that costs the language or a wait)
+      const second = (d) => makeStreamItem("Arrival.2016.1080p.WEB-DL.AAC2.0-SECOND.mkv", { res: 1080, d });
+      assert.deepEqual(await tried([uhd(), fhd(), second({ lesser: true }), hd()], 1), [0, 1, 2, 3]);
+      assert.deepEqual(await tried([uhd(), fhd(), second({ langs: ["Russian"] }), hd()], 1), [0, 1, 3, 2]);
+      assert.deepEqual(await tried([uhd(), fhd(), second({ instant: false }), hd()], 1), [0, 1, 3, 2]);
+    });
+
+    test("an answer that lets Play start early doesn't say every addon answered", async () => {
+      const h = makeStreamsBridgeHarness([uhd()]);
+      h.state.streams.push({ content: { type: "Loading" } });
+      const res = await h.phone.streams("meta_details", { casting: true });
+      assert.deepEqual([res.settled, res.allIn], [true, false]);
+      h.state.streams.length = 0;
+      assert.equal((await h.phone.streams("meta_details", { casting: true })).allIn, true);
     });
 
     test("it's still Vera's pick when more streams came in since it was shown", async () => {
@@ -1201,15 +1231,20 @@ describe("vera/playback/up-next.js: Cast target requires castable stream and re-
       { name: "2160p-aac", url: "https://cdn.test/2160.mkv", behaviorHints: { filename: "Show.S01E02.2160p.WEB.AAC.mkv" } },
       { name: "1080p-aac", url: "https://cdn.test/1080.mkv", behaviorHints: { filename: "Show.S01E02.1080p.WEB.AAC.mkv" } },
     ];
+    let left = null;
     const next = async (veraCastQuality, target = "Cast", list = streams) => {
       const env = makeUpNextEnv(list);
       env.quickPlay.veraCastQuality = veraCastQuality;
-      return (await env.veraNextApp.peekAsync(4000, { playbackId: "pb-q", force: true, ...(target ? { target } : {}) })).item.st.name;
+      const found = (await env.veraNextApp.peekAsync(4000, { playbackId: "pb-q", force: true, ...(target ? { target } : {}) })).item.st.name;
+      left = env.quickPlay.veraCastQuality;
+      return found;
     };
     assert.equal(await next(null), "2160p-aac");
     // (what plays now is 1080p)
     assert.equal(await next({ metaId: "tt1", res: 1080 }), "1080p-aac");
+    assert.equal(left.res, 1080, "and the one after it");
     assert.equal(await next({ metaId: "tt1", res: 2160 }), "2160p-aac", "switched since: Vera's own pick");
+    assert.equal(left, null, "for good");
     assert.equal(await next({ metaId: "tt2", res: 1080 }), "2160p-aac", "another title's");
     assert.equal(await next({ metaId: "tt1", res: 1080 }, null), "2160p-aac", "the phone's own");
     assert.equal(await next({ metaId: "tt1", res: 1080 }, "Cast", streams.slice(0, 1)), "2160p-aac", "only 4K there: it plays on");

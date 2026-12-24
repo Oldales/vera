@@ -260,7 +260,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     if (!tvConnected && onPhone) SideEffect { onPhone = false }
     val casting = tvConnected && !downloadMode && !onPhone
     var choicesCasting by remember(type, id) { mutableStateOf(casting) }
-    // (Play with a TV connected: whether Vera picks the stream or the viewer does)
+    // (Play with a TV connected: in which quality)
     val castChooser = remember(type, id) { com.notdxbi.dxbi.tv.phone.ui.cast.CastChooser() }
     val hideWrong: suspend (StreamOption) -> Boolean = { option ->
         val saved = stremio.veraWrongVideo(veraViewer?.id, option)
@@ -360,7 +360,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         if ((details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") != "no") return
         if (veraViewer?.kids == true && details?.vera == null) return
         val target = videoId ?: details?.videoId ?: id
-        // (with a TV connected the viewer is asked first: Vera's pick, or the list, which says what plays there and how)
+        // (with a TV connected the viewer is asked first: a quality, or the list, which says what plays there and how)
         val justPlay = (current?.takeIf { it.videoId == target }?.justPlay ?: stremio.justPressPlay()) && !tvConnected
         val hasResumePosition = (details?.resumeMs ?: 0L) > 0L && (!episodic || target == details?.resumeVideoId)
         val knownResume = (!episodic || details?.state != Load.Ready) &&

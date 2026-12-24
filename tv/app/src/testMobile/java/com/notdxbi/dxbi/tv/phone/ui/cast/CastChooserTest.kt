@@ -23,7 +23,7 @@ class CastChooserTest {
 
     private val film = choices(stream(2160, 6.9, hdr = true), stream(1080, 2.1), stream(1080, 9.0), pick = 0, qualities = listOf(0, 1))
 
-    private fun rows(c: StreamChoices?, picked: Int? = null, all: Boolean = c?.settled == true, late: Boolean = false, tooLong: Boolean = false) =
+    private fun rows(c: StreamChoices?, picked: Int? = null, all: Boolean = c?.allIn == true, late: Boolean = false, tooLong: Boolean = false) =
         CastChooser.qualities(c, picked, all, late, tooLong)
 
     @Test fun `nothing is sent before a tap, however sure Vera is`() {
@@ -34,6 +34,20 @@ class CastChooserTest {
         assertEquals(Turn.WAIT, CastChooser.turn(true, all = false, late = false, tooLong = false, pick = true))
         assertEquals(Turn.CAST, CastChooser.turn(true, all = true, late = false, tooLong = false, pick = true))
         assertEquals(Turn.CAST, CastChooser.turn(true, all = false, late = true, tooLong = false, pick = true))
+    }
+
+    @Test fun `Vera's own pick needn't wait when nothing can beat it, the other qualities still do`() {
+        assertEquals(Turn.CAST, CastChooser.turn(true, all = false, late = false, tooLong = false, pick = true, sure = true))
+        val early = StreamChoices.from(
+            JSONObject().put("settled", true).put("allIn", false).put("pick", 0).put("castPick", 0).put("castQualities", JSONArray(listOf(0, 1)))
+                .put("items", JSONArray(listOf(stream(2160, 6.9), stream(1080, 9.0)))),
+        )
+        assertFalse(early.allIn)
+        assertEquals(0, CastChooser.surePick(early)?.index)
+        assertEquals(listOf("6.9 GB", "Looking…", "Looking…"), rows(early).map { it.detail })
+        assertTrue(rows(early).all { it.can })
+        assertNull("the phone's pick is another one", CastChooser.surePick(early.copy(pick = 1)))
+        assertNull(CastChooser.surePick(early.copy(settled = false)))
     }
 
     @Test fun `with nothing in it the question is back, once every addon answered or it took too long`() {
@@ -84,7 +98,7 @@ class CastChooserTest {
     }
 
     @Test fun `the rows are the same three while streams come in, and say nothing they'd take back`() {
-        val coming = film.copy(settled = false)
+        val coming = film.copy(settled = false, allIn = false)
         for (c in listOf(null, coming)) {
             assertEquals(listOf("4K", "1080p", "720p"), rows(c).map { it.name })
             assertTrue(rows(c).all { it.detail == "Looking…" && it.can && !it.best })

@@ -84,10 +84,13 @@ internal class CastChooser {
         /** Always there, so nothing moves under a finger as streams come in */
         private val QUALITIES = listOf(2160, 1080, 720)
 
-        /** What Vera does with what is known of the streams. [all]: every addon answered; [pick]: there's one for the TV in the quality tapped. */
-        fun turn(picked: Boolean, all: Boolean, late: Boolean, tooLong: Boolean, pick: Boolean): Turn = when {
+        /**
+         * What Vera does with what is known of the streams. [all]: every addon answered; [pick]: there's one for the TV in the
+         * quality tapped; [sure]: nothing still to come can beat it.
+         */
+        fun turn(picked: Boolean, all: Boolean, late: Boolean, tooLong: Boolean, pick: Boolean, sure: Boolean = false): Turn = when {
             !picked -> Turn.WAIT
-            pick && (all || late) -> Turn.CAST
+            pick && (all || late || sure) -> Turn.CAST
             !pick && (all || tooLong) -> Turn.AGAIN
             else -> Turn.WAIT
         }
@@ -98,16 +101,20 @@ internal class CastChooser {
             return choices.castPicked?.takeIf { it.res == quality } ?: choices.castQualities.mapNotNull { choices.items.getOrNull(it) }.firstOrNull { it.res == quality }
         }
 
+        /** Vera's own pick, when nothing still to come can beat it (Just press Play's early start). Says nothing of the other qualities. */
+        fun surePick(choices: StreamChoices?): StreamOption? = choices?.castPicked?.takeIf { choices.settled && choices.pick == choices.castPick }
+
         /** The rows. Vera's own pick has one too when it's in none of the usual qualities (an old film in SD). */
         fun qualities(choices: StreamChoices?, picked: Int?, all: Boolean, late: Boolean, tooLong: Boolean): List<Quality> {
-            val top = choices?.castPicked?.takeIf { all || late }
+            val sure = surePick(choices)
+            val top = if (all || late) choices?.castPicked else sure
             val more = listOfNotNull(top?.res?.takeIf { it !in QUALITIES })
             return (QUALITIES + more).sortedDescending().map { res ->
                 val pick = best(choices, res)
                 val busy = picked == res
                 val over = pick == null && (all || tooLong)
                 val name = when (res) { 2160 -> "4K"; 0 -> "Unknown quality"; in 1..719 -> "SD"; else -> "${res}p" }
-                Quality(res, name, words(choices, res, pick.takeIf { all || late }, over, busy), best = top?.res == res, busy = busy, can = !over)
+                Quality(res, name, words(choices, res, pick.takeIf { all || late || it === sure }, over, busy), best = top?.res == res, busy = busy, can = !over)
             }
         }
 
@@ -154,10 +161,10 @@ internal fun CastChooserHost(
         delay(CastChooser.TOO_LONG_MS - CastChooser.LATE_MS)
         tooLong = true
     }
-    val all = choices?.settled == true
+    val all = choices?.allIn == true
     val picked = ask.picked
     val pick = picked?.let { CastChooser.best(choices, it) }
-    val turn = CastChooser.turn(picked != null, all, late, tooLong, pick != null)
+    val turn = CastChooser.turn(picked != null, all, late, tooLong, pick != null, sure = pick != null && pick === CastChooser.surePick(choices))
     LaunchedEffect(turn, picked, pick) {
         when (turn) {
             CastChooser.Turn.WAIT -> {}

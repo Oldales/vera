@@ -2808,6 +2808,36 @@ theorem cast_quality_no_worse {α : Type} (res lang : α → Nat) (instant : α 
       · simp at h
     · simp at h
 
+/-- The stand-ins for a stream in a tapped quality [q], in the order they're tried ([order]: Best match): first those of that quality
+    that are as good a pick ([good]: language and ready, as `castQualityPick` asks), then the others, never one above it. -/
+def castStandIns {α : Type} (res : α → Nat) (good : α → Bool) (order : List α → List α) (q : Nat) (pool : List α) : List α :=
+  order (pool.filter fun x => res x == q && good x) ++ order (pool.filter fun x => decide (res x ≤ q) && !(res x == q && good x))
+
+theorem cast_stand_ins_never_above {α : Type} (res : α → Nat) (good : α → Bool) (order : List α → List α) (q : Nat) (pool : List α)
+    (ho : ∀ l x, x ∈ order l → x ∈ l) : ∀ x ∈ castStandIns res good order q pool, res x ≤ q := by
+  intro x hx
+  simp only [castStandIns, List.mem_append] at hx
+  rcases hx with h | h
+  · have := (List.mem_filter.mp (ho _ _ h)).2
+    simp only [Bool.and_eq_true, beq_iff_eq] at this
+    omega
+  · have := (List.mem_filter.mp (ho _ _ h)).2
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at this
+    exact this.1
+
+/-- Another quality comes first only when nothing as good is left in the one tapped. -/
+theorem cast_stand_ins_same_first {α : Type} (res : α → Nat) (good : α → Bool) (order : List α → List α) (q : Nat) (pool : List α)
+    (ho : ∀ l x, x ∈ order l ↔ x ∈ l) (y : α) (hy : y ∈ pool) (hq : res y = q) (hg : good y = true) :
+    ∃ x rest, castStandIns res good order q pool = x :: rest ∧ res x = q ∧ good x = true := by
+  have hm : y ∈ order (pool.filter fun x => res x == q && good x) := (ho _ _).mpr (List.mem_filter.mpr ⟨hy, by simp [hq, hg]⟩)
+  cases hl : order (pool.filter fun x => res x == q && good x) with
+  | nil => simp [hl] at hm
+  | cons x rest =>
+    have hx : x ∈ order (pool.filter fun x => res x == q && good x) := by simp [hl]
+    have := (List.mem_filter.mp ((ho _ _).mp hx)).2
+    simp only [Bool.and_eq_true, beq_iff_eq] at this
+    exact ⟨x, rest ++ order (pool.filter fun x => decide (res x ≤ q) && !(res x == q && good x)), by rw [castStandIns, hl]; rfl, this.1, this.2⟩
+
 /-- The next episode on the TV: the quality tapped for this title ([asked]) holds while it's still the one that plays ([now]).
     The viewer's own switch to another stream, or a stand-in in another quality, ends it: 0 is no wish. -/
 def castNextQuality (asked now : Nat) : Nat := if asked = now then asked else 0

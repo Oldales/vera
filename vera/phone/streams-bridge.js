@@ -187,6 +187,8 @@
         return {
           justPlay: settings.quickPlay,
           settled: settled || veraNow,
+          // (settled can come early, for Play's own pick: this one is every addon's answer)
+          allIn: settled,
           early: veraEarly,
           answer: veraAnswer,
           videoId: veraShownId || null,
@@ -250,6 +252,7 @@
         const viewer = window.__dxbi?.veraViewer?.();
         const current = () => quickPlay.veraPhoneRequest === request && viewer === window.__dxbi?.veraViewer?.();
         quickPlay.veraPhoneRequest = request;
+        quickPlay.veraCastQuality = null;
         const item = veraFound && veraFound.item;
         // (P0-A #8: checked under the viewer's 18+ setting now, against the title; looked up when the page hasn't it yet)
         const veraListed = phoneStreams;
@@ -278,26 +281,33 @@
           // (M4: a confirmed dead route is never a spare; one the viewer taps in the list still plays as it is)
           // (P0-A #8: nor one the viewer may not play now)
           const veraIsCastPick = !veraManual && !!veraPs.veraCastPick && item === veraPs.veraCastPick;
-          // (the best in a quality the viewer tapped is Vera's pick too: of the answer it was shown from, else of the newest.
-          // Its stand-ins are looked for in that quality first)
+          // (the best in a quality the viewer tapped is Vera's pick too: of the answer it was shown from, else of the newest)
           const veraItemKey = veraVid + "|" + String((item.st && item.st.deepLinks && item.st.deepLinks.player) || "");
           const veraQuality = veraManual || veraPlayTarget !== "Cast" || veraIsCastPick ? null
             : ((quickPlay.veraPhoneCastQualities && veraWant && veraWant.answer && quickPlay.veraPhoneCastQualities.get(veraWant.answer)) || []).find((q) => q.key === veraItemKey)
               || (veraPs.veraCastQualities || []).find((q) => q.item === item) || null;
           // (a series goes on in the quality tapped: veraNext, castNextQuality in PickerSpec.lean)
           const veraMetaPath = veraPs.state && veraPs.state.selected && veraPs.state.selected.metaPath;
-          quickPlay.veraCastQuality = (veraQuality || (veraIsCastPick && veraPlayTarget === "Cast")) && item.d.res > 0 && veraMetaPath
-            ? { metaId: veraMetaPath.id, res: item.d.res } : null;
+          const veraTapped = veraQuality || (veraIsCastPick && veraPlayTarget === "Cast") ? item.d.res || 0 : 0;
+          if (veraTapped && veraMetaPath) quickPlay.veraCastQuality = { metaId: veraMetaPath.id, res: veraTapped };
           const veraForCast = veraPlayTarget === "Cast" || (veraPlayTarget === "" && veraIsCastPick);
           const veraUseCastRules = veraForCast || (veraPlayTarget === "" && !!veraPs.casting);
           const veraSparePool = (list) => list.filter((x) => !veraIsDead(x) && veraItemAdultVerdict(x, veraMetaNow, veraEp) === "allow" && (!veraForCast || veraCastable(x)));
           const veraSparesOf = (list, picked) => {
             const opts = veraForCast
-              ? { ...((veraQuality && veraQuality.options) || veraPs.veraCastOptions || veraPs.options), torrents: false }
+              ? { ...((veraQuality && veraQuality.options) || veraPs.veraCastOptions || veraPs.options), torrents: false, ...(veraTapped ? { limit: veraTapped, _target: veraTapped } : {}) }
               : veraPlayTarget === "Player" && veraPs.baseTorrents !== undefined
                 ? { ...veraPs.options, torrents: veraPs.baseTorrents }
                 : veraPs.options;
-            const pick = () => veraPick.spares(veraSparePool(list), picked, opts);
+            const pick = () => {
+              const pool = veraSparePool(list);
+              if (!veraTapped) return veraPick.spares(pool, picked, opts);
+              // (castStandIns in PickerSpec.lean: the quality tapped first, when that costs neither the language nor a wait)
+              const memory = veraMetaPath && veraMetaPath.type !== "movie" ? quickPlay.memory(veraMetaPath.id) : null;
+              const langOf = (x) => veraPick.castLang(x, memory, opts);
+              const good = (x) => x.d.res === veraTapped && langOf(x) >= langOf(item) && (x.d.instant || !item.d.instant);
+              return [...veraPick.spares(pool.filter(good), picked, opts), ...veraPick.spares(pool.filter((x) => !good(x)), picked, opts)].slice(0, 2);
+            };
             return veraUseCastRules ? veraPick.withCasting(true, pick) : pick();
           };
           let spares = veraSparesOf(veraPs.items, item);
