@@ -37,7 +37,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -692,7 +691,7 @@ private fun VeraDetailBar(name: String, alpha: () -> Float, wide: Boolean, onBac
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // (the circle inside the button: around it, the button's 48 dp of touch draws it bigger than Cast's and off its place)
-        IconButton(onClick = onBack, modifier = Modifier.veraPress(0.92f)) {
+        com.notdxbi.dxbi.tv.phone.ui.shared.VeraBackButton(onBack) {
             Box(Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.5f * (1f - barAlpha))), contentAlignment = Alignment.Center) {
                 Icon(VeraUiIcons.ArrowBack, contentDescription = "Back", tint = Color.White)
             }

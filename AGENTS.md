@@ -155,6 +155,9 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   `VeraNav.kt`'s split wait and `SeriesMergeSpec.lean` count on the 720 ms hold in `veraHoldIn`/`veraHoldOut`: change
   them together. Back handlers inside the NavHost listen to the page's own dispatcher, not the activity's; one in a sheet or dialog
   listens to that window's. A sheet whose Back does more than close it also needs `shouldDismissOnBackPress = false`.
+- **Back held on a title page** (`VeraHoldBack.kt`, `HoldBackSpec.lean`, `VeraNavTest`): `veraHoldBackSteps` counts the
+  screens from the first title page up, and `VeraTitleMotion.leaveAll` pops them one by one, never by route: the same
+  search can be on the stack twice.
 - **Very large composables:** R8 can write a huge function in a way Android refuses to load. Unit tests and debug builds
   don't show it; the app closes when the screen opens (`DetailScreen`, 2026-12). Before shipping, install the optimised
   APK and open the screen, or push its `classes*.dex` to an emulator and run, as root,

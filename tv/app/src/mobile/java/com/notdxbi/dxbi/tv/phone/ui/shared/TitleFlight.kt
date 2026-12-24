@@ -363,9 +363,12 @@ internal class TitleFlight(var width: Float, var height: Float) {
         set(FlightValue.Dim, 0f)
     }
 
-    /** Landed, but another screen was opened over it: it isn't left, and is whole again under that one */
+    /**
+     * At rest at once. Landed, but another screen was opened over it: it isn't left, and is whole again under that one.
+     * Or still opening as Back held takes it off with the pages under it: there is no flight left to end.
+     */
     fun stay() {
-        if (phase != FlightPhase.Landed) return
+        if (phase != FlightPhase.Landed && phase != FlightPhase.Opening) return
         waiting = false
         set(FlightValue.Poster, 0f)
         set(FlightValue.Logo, 1f)

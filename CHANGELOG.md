@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Hold Back to return to where you started (Android phone and tablet):** titles opened from other titles stack up, and
+  Back took one tap for each. Holding a title page's Back arrow now goes straight to the screen the first title was
+  opened from (Home, your search results, Library), where you left it. A tap still goes back one title. Vera says so
+  once, on the third title deep, and TalkBack offers it on the arrow. Android's own Back still goes one page
+  at a time (`VeraHoldBack.kt`, `HoldBackSpec.lean`).
+
 ## 2.38.630
 
 - **Delete my data (all devices):** Deletes everything the sync server stores for the Stremio account in one transaction

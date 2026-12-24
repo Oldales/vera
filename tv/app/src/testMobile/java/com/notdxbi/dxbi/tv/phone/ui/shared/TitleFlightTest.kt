@@ -325,6 +325,18 @@ class TitleFlightTest {
         assertFull(f)
     }
 
+    @Test fun aPageTakenOffWhileItOpensIsAtRestAtOnce() {
+        val f = flight()
+        f.open(poster, calm = false)
+        f.run(48)
+        assertEquals(FlightPhase.Opening, f.phase)
+        f.stay()
+        assertFull(f)
+        assertEquals(0f, f[FlightValue.Poster], 0f)
+        f.run(400)
+        assertFull(f)
+    }
+
     @Test fun aBackWithNoPlaceTakesHoldOfNothing() {
         val f = opened()
         f.grab(Float.NaN, Float.NaN, side = true, time = 0)

@@ -68,25 +68,36 @@ internal fun TvMoodDisc(mood: VeraMoodSpec, size: Dp, lit: () -> Float = { 0f })
         }.border(2.px, light.copy(alpha = .16f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        val shape = veraIconShape(mood.icon, compact = false) ?: return@Box
-        val lines = remember(shape) {
-            fun path(line: String) = PathParser().parsePathString(line).toPath()
-            // (Together cuts the smaller Lumi's eyes out of a single solid shape)
-            Triple(shape.fill.map(::path), shape.line.map(::path), shape.solid.map { path(it).apply { fillType = PathFillType.EvenOdd } })
-        }
-        Box(
+        TvVeraIcon(
+            mood.icon,
+            { light },
             Modifier.size(size * .46f).graphicsLayer {
                 val much = lit()
                 scaleX = 1 + .14f * much
                 scaleY = scaleX
                 rotationZ = -5 * much
-            }.drawBehind {
-                scale(this.size.minDimension / 24f, pivot = Offset.Zero) {
-                    lines.first.forEach { drawPath(it, light.copy(alpha = .2f)) }
-                    lines.second.forEach { drawPath(it, light, style = Stroke(shape.stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
-                    lines.third.forEach { drawPath(it, light) }
-                }
             },
         )
     }
+}
+
+/** Draws one icon from `SearchIconArtwork` (`veraIconShape`) in [colour]. */
+@Composable
+internal fun TvVeraIcon(iconName: String, colour: () -> Color, modifier: Modifier = Modifier) {
+    val shape = veraIconShape(iconName, compact = false) ?: return
+    val lines = remember(shape) {
+        fun path(line: String) = PathParser().parsePathString(line).toPath()
+        // (Together cuts the smaller Lumi's eyes out of a single solid shape)
+        Triple(shape.fill.map(::path), shape.line.map(::path), shape.solid.map { path(it).apply { fillType = PathFillType.EvenOdd } })
+    }
+    Box(
+        modifier.drawBehind {
+            val c = colour()
+            scale(this.size.minDimension / 24f, pivot = Offset.Zero) {
+                lines.first.forEach { drawPath(it, c.copy(alpha = c.alpha * .2f)) }
+                lines.second.forEach { drawPath(it, c, style = Stroke(shape.stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
+                lines.third.forEach { drawPath(it, c) }
+            }
+        },
+    )
 }

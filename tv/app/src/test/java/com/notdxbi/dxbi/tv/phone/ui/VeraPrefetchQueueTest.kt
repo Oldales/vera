@@ -21,6 +21,9 @@ import com.notdxbi.dxbi.tv.phone.ui.detail.VeraPrefetchQueue
 
 /** VeraPrefetchQueue: the likeliest first, a few at a time, dropped 10 s (here 600 ms) after leaving the screen */
 class VeraPrefetchQueueTest {
+    /** What's in [c] now: going through a synchronized collection takes its lock, or a change meanwhile throws */
+    private fun now(c: Collection<String>): Set<String> = synchronized(c) { c.toSet() }
+
     private suspend fun eventually(what: String, check: () -> Boolean) {
         val reached = withTimeoutOrNull(10_000) {
             while (!check()) delay(10)
@@ -70,7 +73,7 @@ class VeraPrefetchQueueTest {
             true
         }
         listOf("a", "b", "c").forEach { q.show(it); q.want(it, VeraPrefetchLevel.Seen) }
-        eventually("two at a time") { started.toList().toSet() == setOf("a", "b") }
+        eventually("two at a time") { now(started) == setOf("a", "b") }
         q.want("tapped", VeraPrefetchLevel.Pressed)
         eventually("the tapped one doesn't wait") { "tapped" in started }
         // One place is free, but the tapped one has it: the next on screen waits for another
@@ -98,30 +101,30 @@ class VeraPrefetchQueueTest {
             }
         }
         listOf("a", "b").forEach { q.show(it); q.want(it, VeraPrefetchLevel.Seen) }
-        eventually("two at a time") { going == setOf("a", "b") }
+        eventually("two at a time") { now(going) == setOf("a", "b") }
         // (five flicks, each starting on another poster)
         for (n in 1..5) {
             q.show("flick$n")
             q.want("flick$n", VeraPrefetchLevel.Pressed)
-            eventually("flick$n goes, and only it") { going == setOf("a", "b", "flick$n") }
+            eventually("flick$n goes, and only it") { now(going) == setOf("a", "b", "flick$n") }
         }
         // The ones before it are still wanted, as the cards they are
         assertEquals("queued", q.state("flick1"))
         // A finger on one of them again: it goes at once
         q.want("flick1", VeraPrefetchLevel.Pressed)
-        eventually("flick1 again") { going == setOf("a", "b", "flick1") }
+        eventually("flick1 again") { now(going) == setOf("a", "b", "flick1") }
         listOf("a", "b", "flick1").forEach { gates.getOrPut(it) { CompletableDeferred() }.complete(Unit) }
-        eventually("the others get their turn") { going == setOf("flick2", "flick3") }
+        eventually("the others get their turn") { now(going) == setOf("flick2", "flick3") }
         // With only two going there is room for two fingers' titles before one makes way, and then the earlier does
         q.want("flick4", VeraPrefetchLevel.Pressed)
-        eventually("one more") { going == setOf("flick2", "flick3", "flick4") }
+        eventually("one more") { now(going) == setOf("flick2", "flick3", "flick4") }
         gates.getOrPut("flick2") { CompletableDeferred() }.complete(Unit)
         // (its place is free only once the queue has counted it out, a hair after the work ends)
-        eventually("flick2 is done") { going == setOf("flick3", "flick4") && q.state("flick2") == "done" }
+        eventually("flick2 is done") { now(going) == setOf("flick3", "flick4") && q.state("flick2") == "done" }
         q.want("flick5", VeraPrefetchLevel.Pressed)
-        eventually("nothing makes way") { going == setOf("flick3", "flick4", "flick5") }
+        eventually("nothing makes way") { now(going) == setOf("flick3", "flick4", "flick5") }
         q.want("late", VeraPrefetchLevel.Pressed)
-        eventually("the earlier one does") { going == setOf("flick3", "flick5", "late") }
+        eventually("the earlier one does") { now(going) == setOf("flick3", "flick5", "late") }
         scope.cancel()
     }
 

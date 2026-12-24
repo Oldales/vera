@@ -3,7 +3,9 @@ package com.notdxbi.dxbi.tv.phone
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.FlightValue
+import com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraHoldBack
 import com.notdxbi.dxbi.tv.phone.ui.shared.LocalVeraPageOnTop
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHoldBackTip
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraPosters
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTitleFrame
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTitleMotion
@@ -240,6 +242,12 @@ private fun NavHostController.veraTabLevel(e: androidx.navigation.NavBackStackEn
     val stack = currentBackStack.value
     val i = stack.indexOfLast { it.id == e.id }
     return i < 0 || stack.getOrNull(i - 1)?.destination?.route == Tab.Home.route
+}
+
+/** Vera: the routes on the back stack, from its bottom up to [e]; none once [e] is off it */
+private fun NavHostController.routesTo(e: androidx.navigation.NavBackStackEntry): List<String?> {
+    val stack = currentBackStack.value
+    return stack.take(stack.indexOfLast { it.id == e.id } + 1).map { it.destination.route }
 }
 
 private fun NavHostController.switchTo(tab: Tab, route: String = tab.route) {
@@ -671,7 +679,12 @@ private fun ScreensNav(
                     val leave = { stremio.cancelDetailResume(); motion.leave(e.id) }
                     val onTop = entry?.id == e.id || nav.currentBackStackEntry?.id == e.id
                     if (onTop) androidx.compose.runtime.SideEffect { motion.pageBack = leave; motion.callOff = stremio::cancelDetailResume }
-                    CompositionLocalProvider(LocalBarSpace provides 0.dp, LocalVeraPageOnTop provides onTop) { DetailScreen(
+                    // Vera: Back held goes past every title opened from another one (what's under a page stays as it is)
+                    val routes = remember(e.id) { nav.routesTo(e) }
+                    val steps = veraHoldBackSteps(routes)
+                    val leaveAll = if (steps > 1) ({ stremio.cancelDetailResume(); motion.leaveAll(e.id, steps) }) else null
+                    if (!play) VeraHoldBackTip(e, routes)
+                    CompositionLocalProvider(LocalBarSpace provides 0.dp, LocalVeraPageOnTop provides onTop, LocalVeraHoldBack provides leaveAll) { DetailScreen(
                         stremio,
                         type = type,
                         id = id,
