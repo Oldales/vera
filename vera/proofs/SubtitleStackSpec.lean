@@ -3,145 +3,154 @@
 
 `VeraSubtitleStack.kt` follows these rules. The player draws each line on its own and never moves one out of
 the way, so when two people talk at once both lines land on the same spot. Lines that share a spot are joined into
-one block, one under the other, before they are drawn:
+one block before they are drawn. Each spot has rows, counted from its edge: from the bottom of the picture up, or
+from the top down. When what shows changes (`step`):
 
-* no two blocks share a spot;
-* nothing said is lost, and nothing is added;
-* the same words on the same spot (a glow or a shadow, drawn as copies of the line) show once;
-* a line that shares its spot with nothing stays as it was;
-* the oldest line stays where it is when another comes: lowest at the bottom of the picture, highest elsewhere.
+* a line that still shows keeps its row, whatever comes or goes around it and in whatever order the player lists it;
+* a row whose line has ended stays empty while a line further out still shows, and a new line takes the nearest one;
+* what shows is what the subtitles say at that moment: nothing lost, nothing added;
+* the same words (a glow or a shadow, which come as copies of the line) take one row;
+* a line on its own is on the spot's first row, where the player put it.
 
-Lines come oldest first, as the player lists them.
+Spots don't touch each other: the rules are for one spot. A row here is one line of the subtitles, however many lines
+of the picture it takes.
 -/
 
 namespace SubtitleStack
 
-variable {S T : Type} [DecidableEq S] [DecidableEq T]
+variable {T : Type} [DecidableEq T]
 
-/-- A block: its spot and its lines, oldest first -/
-abbrev Block (S T : Type) := S × List T
+/-- A spot's rows, nearest its edge first; `none` is a row whose line has ended -/
+abbrev Rows (T : Type) := List (Option T)
 
-/-- Put one line in: under its spot's other lines, or in a block of its own -/
-def add (s : S) (t : T) : List (Block S T) → List (Block S T)
-  | [] => [(s, [t])]
-  | (s', ts) :: rest =>
-    if s' = s then (s', if t ∈ ts then ts else ts ++ [t]) :: rest else (s', ts) :: add s t rest
+/-- `t` shows on row `i` -/
+def At (r : Rows T) (i : Nat) (t : T) : Prop := r[i]? = some (some t)
 
-def stackOnto (blocks : List (Block S T)) (cues : List (S × T)) : List (Block S T) :=
-  cues.foldl (fun b c => add c.1 c.2 b) blocks
+/-- Only what still shows stays on its row -/
+def keep (now : List T) (r : Rows T) : Rows T := r.map fun o => o.filter fun t => decide (t ∈ now)
 
-def stack (cues : List (S × T)) : List (Block S T) := stackOnto [] cues
+/-- A new line on the nearest empty row -/
+def fill (t : T) : Rows T → Rows T
+  | [] => [some t]
+  | none :: r => some t :: r
+  | some x :: r => some x :: fill t r
 
-/-- A block's lines from top to bottom -/
-def drawn (atBottom : Bool) (ts : List T) : List T := if atBottom then ts.reverse else ts
+/-- A line of the subtitles: one that has a row already takes no other -/
+def put (r : Rows T) (t : T) : Rows T := if some t ∈ r then r else fill t r
 
-/-! ## No two blocks share a spot -/
+/-- No empty rows past the last line -/
+def trim : Rows T → Rows T
+  | [] => []
+  | none :: r => match trim r with
+    | [] => []
+    | x :: xs => none :: x :: xs
+  | some x :: r => some x :: trim r
 
-theorem spots_add (s : S) (t : T) (b : List (Block S T)) (x : S) :
-    x ∈ (add s t b).map (·.1) ↔ x = s ∨ x ∈ b.map (·.1) := by
-  induction b with
-  | nil => simp [add]
-  | cons h rest ih =>
-    obtain ⟨s', ts⟩ := h
-    by_cases e : s' = s
-    · subst e; simp [add]
-    · simp only [add, ite_eq_right e, List.map_cons, List.mem_cons, ih]
+def step (r : Rows T) (now : List T) : Rows T := trim (now.foldl put (keep now r))
+
+/-! ## Rows are kept -/
+
+omit [DecidableEq T] in
+theorem fill_keeps (t u : T) (r : Rows T) (i : Nat) (h : At r i u) : At (fill t r) i u := by
+  induction r generalizing i with
+  | nil => simp [At] at h
+  | cons o r ih =>
+    cases o with
+    | none =>
+      cases i with
+      | zero => simp [At] at h
+      | succ i => simpa [At, fill] using h
+    | some x =>
+      cases i with
+      | zero => simpa [At, fill] using h
+      | succ i => exact ih i h
+
+theorem put_keeps (t u : T) (r : Rows T) (i : Nat) (h : At r i u) : At (put r t) i u := by
+  unfold put; split
+  · exact h
+  · exact fill_keeps t u r i h
+
+theorem puts_keep (now : List T) (u : T) (r : Rows T) (i : Nat) (h : At r i u) : At (now.foldl put r) i u := by
+  induction now generalizing r with
+  | nil => exact h
+  | cons t rest ih => exact ih _ (put_keeps t u r i h)
+
+omit [DecidableEq T] in
+theorem trim_same (r : Rows T) (i : Nat) (u : T) : At (trim r) i u ↔ At r i u := by
+  induction r generalizing i with
+  | nil => rfl
+  | cons o r ih =>
+    cases o with
+    | none =>
+      unfold trim
+      split
+      · next e =>
+        cases i with
+        | zero => simp [At]
+        | succ i =>
+          have := ih i
+          rw [e] at this
+          simpa [At] using this
+      · next x xs e =>
+        cases i with
+        | zero => simp [At]
+        | succ i =>
+          have := ih i
+          rw [e] at this
+          simpa [At] using this
+    | some x =>
+      cases i with
+      | zero => simp [At, trim]
+      | succ i => exact ih i
+
+/-- A line that still shows doesn't move. -/
+theorem line_never_moves (r : Rows T) (now : List T) (i : Nat) (t : T) (h : At r i t) (still : t ∈ now) :
+    At (step r now) i t := by
+  unfold step
+  rw [trim_same]
+  apply puts_keep
+  simp only [At, keep, List.getElem?_map] at h ⊢
+  rw [h]; simp [still]
+
+/-! ## What shows is what the subtitles say -/
+
+omit [DecidableEq T] in
+theorem mem_at (r : Rows T) (t : T) : some t ∈ r ↔ ∃ i, At r i t := List.mem_iff_getElem?
+
+omit [DecidableEq T] in
+theorem mem_fill (t u : T) (r : Rows T) : some u ∈ fill t r ↔ u = t ∨ some u ∈ r := by
+  induction r with
+  | nil => simp [fill]
+  | cons o r ih =>
+    cases o with
+    | none => simp [fill]
+    | some x =>
+      simp only [fill, List.mem_cons, ih]
       constructor
-      · rintro (h | h | h) <;> simp [h]
-      · rintro (h | h | h) <;> simp [h]
+      · rintro (h | h | h)
+        · exact .inr (.inl h)
+        · exact .inl h
+        · exact .inr (.inr h)
+      · rintro (h | h | h)
+        · exact .inr (.inl h)
+        · exact .inl h
+        · exact .inr (.inr h)
 
-theorem nodup_add (s : S) (t : T) (b : List (Block S T)) (h : (b.map (·.1)).Nodup) :
-    ((add s t b).map (·.1)).Nodup := by
-  induction b with
-  | nil => simp [add]
-  | cons hd rest ih =>
-    obtain ⟨s', ts⟩ := hd
-    simp only [List.map_cons, List.nodup_cons] at h
-    by_cases e : s' = s
-    · subst e; simpa [add] using h
-    · simp only [add, ite_eq_right e, List.map_cons, List.nodup_cons]
-      refine ⟨fun m => ?_, ih h.2⟩
-      rcases (spots_add s t rest s').1 m with r | r
-      · exact e r
-      · exact h.1 r
-
-theorem nodup_onto (cues : List (S × T)) (b : List (Block S T)) (h : (b.map (·.1)).Nodup) :
-    ((stackOnto b cues).map (·.1)).Nodup := by
-  induction cues generalizing b with
-  | nil => simpa [stackOnto] using h
-  | cons c rest ih => exact ih _ (nodup_add c.1 c.2 b h)
-
-theorem no_two_share_a_spot (cues : List (S × T)) : ((stack cues).map (·.1)).Nodup :=
-  nodup_onto cues [] (by simp)
-
-/-! ## Nothing lost, nothing added -/
-
-/-- These words show on this spot -/
-def shows (b : List (Block S T)) (s : S) (t : T) : Prop := ∃ ts, (s, ts) ∈ b ∧ t ∈ ts
-
-theorem shows_add (s : S) (t : T) (b : List (Block S T)) (s₀ : S) (t₀ : T) :
-    shows (add s t b) s₀ t₀ ↔ (s₀ = s ∧ t₀ = t) ∨ shows b s₀ t₀ := by
-  induction b with
-  | nil =>
+theorem mem_put (t u : T) (r : Rows T) : some u ∈ put r t ↔ u = t ∨ some u ∈ r := by
+  unfold put; split
+  · next h =>
     constructor
-    · rintro ⟨ts, m, i⟩
-      simp only [add, List.mem_singleton, Prod.mk.injEq] at m
-      obtain ⟨a, c⟩ := m
-      subst c; exact .inl ⟨a, List.mem_singleton.1 i⟩
-    · rintro (⟨a, c⟩ | ⟨ts, m, _⟩)
-      · subst a; subst c; exact ⟨[t₀], by simp [add], by simp⟩
-      · cases m
-  | cons hd rest ih =>
-    obtain ⟨s', ts⟩ := hd
-    have split (l : List T) (r : List (Block S T)) :
-        shows ((s', l) :: r) s₀ t₀ ↔ (s₀ = s' ∧ t₀ ∈ l) ∨ shows r s₀ t₀ := by
-      constructor
-      · rintro ⟨us, m, i⟩
-        rcases List.mem_cons.1 m with m | m
-        · injection m with a c; subst a; subst c; exact .inl ⟨rfl, i⟩
-        · exact .inr ⟨us, m, i⟩
-      · rintro (⟨a, i⟩ | ⟨us, m, i⟩)
-        · subst a; exact ⟨l, by simp, i⟩
-        · exact ⟨us, by simp [m], i⟩
-    by_cases e : s' = s
-    · subst e
-      simp only [add, ite_true, split]
-      by_cases k : t ∈ ts
-      · simp only [ite_eq_left k]
-        constructor
-        · exact .inr
-        · rintro (⟨a, c⟩ | h)
-          · subst a; subst c; exact .inl ⟨rfl, k⟩
-          · exact h
-      · simp only [ite_eq_right k, List.mem_append, List.mem_singleton]
-        constructor
-        · rintro (⟨a, c | c⟩ | h)
-          · exact .inr (.inl ⟨a, c⟩)
-          · exact .inl ⟨a, c⟩
-          · exact .inr (.inr h)
-        · rintro (⟨a, c⟩ | ⟨a, c⟩ | h)
-          · exact .inl ⟨a, .inr c⟩
-          · exact .inl ⟨a, .inl c⟩
-          · exact .inr h
-    · simp only [add, ite_eq_right e, split, ih]
-      constructor
-      · rintro (h | h | h)
-        · exact .inr (.inl h)
-        · exact .inl h
-        · exact .inr (.inr h)
-      · rintro (h | h | h)
-        · exact .inr (.inl h)
-        · exact .inl h
-        · exact .inr (.inr h)
+    · exact .inr
+    · rintro (e | m)
+      · subst e; exact h
+      · exact m
+  · exact mem_fill t u r
 
-theorem shows_onto (cues : List (S × T)) (b : List (Block S T)) (s : S) (t : T) :
-    shows (stackOnto b cues) s t ↔ (s, t) ∈ cues ∨ shows b s t := by
-  induction cues generalizing b with
-  | nil => simp [stackOnto]
-  | cons c rest ih =>
-    have := ih (add c.1 c.2 b)
-    simp only [stackOnto, List.foldl_cons] at this ⊢
-    rw [this, shows_add, List.mem_cons, Prod.ext_iff]
+theorem mem_puts (now : List T) (u : T) (r : Rows T) : some u ∈ now.foldl put r ↔ u ∈ now ∨ some u ∈ r := by
+  induction now generalizing r with
+  | nil => simp
+  | cons t rest ih =>
+    rw [List.foldl_cons, ih, mem_put, List.mem_cons]
     constructor
     · rintro (h | h | h)
       · exact .inl (.inr h)
@@ -152,104 +161,152 @@ theorem shows_onto (cues : List (S × T)) (b : List (Block S T)) (s : S) (t : T)
       · exact .inl h
       · exact .inr (.inr h)
 
-/-- What shows is what the subtitles say at that moment, each on its own spot. -/
-theorem nothing_lost_or_added (cues : List (S × T)) (s : S) (t : T) :
-    shows (stack cues) s t ↔ (s, t) ∈ cues := by
-  rw [stack, shows_onto]
-  constructor
-  · rintro (h | ⟨_, m, _⟩)
-    · exact h
-    · cases m
-  · exact .inl
+theorem mem_keep (now : List T) (u : T) (r : Rows T) (h : some u ∈ keep now r) : u ∈ now := by
+  simp only [keep, List.mem_map] at h
+  obtain ⟨o, _, e⟩ := h
+  cases o with
+  | none => simp at e
+  | some x =>
+    rw [Option.filter_eq_some_iff] at e
+    simpa using e.2
 
-/-! ## The same words on the same spot show once -/
+theorem nothing_lost_or_added (r : Rows T) (now : List T) (t : T) : some t ∈ step r now ↔ t ∈ now := by
+  have e : some t ∈ step r now ↔ some t ∈ now.foldl put (keep now r) := by
+    rw [mem_at, mem_at]
+    exact exists_congr fun i => trim_same _ i t
+  rw [e, mem_puts]
+  exact ⟨fun h => h.elim id (mem_keep now t r), .inl⟩
 
-theorem once_add (s : S) (t : T) (b : List (Block S T)) (h : ∀ x ∈ b, x.2.Nodup) :
-    ∀ x ∈ add s t b, x.2.Nodup := by
-  induction b with
-  | nil => simp [add]
-  | cons hd rest ih =>
-    obtain ⟨s', ts⟩ := hd
-    have h1 : ts.Nodup := h (s', ts) (by simp)
-    have h2 := ih (fun x m => h x (by simp [m]))
-    intro x m
-    by_cases e : s' = s
-    · simp only [add, ite_eq_left e, List.mem_cons] at m
-      rcases m with m | m
-      · subst m
-        by_cases k : t ∈ ts
-        · simpa [k] using h1
-        · simp only [ite_eq_right k]
-          rw [List.nodup_append]
-          refine ⟨h1, by simp, fun a ha c hc => ?_⟩
-          rw [List.mem_singleton] at hc
-          subst hc; exact fun q => k (q ▸ ha)
-      · exact h x (by simp [m])
-    · simp only [add, ite_eq_right e, List.mem_cons] at m
-      rcases m with m | m
-      · subst m; exact h1
-      · exact h2 x m
+/-! ## The same words take one row -/
 
-theorem once_onto (cues : List (S × T)) (b : List (Block S T)) (h : ∀ x ∈ b, x.2.Nodup) :
-    ∀ x ∈ stackOnto b cues, x.2.Nodup := by
-  induction cues generalizing b with
-  | nil => simpa [stackOnto] using h
-  | cons c rest ih => exact ih _ (once_add c.1 c.2 b h)
+def Once (r : Rows T) : Prop := ∀ i j t, At r i t → At r j t → i = j
 
-theorem copies_show_once (cues : List (S × T)) : ∀ x ∈ stack cues, x.2.Nodup :=
-  once_onto cues [] (by simp)
+omit [DecidableEq T] in
+theorem fill_at (t u : T) (r : Rows T) (new : some t ∉ r) (once : Once r) : Once (fill t r) ∧
+    (∀ i, At (fill t r) i u → u = t ∨ At r i u) := by
+  induction r with
+  | nil =>
+    refine ⟨?_, ?_⟩
+    · intro i j v hi hj
+      cases i <;> cases j <;> simp_all [At, fill]
+    · intro i h
+      cases i <;> simp_all [At, fill]
+  | cons o r ih =>
+    have tail : Once r := fun i j v hi hj => by
+      have := once (i + 1) (j + 1) v hi hj
+      omega
+    have newTail : some t ∉ r := fun m => new (List.mem_cons_of_mem _ m)
+    cases o with
+    | none =>
+      refine ⟨?_, ?_⟩
+      · intro i j v hi hj
+        cases i with
+        | zero =>
+          cases j with
+          | zero => rfl
+          | succ j =>
+            simp only [At, fill, List.getElem?_cons_zero, Option.some.injEq] at hi
+            subst hi
+            exact absurd ((mem_at r t).2 ⟨j, hj⟩) newTail
+        | succ i =>
+          cases j with
+          | zero =>
+            simp only [At, fill, List.getElem?_cons_zero, Option.some.injEq] at hj
+            subst hj
+            exact absurd ((mem_at r t).2 ⟨i, hi⟩) newTail
+          | succ j => rw [tail i j v hi hj]
+      · intro i h
+        cases i with
+        | zero =>
+          simp only [At, fill, List.getElem?_cons_zero, Option.some.injEq] at h
+          exact .inl h.symm
+        | succ i => exact .inr h
+    | some x =>
+      have ⟨o', a'⟩ := ih newTail tail
+      have xt : x ≠ t := fun e => new (by simp [e])
+      have apart (k : Nat) (h : At (fill t r) k x) : False := by
+        rcases (mem_fill t x r).1 ((mem_at _ x).2 ⟨k, h⟩) with e | m
+        · exact xt e
+        · obtain ⟨n, hn⟩ := (mem_at r x).1 m
+          have := once 0 (n + 1) x (by simp [At]) hn
+          omega
+      refine ⟨?_, ?_⟩
+      · intro i j v hi hj
+        cases i with
+        | zero =>
+          cases j with
+          | zero => rfl
+          | succ j =>
+            simp only [At, fill, List.getElem?_cons_zero, Option.some.injEq] at hi
+            subst hi
+            exact (apart j hj).elim
+        | succ i =>
+          cases j with
+          | zero =>
+            simp only [At, fill, List.getElem?_cons_zero, Option.some.injEq] at hj
+            subst hj
+            exact (apart i hi).elim
+          | succ j => rw [o' i j v hi hj]
+      · intro i h
+        cases i with
+        | zero => exact .inr h
+        | succ i => exact a' i h
 
-/-! ## Lines on spots of their own stay as they were -/
+theorem put_once (t : T) (r : Rows T) (once : Once r) : Once (put r t) := by
+  unfold put; split
+  · exact once
+  · next new => exact (fill_at t t r new once).1
 
-theorem add_new (s : S) (t : T) (b : List (Block S T)) (h : s ∉ b.map (·.1)) : add s t b = b ++ [(s, [t])] := by
-  induction b with
+theorem puts_once (now : List T) (r : Rows T) (once : Once r) : Once (now.foldl put r) := by
+  induction now generalizing r with
+  | nil => exact once
+  | cons t rest ih => exact ih _ (put_once t r once)
+
+theorem copies_take_one_row (r : Rows T) (now : List T) (once : Once r) : Once (step r now) := by
+  intro i j t hi hj
+  unfold step at hi hj
+  rw [trim_same] at hi hj
+  refine puts_once now _ ?_ i j t hi hj
+  intro i j t hi hj
+  have back (k : Nat) (h : At (keep now r) k t) : At r k t := by
+    simp only [At, keep, List.getElem?_map, Option.map_eq_some_iff] at h ⊢
+    obtain ⟨o, e, f⟩ := h
+    rw [Option.filter_eq_some_iff] at f
+    rw [e, f.1]
+  exact once i j t (back i hi) (back j hj)
+
+/-- From nothing on screen, through any moments: no words ever show twice on a spot. -/
+theorem always_once (moments : List (List T)) : Once (moments.foldl step []) := by
+  suffices h : ∀ r : Rows T, Once r → Once (moments.foldl step r) from h [] (by intro i j t h; simp [At] at h)
+  induction moments with
+  | nil => exact fun r h => h
+  | cons now rest ih => exact fun r h => ih _ (copies_take_one_row r now h)
+
+/-! ## A line on its own is where the player put it -/
+
+theorem alone_is_first (t : T) : step [] [t] = [some t] := by
+  simp [step, keep, put, fill, trim]
+
+/-- With nothing left to show, no empty row is remembered: the next line starts at the edge again. -/
+theorem starts_over (r : Rows T) : step r [] = [] := by
+  induction r with
   | nil => rfl
-  | cons hd rest ih =>
-    obtain ⟨s', ts⟩ := hd
-    simp only [List.map_cons, List.mem_cons, not_or] at h
-    simp [add, Ne.symm h.1, ih h.2]
-
-theorem alone_onto (cues : List (S × T)) (b : List (Block S T))
-    (h : (b.map (·.1) ++ cues.map (·.1)).Nodup) :
-    stackOnto b cues = b ++ cues.map (fun c => (c.1, [c.2])) := by
-  induction cues generalizing b with
-  | nil => simp [stackOnto]
-  | cons c rest ih =>
-    have fresh : c.1 ∉ b.map (·.1) := by
-      intro m
-      rw [List.nodup_append] at h
-      exact h.2.2 c.1 m c.1 (by simp) rfl
-    have := ih (b ++ [(c.1, [c.2])]) (by simpa using h)
-    simp only [stackOnto, List.foldl_cons] at this ⊢
-    rw [add_new _ _ _ fresh, this]
-    simp
-
-/-- With no spot shared, every line is a block of its own, in the order it came. -/
-theorem alone_unchanged (cues : List (S × T)) (h : (cues.map (·.1)).Nodup) :
-    stack cues = cues.map (fun c => (c.1, [c.2])) := by
-  simpa [stack] using alone_onto cues [] (by simpa using h)
-
-/-! ## The oldest line doesn't move when another comes -/
-
-omit [DecidableEq T] in
-theorem bottom_keeps_oldest_lowest (t : T) (ts : List T) : (drawn true (t :: ts)).getLast? = some t := by
-  simp [drawn]
-
-omit [DecidableEq T] in
-theorem elsewhere_keeps_oldest_highest (t : T) (ts : List T) : (drawn false (t :: ts)).head? = some t := by
-  simp [drawn]
-
-omit [DecidableEq T] in
-/-- What was drawn keeps its rows at the bottom, whatever comes on top. -/
-theorem bottom_only_grows_up (ts new : List T) : drawn true (ts ++ new) = drawn true new ++ drawn true ts := by
-  simp [drawn]
+  | cons o r ih =>
+    have e : keep [] (o :: r) = none :: keep [] r := by cases o <;> simp [keep]
+    simp only [step, List.foldl_nil] at ih ⊢
+    rw [e, trim, ih]
 
 /-! ## The moments it was made for (Jujutsu Kaisen, season 3, episode 2) -/
 
-example : stack [("bottom", "Because of me, so many people died!"), ("bottom", "Because of us.")] =
-    [("bottom", ["Because of me, so many people died!", "Because of us."])] := by decide
+-- both show: the newer one is a row further out; the older one ends: the newer one stays where it is
+example : [["me"], ["me", "us"], ["us"]].foldl step [] = [none, some "us"] := by decide
 
-example : stack [("a", "One More Time"), ("b", "Episode 49"), ("a", "One More Time")] =
-    [("a", ["One More Time"]), ("b", ["Episode 49"])] := by decide
+-- an addon's file can list the newer line first: the one on screen still keeps its row
+example : [["me"], ["us", "me"]].foldl step [] = [some "me", some "us"] := by decide
+
+-- the next line takes the empty row
+example : [["me"], ["me", "us"], ["us", "next"]].foldl step [] = [some "next", some "us"] := by decide
+
+example : step [] ["One More Time", "One More Time"] = [some "One More Time"] := by decide
 
 end SubtitleStack

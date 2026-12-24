@@ -267,7 +267,8 @@ class PlayerActivity : AppCompatActivity() {
 
     private inner class Renderers : DefaultRenderersFactory(this) {
         override fun buildTextRenderers(context: android.content.Context, output: TextOutput, outputLooper: Looper, extensionRendererMode: Int, out: ArrayList<Renderer>) {
-            val cleanOutput = TextOutput { cueGroup -> output.onCues(VeraSubtitleStack.stack(VeraSubtitleClean.cleanCueGroup(cueGroup))) }
+            val stack = VeraSubtitleStack()
+            val cleanOutput = TextOutput { cueGroup -> output.onCues(stack.stack(VeraSubtitleClean.cleanCueGroup(cueGroup))) }
             val own = ArrayList<Renderer>()
             super.buildTextRenderers(context, cleanOutput, outputLooper, extensionRendererMode, own)
             own.mapTo(out) { DelayedText(it) { subtitleDelayMs * 1000 } }
