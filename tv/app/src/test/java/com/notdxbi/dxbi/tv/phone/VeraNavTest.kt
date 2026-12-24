@@ -26,6 +26,42 @@ class VeraNavTest {
         assertFalse(veraRestoresTab("search", "search?focus=false"))
     }
 
+    // Back held on a title page (HoldBackSpec.lean)
+    private val home = "home"
+    private val search = "search?q={q}&focus={focus}"
+    private val title = "title/{type}/{id}?play={play}"
+
+    @Test
+    fun backHeldGoesToWhereTheFirstTitleWasOpened() {
+        assertEquals(7, veraHoldBackSteps(listOf(home) + List(7) { title }))
+        // from Search's results, by way of an actor's search: the results, not the actor's search and not Home
+        assertEquals(3, veraHoldBackSteps(listOf(home, search, title, search, title)))
+        assertEquals(2, veraHoldBackSteps(listOf(home, "profile", "stats", title, title)))
+    }
+
+    @Test
+    fun backHeldOnTheFirstTitleIsAnOrdinaryBack() {
+        assertEquals(1, veraHoldBackSteps(listOf(home, title)))
+        assertEquals(1, veraHoldBackSteps(listOf(home, "library", title)))
+    }
+
+    @Test
+    fun backHeldNeverEmptiesTheStack() {
+        assertEquals(0, veraHoldBackSteps(emptyList()))
+        assertEquals(0, veraHoldBackSteps(listOf(home, search)))
+        assertEquals(0, veraHoldBackSteps(listOf(title, title)))
+        // (the graph itself has no route)
+        assertEquals(2, veraHoldBackSteps(listOf(null, home, title, title)))
+    }
+
+    @Test
+    fun theHoldBackTipComesOnceThreeTitlesDeep() {
+        assertFalse(veraHoldBackTip(listOf(home, title, title), seen = false))
+        assertFalse(veraHoldBackTip(listOf(home, title, search, title), seen = false))
+        assertTrue(veraHoldBackTip(listOf(home, title, search, title, title), seen = false))
+        assertFalse(veraHoldBackTip(listOf(home, title, title, title), seen = true))
+    }
+
     @Test
     fun theFirstProfileDoesNotResetTheScreens() {
         assertEquals("a" to 0, veraNavGeneration(null, "a", 0))
