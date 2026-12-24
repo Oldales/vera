@@ -54,40 +54,74 @@ internal data class TvPin(val who: Profile, val why: String, val stremio: Boolea
 private fun Pin(key: Int, leaving: Boolean, what: TvPin) {
     val people = LocalTvShell.current.people
     val host = LocalTvHost.current
+    TvPinDialog(
+        key = key,
+        leaving = leaving,
+        title = if (what.stremio) "${what.who.name}'s PIN" else "Parental PIN",
+        why = what.why,
+        problem = people.problem,
+        busy = people.opening != null,
+        autoSubmitLength = if (what.stremio) SHORT else null,
+        onDismiss = { people.problem = null; host.close() },
+        onClearProblem = { people.problem = null },
+        onProblem = { people.problem = it },
+        onSubmit = { people.choose(what.who, it) },
+    )
+}
+
+/**
+ * Shared numeric PIN dialog (dots, 3x4 keypad, hardware keyboard input).
+ * When [autoSubmitLength] is non-null, reaching that length submits automatically after a short beat so the last dot is seen;
+ * otherwise a Done key submits 4 to 8 digits.
+ */
+@Composable
+internal fun TvPinDialog(
+    key: Int,
+    leaving: Boolean,
+    title: String,
+    why: String,
+    problem: String?,
+    busy: Boolean,
+    autoSubmitLength: Int? = null,
+    onDismiss: () -> Unit,
+    onClearProblem: () -> Unit,
+    onProblem: (String) -> Unit,
+    onSubmit: (String) -> Unit,
+) {
     var typed by remember { mutableStateOf("") }
-    val most = if (what.stremio) SHORT else LONG
+    val most = autoSubmitLength ?: LONG
     fun add(digit: Char) {
-        if (people.opening != null || typed.length >= most) return
-        people.problem = null
+        if (busy || typed.length >= most) return
+        onClearProblem()
         typed += digit
     }
     fun delete() {
-        if (people.opening == null) typed = typed.dropLast(1)
+        if (!busy) typed = typed.dropLast(1)
     }
     fun done() {
-        if (typed.length >= SHORT) people.choose(what.who, typed) else people.problem = "A PIN has 4 to 8 numbers."
+        if (busy) return
+        if (typed.length >= SHORT) onSubmit(typed) else onProblem("A PIN has 4 to 8 numbers.")
     }
-    // (backed out right after the fourth number: nobody is opened)
-    LaunchedEffect(typed, leaving) {
-        if (leaving || !what.stremio || typed.length < SHORT) return@LaunchedEffect
+    // (backed out right after the final number: nothing is submitted)
+    LaunchedEffect(typed, leaving, autoSubmitLength) {
+        if (leaving || autoSubmitLength == null || typed.length < autoSubmitLength) return@LaunchedEffect
         // (the last dot is seen filling)
         delay(220)
-        people.choose(what.who, typed)
+        onSubmit(typed)
     }
-    LaunchedEffect(people.problem) { if (people.problem != null) typed = "" }
+    LaunchedEffect(problem) { if (problem != null) typed = "" }
     TvPlace(key, start = "n-1", typed = { on ->
         when (on) {
             is TvTyped.Letter -> if (on.char in '0'..'9') add(on.char)
             TvTyped.Delete -> delete()
         }
     }) {
-        TvDialog(leaving, { people.problem = null; host.close() }, width = 560.px, top = 200.px) {
+        TvDialog(leaving, onDismiss, width = 560.px, top = 200.px) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                TvText(if (what.stremio) "${what.who.name}'s PIN" else "Parental PIN", TvType.heading(42), align = TextAlign.Center)
+                TvText(title, TvType.heading(42), align = TextAlign.Center)
                 Box(Modifier.padding(top = 10.px, bottom = 14.px).heightIn(min = 34.px), contentAlignment = Alignment.Center) {
-                    val problem = people.problem
                     if (problem != null) TvText(problem, TvType.Body, TvColour.Bad, align = TextAlign.Center)
-                    else if (what.why.isNotEmpty()) TvText(what.why, TvType.Body, TvColour.Text2, align = TextAlign.Center)
+                    else if (why.isNotEmpty()) TvText(why, TvType.Body, TvColour.Text2, align = TextAlign.Center)
                 }
                 Row(
                     Modifier.padding(top = 12.px, bottom = 30.px).semantics { contentDescription = "${typed.length} numbers typed" },
@@ -103,7 +137,7 @@ private fun Pin(key: Int, leaving: Boolean, what: TvPin) {
                             for (digit in row) Digit(digit, Modifier.weight(1f)) { add(digit) }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.px)) {
-                            if (what.stremio) Spacer(Modifier.weight(1f))
+                            if (autoSubmitLength != null) Spacer(Modifier.weight(1f))
                             else TvKey("n-ok", ::done, Modifier.weight(1f), text = "Done", wide = true, fill = TvColour.Raised)
                             Digit('0', Modifier.weight(1f)) { add('0') }
                             TvKey("n-d", ::delete, Modifier.weight(1f), icon = TvIcons.Backspace, label = "Delete")

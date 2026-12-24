@@ -46,16 +46,18 @@ class TvTouch(val on: State<Boolean>, val down: State<Boolean>)
 
 /**
  * What the remote can reach while [key] (a page, a layer, the top bar) is in front. [start]: where the ring begins.
- * [typed]: a real keyboard's letters. [back]: what Back undoes here before it leaves.
+ * [typed]: a real keyboard's letters. [back]: what Back undoes here before it leaves. [steer]: handles a direction key
+ * itself (e.g. moving a lifted row) when returning true.
  */
 @Composable
-fun TvPlace(key: Any, start: String?, typed: ((TvTyped) -> Unit)? = null, back: TvBack? = null, content: @Composable () -> Unit) {
+fun TvPlace(key: Any, start: String?, typed: ((TvTyped) -> Unit)? = null, back: TvBack? = null, steer: ((TvDir) -> Boolean)? = null, content: @Composable () -> Unit) {
     val host = LocalTvHost.current
     val area = remember(key) { TvArea(key) }
     SideEffect {
         area.start = start
         area.typed = typed
         area.back = back
+        area.steer = steer
     }
     CompositionLocalProvider(LocalTvArea provides area, content = content)
     // (after the content: its controls are all there by the time the ring looks for one)
