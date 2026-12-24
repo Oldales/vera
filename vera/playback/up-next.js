@@ -537,6 +537,9 @@
             langs: dn.langs,
           }
         : quickPlay.memory(cur.metaId);
+      // (the quality the viewer tapped for this title on the TV, while that's what plays: castNextQuality in PickerSpec.lean)
+      const veraAsked = castOnly && dn ? quickPlay.veraCastQuality : null;
+      if (veraAsked && veraAsked.metaId === cur.metaId && veraAsked.res === dn.res) Object.assign(options, { limit: veraAsked.res, _target: veraAsked.res });
       const forTarget = (fn) => (castOnly && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
       const pickPool = castOnly ? items.filter((x) => isCastableStream(x) && (!hasRight || !(x.d && x.d.offTitle))) : items;
       const choice = eligible.length ? forTarget(() => veraPick.choose(pickPool, memory, { ...options, fallback: "best" })) : null;

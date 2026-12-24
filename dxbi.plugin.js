@@ -50340,6 +50340,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             langs: dn.langs,
           }
         : quickPlay.memory(cur.metaId);
+      // (the quality the viewer tapped for this title on the TV, while that's what plays: castNextQuality in PickerSpec.lean)
+      const veraAsked = castOnly && dn ? quickPlay.veraCastQuality : null;
+      if (veraAsked && veraAsked.metaId === cur.metaId && veraAsked.res === dn.res) Object.assign(options, { limit: veraAsked.res, _target: veraAsked.res });
       const forTarget = (fn) => (castOnly && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
       const pickPool = castOnly ? items.filter((x) => isCastableStream(x) && (!hasRight || !(x.d && x.d.offTitle))) : items;
       const choice = eligible.length ? forTarget(() => veraPick.choose(pickPool, memory, { ...options, fallback: "best" })) : null;
@@ -72782,6 +72785,8 @@ function createMoods(deps = {}) {
         const veraNow = sel.canQuickStart;
         // While casting, compute the best castable stream under the existing casting rules (veraPick.withCasting).
         let veraCastSel = null;
+        // (and the best one in each quality Play offers there: castQualityPick in PickerSpec.lean)
+        const veraCastQualities = [];
         if (veraCasting) {
           const hasRightFilm = items.some((x) => !(x.d && x.d.offTitle) && isUsableStream(x, baseOptions.torrents) && (typeof veraPick.decodes !== "function" || veraPick.decodes(x.d)));
           const castableItems = items.filter((x) => veraCastable(x) && (!hasRightFilm || !(x.d && x.d.offTitle)));
@@ -72803,6 +72808,23 @@ function createMoods(deps = {}) {
               casting: true,
             });
           }
+          const veraTvMemory = metaId && !veraFilm ? quickPlay.memory(metaId) : null;
+          // (a quality was asked for: "ask me" when last time's isn't there has its answer)
+          const veraBestOf = (list, more) => list.length ? veraStreamPicker.selectStreams({
+            items: list, videoId: veraShownId, metaId, isMovie: veraFilm,
+            options: { ...baseOptions, torrents: false, fallback: "best", hasNamesake: veraPick.hasNamesakeOf(baseOptions, items), ...more },
+            memory: veraTvMemory, resuming: veraResuming, fromStart: veraFromStart, hints: { useLastStream: true }, casting: true,
+          }) : null;
+          const veraTop = veraCastSel && veraCastSel.choice ? veraCastSel : veraBestOf(castableItems);
+          const top = veraTop && veraTop.choice && veraTop.choice.item;
+          if (top) for (const res of [2160, 1080, 720]) {
+            const of = top.d.res === res ? veraTop : veraBestOf(castableItems.filter((x) => x.d.res === res), { limit: res, _target: res });
+            const best = of && of.choice && of.choice.item;
+            if (!best) continue;
+            const langOf = (x) => veraPick.castLang(x, veraTvMemory, veraTop.options);
+            if (best !== top && (langOf(best) < langOf(top) || (top.d.instant && !best.d.instant))) continue;
+            veraCastQualities.push({ item: best, how: of.choice.how, options: of.options, cap: of.cap, target: of.target });
+          }
         }
         const veraCastPick = veraCastSel && veraCastSel.choice ? veraCastSel.choice.item : null;
         // Vera (REV 91): canonical Best match order exported as integer veraRank (N..1) so StreamPicker.kt
@@ -72816,6 +72838,7 @@ function createMoods(deps = {}) {
           items, options, baseTorrents: baseOptions.torrents, library, state: veraShownState,
           veraPick: choice ? choice.item : null, veraHow: choice ? choice.how : null, veraCap: veraCapNow, veraTarget: sel.target,
           veraCastPick,
+          veraCastQualities,
           veraCastHow: veraCastSel && veraCastSel.choice ? veraCastSel.choice.how : null,
           veraCastOptions: veraCastSel ? veraCastSel.options : null,
           veraCastCap: veraCastSel ? veraCastSel.cap : 0,
@@ -72835,6 +72858,11 @@ function createMoods(deps = {}) {
           const veraCastPicks = quickPlay.veraPhoneCastPicks || (quickPlay.veraPhoneCastPicks = new Map());
           veraCastPicks.set(veraAnswer, { key: veraShownId + "|" + String(veraCastPick.st.deepLinks.player || ""), how: veraCastSel.choice.how, options: veraCastSel.options, cap: veraCastSel.cap, target: veraCastSel.options._target });
           while (veraCastPicks.size > 16) veraCastPicks.delete(veraCastPicks.keys().next().value);
+        }
+        if (veraCastQualities.length) {
+          const kept = quickPlay.veraPhoneCastQualities || (quickPlay.veraPhoneCastQualities = new Map());
+          kept.set(veraAnswer, veraCastQualities.map((q) => ({ ...q, key: veraShownId + "|" + String(q.item.st.deepLinks.player || "") })));
+          while (kept.size > 16) kept.delete(kept.keys().next().value);
         }
         if (typeof veraSearch !== "undefined" && veraSearch.warmLanguage && metaId) {
           const mtype = veraType || (veraMetaObj && veraMetaObj.type) || "";
@@ -72857,6 +72885,7 @@ function createMoods(deps = {}) {
           pick: choice ? items.indexOf(choice.item) : library.length ? items.length : -1,
           how: choice ? choice.how : library.length ? "library" : null,
           castPick: veraCastPick ? items.indexOf(veraCastPick) : -1,
+          castQualities: veraCastQualities.map((q) => items.indexOf(q.item)),
           items: [...items.map((x) => ({
             play: x.st.deepLinks.player,
             addon: x.addon,
@@ -72941,12 +72970,22 @@ function createMoods(deps = {}) {
           // (M4: a confirmed dead route is never a spare; one the viewer taps in the list still plays as it is)
           // (P0-A #8: nor one the viewer may not play now)
           const veraIsCastPick = !veraManual && !!veraPs.veraCastPick && item === veraPs.veraCastPick;
+          // (the best in a quality the viewer tapped is Vera's pick too: of the answer it was shown from, else of the newest.
+          // Its stand-ins are looked for in that quality first)
+          const veraItemKey = veraVid + "|" + String((item.st && item.st.deepLinks && item.st.deepLinks.player) || "");
+          const veraQuality = veraManual || veraPlayTarget !== "Cast" || veraIsCastPick ? null
+            : ((quickPlay.veraPhoneCastQualities && veraWant && veraWant.answer && quickPlay.veraPhoneCastQualities.get(veraWant.answer)) || []).find((q) => q.key === veraItemKey)
+              || (veraPs.veraCastQualities || []).find((q) => q.item === item) || null;
+          // (a series goes on in the quality tapped: veraNext, castNextQuality in PickerSpec.lean)
+          const veraMetaPath = veraPs.state && veraPs.state.selected && veraPs.state.selected.metaPath;
+          quickPlay.veraCastQuality = (veraQuality || (veraIsCastPick && veraPlayTarget === "Cast")) && item.d.res > 0 && veraMetaPath
+            ? { metaId: veraMetaPath.id, res: item.d.res } : null;
           const veraForCast = veraPlayTarget === "Cast" || (veraPlayTarget === "" && veraIsCastPick);
           const veraUseCastRules = veraForCast || (veraPlayTarget === "" && !!veraPs.casting);
           const veraSparePool = (list) => list.filter((x) => !veraIsDead(x) && veraItemAdultVerdict(x, veraMetaNow, veraEp) === "allow" && (!veraForCast || veraCastable(x)));
           const veraSparesOf = (list, picked) => {
             const opts = veraForCast
-              ? { ...(veraPs.veraCastOptions || veraPs.options), torrents: false }
+              ? { ...((veraQuality && veraQuality.options) || veraPs.veraCastOptions || veraPs.options), torrents: false }
               : veraPlayTarget === "Player" && veraPs.baseTorrents !== undefined
                 ? { ...veraPs.options, torrents: veraPs.baseTorrents }
                 : veraPs.options;
@@ -72954,7 +72993,7 @@ function createMoods(deps = {}) {
             return veraUseCastRules ? veraPick.withCasting(true, pick) : pick();
           };
           let spares = veraSparesOf(veraPs.items, item);
-          if (!veraManual && (item === veraPs.veraPick || item === veraPs.veraCastPick) && typeof veraStreamPicker !== "undefined") {
+          if (!veraManual && (item === veraPs.veraPick || item === veraPs.veraCastPick || veraQuality) && typeof veraStreamPicker !== "undefined") {
             const veraBad = new Set();
             const good = await veraStreamPicker.probeFirst([item, ...spares], { bad: veraBad, live: current, budgetMs: 12000 });
             if (!current()) return null;
@@ -72976,6 +73015,7 @@ function createMoods(deps = {}) {
               ? quickPlay.veraPhoneCastPicks.get(veraWant.answer) : null;
             const veraAt = veraFromAnswer && veraKeyOf && veraFromAnswer.key === veraKeyOf ? veraFromAnswer
               : veraCastFromAnswer && veraKeyOf && veraCastFromAnswer.key === veraKeyOf ? veraCastFromAnswer
+              : veraQuality ? veraQuality
               : item === veraPs.veraPick ? { how: veraPs.veraHow, options: veraPs.options, cap: veraPs.veraCap, target: veraPs.veraTarget }
               : item === veraPs.veraCastPick ? { how: veraPs.veraCastHow, options: veraPs.veraCastOptions || veraPs.options, cap: veraPs.veraCastCap, target: veraPs.veraCastTarget } : null;
             const veraHowPlayed = veraManual || !veraAt ? "manual" : veraItem !== item ? "fallback" : veraAt.how || "best";

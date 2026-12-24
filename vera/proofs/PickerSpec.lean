@@ -2769,6 +2769,53 @@ theorem cast_choose_tv {α : Type} (decodes : α → Bool) (lang : α → Nat) (
     (hd : decodes d = true) (hl : lang all ≤ lang d) : castChoose decodes lang all (some d) = d := by
   simp [castChoose, hd, hl]
 
+/-- The quality rows of a cast: what each one plays. [top] is Vera's own pick for the TV, [best] the pick among the streams of that
+    quality alone. Vera's pick stands for its own quality. Another quality's is offered only when it costs neither the language
+    (`castLang`) nor, when [top] starts at once, the wait for a file the service hasn't got yet. -/
+def castQualityPick {α : Type} (res lang : α → Nat) (instant : α → Bool) (q : Nat) (top : α) (best : Option α) : Option α :=
+  if res top = q then some top
+  else match best with
+    | some b => if decide (lang top ≤ lang b) && (instant b || !instant top) then some b else none
+    | none => none
+
+theorem cast_quality_keeps_vera {α : Type} (res lang : α → Nat) (instant : α → Bool) (top : α) (best : Option α) :
+    castQualityPick res lang instant (res top) top best = some top := by simp [castQualityPick]
+
+/-- A row plays what it says. -/
+theorem cast_quality_is_that_quality {α : Type} (res lang : α → Nat) (instant : α → Bool) (q : Nat) (top x : α) (best : Option α)
+    (hb : ∀ b, best = some b → res b = q) (h : castQualityPick res lang instant q top best = some x) : res x = q := by
+  unfold castQualityPick at h
+  split at h
+  · simp_all
+  · split at h
+    · split at h <;> simp_all
+    · simp at h
+
+/-- No row costs the language, nor the wait. -/
+theorem cast_quality_no_worse {α : Type} (res lang : α → Nat) (instant : α → Bool) (q : Nat) (top x : α) (best : Option α)
+    (h : castQualityPick res lang instant q top best = some x) :
+    lang top ≤ lang x ∧ (instant top = true → instant x = true) := by
+  unfold castQualityPick at h
+  split at h
+  · simp_all
+  · split at h
+    · split at h
+      · rename_i hc
+        simp only [Option.some.injEq] at h
+        subst h
+        simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true'] at hc
+        exact ⟨hc.1, fun ht => by simpa [ht] using hc.2⟩
+      · simp at h
+    · simp at h
+
+/-- The next episode on the TV: the quality tapped for this title ([asked]) holds while it's still the one that plays ([now]).
+    The viewer's own switch to another stream, or a stand-in in another quality, ends it: 0 is no wish. -/
+def castNextQuality (asked now : Nat) : Nat := if asked = now then asked else 0
+
+theorem cast_next_quality_holds (q : Nat) : castNextQuality q q = q := by simp [castNextQuality]
+
+theorem cast_next_quality_ends (asked now : Nat) (h : asked ≠ now) : castNextQuality asked now = 0 := by simp [castNextQuality, h]
+
 def allowFilmCandidate (hasNamed offTitle spare : Bool) : Bool :=
   !offTitle || (!hasNamed && !spare)
 

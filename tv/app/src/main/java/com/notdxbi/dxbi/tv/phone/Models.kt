@@ -249,7 +249,9 @@ data class StreamChoices(val justPlay: Boolean, val settled: Boolean, val videoI
     // (REV 143: ready only because Just press Play's early start let it stop waiting: veraPick.quickStart)
     val early: Boolean = false,
     // Vera: the best of them a TV can play, for a cast; -1: none can
-    val castPick: Int = -1) {
+    val castPick: Int = -1,
+    // Vera: the best one a TV can play in each quality it has one in that's worth offering (castQualityPick in PickerSpec.lean)
+    val castQualities: List<Int> = emptyList()) {
     val picked: StreamOption? get() = items.getOrNull(pick)
     val castPicked: StreamOption? get() = items.getOrNull(castPick)
 
@@ -259,6 +261,7 @@ data class StreamChoices(val justPlay: Boolean, val settled: Boolean, val videoI
             o.optJSONArray("items").objects().mapIndexed(StreamOption::from).map { it.copy(veraAnswer = o.optInt("answer")) },
             o.optBoolean("early"),
             castPick = o.optInt("castPick", -1),
+            castQualities = o.optJSONArray("castQualities")?.let { a -> List(a.length()) { a.optInt(it, -1) } }.orEmpty(),
         )
     }
 }

@@ -67,7 +67,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Watch party` — watch in sync with friends on any Vera device.
 - `Cast with sound` — on phones and tablets, a video whose sound your TV can't play (Dolby, DTS), or that the TV would start in another language than yours, is cast through the phone, which leaves the picture as it is and turns the sound into stereo. Keep the phone on the same Wi-Fi as the TV.
 - `Cast controls that belong to Vera` — change subtitles, sound, stream, speed and volume on the TV from the phone or tablet. Go back and the cast folds into a small bar over the tabs while the TV plays on.
-- `Your pick or Vera's, when casting` — with a TV connected, Play asks whether Vera picks the best stream and the subtitles for the TV, or you choose them yourself.
+- `Pick the quality for the TV` — with a TV connected, Play asks for 4K, 1080p or 720p and Vera finds the best stream and the subtitles for it. You can still choose a stream yourself, and the next episode keeps the quality.
 - `Subtitles on the TV` — addon subtitles (SRT, ASS, TTML, WebVTT) show when casting, with their timing, size and height changed from the phone. Subtitles inside the video file itself don't.
 - `Casting that keeps going` — the next episode, a replacement for a stream that fails, or another sound starts on the TV by itself. Move a video from the phone to the TV and back without losing your place.
 - `Choose your Android home screen icon` — on phones and tablets, open *Settings → Look & sound → App logo* to preview the default Amber / Charcoal paper ticket, Luminous Lumi, Lumi, or five single-ticket and connected-roll colour pairs. Stays on this device; select *Default (Ticket · Amber / Charcoal)* to switch back.
