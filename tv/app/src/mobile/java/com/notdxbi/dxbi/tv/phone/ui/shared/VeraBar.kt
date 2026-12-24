@@ -143,6 +143,9 @@ private class BarSpring(var x: Float, val k: Float) {
     fun jump(to: Float) { t = to; snap() }
 }
 
+/** The tab bar's height: taller with larger text */
+fun veraBarHeight(fontScale: Float) = if (fontScale > 1.2f) (58f + (fontScale - 1.2f) * 14f).dp else 58.dp
+
 /**
  * Vera's tab bar (main quest phase 1): a glass pill with Home, Search and Library, and 12 dp after it a glass
  * circle with who's watching's picture, which is the Profile tab. Both float over the screen (their opacity is
@@ -208,7 +211,7 @@ fun VeraBar(
     val pillOn = pill.indexOf(current)
     val pillNow by rememberUpdatedState(pillOn)
 
-    val barDp = if (density.fontScale > 1.2f) (58f + (density.fontScale - 1.2f) * 14f).dp else 58.dp
+    val barDp = veraBarHeight(density.fontScale)
     Box(modifier.fillMaxWidth()) {
     // (a touch beside or under the bar, where Android's home gesture starts, is taken here and goes nowhere: the
     // list behind doesn't move as the gesture begins, as if nothing were there; the bar itself is on top of it)

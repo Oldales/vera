@@ -595,6 +595,8 @@ class PlayerActivity : AppCompatActivity() {
         headers: Map<String, String>,
         startMs: Long,
     ) {
+        // Vera: as the TV showed them, when the video comes back from there (Cast.watchOnPhone)
+        subtitleDelayMs = stream.optLong("veraHandoffSubtitleDelayMs")
         externalSubtitleUrls.clear()
         stream.optJSONArray("subtitles")?.let { list ->
             for (i in 0 until list.length()) {
@@ -1638,6 +1640,15 @@ class PlayerActivity : AppCompatActivity() {
                 url = sub.uri.toString(),
                 lang = sub.language,
                 label = sub.label,
+            )
+        }
+
+        override fun streamNow(stream: JSONObject): JSONObject {
+            val attached = currentSubtitles.map { LateSubtitle(it.uri.toString(), it.language.orEmpty(), it.label.orEmpty(), it.id?.substringBefore(':') ?: "addon") }
+            // (whoever goes on looks for Stremio's own times again)
+            return veraStreamNow(
+                stream, attached + lateSubtitles, if (hasNext) JSONObject().put("title", nextTitle).put("thumbnail", nextArt) else null,
+                segments.filter { it.type !in veraGapTypes },
             )
         }
 

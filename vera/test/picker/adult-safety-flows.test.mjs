@@ -135,7 +135,7 @@ function download(w, meta, { chosen = null, streams = [] } = {}) {
 }
 
 function library(w, meta, file, { withPage = true } = {}) {
-  const api = vm.runInNewContext(`({ ${between(plugin, "      async libraryLink(file, state) {", "      // Vera: Resume after a finished episode is the next one")} })`, {
+  const api = vm.runInNewContext(`({ ${between(plugin, "      async libraryLink(file, state, veraTarget) {", "      // Vera: Resume after a finished episode is the next one")} })`, {
     ...adultCtx({ veraAdultTitleLookup: async (type, id) => (id === meta.id ? meta : null) }),
     metadataSource: { addons: [{ transportUrl: "https://lib.test/manifest.json", manifest: { name: "Store" } }], url: () => "https://lib.test/stream/other/f.json" },
     fetch: async () => ({ ok: true, json: async () => ({ streams: [stream(file)] }) }),

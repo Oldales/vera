@@ -82,11 +82,14 @@ data class SavedSubtitles(val off: Boolean, val lang: String = "", val source: I
             else -> null
         }
 
-        fun on(choice: SubtitleChoice): String =
+        fun on(choice: VeraSubtitleInfo): String =
             "on:" + (choice.lang ?: "") + "|" + (KINDS.getOrNull(choice.source) ?: KINDS[0]) +
                 (if (VeraSubtitles.isSigns(choice)) "|signs" else "")
     }
 }
+
+/** Vera: the subtitle a TV showed, when the video comes back from there: the track's [id], or null when they were off */
+data class SubtitleFromTv(val id: String?)
 
 /** How well a subtitle fits what the viewer wants (vera/proofs/SubtitleAutoSpec.lean's `Fit`): the player
  *  only ever moves up this order on its own. SIGNS is a signs-only track in the wanted language when the
@@ -157,6 +160,8 @@ class PlayerTrackController(
     private val subtitlesForeign: Boolean = false,
     /** The language the title was made in ("" when unknown), for audio that doesn't say its own. */
     private val originalLanguage: String = "",
+    /** It starts with that very subtitle rather than one that fits as well */
+    private var fromTv: SubtitleFromTv? = null,
     private val defaultLanguageProvider: () -> String = { Locale.getDefault().language },
     private val subtitleWaitMs: Long = SUBTITLE_WAIT_MS,
     private val subtitleWaitGraceMs: Long = SUBTITLE_WAIT_GRACE_MS,
@@ -409,8 +414,16 @@ class PlayerTrackController(
             markRestored()
             return
         }
+        // (once: other audio chosen later works them out anew)
+        val showed = fromTv.also { fromTv = null }
+        val same = showed?.id?.let { id -> initialSnap.subtitles.firstOrNull { it.id == id || it.id?.endsWith(":$id") == true } }
+        if (same != null) {
+            markRestored()
+            if (!same.isSelected) autoApply(same)
+            return
+        }
         val saved = SavedSubtitles.parse(currentPrefs.subtitles)
-        if (saved?.off == true) {
+        if (saved?.off == true || showed != null && showed.id == null) {
             markRestored()
             player.disableSubtitles()
             player.onStateChanged()

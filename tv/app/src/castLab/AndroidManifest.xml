@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The cast screens with a TV that isn't there (castlab/CastLabActivity.kt). Debug and preview builds only: build.gradle.kts. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="com.notdxbi.dxbi.tv.castlab.CastLabActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|fontScale|density|uiMode|keyboard|keyboardHidden"
+            android:exported="true"
+            android:label="Vera cast lab"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.oldales.vera.castlab"
+            android:theme="@android:style/Theme.Black.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="veralab" android:host="cast" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

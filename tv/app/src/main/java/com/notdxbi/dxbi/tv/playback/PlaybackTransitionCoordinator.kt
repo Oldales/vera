@@ -37,6 +37,12 @@ object NoOpCoordinatorScheduler : CoordinatorScheduler {
 interface TransitionHost {
     fun launchNext(token: Int, json: String)
     fun dismissTransition(seamless: Boolean)
+
+    /**
+     * Vera: it has a screen of its own and goes on waiting after the 10 s, so the phone shows no cover then, and it hears
+     * how the page's look ended whenever that is (a TV: `CastLooking`). [dismissTransition] is seamless at the 10 s.
+     */
+    val waitsOn: Boolean get() = false
 }
 
 /**
@@ -126,6 +132,8 @@ class PlaybackTransitionCoordinator(
         val coverToken: Int,
         val hasCover: Boolean,
         val expiresAtMs: Long,
+        /** Vera: who still waits for it ([TransitionHost.waitsOn]) */
+        val waiting: TransitionHost? = null,
     )
 
     private var tokenSeq = 0
@@ -170,7 +178,7 @@ class PlaybackTransitionCoordinator(
     }
 
     private fun isTransitionAwakeLocked(): Boolean =
-        pendingTransition?.foreground == true || replacingTransitions.values.any { !it.registered && it.foreground }
+        pendingTransition?.foreground == true || fallback?.waiting != null || replacingTransitions.values.any { !it.registered && it.foreground }
 
     private fun syncAwakeLocked(): Boolean? {
         val awake = isTransitionAwakeLocked()
@@ -347,7 +355,7 @@ class PlaybackTransitionCoordinator(
         if (action.pending != null) scheduler.cancel(transitionTimerId(token))
         if (action.fallback != null) scheduler.cancel(TIMER_FALLBACK_EXPIRE)
         notifyAwake(action.awakeChange)
-        action.pending?.host?.dismissTransition(seamless = false)
+        (action.pending?.host ?: action.fallback?.waiting)?.dismissTransition(seamless = false)
         val coverTok = action.fallback?.takeIf { it.hasCover && it.coverToken > 0 }?.coverToken ?: token
         dismissCover(coverTok, snap = false)
     }
@@ -526,6 +534,7 @@ class PlaybackTransitionCoordinator(
                 coverToken = token,
                 hasCover = false,
                 expiresAtMs = clock.elapsedMs() + FALLBACK_EXPIRE_MS,
+                waiting = cur.host.takeIf { it.waitsOn },
             )
             FallbackTransitionPlan(cur, hasListener = true, awakeChange = syncAwakeLocked())
         }
@@ -536,7 +545,8 @@ class PlaybackTransitionCoordinator(
             plan.pending.host.dismissTransition(seamless = false)
             return false
         }
-        val shown = fallbackCover.showCover(token, label ?: plan.pending.label, instant = true)
+        val waitsOn = plan.pending.host.waitsOn
+        val shown = !waitsOn && fallbackCover.showCover(token, label ?: plan.pending.label, instant = true)
         var stillCurrent = false
         synchronized(this) {
             val fb = fallback
@@ -556,7 +566,7 @@ class PlaybackTransitionCoordinator(
             return false
         }
         scheduleFallbackExpiry(token, if (shown) token else 0)
-        plan.pending.host.dismissTransition(seamless = shown)
+        plan.pending.host.dismissTransition(seamless = shown || waitsOn)
         return true
     }
 
@@ -672,11 +682,13 @@ class PlaybackTransitionCoordinator(
      * when [token] == 0). Marks positive fallback tokens as consumed so duplicate late plays are dropped.
      */
     fun consumeFallbackForPlay(token: Int): Int {
+        var awakeChange: Boolean? = null
         val (consumed, resultToken) = synchronized(this) {
             val fb = fallback ?: return token
             if (fb.token == token) {
                 fallback = null
                 if (token > 0) markConsumedFallbackLocked(token)
+                awakeChange = syncAwakeLocked()
                 val out = if (fb.hasCover && fb.coverToken > 0) fb.coverToken else token
                 true to out
             } else {
@@ -684,19 +696,21 @@ class PlaybackTransitionCoordinator(
             }
         }
         if (consumed) scheduler.cancel(TIMER_FALLBACK_EXPIRE)
+        notifyAwake(awakeChange)
         return resultToken
     }
 
     /** Cancels an active fallback transition (e.g., Back on TV, fallback expiry, or new independent play). */
     fun cancelFallback(expectedToken: Int? = null, expectedCoverToken: Int? = null): Boolean {
-        val fb = synchronized(this) {
+        val (fb, awakeChange) = synchronized(this) {
             val cur = fallback ?: return false
             if (expectedToken != null && cur.token != expectedToken) return false
             if (expectedCoverToken != null && cur.coverToken != expectedCoverToken) return false
             fallback = null
-            cur
+            cur to syncAwakeLocked()
         }
         scheduler.cancel(TIMER_FALLBACK_EXPIRE)
+        notifyAwake(awakeChange)
         notifyFallbackCancelled(fb)
         return true
     }
@@ -704,6 +718,8 @@ class PlaybackTransitionCoordinator(
     /** Back on MainActivity: cancels an active phone cover first, otherwise any active TV fallback. */
     fun cancelActiveFallbackOrCover(): Boolean {
         if (fallbackCover.cancelCurrent()) return true
+        // (Vera: what a TV waits for is called off on the TV's own screen, not by going back in the app)
+        if (synchronized(this) { fallback?.waiting != null }) return false
         return cancelFallback()
     }
 
@@ -734,6 +750,7 @@ class PlaybackTransitionCoordinator(
         }
         if (fb.token > 0) callbacks.onCancelNext(fb.token)
         callbacks.onFallbackCancelled(fb.token)
+        fb.waiting?.dismissTransition(seamless = false)
     }
 
     private data class DismissAllAction(
@@ -785,6 +802,7 @@ class PlaybackTransitionCoordinator(
             val hosts = LinkedHashSet<TransitionHost>()
             val timerIds = mutableListOf<String>()
             val abandoned = mutableListOf<Replacement>()
+            fb?.waiting?.let(hosts::add)
             pendingTransition?.let {
                 hosts.add(it.host)
                 timerIds.add(transitionTimerId(it.token))

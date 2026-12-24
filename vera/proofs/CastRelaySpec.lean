@@ -5,44 +5,123 @@ namespace CastRelay
 
 /-! ## What is converted -/
 
-inductive Sound | dts | dolby | plain | unknown
+/-- `surround`: AAC of more than two channels. Only the file says so: a stream's name calls it plain, or says nothing. -/
+inductive Sound | dts | dolby | surround | plain | unknown
   deriving DecidableEq
 
-/-- Sound some TVs stay silent for. -/
+/-- Sound some TVs stay silent for, or (`surround`) end the video over before its first picture. -/
 def Sound.risky : Sound → Bool
-  | .dts | .dolby => true
+  | .dts | .dolby | .surround => true
   | .plain | .unknown => false
 
-/-- What was found in the file: the track the viewer hears, the one the TV would play by itself, and whether it can be
-    served in parts (a keyframe index, a picture that can be repacked). -/
+/-- What was found in the file: the track the viewer is to hear (by their languages), the one the TV would play by itself,
+    whether those are two tracks, and whether it can be served in parts (a keyframe index, a picture that can be repacked). -/
 structure Found where
   heard : Sound
   tv : Sound
+  other : Bool
   servable : Bool
   deriving DecidableEq
 
-/-- Open the file first? Not when its only sound is known to play on every TV: that goes straight there, as before. -/
-def look (said : Sound) : Bool := said != .plain
+/-- Open the file first? Not when its only sound is known to play on every TV: that goes straight there. A stream's name
+    doesn't know which languages are in it, so with languages asked for (`asks`) only the player's word will do. -/
+def look (said : Sound) (asks : Bool) : Bool := said != .plain || asks
 
-def convert (said : Sound) (found : Option Found) : Bool :=
-  look said && match found with
-    | some f => f.servable && (f.heard.risky || f.tv.risky)
+def convert (said : Sound) (asks : Bool) (found : Option Found) : Bool :=
+  look said asks && match found with
+    | some f => f.servable && (f.heard.risky || f.tv.risky || f.other)
     | none => false
 
-theorem convertedOnlyWhenRisky (said : Sound) (found : Option Found) (h : convert said found = true) :
-    said ≠ .plain ∧ ∃ f, found = some f ∧ f.servable = true ∧ (f.heard.risky = true ∨ f.tv.risky = true) := by
+theorem convertedOnlyWhenNeeded (said : Sound) (asks : Bool) (found : Option Found) (h : convert said asks found = true) :
+    ∃ f, found = some f ∧ f.servable = true ∧ (f.heard.risky = true ∨ f.tv.risky = true ∨ f.other = true) := by
   cases found with
   | none => simp [convert] at h
-  | some f => simp [convert, look] at h; exact ⟨h.1, f, rfl, h.2⟩
+  | some f => simp [convert, or_assoc] at h; exact ⟨f, rfl, h.2⟩
+
+/-- The TV's own track, and one that every TV plays: the file goes there itself, whatever was looked into. -/
+theorem goodAsItIs (said : Sound) (asks : Bool) (f : Found) (ho : f.other = false) (hh : f.heard.risky = false)
+    (ht : f.tv.risky = false) : convert said asks (some f) = false := by simp [convert, ho, hh, ht]
+
+/-- With languages asked for, a file whose own first sound is another one is never left to the TV when it could be served. -/
+theorem theirLanguage (said : Sound) (f : Found) (hv : f.servable = true) (ho : f.other = true) :
+    convert said true (some f) = true := by simp [convert, look, hv, ho]
 
 /-- A file that couldn't be opened or served is cast as it always was. -/
-theorem elseAsBefore (said : Sound) (f : Found) (h : f.servable = false) :
-    convert said none = false ∧ convert said (some f) = false := by simp [convert, h]
+theorem elseAsBefore (said : Sound) (asks : Bool) (f : Found) (h : f.servable = false) :
+    convert said asks none = false ∧ convert said asks (some f) = false := by simp [convert, h]
 
 /-- No sound the TV may not play is left as it is when it could be converted. -/
-theorem riskyAlwaysConverted (said : Sound) (f : Found) (hs : said ≠ .plain) (hv : f.servable = true)
-    (hr : f.heard.risky = true ∨ f.tv.risky = true) : convert said (some f) = true := by
-  simp [convert, look, hs, hv, hr]
+theorem riskyAlwaysConverted (said : Sound) (asks : Bool) (f : Found) (hs : said ≠ .plain) (hv : f.servable = true)
+    (hr : f.heard.risky = true ∨ f.tv.risky = true) : convert said asks (some f) = true := by
+  rcases hr with hr | hr <;> simp [convert, look, hs, hv, hr]
+
+/-! ## Which sound: the viewer's and the TV's -/
+
+/-- A sound of the file: `main` is the file's own mark for the one to start with. -/
+structure Track where
+  id : Nat
+  lang : Nat
+  main : Bool
+  deriving DecidableEq
+
+def marked (ts : List Track) : Option Track := (ts.find? (·.main)).or ts.head?
+
+/-- The one a TV plays by itself: receivers read the mark in MP4 only, and start an MKV's first. -/
+def tvs (mp4 : Bool) (ts : List Track) : Option Track := if mp4 then marked ts else ts.head?
+
+def inLanguage (ts : List Track) (l : Nat) : Option Track :=
+  (ts.find? fun t => t.lang == l && t.main).or (ts.find? fun t => t.lang == l)
+
+/-- The one the viewer is to hear: in the first of their languages the file has, there the marked one if any. -/
+def heard (ts : List Track) (langs : List Nat) : Option Track := (langs.findSome? (inLanguage ts)).or (marked ts)
+
+theorem inLanguage_lang (ts : List Track) (l : Nat) (t : Track) (h : inLanguage ts l = some t) : t.lang = l := by
+  unfold inLanguage at h
+  rcases Option.or_eq_some_iff.mp h with h | ⟨_, h⟩
+  · have := List.find?_some h; simp at this; exact this.1
+  · have := List.find?_some h; simpa using this
+
+/-- Their first language, when the file has it. -/
+theorem heardInTheirLanguage (ts : List Track) (l : Nat) (ls : List Nat) (h : ∃ t ∈ ts, t.lang = l) :
+    ∃ t, heard ts (l :: ls) = some t ∧ t.lang = l := by
+  obtain ⟨t, ht, hl⟩ := h
+  have some' : (inLanguage ts l).isSome := by
+    unfold inLanguage
+    rw [Option.isSome_or]
+    simp only [Bool.or_eq_true]
+    exact Or.inr (List.find?_isSome.mpr ⟨t, ht, by simp [hl]⟩)
+  obtain ⟨u, hu⟩ := Option.isSome_iff_exists.mp some'
+  exact ⟨u, by simp [heard, List.findSome?, hu], inLanguage_lang ts l u hu⟩
+
+/-- Of several in that language (audio description, say) the marked one. -/
+theorem heardTheMarkedOne (ts : List Track) (l : Nat) (ls : List Nat) (h : ∃ t ∈ ts, t.lang = l ∧ t.main = true) :
+    ∃ t, heard ts (l :: ls) = some t ∧ t.lang = l ∧ t.main = true := by
+  obtain ⟨t, ht, hl, hm⟩ := h
+  have some' : (ts.find? fun t => t.lang == l && t.main).isSome := List.find?_isSome.mpr ⟨t, ht, by simp [hl, hm]⟩
+  obtain ⟨u, hu⟩ := Option.isSome_iff_exists.mp some'
+  have hp := List.find?_some hu
+  simp at hp
+  exact ⟨u, by simp [heard, List.findSome?, inLanguage, hu], hp⟩
+
+/-- A file with one sound never goes through the phone for its language. -/
+theorem oneSound (mp4 : Bool) (t : Track) (langs : List Nat) : heard [t] langs = tvs mp4 [t] := by
+  have one : marked [t] = some t := by cases h : t.main <;> simp [marked, h]
+  have tv : tvs mp4 [t] = some t := by cases mp4 <;> simp [tvs, one]
+  have each : ∀ l u, inLanguage [t] l = some u → u = t := by
+    intro l u h
+    unfold inLanguage at h
+    rcases Option.or_eq_some_iff.mp h with h | ⟨_, h⟩ <;> simpa using List.mem_of_find?_eq_some h
+  rw [tv]
+  unfold heard
+  cases h : langs.findSome? (inLanguage [t]) with
+  | none => simp [one]
+  | some u =>
+    obtain ⟨l, _, hl⟩ := List.exists_of_findSome?_eq_some h
+    simp [each l u hl]
+
+/-- An MKV with the dub first and the original marked: the TV would start the dub. -/
+example : heard [⟨1, 0, false⟩, ⟨2, 1, true⟩] [1, 0] = some ⟨2, 1, true⟩ ∧ tvs false [⟨1, 0, false⟩, ⟨2, 1, true⟩] = some ⟨1, 0, false⟩ := by
+  decide
 
 /-! ## Where the parts begin -/
 

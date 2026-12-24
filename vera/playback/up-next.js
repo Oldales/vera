@@ -143,12 +143,51 @@
   const isGuestInParty = () => !!(typeof watchParty !== "undefined" && watchParty && watchParty.party && watchParty.party.active && typeof watchParty.party.isHost === "function" && !watchParty.party.isHost());
   const veraUpNextOn = () => settings.upNext !== "off" && (typeof viewers === "undefined" || !viewers || typeof viewers.current !== "function" || viewers.current()?.veraAutoplay !== "off");
 
+  // Shared pure predicate: whether a stream-list item ({ torrent, st }) or raw stream (st) can play on
+  // a Chromecast — not a torrent, has an http(s) URL, and needs no custom request headers
+  // (matching playback/payload.js headers and CastMediaSpec.refusalReason).
+  function hasCustomRequestHeaders(entry) {
+    const st = entry && typeof entry === "object" && entry.st && typeof entry.st === "object" ? entry.st : entry;
+    if (!st || typeof st !== "object") return false;
+    const hasNonEmpty = (obj) => {
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+      for (const [rawKey, rawVal] of Object.entries(obj)) {
+        if (!String(rawKey || "").trim()) continue;
+        if (rawVal != null && String(rawVal).length > 0) return true;
+      }
+      return false;
+    };
+    return hasNonEmpty(st.behaviorHints && st.behaviorHints.proxyHeaders && st.behaviorHints.proxyHeaders.request) ||
+      hasNonEmpty(st.headers);
+  }
+
+  function isCastableStream(entry) {
+    if (!entry || typeof entry !== "object") return false;
+    const isItem = !!(entry.st && typeof entry.st === "object");
+    const st = isItem ? entry.st : entry;
+    const rawUrl = typeof st.url === "string" ? st.url.trim() : "";
+    if (!/^https?:\/\//i.test(rawUrl)) return false;
+    if ((isItem && entry.torrent) || st.torrent) return false;
+    if (hasCustomRequestHeaders(st)) return false;
+    return true;
+  }
+
+  const veraNextCastOn = (opts) => !!(opts && opts.target === "Cast");
+  const veraNextTickCast = (opts) => veraNextCastOn(opts) ||
+    (!(opts && opts.target) && typeof window !== "undefined" && window.__dxbiTv && typeof window.__dxbiTv.activeTarget === "function" && window.__dxbiTv.activeTarget() === "Cast");
+  const veraNextReqKey = (key, playbackId, castOnly) => `${playbackId ? `${key}|${playbackId}` : key}${castOnly ? "|Cast" : ""}`;
+  const veraNextCheckCast = (r) => {
+    if (!isCastableStream(r.item)) { veraNext.ready = null; veraNext.started = false; return false; }
+    if (Array.isArray(r.spares)) r.spares = r.spares.filter(isCastableStream);
+    return true;
+  };
+
   // Vera: the next episode by Vera's rules (section 11's pick) for the apps' own player (the phone's and, from
   // REV 124, the TV's), which reports where it is: ahead of the end (including short shows and validated credits)
   // the next episode's stream is picked the way Play picks, the one playing counting as the last choice; two-phase
   // peek/commit lets closeHandoff verify stillCurrent before touching veraLast/phoneStreams/veraTvList.
   const veraNextApp = typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "desktop" ? {
-    tick(timeMs, durationMs, playbackId = "", creditsAtSec = 0, nextCardSec = 50) {
+    tick(timeMs, durationMs, playbackId = "", creditsAtSec = 0, nextCardSec = 50, opts = {}) {
       if (typeof veraNext === "undefined" || (!settings.quickPlay && !veraUpNextOn()) || isGuestInParty()) return;
       if (!veraNext.canEncode()) return;
       const parts = (location.hash || "").split("?")[0].split("/");
@@ -157,7 +196,8 @@
       const dur = durationMs / 1000, t = timeMs / 1000;
       if (!(dur >= 30) || !(t > 0)) return;
       const key = location.hash.split("?")[0];
-      const reqKey = playbackId ? `${key}|${playbackId}` : key;
+      const castOnly = veraNextTickCast(opts);
+      const reqKey = veraNextReqKey(key, playbackId, castOnly);
       if (veraNext.key !== reqKey) { veraNext.key = reqKey; veraNext.started = false; veraNext.retryAt = 0; veraNext.retries = 0; }
       if (veraNext.ready && Date.now() - veraNext.ready.at > 45 * 60000) {
         veraNext.ready = null;
@@ -168,7 +208,7 @@
         ? veraNextTriggerSec(dur, creditsAtSec, nextCardSec)
         : (dur <= 90 ? Math.min(5, dur * 0.15) : Math.max(15, Math.min(Math.max(dur - 420, dur * 0.70), (creditsAtSec > dur / 2 && creditsAtSec <= dur - 5 ? creditsAtSec : Infinity) - 150, (nextCardSec > 0 ? dur - Math.min(nextCardSec, dur / 3, 10 + Math.max(0, (dur - 120) / 12)) : Infinity) - 90)));
       if (veraNext.started || t < triggerAt) return;
-      veraNext.start(key, { playbackId, durSec: dur });
+      veraNext.start(key, { playbackId, durSec: dur, ...(castOnly ? { target: "Cast" } : {}) });
     },
     peek(playbackId = "", opts = {}) {
       const force = !!(opts && opts.force);
@@ -178,6 +218,9 @@
       const from = location.hash.split("?")[0].split("/").map((p) => { try { return decodeURIComponent(p); } catch (_) { return p; } });
       if (from[6] !== r.metaId || from[7] !== r.fromVideoId) return null;
       if (playbackId && r.playbackId && r.playbackId !== playbackId) return null;
+      if (veraNextCastOn(opts) && !veraNextCheckCast(r)) return null;
+      // (picked for a TV, and the video goes on in the phone's player since: the phone plays more than that)
+      if (r.castOnly && !veraNextCastOn(opts)) return null;
       return r;
     },
     commit(r) {
@@ -199,6 +242,7 @@
             ...(r.meta ? { metaItem: { content: { type: "Ready", content: r.meta } } } : {}),
           },
           veraPick: r.item,
+          ...(r.castOnly ? { veraCastPick: r.item, casting: true } : {}),
         };
       }
       quickPlay.veraSparesVideoId = r.videoId;
@@ -222,7 +266,7 @@
       if (currentRoute() !== "player" || parts.length < 8 || !routeType || routeType === "movie") return null;
       const ms = Math.max(1000, Math.min(Number(timeoutMs) || 8000, 15000));
       const deadlineAt = Date.now() + ms;
-      const promise = veraNext.start(location.hash.split("?")[0], { playbackId, onDemand: true, deadlineAt });
+      const promise = veraNext.start(location.hash.split("?")[0], { playbackId, onDemand: true, deadlineAt, ...(veraNextCastOn(opts) ? { target: "Cast" } : {}) });
       let timer = null;
       try {
         await Promise.race([promise, new Promise((r) => { timer = setTimeout(r, ms); })]);
@@ -262,7 +306,8 @@
 
     start(key, opts = {}) {
       const playbackId = (opts && opts.playbackId) || "";
-      const reqKey = playbackId ? `${key}|${playbackId}` : key;
+      const castOnly = veraNextCastOn(opts);
+      const reqKey = veraNextReqKey(key, playbackId, castOnly);
       const viewer = this.viewerId();
       if (this.inflight && this.inflight.key === reqKey && this.inflight.viewer === viewer) {
         if (opts && opts.onDemand && typeof this.inflight.accelerate === "function") {
@@ -290,7 +335,7 @@
       };
       const durSec = Number(opts && opts.durSec) || 0;
       const backoffMs = () => Math.min(30000, Math.max(5000, durSec > 0 ? (durSec * 1000) / 4 : 15000));
-      const promise = this.prepare(reqKey, viewer, { playbackId, accel, isRetry }).then((ok) => {
+      const promise = this.prepare(reqKey, viewer, { playbackId, accel, isRetry, ...(castOnly ? { target: "Cast" } : {}) }).then((ok) => {
         if (ok === false && this.key === reqKey && this.retries < 2) {
           this.retries++;
           this.started = false;
@@ -313,6 +358,7 @@
     async prepare(key, viewer = this.viewerId(), opts = {}) {
       const onTv = IN_TV && (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv");
       const playbackId = (opts && opts.playbackId) || "";
+      const castOnly = !!(opts && opts.target === "Cast");
       const accel = (opts && opts.accel) || { onDemand: false, deadlineAt: 0, listen: () => () => {} };
       const stillLive = () => !this.gone && this.key === key && this.viewerId() === viewer;
       // (H2: who the next episode's list is for, before anything is awaited)
@@ -349,6 +395,8 @@
         torrents: serverUp || (IN_TV && settings.tvTorrents),
         desiredLangs: typeof veraDesiredLangs === "function" ? veraDesiredLangs(ctx && ctx.profile, veraMetaObj) : undefined,
       };
+      const baseTorrents = options.torrents;
+      if (castOnly) options.torrents = false;
       const now = sel.stream || null;
       const h = watchParty.streamHints(now);
       const nextBaseState = { metaItem: { content: player.metaItem } };
@@ -359,7 +407,7 @@
         postFilter: (list) => list.filter((x) => !veraSameFile(x, now, h)),
         warm,
       });
-      const isEligible = (x) => isUsableStream(x, options.torrents);
+      const isEligible = (x) => isUsableStream(x, options.torrents) && (!castOnly || isCastableStream(x));
       // Vera (P4-3): match Core's contentSettings (Streams hidden/position) and meta_streams shadowing
       const streamContentSetting = (transportUrl) => {
         const cs = ctx && ctx.contentSettings;
@@ -464,7 +512,8 @@
       }
       if (!stillLive()) return true;
       const items = normalize(fetched, true);
-      const eligible = items.filter(isEligible);
+      const hasRight = castOnly && items.some((x) => !(x.d && x.d.offTitle) && isUsableStream(x, baseTorrents));
+      const eligible = items.filter((x) => isEligible(x) && (!hasRight || !(x.d && x.d.offTitle)));
       if (hasEmbedded && !eligible.length) return true;
       // the stream playing now is the viewer's last choice (its file name is this episode's own, so it
       // isn't compared as a name: vera/picker/core.js compares its release group, given as "release")
@@ -488,10 +537,12 @@
             langs: dn.langs,
           }
         : quickPlay.memory(cur.metaId);
-      const choice = eligible.length ? veraPick.choose(items, memory, { ...options, fallback: "best" }) : null;
+      const forTarget = (fn) => (castOnly && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
+      const pickPool = castOnly ? items.filter((x) => isCastableStream(x) && (!hasRight || !(x.d && x.d.offTitle))) : items;
+      const choice = eligible.length ? forTarget(() => veraPick.choose(pickPool, memory, { ...options, fallback: "best" })) : null;
       if (!choice) {
         // nothing Vera would start by itself: Stremio's own choice, warmed once (never repeated on retry or embedded shadowing)
-        if (!hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
+        if (!castOnly && !hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
         return !anyAddonFailed;
       }
       const link = async (it) => {
@@ -502,8 +553,8 @@
       const withLink = async (it) => ({ ...it, st: { ...it.st, deepLinks: { player: await link(it) } } });
       const dedupeKeyOf = (x) => veraPick.dedupeKey(x) || (x && x.hint && x.hint.infoHash ? "ih:" + x.hint.infoHash : null);
       // (its link must answer with the file, else the next safe one from up to 6 deduplicated eligible candidates)
-      const candidates = veraStreamPicker.buildProbeCandidates(eligible, choice.item, options, { max: 6 });
-      const orderedEligible = veraPick.order(eligible, options);
+      const candidates = forTarget(() => veraStreamPicker.buildProbeCandidates(eligible, choice.item, options, { max: 6 }));
+      const orderedEligible = forTarget(() => veraPick.order(eligible, options));
       const bad = new Set();
       const probeBudgetMs = accel.onDemand && accel.deadlineAt > 0
         ? Math.max(800, accel.deadlineAt - Date.now() - 800)
@@ -512,14 +563,14 @@
       const good = await veraStreamPicker.probeFirst(candidates, { bad, live: stillLive, budgetMs: probeBudgetMs, accel, info: probeInfo });
       if (!stillLive()) return true;
       if (!good) {
-        if (!hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
+        if (!castOnly && !hasEmbedded && !opts.isRetry && settings.preloadNext && typeof prefetch !== "undefined" && prefetch.run) prefetch.run({ ...cur, hints: h }, next).catch(() => { /* as dx.bi */ });
         // (REV 132: a passing outage, HTTP 429/5xx or no answer, is tried again like a failed addon)
         return !(anyAddonFailed || probeInfo.transient);
       }
       // Encode winner FIRST so an unencodable spare/pool item can never discard the winner
       const item = await withLink(good);
       const spares = [];
-      const rawSpares = veraPick.spares(eligible.filter((x) => !bad.has(x)), good, options);
+      const rawSpares = forTarget(() => veraPick.spares(eligible.filter((x) => !bad.has(x)), good, options));
       for (const x of rawSpares) {
         try { spares.push(await withLink(x)); } catch (_) { /* skip unencodable */ }
       }
@@ -530,8 +581,8 @@
         const tiers = [...new Set(usable.map((x) => x.d && x.d.res).filter((r) => r > 0 && !haveRes.has(r)))].sort((a, b) => b - a);
         for (const r of tiers) {
           if (!more()) break;
-          const pick = (veraPick.choose(usable.filter((x) => x.d && x.d.res === r), null, { torrents: options.torrents, desiredLangs: options.desiredLangs, fallback: "best" }) || {}).item;
-          if (pick && !seenRaw.has(pick) && veraPick.playable(pick.d)) {
+          const pick = forTarget(() => (veraPick.choose(usable.filter((x) => x.d && x.d.res === r), null, { torrents: options.torrents, desiredLangs: options.desiredLangs, fallback: "best" }) || {}).item);
+          if (pick && !seenRaw.has(pick) && forTarget(() => veraPick.playable(pick.d))) {
             seenRaw.add(pick);
             try { out.push(await withLink(pick)); } catch (_) { /* skip unencodable */ }
           }
@@ -561,7 +612,7 @@
       };
       if (!stillLive()) return true;
       const resolvedUrl = typeof veraLink !== "undefined" && veraLink.resolved && good.st && good.st.url ? veraLink.resolved(good.st.url) : "";
-      const readyObj = { metaId: cur.metaId, type: cur.type, meta: veraMetaObj, fromVideoId: cur.videoId, videoId: next.id, viewer, playbackId, hash: item.st.deepLinks.player, item, spares, pool: onTv ? undefined : [item, ...spares], tvItems: onTv ? [item, ...spares] : undefined, options, resolvedUrl, at: Date.now() };
+      const readyObj = { metaId: cur.metaId, type: cur.type, meta: veraMetaObj, fromVideoId: cur.videoId, videoId: next.id, viewer, playbackId, hash: item.st.deepLinks.player, item, spares, pool: onTv ? undefined : [item, ...spares], tvItems: onTv ? [item, ...spares] : undefined, options, resolvedUrl, castOnly, at: Date.now() };
       if (accel.onDemand) {
         // (REV 132) Asked for now: no full 16-24 encode pool, but one pick per missing resolution tier while the
         // deadline allows, in the published pool itself so Episode 2's Quality menu keeps every tier.

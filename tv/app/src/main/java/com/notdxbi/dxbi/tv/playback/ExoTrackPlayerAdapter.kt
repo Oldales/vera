@@ -222,4 +222,14 @@ fun createExoTrackController(
     subtitlesStartOff = stream.optBoolean("subtitlesStartOff", false),
     subtitlesForeign = stream.optBoolean("subtitlesForeign", false),
     originalLanguage = stream.optString("originalLanguage"),
+    fromTv = subtitleFromTv(stream),
 )
+
+/** What `CastExtras.forPhone` wrote, as the id PlayerActivity gives that subtitle */
+internal fun subtitleFromTv(stream: JSONObject): SubtitleFromTv? {
+    if (stream.optBoolean("veraHandoffSubtitlesOff")) return SubtitleFromTv(null)
+    val url = stream.optString("veraHandoffSubtitleUrl").ifEmpty { return null }
+    val list = stream.optJSONArray("subtitles") ?: return null
+    val at = (0 until list.length()).firstOrNull { list.optJSONObject(it)?.optString("url")?.trim() == url } ?: return null
+    return SubtitleFromTv("${list.getJSONObject(at).optString("source", "addon")}:$at")
+}

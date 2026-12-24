@@ -126,9 +126,25 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.
-  Sound a TV may stay silent for goes through the phone: `CastRelay.kt` serves the video as HLS on the Wi-Fi, its picture
+  One playback on the TV is a `CastRun` (no SDK in it, so `CastRunTest` plays the TV through `CastTv`); screens read
+  `Cast.state` and call `Cast`. Each load carries its playback and number (`customData`), and a status about another one says
+  nothing. A TV's word PLAYING isn't playing: that takes a place that has moved on a second (`CastMoving.kt`). Subtitles come from
+  the phone (`CastSubtitleServer.kt`), else from the addons' links. `CastService` runs for every cast, or Android freezes Vera.
+  The cast screen, its sheets and the bar over the tabs (`phone/ui/cast/`) draw a `CastUiState` and call `CastActions`,
+  never the SDK; `CastPlug.kt` is the one place that says which. What a state shows is `CastRules.kt` (pure,
+  `CastRulesTest`), sizes are `CastSizes.kt`. The screen is a layer in `PhoneApp`, not an Activity, so its picture can fold
+  into the bar (`CastHost.kt`); `CastControls` only sends our notification there (Google's is off, its media session isn't: that's what the volume keys use). To see every state
+  without a TV, open the lab in a debug or preview build: `veralab://cast/03a` (`src/castLab`, ids in
+  `CastLabFrames.kt`, `motion` runs, `app` puts the fake TV in the whole app). The lab is never in a release.
+  Play with a TV connected first asks who picks the stream (`CastChooser.kt`): the title page owns the question, `CastLayer` draws it.
+  What comes after a video is asked of the page: `CastLooking` holds the wait for the next episode, a spare or another stream
+  through `PlaybackBus`'s transition tokens, and `CastComing` is a cast that hasn't been sent yet. `CastKeeper` (`CastKept.kt`)
+  keeps the running cast and its viewer in the app's own storage, so `Cast.pickUps` can go on with it after a restart, and only
+  for that viewer; anything else on the TV gets plain controls (`CastFound`). All of it is specified in `CastSessionSpec.lean`.
+  Sound a TV may stay silent for, or in another language than the TV would start with, goes through the phone: `CastRelay.kt` serves the video as HLS on the Wi-Fi, its picture
   repacked (`CastFmp4.kt`) and its sound made AAC (`CastRelayStream.kt`, cuts and fallbacks in `CastRelayPlan.kt` and
-  `CastLoad.kt`; `CastRelaySpec.lean`, `CastLoadSpec.lean`). A TV reports no error for sound it can't decode, so check a
+  `CastLoad.kt`; `CastRelaySpec.lean`, `CastLoadSpec.lean`). A receiver starts an MKV's first sound, whatever the file marks as
+  default; only an MP4's mark counts. A TV reports no error for sound it can't decode, so check a
   change on a TV or in Google's receiver page (`webkitAudioDecodedByteCount` stays 0 when it's silent).
 - **Stremio's page changes late:** its router pushes and replaces pages through view transitions, whose callbacks run
   frames later. `vera/bridge/page-history.js` drops one that comes after a newer page (`PageHistorySpec.lean`).

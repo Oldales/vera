@@ -85,7 +85,7 @@ test("chips, menus and the ⋮ are 48 dp to touch, drawn at their old size", () 
   assert.match(menu, /Modifier\.height\(48\.dp\)\.clickable\(interactionSource = touch, indication = null\)/);
   assert.match(menu, /Modifier\.height\(34\.dp\)\.veraPress\(0\.94f\)\.clip\(CircleShape\)\.background\(Dx\.Raised\)/);
   const row = fn(picker, "private fun StreamRow(");
-  assert.match(row, /Spacer\(Modifier\.width\(26\.dp\)\.height\(22\.dp\)\)/);
+  assert.match(row, /Spacer\(Modifier\.width\(26\.dp\)\.height\(if \(casting\) 16\.dp else 22\.dp\)\)/);
   assert.match(row, /Box\(Modifier\.align\(Alignment\.TopEnd\)\) \{\n\s+Box\(\n\s+Modifier\.size\(48\.dp\)\.veraPress\(0\.95f\)\.clip\(CircleShape\)\.clickable \{ menu = true \},/);
   assert.match(row, /contentDescription = "More ways to play", tint = Dx\.Muted, modifier = Modifier\.size\(22\.dp\)/);
 });

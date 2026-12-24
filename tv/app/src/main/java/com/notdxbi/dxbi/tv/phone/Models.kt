@@ -216,6 +216,8 @@ data class StreamOption(
     val canHideFile: Boolean = false,
     // (REV 229: what its name says its sound is, the plugin's veraSoundOf: "dts", "dolby", "plain" or "")
     val sound: String = "",
+    // Vera: a TV can be handed its link: not a torrent, and nothing to send along with it (the plugin's isCastableStream)
+    val castable: Boolean = true,
 ) {
     val quality: String get() = when (res) { 2160 -> "4K"; 1440 -> "1440p"; 1080 -> "1080p"; 720 -> "720p"; 0 -> "?"; else -> "SD" }
     val sizeText: String? get() = if (size <= 0) null else if (size >= 1e9) "%.1f GB".format(size / 1e9) else "%.0f MB".format(size / 1e6)
@@ -238,20 +240,25 @@ data class StreamOption(
             clip = o.optBoolean("clip"),
             canHideFile = o.optBoolean("canHideFile"),
             sound = o.optString("sound"),
+            castable = o.optBoolean("castable", true),
         )
     }
 }
 
 data class StreamChoices(val justPlay: Boolean, val settled: Boolean, val videoId: String?, val pick: Int, val sameAsLastTime: Boolean, val items: List<StreamOption>,
     // (REV 143: ready only because Just press Play's early start let it stop waiting: veraPick.quickStart)
-    val early: Boolean = false) {
+    val early: Boolean = false,
+    // Vera: the best of them a TV can play, for a cast; -1: none can
+    val castPick: Int = -1) {
     val picked: StreamOption? get() = items.getOrNull(pick)
+    val castPicked: StreamOption? get() = items.getOrNull(castPick)
 
     companion object {
         fun from(o: JSONObject) = StreamChoices(
             o.optBoolean("justPlay"), o.optBoolean("settled"), o.text("videoId"), o.optInt("pick", -1), o.optString("how") == "same",
             o.optJSONArray("items").objects().mapIndexed(StreamOption::from).map { it.copy(veraAnswer = o.optInt("answer")) },
             o.optBoolean("early"),
+            castPick = o.optInt("castPick", -1),
         )
     }
 }

@@ -83,24 +83,55 @@ class CastRelayPlan(val cuts: LongArray, val durationUs: Long) {
 
         private const val LONGEST_US = 20_000_000L
 
-        /** A sound track of the file: [kind] as [CastSound.ofMime] says */
-        data class Track(val id: String?, val language: String?, val label: String?, val main: Boolean, val kind: String)
+        /** A sound track of the file: [kind] as [CastSound.ofTrack] says, [detail] as the phone's player shows it ("5.1 · Dolby Digital") */
+        data class Track(val id: String, val language: String?, val label: String?, val main: Boolean, val kind: String, val detail: String = "")
 
-        /** The track the viewer hears: the player's ([playing]), or by [languages] as the player picks one */
+        /** What the viewer chooses from */
+        fun sounds(tracks: List<Track>): List<CastAudio> = tracks.mapIndexed { i, t ->
+            CastAudio(t.id, PlayerTrackController.trackName(t.language, t.label, "Track ${i + 1}"), t.detail, t.language, chosen = false)
+        }
+
+        /** The track the viewer hears: the player's ([playing]), or by [languages] as the player picks one: of several in a language the file's main one */
         fun heard(tracks: List<Track>, playing: String?, languages: List<String>): Track? {
             tracks.firstOrNull { playing != null && it.id == playing }?.let { return it }
             val candidates = tracks.filterNot { PlayerTrackController.isCommentaryLabel(it.label) }.ifEmpty { tracks }
-            for (language in languages) candidates.firstOrNull { VeraSubtitles.sameLanguage(it.language, language) }?.let { return it }
-            return candidates.firstOrNull { it.main } ?: candidates.firstOrNull()
+            fun main(of: List<Track>) = of.firstOrNull { it.main } ?: of.firstOrNull()
+            for (language in languages) main(candidates.filter { VeraSubtitles.sameLanguage(it.language, language) })?.let { return it }
+            return main(candidates)
         }
 
-        /** The track a TV plays by itself */
-        fun tvs(tracks: List<Track>): Track? = tracks.firstOrNull { it.main } ?: tracks.firstOrNull()
+        /**
+         * The track a TV plays by itself. Google's receiver (Chromium's ffmpeg_demuxer.cc) goes by the file's main one in an MP4 only,
+         * and starts an MKV's first. (media3's MP4 reader doesn't tell which is the main one yet: there it's the first too.)
+         */
+        fun tvs(tracks: List<Track>, container: String?): Track? =
+            (if (container == "video/mp4") tracks.firstOrNull { it.main } else null) ?: tracks.firstOrNull()
 
-        /** Whether the file is opened first: its only sound isn't known to play on every TV */
-        fun look(said: String): Boolean = said != CastSound.PLAIN
+        /**
+         * Whether the file is opened first: its only sound isn't known to play on every TV, or ([asksLanguage]) the viewer has
+         * languages for it, and only the stream's name was read, which doesn't tell what the TV would start with.
+         */
+        fun look(said: String, asksLanguage: Boolean): Boolean = said != CastSound.PLAIN || asksLanguage
 
-        fun convert(heard: Track?, tvs: Track?): Boolean = CastSound.risky(heard?.kind) || CastSound.risky(tvs?.kind)
+        /** Whether the phone sends the sound: the TV may stay silent for it, or would play another one of the file */
+        fun convert(heard: Track?, tvs: Track?): Boolean =
+            CastSound.risky(heard?.kind) || CastSound.risky(tvs?.kind) || heard != null && heard.id != tvs?.id
+
+        private val WIFI_PREFIXES = listOf("wlan", "swlan", "eth", "ap")
+        private val VPN_PREFIXES = listOf("tun", "tap", "wg", "tailscale", "ppp", "utun", "ipsec")
+
+        /** Whether a network interface may serve a cast on the local LAN (never loopback, VPN or Tailscale). */
+        fun usableInterface(name: String?, isUp: Boolean, isLoopback: Boolean, isPointToPoint: Boolean): Boolean {
+            if (!isUp || isLoopback || isPointToPoint) return false
+            val lower = name.orEmpty().lowercase(Locale.ROOT)
+            return VPN_PREFIXES.none { lower.startsWith(it) }
+        }
+
+        /** Wi-Fi/Ethernet interfaces rank ahead of cellular interfaces when the TV's address is unknown. */
+        fun interfacePriority(name: String?): Int {
+            val lower = name.orEmpty().lowercase(Locale.ROOT)
+            return if (WIFI_PREFIXES.any { lower.startsWith(it) }) 0 else 1
+        }
 
         /** This phone's address on the TV's network: the one most like the TV's own */
         fun address(mine: List<Pair<Inet4Address, Int>>, tv: Inet4Address?): Inet4Address? {

@@ -330,6 +330,16 @@ Android phone uses one value per role from `VeraMotion.Dur`: `Press 100`, `Exit 
 - **Tab bar gestures (phone):** the first tap never waits for a second. A double tap (`300ms`, Android's double-tap timeout) or a long press may add exactly one action to a tab (Search: ready to type; Library: its Filter and Sort sheet; Profile: Settings), and each is also a TalkBack custom action on that tab. Tapping the tab you're on glides it to the top: two rows' worth jump, then `Move 320` ease-out (reduced motion: a `Calm 120` fade), and the header returns with it so nothing overlaps.
 - **Picking titles motion:** start (`320ms`): tabs and avatar leave (`Exit`, Accelerate, up `8dp` / scale `0.6`), Confirm arrives (`Ui`, scale `0.69 → 1`), ✕ and the count rise from `+8dp`, ticks fade in. Leave (`300ms`) runs the reverse with the tabs back over `Ui`. The count's digits roll up as it grows and down as it shrinks. Reduced motion: one `Calm 120` cross-fade; haptics stay.
 
+### Cast Screen (Android)
+
+- The still fades into the ground well above its bottom edge; title and controls sit on the ground, never on the picture.
+  Lumi doesn't come here.
+- Folding into the bar over the tabs: the still flies for 320 ms (`Move`, `Standard`). The words are gone in 100 ms,
+  before the page under them shows, and come 100 ms after it is covered, so two pages of words never cross.
+- *Remove animations*: one 120 ms cross-fade, nothing flies.
+- Seek bar: 4 dp with a 12 dp thumb, 6 and 18 dp while held; intro and credits are separate pieces in amber at 26 %.
+  The time bubble takes the place of the time it would cover.
+
 ### Mobile Haptics (Android / iOS)
 - `CLOCK_TICK` / light selection: filter/sort taps, chip removal, segment switch.
 - `LONG_PRESS` / medium impact: holding a poster to lift its context menu.

@@ -194,6 +194,14 @@ android {
         }
     }
 
+    // The phone app's cast screens with a TV that isn't there, for checking them (src/castLab): in its two test builds
+    // only, never in a released or beta one
+    for (build in listOf("mobileDebug", "mobilePreview")) sourceSets.maybeCreate(build).apply {
+        java.srcDir("src/castLab/java")
+        res.srcDir("src/castLab/res")
+        manifest.srcFile("src/castLab/AndroidManifest.xml")
+    }
+
     // A call an old Android (minSdk) doesn't have stops the build. The debug lint CI runs checks only that; release
     // builds keep all their fatal checks.
     lint {
@@ -419,6 +427,8 @@ dependencies {
     // casting to a Chromecast or Google TV (only started when something is cast)
     "mobileImplementation"("com.google.android.gms:play-services-cast-framework:22.0.0")
     "mobileImplementation"("androidx.mediarouter:mediarouter:1.7.0")
+    // when the app comes back to the front, whichever of its screens it is: a cast asks the TV where it is
+    "mobileImplementation"("androidx.lifecycle:lifecycle-process:2.8.7")
     // scanning someone's Share your setup code (Google Play services' code scanner: its own camera screen, so Vera
     // asks for no camera permission)
     "mobileImplementation"("com.google.android.gms:play-services-code-scanner:16.1.0")

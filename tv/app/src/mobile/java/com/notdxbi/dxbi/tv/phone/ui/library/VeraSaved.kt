@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.phone.ui.library
 
 import android.content.Context
+import com.notdxbi.dxbi.tv.Cast
 import com.notdxbi.dxbi.tv.Downloads
 import com.notdxbi.dxbi.tv.PlaybackBus
 import com.notdxbi.dxbi.tv.phone.Stremio
@@ -176,6 +177,8 @@ object VeraSaved {
             }
             waitingForPage = token
             pageEnded = false
+            // (the page leaves what the TV plays with this, and writes nothing for it any more)
+            Cast.save()
             try {
                 if (!s.veraPlayLink(link, who, fromStart, nextToken = token)) pageFailed(token)
                 // Let the page hand the stream over with subtitles and skips. After 15 s, play the file directly.
@@ -212,6 +215,12 @@ object VeraSaved {
     private fun currentAccount(s: Stremio?): String? = s?.account?.value?.accountKey?.takeIf { it.isNotEmpty() }
     private fun matchesAccount(recAcct: String, s: Stremio?): Boolean =
         com.notdxbi.dxbi.tv.phone.veraStartupMatchesAccount(recAcct, s?.account?.value)
+
+    /** The account signed in; before the page has said it, the last one this phone had */
+    internal fun account(context: Context): String = currentAccount(stremio) ?: who(context.applicationContext).getString("lastAccount", null).orEmpty()
+
+    /** This viewer of this account is on. Without an account nothing can say so. */
+    internal fun isOn(viewer: String, account: String) = viewer.isNotEmpty() && viewer == stremio?.viewer?.value?.id && matchesAccount(account, stremio)
 
     /** Clears pending offline replay records and cached last viewer/account on sign-out or account switch (REV 88). */
     fun onSignOut(context: Context) {
@@ -409,14 +418,17 @@ object VeraSaved {
     }
 
     /** Nothing playing or starting, and the page ready: a replay may run */
-    private fun quiet(s: Stremio) = stremio === s && s.engine.ready.value && PlaybackBus.activePlayback == null &&
+    internal fun quiet(s: Stremio) = stremio === s && s.engine.ready.value && PlaybackBus.activePlayback == null &&
         PlaybackBus.player == null && !PlaybackBus.hasTransition() && VeraStarting.text.value == null
+
+    /** And no TV either: while the next video for it is looked for nothing plays, and a replay would take the page away from that */
+    private fun replayMayRun(s: Stremio) = quiet(s) && !Cast.busy
 
     private suspend fun replayAll(app: Context, s: Stremio) {
         val acct = currentAccount(s) ?: return
         val prefs = alone(app)
         for (key in prefs.all.keys.toList()) {
-            if (!quiet(s) || currentAccount(s) != acct) return
+            if (!replayMayRun(s) || currentAccount(s) != acct) return
             val rec = prefs.getString(key, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
             val stream = rec?.optJSONObject("stream")
             val url = stream?.optString("url").orEmpty()
@@ -433,7 +445,7 @@ object VeraSaved {
             // (only a link the page gave now replays it; a refusal or no answer leaves it for later)
             val link = (s.veraSavedLink(stream, JSONArray(), veraViewer = whose).answer as? VeraPlayAnswer.Link)?.link ?: continue
             // (asked again after the lookup: something may have started, or another profile/account come on, meanwhile)
-            if (!quiet(s) || whose != s.viewer.value?.id || currentAccount(s) != acct) return
+            if (!replayMayRun(s) || whose != s.viewer.value?.id || currentAccount(s) != acct) return
             val replay = Replay(url, rec, whose)
             replaying = replay
             try {
@@ -461,7 +473,7 @@ object VeraSaved {
         val id = handed.optString("playbackId")
         val r = replaying?.takeIf { it.id == replayId }
         val s = stremio
-        if (r == null || r.cancelled || s == null || !quiet(s) || id.isEmpty() ||
+        if (r == null || r.cancelled || s == null || !replayMayRun(s) || id.isEmpty() ||
             !matchesAccount(r.rec.optString("account"), s) || s.viewer.value?.id != r.viewer ||
             handed.optString("viewer") != r.viewer || handed.optString("url") != r.url) {
             r?.recorded = false

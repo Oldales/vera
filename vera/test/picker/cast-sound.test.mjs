@@ -181,6 +181,6 @@ test("the phone says whether a TV is connected with each list it asks for, and t
   assert.match(bridge, /casting: veraCasting,\r?\n\s+\}\);/);
   assert.doesNotMatch(bridge, /veraPick\.casting\s*=/, "never left on");
   assert.match(read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt"), /\.put\("casting", casting\)/);
-  assert.match(read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/DetailScreen.kt"), /val casting = rememberCasting\(\) && !downloadMode/);
+  assert.match(read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/DetailScreen.kt"), /val tvConnected = rememberCasting\(\)[\s\S]{0,400}val casting = tvConnected && !downloadMode && !onPhone/);
   assert.match(read("vera/bridge/playback/payload.js"), /veraSound: typeof api\.streams\.soundOfLabel/);
 });

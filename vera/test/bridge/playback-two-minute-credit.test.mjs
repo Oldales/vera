@@ -157,23 +157,24 @@ test("the stream the hand-over goes on to is told to the plugin, to be kept once
 // (Play on the phone while a Chromecast played loaded the new stream into the same session: the old load's
 // callback, still registered and sharing `casting`, saw its file "interrupted" and closed the new playback)
 test("a cast's progress and close belong to its own load and playback", { skip: !root }, () => {
-    const cast = read("mobile/java/com/notdxbi/dxbi/tv/Cast.kt");
-    const load = block(cast, "    private fun load(", "\n    private fun finish(");
-    assert.match(load, /val loadNo = \+\+veraLoad\n/);
-    assert.match(load, /if \(!casting \|\| loadNo != veraLoad\) return@ProgressListener/);
-    assert.match(load, /clearProgressListener\(\)/);
-    assert.match(load, /remote\.addProgressListener\(pListener, 5000\)/);
-    assert.match(load, /if \(loadNo != veraLoad\) \{ remote\.unregisterCallback\(this\); return \}/);
-    assert.match(load, /IDLE_REASON_INTERRUPTED && status\.mediaInfo\?\.contentId\?\.let \{ it != url \} == true\) return/);
-    // (CastLoad says what each answer and status means: CastLoadSpec.lean, CastLoadTest)
-    assert.match(load, /if \(!casting \|\| loadNo != veraLoad\) return\n\s+val step = load\.on\(event\)\n\s+veraPlayed = load\.played\n/);
-    assert.match(load, /finish\(ended = true, error = null, playbackId = playbackId\)\n/);
-    assert.match(load, /remote\.load\(request\)[\s\S]{0,250}sent\?\.setResultCallback/);
-    assert.match(cast, /private fun finish\(ended: Boolean, error: String\?, playbackId: String, logCode: Int\? = null\) \{[^}]+PlaybackBus\.closed\([^\n]+playbackId = playbackId\.ifEmpty \{ null \}, veraRendered = veraPlayed, veraLogCode = logCode\)/);
-    // (Vera: a cast counts as having shown a picture once the device was seen playing this load)
-    assert.match(load, /if \(remote\.isPlaying\) hear\(CastLoad\.Event\.PLAYING\)\n/);
+    // (CastLoad says what each answer and status means, and for which load: CastLoadSpec.lean, CastLoadTest, CastRunTest)
+    const run = read("mobile/java/com/notdxbi/dxbi/tv/playback/CastRun.kt");
+    assert.match(run, /private fun isNewest\(s: Sent\) = !over && s === sent\n/);
+    assert.match(run, /\) \{ if \(isNewest\(s\)\) answered\(s, it\) \}\n/);
+    assert.match(run, /val mine = told != null && told\.tag == s\.tag\n/);
     // (a place reported before the device answers is still the video before's)
-    assert.match(load, /if \(!load\.answered\) return@ProgressListener\n\s+if \(position > 0\) lastMs = position/);
+    assert.match(run, /if \(!over && listens\) report\(\)\n/);
+    // (once it's over, or another playback takes its place, nothing is heard any more, and only the first tells the page)
+    assert.match(run, /private fun close\(\) \{\n\s+over = true\n\s+callOffAll\(\)\n\s+tv\.listen\(null\)\n/);
+    assert.doesNotMatch(block(run, "    fun makeRoom()", "\n    }\n"), /host\.|finish\(/);
+    assert.doesNotMatch(block(run, "    fun leave()", "\n    }\n"), /host\.|finish\(/);
+    // (Vera: a cast counts as having shown a picture once the device was seen playing it)
+    assert.match(run, /End\([^\n]+sent\.load\.played, logCode,[^\n]+\)\n/);
+    assert.match(run, /private fun finish\([^\n]+\) \{\n\s+if \(over\) return\n\s+close\(\)\n[\s\S]{0,200}host\.over\(end\(ended, error, logCode\)\)\n/);
+    assert.match(read("mobile/java/com/notdxbi/dxbi/tv/CastSdkTv.kt"), /setCustomData\(load\.tag\.json\(\)\)/);
+    const cast = read("mobile/java/com/notdxbi/dxbi/tv/Cast.kt");
+    assert.match(cast, /onProgress\(placeMs, durationMs, paused, playbackId, creditsAtSec, seek\)\n/);
+    assert.match(cast, /PlaybackBus\.closed\(\n[^\n]+playbackId = playbackId\.ifEmpty \{ null \},\n\s+veraRendered = end\.played, veraLogCode = end\.logCode,[^\n]+veraTarget = target,\n/);
     // (PlaybackBus drops a close for another playback)
     const bus = read("main/java/com/notdxbi/dxbi/tv/PlaybackBus.kt");
     assert.match(bus, /if \(playbackId != null && playbackId != stream\.optString\("playbackId"\)\) return false\n/);

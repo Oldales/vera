@@ -104,7 +104,7 @@ test("automatic playback retry skips rejected links and same-quality redirects t
 });
 
 test("late Continue Watching validation leaves a newer playback request alone", { skip: !root }, async () => {
-    const code = block(engine(), "    play({ link, fromStart, nextToken, target, viewer, savedReplay })", "\n    // dx.bi's own features");
+    const code = block(engine(), "    play({ link, fromStart, nextToken, target, viewer, savedReplay, veraCastAuto })", "\n    // dx.bi's own features");
     let finish;
     const errors = [];
     const window = { __dxbi: { veraViewer: () => "A", phone: {

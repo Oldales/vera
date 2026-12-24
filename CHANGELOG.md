@@ -6,6 +6,37 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Vera's own cast screen (Android phone and tablet):** Casting now has a screen of its own in place of Google's: the
+  picture, a seek bar cut where the intro and the credits are, when it ends, the TV's volume, and Subtitles, Audio,
+  Streams and More under it. It says what it is waiting for and offers a way on when a stream fails: try it again, or pick
+  another. In a watch party the speed stays normal. Back folds it into a small bar over the tabs and the TV plays on;
+  the bar, the cast button and the notification open it again
+  (`phone/ui/cast/`, `CastRulesTest`).
+- **What plays on the TV, before you cast (Android phone and tablet):** With a TV connected, Play first asks
+  whether to **Let Vera decide** or **Choose a stream**. The list has the best one for the TV on top, how each one's sound will
+  play, and which ones only the phone can play. **Play on phone** is one tap away in it, and
+  Vera then asks which subtitles to send along. When Vera decides, the subtitles you'd have on the phone go along by themselves, and
+  slow ones are waited for a moment (`CastChooser.kt`, `CastSessionSpec.lean`).
+- **Every subtitle works on the TV (Android phone and tablet):** The phone now reads SRT, ASS, TTML and WebVTT subtitles and
+  hands them to the TV in the one form it understands, so an addon's own server can't keep them out any more. Their
+  timing, size and height change from the phone while the video plays, and what you pick goes on in the next episode
+  (`CastSubtitleServer.kt`, `CastSubtitleConverter.kt`). Subtitles inside the video file itself don't show on a TV.
+- **The TV plays on by itself (Android phone and tablet):** The next episode starts on the TV when you have that on, a
+  stream that fails is replaced by the next best one, and another stream or another sound starts from the same moment.
+  You no longer have to go back to the title page (`CastLooking.kt`, `CastSessionSpec.lean`).
+- **From the phone to the TV and back (Android phone and tablet):** Cast from the player and it goes on where you were,
+  with your subtitles and sound. **Watch on phone** brings it back the same way, and disconnects the TV.
+- **A cast survives closing Vera (Android phone and tablet):** Open Vera again and its controls come back, and your place
+  is saved. A video that needs the phone, for its sound or its subtitles, still needs Vera to stay open or in the
+  background. After a short Wi-Fi drop Vera connects again by itself (`CastKept.kt`). There is one notification now,
+  Vera's own, with Play/Pause and Stop.
+- **Your audio language on the TV (Android phone and tablet):** A TV starts a file's own first sound. A cast now follows
+  the audio settings as the phone's player does, **Original Japanese & Korean audio** too: when the file has your language
+  and the TV would start another, that sound goes through the phone (`theirLanguage` in `CastRelaySpec.lean`).
+- **Films and shows from Japan needn't be animated (all platforms):** With **Original Japanese & Korean audio** on, a
+  stream in Japanese now counts as one in your language for these too when Vera picks, as it did for anime.
+- **Surround AAC on the TV (Android phone and tablet):** A TV can stay silent for AAC in surround too, so it now goes
+  through the phone and comes out in stereo, as Dolby and DTS already did (`CastRelay.kt`, `CastRelaySpec.lean`).
 - **Subtitles no longer written over each other (Android phone and tablet, TV):** when two people talk at once, both
   lines were drawn on the same spot. They now go one above the other, and each stays
   where it is until it ends. A sign's glow and shadow, which come as copies of its words, are drawn once

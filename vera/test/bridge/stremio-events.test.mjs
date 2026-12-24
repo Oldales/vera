@@ -157,7 +157,9 @@ test("the phone's player takes skip times that come later, and its player starts
   const activity = readFileSync(join(android, kt), 'utf8');
   assert.ok(activity.includes('"skips" -> {') && activity.includes('veraMergeSkips(segments, veraGapTypes, incoming, fromGaps)'));
   const phone = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/PhonePlayer.kt'), 'utf8');
-  assert.ok(phone.includes('veraSkipGaps.start()') && phone.includes('veraSkipGaps.stop()'));
+  assert.ok(phone.includes('veraSkipTimes.start()') && phone.includes('veraSkipTimes.stop()'));
+  const times = readFileSync(join(android, 'tv/app/src/mobile/java/com/notdxbi/dxbi/tv/playback/VeraSkipTimes.kt'), 'utf8');
+  assert.ok(times.includes('gaps.start()') && times.includes('gaps.stop()'));
   const gapsKt = join(android, 'tv/app/src/main/java/com/notdxbi/dxbi/tv/playback/VeraSkipGaps.kt');
   assert.ok(existsSync(gapsKt));
   const gaps = readFileSync(gapsKt, 'utf8');

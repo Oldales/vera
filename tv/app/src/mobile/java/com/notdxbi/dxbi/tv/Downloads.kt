@@ -588,6 +588,8 @@ object Downloads {
             .put("next", JSONObject.NULL)
         // The original web playback may still have delayed commands in flight.
         stream.remove("playbackId")
+        // (one video at a time. This one starts where it was left on the phone, wherever the TV is)
+        Cast.makeRoomForDownload()
         if (!PlayerActivity.start(context, stream.toString(), seamless = true, startingToken = startingToken)) {
             Phone.clearStartingNext(startingToken)
             toast(context, "Couldn't open the Android player.", long = true)

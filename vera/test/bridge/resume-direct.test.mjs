@@ -2544,7 +2544,7 @@ test("M4: a Resume tapped again during a transient cooldown, with no record of V
 
 test("M5: a Restart called off while the player gets ready never starts the next Resume of that route at 0:00", async () => {
   const link = request.link;
-  const engineMethods = between(engine, "    play({ link, fromStart, nextToken, target, viewer, savedReplay }) {", "    // dx.bi's own features (window.__dxbi)");
+  const engineMethods = between(engine, "    play({ link, fromStart, nextToken, target, viewer, savedReplay, veraCastAuto }) {", "    // dx.bi's own features (window.__dxbi)");
   const session = createPlaybackSession();
   const window = {
     __dxbi: { veraViewer: () => request.viewer, phone: { veraLinkHidden: async () => false } },

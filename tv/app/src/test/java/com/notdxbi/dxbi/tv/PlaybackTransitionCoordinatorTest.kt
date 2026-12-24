@@ -58,7 +58,7 @@ class PlaybackTransitionCoordinatorTest {
         }
     }
 
-    private class FakeHost(private val onLaunch: ((Int, String) -> Unit)? = null) : TransitionHost {
+    private class FakeHost(override val waitsOn: Boolean = false, private val onLaunch: ((Int, String) -> Unit)? = null) : TransitionHost {
         val launched = mutableListOf<Pair<Int, String>>()
         val dismissed = mutableListOf<Boolean>()
 
@@ -228,6 +228,47 @@ class PlaybackTransitionCoordinatorTest {
         assertEquals(0, h.scheduler.pendingCount())
         h.scheduler.advanceBy(30_000L)
         assertFalse(firstDrawTimedOut)
+    }
+
+    /** Vera: a cast shows the look itself. After 10 s it goes on without the phone's cover, and its end reaches the cast. */
+    @Test
+    fun aHostThatWaitsOnHearsHowALongLookEnds() {
+        val ways = listOf<(Harness, Int) -> Unit>(
+            { h, tok -> h.coordinator.endTransition(tok) },
+            { h, _ -> h.scheduler.advanceBy(60_000L) },
+            { h, tok -> h.coordinator.cancelFallback(tok) },
+            { h, _ -> h.coordinator.pageGone() },
+        )
+        for ((i, end) in ways.withIndex()) {
+            val h = Harness()
+            val host = FakeHost(waitsOn = true)
+            val tok = h.coordinator.beginTransition(host, label = "Next…")
+            h.scheduler.advanceBy(10_000L)
+            assertEquals(listOf(true), host.dismissed)
+            assertTrue("no cover on the phone", h.cover.shown.isEmpty())
+            assertTrue("a stream that comes now is still wanted", h.coordinator.ownsToken(tok))
+            assertTrue("the page looks on in the background", h.coordinator.isTransitionAwake())
+            assertFalse("Back in the app is about the app", h.coordinator.cancelActiveFallbackOrCover())
+            assertTrue(h.coordinator.hasFallback(tok))
+            end(h, tok)
+            assertEquals("$i", listOf(true, false), host.dismissed)
+            assertFalse(h.coordinator.hasFallback(tok))
+            assertFalse("$i", h.coordinator.isTransitionAwake())
+        }
+    }
+
+    @Test
+    fun aLateStreamForAHostThatWaitsOnIsPlayedOnce() {
+        val h = Harness()
+        val host = FakeHost(waitsOn = true)
+        val tok = h.coordinator.beginTransition(host)
+        h.scheduler.advanceBy(12_000L)
+        h.coordinator.consumeFallbackForPlay(tok)
+        assertTrue(h.coordinator.shouldDropPlay(tok))
+        assertFalse(h.coordinator.isTransitionAwake())
+        h.scheduler.advanceBy(60_000L)
+        assertEquals("not a failure", listOf(true), host.dismissed)
+        assertTrue(h.callbacks.fallbackCancelled.isEmpty())
     }
 
     @Test

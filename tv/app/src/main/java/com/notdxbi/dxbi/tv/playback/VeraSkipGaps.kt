@@ -13,7 +13,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import com.notdxbi.dxbi.tv.PlayerActivity
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.phone.Stremio
 
@@ -23,9 +22,9 @@ import com.notdxbi.dxbi.tv.phone.Stremio
  * video's OpenSubtitles hash, which Stremio's apps get from their streaming server: the phone works it out
  * here from two small reads of the video (its first and last 64 KB and its size), and the plugin hands it to
  * the core (vera/profiles.js, skipGaps). What comes back fills in only the parts the episode has no times for
- * yet (TheIntroDB's and, for anime, AniSkip's come first), through the player's "skips" command.
+ * yet (TheIntroDB's and, for anime, AniSkip's come first): [tell] gets it as the player's "skips" command.
  */
-class VeraSkipGaps(private val player: PlayerActivity, private val stream: JSONObject, private val stremioNow: () -> Stremio?) {
+class VeraSkipGaps(private val stream: JSONObject, private val tell: (String) -> Unit, private val stremioNow: () -> Stremio?) {
     private val scope: CoroutineScope = MainScope()
     private var job: Job? = null
 
@@ -60,7 +59,9 @@ class VeraSkipGaps(private val player: PlayerActivity, private val stream: JSONO
                 val list = JSONArray()
                 r.optJSONObject("intro")?.let { list.put(JSONObject().put("type", "intro").put("start", it.optDouble("start")).put("end", it.optDouble("end"))) }
                 if (r.has("outro")) list.put(JSONObject().put("type", "credits").put("start", r.optDouble("outro")).put("end", JSONObject.NULL))
-                if (list.length() > 0) player.control(JSONObject().put("cmd", "skips").put("source", "stremio").put("list", list).toString())
+                if (list.length() > 0) {
+                    tell(JSONObject().put("cmd", "skips").put("playbackId", stream.optString("playbackId")).put("source", "stremio").put("list", list).toString())
+                }
                 return@launch
             }
         }

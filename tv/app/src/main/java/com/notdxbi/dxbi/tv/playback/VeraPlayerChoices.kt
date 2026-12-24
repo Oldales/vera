@@ -18,6 +18,10 @@ data class VeraQuality(
     val current: Boolean,
     val res: Int = 0,
     val mbps: Double = 0.0,
+    /** A TV can be handed a stream of this quality (the plugin's isCastableStream) */
+    val castable: Boolean = true,
+    /** On a TV: how this stream plays there ("Plays directly on TV"); "" while that isn't known */
+    val note: String = "",
 )
 
 object VeraQualities {
@@ -25,7 +29,8 @@ object VeraQualities {
     fun parse(stream: JSONObject?): List<VeraQuality> = stream?.optJSONArray("qualities")?.let { a ->
         (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map {
             VeraQuality(it.optString("link"), it.optString("label"), it.optString("detail"), it.optBoolean("current"),
-                it.optInt("res", 0), it.optDouble("mbps", 0.0).takeIf { m -> m.isFinite() && m > 0 } ?: 0.0)
+                it.optInt("res", 0), it.optDouble("mbps", 0.0).takeIf { m -> m.isFinite() && m > 0 } ?: 0.0,
+                it.optBoolean("castable", true))
         }.filter { it.link.isNotEmpty() && it.label.isNotEmpty() }
     }.orEmpty()
 

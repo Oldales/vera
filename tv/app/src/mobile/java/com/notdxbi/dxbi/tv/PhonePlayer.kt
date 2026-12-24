@@ -17,19 +17,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
-import com.notdxbi.dxbi.tv.phone.net.VeraNet
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import org.json.JSONObject
 import com.notdxbi.dxbi.tv.playback.CallAudioFocus
+import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
-import com.notdxbi.dxbi.tv.playback.VeraSkipGaps
+import com.notdxbi.dxbi.tv.playback.VeraSkipTimes
 
 /**
  * The phone app's part of [PlayerActivity]: controls laid out like a streaming app's and worked by
@@ -40,10 +33,8 @@ import com.notdxbi.dxbi.tv.playback.VeraSkipGaps
 class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) : PlayerHooks {
 
     private val activity get() = host.activity
-    // Vera: Stremio's own skip intro and credits, for the parts the episode has no times for (VeraSkipGaps.kt)
-    private val veraSkipGaps = VeraSkipGaps(host.activity, stream) { com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved.stremio }
-    private val skipScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var skipJob: Job? = null
+    // Vera: the times to skip that come after the player opened (VeraSkipTimes.kt)
+    private val veraSkipTimes = VeraSkipTimes(host.activity, stream, PlaybackBus::dispatchControl)
     private var exo: ExoPlayer? = null
     private var callFocus: CallAudioFocus? = null
     private var gestures: PlayerGestures? = null
@@ -59,14 +50,15 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         // (the sound it plays now, surer than what the file's name says; with several in the file, the TV may start another)
         val heard = exo.audioFormat
         val several = exo.currentTracks.groups.count { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO } > 1
-        val sound = com.notdxbi.dxbi.tv.playback.CastSound.ofMime(heard?.sampleMimeType).takeIf { !several || com.notdxbi.dxbi.tv.playback.CastSound.risky(it) }.orEmpty()
+        val sound = com.notdxbi.dxbi.tv.playback.CastSound.ofTrack(heard?.sampleMimeType, heard?.channelCount ?: 0).takeIf { !several || com.notdxbi.dxbi.tv.playback.CastSound.risky(it) }.orEmpty()
         Cast.takeOver(
             activity,
             // (a file's own id for the track, whatever the player put before it)
-            JSONObject(stream.toString()).put("veraSoundTrack", heard?.id.orEmpty().substringAfterLast(':'))
+            JSONObject(host.streamNow(stream).toString()).put("veraSoundTrack", heard?.id.orEmpty().substringAfterLast(':'))
                 .apply { if (sound.isNotEmpty() || several) put("veraSound", sound) },
             exo.currentPosition,
             selectedSubtitle = host.activeExternalSubtitle(),
+            subtitleDelayMs = host.shiftSubtitles(0),
             positionProvider = { this.exo?.currentPosition ?: -1L },
         ) {
             if (castHandOff || activity.isFinishing || activity.isDestroyed) return@takeOver
@@ -107,7 +99,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             hasNext = hasNext,
             showClock = showClock,
             // (Vera: casting from the player, for a stream a TV can reach)
-            canCast = offlineId == null && veraSavedId == null && !stream.optBoolean("torrent") && stream.optString("url").isNotEmpty() && Cast.context(activity) != null,
+            canCast = offlineId == null && veraSavedId == null && CastMediaSpec.refusalReason(stream) == null && Cast.context(activity) != null,
             seek = host::seek,
             flash = host::flash,
             leaveParty = host::leaveParty,
@@ -125,36 +117,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         callFocus = CallAudioFocus(activity, exo)
         // Vera: what this profile last watched on this phone, behind Edit profile
         com.notdxbi.dxbi.tv.phone.ui.settings.VeraLastArt.played(activity, stream)
-        veraSkipGaps.start()
+        veraSkipTimes.start()
         veraPlayback.started(exo)
-        val videoId = stream.optString("videoId")
-        if (videoId.isNotEmpty()) {
-            val skipClient = VeraNet.get(activity).skip
-            val playbackId = stream.optString("playbackId")
-            val metaId = stream.optString("veraTitle").ifEmpty { videoId.substringBefore(':') }
-            val metaType = stream.optString("metaType").ifEmpty {
-                skipClient.parseTypeFromRoute(stream.optString("hash")) ?: if (videoId.contains(':')) "series" else "movie"
-            }
-            skipJob?.cancel()
-            skipJob = skipScope.launch {
-                try {
-                    skipClient.fetchSegments(metaType, metaId, videoId) { list ->
-                        if (list.isNotEmpty()) {
-                            PlaybackBus.dispatchControl(
-                                JSONObject()
-                                    .put("cmd", "skips")
-                                    .put("playbackId", playbackId)
-                                    .put("list", JSONArray(list))
-                                    .toString(),
-                            )
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                }
-            }
-        }
         // headphone buttons, Bluetooth and the small window's controls reach the player
         // (an id of its own: Up Next opens the next player before this one is gone, and two sessions
         // with one id crash the app)
@@ -298,10 +262,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         veraPlayback.release()
         callFocus?.release()
         callFocus = null
-        veraSkipGaps.stop()
-        skipJob?.cancel()
-        skipJob = null
-        skipScope.cancel()
+        veraSkipTimes.stop()
         castListener?.let { l -> Cast.context(activity)?.sessionManager?.removeSessionManagerListener(l, com.google.android.gms.cast.framework.CastSession::class.java) }
         castListener = null
         gestures?.release()

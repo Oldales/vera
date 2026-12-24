@@ -254,8 +254,14 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     var streamRevision by remember(type, id) { mutableStateOf(0) }
     // Vera: connecting to a TV (or leaving it) picks again: the pick depends on the sound the TV plays. A list picked
     // for the other isn't used meanwhile, and a download is always the phone's.
-    val casting = rememberCasting() && !downloadMode
+    // ([onPhone]: "Play on phone" in the list, for this list only)
+    val tvConnected = rememberCasting()
+    var onPhone by remember(type, id) { mutableStateOf(false) }
+    if (!tvConnected && onPhone) SideEffect { onPhone = false }
+    val casting = tvConnected && !downloadMode && !onPhone
     var choicesCasting by remember(type, id) { mutableStateOf(casting) }
+    // (Play with a TV connected: whether Vera picks the stream or the viewer does)
+    val castChooser = remember(type, id) { com.notdxbi.dxbi.tv.phone.ui.cast.CastChooser() }
     val hideWrong: suspend (StreamOption) -> Boolean = { option ->
         val saved = stremio.veraWrongVideo(veraViewer?.id, option)
         if (saved) {
@@ -321,15 +327,18 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     // (Android 13 and later ask before an app shows notifications: downloads show their progress in one)
     val notifications = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
 
-    fun play(option: StreamOption, target0: PlayTarget = PlayTarget.Player, veraManual: Boolean = false, fromStart: Boolean = false, veraEarly: Boolean = false) {
+    fun play(option: StreamOption, target0: PlayTarget = PlayTarget.Player, veraManual: Boolean = false, fromStart: Boolean = false, veraEarly: Boolean = false, veraDecides: Boolean = false) {
         if (!isCurrent() || veraViewer == null || (details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") != "no") return // (Vera: fail-closed until viewer & kids verdict confirmed)
         // (Vera: the list's "Play the best stream" row, or the same stream tapped, is Vera's own pick: its
         // link checked, a spare kept, not saved as the series' choice)
-        @Suppress("NAME_SHADOWING") val veraManual = veraManual && option.index != current?.pick
+        // (for a TV Vera's own pick is the best one it can play)
+        val onTv = casting && option.castable && !option.torrent
+        @Suppress("NAME_SHADOWING") val veraManual = veraManual && option.index != (if (casting) current?.castPick else current?.pick)
         val target = if (downloadMode && target0 == PlayTarget.Player) PlayTarget.Download else target0
         if (target == PlayTarget.Player) com.notdxbi.dxbi.tv.playback.VeraPlayTiming.picked(veraManual) // (REV 104)
         downloadMode = false
         waitingFor = null
+        castChooser.end()
         veraPlayedFromStart = fromStart && target != PlayTarget.Download
         waitingFromStart = false
         waitingResuming = false
@@ -337,7 +346,8 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         if (target == PlayTarget.Download && android.os.Build.VERSION.SDK_INT >= 33 &&
             androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-        stremio.play(option, target, veraManual, fromStart = fromStart, veraEarly = veraEarly && !veraManual)
+        stremio.play(option, target, veraManual, fromStart = fromStart, veraEarly = veraEarly && !veraManual, onPhone = tvConnected && !onTv, veraDecides = veraDecides)
+        onPhone = false
     }
 
     val failedDirectResumeIds = remember(type, id, resumeVideoId) { setOfNotNull(resumeVideoId) }
@@ -350,7 +360,8 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         if ((details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") != "no") return
         if (veraViewer?.kids == true && details?.vera == null) return
         val target = videoId ?: details?.videoId ?: id
-        val justPlay = current?.takeIf { it.videoId == target }?.justPlay ?: stremio.justPressPlay()
+        // (with a TV connected the viewer is asked first: Vera's pick, or the list, which says what plays there and how)
+        val justPlay = (current?.takeIf { it.videoId == target }?.justPlay ?: stremio.justPressPlay()) && !tvConnected
         val hasResumePosition = (details?.resumeMs ?: 0L) > 0L && (!episodic || target == details?.resumeVideoId)
         val knownResume = (!episodic || details?.state != Load.Ready) &&
             stremio.continueWatching.value.any { it.title.id == id && it.progress > 0f && (!episodic || it.videoId == target) }
@@ -391,7 +402,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         // the viewer is to pick: below). (The list's sheet is a window of its own: closed as the player
         // opened, it could stop the app.)
         val veraPicks = !justPlay
-        if (wide) paneStreams = true else if (veraPicks) sheet = true
+        if (tvConnected) castChooser.ask() else if (wide) paneStreams = true else if (veraPicks) sheet = true
         waitingCover = if (veraPicks) {
             VeraStarting.end()
             0
@@ -424,6 +435,8 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     fun waitingMatches(c: StreamChoices?): Boolean =
         c != null && (waitingFor == c.videoId || (!episodic && waitingFor == id && !c.videoId.isNullOrEmpty() && (details?.videoId == null || details.videoId == c.videoId)))
 
+    val tvName = com.notdxbi.dxbi.tv.phone.ui.cast.rememberCastDevice()
+    val pickerTv = if (tvConnected && !downloadMode) StreamPickerTv(tvName, onPhone) { onPhone = !onPhone } else null
     val pickerChoices = current?.takeIf { waitingFor == null || (waitingMatches(it) && (!waitingResuming || choicesResuming)) }
 
     // P4-4c: if Play started on a non-canonical non-episodic title before Core resolved defaultVideoId,
@@ -465,9 +478,17 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
             start(videoId, fromStart = fromStart, allowDirect = false)
         },
     )
+    com.notdxbi.dxbi.tv.phone.ui.cast.CastChooserHost(
+        castChooser, tvConnected, pickerChoices?.takeIf { choicesFromStart == waitingFromStart }, castChooserLine(title.name, details, waitingFor, episodic), tvName,
+        // (for the TV by name: when it drops just then, nothing plays on the phone instead)
+        onCast = { play(it, PlayTarget.Cast, fromStart = waitingFromStart, veraDecides = true) },
+        onList = { if (wide) paneStreams = true else sheet = true },
+        onClose = { waitingFor = null },
+    )
     // Vera: Restart is for the pick it was pressed for: with the list closed and nothing waiting (Back on the
     // sheet, the side list closed, Starting called off), the next stream picked resumes again
     LaunchedEffect(waitingFor, sheet, paneStreams) {
+        if (!sheet && !paneStreams) onPhone = false
         if (waitingFor == null && !sheet && !paneStreams) {
             waitingFromStart = false
             waitingResuming = false
@@ -480,6 +501,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     LaunchedEffect(Unit) {
         stremio.veraPickFailed.collect { videoId ->
             if (videoId != veraDetailsNow?.videoId) return@collect
+            castChooser.end()
             waitingFor = null
             waitingResuming = false
             waitingFromStart = veraPlayedFromStart // (Vera: after a Restart, its replacement from 0:00 too)
@@ -545,7 +567,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         androidx.compose.runtime.key(wide) {
             val streamsPane: (@Composable () -> Unit)? = if (!wide) null else {
                 {
-                    StreamPicker(pickerChoices, if (episodic) episodeLine else "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = if (!episodic) movieReleaseBadge else null, onWrongVideo = hideWrong, casting = casting)
+                    StreamPicker(pickerChoices, if (episodic) episodeLine else "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = if (!episodic) movieReleaseBadge else null, onWrongVideo = hideWrong, tv = pickerTv)
                 }
             }
             if (!episodic) {
@@ -608,12 +630,19 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                 downloading = downloadMode,
                 releaseBadge = if (!episodic) movieReleaseBadge else null,
                 onWrongVideo = hideWrong,
-                casting = casting,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp),
+                tv = pickerTv,
+                modifier = Modifier.fillMaxWidth().heightIn(max = if (casting) (LocalConfiguration.current.screenHeightDp * .82f).dp - 28.dp else 680.dp),
                 bottom = 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
             )
         }
     }
+}
+
+/** What Play was pressed for, in the question that comes with a TV: "The Glass Harbor · S1 E3 · Low Tide" */
+private fun castChooserLine(name: String, details: Details?, videoId: String?, episodic: Boolean): String {
+    // (the page can still be on the episode before)
+    val episode = if (episodic) details?.videos?.firstOrNull { it.id == (videoId ?: details.videoId) }?.let { episodeLabel(it) } else null
+    return listOf(name, episode).filter { !it.isNullOrBlank() }.joinToString(" · ")
 }
 
 /** Notes how long the viewer stayed on this title's page (not one opened to play at once) */

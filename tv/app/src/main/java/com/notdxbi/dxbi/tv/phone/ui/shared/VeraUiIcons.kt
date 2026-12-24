@@ -1179,6 +1179,65 @@ object VeraUiIcons {
         }
     }
 
+    val VolumeOff: ImageVector by lazy {
+        strokeIcon("VolumeOff", autoMirror = true) {
+            s {
+                moveTo(4.6f, 9.6f)
+                lineTo(8.2f, 9.6f)
+                lineTo(12.8f, 5.8f)
+                lineTo(12.8f, 18.2f)
+                lineTo(8.2f, 14.4f)
+                lineTo(4.6f, 14.4f)
+                close()
+                moveTo(16.2f, 9.4f)
+                lineTo(20.4f, 14.6f)
+                moveTo(20.4f, 9.4f)
+                lineTo(16.2f, 14.6f)
+            }
+        }
+    }
+
+    /** A TV this phone casts to: the screen with waves in its corner, its picture filled as it plays */
+    val Casting: ImageVector by lazy {
+        strokeIcon("Casting") {
+            s {
+                moveTo(3.5f, 8.5f)
+                verticalLineTo(7.2f)
+                curveTo(3.5f, 5.9f, 4.5f, 5f, 5.8f, 5f)
+                horizontalLineTo(18.2f)
+                curveTo(19.5f, 5f, 20.5f, 5.9f, 20.5f, 7.2f)
+                verticalLineTo(16.8f)
+                curveTo(20.5f, 18.1f, 19.5f, 19f, 18.2f, 19f)
+                horizontalLineTo(14.5f)
+                moveTo(3.5f, 19f)
+                horizontalLineTo(3.52f)
+                moveTo(3.5f, 15.6f)
+                arcTo(3.4f, 3.4f, 0f, isMoreThanHalf = false, isPositiveArc = true, 6.9f, 19f)
+                moveTo(3.5f, 12.2f)
+                arcTo(6.8f, 6.8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 10.3f, 19f)
+            }
+            f(0.92f) {
+                moveTo(6.2f, 7.6f)
+                horizontalLineTo(17.8f)
+                verticalLineTo(16.4f)
+                horizontalLineTo(13.4f)
+                curveTo(12.7f, 12.4f, 9.7f, 9.5f, 6.2f, 8.8f)
+                close()
+            }
+        }
+    }
+
+    /** This phone, as the place to watch */
+    val Phone: ImageVector by lazy {
+        strokeIcon("Phone") {
+            s {
+                roundRect(6.8f, 3.5f, 17.2f, 20.5f, 2.2f)
+                moveTo(10.4f, 17.4f)
+                lineTo(13.6f, 17.4f)
+            }
+        }
+    }
+
     /** Clockwise skip arc with crisp "10" inside so it stays distinct from Refresh. */
     val Forward10: ImageVector by lazy {
         strokeIcon("Forward10") {

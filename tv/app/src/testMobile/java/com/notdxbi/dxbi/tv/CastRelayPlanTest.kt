@@ -58,18 +58,54 @@ class CastRelayPlanTest {
     private fun track(id: String, language: String, kind: String, main: Boolean = false, label: String? = null) =
         CastRelayPlan.Companion.Track(id, language, label, main, kind)
 
+    @Test fun theSoundsToChooseFromAreNamedAsInThePlayer() {
+        val list = CastRelayPlan.sounds(listOf(track("2", "en", "dolby"), track("3", "en", "plain", label = "Commentary"), track("4", "und", "plain")))
+        assertEquals(listOf("2", "3", "4"), list.map { it.id })
+        assertEquals("Commentary", list[1].name.substringAfter(" · "))
+        assertEquals(list[0].name, list[1].name.substringBefore(" · "))
+        assertTrue(list.none { it.chosen })
+    }
+
     @Test fun theSoundHeardIsTheOneSent() {
         val tracks = listOf(track("2", "jpn", "plain", main = true), track("3", "eng", "dolby", label = "Commentary"), track("4", "eng", "dolby"))
         assertEquals("3", CastRelayPlan.heard(tracks, "3", listOf("jpn"))?.id) // the player's
         assertEquals("4", CastRelayPlan.heard(tracks, null, listOf("en"))?.id)
         assertEquals("2", CastRelayPlan.heard(tracks, null, listOf("fr"))?.id)
-        assertEquals("2", CastRelayPlan.tvs(tracks)?.id)
+        assertEquals("2", CastRelayPlan.tvs(tracks, "video/mp4")?.id)
         assertTrue(CastRelayPlan.convert(tracks[2], tracks[0]))
         assertTrue(CastRelayPlan.convert(tracks[0], tracks[2])) // the TV would play the other one, silently
         assertFalse(CastRelayPlan.convert(tracks[0], tracks[0]))
         assertFalse(CastRelayPlan.convert(null, null))
-        assertFalse(CastRelayPlan.look("plain"))
-        for (said in listOf("", "dolby", "dts")) assertTrue(CastRelayPlan.look(said))
+        assertFalse(CastRelayPlan.look("plain", asksLanguage = false))
+        assertTrue(CastRelayPlan.look("plain", asksLanguage = true))
+        for (said in listOf("", "dolby", "dts")) assertTrue(CastRelayPlan.look(said, asksLanguage = false))
+    }
+
+    /** Anime with an English dub first, both sounds AAC: the TV would start the dub */
+    @Test fun aSoundInTheViewersLanguageIsSentWhenTheTvWouldPlayAnother() {
+        val dual = listOf(track("1", "eng", "plain", main = true), track("2", "jpn", "plain"))
+        fun sent(vararg languages: String) = CastRelayPlan.heard(dual, null, languages.toList()).let { it?.id to CastRelayPlan.convert(it, CastRelayPlan.tvs(dual, "video/x-matroska")) }
+        assertEquals("2" to true, sent("jpn", "eng"))
+        assertEquals("the TV's own", "1" to false, sent("eng"))
+        assertEquals("in neither", "1" to false, sent("kor", "fre"))
+        assertEquals("no language set", "1" to false, sent())
+    }
+
+    /** Google's receiver reads the file's own mark for its main sound in MP4 only, and starts an MKV's first */
+    @Test fun theTvsOwnSoundGoesByTheKindOfFile() {
+        val dubFirst = listOf(track("1", "eng", "plain"), track("2", "jpn", "plain", main = true))
+        assertEquals("1", CastRelayPlan.tvs(dubFirst, "video/x-matroska")?.id)
+        assertEquals("1", CastRelayPlan.tvs(dubFirst, "video/webm")?.id)
+        assertEquals("2", CastRelayPlan.tvs(dubFirst, "video/mp4")?.id)
+        assertEquals("none marked", "1", CastRelayPlan.tvs(dubFirst.map { it.copy(main = false) }, "video/mp4")?.id)
+        assertEquals(null, CastRelayPlan.tvs(emptyList(), "video/mp4"))
+    }
+
+    @Test fun ofSeveralInALanguageTheFilesMainOneIsHeard() {
+        val described = listOf(track("1", "eng", "plain", label = "Audio Description"), track("2", "eng", "plain", main = true), track("3", "jpn", "plain"))
+        assertEquals("2", CastRelayPlan.heard(described, null, listOf("eng"))?.id)
+        assertEquals("3", CastRelayPlan.heard(described, null, listOf("jpn", "eng"))?.id)
+        assertFalse("already the TV's", CastRelayPlan.convert(CastRelayPlan.heard(described, null, listOf("eng")), CastRelayPlan.tvs(described, "video/mp4")))
     }
 
     @Test fun theAddressOnTheTvsNetwork() {

@@ -89,23 +89,19 @@ data class CastMediaSpec(
 
         /**
          * The subtitle a cast starts with. What the viewer last chose for this title ([saved]) decides, as in the
-         * phone's player (PlayerTrackController.restoreTracks); else the page's "start" one, else the setting "Only for
-         * foreign audio". Nothing here can see the video's audio tracks, so the language the title was made in stands
-         * in for the audio.
+         * phone's player (PlayerTrackController.restoreTracks); else the page's "start" one, which one that came later can't
+         * be, so then one in the languages they start in ([startLanguages]).
          */
         private fun startSubtitle(stream: JSONObject, subtitles: List<Castable>, saved: SavedSubtitles?): Castable? {
             if (saved?.off == true) return null
             val menuLanguage = stream.optString("subtitleMenuLanguage")
-            val foreign = stream.optBoolean("subtitlesForeign")
-            val foreignAudio = foreign &&
-                VeraSubtitleStart.audio(menuLanguage, null, stream.optString("originalLanguage")) == SpokenAudio.FOREIGN
+            val foreignAudio = foreignAudio(stream)
             if (saved == null) {
                 // (in each language a full one first, signs-only when there's nothing else)
                 val fullFirst = subtitles.sortedBy { VeraSubtitles.isSigns(it) }
-                return subtitles.firstOrNull { it.starts } ?: listOf(menuLanguage, stream.optString("subtitleLanguage2"))
-                    .takeIf { foreignAudio }?.firstNotNullOfOrNull { wanted ->
-                        fullFirst.firstOrNull { VeraSubtitles.sameLanguage(it.lang, wanted) }
-                    }
+                return subtitles.firstOrNull { it.starts } ?: startLanguages(stream).firstNotNullOfOrNull { wanted ->
+                    fullFirst.firstOrNull { VeraSubtitles.sameLanguage(it.lang, wanted) }
+                }
             }
             // The kind they picked (full or signs-only) first, then one from where they picked it
             val ranked = subtitles.sortedWith(compareBy(
@@ -117,12 +113,49 @@ data class CastMediaSpec(
             val target = saved.lang.ifEmpty { if (foreignAudio) menuLanguage else stream.optString("subtitleLanguage") }
             if (target.isNotEmpty()) return inLanguage(target)
             // On, but in no known language: the player turns one on only where subtitles would start off
-            if (!foreign && !stream.optBoolean("subtitlesStartOff")) return null
+            if (!startsWithoutLanguage(stream)) return null
             return ranked.firstOrNull { it.lang.isEmpty() && (saved.source == null || it.source == saved.source) }
                 ?: inLanguage(menuLanguage)
                 ?: VeraSubtitles.best(
                     subtitles, menuLanguage, stream.optString("subtitleLanguage2").takeIf { menuLanguage.isEmpty() }, automatic = false,
                 ) { false }
+        }
+
+        /**
+         * "Only for foreign audio" is on, and this is. Nothing here can see the video's audio tracks, so the language the title
+         * was made in stands in for the audio.
+         */
+        private fun foreignAudio(stream: JSONObject) = stream.optBoolean("subtitlesForeign") &&
+            VeraSubtitleStart.audio(stream.optString("subtitleMenuLanguage"), null, stream.optString("originalLanguage")) == SpokenAudio.FOREIGN
+
+        /** The languages subtitles start in by the settings, the most wanted first; none: they don't start */
+        private fun startLanguages(stream: JSONObject): List<String> {
+            val first = stream.optString("subtitleLanguage").ifEmpty { if (foreignAudio(stream)) stream.optString("subtitleMenuLanguage") else "" }
+            return if (first.isEmpty()) emptyList() else listOf(first, stream.optString("subtitleLanguage2")).filter { it.isNotEmpty() }
+        }
+
+        /** Whether subtitles saved as on, in no known language, start in any */
+        private fun startsWithoutLanguage(stream: JSONObject) =
+            stream.optBoolean("subtitlesForeign") || stream.optBoolean("subtitlesStartOff")
+
+        /** Whether [startingSubtitle] could be one that has yet to come, by what they [saved] for this title or else by the settings */
+        fun wantsSubtitle(stream: JSONObject, saved: String?): Boolean {
+            val choice = SavedSubtitles.parse(saved)
+            return when {
+                choice?.off == true -> false
+                choice?.lang?.isNotEmpty() == true || startLanguages(stream).isNotEmpty() -> true
+                else -> choice != null && startsWithoutLanguage(stream)
+            }
+        }
+
+        /**
+         * The address of the subtitle a cast starts with when nobody chose one for it, as the addon gave it; null: none.
+         * [any]: the phone hands the TV its subtitles, so every kind will do; else only WebVTT with a link the TV can open itself.
+         */
+        fun startingSubtitle(stream: JSONObject, saved: String?, any: Boolean): String? {
+            val subtitles = stream.optJSONArray("subtitles")?.let { list -> (0 until list.length()).mapNotNull(list::optJSONObject) }
+                .orEmpty().map(::Castable).filter { if (any) CastSubtitleEntry.isHttpUrl(it.url) else isCastableVttUrl(it.url) }
+            return startSubtitle(stream, subtitles, SavedSubtitles.parse(saved))?.url
         }
 
         /** [savedSubtitles]: what the viewer last chose for this title (VeraPlayerPrefs.subtitles); null: nothing */

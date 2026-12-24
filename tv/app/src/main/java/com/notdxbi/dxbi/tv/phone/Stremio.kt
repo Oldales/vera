@@ -240,6 +240,13 @@ class Stremio(
                 else -> target
             }
         }
+
+        /**
+         * This download goes to the downloads straight from the list, and not through the page's player route: a torrent
+         * needs no player, and while something plays, here or on a TV, that route would replace its record.
+         */
+        internal fun downloadsBeside(target: PlayTarget, torrent: Boolean, playerOpen: Boolean, casting: Boolean) =
+            target == PlayTarget.Download && (torrent || playerOpen || casting)
     }
 
     private fun saved(key: String) = cache.getString(key, null)?.let { runCatching { JSONArray(it) }.getOrNull() }
@@ -351,7 +358,9 @@ class Stremio(
     // (true once the engine's own profiles are in: only they decide whether the picker is needed)
     val veraStartupFresh = MutableStateFlow(false)
     val veraStartupProblem = MutableStateFlow(false)
-    @Volatile private var veraBrowsingStarted = false
+    // (past "Who's watching?": the viewer is confirmed)
+    val veraBrowsing = MutableStateFlow(false)
+    private var veraBrowsingStarted by veraBrowsing::value
     // (Home loads once per engine start, after the page is parked: the start it was loaded for)
     private var veraParkedStart = 0
     private var veraHomeStart = 0
@@ -1429,27 +1438,33 @@ class Stremio(
      * player, another app, on a Chromecast (where Play goes anyway while one is connected) or as a download
      */
     // ([veraEarly], REV 143: Just press Play started this one without waiting for slower addons, for the problem log)
+    // ([onPhone]: the viewer asked for the phone while a TV is connected; [veraDecides]: they let Vera pick for the TV, the subtitles too)
     fun play(option: StreamOption, target: PlayTarget = PlayTarget.Player, veraManual: Boolean = false, fromStart: Boolean = false,
-             veraEarly: Boolean = false) = scope.launch(Dispatchers.Main.immediate) {
+             veraEarly: Boolean = false, onPhone: Boolean = false, veraDecides: Boolean = false) = scope.launch(Dispatchers.Main.immediate) {
         val requestViewer = viewer.value?.id
         val isKids = viewer.value?.kids == true
         val destination = resolvePlaybackDestination(
             target = target,
             isKids = isKids,
             torrent = option.torrent,
-            castConnected = DevicePlatform.castConnected(app),
+            castConnected = !onPhone && DevicePlatform.castConnected(app),
             playInOtherApp = playInOtherApp.value,
         )
         if (destination == null) {
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(app, "Downloads aren't available on a kids profile.")
             return@launch
         }
-        // Vera: a player still open (the small window) is the page's playback: a download, a cast or another app
+        // (before anything makes room for it: a stream the TV can't play leaves what it plays now alone)
+        if (destination == PlayTarget.Cast) DevicePlatform.castRefusal(option)?.let {
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(app, it)
+            return@launch
+        }
+        // Vera: a player still open (the small window), or a TV, has the page's playback: a download, a cast or another app
         // mustn't go through the player route, which would replace its record (its progress, how it closed)
         val veraOpen = com.notdxbi.dxbi.tv.PlaybackBus.player?.takeIf { !it.isClosing }
         // a torrent to download: dx.bi's torrent engine fetches it, no player (or streaming server) needed
-        // (Vera: and any download while a player is open, picked from the addons the same way)
-        if (destination == PlayTarget.Download && (option.torrent || veraOpen != null)) {
+        // (Vera: and any download while something plays, picked from the addons the same way)
+        if (downloadsBeside(destination, option.torrent, playerOpen = veraOpen != null, casting = DevicePlatform.casting())) {
             val answer = runCatching {
                 engine.call("dx", JSONObject().put("method", "phone.downloadOption").put("viewer", requestViewer)
                     .put("args", JSONArray().put(option.index).put(option.veraWant())), 60_000) as? JSONObject
@@ -1480,7 +1495,7 @@ class Stremio(
         }
         // (P0-A #8: a refusal or a title that couldn't be checked never plays the option's own link; no answer at all
         // plays it only for a viewer with 18+ on now. AdultSafetySpec.lean nativeLink)
-        val answer = VeraPlayAnswer.read(dx("phone.play", option.index, veraManual, option.veraWant(), veraToken, veraEarly, veraViewer = requestViewer))
+        val answer = VeraPlayAnswer.read(dx("phone.play", option.index, veraManual, option.veraWant(), veraToken, veraEarly, destination.name, veraViewer = requestViewer))
         if (request != playbackRequest.get() || viewer.value?.id != requestViewer) {
             PlaybackBus.dismissCover(veraToken)
             return@launch
@@ -1498,10 +1513,22 @@ class Stremio(
             return@launch
         }
         if (veraToPlayer) com.notdxbi.dxbi.tv.playback.VeraPlayTiming.linked() // (REV 104)
+        // (from here on this one starts, and the TV makes room for it: Phone.preparePlayback)
+        if (destination != PlayTarget.Download) DevicePlatform.saveCast()
         if (ask("play", JSONObject().put("link", link).put("fromStart", fromStart)
-                .put("nextToken", veraToken).put("target", destination.name).put("viewer", requestViewer)) != true && veraToPlayer) {
+                .put("nextToken", veraToken).put("target", destination.name).put("viewer", requestViewer)
+                .put("veraCastAuto", veraDecides && destination == PlayTarget.Cast)) != true && veraToPlayer) {
             PlaybackBus.dismissCover(veraToken)
         }
+    }
+
+    /**
+     * Vera: opens the video at [link] once more, for a TV that asks again for what comes after it (Cast.kt's `retry`). [token]:
+     * its transition, which ends when the page can't.
+     */
+    fun playAgain(link: String, token: Int) = scope.launch(Dispatchers.Main.immediate) {
+        val answer = ask("play", JSONObject().put("link", link).put("nextToken", token).put("target", PlayTarget.Cast.name).put("viewer", viewer.value?.id))
+        if (answer != true) PlaybackBus.endTransition(token)
     }
 
     // Vera: which stream the phone showed, beyond its place in the list (the plugin's list can have
@@ -2121,6 +2148,7 @@ class Stremio(
         session.registerKeyChangeCleanup("VeraNet") { net.onKeysChanged() }
         // (the viewer's addons and what they answered: the next viewer's own list comes with the switch)
         session.registerViewerCleanup("VeraStreamsAhead") { com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.onViewerSwitch() }
+        session.registerViewerCleanup("cast") { DevicePlatform.viewerSwitched() }
         session.registerKeyChangeCleanup("VeraStreamsAhead") { com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.clear() }
     }
 
@@ -2652,6 +2680,8 @@ class Stremio(
             try {
                 veraCancelPendingLayoutSave()
                 val startedMs = veraNow()
+                // (while the page still writes for this viewer; the TV stops once the switch went through)
+                withContext(Dispatchers.Main) { DevicePlatform.saveCast() }
                 val r = dx("phone.veraChooseViewer", id, pin) as? JSONObject
                 if (r == null) {
                     com.notdxbi.dxbi.tv.diagnostics.VeraOpTimes.add("profile switch", veraSince(startedMs), failed = true)
