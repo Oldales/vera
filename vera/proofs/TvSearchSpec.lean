@@ -11,12 +11,13 @@ The pure rules of `tv/app/src/tv/java/com/notdxbi/dxbi/tv/tvui/search/TvSearchRu
   every source failed, and `closeTo` is shown only in `empty` (never alongside hits).
 - **Right-pane target** (`rightTarget`): pressing Right from the keyboard enters the first non-empty group in the right
   pane in fixed priority order (`hit`, `pp`, `gr`, `missed`, `err`, `recent`, `sm`, `sg`, `sb`), or `none` while loading.
-- **Back** (`inRightPane`): Back from any control in the right pane—both typed results and idle discovery—always returns
+- **Back** (`backToKeyboard`, on zones; `TvSearchRules.kt` tells a control's zone from its id): Back from any control in the right pane—both typed results and idle discovery—always returns
   to the keyboard first (`TvStep.TO_KEYBOARD`).
 - **Kids rules** (`showMoods`, `opensDiscover`, `filterStudios`): Kids hides Moods, keeps only `kidsSafe` studios, and
   never opens Discover from any Search action.
 - **Phone parity** (`splitTopAndMore`): promoting `hero` (or the first ranked title when `matching` is true) to Top Hit
-  and showing the rest in More matches preserves the exact ranked sequence `[hero] ++ rest` shown by the phone.
+  and showing the rest in More matches preserves the exact ranked sequence `[hero] ++ rest` shown by the phone. This is
+  the split only: the ranking itself, the 300 ms wait and the 15 s timer are not modelled here.
 -/
 
 namespace TvSearch
