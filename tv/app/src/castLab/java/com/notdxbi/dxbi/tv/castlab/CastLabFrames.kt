@@ -152,8 +152,8 @@ internal object LabFrames {
         LabFrame("06b", connected, open = false, pending = pending),
         LabFrame("06c", connected, open = false, pending = pending.copy(best = null)),
         LabFrame("06d", connected, open = false, asks = choices),
-        LabFrame("06e", connected, open = false, asks = choices.copy(settled = false, castPick = -1)),
-        LabFrame("06f", connected, open = false, asks = choices.copy(castPick = -1)),
+        LabFrame("06e", connected, open = false, asks = choices.copy(settled = false, allIn = false)),
+        LabFrame("06f", connected, open = false, asks = choices.copy(castPick = -1, castQualities = emptyList())),
         LabFrame("06g", connected, open = false, asks = choices, text = 2f),
         LabFrame("06h", connected, open = false, asks = choices, wide = 915, tall = 412),
         LabFrame("07", playing, text = 2f),
@@ -189,7 +189,7 @@ internal object LabFrames {
     )
 
     val choices = StreamChoices(
-        justPlay = false, settled = true, videoId = "lab", pick = 3, sameAsLastTime = false, castPick = 0,
+        justPlay = false, settled = true, videoId = "lab", pick = 3, sameAsLastTime = false, castPick = 0, castQualities = listOf(0, 2),
         items = listOf(
             stream(0, "The.Glass.Harbor.S01E03.2160p.WEB.DDP5.1.HEVC", "Torrentio", "Real-Debrid", 2160, true, "WEB-DL", "HEVC", 8.4, "dolby"),
             stream(1, "The.Glass.Harbor.S01E03.2160p.WEB.AAC2.0.H264", "MediaFusion", "Real-Debrid", 2160, false, "WEB-DL", "H.264", 5.1, "plain"),

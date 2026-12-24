@@ -144,7 +144,8 @@ describe("the remembered stream keeps to the quality limit and what this device 
   });
 
   test("the sheet's \"Play the best stream\" row isn't a hand pick", () => {
-    assert.match(detailKt, /val veraManual = veraManual && option\.index != \(if \(casting\) current\?\.castPick else current\?\.pick\)/);
+    // (for a TV, with "Choose the stream myself" ticked, every row is)
+    assert.match(detailKt, /val veraManual = veraManual && \(\(casting && listQuality != null\) \|\| option\.index != \(if \(casting\) current\?\.castPick else current\?\.pick\)\)/);
   });
 });
 

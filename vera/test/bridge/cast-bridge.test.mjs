@@ -772,7 +772,7 @@ describe("vera/phone/streams-bridge.js: castable flag, castPick, link check, and
     };
   }
 
-  function makeStreamsBridgeHarness(items, { probeResult = (list) => list[0] } = {}) {
+  function makeStreamsBridgeHarness(items, { probeResult = (list) => list[0], settings = {} } = {}) {
     const picker = createStreamPicker({
       settings: { veraMaxRate: "0", veraHdrScreen: "auto", veraStreamHide: "", veraStreamPrefer: "" },
       win: { matchMedia: () => ({ matches: true }) },
@@ -803,7 +803,7 @@ describe("vera/phone/streams-bridge.js: castable flag, castPick, link check, and
     const ctx = {
       ...adultCtx(),
       IN_TV: false,
-      settings: { quickPlay: false, quickPlayQuality: "2160", quickPlayFallback: "best" },
+      settings: { quickPlay: false, quickPlayQuality: "2160", quickPlayFallback: "best", ...settings },
       window: { __dxbi: { veraViewer: () => "v1" }, __dxbiTv: { playCalledOff: () => false } },
       location: { hash: `#/detail/movie/${META.id}` },
       core: () => ({
@@ -848,7 +848,7 @@ describe("vera/phone/streams-bridge.js: castable flag, castPick, link check, and
       `${predSrc}\nlet phoneStreams = null;\nconst phone = ({ ${streamsSrc}\nlibraryStreams: async () => [] });\n({ phone, getPhoneStreams: () => phoneStreams })`,
       ctx,
     );
-    return { ...api, quickPlay, probedLists, loggedPlays, lastPlayedCalls, picker };
+    return { ...api, state, quickPlay, probedLists, loggedPlays, lastPlayedCalls, picker };
   }
 
   test("flags castable on every StreamOption, computes castPick under veraPick.withCasting, and keeps link check + castable-only spares as automatic pick", async () => {
@@ -922,6 +922,106 @@ describe("vera/phone/streams-bridge.js: castable flag, castPick, link check, and
     assert.equal(playedLink, liveSpare.st.deepLinks.player);
     assert.equal(h.lastPlayedCalls.at(-1).manual, false);
     assert.equal(h.loggedPlays.at(-1).how, "fallback");
+  });
+
+  // castQualityPick in PickerSpec.lean
+  describe("the qualities Play offers for the TV", () => {
+    const uhd = () => makeStreamItem("Arrival.2016.2160p.WEB-DL.AAC2.0-UHD.mkv", { res: 2160 });
+    const uhdTwo = () => makeStreamItem("Arrival.2016.2160p.WEB-DL.DDP5.1-UHD2.mkv", { res: 2160 });
+    const fhd = (d) => makeStreamItem("Arrival.2016.1080p.WEB-DL.AAC2.0-FHD.mkv", { res: 1080, d });
+    const fhdTwo = () => makeStreamItem("Arrival.2016.1080p.WEB-DL.DDP5.1-FHD2.mkv", { res: 1080 });
+    const hd = (d) => makeStreamItem("Arrival.2016.720p.WEB-DL.AAC2.0-HD.mkv", { res: 720, d });
+    const of = (res) => Array.from(res.castQualities);
+    const tap = (h, res, i) => h.phone.play(i, false, { play: res.items[i].play, answer: res.answer }, 0, false, "Cast");
+
+    test("the best one the TV can play in each, Vera's own pick among them", async () => {
+      const torrent = makeStreamItem("Arrival.2016.720p.WEB-DL.AAC2.0-TORR.mkv", { res: 720, torrent: true, url: null });
+      const h = makeStreamsBridgeHarness([fhdTwo(), fhd(), uhdTwo(), uhd(), torrent]);
+      const res = await h.phone.streams("meta_details", { casting: true });
+      assert.equal(res.castPick, 3);
+      assert.deepEqual(of(res), [3, 1], "4K, then 1080p; nothing in 720p, where there's only a torrent");
+      assert.deepEqual(of(await makeStreamsBridgeHarness([uhd(), fhd()]).phone.streams("meta_details", { casting: false })), []);
+      assert.deepEqual(of(await makeStreamsBridgeHarness([torrent]).phone.streams("meta_details", { casting: true })), []);
+    });
+
+    test("one that costs the language, or a wait for the service, isn't offered", async () => {
+      const h = makeStreamsBridgeHarness([uhd(), fhd({ langs: ["Russian"] }), hd({ instant: false })]);
+      assert.deepEqual(of(await h.phone.streams("meta_details", { casting: true })), [0]);
+      const none = makeStreamsBridgeHarness([uhd(), fhd({ langs: ["English"] }), hd()]);
+      assert.deepEqual(of(await none.phone.streams("meta_details", { casting: true })), [0, 1, 2]);
+    });
+
+    test("a quality over the viewer's Maximum quality can still be asked for", async () => {
+      const h = makeStreamsBridgeHarness([uhd(), fhd()], { settings: { quickPlayQuality: "1080" } });
+      const res = await h.phone.streams("meta_details", { casting: true });
+      assert.equal(res.castPick, 1);
+      assert.deepEqual(of(res), [0, 1]);
+    });
+
+    test("a tapped one is Vera's pick: its link is checked, and the stand-in is of that quality first", async () => {
+      const [a, b, c, d] = [uhd(), fhd(), fhdTwo(), hd()];
+      const h = makeStreamsBridgeHarness([a, b, c, d]);
+      const res = await h.phone.streams("meta_details", { casting: true });
+      assert.equal(await tap(h, res, 1), b.st.deepLinks.player);
+      assert.deepEqual(h.probedLists[0].map((x) => x.d.res), [1080, 1080, 720], "never one above it");
+      assert.deepEqual(Array.from(h.quickPlay.spares), [c]);
+      assert.equal(h.lastPlayedCalls.at(-1).manual, false);
+      assert.equal(h.loggedPlays.at(-1).how, "best");
+      assert.deepEqual({ ...h.quickPlay.veraCastQuality }, { metaId: META.id, res: 1080 });
+    });
+
+    // castStandIns in PickerSpec.lean
+    test("a stand-in is never above the quality tapped, Vera's own pick or not", async () => {
+      const tried = async (items, i, settings) => {
+        const h = makeStreamsBridgeHarness(items, settings);
+        const res = await h.phone.streams("meta_details", { casting: true });
+        await tap(h, res, i);
+        return [res.castPick, ...h.probedLists[0].map((x) => items.indexOf(x))];
+      };
+      // (4K isn't Vera's pick: not ready, in another language, or over the limit)
+      const wait = makeStreamItem("Arrival.2016.2160p.WEB-DL.AAC2.0-WAIT.mkv", { res: 2160, d: { instant: false } });
+      const russian = makeStreamItem("Arrival.2016.2160p.WEB-DL.AAC2.0-RUS.mkv", { res: 2160, d: { langs: ["Russian"] } });
+      assert.deepEqual(await tried([wait, fhd(), hd()], 1), [1, 1, 2]);
+      assert.deepEqual(await tried([russian, fhd()], 1), [1, 1]);
+      assert.deepEqual(await tried([uhd(), fhd(), hd()], 1, { settings: { quickPlayQuality: "1080" } }), [1, 1, 2]);
+      // (the same quality first, a lesser copy too; not one that costs the language or a wait)
+      const second = (d) => makeStreamItem("Arrival.2016.1080p.WEB-DL.AAC2.0-SECOND.mkv", { res: 1080, d });
+      assert.deepEqual(await tried([uhd(), fhd(), second({ lesser: true }), hd()], 1), [0, 1, 2, 3]);
+      assert.deepEqual(await tried([uhd(), fhd(), second({ langs: ["Russian"] }), hd()], 1), [0, 1, 3, 2]);
+      assert.deepEqual(await tried([uhd(), fhd(), second({ instant: false }), hd()], 1), [0, 1, 3, 2]);
+    });
+
+    test("an answer that lets Play start early doesn't say every addon answered", async () => {
+      const h = makeStreamsBridgeHarness([uhd()]);
+      h.state.streams.push({ content: { type: "Loading" } });
+      const res = await h.phone.streams("meta_details", { casting: true });
+      assert.deepEqual([res.settled, res.allIn], [true, false]);
+      h.state.streams.length = 0;
+      assert.equal((await h.phone.streams("meta_details", { casting: true })).allIn, true);
+    });
+
+    test("it's still Vera's pick when more streams came in since it was shown", async () => {
+      const items = [uhd(), fhdTwo()];
+      const h = makeStreamsBridgeHarness(items);
+      const shown = await h.phone.streams("meta_details", { casting: true });
+      items.push(fhd());
+      assert.deepEqual(of(await h.phone.streams("meta_details", { casting: true })), [0, 2]);
+      await tap(h, shown, 1);
+      assert.equal(h.probedLists.length, 1);
+      assert.equal(h.loggedPlays.at(-1).how, "best");
+    });
+
+    test("a stream from the list, or a Play on the phone, asks for no quality", async () => {
+      const h = makeStreamsBridgeHarness([uhd(), fhd()]);
+      const res = await h.phone.streams("meta_details", { casting: true });
+      await tap(h, res, 0);
+      assert.equal(h.quickPlay.veraCastQuality.res, 2160, "Vera's own pick was a tap on its quality too");
+      await h.phone.play(1, true, { play: res.items[1].play, answer: res.answer }, 0, false, "Cast");
+      assert.equal(h.quickPlay.veraCastQuality, null);
+      await tap(h, res, 1);
+      await h.phone.play(0, false, { play: res.items[0].play, answer: res.answer }, 0, false, "Player");
+      assert.equal(h.quickPlay.veraCastQuality, null);
+    });
   });
 
   test("castPick is -1 when not casting or when no castable stream exists, while castable flags are still set", async () => {
@@ -1123,6 +1223,31 @@ describe("vera/playback/up-next.js: Cast target requires castable stream and re-
     assert.equal(env.veraNextApp.peek("pb-back", { force: true }), null);
     const forPhone = await env.veraNextApp.peekAsync(4000, { playbackId: "pb-back", force: true });
     assert.equal(forPhone.item.st.name, "2160p-headers");
+  });
+
+  // castNextQuality in PickerSpec.lean
+  test("the next episode on the TV keeps the quality tapped for this one, while that's what plays", async () => {
+    const streams = [
+      { name: "2160p-aac", url: "https://cdn.test/2160.mkv", behaviorHints: { filename: "Show.S01E02.2160p.WEB.AAC.mkv" } },
+      { name: "1080p-aac", url: "https://cdn.test/1080.mkv", behaviorHints: { filename: "Show.S01E02.1080p.WEB.AAC.mkv" } },
+    ];
+    let left = null;
+    const next = async (veraCastQuality, target = "Cast", list = streams) => {
+      const env = makeUpNextEnv(list);
+      env.quickPlay.veraCastQuality = veraCastQuality;
+      const found = (await env.veraNextApp.peekAsync(4000, { playbackId: "pb-q", force: true, ...(target ? { target } : {}) })).item.st.name;
+      left = env.quickPlay.veraCastQuality;
+      return found;
+    };
+    assert.equal(await next(null), "2160p-aac");
+    // (what plays now is 1080p)
+    assert.equal(await next({ metaId: "tt1", res: 1080 }), "1080p-aac");
+    assert.equal(left.res, 1080, "and the one after it");
+    assert.equal(await next({ metaId: "tt1", res: 2160 }), "2160p-aac", "switched since: Vera's own pick");
+    assert.equal(left, null, "for good");
+    assert.equal(await next({ metaId: "tt2", res: 1080 }), "2160p-aac", "another title's");
+    assert.equal(await next({ metaId: "tt1", res: 1080 }, null), "2160p-aac", "the phone's own");
+    assert.equal(await next({ metaId: "tt1", res: 1080 }, "Cast", streams.slice(0, 1)), "2160p-aac", "only 4K there: it plays on");
   });
 
   test("veraNextApp.tick honors active Cast target via window.__dxbiTv.activeTarget() without extra args", async () => {

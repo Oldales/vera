@@ -105,7 +105,7 @@ describe("REV 144: a remembered choice never lowers Best match", () => {
 
   test("on a fresh start, last time's stream for the episode must tie Play's pick too (every app, via selectPlaybackStreams)", () => {
     assert.match(plugin, /&& \(effResuming \|\| !choice \|\| veraPick\.headTie\(mineRaw, choice\.item, opts\)\)/);
-    assert.equal(plugin.match(/hints: \{ useLastStream: true \}/g).length, 2, "the computer's Play (REV 178) and the TV's, and the phone's");
+    assert.equal(plugin.match(/hints: \{ useLastStream: true \}/g).length, 3, "the computer's Play (REV 178) and the TV's, the phone's, and the phone's for each quality on a TV");
     assert.doesNotMatch(plugin, /useLastStream: IN_TV/);
   });
 });

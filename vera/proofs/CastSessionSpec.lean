@@ -1628,60 +1628,71 @@ example :
     ([Knock.dropped, .chose, .ready].foldl knock { subtitles := true }).sent = 0 ∧
     ([Knock.ready].foldl knock { subtitles := false }).sent = 1 := by decide
 
-/-! ## Whose choice the stream is
+/-! ## Which quality goes to the TV
 
-Play with a TV connected first asks who picks the stream: Vera, or the viewer from the list. Streams still come in meanwhile, and
-Vera's pick waits until every addon answered, or 4 s after Play. With no stream for the TV by 15 s the list opens. -/
+Play with a TV connected first asks for a quality. Vera picks the stream in it, unless "Choose the stream myself" is ticked: then a
+tap opens the list, in that quality. Each Play asks unticked. Streams still come in meanwhile. A tap that Vera answers waits until
+Vera is sure of its best stream there: every addon answered, 4 s after Play, or nothing still to come can beat it (Vera's own
+pick alone, `quickStart` in PickerSpec). With none in that quality by 15 s the question is
+back, and that quality's row says so. -/
 
-inductive Chooser | off | asking | vera
+/-- `own`: "Choose the stream myself" is ticked. It never is while Vera looks for a stream. -/
+inductive Chooser | off | asking (own : Bool) | picked (quality : Nat)
   deriving DecidableEq
 
 /-- What is known of the streams, for the Play that asks. `late`: 4 s are over; `tooLong`: 15 s are; `all`: every addon answered;
-    `pick`: the best one the TV can play, of those there are. -/
+    `best`: the best one for the TV in each quality, of those there are (`castQualityPick` in PickerSpec); `sure`: nothing still
+    to come can beat it. An early `sure` in one quality says nothing about another. -/
 structure Streams where
   late : Bool
   tooLong : Bool
   all : Bool
-  pick : Option Nat
+  best : Nat → Option Nat
+  sure : Nat → Bool
 
 /-- A list belongs to a video and to a way to start it (from 0:00 or where it was left). Another Play's says nothing. -/
 def Streams.of (asked list : Nat × Bool) (s : Streams) : Streams :=
-  if list = asked then s else { s with all := false, pick := none }
+  if list = asked then s else { s with all := false, best := fun _ => none }
 
 inductive Choosing
-  | letVera (s : Streams)  -- the tap, with what is known by then
-  | list
-  | away                   -- Back, a tap beside it, the TV disconnected, or something else plays
+  | pick (quality : Nat) (s : Streams)  -- the tap, with what is known by then
+  | own (on : Bool)                     -- the tick, set or taken away
+  | away                                -- Back, a tap beside it, the TV disconnected, or something else plays
   | know (s : Streams)
 
-inductive Chosen | cast (stream : Nat) | list
+inductive Chosen | cast (stream : Nat) | list (quality : Nat)
   deriving DecidableEq
 
-/-- Vera's own turn: the pick once it's sure of it; the list when there is none, which says why. -/
-def Chooser.look (s : Streams) : Chooser × List Chosen :=
-  match s.pick with
-  | some n => if s.late || s.all then (.off, [.cast n]) else (.vera, [])
-  | none => if s.tooLong || s.all then (.off, [.list]) else (.vera, [])
+/-- Play with a TV connected -/
+def Chooser.ask : Chooser := .asking false
 
+/-- After a tap: that quality's best stream once Vera is sure of it; the question again when there is none. -/
+def Chooser.look (q : Nat) (s : Streams) : Chooser × List Chosen :=
+  match s.best q with
+  | some n => if s.late || s.all || s.sure q then (.off, [.cast n]) else (.picked q, [])
+  | none => if s.tooLong || s.all then (.asking false, []) else (.picked q, [])
+
+/-- Another quality can be tapped while the first one is waited for. The tick calls that wait off. -/
 def Chooser.on : Chooser → Choosing → Chooser × List Chosen
   | .off, _ => (.off, [])
-  | .asking, .letVera s => Chooser.look s
-  | _, .list => (.off, [.list])
+  | .asking true, .pick q _ => (.off, [.list q])
+  | _, .pick q s => Chooser.look q s
+  | _, .own on => (.asking on, [])
   | _, .away => (.off, [])
-  | .vera, .know s => Chooser.look s
-  | c, _ => (c, [])
+  | .picked q, .know s => Chooser.look q s
+  | .asking own, .know _ => (.asking own, [])
 
 def Chooser.run (c : Chooser) : List Choosing → Chooser × List Chosen
   | [] => (c, [])
   | e :: rest => ((c.on e).1.run rest |>.1, (c.on e).2 ++ ((c.on e).1.run rest).2)
 
-theorem Chooser.lookEnds (s : Streams) (h : (Chooser.look s).2 ≠ []) : (Chooser.look s).1 = .off := by
-  obtain ⟨late, tooLong, all, pick⟩ := s
-  cases late <;> cases tooLong <;> cases all <;> cases pick <;> simp_all [Chooser.look]
+theorem Chooser.lookEnds (q : Nat) (s : Streams) (h : (Chooser.look q s).2 ≠ []) : (Chooser.look q s).1 = .off := by
+  unfold Chooser.look at *
+  split at h <;> split at h <;> simp_all
 
-theorem Chooser.lookSaysOneThing (s : Streams) : (Chooser.look s).2.length ≤ 1 := by
-  obtain ⟨late, tooLong, all, pick⟩ := s
-  cases late <;> cases tooLong <;> cases all <;> cases pick <;> simp [Chooser.look]
+theorem Chooser.lookSaysOneThing (q : Nat) (s : Streams) : (Chooser.look q s).2.length ≤ 1 := by
+  unfold Chooser.look
+  split <;> split <;> simp
 
 theorem Chooser.overStaysOver (events : List Choosing) : Chooser.off.run events = (.off, []) := by
   induction events with
@@ -1690,7 +1701,7 @@ theorem Chooser.overStaysOver (events : List Choosing) : Chooser.off.run events 
 
 /-- Whatever ends it ends it for good: answers that come later start nothing. -/
 theorem Chooser.anythingDoneEndsIt (c : Chooser) (e : Choosing) (h : (c.on e).2 ≠ []) : (c.on e).1 = .off := by
-  cases c <;> cases e <;> first | exact Chooser.lookEnds _ h | simp_all [Chooser.on]
+  rcases c with _ | (_ | _) | _ <;> cases e <;> first | exact Chooser.lookEnds _ _ h | simp_all [Chooser.on]
 
 /-- One Play sends one video at most, or opens the list, never both. -/
 theorem Chooser.oneAnswerAtMost (events : List Choosing) : ∀ c : Chooser, (c.run events).2.length ≤ 1 := by
@@ -1701,46 +1712,84 @@ theorem Chooser.oneAnswerAtMost (events : List Choosing) : ∀ c : Chooser, (c.r
     by_cases h : (c.on e).2 = []
     · simpa [Chooser.run, h] using ih (c.on e).1
     · have one : (c.on e).2.length ≤ 1 := by
-        cases c <;> cases e <;> first | exact Chooser.lookSaysOneThing _ | simp [Chooser.on]
+        rcases c with _ | (_ | _) | _ <;> cases e <;> first | exact Chooser.lookSaysOneThing _ _ | simp [Chooser.on]
       simp [Chooser.run, Chooser.anythingDoneEndsIt c e h, Chooser.overStaysOver, one]
 
-/-- Nothing is sent before the viewer said that Vera picks, however sure it is. -/
-theorem Chooser.nothingBeforeATap (known : List Streams) : Chooser.asking.run (known.map .know) = (.asking, []) := by
+/-- Nothing is sent before the viewer tapped a quality, however sure Vera is. -/
+theorem Chooser.nothingBeforeATap (own : Bool) (known : List Streams) :
+    (Chooser.asking own).run (known.map .know) = (.asking own, []) := by
   induction known with
   | nil => rfl
   | cons s rest ih => simp [Chooser.run, Chooser.on, ih]
 
-theorem Chooser.looksAtThePick (s : Streams) (n : Nat) (h : .cast n ∈ (Chooser.look s).2) :
-    s.pick = some n ∧ (s.late || s.all) = true := by
-  obtain ⟨late, tooLong, all, pick⟩ := s
-  cases late <;> cases tooLong <;> cases all <;> cases pick <;> simp_all [Chooser.look]
+theorem Chooser.looksAtTheQuality (q : Nat) (s : Streams) (n : Nat) (h : .cast n ∈ (Chooser.look q s).2) :
+    s.best q = some n ∧ (s.late || s.all || s.sure q) = true := by
+  unfold Chooser.look at h
+  split at h <;> split at h <;> simp_all
 
-/-- What is sent is the pick of the streams there are at that moment, and only when it's sure. -/
-theorem Chooser.sendsThePick (c : Chooser) (e : Choosing) (n : Nat) (h : .cast n ∈ (c.on e).2) :
-    ∃ s, (e = .letVera s ∨ e = .know s) ∧ s.pick = some n ∧ (s.late || s.all) = true := by
-  cases c <;> cases e <;> first
-    | exact ⟨_, .inl rfl, Chooser.looksAtThePick _ n h⟩
-    | exact ⟨_, .inr rfl, Chooser.looksAtThePick _ n h⟩
+/-- What is sent is the best stream in the quality that was tapped, of those there are at that moment, and only when it's sure. -/
+theorem Chooser.sendsTheQuality (c : Chooser) (e : Choosing) (n : Nat) (h : .cast n ∈ (c.on e).2) :
+    ∃ q s, (e = .pick q s ∨ (c = .picked q ∧ e = .know s)) ∧ s.best q = some n ∧ (s.late || s.all || s.sure q) = true := by
+  rcases c with _ | (_ | _) | _ <;> cases e <;> first
+    | exact ⟨_, _, .inl rfl, Chooser.looksAtTheQuality _ _ n h⟩
+    | exact ⟨_, _, .inr ⟨rfl, rfl⟩, Chooser.looksAtTheQuality _ _ n h⟩
     | simp_all [Chooser.on]
 
+theorem Chooser.lookNeverLists (q q' : Nat) (s : Streams) : .list q' ∉ (Chooser.look q s).2 := by
+  unfold Chooser.look
+  split <;> split <;> simp
+
+/-- The list opens only for who ticked it, and in the quality that was tapped. -/
+theorem Chooser.listsTheQuality (c : Chooser) (e : Choosing) (q : Nat) (h : .list q ∈ (c.on e).2) :
+    c = .asking true ∧ ∃ s, e = .pick q s := by
+  rcases c with _ | (_ | _) | _ <;> cases e <;> first
+    | exact absurd h (Chooser.lookNeverLists _ _ _)
+    | simp_all [Chooser.on]
+
+/-- Ticked, Vera sends nothing by itself, and a tap waits for nothing. -/
+theorem Chooser.tickedNeverSends (e : Choosing) (n : Nat) : .cast n ∉ ((Chooser.asking true).on e).2 := by
+  cases e <;> simp [Chooser.on]
+
+theorem Chooser.tickedOpensAtOnce (q : Nat) (s : Streams) : (Chooser.asking true).on (.pick q s) = (.off, [.list q]) := rfl
+
+/-- The tick while Vera looks for a stream calls that off: nothing is sent, and the question is back with it set. -/
+theorem Chooser.tickCallsOff (q : Nat) : (Chooser.picked q).on (.own true) = (.asking true, []) := rfl
+
 /-- Another episode's streams, or those of a Play that starts elsewhere, are never sent. -/
-theorem Chooser.neverAnotherPlays (asked list : Nat × Bool) (h : list ≠ asked) (s : Streams) (n : Nat) :
-    .cast n ∉ (Chooser.look (s.of asked list)).2 := by
+theorem Chooser.neverAnotherPlays (asked list : Nat × Bool) (h : list ≠ asked) (q : Nat) (s : Streams) (n : Nat) :
+    .cast n ∉ (Chooser.look q (s.of asked list)).2 := by
   intro hc
-  have := (Chooser.looksAtThePick _ n hc).1
+  have := (Chooser.looksAtTheQuality _ _ n hc).1
   simp [Streams.of, h] at this
 
-/-- It never waits for ever: with every answer in, or after 15 s, it's over, with a video or with the list. The tap itself
-    counts: with all of that known by then nothing more has to come. (15 s are over later than 4 s.) -/
-theorem Chooser.neverWaitsForEver (s : Streams) (h : s.all = true ∨ (s.tooLong = true ∧ s.late = true)) :
-    (Chooser.asking.on (.letVera s)).1 = .off ∧ (Chooser.vera.on (.know s)).1 = .off := by
-  obtain ⟨late, tooLong, all, pick⟩ := s
-  cases late <;> cases tooLong <;> cases all <;> cases pick <;> simp_all [Chooser.on, Chooser.look]
+/-- It never waits for ever: with every answer in, or after 15 s, a tap has sent its video or the question is back. The tap
+    itself counts: with all of that known by then nothing more has to come. (15 s are over later than 4 s.) -/
+theorem Chooser.neverWaitsForEver (q q' : Nat) (s : Streams) (h : s.all = true ∨ (s.tooLong = true ∧ s.late = true)) :
+    (Chooser.ask.on (.pick q s)).1 ≠ .picked q' ∧ ((Chooser.picked q).on (.know s)).1 ≠ .picked q' := by
+  simp only [Chooser.ask, Chooser.on, Chooser.look]
+  split <;> split <;> simp_all
+
+/-- While addons still answer, being sure of one quality neither sends another one nor takes its row away. -/
+theorem Chooser.sureOfOneOnly (q : Nat) (s : Streams) (hs : s.sure q = false) (hl : s.late = false) (ht : s.tooLong = false)
+    (ha : s.all = false) : Chooser.look q s = (.picked q, []) := by
+  unfold Chooser.look
+  split <;> simp_all
+
+/-- An empty quality never closes the question, nor starts another one in its place. -/
+theorem Chooser.emptyQualityAsksAgain (q : Nat) (s : Streams) (hn : s.best q = none) (h : s.all = true) :
+    (Chooser.picked q).on (.know s) = (.asking false, []) := by
+  simp [Chooser.on, Chooser.look, hn, h]
+
+/-- 4K (2160) is stream 1, 1080p is stream 2 -/
+private def two : Nat → Option Nat := fun q => if q = 2160 then some 1 else if q = 1080 then some 2 else none
+private def never : Nat → Bool := fun _ => false
 
 example :
-    (Chooser.asking.run [.know ⟨false, false, false, some 1⟩, .letVera ⟨false, false, false, some 1⟩, .know ⟨true, false, false, some 2⟩, .list]).2 = [.cast 2] ∧
-    (Chooser.asking.run [.letVera ⟨false, false, true, some 1⟩]).2 = [.cast 1] ∧
-    (Chooser.asking.run [.letVera ⟨true, false, false, none⟩, .know ⟨true, true, false, none⟩]).2 = [.list] ∧
-    (Chooser.asking.run [.letVera ⟨false, false, false, none⟩, .away, .know ⟨true, true, true, some 1⟩]).2 = [] := by decide
+    (Chooser.ask.run [.know ⟨false, false, false, two, never⟩, .pick 1080 ⟨false, false, false, two, never⟩, .know ⟨true, false, false, two, never⟩, .own true]).2 = [.cast 2] ∧
+    (Chooser.ask.run [.pick 2160 ⟨false, false, false, two, never⟩, .pick 1080 ⟨false, false, true, two, never⟩]).2 = [.cast 2] ∧
+    (Chooser.ask.run [.pick 720 ⟨true, false, false, two, never⟩, .know ⟨true, true, false, two, never⟩]) = (.asking false, []) ∧
+    (Chooser.ask.run [.pick 2160 ⟨false, false, false, two, never⟩, .own true, .know ⟨true, true, true, two, never⟩, .pick 1080 ⟨true, true, true, two, never⟩]).2 = [.list 1080] ∧
+    (Chooser.ask.run [.own true, .own false, .pick 1080 ⟨false, false, true, two, never⟩]).2 = [.cast 2] ∧
+    (Chooser.ask.run [.pick 2160 ⟨false, false, false, fun _ => none, never⟩, .away, .know ⟨true, true, true, two, never⟩]).2 = [] := by decide
 
 end CastSession

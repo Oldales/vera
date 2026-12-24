@@ -103,9 +103,11 @@ fun StreamPicker(
     onWrongVideo: (suspend (StreamOption) -> Boolean)? = null,
     /** A TV is connected: the one that suits it best comes first, and each stream says how it plays there */
     tv: StreamPickerTv? = null,
+    /** The quality it opens in, one of [StreamOption.quality]: the one tapped for the TV. The list can still show the others. */
+    startQuality: String? = null,
 ) {
     val casting = tv != null && !tv.onPhone && !downloading
-    var quality by rememberSaveable { mutableStateOf<String?>(null) }
+    var quality by rememberSaveable(startQuality) { mutableStateOf(startQuality) }
     var provider by rememberSaveable { mutableStateOf<String?>(null) }
     var sort by rememberSaveable { mutableStateOf(StreamSort.Match) }
     var instantOnly by rememberSaveable { mutableStateOf(false) }
@@ -122,7 +124,9 @@ fun StreamPicker(
             Unit
         }
     }
-    val first = if (casting && sort == StreamSort.Match) choices?.castPicked else null
+    // (for the TV: Vera's pick, in the quality the list shows)
+    val best = if (casting) choices?.castBest { quality == null || it.quality == quality } else null
+    val first = best.takeIf { sort == StreamSort.Match }
     val shown = remember(all, casting, quality, provider, sort, instantOnly, first) {
         if (casting) all.forTv(sort, quality, first) else all.sortedAs(sort, quality, provider, instantOnly)
     }
@@ -188,20 +192,20 @@ fun StreamPicker(
             }
         }
         // filters, only for what this list has
-        if (all.size > 1 && !casting) item(key = "filters") {
+        if ((all.size > 1 || quality != null) && !casting) item(key = "filters") {
             val qualities = all.qualities()
             val providers = all.providers()
             // (no vertical padding: each chip's 48 dp touch box already leaves 7 dp above and below the pill)
             LazyRow(contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm)) {
                 item { Menu(sort.label, StreamSort.entries.map { it to it.label }) { sort = it } }
-                if (qualities.size > 1) item { Menu(quality ?: "Any quality", listOf<Pair<String?, String>>(null to "Any quality") + qualities.map { it to it }) { quality = it } }
+                if (qualities.size > 1 || quality != null) item { Menu(quality ?: "Any quality", listOf<Pair<String?, String>>(null to "Any quality") + qualities.map { it to it }) { quality = it } }
                 if (providers.size > 1) item { Menu(provider ?: "Any source", listOf<Pair<String?, String>>(null to "Any source") + providers.map { it to it }) { provider = it } }
                 if (all.any { it.instant } && all.any { !it.instant }) item {
                     Chip(if (instantOnly) "Instant only ✓" else "Instant only", selected = instantOnly) { instantOnly = !instantOnly }
                 }
             }
         }
-        itemsIndexed(shown, key = { i, _ -> shownKeys[i] }) { _, s -> StreamRow(s, picked = s.index == (if (casting) choices?.castPick else choices?.pick), casting = casting, onPlayIn = { target -> onPlayIn(s, target) }, onWrong = wrongVideo?.takeIf { s.canHideFile }?.let { w -> { w(s) } }) { onPlay(s) } }
+        itemsIndexed(shown, key = { i, _ -> shownKeys[i] }) { _, s -> StreamRow(s, picked = s.index == (if (casting) best?.index else choices?.pick), casting = casting, onPlayIn = { target -> onPlayIn(s, target) }, onWrong = wrongVideo?.takeIf { s.canHideFile }?.let { w -> { w(s) } }) { onPlay(s) } }
         if (searching) item {
             Row(Modifier.fillMaxWidth().padding(VeraSpace.xl), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 VeraCinemaArc(color = Dx.Accent, size = 18.dp, strokeWidth = 1.8.dp)
@@ -230,7 +234,8 @@ private fun CastPickerHead(title: String?, under: String?, qualities: List<Strin
             if (!under.isNullOrBlank()) Text(under, Modifier.padding(top = 2.dp), color = VeraTokens.TextSecondary, style = castStyle(12.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (qualities.size > 1) Menu(quality ?: "Quality", listOf<Pair<String?, String>>(null to "Any quality") + qualities.map { it to it }, small = true, onPick = onQuality)
+            // (a quality it was opened in can have nothing yet)
+            if (qualities.size > 1 || quality != null) Menu(quality ?: "Quality", listOf<Pair<String?, String>>(null to "Any quality") + qualities.map { it to it }, small = true, onPick = onQuality)
             Menu(if (sort == StreamSort.Match) "Best" else sort.label, StreamSort.entries.map { it to it.label }, small = true, onPick = onSort)
         }
     }
@@ -392,7 +397,6 @@ private fun StreamRow(s: StreamOption, picked: Boolean, casting: Boolean, onPlay
 }
 
 /** A TV can be handed it */
-private val StreamOption.forTv get() = castable && !torrent
 
 /** What the list says about it while a TV is connected; null: nothing is known about its sound */
 private fun StreamOption.onTv(): String? = when {

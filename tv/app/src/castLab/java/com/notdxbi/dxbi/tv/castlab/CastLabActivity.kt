@@ -176,14 +176,14 @@ class CastLabActivity : ComponentActivity() {
     @Composable
     private fun LabAsk(f: LabFrame, known: StreamChoices) {
         val ask = remember { CastChooser().apply { ask() } }
-        var list by remember { mutableStateOf(false) }
-        CastChooserHost(ask, true, known, "The Glass Harbor · S1 E3 · Low Tide", "Living Room TV", onCast = { finish() }, onList = { list = true }, onClose = { finish() })
-        if (list) LabStreams(f)
+        var list by remember { mutableStateOf<String?>(null) }
+        CastChooserHost(ask, true, known, "The Glass Harbor · S1 E3 · Low Tide", "Living Room TV", onCast = { finish() }, onList = { list = it }, onClose = { finish() })
+        list?.let { LabStreams(f, it) }
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun LabStreams(f: LabFrame) {
+    private fun LabStreams(f: LabFrame, quality: String? = null) {
         var onPhone by remember { mutableStateOf(false) }
         // (a sheet is a window of its own, which starts from the phone's own sizes again)
         val drawn = LocalDensity.current
@@ -195,7 +195,7 @@ class CastLabActivity : ComponentActivity() {
             asDrawn {
                 StreamPicker(
                     LabFrames.choices, "The Glass Harbor", "S1 · E3 · Low Tide", onPlay = {},
-                    tv = StreamPickerTv("Living Room TV", onPhone) { onPhone = !onPhone },
+                    tv = StreamPickerTv("Living Room TV", onPhone) { onPhone = !onPhone }, startQuality = quality,
                     modifier = Modifier.fillMaxWidth().heightIn(max = (f.tall * .82f).dp - 28.dp),
                 )
             }

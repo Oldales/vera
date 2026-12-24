@@ -136,7 +136,10 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   into the bar (`CastHost.kt`); `CastControls` only sends our notification there (Google's is off, its media session isn't: that's what the volume keys use). To see every state
   without a TV, open the lab in a debug or preview build: `veralab://cast/03a` (`src/castLab`, ids in
   `CastLabFrames.kt`, `motion` runs, `app` puts the fake TV in the whole app). The lab is never in a release.
-  Play with a TV connected first asks who picks the stream (`CastChooser.kt`): the title page owns the question, `CastLayer` draws it.
+  Play with a TV connected first asks for a quality (`CastChooser.kt`): the title page owns the question, `CastLayer` draws it.
+  What each quality plays comes from the plugin (`castQualities` in `vera/phone/streams-bridge.js`, `castQualityPick` in
+  `PickerSpec.lean`), and `quickPlay.veraCastQuality` keeps it for the next episode. With "Choose the stream myself" ticked a tap
+  opens the list in that quality instead (`StreamPicker`'s `startQuality`); the tick isn't remembered.
   What comes after a video is asked of the page: `CastLooking` holds the wait for the next episode, a spare or another stream
   through `PlaybackBus`'s transition tokens, and `CastComing` is a cast that hasn't been sent yet. `CastKeeper` (`CastKept.kt`)
   keeps the running cast and its viewer in the app's own storage, so `Cast.pickUps` can go on with it after a restart, and only

@@ -6,6 +6,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Pick the quality for the TV (Android phone and tablet):** With a TV connected, Play now asks for a quality: 4K, 1080p or
+  720p, each with the size of what would play and Vera's own pick marked. Vera takes the best stream in it that keeps your
+  language, checks its link and sends your subtitles along. A stand-in is looked for in the same quality first, and the next
+  episode stays in it. Tick **Choose the stream myself** under them and a tap opens the stream list in that quality instead,
+  with Vera's pick on top; each Play starts without the tick (`CastChooser.kt`, `castQualityPick` in `PickerSpec.lean`,
+  `Chooser` in `CastSessionSpec.lean`).
+
 ## 2.38.631
 
 - **Vera's own cast screen (Android phone and tablet):** Casting now has a screen of its own in place of Google's: the
