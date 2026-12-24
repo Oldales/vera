@@ -64,6 +64,7 @@ import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
+import com.notdxbi.dxbi.tv.playback.VeraSubtitleStack
 import com.notdxbi.dxbi.tv.playback.veraHttpStatus
 import com.notdxbi.dxbi.tv.playback.veraKeepScreenOn
 
@@ -266,7 +267,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private inner class Renderers : DefaultRenderersFactory(this) {
         override fun buildTextRenderers(context: android.content.Context, output: TextOutput, outputLooper: Looper, extensionRendererMode: Int, out: ArrayList<Renderer>) {
-            val cleanOutput = TextOutput { cueGroup -> output.onCues(VeraSubtitleClean.cleanCueGroup(cueGroup)) }
+            val cleanOutput = TextOutput { cueGroup -> output.onCues(VeraSubtitleStack.stack(VeraSubtitleClean.cleanCueGroup(cueGroup))) }
             val own = ArrayList<Renderer>()
             super.buildTextRenderers(context, cleanOutput, outputLooper, extensionRendererMode, own)
             own.mapTo(out) { DelayedText(it) { subtitleDelayMs * 1000 } }

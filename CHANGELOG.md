@@ -6,6 +6,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Subtitles no longer written over each other (Android phone and tablet, TV):** when two people talk at once, both
+  lines were drawn on the same spot. They now go one above the other, and the line already showing stays where it is. A
+  sign's glow and shadow, which come as copies of its words, are drawn once (`VeraSubtitleStack.kt`,
+  `SubtitleStackSpec.lean`).
 - **Hold Back to return to where you started (Android phone and tablet):** titles opened from other titles stack up, and
   Back took one tap for each. Holding a title page's Back arrow now goes straight to the screen the first title was
   opened from (Home, your search results, Library), where you left it. A tap still goes back one title. Vera says so

@@ -117,6 +117,9 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   at the saved episode. Nothing is written to the account.
 - **Calls:** phone playback during calls lives in `mobile/.../playback/CallAudioFocus.kt`; TV keeps the player's
   normal audio focus. Check with `CallAudioFocusTest` and `lean vera/proofs/CallAudioFocusSpec.lean`.
+- **Subtitles on one spot:** Media3 draws each line on its own, over any other on its spot. `VeraSubtitleStack.kt` joins
+  such lines into one block just before they're drawn (`PlayerActivity`'s `Renderers`, after `VeraSubtitleClean`), for
+  every format, in the file or from an addon (`SubtitleStackSpec.lean`). Signs placed near each other can still overlap.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.
