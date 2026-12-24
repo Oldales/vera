@@ -59,6 +59,7 @@ internal class TvArea(val key: Any) {
     var start: String? = null
     var back: TvBack? = null
     var typed: ((TvTyped) -> Unit)? = null
+    var steer: ((TvDir) -> Boolean)? = null
     /** Its page as it was when the ring was last put on it */
     var before = TvPage()
     /** Which visit of its page this is */
@@ -309,6 +310,7 @@ class TvHost(private val scope: CoroutineScope) {
     private fun drawn(): Boolean = nav.current.shown?.let(::spot)?.place?.isAttached == true
 
     private fun move(way: TvDir, page: TvPage) {
+        if (front()?.steer?.invoke(way) == true) return
         val start = front()?.start
         TvFocusRules.move(page, nav.current, start, way)?.let { focus(it, page) }
     }

@@ -137,7 +137,7 @@ internal enum class TvLineIn(val height: Int, val side: Int, val above: Int, val
     PANEL(68, 28, 10, 20, 25), MENU(64, 18, 8, 20, 24), HOLD(62, 26, 6, 24, 25),
 }
 
-/** One line of a menu, a panel or a list: it turns ivory instead of taking a ring. [mark]: at its end (a tick). */
+/** One line of a menu, a panel or a list: it turns ivory instead of taking a ring. [mark]: at its end (a tick). [bad]: destructive. [dim]: hidden. [lifted]: picked up to move. */
 @Composable
 internal fun TvLine(
     id: String,
@@ -151,23 +151,39 @@ internal fun TvLine(
     place: TvLineIn = TvLineIn.PANEL,
     selected: Boolean = false,
     first: Boolean = false,
+    bad: Boolean = false,
+    dim: Boolean = false,
+    lifted: Boolean = false,
     hold: (() -> Unit)? = null,
 ) {
     TvTarget(id, press, modifier.fillMaxWidth(), hold = hold, selected = selected, first = first, label = listOfNotNull(text, sub, value).joinToString(", "), align = Alignment.CenterStart) { touch ->
-        val turn = tvTurn(touch.on.value)
+        val turn = tvTurn(touch.on.value && !lifted)
+        val corner = if (sub != null) 18.dp else null
+        val restTitle = when {
+            bad -> TvColour.Bad
+            dim -> TvColour.Text3
+            else -> TvColour.Text
+        }
+        val restIcon = when {
+            lifted -> TvColour.Ivory
+            bad -> TvColour.Bad
+            else -> TvColour.Text3
+        }
         Row(
-            Modifier.tvFill({ turn.back(TvColour.Ivory.copy(alpha = 0f)) }, if (sub != null) 18.dp else null).fillMaxWidth().heightIn(min = place.height.px)
+            Modifier.tvFill({ if (lifted) TvColour.Lift else turn.back(TvColour.Ivory.copy(alpha = 0f)) }, corner)
+                .then(if (lifted) Modifier.tvRing(touch.on, corner = corner, gap = (-2).dp) else Modifier)
+                .fillMaxWidth().heightIn(min = place.height.px)
                 .padding(horizontal = place.side.px, vertical = place.above.px),
             horizontalArrangement = Arrangement.spacedBy(place.gap.px),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (icon != null) TvIcon(icon, 30.px, { turn.ink(TvColour.Text3, TvColour.Ink2) })
+            if (icon != null) TvIcon(icon, 30.px, { if (lifted) TvColour.Ivory else turn.ink(restIcon, TvColour.Ink2) })
             Column(Modifier.weight(1f)) {
-                TvText(text, TvType.ui(place.size, FontWeight.Medium), colour = { turn.ink(TvColour.Text) }, maxLines = 1)
-                if (sub != null) TvText(sub, TvType.ui(20), colour = { turn.ink(TvColour.Text2, TvColour.Ink2) }, maxLines = 2)
+                TvText(text, TvType.ui(place.size, FontWeight.Medium), colour = { if (lifted) TvColour.Text else turn.ink(restTitle) }, maxLines = 1)
+                if (sub != null) TvText(sub, TvType.ui(20), colour = { if (lifted) TvColour.Text2 else turn.ink(TvColour.Text2, TvColour.Ink2) }, maxLines = 2)
             }
-            if (value != null) TvText(value, TvType.ui(22), colour = { turn.ink(TvColour.Text2, TvColour.Ink2) }, maxLines = 1)
-            if (mark != null) TvIcon(mark, 30.px, { turn.ink(TvColour.Text3, TvColour.Ink2) })
+            if (value != null) TvText(value, TvType.ui(22), colour = { if (lifted) TvColour.Text2 else turn.ink(TvColour.Text2, TvColour.Ink2) }, maxLines = 1)
+            if (mark != null) TvIcon(mark, 30.px, { if (lifted) TvColour.Ivory else turn.ink(TvColour.Text3, TvColour.Ink2) })
         }
     }
 }
