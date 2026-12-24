@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.castlab
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.WindowInsets
@@ -77,7 +78,7 @@ class CastLabActivity : ComponentActivity() {
         super.onCreate(state)
         LabFrames.pkg = packageName
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
         WindowInsetsControllerCompat(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -91,8 +92,9 @@ class CastLabActivity : ComponentActivity() {
         clearOfCamera()
     }
 
-    /** The mockup's phone has no camera hole: without `--ez notch true` the lab's window keeps clear of this one's */
+    /** The mockup's phone has no camera hole: without `--ez notch true` the lab's window keeps clear of this one's (Android 11 and later) */
     private fun clearOfCamera() {
+        if (Build.VERSION.SDK_INT < 30) return
         val whole = windowManager.maximumWindowMetrics
         val cut = whole.windowInsets.getInsets(WindowInsets.Type.displayCutout())
         val notch = intent.getBooleanExtra("notch", false)
