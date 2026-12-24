@@ -6,6 +6,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+## 2.38.630
+
 - **Delete my data (all devices):** Deletes everything the sync server stores for the Stremio account in one transaction
   (`POST /delete`) and turns Cloud sync off on that device. Uploads already on their way finish first, so nothing lands
   after the delete. Once the server has deleted, the addons and API keys of a setup shared by someone else come off too.
