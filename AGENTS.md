@@ -51,7 +51,9 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   holds and says things; a menu, drawer or dialog is a `TvOver`; a page's own Back steps are a `TvBack`. A list that scrolls is a
   `TvColumn`, `TvRow` or `TvPosterRow` over `TvRowOf`, never a plain lazy list: they tell the ring all their names, also
   of what isn't drawn. The tabs keep a page's rows and scroll, except Discover. Shared rules the TV reads are in `main/`
-  (`VeraSettingsState`, `VeraTitleActions`, `VeraLibraryCategories`, `VeraStreamSort`, …).
+  (`VeraSettingsState`, `VeraTitleActions`, `VeraLibraryCategories`, `VeraStreamSort`, …). A page that takes the arrows for
+  itself (a row picked up to move) uses `TvPlace(steer = …)`; a logo that must stay readable is a `TvReadableLogo`. TV Settings has
+  its own list, `TV_SETTINGS_SECTIONS`: a row the phone adds by hand (`go.…`) has to be added there too.
 - Code that `dxbi-tv.js` runs is shared by phone and TV: gate it `!== "desktop"`, never `=== "mobile"`. A name one
   target block uses from another must be in both blocks' destructured `const { … }` and fallback objects
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
@@ -96,7 +98,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `TvNavSpec`, `CastRelaySpec`, `PageHistorySpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety

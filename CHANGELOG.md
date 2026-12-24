@@ -15,6 +15,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   opened from (Home, your search results, Library), where you left it. A tap still goes back one title. Vera says so
   once, on the third title deep, and TalkBack offers it on the arrow. Android's own Back still goes one page
   at a time (`VeraHoldBack.kt`, `HoldBackSpec.lean`).
+- **Native TV app, step 2: Home, Search and Settings (Vera TV Beta only).** Discover, Library, title pages and the player
+  are still empty pages, so this app can't play anything yet. Released TV apps are unchanged.
+  - **Home:** the billboard, Continue watching, Airing this week, Moods, My List and your rows in your order. A poster
+    widens into its picture when the ring rests on it. Hold OK for the menu; taking a title away can be undone
+    (`TvHomeSpec.lean`).
+  - **Search:** a keyboard for the remote, and a normal one works too. Results come while you type, in the phone's order,
+    with the best match on top. Without internet it says so after 15 s and tries again by itself (`TvSearchSpec.lean`).
+  - **Settings:** the phone's settings that do something on a TV. Home rows are hidden with OK, and moved by holding OK.
+    Keys, addon links and anything else that has to be typed is done on the phone. The avatar menu is complete, with
+    updates and signing out (`TvSettingsSpec.lean`).
 
 ## 2.38.630
 
