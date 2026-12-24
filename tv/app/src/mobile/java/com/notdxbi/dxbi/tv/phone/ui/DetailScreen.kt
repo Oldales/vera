@@ -127,6 +127,8 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     var sheet by rememberSaveable { mutableStateOf(false) }
     // sideways: whether the right side shows the streams (a film always does)
     var paneStreams by rememberSaveable { mutableStateOf(false) }
+    // the quality tapped for the TV with "Choose the stream myself": the list opens in it
+    var listQuality by rememberSaveable { mutableStateOf<String?>(null) }
     var season by rememberSaveable { mutableStateOf<Int?>(null) }
     var veraSeasonTapped by rememberSaveable { mutableStateOf(false) }
     var veraSeasonFor by rememberSaveable { mutableStateOf<String?>(null) }
@@ -147,6 +149,8 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     val screenScope = androidx.compose.runtime.rememberCoroutineScope()
     // (Vera: the last stream played was a Restart's: a pick to replace it, if it won't play, starts from 0:00 too)
     var veraPlayedFromStart by remember { mutableStateOf(false) }
+    // and the quality its list was opened in, for the list that comes back when it fails
+    var veraPlayedQuality by remember { mutableStateOf<String?>(null) }
     // the streams are open to pick one to download ("Choose the source myself")
     var downloadMode by remember { mutableStateOf(false) }
     val downloader = rememberDownloader(stremio)
@@ -333,13 +337,15 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         // link checked, a spare kept, not saved as the series' choice)
         // (for a TV Vera's own pick is the best one it can play)
         val onTv = casting && option.castable && !option.torrent
-        @Suppress("NAME_SHADOWING") val veraManual = veraManual && option.index != (if (casting) current?.castPick else current?.pick)
+        // (with "Choose the stream myself" ticked it's the viewer's all the same: that file, and no other in its place)
+        @Suppress("NAME_SHADOWING") val veraManual = veraManual && ((casting && listQuality != null) || option.index != (if (casting) current?.castPick else current?.pick))
         val target = if (downloadMode && target0 == PlayTarget.Player) PlayTarget.Download else target0
         if (target == PlayTarget.Player) com.notdxbi.dxbi.tv.playback.VeraPlayTiming.picked(veraManual) // (REV 104)
         downloadMode = false
         waitingFor = null
         castChooser.end()
         veraPlayedFromStart = fromStart && target != PlayTarget.Download
+        veraPlayedQuality = listQuality
         waitingFromStart = false
         waitingResuming = false
         sheet = false
@@ -402,6 +408,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         // the viewer is to pick: below). (The list's sheet is a window of its own: closed as the player
         // opened, it could stop the app.)
         val veraPicks = !justPlay
+        listQuality = null // (a side list still open starts over in the quality tapped next, the same one too)
         if (tvConnected) castChooser.ask() else if (wide) paneStreams = true else if (veraPicks) sheet = true
         waitingCover = if (veraPicks) {
             VeraStarting.end()
@@ -428,6 +435,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         waitingFor = null
         waitingResuming = false
         downloadMode = true
+        listQuality = null
         if (wide) paneStreams = true else sheet = true
     }
     fun downloadVideos(videoIds: List<String>, detail: String) = downloader.request(type, id, videoIds, title.name, detail)
@@ -482,13 +490,19 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         castChooser, tvConnected, pickerChoices?.takeIf { choicesFromStart == waitingFromStart }, castChooserLine(title.name, details, waitingFor, episodic), tvName,
         // (for the TV by name: when it drops just then, nothing plays on the phone instead)
         onCast = { play(it, PlayTarget.Cast, fromStart = waitingFromStart, veraDecides = true) },
-        onList = { if (wide) paneStreams = true else sheet = true },
+        onList = {
+            listQuality = it
+            if (wide) paneStreams = true else sheet = true
+        },
         onClose = { waitingFor = null },
     )
     // Vera: Restart is for the pick it was pressed for: with the list closed and nothing waiting (Back on the
     // sheet, the side list closed, Starting called off), the next stream picked resumes again
     LaunchedEffect(waitingFor, sheet, paneStreams) {
-        if (!sheet && !paneStreams) onPhone = false
+        if (!sheet && !paneStreams) {
+            onPhone = false
+            listQuality = null
+        }
         if (waitingFor == null && !sheet && !paneStreams) {
             waitingFromStart = false
             waitingResuming = false
@@ -505,6 +519,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
             waitingFor = null
             waitingResuming = false
             waitingFromStart = veraPlayedFromStart // (Vera: after a Restart, its replacement from 0:00 too)
+            listQuality = veraPlayedQuality
             downloadMode = false
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.end()
             if (veraWideNow) paneStreams = true else sheet = true
@@ -567,7 +582,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         androidx.compose.runtime.key(wide) {
             val streamsPane: (@Composable () -> Unit)? = if (!wide) null else {
                 {
-                    StreamPicker(pickerChoices, if (episodic) episodeLine else "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = if (!episodic) movieReleaseBadge else null, onWrongVideo = hideWrong, tv = pickerTv)
+                    StreamPicker(pickerChoices, if (episodic) episodeLine else "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = if (!episodic) movieReleaseBadge else null, onWrongVideo = hideWrong, tv = pickerTv, startQuality = listQuality)
                 }
             }
             if (!episodic) {
@@ -577,7 +592,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                     VeraFilmDownload(savedOf(id), downloader.busy) { downloadVideos(listOf(id), "Film") },
                     reviewsOpen, onReviews = { reviewsOpen = !reviewsOpen }, onPlay = { start(null) },
                     onRestart = { start(null, fromStart = true) },
-                    onStreams = { downloadMode = false; waitingFor = null; if (wide) paneStreams = true else sheet = true },
+                    onStreams = { downloadMode = false; waitingFor = null; listQuality = null; if (wide) paneStreams = true else sheet = true },
                     onSearch = onSearch, onOpenSearchGrid = onOpenSearchGrid, onOpen = onOpen,
                     wide = wide, paneStreams = paneStreams,
                     onCloseStreams = { paneStreams = false; waitingFor = null; downloadMode = false },
@@ -597,10 +612,10 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                     reviewsOpen, { reviewsOpen = !reviewsOpen }, { start(it) }, { start(it, fromStart = true) },
                     onStreams = {
                         details?.let { nextVideo(it) }?.let { v -> if (details?.videoId != v.id) stremio.open(type, id, v.id) }
-                        downloadMode = false; waitingFor = null; if (wide) paneStreams = true else sheet = true
+                        downloadMode = false; waitingFor = null; listQuality = null; if (wide) paneStreams = true else sheet = true
                     }, onEpisodeStreams = { vid ->
                         if (details?.videoId != vid) stremio.open(type, id, vid)
-                        downloadMode = false; waitingFor = null; if (wide) paneStreams = true else sheet = true
+                        downloadMode = false; waitingFor = null; listQuality = null; if (wide) paneStreams = true else sheet = true
                     }, onSearch = onSearch, onOpenSearchGrid = onOpenSearchGrid, onOpen = onOpen,
                     wide = wide, paneStreams = paneStreams,
                     onCloseStreams = { paneStreams = false; waitingFor = null; downloadMode = false },
@@ -631,6 +646,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                 releaseBadge = if (!episodic) movieReleaseBadge else null,
                 onWrongVideo = hideWrong,
                 tv = pickerTv,
+                startQuality = listQuality,
                 modifier = Modifier.fillMaxWidth().heightIn(max = if (casting) (LocalConfiguration.current.screenHeightDp * .82f).dp - 28.dp else 680.dp),
                 bottom = 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
             )

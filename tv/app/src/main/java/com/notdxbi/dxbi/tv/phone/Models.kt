@@ -219,7 +219,9 @@ data class StreamOption(
     // Vera: a TV can be handed its link: not a torrent, and nothing to send along with it (the plugin's isCastableStream)
     val castable: Boolean = true,
 ) {
-    val quality: String get() = when (res) { 2160 -> "4K"; 1440 -> "1440p"; 1080 -> "1080p"; 720 -> "720p"; 0 -> "?"; else -> "SD" }
+    val quality: String get() = qualityOf(res)
+    /** A TV can be handed it */
+    val forTv: Boolean get() = castable && !torrent
     val sizeText: String? get() = if (size <= 0) null else if (size >= 1e9) "%.1f GB".format(size / 1e9) else "%.0f MB".format(size / 1e6)
 
     /** The picture's quality, as the desktop's Best quality sort scores it: resolution, then Dolby Vision or HDR, then the source */
@@ -227,6 +229,9 @@ data class StreamOption(
 
     companion object {
         private val SOURCE_RANK = mapOf("Remux" to 4, "BluRay" to 3, "WEB" to 2, "HDTV" to 1, "CAM" to -10)
+
+        /** A resolution as the stream list names it, and filters by it */
+        fun qualityOf(res: Int): String = when (res) { 2160 -> "4K"; 1440 -> "1440p"; 1080 -> "1080p"; 720 -> "720p"; 0 -> "?"; else -> "SD" }
 
         /** Best quality first; of the same quality, ready to play, then most seeds, then largest */
         val BEST: Comparator<StreamOption> = compareByDescending<StreamOption> { it.score }
@@ -256,6 +261,10 @@ data class StreamChoices(val justPlay: Boolean, val settled: Boolean, val videoI
     val allIn: Boolean = settled) {
     val picked: StreamOption? get() = items.getOrNull(pick)
     val castPicked: StreamOption? get() = items.getOrNull(castPick)
+
+    /** Vera's pick for the TV among those that are [wanted]: its own pick, else the best one of their quality */
+    inline fun castBest(wanted: (StreamOption) -> Boolean): StreamOption? =
+        castPicked?.takeIf(wanted) ?: castQualities.mapNotNull { items.getOrNull(it) }.firstOrNull(wanted)
 
     companion object {
         fun from(o: JSONObject) = StreamChoices(
