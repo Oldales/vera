@@ -119,7 +119,8 @@ class VeraPrefetchQueueTest {
         q.want("flick4", VeraPrefetchLevel.Pressed)
         eventually("one more") { now(going) == setOf("flick2", "flick3", "flick4") }
         gates.getOrPut("flick2") { CompletableDeferred() }.complete(Unit)
-        eventually("flick2 is done") { now(going) == setOf("flick3", "flick4") }
+        // (its place is free only once the queue has counted it out, a hair after the work ends)
+        eventually("flick2 is done") { now(going) == setOf("flick3", "flick4") && q.state("flick2") == "done" }
         q.want("flick5", VeraPrefetchLevel.Pressed)
         eventually("nothing makes way") { now(going) == setOf("flick3", "flick4", "flick5") }
         q.want("late", VeraPrefetchLevel.Pressed)
