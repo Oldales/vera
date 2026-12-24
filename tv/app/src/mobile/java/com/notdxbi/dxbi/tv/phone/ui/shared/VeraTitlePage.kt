@@ -503,6 +503,10 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
         if (p != null && p.phase != FlightPhase.Rest && p.phase != FlightPhase.Opening) return
         val gone = nav.currentBackStack.value.takeLast(steps).map { it.id }
         // (held while it still opened: no flight, and no poster to keep a place for)
+        if (p?.phase == FlightPhase.Opening) {
+            p.flight.stay()
+            p.wake()
+        }
         if (flying === p) flying = null
         VeraPosters.forget()
         // (one by one: the same search can be on the stack twice, so its route doesn't say how far)
@@ -704,6 +708,8 @@ internal class VeraTitleMotion(private val nav: NavHostController, private val s
                     if (hypot(dx, dy) < TitlePull.SLOP) { if (caught) c.consume(); continue }
                     // (sideways or up is the page's own; so is a pull while a menu is over it)
                     if (!caught && (dy <= abs(dx) || !focused())) return@awaitEachGesture
+                    // (Back held took the page off under this finger)
+                    if (!caught && nav.currentBackStackEntry?.id != p.host) return@awaitEachGesture
                     if (p.flight.phase == FlightPhase.Landed) return@awaitEachGesture
                     grab(p, x, y, side = false, time = c.uptimeMillis)
                     held = p.flight.phase == FlightPhase.Held

@@ -16,10 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavBackStackEntry
@@ -57,11 +54,10 @@ internal fun VeraBackButton(onBack: () -> Unit, content: @Composable BoxScope.()
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(bounded = false, radius = 20.dp),
                 role = Role.Button,
-                onLongClickLabel = LABEL.takeIf { all != null },
+                onLongClickLabel = "Go back to where you started".takeIf { all != null },
                 onLongClick = all?.let { { VeraHaptics.hold(view); it() } },
                 onClick = onBack,
-            )
-            .semantics { if (all != null) customActions = listOf(CustomAccessibilityAction(LABEL) { all(); true }) },
+            ),
         contentAlignment = Alignment.Center,
         content = content,
     )
@@ -77,7 +73,7 @@ internal fun VeraHoldBackTip(entry: NavBackStackEntry, routes: List<String?>) {
         // (RESUMED: the page is in place, on top, and no player is over it)
         entry.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
         VeraHoldBackSeen.mark(context)
-        VeraNotice.say(context, "Hold Back to return to where you started")
+        VeraNotice.say(context, "Hold the back arrow to return to where you started")
     }
 }
 
@@ -87,5 +83,3 @@ private object VeraHoldBackSeen {
     fun get(context: Context) = prefs(context).getBoolean("hold-back", false)
     fun mark(context: Context) = prefs(context).edit().putBoolean("hold-back", true).apply()
 }
-
-private const val LABEL = "Go back to where you started"

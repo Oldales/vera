@@ -110,9 +110,27 @@ def tip (stack : List Screen) (seen : Bool) : Bool := !seen && decide (3 ≤ tit
 
 theorem tip_once (stack : List Screen) : tip stack true = false := rfl
 
-/-- It never comes up where a hold does no more than a tap. -/
 theorem tip_only_when_deep (stack : List Screen) (seen : Bool) (h : tip stack seen = true) : 3 ≤ titles stack := by
   simp [tip] at h
   exact h.2
+
+theorem titles_le (stack : List Screen) : titles stack ≤ stack.length - (before stack).length := by
+  induction stack with
+  | nil => exact Nat.le_refl _
+  | cons s rest ih =>
+    unfold titles before
+    cases hs : s.isTitle
+    · simpa [hs, titles] using ih
+    · simpa [hs] using Nat.succ_le_succ (List.length_filter_le _ rest)
+
+/-- With Home at the bottom, as it always is, it never comes up where a hold does no more than a tap. -/
+theorem tip_means_more_than_a_tap (rest : List Screen) (home : Nat) (seen : Bool)
+    (h : tip (.other home :: rest) seen = true) : 1 < steps (.other home :: rest) := by
+  have deep := tip_only_when_deep _ _ h
+  have le := titles_le (.other home :: rest)
+  have hb : before (.other home :: rest) ≠ [] := by simp [before, Screen.isTitle]
+  unfold steps
+  rw [ite_eq_right hb]
+  omega
 
 end HoldBack
