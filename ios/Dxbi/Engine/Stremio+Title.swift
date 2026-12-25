@@ -10,7 +10,7 @@ final class TitleLane: LaneState {
 
 /** A title's page and its streams (lane 2) */
 extension Stremio {
-    func path(_ resource: String, _ type: String, _ id: String) -> JSON {
+    private func path(_ resource: String, _ type: String, _ id: String) -> JSON {
         ["resource": resource, "type": type, "id": id, "extra": [Any]()]
     }
 

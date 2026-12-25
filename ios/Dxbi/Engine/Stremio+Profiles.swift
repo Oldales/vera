@@ -93,7 +93,7 @@ extension Stremio {
         refreshExtras()
     }
 
-    // Vera: "Who's watching?" (UI/VeraWho.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
+    // Vera: "Who's watching?" (UI/Profiles/WhoIsWatchingView.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
     func veraWho() async -> JSON? {
         let who = await dx("phone.veraWho") as? JSON
         if let who {

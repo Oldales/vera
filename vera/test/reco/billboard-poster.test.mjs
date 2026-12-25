@@ -598,7 +598,7 @@ test("REV 90 (Bundle C): iOS/iPad switch cleanup, Kids gates, sign-out/sign-in h
   const streamsSheet = readFileSync(join(iosRoot, "ios/Dxbi/UI/Streams/StreamsSheet.swift"), "utf8");
   assert.ok(streamsSheet.includes("@Environment(Stremio.self) private var stremio") && streamsSheet.includes("if stremio.viewer?.kids == false"), "StreamsSheet hides external player & download on Kids (fail-closed)");
   const homeView = readFileSync(join(iosRoot, "ios/Dxbi/UI/Home/HomeView.swift"), "utf8");
-  assert.ok(homeView.includes("if oldId != nil && oldId != newId { kind = nil }"), "HomeView resets filter chip on viewer switch");
+  assert.ok(homeView.includes("if oldId != nil && oldId != newId { kind = nil; opened = nil }"), "HomeView resets filter chip and closes the billboard's title on viewer switch");
   const who = readFileSync(join(iosRoot, "ios/Dxbi/UI/Profiles/WhoIsWatchingView.swift"), "utf8");
   assert.ok(who.includes("stremio.viewer?.kids == false { addTile }") && who.includes(".disabled(busy)"), "VeraWho hides addTile on Kids (fail-closed) and disables Done/addTile while busy");
   // REV 195 (ViewerSafetySpec items 1 and 6): Done only once loaded and the viewer in use isn't locked; Try Again and

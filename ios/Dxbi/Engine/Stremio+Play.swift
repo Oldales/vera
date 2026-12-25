@@ -95,7 +95,7 @@ extension Stremio {
      * Played in another app: it keeps no watch progress here, so the episode (or film) counts as
      * watched once it's opened there
      */
-    func watchedElsewhere(_ payload: JSON) {
+    private func watchedElsewhere(_ payload: JSON) {
         guard payload.text("offline") == nil, let video = payload.text("videoId") else { return }
         setWatched(video: video, true)
     }

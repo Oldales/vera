@@ -10,7 +10,8 @@ SwiftUI + MPVKit app for iPhone and iPad (iOS 18+, Liquid Glass on iOS 26+). Sha
 
 ### The base (`UI/Base/`)
 
-Every screen takes its look from here, and writes out no colour, font or time of its own (`vera/test/platform/ios-base.test.mjs`).
+Every screen takes its look from here, and writes out no colour, text style or animation time of its own
+(`vera/test/platform/ios-base.test.mjs`). Only a symbol may have a size of its own.
 
 | File | What's in it |
 |---|---|
@@ -37,6 +38,9 @@ keeps, goes in its own `Engine/Stremio+….swift`; its `…Lane` class there is 
 | Player | `Player/` | `Stremio+Play.swift` |
 | Lumi, launch, app icons | `UI/Lumi/` | |
 | Watch party, notices, stats | `UI/Party/`, `UI/Notices/`, `UI/Stats/` | `Stremio+Party.swift`, `Stremio+Stats.swift` |
+
+Each part's screen tests are in its own `Tests/UI/ScreenTests+….swift`. A row or button that opens another part's screen
+is added by the part whose list it's in: the rows for Customise Lumi and the app icon come with Settings.
 
 A screen that isn't built yet already has its file and its `Route`, and says `ComingScreen`. Nothing in the app may open one
 until it's built.

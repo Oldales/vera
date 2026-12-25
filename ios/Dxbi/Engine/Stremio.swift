@@ -94,7 +94,7 @@ final class Stremio {
     @ObservationIgnored private var board: JSON?
     @ObservationIgnored var nextTarget = Target.player
     @ObservationIgnored private var extrasTask: Task<Void, Never>?
-    @ObservationIgnored var lastContinue: String?
+    @ObservationIgnored private var lastContinue: String?
 
     /** Where the page waits, out of sight: a screen Stremio has nothing on */
     private static let parked = "#/dxbi"
@@ -337,7 +337,7 @@ final class Stremio {
             }
             let whoTag = veraTag(viewer)
             if let whoTag, let prev = veraCacheViewer, whoTag != prev {
-                lanes.forEach { $0.forget() }
+                forgetLanes()
                 billboard = []
                 veraBillboardViewer = nil
                 myList = []
@@ -435,9 +435,7 @@ final class Stremio {
         veraAiringTask?.cancel()
         veraAiringTask = nil
         viewer = next
-        lanes.forEach { $0.forget() }
-        // (what it would take back is the viewer before's)
-        if toast?.undo != nil { toast = nil }
+        forgetLanes()
         billboard = []
         veraBillboardViewer = nil
         veraCacheViewer = veraTag(next)
@@ -462,6 +460,12 @@ final class Stremio {
         }
         if let tag = veraCacheViewer { cache.set(tag, forKey: "x.cacheViewer") }
         veraForgetPictures()
+    }
+
+    /** What each lane keeps of the viewer before, and a message whose Undo would take back what they did */
+    private func forgetLanes() {
+        lanes.forEach { $0.forget() }
+        if toast?.undo != nil { toast = nil }
     }
 
     /** The pictures and answers kept on the phone say what the viewer before was looking at */

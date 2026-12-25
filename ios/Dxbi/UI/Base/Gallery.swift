@@ -176,6 +176,7 @@ struct Gallery: View {
                 VeraSection("On a sheet") {
                     Label("Mark as watched", systemImage: "eye")
                     Label("Your rating", systemImage: "star")
+                    Button("Say something here") { stremio.show("That code didn't work") }
                 }
             }
         }

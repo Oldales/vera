@@ -125,9 +125,10 @@ extension EnvironmentValues {
 struct Stack<Content: View>: View {
     /** A title to open here, from a link: taken once it has */
     var opened: Binding<TitleRef?> = .constant(nil)
-    /** Back to the first screen when this changes */
-    var emptiedBy: String?
+    /** Something for the first screen, asked for from further in (a search): back to it when this has a value */
+    var asked: String?
     @ViewBuilder var content: Content
+    @Environment(Stremio.self) private var stremio
     @State private var path: [Route] = []
     @State private var width: CGFloat = 393
     @Namespace private var zoom
@@ -147,7 +148,9 @@ struct Stack<Content: View>: View {
         .environment(\.veraWidth, width)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .toasts()
-        .onChange(of: emptiedBy) { path = [] }
+        // (its pages are the viewer's: another one starts at the top. The first one known isn't another)
+        .onChange(of: stremio.viewer?.id) { old, new in if old != nil && old != new { path = [] } }
+        .onChange(of: asked) { _, now in if now != nil { path = [] } }
         .onChange(of: opened.wrappedValue, initial: true) { _, ref in
             guard let ref else { return }
             opened.wrappedValue = nil

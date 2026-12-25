@@ -9,6 +9,8 @@ struct HomeView: View {
     @State private var party = false
     @State private var kind: String?
     @State private var pastBillboard = false
+    /** The title tapped on the billboard (a swipe there has to stay a swipe, so it's no link) */
+    @State private var opened: TitleRef?
 
     var body: some View {
         GeometryReader { g in
@@ -17,7 +19,7 @@ struct HomeView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: VeraSpace.rowBottom) {
                     if !stremio.billboard.isEmpty {
-                        Billboard(titles: stremio.billboard, height: wide ? g.size.height * 0.92 : min(g.size.height * 0.74, width * 1.55))
+                        Billboard(titles: stremio.billboard, opened: $opened, height: wide ? g.size.height * 0.92 : min(g.size.height * 0.74, width * 1.55))
                     } else {
                         Color.clear.frame(height: 90)
                     }
@@ -86,9 +88,10 @@ struct HomeView: View {
                 Button { party = true } label: { Image(systemName: "person.2.fill") }.accessibilityLabel("Watch party")
             }
         }
+        .navigationDestination(item: $opened) { TitleView(ref: $0) }
         .sheet(isPresented: $party) { PartyView() }
         .refreshable { stremio.refreshExtras() }
-        .onChange(of: stremio.viewer?.id) { oldId, newId in if oldId != nil && oldId != newId { kind = nil } }
+        .onChange(of: stremio.viewer?.id) { oldId, newId in if oldId != nil && oldId != newId { kind = nil; opened = nil } }
     }
 
     private var types: [String] { ["movie", "series", "anime"].filter { t in stremio.rows.contains { $0.type == t } } }
@@ -146,10 +149,10 @@ private struct Billboard: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var titles: [Title]
+    @Binding var opened: TitleRef?
     var height: CGFloat
     @State private var index = 0
     @State private var drag: CGFloat = 0
-    @State private var opened: TitleRef?
 
     private var current: Title { titles[min(index, titles.count - 1)] }
 
@@ -173,7 +176,6 @@ private struct Billboard: View {
         .contentShape(.rect)
         // a tap opens the title; a swipe only changes the slide (and Home still scrolls up and down)
         .onTapGesture { opened = current.ref }
-        .navigationDestination(item: $opened) { TitleView(ref: $0) }
         .simultaneousGesture(
             DragGesture(minimumDistance: 20)
                 .onChanged { v in

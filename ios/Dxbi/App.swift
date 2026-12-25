@@ -212,14 +212,13 @@ struct RootView: View {
                 Stack(opened: Binding(get: { stremio.pendingTitle }, set: { stremio.pendingTitle = $0 })) { HomeView() }
             }
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search) {
-                Stack { SearchView() }
+                Stack(asked: stremio.pendingSearch) { SearchView() }
             }
             Tab("Library", systemImage: "rectangle.stack.fill", value: AppTab.library) {
                 Stack { LibraryView() }
             }
             Tab(value: AppTab.profile) {
-                // (its pages are the viewer's: another one starts at the top of it)
-                Stack(emptiedBy: stremio.viewer?.id) { ProfileView() }
+                Stack { ProfileView() }
             } label: {
                 Label { Text("Profile") } icon: { face.map(Image.init(uiImage:)) ?? Image(systemName: "person.crop.circle.fill") }
             }

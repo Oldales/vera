@@ -43,12 +43,14 @@ describe("the base says what DESIGN.md says", () => {
   });
 });
 
-test("a screen writes out no colour and no text style of its own", () => {
+test("a screen writes out no colour, text style or animation time of its own", () => {
   for (const file of screens) {
     const source = code(file);
     assert.doesNotMatch(source, /Color\((hex|red|white|\.sRGB)|Color\.(?!clear)\w+|UIColor\./, `${file}: a colour`);
     assert.doesNotMatch(source, /\((\.white|\.black|\.secondary|\.primary|\.tertiary|\.red|\.orange|\.yellow|\.green|\.gray)\b/, `${file}: a colour`);
     assert.doesNotMatch(source, /\.font\(\.(largeTitle|title|title2|title3|headline|subheadline|body|callout|footnote|caption|caption2)\b/, `${file}: a text style`);
+    assert.doesNotMatch(source, /\bduration: *[\d.]|\.(easeIn|easeOut|easeInOut|linear|spring|bouncy|snappy|smooth)\b/, `${file}: an animation's time`);
+    for (const [, before] of source.matchAll(/^(.*)\.font\(\.system\(/gm)) assert.doesNotMatch(before, /\bText\(/, `${file}: a text size`);
   }
 });
 
@@ -67,7 +69,19 @@ describe("the seams", () => {
       assert.match(core, new RegExp(`let ${name} = ${lane}Lane\\(\\)`));
       assert.match(/private var lanes[^\n]*/.exec(core)[0], new RegExp(`\\b${name}\\b`), `${name} is told of another viewer`);
     }
-    assert.equal(core.match(/lanes\.forEach \{ \$0\.forget\(\) \}/g).length, 2, "a switch here, and one the page tells of");
+    assert.equal(core.match(/^ +forgetLanes\(\)$/gm).length, 2, "a switch here, and one the page tells of");
+    assert.match(/func forgetLanes\(\) \{[\s\S]*?\n {4}\}/.exec(core)[0], /lanes\.forEach \{ \$0\.forget\(\) \}\n +if toast\?\.undo != nil \{ toast = nil \}/);
+  });
+
+  test("every tab starts over for another viewer, and Search for a name tapped further in", () => {
+    const stack = /struct Stack<[\s\S]*?\n\}/.exec(navigation)[0];
+    assert.match(stack, /\.onChange\(of: stremio\.viewer\?\.id\) \{ old, new in if old != nil && old != new \{ path = \[\] \} \}/);
+    assert.match(stack, /\.onChange\(of: asked\) \{ _, now in if now != nil \{ path = \[\] \} \}/);
+    assert.match(code("ios/Dxbi/App.swift"), /Stack\(asked: stremio\.pendingSearch\) \{ SearchView\(\) \}/);
+    // (a page opened beside the path isn't emptied with it: whoever opens one that way closes it)
+    const beside = screens.filter((file) => /navigationDestination\((item|isPresented):/.test(code(file)));
+    assert.deepEqual(beside, [`${UI}/Home/HomeView.swift`]);
+    assert.match(code(beside[0]), /if oldId != nil && oldId != newId \{ kind = nil; opened = nil \}/);
   });
 
   test("a screen that isn't built yet can't be opened", () => {
@@ -76,7 +90,7 @@ describe("the seams", () => {
     for (const screen of coming) {
       const route = new RegExp(`case \\.(\\w+)[^\\n]*: ${screen}\\(`).exec(navigation)?.[1] ?? { MoodsView: "moods" }[screen];
       assert.ok(route, `${screen} has a route`);
-      assert.doesNotMatch(everywhere, new RegExp(`Route\\.${route}\\b|: \\.${route}\\b|append\\(\\.${route}\\b`), `${screen} is opened somewhere`);
+      assert.doesNotMatch(everywhere, new RegExp(`Route\\.${route}\\b|[:({?]\\s*\\.${route}\\b`), `${screen} is opened somewhere`);
       assert.equal(everywhere.split(`${screen}(`).length - 1, 0, `${screen} is shown somewhere`);
     }
   });

@@ -33,6 +33,8 @@ struct VeraSheet<Content: View>: View {
                     }
                 }
         }
+        // (the screen's own message is behind the sheet)
+        .toasts()
         .presentationDetents(detents)
         .presentationDragIndicator(.visible)
         .presentationBackground(Dx.surface)
@@ -110,7 +112,7 @@ private struct Toasts: ViewModifier {
 }
 
 extension View {
-    /** Where Stremio.show's messages come: at this screen's foot, above the tab bar */
+    /** Where Stremio.show's messages come: at this screen's foot, above the tab bar. Every tab and VeraSheet has it */
     func toasts() -> some View { modifier(Toasts()) }
 }
 
