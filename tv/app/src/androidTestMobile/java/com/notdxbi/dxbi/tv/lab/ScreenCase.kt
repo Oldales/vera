@@ -39,8 +39,7 @@ abstract class ScreenCase {
         // Android's own words that would cover the app: how to leave the full screen, and an app that's slow to answer
         device.executeShellCommand("settings put secure immersive_mode_confirmations confirmed")
         device.executeShellCommand("settings put global hide_error_dialogs 1")
-        // Its own movement of a window that opens: on a slow phone it can stop halfway, and the whole app stays a bit too low.
-        // (Vera's own animations follow another setting, which stays as it is)
+        // Its own movement of a window that opens (Vera's own animations follow another setting, which stays as it is)
         device.executeShellCommand("settings put global window_animation_scale 0")
         device.executeShellCommand("settings put global transition_animation_scale 0")
         device.executeShellCommand("settings put global sysui_demo_allowed 1")
@@ -58,9 +57,11 @@ abstract class ScreenCase {
         Lab.fixture = fixture
         // (What's new would be in the way)
         app.getSharedPreferences("updates", Context.MODE_PRIVATE).edit().putLong("veraWhatsNewSeen", Long.MAX_VALUE).commit()
-        app.startActivity(
-            Intent.makeMainActivity(ComponentName(app.packageName, "com.notdxbi.dxbi.tv.MainActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        app.startActivity(Intent(app, LabDoor::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        if (!until { LabDoor.here != null && device.hasObject(By.pkg(app.packageName)) }) throw AssertionError("the lab's first screen never came")
+        instrumentation.runOnMainSync {
+            LabDoor.here!!.startActivity(Intent().setComponent(ComponentName(app.packageName, "com.notdxbi.dxbi.tv.MainActivity")))
+        }
         // (Lumi's launch plays over a screen that already has its words: nothing is tapped or kept until it's over)
         until(30_000) { VeraLaunchIntro.holdsPicker }
         until(WAIT) { !VeraLaunchIntro.holdsPicker }

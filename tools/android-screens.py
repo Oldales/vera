@@ -76,6 +76,18 @@ def all_tests():
     return re.findall(r"@Test\s+fun (\w+)\(", TESTS.read_text(encoding="utf-8"))
 
 
+# (minutes on GitHub, for the ones that take over two; only so its parts end together)
+LONG = {"settingsPages": 10, "cast": 7, "shareEnter": 5, "home": 3, "film": 3, "filmMenus": 3, "homeMenus": 3, "series": 2.5, "editHome": 2.5}
+
+
+def shared_out(tests, parts):
+    """The longest first, each to the part with the least to do"""
+    out = [[] for _ in range(parts)]
+    for name in sorted(tests, key=lambda name: -LONG.get(name, 1)):
+        min(out, key=lambda part: sum(LONG.get(n, 1) for n in part)).append(name)
+    return out
+
+
 # ---- the pictures main has
 
 
@@ -195,12 +207,13 @@ def boot():
 def start(phone, emulator):
     if phone.process:
         stop(phone.process)
+    # (20 frames a second: Vera's screens never stop moving, and without a graphics card drawing 60 leaves no time for the app)
     draws = os.environ.get("EMULATOR_GPU", "host")
     log = ROOT / "tv/app/build/emulator.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as out:
         phone.process = subprocess.Popen(
-            [emulator, "-avd", AVD, "-port", phone.serial[-4:], "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-no-metrics", "-gpu", draws],
+            [emulator, "-avd", AVD, "-port", phone.serial[-4:], "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-no-metrics", "-gpu", draws, "-vsync-rate", "20"],
             stdout=out, stderr=out, start_new_session=True)
     print("starting the emulator…", flush=True)
     end = time.time() + 600
@@ -330,7 +343,7 @@ def main():
         sys.exit(f"no such test: {', '.join(unknown)}. There are: {', '.join(all_tests())}")
     if opt.shard:
         part, parts = map(int, opt.shard.split("/"))
-        tests = tests[part - 1::parts]
+        tests = shared_out(tests, parts)[part - 1]
     if not opt.boot and not opt.serial:
         sys.exit("say which emulator with --serial, or --boot for one of its own")
     # (built first: an emulator beside Gradle is too slow to answer)
