@@ -18706,6 +18706,7 @@ const syncPack = {
     // (null is a copy with everything taken out: no rows arranged, no categories)
     layout(base, mine, theirs, theirsNewer) {
       if (!base || !base.t) return theirsNewer ? theirs : mine;
+      if (this.same(mine, base.v) || this.same(theirs, base.v)) return this.three(base.v, mine, theirs, theirsNewer); // (as it is)
       const o = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
       const full = (v) => ({ order: [], hidden: [], names: {}, ...(o(v) ? v : {}) });
       const b = full(base.v), m = full(mine), t = full(theirs), out = {};
@@ -18726,6 +18727,7 @@ const syncPack = {
     },
     categories(base, mine, theirs, theirsNewer) {
       if (!base || !base.t) return theirsNewer ? theirs : mine;
+      if (this.same(mine, base.v) || this.same(theirs, base.v)) return this.three(base.v, mine, theirs, theirsNewer);
       const id = (c) => (c && typeof c === "object" && c.id) || null;
       const of = (v) => (v && Array.isArray(v.list) ? v.list : []);
       const by = (v) => new Map(of(v).filter(id).map((c) => [c.id, c]));
