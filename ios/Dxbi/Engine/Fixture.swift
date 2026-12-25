@@ -12,7 +12,8 @@ import UIKit
  *
  * The file (ios/Tests/Fixtures): `from` (a file next to it that this one changes), `states` (what the page sends for each
  * watched field, as dxbi-engine.js does), `titles` (meta_details by title id), `dx` (answers by method) and `settings`.
- * A picture is `drawn:poster:Name`, `drawn:wide:Name` or `drawn:logo:Name`: a plain coloured card with the name on it.
+ * A picture is `drawn:poster:Name`, `drawn:wide:Name` or `drawn:logo:Name`: a plain coloured card,
+ * with the name on it except for a wide one (the app writes over those).
  */
 @MainActor
 final class VeraFixture {
@@ -155,6 +156,7 @@ final class VeraFixture {
                 UIColor(hue: hue, saturation: 0.5, brightness: 0.62, alpha: 1).setFill()
                 context.cgContext.fillEllipse(in: CGRect(x: size.width * 0.45, y: size.height * 0.08, width: size.width * 0.7, height: size.width * 0.7))
             }
+            if parts[1] == "wide" { return }
             let centred = NSMutableParagraphStyle()
             centred.alignment = .center
             let text = NSAttributedString(string: parts[2], attributes: [

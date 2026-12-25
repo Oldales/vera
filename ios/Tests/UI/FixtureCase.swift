@@ -47,16 +47,28 @@ class FixtureCase: XCTestCase {
         (bar.exists ? bar : app.buttons[name].firstMatch).tap()
     }
 
-    /** A picture of the whole screen, once what was moving has settled: in lab.sh's folder and in the test's result */
+    /** The screen, once two pictures in a row are the same. A screen that never stops moving is taken as it is after 5 s */
+    private func settled() -> (XCUIScreenshot, Data) {
+        let end = Date(timeIntervalSinceNow: 5)
+        var before: Data?
+        while true {
+            Thread.sleep(forTimeInterval: 0.6)
+            let picture = XCUIScreen.main.screenshot()
+            let png = picture.pngRepresentation
+            if png == before || Date() > end { return (picture, png) }
+            before = png
+        }
+    }
+
+    /** A picture of the whole screen: in lab.sh's folder and in the test's result */
     func shot(_ name: String) {
-        Thread.sleep(forTimeInterval: 1.2)
-        let picture = XCUIScreen.main.screenshot()
+        let (picture, png) = settled()
         let attached = XCTAttachment(screenshot: picture)
         attached.name = name + text.tag
         attached.lifetime = .keepAlways
         add(attached)
         guard let folder = ProcessInfo.processInfo.environment["VERA_SHOTS"] else { return }
         let file = URL(fileURLWithPath: folder).appendingPathComponent("\(name)\(text.tag).png")
-        XCTAssertNoThrow(try picture.pngRepresentation.write(to: file))
+        XCTAssertNoThrow(try png.write(to: file))
     }
 }

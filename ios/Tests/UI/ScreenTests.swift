@@ -12,7 +12,7 @@ final class ScreenTests: FixtureCase {
             waitFor("Continue Watching")
             shot("home")
             app.buttons["Profile and settings"].firstMatch.tap()
-            waitFor("Your Stats")
+            waitFor("Addons")
             shot("profile")
             app.buttons["Done"].firstMatch.tap()
             tab("Discover")

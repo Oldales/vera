@@ -73,6 +73,7 @@ jobs:
           path: |
             ios/build/lab/*/*.png
             ios/build/lab/motion.mp4
+            ios/build/lab/*.log
           if-no-files-found: ignore
           retention-days: 14
 
