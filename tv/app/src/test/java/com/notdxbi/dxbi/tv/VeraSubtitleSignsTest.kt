@@ -129,6 +129,87 @@ class VeraSubtitleSignsTest {
     }
 
     @Test
+    fun aSignThatComesUpFromNothingHasTheLookItGetsTo() {
+        // (pops in, a little too big first; and fades in, then out again)
+        val pop = look("Main", "{\\pos(3,4)\\fscx0\\fscy0\\t(0,200,\\fscx120\\fscy120)\\t(200,300,\\fscx100\\fscy100)}Title")!!
+        assertEquals(24f / 360, pop.size, 1e-6f)
+        assertEquals(1f, pop.stretch, 1e-6f)
+        val fade = look("Main", "{\\pos(3,4)\\alpha&HFF&\\t(0,300,\\alpha&H40&)\\t(900,999,\\alpha&HFF&)\\fs12}Title")!!
+        assertEquals(0xBFFFFFFF.toInt(), fade.color)
+        assertEquals(12f / 360, fade.size, 1e-6f)
+        // one that's half see-through and fades out stays half see-through
+        assertEquals(0x7FFFFFFF, look("Main", "{\\pos(3,4)\\alpha&H80&\\t(500,1000,\\alpha&HFF&)}Sign")!!.color)
+    }
+
+    @Test
+    fun aLineOnlyPartlyHiddenStays() {
+        for (words in listOf("{\\alpha&HFF&}First {\\alpha&H00&}second", "{\\fscx0\\fscy0\\t(0,200,\\fscx100\\fscy100)}Said", "{\\alpha&HFF&}One {\\r}two")) {
+            assertEquals(words, words(inVideo.mark(line("Main", words))))
+        }
+        assertEquals(0xFF0000FF.toInt(), look("Main", "{\\pos(3,4)\\alpha&HFF&}First {\\alpha&H00&\\c&HFF0000&}second")!!.color)
+        // (hidden words, then only a line break)
+        assertEquals("", words(inVideo.mark(line("Main", "{\\alpha&HFF&}note{\\alpha&H00&}\\N"))))
+    }
+
+    private fun spot(words: String): Pair<Float, Float>? {
+        val (cue, look) = VeraSubtitleSigns.read(Cue.Builder().setText(words(inVideo.mark(line("Main", words)))).build())
+        return if (look == null) null else cue.position * 640 to cue.line * 360
+    }
+
+    private fun assertSpot(x: Float, y: Float, words: String) {
+        val (atX, atY) = spot(words)!!
+        assertEquals(words, x, atX, .01f)
+        assertEquals(words, y, atY, .01f)
+    }
+
+    @Test
+    fun aSignIsOnTheFilesSpotAlsoWhenMedia3WouldNotTakeIt() {
+        assertSpot(320f, 138f, "{\\pos(320,138)}Sign")
+        assertSpot(-12.5f, 40f, "{\\pos (-12.5, 40)}Sign")
+        assertSpot(320f, 40f, "{\\an8}{\\fs12\\move(320,2,320,40,0,500)}Sign")
+        assertSpot(320f, 100f, "{\\move(-200,100,320,100)}Sign")
+        // a chart that scrolls out of the picture (19:30 in that episode) is where it starts
+        assertSpot(324f, 16f, "{\\fs12\\3a&H00&\\move(324,16,324,-188)}Kenjaku's Objective (Road Map)")
+        assertSpot(-90f, -9f, "{\\move(-20,-10,-90,-9)}Sign")
+        // (one that isn't closed, as that episode has it at 13:44)
+        assertSpot(322f, 290f, "{\\c&H140A9E&\\move(322,383,322,290\\fs14)\\clip(0,44,640,316)}The Evolution of Mankind Throughout All Japan")
+        for (words in listOf("{\\pos(3)}Said", "{\\pos(a,b)}Said", "{\\pos(NaN,2)}Said", "{\\move(1,2,3)}Said")) {
+            assertEquals(words, words(inVideo.mark(line("Main", words))))
+        }
+    }
+
+    @Test
+    fun wordsThatOnlyLookMarkedAreLeftAlone() {
+        for (text in listOf("\uE7A0", "\uE7A0 a \uE7A1 b", "\uE7A0;;;;;;;;;\uE7A1b", "\uE7A01;1;x;1;1;true;true;true;1;1\uE7A1b", "\uE7A0NaN;1;1;1;1;true;true;true;1;1\uE7A1b")) {
+            val cue = Cue.Builder().setText(text).build()
+            val (read, look) = VeraSubtitleSigns.read(cue)
+            assertEquals(cue, read)
+            assertNull(look)
+        }
+    }
+
+    private val plain = SignLook(.05f, 1f, 0xFF112233.toInt(), 0, 0f, box = false, bold = false, italic = false)
+    private fun copy(layer: Int, look: SignLook, text: String = "Sign", line: Float = .5f) =
+        Cue.Builder().setText(text).setPosition(.5f).setLine(line, Cue.LINE_TYPE_FRACTION).setZIndex(layer).build() to look
+
+    @Test
+    fun copiesOfASignBecomeItsTopOneWithTheOutlineFromUnderIt() {
+        val glow = plain.copy(color = 0xFF445566.toInt(), outline = 0xFFFFFFFF.toInt(), border = .01f)
+        val both = plain.copy(outline = glow.outline, border = glow.border)
+        // whichever the file has first
+        assertEquals(listOf(both), VeraSubtitleSigns.layers(listOf(copy(0, glow), copy(1, plain))).map { it.second })
+        assertEquals(listOf(both), VeraSubtitleSigns.layers(listOf(copy(1, plain), copy(0, glow))).map { it.second })
+        // the top one's own outline wins, and one of only an outline is filled from under it
+        val own = plain.copy(outline = 0xFF000000.toInt(), border = .02f)
+        assertEquals(listOf(own), VeraSubtitleSigns.layers(listOf(copy(0, glow), copy(0, own))).map { it.second })
+        assertEquals(listOf(own.copy(color = glow.color)), VeraSubtitleSigns.layers(listOf(copy(0, glow), copy(0, own.copy(color = 0x00112233)))).map { it.second })
+        // other words or another spot: another sign, the lowest layer first
+        val signs = VeraSubtitleSigns.layers(listOf(copy(2, plain), copy(1, glow, "Other"), copy(0, glow, line = .6f)))
+        assertEquals(listOf(0, 1, 2), signs.map { it.first.zIndex })
+        assertEquals(listOf(glow, glow, plain), signs.map { it.second })
+    }
+
+    @Test
     fun anEmptyLineStaysEmpty() {
         val line = line("Onscreen1", "{\\pos(3,4)} \\N")
         assertEquals(line, inVideo.mark(line))

@@ -128,7 +128,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   of its own at the file's size and colours, and moves dialogue off them (`VeraSubtitlePlace.kt`,
   `SubtitleSignSpec.lean`). Set the dialogue's size through `VeraSubtitleLayer.setTextSize`, never on the
   `SubtitleView`: it has to be measured too. Not followed: rotation, fades, `\clip`, fonts, drawn shapes, and movement
-  (a `\move` sign sits at its end point). Signs near each other can overlap.
+  (a `\move` sign sits at its end point, or at its start when it leaves the picture). Copies of a sign on one spot become
+  one (`VeraSubtitleSigns.layers`). Signs near each other can overlap.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.

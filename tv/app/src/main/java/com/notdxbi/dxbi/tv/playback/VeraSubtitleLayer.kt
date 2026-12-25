@@ -39,11 +39,34 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
 
     private class Place(val words: Set<String>, val y: Int)
 
+    /** The room the dialogue was last placed in. Its padding follows a new size a moment later, with a layout of its own */
+    private var roomNow = emptyList<Int>()
+    /** How far the player's controls had pushed the dialogue up when it was last placed */
+    private var liftNow = 0
+
+    private val replace = Runnable {
+        if (talk.isEmpty()) return@Runnable
+        places = emptyMap()
+        dialogue.setCues(placed())
+    }
+
     init {
-        dialogue.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
-            if (r - l != or - ol || b - t != ob - ot) again()
+        dialogue.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val room = listOf(v.width, v.height, v.paddingTop, v.paddingBottom)
+            if (room != roomNow) {
+                roomNow = room
+                again()
+            }
         }
     }
+
+    /** Before each frame: the controls came or went, and took the dialogue (not the signs) with them */
+    fun follow() {
+        if (lift() != liftNow && (places.isNotEmpty() || signs.any)) again()
+        liftNow = lift()
+    }
+
+    private fun lift() = -dialogue.translationY.roundToInt()
 
     /** Puts the signs' view just under the dialogue's; [subtitlesOnScreen][com.notdxbi.dxbi.tv.PlayerActivity] sizes both */
     fun attach(parent: ViewGroup): View {
@@ -66,19 +89,12 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
     /** Takes the signs out of what shows from now on; what comes back is the dialogue, for the player's own view */
     fun show(group: CueGroup): CueGroup {
         val lines = ArrayList<Cue>(group.cues.size)
-        // (a glow and a shadow come as copies of a sign, on its spot: the last one is on top)
-        val boards = LinkedHashMap<List<Any>, Pair<Cue, SignLook>>()
+        val boards = ArrayList<Pair<Cue, SignLook>>()
         for (marked in group.cues) {
             val (cue, look) = VeraSubtitleSigns.read(marked)
-            if (look == null) {
-                lines += cue
-                continue
-            }
-            val key = listOf(cue.text.toString(), cue.position, cue.line, cue.positionAnchor, cue.lineAnchor)
-            boards.remove(key)
-            boards[key] = cue to look
+            if (look == null) lines += cue else boards += cue to look
         }
-        signs.show(boards.values.sortedBy { it.first.zIndex })
+        signs.show(VeraSubtitleSigns.layers(boards))
         talk = stack.stack(VeraSubtitleClean.cleanCues(lines))
         return CueGroup(placed(), group.presentationTimeUs)
     }
@@ -86,11 +102,9 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
     /** The picture or the text changed size: the same lines, measured again */
     private fun again() {
         signs.invalidate()
-        if (talk.isEmpty()) return
-        places = emptyMap()
-        val now = placed()
-        // (this can come from inside a layout)
-        dialogue.post { if (talk.isNotEmpty()) dialogue.setCues(now) }
+        // (this can come from inside a layout. What shows is read when it runs: it may have changed by then)
+        dialogue.removeCallbacks(replace)
+        dialogue.post(replace)
     }
 
     private fun placed(): List<Cue> {
@@ -120,7 +134,9 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
             else -> return cue
         }
         val key = cue.line to cue.position
-        val edge = dialogue.paddingTop + (inner * cue.line).roundToInt()
+        // (on the picture, where the signs are: the controls push the dialogue's whole view up)
+        val lift = lift()
+        val edge = dialogue.paddingTop + (inner * cue.line).roundToInt() - lift
         val base = if (up) room - edge else edge
         val text = layout(cue.text.toString())
         val width = (0 until text.lineCount).maxOf { text.getLineWidth(it) } + 2 * sidePadding()
@@ -138,7 +154,7 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
         val y = VeraSubtitlePlace.place(prev, base, text.height, (textPx() * GAP).roundToInt(), room, ways)
         after[key] = Place(words, y)
         if (y == base) return cue
-        val moved = ((if (up) room - y else y) - dialogue.paddingTop).toFloat() / inner
+        val moved = ((if (up) room - y else y) + lift - dialogue.paddingTop).toFloat() / inner
         return cue.buildUpon().setLine(moved, Cue.LINE_TYPE_FRACTION).build()
     }
 
@@ -163,6 +179,7 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
         private var boards = emptyList<Board>()
         private var laidOut = 0 to 0
         private val fill = Paint()
+        val any get() = signs.isNotEmpty()
 
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO

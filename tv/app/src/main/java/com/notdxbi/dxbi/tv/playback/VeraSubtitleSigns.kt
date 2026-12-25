@@ -27,12 +27,15 @@ data class SignLook(
  * them before the parser runs and writes them in front of a sign's words, between two characters no subtitle uses. That
  * way they last through everything Media3 does with the text. [read] takes them off again just before drawing.
  *
+ * The spot goes with it, read here: Media3 knows no spot past the picture's left or top edge, and would put such a sign at
+ * the bottom.
+ *
  * Lines nobody is meant to see (no size, or fully see-through) lose their words here: fansubs keep notes in such lines.
  */
 @OptIn(UnstableApi::class)
 class VeraSubtitleSigns private constructor(
-    private val playResY: Float,
-    private val hasPlayRes: Boolean,
+    /** The picture's size as the file counts it; null when it doesn't say, and then its spots mean nothing */
+    private val playRes: Pair<Float, Float>?,
     private val styles: Map<String, Style>,
     private val events: Columns,
 ) {
@@ -46,7 +49,10 @@ class VeraSubtitleSigns private constructor(
         val box: Boolean = false,
         val bold: Boolean = false,
         val italic: Boolean = false,
-    )
+    ) {
+        val seen get() = size > 0f && scaleX > 0f && scaleY > 0f &&
+            (argb(fill) ushr 24 > SEEN || (border > 0f && argb(outline) ushr 24 > SEEN))
+    }
 
     private class Columns(names: List<String>) {
         val count = names.size
@@ -82,57 +88,102 @@ class VeraSubtitleSigns private constructor(
         val words = line.substring(at)
         if (visible(words).isEmpty()) return line
         val look = lookOf(styles[key(style)] ?: styles[key("Default")] ?: Style(), words)
-        return when {
-            look == null -> line.substring(0, at) + words.takeLastWhile { it == '\n' || it == '\r' }
-            hasPlayRes && PLACED.containsMatchIn(words) -> line.substring(0, at) + write(look) + words
-            else -> line
-        }
+            ?: return line.substring(0, at) + words.takeLastWhile { it == '\n' || it == '\r' }
+        val (x, y) = spot(words) ?: return line
+        return line.substring(0, at) + write(look, x, y) + words
     }
 
-    /** The look of a line's first words; null when it can't be seen */
-    private fun lookOf(style: Style, words: String): SignLook? {
-        var s = style
-        // (what a line turns into over time isn't followed, but one that fades in this way does show)
-        val fades = CHANGES.findAll(words).any { ALPHA.containsMatchIn(it.value) }
-        var at = 0
-        while (at < words.length && words[at] == '{') {
-            val end = words.indexOf('}', at)
-            if (end < 0) break
-            for (m in TAGS.findAll(CHANGES.replace(words.substring(at + 1, end), ""))) {
-                val number = m.groupValues[2].toFloatOrNull() ?: 0f
-                val hex = m.groupValues[4].toLongOrNull(16) ?: 0L
-                s = when (m.groupValues[1] + m.groupValues[3]) {
-                    // (+2 and -1 are tenths of what it was)
-                    "fs" -> s.copy(size = if (m.groupValues[2][0].isDigit()) number else s.size * (1 + number / 10))
-                    "fscx" -> s.copy(scaleX = number)
-                    "fscy" -> s.copy(scaleY = number)
-                    "bord" -> s.copy(border = number)
-                    // (\b700 is a weight)
-                    "b" -> s.copy(bold = number == 1f || number >= 600f)
-                    "i" -> s.copy(italic = number == 1f)
-                    "c", "1c" -> s.copy(fill = s.fill and ALPHA_BITS or (hex and COLOR_BITS))
-                    "3c" -> s.copy(outline = s.outline and ALPHA_BITS or (hex and COLOR_BITS))
-                    "1a" -> s.copy(fill = s.fill and COLOR_BITS or (hex and 0xFF shl 24))
-                    "3a" -> s.copy(outline = s.outline and COLOR_BITS or (hex and 0xFF shl 24))
-                    "alpha" -> s.copy(
-                        fill = s.fill and COLOR_BITS or (hex and 0xFF shl 24),
-                        outline = s.outline and COLOR_BITS or (hex and 0xFF shl 24),
-                    )
-                    else -> styles[key(m.groupValues[5])] ?: style // \r
+    /**
+     * Where the file puts a line, in parts of the picture: its first `\pos` or `\move`. The way of a `\move` isn't
+     * followed: such a sign is where it ends, or where it starts when it leaves the picture (a chart scrolling by).
+     */
+    private fun spot(words: String): Pair<Float, Float>? {
+        val (resX, resY) = playRes ?: return null
+        for (tags in OVERRIDES.findAll(words)) {
+            for (m in PLACED.findAll(tags.value)) {
+                val at = m.groupValues[2].split(',').map(::number)
+                fun point(i: Int): Pair<Float, Float>? {
+                    return (at.getOrNull(i) ?: return null) / resX to (at.getOrNull(i + 1) ?: return null) / resY
                 }
+                val start = point(0) ?: continue
+                if (m.groupValues[1] == "pos") return start
+                val end = point(2) ?: continue
+                fun inside(p: Pair<Float, Float>) = p.first in 0f..1f && p.second in 0f..1f
+                return if (!inside(end) && inside(start)) start else end
+            }
+        }
+        return null
+    }
+
+    /** The look of the first words one can see; null when there are none */
+    private fun lookOf(style: Style, words: String): SignLook? {
+        // What the words are now, and what they turn into (`\t`). That isn't followed over time, but words that come up
+        // from nothing (they fade or pop in) have the last look one can see them in.
+        var now = style
+        var then = style
+        var up: Style? = null
+        var at = 0
+        while (at < words.length) {
+            val end = if (words[at] == '{') words.indexOf('}', at) else -1
+            if (end < 0) {
+                val next = words.indexOf('{', at + 1).let { if (it < 0) words.length else it }
+                if (visible(words.substring(at, next)).isNotEmpty()) {
+                    if (now.seen) return look(now)
+                    up?.let { return look(it) }
+                }
+                at = next
+                continue
+            }
+            val tags = words.substring(at + 1, end)
+            var from = 0
+            for (change in CHANGES.findAll(tags) + null) {
+                val own = tags.substring(from, change?.range?.first ?: tags.length)
+                now = with(now, own, style)
+                then = with(then, own, style)
+                up = up?.let { with(it, own, style) }?.takeIf { it.seen }
+                if (change == null) break
+                then = with(then, change.groupValues[1], style)
+                if (then.seen) up = then
+                from = change.range.last + 1
             }
             at = end + 1
         }
-        if (s.size <= 0f || s.scaleX <= 0f || s.scaleY <= 0f) return null
-        if (fades) s = s.copy(fill = s.fill and COLOR_BITS, outline = s.outline and COLOR_BITS)
-        val seen = argb(s.fill) ushr 24 > SEEN || (s.border > 0f && argb(s.outline) ushr 24 > SEEN)
-        if (!seen) return null
+        return null
+    }
+
+    /** [s] with some tags on top; [own]: the line's style, which `\r` goes back to */
+    private fun with(s: Style, tags: String, own: Style): Style = TAGS.findAll(tags).fold(s) { was, m ->
+        val number = number(m.groupValues[2]) ?: 0f
+        val hex = m.groupValues[4].toLongOrNull(16) ?: 0L
+        when (m.groupValues[1] + m.groupValues[3]) {
+            // (+2 and -1 are tenths of what it was)
+            "fs" -> was.copy(size = if (m.groupValues[2][0].isDigit()) number else was.size * (1 + number / 10))
+            "fscx" -> was.copy(scaleX = number)
+            "fscy" -> was.copy(scaleY = number)
+            "bord" -> was.copy(border = number)
+            // (\b700 is a weight)
+            "b" -> was.copy(bold = number == 1f || number >= 600f)
+            "i" -> was.copy(italic = number == 1f)
+            "c", "1c" -> was.copy(fill = was.fill and ALPHA_BITS or (hex and COLOR_BITS))
+            "3c" -> was.copy(outline = was.outline and ALPHA_BITS or (hex and COLOR_BITS))
+            "1a" -> was.copy(fill = was.fill and COLOR_BITS or (hex and 0xFF shl 24))
+            "3a" -> was.copy(outline = was.outline and COLOR_BITS or (hex and 0xFF shl 24))
+            "alpha" -> was.copy(
+                fill = was.fill and COLOR_BITS or (hex and 0xFF shl 24),
+                outline = was.outline and COLOR_BITS or (hex and 0xFF shl 24),
+            )
+            else -> styles[key(m.groupValues[5])] ?: own // \r
+        }
+    }
+
+    private fun look(s: Style): SignLook {
+        val resY = playRes?.second ?: 288f
         return SignLook(
-            size = s.size * s.scaleY / 100f / playResY,
+            size = s.size * s.scaleY / 100f / resY,
             stretch = s.scaleX / s.scaleY,
             color = argb(s.fill),
             outline = argb(s.outline),
-            border = s.border / playResY,
+            border = s.border / resY,
             box = s.box,
             bold = s.bold,
             italic = s.italic,
@@ -147,15 +198,17 @@ class VeraSubtitleSigns private constructor(
         private const val ALPHA_BITS = 0xFF000000L
         private const val SEEN = 2
 
-        private val PLACED = Regex("""\{[^}]*\\(?:pos|move)\s*\([^}]*\}""")
-        private val CHANGES = Regex("""\\t\s*\((?:[^()]|\([^()]*\))*\)?""")
-        private val ALPHA = Regex("""\\(?:alpha|1a)""")
+        private val PLACED = Regex("""\\(pos|move)\s*\(([^()}\\]*)""")
+        private val CHANGES = Regex("""\\t\s*\(((?:[^()]|\([^()]*\))*)\)?""")
+        private val NUMBER = Regex("""[+-]?(?:\d+\.?\d*|\.\d+)""")
         private val TAGS = Regex("""\\(?:(fscx|fscy|fs|bord|b|i)([+-]?\d+(?:\.\d+)?)|(1c|3c|c|alpha|1a|3a)&H([0-9a-fA-F]+)&?|r([^\\]*))""")
         private val OVERRIDES = Regex("""\{[^}]*\}""")
         private val SPACES = Regex("""\\[Nnh]|\s""")
         private val HEADER_LINE = Regex("""^\s*(PlayResX|PlayResY|Format|Style)\s*:(.*)$""", RegexOption.IGNORE_CASE)
 
         private fun visible(words: String) = SPACES.replace(OVERRIDES.replace(words, ""), "")
+        // (Kotlin takes "NaN" and "1f" for numbers)
+        private fun number(s: String?) = s?.trim()?.takeIf(NUMBER::matches)?.toFloatOrNull()?.takeIf(Float::isFinite)
         private fun key(style: String) = style.trim().trimStart('*').lowercase()
 
         /** ASS counts &HAABBGGRR, and its alpha the other way round: 00 is solid */
@@ -187,8 +240,8 @@ class VeraSubtitleSigns private constructor(
                 val m = HEADER_LINE.find(line) ?: continue
                 val value = m.groupValues[2]
                 when (m.groupValues[1].lowercase()) {
-                    "playresx" -> resX = value.trim().toFloatOrNull()
-                    "playresy" -> resY = value.trim().toFloatOrNull()
+                    "playresx" -> resX = number(value)
+                    "playresy" -> resY = number(value)
                     // (the styles' columns come first in the file, then the lines')
                     "format" -> columns(value).let { if ("text" in it) events = it else columns = it }
                     "style" -> {
@@ -198,12 +251,12 @@ class VeraSubtitleSigns private constructor(
                         val d = Style()
                         // (files made of several others name a style twice: the last one counts)
                         styles[key(get("name") ?: continue)] = Style(
-                            size = get("fontsize")?.toFloatOrNull() ?: d.size,
-                            scaleX = get("scalex")?.toFloatOrNull() ?: d.scaleX,
-                            scaleY = get("scaley")?.toFloatOrNull() ?: d.scaleY,
+                            size = number(get("fontsize")) ?: d.size,
+                            scaleX = number(get("scalex")) ?: d.scaleX,
+                            scaleY = number(get("scaley")) ?: d.scaleY,
                             fill = color(get("primarycolour").orEmpty(), d.fill),
                             outline = color(get("outlinecolour").orEmpty(), d.outline),
-                            border = get("outline")?.toFloatOrNull() ?: d.border,
+                            border = number(get("outline")) ?: d.border,
                             box = get("borderstyle") == "3",
                             bold = yes("bold"),
                             italic = yes("italic"),
@@ -211,32 +264,61 @@ class VeraSubtitleSigns private constructor(
                     }
                 }
             }
+            val x = resX ?: 0f
+            val y = resY ?: 0f
             return VeraSubtitleSigns(
-                playResY = resY?.takeIf { it > 0 } ?: 288f,
-                hasPlayRes = (resX ?: 0f) > 0 && (resY ?: 0f) > 0,
+                playRes = if (x > 0 && y > 0) x to y else null,
                 styles = styles,
                 events = Columns(format?.substringAfter(':')?.let(::columns) ?: events.orEmpty()),
             )
         }
 
-        private fun write(l: SignLook) = buildString {
+        private fun write(l: SignLook, x: Float, y: Float) = buildString {
             append(OPEN)
-            append(listOf(l.size, l.stretch, l.color, l.outline, l.border, l.box, l.bold, l.italic).joinToString(";"))
+            append(listOf(l.size, l.stretch, l.color, l.outline, l.border, l.box, l.bold, l.italic, x, y).joinToString(";"))
             append(CLOSE)
         }
 
-        /** [cue] as the file has it, and its look when it's a sign */
+        /** [cue] as the file has it, on the file's spot, and its look when it's a sign */
         fun read(cue: Cue): Pair<Cue, SignLook?> {
             val text = cue.text ?: return cue to null
             if (text.isEmpty() || text[0] != OPEN) return cue to null
             val end = text.indexOf(CLOSE)
             if (end < 0) return cue to null
             val f = text.substring(1, end).split(';')
+            // (a file may have these two characters by itself: then they're its words)
+            if (f.size != 10) return cue to null
+            fun float(i: Int) = f[i].toFloatOrNull()?.takeIf(Float::isFinite)
             val look = SignLook(
-                f[0].toFloat(), f[1].toFloat(), f[2].toInt(), f[3].toInt(), f[4].toFloat(),
+                float(0) ?: return cue to null, float(1) ?: return cue to null,
+                f[2].toIntOrNull() ?: return cue to null, f[3].toIntOrNull() ?: return cue to null,
+                float(4) ?: return cue to null,
                 f[5].toBoolean(), f[6].toBoolean(), f[7].toBoolean(),
             )
-            return cue.buildUpon().setText(text.subSequence(end + 1, text.length)).build() to look
+            val x = float(8) ?: return cue to null
+            val y = float(9) ?: return cue to null
+            return cue.buildUpon().setText(text.subSequence(end + 1, text.length))
+                .setPosition(x).setLine(y, Cue.LINE_TYPE_FRACTION).build() to look
         }
+
+        /**
+         * The signs from the bottom layer up. Files draw one sign as several copies on its spot (an outline or a glow under
+         * the plain words): they become one, the top copy, with the outline or the filling of a copy under it where it has
+         * none itself.
+         */
+        fun layers(signs: List<Pair<Cue, SignLook>>): List<Pair<Cue, SignLook>> {
+            val boards = LinkedHashMap<List<Any?>, Pair<Cue, SignLook>>()
+            for ((cue, look) in signs.sortedBy { it.first.zIndex }) {
+                val spot = listOf(cue.text.toString(), cue.position, cue.line, cue.positionAnchor, cue.lineAnchor)
+                val under = boards.remove(spot)?.second
+                var l = look
+                if (under != null && !l.outlined && under.outlined && !under.box) l = l.copy(outline = under.outline, border = under.border)
+                if (under != null && l.color ushr 24 <= SEEN) l = l.copy(color = under.color)
+                boards[spot] = cue to l
+            }
+            return boards.values.toList()
+        }
+
+        private val SignLook.outlined get() = border > 0f && outline ushr 24 > SEEN
     }
 }

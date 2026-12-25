@@ -1736,6 +1736,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         subLastRect.setEmpty()
         val l = android.view.ViewTreeObserver.OnPreDrawListener {
+            subtitleLayer?.follow()
             // the frame as drawn (scaled about its centre, then moved), within the player
             val cx = frame.left + frame.width / 2f + frame.translationX
             val cy = frame.top + frame.height / 2f + frame.translationY
