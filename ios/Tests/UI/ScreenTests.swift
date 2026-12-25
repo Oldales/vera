@@ -11,7 +11,7 @@ final class ScreenTests: FixtureCase {
             try open("home", text: size)
             waitFor("Continue Watching")
             app.buttons["Profile and settings"].firstMatch.tap()
-            waitFor("Addons")
+            waitFor("Stremio account")
             shot("profile")
             app.buttons["Done"].firstMatch.tap()
             tab("Discover")
