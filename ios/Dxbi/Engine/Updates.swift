@@ -23,6 +23,8 @@ enum Updates {
         return (raw?.isEmpty == false) ? raw! : "Oldales/vera"
     }()
     private static let asset = "Vera-iOS.ipa"
+    /** Vera Beta: SideStore or AltStore offers its updates (ios/source.mjs), and a release isn't one of them */
+    static let isBeta = Bundle.main.object(forInfoDictionaryKey: "VeraBeta") as? String == "YES"
     // Vera: releases are in a private repository, read with a read-only token the app carries
     // (vera-update-token in the app, added when the release is made). It looks at most once a day.
     private static let token: String? = Bundle.main.url(forResource: "vera-update-token", withExtension: nil)
@@ -41,7 +43,7 @@ enum Updates {
         #if DEBUG && targetEnvironment(simulator)
         if VeraFixture.current != nil { return nil }
         #endif
-        guard Date().timeIntervalSince(lastCheck) > recheck, veraDue(), !repo.isEmpty, repo.contains("/") else { return nil }
+        guard !isBeta, Date().timeIntervalSince(lastCheck) > recheck, veraDue(), !repo.isEmpty, repo.contains("/") else { return nil }
         lastCheck = Date()
         var found = await fromApi()
         if found == nil { found = await fromPage() }
