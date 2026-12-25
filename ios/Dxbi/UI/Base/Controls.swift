@@ -23,6 +23,7 @@ struct VeraButtonStyle: ButtonStyle {
 
     private struct Face: View {
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.dynamicTypeSize) private var textSize
         var configuration: ButtonStyleConfiguration
         var kind: Kind
         var wide: Bool
@@ -41,6 +42,9 @@ struct VeraButtonStyle: ButtonStyle {
                 .labelStyle(VeraLabelStyle())
                 .veraFont(.control)
                 .multilineTextAlignment(.center)
+                // (at the largest text sizes a word wider than the button would break in the middle: it shrinks to fit)
+                .lineLimit(textSize.isAccessibilitySize ? 1 : nil)
+                .minimumScaleFactor(textSize.isAccessibilitySize ? 0.5 : 1)
                 .foregroundStyle(words)
                 .padding(.horizontal, VeraSpace.xl)
                 .padding(.vertical, VeraSpace.sm)

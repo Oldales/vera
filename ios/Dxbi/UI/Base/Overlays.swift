@@ -64,11 +64,14 @@ struct Toast: Identifiable {
 }
 
 private struct ToastBar: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var toast: Toast
     var close: () -> Void
 
     var body: some View {
-        HStack(spacing: VeraSpace.md) {
+        // (at the largest text sizes Undo goes under the words, which would break in the middle beside it)
+        let row = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: VeraSpace.md))
+        row {
             Text(toast.text).veraFont(.small).foregroundStyle(Dx.text).frame(maxWidth: .infinity, alignment: .leading)
             if let undo = toast.undo {
                 Button {
@@ -76,7 +79,7 @@ private struct ToastBar: View {
                     close()
                     undo()
                 } label: {
-                    Text("Undo").veraFont(.control).foregroundStyle(Dx.ivory).frame(minHeight: VeraSize.touch).padding(.horizontal, VeraSpace.sm).contentShape(.rect)
+                    Text("Undo").veraFont(.control).foregroundStyle(Dx.ivory).frame(minHeight: VeraSize.touch).padding(.horizontal, textSize.isAccessibilitySize ? 0 : VeraSpace.sm).contentShape(.rect)
                 }
                 .buttonStyle(VeraPressStyle())
             }
