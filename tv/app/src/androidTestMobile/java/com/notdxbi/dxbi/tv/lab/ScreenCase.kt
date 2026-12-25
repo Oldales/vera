@@ -12,6 +12,8 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntro
+import java.io.File
 import java.util.regex.Pattern
 import org.junit.Before
 import org.junit.Rule
@@ -37,10 +39,14 @@ abstract class ScreenCase {
         // Android's own words that would cover the app: how to leave the full screen, and an app that's slow to answer
         device.executeShellCommand("settings put secure immersive_mode_confirmations confirmed")
         device.executeShellCommand("settings put global hide_error_dialogs 1")
-        // (the same status bar on every picture)
         device.executeShellCommand("settings put global sysui_demo_allowed 1")
-        for (said in listOf("enter", "clock -e hhmm 0900", "notifications -e visible false", "battery -e level 100 -e plugged false", "network -e wifi show -e level 4 -e fully true -e mobile hide")) {
-            device.executeShellCommand("am broadcast -a com.android.systemui.demo -e command $said")
+        statusBar("notifications -e visible false", "battery -e level 100 -e plugged false")
+    }
+
+    /** The same status bar on every picture. Said again before each one: a slow phone forgets it, or wasn't ready to hear it */
+    private fun statusBar(vararg more: String) {
+        for (said in listOf("enter", "clock -e hhmm 0900", "network -e wifi show -e level 4 -e fully true -e mobile hide") + more) {
+            device.executeShellCommand("cmd activity broadcast -a com.android.systemui.demo -e command $said")
         }
     }
 
@@ -51,6 +57,25 @@ abstract class ScreenCase {
         app.startActivity(
             Intent.makeMainActivity(ComponentName(app.packageName, "com.notdxbi.dxbi.tv.MainActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
+        // (Lumi's launch plays over a screen that already has its words: nothing is tapped or kept until it's over)
+        until(30_000) { VeraLaunchIntro.holdsPicker }
+        until(WAIT) { !VeraLaunchIntro.holdsPicker }
+        SystemClock.sleep(1_500)
+    }
+
+    /** Whether [so] came true in time */
+    protected fun until(within: Long = WAIT, so: () -> Boolean): Boolean {
+        val end = SystemClock.uptimeMillis() + within
+        while (!so()) {
+            if (SystemClock.uptimeMillis() > end) return false
+            SystemClock.sleep(50)
+        }
+        return true
+    }
+
+    /** The keyboard comes a moment after its field */
+    protected fun keyboard() {
+        if (!until(20_000) { "mInputShown=true" in device.executeShellCommand("dumpsys input_method") }) throw AssertionError("the keyboard never came")
     }
 
     /** What says exactly [text], or else has it in what it says */
@@ -147,7 +172,8 @@ abstract class ScreenCase {
         keep(name)
     }
 
-    private fun settled(): Bitmap? {
+    protected fun settled(): Bitmap? {
+        statusBar()
         val end = SystemClock.uptimeMillis() + 4_000
         var before: Bitmap? = null
         while (true) {
@@ -188,6 +214,16 @@ abstract class ScreenCase {
     /** The screen as it is this moment */
     protected fun keep(name: String) {
         device.executeShellCommand("screencap -p $FOLDER/$name.png")
+    }
+
+    /** Only its top left corner, [wide] by [tall] */
+    protected fun keepCorner(name: String, wide: Int, tall: Int) {
+        val all = instrumentation.uiAutomation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
+        val part = Bitmap.createBitmap(all, 0, 0, minOf(wide, all.width), minOf(tall, all.height))
+        // (only the shell may write in [FOLDER])
+        val file = File(app.externalCacheDir, "$name.png")
+        file.outputStream().use { part.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        device.executeShellCommand("cp ${file.path} $FOLDER/$name.png")
     }
 
     companion object {

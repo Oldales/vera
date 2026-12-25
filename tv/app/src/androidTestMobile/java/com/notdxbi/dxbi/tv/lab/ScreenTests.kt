@@ -334,6 +334,7 @@ class ScreenTests : ScreenCase() {
         scrollTo("Use a code")
         tap("Use a code")
         gone("Make a code")
+        keyboard()
         shot("share-enter")
         type("K7P4QX")
         tap("Continue")
@@ -407,7 +408,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun starting() {
         open("android-starting")
-        SystemClock.sleep(8_000)
+        waitFor("Watch your downloads")
         shot("starting")
     }
 
@@ -532,10 +533,15 @@ class ScreenTests : ScreenCase() {
     @Test
     fun cast() {
         LabFrames.pkg = app.packageName
-        for (frame in LabFrames.all().map { it.id }.filter { it != "app" && !it.startsWith("motion") }) {
-            app.startActivity(Intent().setComponent(ComponentName(app.packageName, "com.notdxbi.dxbi.tv.castlab.CastLabActivity")).putExtra("frame", frame).putExtra("notch", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        for (frame in LabFrames.all().filter { it.id != "app" && !it.id.startsWith("motion") }) {
+            app.startActivity(Intent().setComponent(ComponentName(app.packageName, "com.notdxbi.dxbi.tv.castlab.CastLabActivity")).putExtra("frame", frame.id).putExtra("notch", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            // (the first one starts the app)
+            if (!until { runCatching { words().isNotEmpty() }.getOrDefault(false) }) throw AssertionError("cast screen ${frame.id} stayed empty")
             SystemClock.sleep(900)
-            shot("cast-$frame")
+            // (a frame has the size it was drawn for, and pink beside it: CastLabActivity.Lab)
+            val shown = settled() ?: throw AssertionError("no picture of cast screen ${frame.id}")
+            val scale = minOf(shown.width / frame.wide.toFloat(), shown.height / frame.tall.toFloat())
+            keepCorner("cast-${frame.id}", (frame.wide * scale).toInt(), (frame.tall * scale).toInt())
         }
     }
 

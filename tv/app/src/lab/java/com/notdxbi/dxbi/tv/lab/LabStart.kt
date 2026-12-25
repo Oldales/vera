@@ -10,7 +10,8 @@ class LabStart : ContentProvider() {
     override fun onCreate(): Boolean {
         val assets = context!!.applicationContext.assets
         // (a TMDB key, as most people have: without one a title's page has no faces and nothing like it)
-        context!!.getSharedPreferences("plugin-settings", 0).edit().putString("dxbi", """{"tmdbKey":"made-up"}""").apply()
+        // (an hour: Home's billboard stays on its first title, for a tap on it and for the same picture every time)
+        context!!.getSharedPreferences("plugin-settings", 0).edit().putString("dxbi", """{"tmdbKey":"made-up","billboardInterval":"3600"}""").apply()
         VeraLab.page = LabPage { Lab.data(assets) }::ask
         VeraLab.web = LabWeb({ name -> assets.open(name).use { it.readBytes() } }) { Lab.data(assets) }
         return true
