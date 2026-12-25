@@ -158,6 +158,8 @@ export default {
         // over as if this device had seen it. (Older clients would merge it with the copy that is gone.)
         if (reset && partial) for (const e of entries) if (e.b) e.b = 0;
       }
+      let changed = null;
+      let echoSettings = false, written = new Map(), behind = new Set(), refused = [];
       // What this device doesn't have yet. landed: its own writes, already in the table when this is read.
       const changedSince = (landed = []) => {
         const again = [...behind].slice(0, 60);
@@ -168,8 +170,6 @@ export default {
           (landed.length ? " AND NOT EXISTS (SELECT 1 FROM json_each(?) w WHERE w.value ->> 0 = k AND w.value ->> 1 = t)" : ""))
           .bind(account, Math.max(0, since - 60000), ...again, ...(landed.length ? [JSON.stringify(landed)] : []));
       };
-      let changed = null;
-      let echoSettings = false, written = new Map(), behind = new Set(), refused = [];
       for (let attempt = 0; entries.length; attempt++) {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
         const stored = attempt === 0
@@ -259,7 +259,7 @@ export default {
         }
         break;
       }
-      changed ??= (await batchWithActivity(env.DB, [changedSince()], account, now))[0].results || [];
+      changed ??= (await batchWithActivity(env.DB, [changedSince()], account, now, true))[0].results || [];
       const out = changed.filter(r => written.get(r.k) !== r.t);
       if (!v2 && out.some(r => r.k === "settings" && hasEncryptedKeys(JSON.parse(r.v))))
         return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });

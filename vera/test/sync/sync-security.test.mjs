@@ -141,6 +141,13 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     await env.DB.prepare("CREATE TRIGGER full BEFORE INSERT ON account_activity BEGIN SELECT RAISE(ABORT, 'daily write limit'); END").run();
     assert.deepEqual((await send()).body.entries, [mine]);
   }));
+  test("an upload that fails on its way to D1 isn't sent there twice", () => fixture(async ({ env, send }) => {
+    const db = env.DB;
+    let batches = 0;
+    const DB = { ...db, batch: async () => { batches++; throw new Error("D1_ERROR: Network connection lost."); } };
+    assert.equal((await send([entry("viewers", { list: [] })], "parent", { DB })).status, 503);
+    assert.equal(batches, 1);
+  }));
   test("settings sent again in another key order change nothing", () => fixture(async ({ env, send }) => {
     const v = { tmdbKey: { v: "a", at: 1 }, mdblistKey: { v: "b", at: 2 } };
     assert.equal((await send([entry("settings", v, Date.now() - 10)])).status, 200);

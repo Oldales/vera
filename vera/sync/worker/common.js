@@ -46,13 +46,14 @@ const activityStatement = (db, account, now) => db.prepare(
 async function touchAccountActivity(db, account, now) {
   try { await activityStatement(db, account, now).run(); } catch { /* account_activity migration may not be applied yet */ }
 }
-/** Runs the statements and notes the account as active, in one call to D1: each call costs the Worker processing time. */
-async function batchWithActivity(db, statements, account, now) {
+/** Runs the statements and notes the account as active, in one call to D1: each call costs the Worker processing time.
+ *  readOnly: the statements change nothing, so they may run again on their own whatever went wrong. */
+async function batchWithActivity(db, statements, account, now, readOnly = false) {
   try { return await db.batch([...statements, activityStatement(db, account, now)]); }
   catch (error) {
-    if (String(error?.message).includes("VERA_SYNC_")) throw error; // (refused by a quota or encryption trigger)
-    // A failed batch wrote nothing. The note alone may be what failed (its migration isn't applied yet, or D1's writes for
-    // the day are used up), and a device can still read then. If it was something else, this fails the same way.
+    // The note may be what failed: its migration isn't applied yet, or D1's writes for the day are used up. A device can
+    // still read then. Writes go again only when it is sure that none went in.
+    if (!readOnly && !String(error?.message).includes("no such table: account_activity")) throw error;
     return db.batch(statements);
   }
 }

@@ -452,7 +452,7 @@ async function share(request, env, account, email) {
           "p.rev AS pending_rev, p.v AS pending_v, p.viewer, g.since AS key_grant FROM share_links l " +
           "LEFT JOIN share_offers o ON o.owner = l.owner LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member " +
           "LEFT JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
-          "WHERE l.member = ? ORDER BY l.stopped IS NULL, l.since, l.owner").bind(account)], account, now))[pulled.length].results || [];
+          "WHERE l.member = ? ORDER BY l.stopped IS NULL, l.since, l.owner").bind(account)], account, now, !!body.summary))[pulled.length].results || [];
         const out = await Promise.all(list.map(async l => {
           const stopped = !!l.stopped || !l.v;
           const added = addonList(l.added);
