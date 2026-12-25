@@ -887,7 +887,7 @@ class PlayerActivity : AppCompatActivity() {
                 if (isPlaying && !veraRendered && exo.videoFormat == null && exo.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO } && stream.optBoolean("veraLogRetry")) onRenderedFirstFrame()
                 if (!BuildConfig.PHONE_UI && PlaybackBus.player === this@PlayerActivity) PlaybackBus.playing(isPlaying)
                 extras?.changed()
-                if (isPlaying) subtitleLayer?.resume()
+                if (isPlaying) subtitleLayer?.moved()
             }
         })
         if (PlaybackBus.takeQueuedClose(veraPlaybackId)) {
@@ -1142,6 +1142,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun shiftSubtitles(byMs: Long): Long {
         if (byMs != 0L) {
             subtitleDelayMs += byMs
+            subtitleLayer?.moved()
             // lines already passed only come back from a seek; once, after the last press
             handler.removeCallbacks(refreshSubtitles)
             handler.postDelayed(refreshSubtitles, 600)

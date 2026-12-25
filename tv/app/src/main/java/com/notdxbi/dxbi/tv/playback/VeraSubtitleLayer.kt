@@ -76,8 +76,8 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
         liftNow = lift()
     }
 
-    /** The video goes on after a stop: signs on their way go on with it */
-    fun resume() = signs.invalidate()
+    /** The video goes on after a stop, or the subtitles' time shifted: signs on their way are somewhere else */
+    fun moved() = signs.invalidate()
 
     private fun lift() = -dialogue.translationY.roundToInt()
 
@@ -238,7 +238,7 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
             val words = SpannableString(cue.text.toString())
             for (part in look.hidden) words.setSpan(ForegroundColorSpan(Color.TRANSPARENT), part.first, part.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             val align = cue.textAlignment ?: Layout.Alignment.ALIGN_CENTER
-            val wide = ceil(Layout.getDesiredWidth(words, paint)).toInt().coerceIn(1, width)
+            val wide = ceil(Layout.getDesiredWidth(words, paint)).toInt().coerceIn(1, if (look.wraps) width else Int.MAX_VALUE)
             var text = layout(words, paint, wide, align, false)
             // (words that had to wrap leave room at the sides)
             val needed = ceil((0 until text.lineCount).maxOf { text.getLineWidth(it) }).toInt().coerceIn(1, wide)

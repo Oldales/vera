@@ -245,7 +245,7 @@ class VeraSubtitleSignsTest {
         for (words in listOf("Said", "{\\pos(1,2)}Sign", "")) assertNull(VeraSubtitleSigns.timed(words(inVideo.mark(line("Main", words))), 5000))
         val once = VeraSubtitleSigns.timed(words(inVideo.mark(line("Main", "{\\move(1,2,3,4)}Sign"))), 5000)!!
         assertNull(VeraSubtitleSigns.timed(once, 5000))
-        for (text in listOf("\uE7A0", "\uE7A0;+\uE7A1a", "\uE7A01;1;1;1;1;true;true;true;1;1;1;1;a;b;+\uE7A1c")) assertNull(VeraSubtitleSigns.timed(text, 1))
+        for (text in listOf("\uE7A0", "\uE7A0;+\uE7A1a", "\uE7A01;1;1;1;1;true;true;true;1;1;true;2;1;1;a;b;+\uE7A1c")) assertNull(VeraSubtitleSigns.timed(text, 1))
     }
 
     @Test
@@ -267,6 +267,53 @@ class VeraSubtitleSignsTest {
     }
 
     @Test
+    fun aTickerRunsOnPastTheEdge() {
+        assertTrue(look("Main", "{\\move(640,340,-900,340)}Ticker")!!.wraps)
+        assertFalse(look("Main", "{\\q2\\move(640,340,-900,340)}Ticker")!!.wraps)
+        // the last one counts, and one that says nothing means the file's own
+        assertTrue(look("Main", "{\\q2\\pos(1,2)}Tick{\\q0}er")!!.wraps)
+        assertTrue(look("Main", "{\\q2\\pos(1,2)\\q}Ticker")!!.wraps)
+        val file = VeraSubtitleSigns.of(header.replace("PlayResX", "WrapStyle: 2\nPlayResX"), columns)
+        fun wraps(words: String) = VeraSubtitleSigns.read(Cue.Builder().setText(words(file.mark(line("Main", words)))).build()).second!!.wraps
+        assertEquals(listOf(false, true, false), listOf("{\\pos(1,2)}a", "{\\q1\\pos(1,2)}a", "{\\q1\\pos(1,2)\\q}a").map(::wraps))
+    }
+
+    @Test
+    fun aSignOfAStyleMedia3DoesNotKnowIsAtItsStylesSide() {
+        fun cue(signs: VeraSubtitleSigns, build: Cue.Builder.() -> Unit = {}) =
+            VeraSubtitleSigns.read(Cue.Builder().setText(words(signs.mark(line("*Main", "{\\pos(3,4)}Sign")))).apply(build).build()).first
+        fun sides(cue: Cue) = cue.positionAnchor to cue.lineAnchor
+        assertEquals(Cue.ANCHOR_TYPE_MIDDLE to Cue.ANCHOR_TYPE_END, sides(cue(inVideo)))
+        // what Media3 does know stays
+        assertEquals(
+            Cue.ANCHOR_TYPE_END to Cue.ANCHOR_TYPE_START,
+            sides(cue(inVideo) { setPositionAnchor(Cue.ANCHOR_TYPE_END).setLineAnchor(Cue.ANCHOR_TYPE_START) }),
+        )
+        fun file(align: Int, section: String) = VeraSubtitleSigns.of(header.replace("0,0,1,2,1,2,10,10,18,1", "0,0,1,2,1,$align,10,10,18,1").replace("[V4+ Styles]", section), columns)
+        assertEquals(Cue.ANCHOR_TYPE_START to Cue.ANCHOR_TYPE_START, sides(cue(file(7, "[V4+ Styles]"))))
+        assertEquals(Cue.ANCHOR_TYPE_END to Cue.ANCHOR_TYPE_MIDDLE, sides(cue(file(6, "[V4+ Styles]"))))
+        // (the older files count another way)
+        assertEquals(Cue.ANCHOR_TYPE_MIDDLE to Cue.ANCHOR_TYPE_START, sides(cue(file(6, "[V4 Styles]"))))
+        assertEquals(Cue.ANCHOR_TYPE_START to Cue.ANCHOR_TYPE_MIDDLE, sides(cue(file(9, "[V4 Styles]"))))
+    }
+
+    @Test
+    fun aColourWithoutDigitsIsNoneAndNotTheStyles() {
+        assertEquals(0xFF000000.toInt(), look("Main", "{\\pos(3,4)\\c&H&}Sign")!!.color)
+        assertEquals(0xFFFFFFFF.toInt(), look("Onscreen1", "{\\pos(3,4)\\3a&H&}Sign")!!.outline)
+        assertEquals(0x9FFFFFFF.toInt(), look("Onscreen1", "{\\pos(3,4)\\3a&HFF&\\3a}Sign")!!.outline)
+    }
+
+    @Test
+    fun wordsOfOnlyAShadowShow() {
+        val shadow = look("Main", "{\\pos(320,60)\\bord2\\1a&HFF&\\3a&HFF&\\shad3\\4c&H0000FF&}Text")!!
+        assertEquals(0xFFFF0000.toInt(), shadow.color)
+        for (words in listOf("\\shad0", "\\bord0", "\\4a&HFF&", "\\alpha&HFF&")) {
+            assertEquals("", words(inVideo.mark(line("Main", "{\\pos(320,60)\\bord2\\shad3\\1a&HFF&\\3a&HFF&$words}Text"))))
+        }
+    }
+
+    @Test
     fun twoHalvesOfASignAreNotCopies() {
         val left = plain.copy(hidden = listOf(2..3))
         val right = plain.copy(hidden = listOf(0..1))
@@ -278,7 +325,7 @@ class VeraSubtitleSignsTest {
 
     @Test
     fun wordsThatOnlyLookMarkedAreLeftAlone() {
-        for (text in listOf("\uE7A0", "\uE7A0 a \uE7A1 b", "\uE7A0;;;;;;;;;\uE7A1b", "\uE7A01;1;x;1;1;true;true;true;1;1\uE7A1b", "\uE7A0NaN;1;1;1;1;true;true;true;1;1\uE7A1b")) {
+        for (text in listOf("\uE7A0", "\uE7A0 a \uE7A1 b", "\uE7A0;;;;;;;;;;;\uE7A1b", "\uE7A01;1;x;1;1;true;true;true;1;1;true;2\uE7A1b", "\uE7A0NaN;1;1;1;1;true;true;true;1;1;true;2\uE7A1b", "\uE7A01;1;1;1;1;true;true;true;1;1;true;0\uE7A1b")) {
             val cue = Cue.Builder().setText(text).build()
             val (read, look) = VeraSubtitleSigns.read(cue)
             assertEquals(cue, read)
