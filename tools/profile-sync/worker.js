@@ -914,8 +914,15 @@ const utf8 = new TextEncoder();
 const bytes = value => utf8.encode(value).byteLength;
 const object = v => v !== null && typeof v === "object" && !Array.isArray(v);
 const own = (v, k) => Object.prototype.hasOwnProperty.call(v, k);
-const canonical = (_, v) => object(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v;
-const same = (a, b) => JSON.stringify(a, canonical) === JSON.stringify(b, canonical);
+const defined = v => Object.keys(v).filter(k => v[k] !== undefined);
+// The same JSON, whatever the order of the keys (a key that is undefined isn't in the JSON).
+function same(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => same(v, b[i]));
+  if (!object(a) || !object(b)) return false;
+  const keys = defined(a);
+  return keys.length === defined(b).length && keys.every(k => own(b, k) && same(a[k], b[k]));
+}
 const encrypted = v => object(v) && v.enc === 1;
 const hasEncryptedKeys = settings => API_KEYS.some(k => encrypted(settings?.[k]?.v));
 const hasPlaintextKeys = settings => object(settings) && API_KEYS.some(k => own(settings, k) && !encrypted(settings[k]?.v));
@@ -927,14 +934,24 @@ const envBool = (value, fallback) => {
 };
 const IDLE_ACCOUNT_DAYS_DEFAULT = 120;
 const IDLE_SEEN_THROTTLE = 86400000;
+const activityStatement = (db, account, now) => db.prepare(
+  "INSERT INTO account_activity(account, last_seen) VALUES (?, ?) " +
+  "ON CONFLICT(account) DO UPDATE SET last_seen = excluded.last_seen " +
+  "WHERE excluded.last_seen - account_activity.last_seen >= ?",
+).bind(account, now, IDLE_SEEN_THROTTLE);
 async function touchAccountActivity(db, account, now) {
-  try {
-    await db.prepare(
-      "INSERT INTO account_activity(account, last_seen) VALUES (?, ?) " +
-      "ON CONFLICT(account) DO UPDATE SET last_seen = excluded.last_seen " +
-      "WHERE excluded.last_seen - account_activity.last_seen >= ?",
-    ).bind(account, now, IDLE_SEEN_THROTTLE).run();
-  } catch { /* account_activity migration may not be applied yet */ }
+  try { await activityStatement(db, account, now).run(); } catch { /* account_activity migration may not be applied yet */ }
+}
+/** Runs the statements and notes the account as active, in one call to D1: each call costs the Worker processing time.
+ *  readOnly: the statements change nothing, so they may run again on their own whatever went wrong. */
+async function batchWithActivity(db, statements, account, now, readOnly = false) {
+  try { return await db.batch([...statements, activityStatement(db, account, now)]); }
+  catch (error) {
+    // The note may be what failed: its migration isn't applied yet, or D1's writes for the day are used up. A device can
+    // still read then. Writes go again only when it is sure that none went in.
+    if (!readOnly && !String(error?.message).includes("no such table: account_activity")) throw error;
+    return db.batch(statements);
+  }
 }
 
 async function sha256(text) {
@@ -1049,7 +1066,7 @@ function headers(request, status = 200) {
     "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
     "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
-    ...(new URL(request.url).protocol === "https:" ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
+    ...(request.url.startsWith("https:") ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
     "Access-Control-Allow-Origin": allowOrigin, "Vary": "Origin",
     "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "X-Vera-Sync": "2", "Access-Control-Expose-Headers": "Retry-After, X-Vera-Sync", "Access-Control-Max-Age": "86400",
@@ -1057,7 +1074,8 @@ function headers(request, status = 200) {
   };
 }
 
-const reply = (req, status, body) => new Response(JSON.stringify(body), { status, headers: headers(req, status) });
+const replyText = (req, status, text) => new Response(text, { status, headers: headers(req, status) });
+const reply = (req, status, body) => replyText(req, status, JSON.stringify(body));
 
 async function bodyOf(request, max = MAX_BODY) {
   if (Number(request.headers.get("Content-Length")) > max) return { status: 413 };
@@ -1278,7 +1296,7 @@ async function share(request, env, account, email) {
     return reply(request, 400, { error: "Choose whether to share API keys." });
   }
   const db = env.DB, now = Date.now(), hour = Math.floor(now / 3600000);
-  await touchAccountActivity(db, account, now);
+  if (body.op !== "pull") await touchAccountActivity(db, account, now); // (pull: with its own statements)
   const allowShareCredentials = envBool(env?.ALLOW_SHARE_CREDENTIALS, true);
   const credentialsDisabled = () => reply(request, 403, { error: "Sharing API keys is disabled on this sync server. Addon-only setup sharing is still available.", reason: "shareCredentialsDisabled" });
   const rows = async (sql, ...args) => (await db.prepare(sql).bind(...args).all()).results || [];
@@ -1561,12 +1579,12 @@ async function share(request, env, account, email) {
         return reply(request, 200, { owner, name: c.name, rev, since: accepted.since, hasKeys, offer: { ...shareSetup(offer), keys: null } });
       }
       case "pull": {
-        if (!body.summary) await db.prepare("UPDATE share_links SET pulled = ? WHERE member = ? AND stopped IS NULL").bind(now, account).run();
-        const list = await rows("SELECT l.owner, l.keep, l.allow_keep, l.allow_home, l.allow_settings, l.stopped, l.since, l.pulled_rev, l.added, o.name, o.rev, o.v, " +
+        const pulled = body.summary ? [] : [db.prepare("UPDATE share_links SET pulled = ? WHERE member = ? AND stopped IS NULL").bind(now, account)];
+        const list = (await batchWithActivity(db, [...pulled, db.prepare("SELECT l.owner, l.keep, l.allow_keep, l.allow_home, l.allow_settings, l.stopped, l.since, l.pulled_rev, l.added, o.name, o.rev, o.v, " +
           "p.rev AS pending_rev, p.v AS pending_v, p.viewer, g.since AS key_grant FROM share_links l " +
           "LEFT JOIN share_offers o ON o.owner = l.owner LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member " +
           "LEFT JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
-          "WHERE l.member = ? ORDER BY l.stopped IS NULL, l.since, l.owner", account);
+          "WHERE l.member = ? ORDER BY l.stopped IS NULL, l.since, l.owner").bind(account)], account, now, !!body.summary))[pulled.length].results || [];
         const out = await Promise.all(list.map(async l => {
           const stopped = !!l.stopped || !l.v;
           const added = addonList(l.added);
@@ -2677,22 +2695,21 @@ async function eraseRows(db, account, now) {
 /* VERA:SUBMODULE vera/sync/worker/index.js */
 export default {
   async scheduled(event, env) {
-    const cutoff = event.scheduledTime - LOG_AGE;
-    await env.DB.batch([
+    const cutoff = event.scheduledTime - LOG_AGE, now = event.scheduledTime;
+    const [, , , , oldCopies] = await env.DB.batch([
       env.DB.prepare("DELETE FROM logs WHERE at < ?").bind(cutoff),
       env.DB.prepare("DELETE FROM log_receipts WHERE received < ?").bind(cutoff),
       env.DB.prepare("DELETE FROM log_report_receipts WHERE received < ?").bind(event.scheduledTime - VERA_LOG_REPORT_RETRY - 86400000),
       env.DB.prepare("DELETE FROM log_spend WHERE day < ?").bind(Math.floor(event.scheduledTime / 86400000) - 2),
-    ]);
-    const now = event.scheduledTime;
-    // Preserve fingerprints before removing legacy copies or the last record of a stopped share that actually had key grants.
-    const oldCopies = await env.DB.prepare("SELECT p.owner, p.member, p.v FROM share_copy p " +
+      // Preserve fingerprints before removing legacy copies or the last record of a stopped share that actually had key grants.
+      env.DB.prepare("SELECT p.owner, p.member, p.v FROM share_copy p " +
       "JOIN share_key_grants g ON g.owner = p.owner AND g.member = p.member " +
       "WHERE json_type(p.v, '$.keys') = 'object' " +
       "UNION ALL SELECT l.owner, l.member, o.v FROM share_links l JOIN share_offers o ON o.owner = l.owner " +
       "JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
       "WHERE l.stopped IS NOT NULL AND ((l.stopped < ? AND (l.added IS NULL OR l.added = '[]')) OR l.stopped < ?) AND json_type(o.v, '$.keys') = 'object'")
-      .bind(now - SHARE_STOPPED_KEPT, now - SHARE_STOPPED_ADDED_KEPT).all();
+      .bind(now - SHARE_STOPPED_KEPT, now - SHARE_STOPPED_ADDED_KEPT),
+    ]);
     for (const copy of oldCopies.results) await shareRememberCopy(env.DB, copy.member, copy.v, now, copy.owner || "");
     const unusedOffer = "NOT EXISTS (SELECT 1 FROM share_links l WHERE l.owner = share_offers.owner AND l.stopped IS NULL) " +
       "AND NOT EXISTS (SELECT 1 FROM share_codes c WHERE c.owner = share_offers.owner AND c.used_by IS NULL AND c.expires > ?) AND at < ?";
@@ -2836,7 +2853,18 @@ export default {
         // over as if this device had seen it. (Older clients would merge it with the copy that is gone.)
         if (reset && partial) for (const e of entries) if (e.b) e.b = 0;
       }
+      let changed = null;
       let echoSettings = false, written = new Map(), behind = new Set(), refused = [];
+      // What this device doesn't have yet. landed: its own writes, already in the table when this is read.
+      const changedSince = (landed = []) => {
+        const again = [...behind].slice(0, 60);
+        const window = echoSettings || again.length
+          ? "(s > ?" + (echoSettings ? " OR k = 'settings'" : "") + (again.length ? " OR k IN (" + again.map(() => "?").join(",") + ")" : "") + ")"
+          : "s > ?";
+        return env.DB.prepare("SELECT k,t,v FROM entries WHERE account = ? AND " + window +
+          (landed.length ? " AND NOT EXISTS (SELECT 1 FROM json_each(?) w WHERE w.value ->> 0 = k AND w.value ->> 1 = t)" : ""))
+          .bind(account, Math.max(0, since - 60000), ...again, ...(landed.length ? [JSON.stringify(landed)] : []));
+      };
       for (let attempt = 0; entries.length; attempt++) {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
         const stored = attempt === 0
@@ -2913,8 +2941,12 @@ export default {
           // Quota triggers run per row: free up space before growing the account.
           writes.sort((a, b) => a.delta - b.delta);
           const settingsIndex = writes.findIndex(e => e.k === "settings");
-          const result = await env.DB.batch(writes.map(e => e.statement));
+          // Writes and answer in one call to D1. The answer leaves out what was just written; if a write lost to another
+          // device after all, it is read again below. Proved in SyncEndpointSpec.lean (one_call_same_answer).
+          const landed = writes.filter(e => e.k !== "settings" || written.has(e.k)).map(e => [e.k, e.t]);
+          const result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), changedSince(landed)], account, now);
           if (settingsIndex >= 0 && Number(result[settingsIndex]?.meta?.changes) !== 1) continue;
+          if (writes.every((_, index) => Number(result[index]?.meta?.changes) === 1)) changed = result[writes.length].results || [];
           for (const [index, e] of writes.entries()) {
             if (e.k !== "settings" && Number(result[index]?.meta?.changes) === 1) written.set(e.k, e.t);
             else if (e.k !== "settings" && (e.b !== undefined || REQUIRE_BASE.test(e.k))) behind.add(e.k);
@@ -2922,16 +2954,14 @@ export default {
         }
         break;
       }
-      const again = [...behind].slice(0, 60);
-      const window = echoSettings || again.length
-        ? "(s > ?" + (echoSettings ? " OR k = 'settings'" : "") + (again.length ? " OR k IN (" + again.map(() => "?").join(",") + ")" : "") + ")"
-        : "s > ?";
-      const changed = (await env.DB.prepare("SELECT k,t,v FROM entries WHERE account = ? AND " + window).bind(account, Math.max(0, since - 60000), ...again).all()).results || [];
-      const out = changed.filter(r => written.get(r.k) !== r.t).map(r => ({ k: r.k, t: r.t, v: JSON.parse(r.v) }));
-      if (!v2 && out.some(e => e.k === "settings" && hasEncryptedKeys(e.v)))
+      changed ??= (await batchWithActivity(env.DB, [changedSince()], account, now, true))[0].results || [];
+      const out = changed.filter(r => written.get(r.k) !== r.t);
+      if (!v2 && out.some(r => r.k === "settings" && hasEncryptedKeys(JSON.parse(r.v))))
         return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
-      await touchAccountActivity(env.DB, account, now);
-      return reply(request, 200, { now, entries: out, ...(refused.length ? { refused } : {}), ...(reset ? { reset } : {}) });
+      // v is stored as JSON: it goes out as it is.
+      return replyText(request, 200, `{"now":${now},"entries":[` +
+        out.map(r => `{"k":${JSON.stringify(r.k)},"t":${r.t},"v":${r.v}}`).join(",") + "]" +
+        (refused.length ? `,"refused":${JSON.stringify(refused)}` : "") + (reset ? ',"reset":true' : "") + "}");
     } catch (error) {
       if (String(error?.message).includes("VERA_SYNC_QUOTA")) return reply(request, 413, { error: "These profiles are too big to sync." });
       if (String(error?.message).includes("VERA_SYNC_ENCRYPTION")) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext." });

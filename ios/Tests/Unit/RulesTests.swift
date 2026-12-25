@@ -1,0 +1,71 @@
+import XCTest
+@testable import Dxbi
+
+/** The app's rules that need no screen and no page */
+final class RulesTests: XCTestCase {
+    private func link(_ text: String) -> StremioLink? { URL(string: text).flatMap(StremioLink.read) }
+
+    func testStremioLinks() {
+        XCTAssertEqual(link("stremio://addon.example/key/manifest.json"), .addon("https://addon.example/key/manifest.json"))
+        XCTAssertEqual(link("stremio:///detail/movie/tt0111161"), .title(type: "movie", id: "tt0111161"))
+        XCTAssertEqual(link("stremio://detail/series/tt0903747/tt0903747:1:1"), .title(type: "series", id: "tt0903747"))
+        XCTAssertNil(link("stremio://known.example@other.example/manifest.json"))
+        XCTAssertNil(link("stremio://addon.example/something"))
+        XCTAssertNil(link("https://addon.example/manifest.json"))
+    }
+
+    func testPageLinks() {
+        func going(_ text: String, main: Bool) -> Page.Going { Page.going(to: URL(string: text), mainFrame: main) }
+        XCTAssertEqual(going("https://vera-web-cxg.pages.dev/#/dxbi", main: true), .stay)
+        XCTAssertEqual(going("https://example.com/", main: true), .outside)
+        XCTAssertEqual(going("javascript:alert(1)", main: true), .nowhere)
+        XCTAssertEqual(going("about:blank", main: false), .stay)
+        XCTAssertEqual(going("about:srcdoc", main: false), .nowhere)
+    }
+
+    func testNoStepDownFromHttps() throws {
+        let safe = try XCTUnwrap(URL(string: "https://a.example/x")), plain = try XCTUnwrap(URL(string: "http://a.example/x"))
+        XCTAssertTrue(NetGuard.isDowngrade(from: safe, to: plain))
+        XCTAssertFalse(NetGuard.isDowngrade(from: safe, to: safe))
+        XCTAssertFalse(NetGuard.isSameOrigin(safe, plain))
+    }
+
+    func testWhatsNewShowsOnce() {
+        let version = WhatsNew.order("2.38.631")
+        XCTAssertNotNil(version)
+        XCTAssertNil(WhatsNew.order("2.38"))
+        XCTAssertEqual(WhatsNew.step(seen: nil, current: 5, wasHere: false, hasNotes: true), .init(shows: false, newest: 5))
+        XCTAssertEqual(WhatsNew.step(seen: 4, current: 5, wasHere: true, hasNotes: true), .init(shows: true, newest: 5))
+        XCTAssertEqual(WhatsNew.step(seen: 5, current: 5, wasHere: true, hasNotes: true), .init(shows: false, newest: 5))
+    }
+
+    @MainActor
+    func testReleaseNotesKeepOnlyThisDevice() {
+        let body = "## What's new\n\n### All devices\n- One\n\n### TV\n- Two\n\n### iPhone and iPad\n- Three\n\n## Which file do I download?\n- Four"
+        XCTAssertEqual(Updates.releaseNotes(from: body), "- One\n- Three")
+        XCTAssertTrue(Updates.isNewer("2.38.631", than: "2.38.99"))
+        XCTAssertFalse(Updates.isNewer("2.38.631", than: "2.38.631"))
+    }
+
+    func testHomeOrder() {
+        func row(_ index: Int, _ key: String) -> Row { Row(["index": index, "key": key, "name": key, "type": "movie"]) }
+        let rows = [row(0, "a"), row(1, "b"), row(2, "c")]
+        let layout = HomeLayout(["order": ["c", "a"], "hidden": ["b"], "names": ["c": "Mine"]])
+        XCTAssertEqual(layout.arrange(rows).map(\.key), ["c", "a"])
+        XCTAssertEqual(layout.arrange(rows).first?.name, "Mine")
+    }
+
+    func testOnlyALegacyDownloadIsReclassified() {
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.legacy, found: .adult), .adult)
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.legacy, found: nil), .legacy)
+        XCTAssertEqual(Downloads.AdultClass.reclassify(.adult, found: .clean), .adult)
+    }
+
+    /** The bundles the hidden page runs are in the app (project.yml's list) */
+    func testThePagesScriptsAreInTheApp() throws {
+        for name in ["dxbi.plugin.js", "dxbi-tv.js", "dxbi-engine.js", "whats-new.md"] {
+            let url = try XCTUnwrap(Bundle.main.url(forResource: name, withExtension: nil), name)
+            XCTAssertGreaterThan(try Data(contentsOf: url).count, 0, name)
+        }
+    }
+}

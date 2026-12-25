@@ -23,4 +23,21 @@ xcodegen generate
 open Dxbi.xcodeproj
 ```
 
+## Tests
+
+`ios/Tests/lab.sh` (on a Mac, after the bundles above) builds the app for the simulator, runs the unit tests in
+`Tests/Unit`, then opens every screen on a simulator and leaves pictures in `ios/build/lab`. Pull requests run it on GitHub
+(`.github/workflows/ios.yml`): one iPhone for a draft, two iPhones and an iPad once it's ready for review.
+`python tools/ios-check.py` fetches the pictures from any computer.
+
+Those runs start from a simulator that has already set iOS up, which halves the wait for it. `.github/workflows/ios-simulator.yml`
+checks daily that there is one for the iOS GitHub's Macs have now (`Tests/simulator.sh`); without it a run only takes longer.
+If a kept one ever makes good tests fail, delete it (`gh cache list --key simulator- --repo Oldales/vera`, then `gh cache delete
+<name>`) and run that workflow again.
+
+The screens open on a made-up account: `Engine/Fixture.swift` answers in place of the hidden page from a file in
+`Tests/Fixtures`. It's only in a debug build for the simulator, and starting with one wipes the app's settings there.
+
+## Releases
+
 CI (`.github/workflows/build.yml`) builds an unsigned `Vera-iOS.ipa` with `MARKETING_VERSION` computed from `vera/UPSTREAM` + `vera/REV` (`ios/project.yml` intentionally keeps a static version so CI's SPM cache stays warm). Sideload via SideStore, AltStore, or Sideloadly.

@@ -70,6 +70,12 @@ final class Page: NSObject {
         #if DEBUG
         webView.isInspectable = true
         #endif
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = VeraFixture.current {
+            fixture.start(self)
+            return
+        }
+        #endif
         webView.load(URLRequest(url: Self.parkedHome))
         // the clock changes (daylight saving, travelling) while the app is away
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -175,6 +181,9 @@ final class Page: NSObject {
 
     /** Asks the page for something and waits for its answer (a JSON object, array, string, number… or nil) */
     func call(_ op: String, _ args: JSON = [:], timeout: Double = 20) async throws -> Any? {
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = VeraFixture.current { return fixture.answer(op, args) }
+        #endif
         ids += 1
         let id = ids
         return try await withCheckedThrowingContinuation { continuation in

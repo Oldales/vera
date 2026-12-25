@@ -378,14 +378,7 @@ test("Catalog Worker end-to-end: CORS isolation, filters, kids/maxAge, digitalOn
     assert.equal(detailWithNs.body.title.namesakes[0].id, "tt9990050");
     assert.equal(detailWithNs.body.title.namesakes[0].year, 2024);
     assert.equal(detailWithNs.body.title.namesakes[0].net, "StreamCo");
-    const nsPlan = await env.DB.prepare(
-      "EXPLAIN QUERY PLAN SELECT id, imdb_id, title, year, runtime, net, status, pop, pk "
-      + "FROM titles WHERE title = ? COLLATE NOCASE AND media = ? AND pk != ? AND is_adult = 0 LIMIT 50"
-    ).bind(detail.body.title.title, "tv", 4005).all();
-    assert.ok(
-      (nsPlan.results || []).some((r) => /SEARCH\s+titles\s+USING\s+INDEX\s+idx_titles_title/i.test(String(r.detail || ""))),
-      `namesakes query must SEARCH via idx_titles_title (never SCAN), got: ${JSON.stringify(nsPlan.results)}`,
-    );
+    // (its query plan: "no title lookup reads a whole media index" in vector-search.test.mjs)
     env.DB.execSql("DELETE FROM titles WHERE pk IN (199901, 199902, 199903, 199904);");
     clearWorkerCaches();
 
