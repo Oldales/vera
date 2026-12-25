@@ -13,6 +13,7 @@ phone/net/VeraAheadBudgetTest.kt
 phone/net/VeraFranchiseAndMoreLikePortsTest.kt
 phone/net/VeraMetaKeepTest.kt
 phone/net/VeraMoreAnswerTest.kt
+phone/net/VeraMoreLikeRealTest.kt
 phone/net/VeraMoreLikeVideosTest.kt
 phone/ui/SearchAnswerTest.kt
 phone/ui/SearchCloseToTest.kt

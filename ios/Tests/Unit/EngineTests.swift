@@ -19,7 +19,7 @@ final class EngineTests: XCTestCase {
             listener = try NWListener(using: .tcp, on: .any)
             listener.newConnectionHandler = { [weak self] connection in
                 guard let self else { return }
-                lock.withLock { open.append(connection) }
+                lock.withLock { self.open.append(connection) }
                 connection.start(queue: queue)
                 read(connection, "", answer)
             }
@@ -37,7 +37,7 @@ final class EngineTests: XCTestCase {
                 let parts = text.components(separatedBy: "\r\n\r\n")
                 let length = text.lowercased().components(separatedBy: "content-length: ").dropFirst().first.flatMap { Int($0.prefix { $0.isNumber }) } ?? 0
                 guard parts.count > 1, parts[1].utf8.count >= length else { return read(connection, text, answer) }
-                lock.withLock { heard.append(text) }
+                lock.withLock { self.heard.append(text) }
                 var at = 0.0
                 let pieces = answer(text)
                 for (n, piece) in pieces.enumerated() {
@@ -215,7 +215,7 @@ final class EngineTests: XCTestCase {
         let shared = VeraShared(kotlin)
         watching(shared)
         let more = await shared.more("movie", "tt0000001")
-        XCTAssertEqual(more?.like.map(\.id), ["tt0000002"])
+        XCTAssertEqual(more?.titles.map(\.id), ["tt0000002"])
         XCTAssertEqual(page.asked, ["ann phone.veraMore"])
     }
 
