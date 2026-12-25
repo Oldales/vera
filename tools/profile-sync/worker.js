@@ -893,6 +893,72 @@ function veraLogText(kind, code, details) {
 /* VERA:END vera/sync/log-redact.js */
 
 /* VERA:BEGIN vera/sync/worker.js */
+/* VERA:SUBMODULE vera/sync/pack.js */
+// Packed sync values: the big ones (For you, its signals, Watch stats, places) are packed by the app that sends them, stored
+// as they came ({"$z": base64 of the value's JSON, deflated}) and unpacked by the app that reads them. The service
+// unpacks one only for an app that doesn't say it can. Shared by the plugin and the Worker.
+// Proved in vera/proofs/SyncPaceSpec.lean (everyone_reads_it, never_unreadable).
+
+const SYNC_PACK_KEYS = /^(forYou|forYouSignals|statsShare|watchMarks|progress|cwDismissed):/;
+const SYNC_PACK_FROM = 1024; // (a smaller value gains nothing)
+const SYNC_PACK_MAX = 100 * 1024; // (the value's own size, SYNC_MAX_VALUE: a packed one can't be unpacked into more)
+
+const syncPack = {
+  able() {
+    return typeof CompressionStream === "function" && typeof DecompressionStream === "function";
+  },
+
+  isPacked(v) {
+    return v !== null && typeof v === "object" && Object.prototype.hasOwnProperty.call(v, "$z");
+  },
+
+  valid(v) {
+    return Object.keys(v).length === 1 && typeof v.$z === "string" && v.$z.length % 4 === 0 && /^[A-Za-z0-9+/]{8,}={0,2}$/.test(v.$z);
+  },
+
+  async through(stream, bytes, max) {
+    const writer = stream.writable.getWriter();
+    // (a failure is reported by the reading side)
+    writer.write(bytes).then(() => writer.close()).catch(() => {});
+    const reader = stream.readable.getReader(), chunks = [];
+    let size = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > max) {
+        await reader.cancel();
+        throw new Error("Packed sync value is too big.");
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const chunk of chunks) { out.set(chunk, at); at += chunk.byteLength; }
+    return out;
+  },
+
+  // The value as it goes up: packed when that makes it smaller
+  async pack(v) {
+    const json = JSON.stringify(v);
+    if (json === undefined || json.length < SYNC_PACK_FROM) return v;
+    const bytes = await this.through(new CompressionStream("deflate"), new TextEncoder().encode(json), Infinity);
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    const packed = { $z: btoa(text) };
+    return packed.$z.length + 8 < json.length ? packed : v;
+  },
+
+  // The JSON of a packed value. Throws on one that is damaged or too big.
+  async text(v) {
+    if (!this.valid(v)) throw new Error("Packed sync value is damaged.");
+    const bytes = Uint8Array.from(atob(v.$z), (c) => c.charCodeAt(0));
+    const json = new TextDecoder("utf-8", { fatal: true }).decode(await this.through(new DecompressionStream("deflate"), bytes, SYNC_PACK_MAX));
+    JSON.parse(json);
+    return json;
+  },
+};
+
 /* VERA:SUBMODULE vera/sync/worker/common.js */
 // Vera sync hardening, based on dx.bi's GPL-3.0 tools/profile-sync/worker.js.
 // Assembled into tools/profile-sync/worker.js by vera/sync-modules.mjs. Family-profile sharing is intentional.
@@ -1077,10 +1143,14 @@ function headers(request, status = 200) {
 const replyText = (req, status, text) => new Response(text, { status, headers: headers(req, status) });
 const reply = (req, status, body) => replyText(req, status, JSON.stringify(body));
 
-async function bodyOf(request, max = MAX_BODY) {
+// A request without an Authorization header can carry the session first in its body ({"auth":"<key>",…, sent as text/plain:
+// vera/sync/session.js), which a browser sends without asking first. The rest is read only once the session is known.
+const BODY_SESSION = /^\{"auth":"([^"\\]{1,200})"[,}]/;
+
+async function sentOf(request, max = MAX_BODY) {
   if (Number(request.headers.get("Content-Length")) > max) return { status: 413 };
   const reader = request.body?.getReader();
-  if (!reader) return { body: {} };
+  if (!reader) return { text: "", size: 0 };
   const chunks = []; let size = 0;
   try {
     while (true) {
@@ -1091,7 +1161,19 @@ async function bodyOf(request, max = MAX_BODY) {
     }
     const raw = new Uint8Array(size); let at = 0;
     for (const chunk of chunks) { raw.set(chunk, at); at += chunk.byteLength; }
-    return { body: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw) || "{}") };
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(raw), size };
+  } catch { return { status: 400 }; }
+}
+
+/** The request's JSON. request.sent: its body as sentOf already read it. */
+async function bodyOf(request, max = MAX_BODY) {
+  const { status, text, size } = request.sent || await sentOf(request, max);
+  if (status) return { status };
+  if (size > max) return { status: 413 };
+  try {
+    const body = JSON.parse(text || "{}");
+    if (request.sent && object(body)) delete body.auth;
+    return { body };
   } catch { return { status: 400 }; }
 }
 
@@ -1288,6 +1370,88 @@ function sharePreview(name, offer, rev) {
   };
 }
 
+const shareRows = async (db, sql, ...args) => (await db.prepare(sql).bind(...args).all()).results || [];
+const shareCredentialsAllowed = env => envBool(env?.ALLOW_SHARE_CREDENTIALS, true);
+const shareAddonList = added => added ? JSON.parse(added) : [];
+
+// Older clients could save borrowed values as ordinary settings; check current copies and history.
+async function borrowedKeyFilter(db, member, input, last) {
+  const candidates = [...await shareKeyFingerprints(input), ...await shareKeyFingerprints(last)];
+  const blocked = new Map(SHARE_KEYS.map(key => [key, new Set()]));
+  if (candidates.length) {
+    const sources = await shareRows(db, "SELECT json_extract(o.v, '$.keys') AS offered, json_extract(p.v, '$.keys') AS pending " +
+      "FROM share_links l LEFT JOIN share_offers o ON o.owner = l.owner " +
+      "LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member WHERE l.member = ?", member);
+    for (const source of sources) {
+      for (const raw of [source.offered, source.pending]) {
+        const keys = raw && JSON.parse(raw);
+        for (const key of SHARE_KEYS) if (typeof keys?.[key] === "string") blocked.get(key).add(keys[key].trim());
+      }
+    }
+    const matches = await shareRows(db, "SELECT field, fingerprint FROM share_key_history WHERE member = ? " +
+      "AND (field, fingerprint) IN (VALUES " + candidates.map(() => "(?, ?)").join(", ") + ")",
+      member, ...candidates.flatMap(({ key, hash }) => [key, hash]));
+    for (const { key, value, hash } of candidates) {
+      if (matches.some(match => match.field === key && match.fingerprint === hash)) blocked.get(key).add(value);
+    }
+  }
+  return {
+    blocked: (key, value) => typeof value === "string" && blocked.get(key).has(value.trim()),
+    fingerprint: (key, value) => typeof value === "string"
+      ? candidates.find(candidate => candidate.key === key && candidate.value === value.trim())?.hash : undefined,
+  };
+}
+
+/** The setups shared with this account, as "pull" answers them. summary: without the setups themselves, for a look. The
+ *  sync answer carries the summary with its keys, so a device asks once for both. */
+async function sharedWith(env, account, now, { summary, borrowedKeys }) {
+  const db = env.DB, allowShareCredentials = shareCredentialsAllowed(env);
+  const pulled = summary ? [] : [db.prepare("UPDATE share_links SET pulled = ? WHERE member = ? AND stopped IS NULL").bind(now, account)];
+  const list = (await batchWithActivity(db, [...pulled, db.prepare("SELECT l.owner, l.keep, l.allow_keep, l.allow_home, l.allow_settings, l.stopped, l.since, l.pulled_rev, l.added, o.name, o.rev, o.v, " +
+    "p.rev AS pending_rev, p.v AS pending_v, p.viewer, g.since AS key_grant FROM share_links l " +
+    "LEFT JOIN share_offers o ON o.owner = l.owner LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member " +
+    "LEFT JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
+    "WHERE l.member = ? ORDER BY l.stopped IS NULL, l.since, l.owner").bind(account)], account, now, summary))[pulled.length].results || [];
+  const out = await Promise.all(list.map(async l => {
+    const stopped = !!l.stopped || !l.v;
+    const added = shareAddonList(l.added);
+    const allowKeep = !!l.keep && !!l.allow_keep;
+    const fresh = !stopped && (l.pulled_rev == null || (allowKeep && l.rev > l.pulled_rev));
+    const current = stopped ? null : JSON.parse(l.v);
+    let keys = allowShareCredentials && l.key_grant ? shareLiveKeys(current) : null;
+    if (keys) {
+      const { blocked } = await borrowedKeyFilter(db, l.owner, keys);
+      keys = Object.fromEntries(Object.entries(keys).filter(([key, value]) => !blocked(key, value)));
+      if (!Object.keys(keys).length) keys = null;
+    }
+    const setup = fresh && !summary ? JSON.parse(l.pending_v || l.v) : null;
+    const allowedSettings = setup && l.allow_settings && setup.settings
+      ? Object.fromEntries(Object.entries(setup.settings).filter(([k]) => !SHARE_PERSONAL.includes(k)))
+      : null;
+    const offer = setup && {
+      v: setup.v,
+      addons: setup.addons,
+      home: l.allow_home ? setup.home : null,
+      settings: allowedSettings && Object.keys(allowedSettings).length ? allowedSettings : null,
+      keys: null,
+      keep: allowKeep,
+    };
+    return { owner: l.owner, name: l.name || "", since: l.since, rev: l.pending_rev || l.rev || 0, viewer: l.viewer,
+      keep: allowKeep, stopped, added, ...(!stopped && borrowedKeys ? { keys } : { hasKeys: !!keys }), ...(offer ? { offer } : {}) };
+  }));
+  if (borrowedKeys) {
+    const seen = (await Promise.all(out.map(async link =>
+      (await shareKeyFingerprints(link.keys)).map(item => ({ ...item, owner: link.owner }))
+    ))).flat();
+    if (seen.length) await db.batch(seen.map(({ owner: keyOwner, key, hash }) =>
+      db.prepare(
+        "INSERT INTO share_key_history(member, field, fingerprint, seen_at, owner) VALUES (?, ?, ?, ?, ?) " +
+        "ON CONFLICT(member, field, fingerprint) DO UPDATE SET seen_at = MAX(share_key_history.seen_at, excluded.seen_at)"
+      ).bind(account, key, hash, now, keyOwner)));
+  }
+  return out;
+}
+
 async function share(request, env, account, email) {
   const { body, status } = await bodyOf(request, SHARE_MAX_OFFER + 64 * 1024);
   if (status) return reply(request, status, { error: status === 413 ? "Your setup is too big to share." : "That isn't a Vera share request." });
@@ -1297,9 +1461,9 @@ async function share(request, env, account, email) {
   }
   const db = env.DB, now = Date.now(), hour = Math.floor(now / 3600000);
   if (body.op !== "pull") await touchAccountActivity(db, account, now); // (pull: with its own statements)
-  const allowShareCredentials = envBool(env?.ALLOW_SHARE_CREDENTIALS, true);
+  const allowShareCredentials = shareCredentialsAllowed(env);
   const credentialsDisabled = () => reply(request, 403, { error: "Sharing API keys is disabled on this sync server. Addon-only setup sharing is still available.", reason: "shareCredentialsDisabled" });
-  const rows = async (sql, ...args) => (await db.prepare(sql).bind(...args).all()).results || [];
+  const rows = (sql, ...args) => shareRows(db, sql, ...args);
   const member = typeof body.member === "string" && body.member.length <= 64 ? body.member : "";
   const owner = typeof body.owner === "string" && body.owner.length <= 64 ? body.owner : "";
   const since = Number.isSafeInteger(body.since) ? body.since : 0;
@@ -1310,38 +1474,9 @@ async function share(request, env, account, email) {
   const busy = () => reply(request, 409, { error: "Vera is already updating your addons. Try again in a moment.", reason: "busy" });
   const stoppedCode = () => reply(request, 410, { error: "This code ran out or was already used. Ask them for a new one.", reason: "ended" });
   const hasLock = "EXISTS (SELECT 1 FROM share_addon_locks WHERE member = ? AND token = ? AND until > ?)";
-  const addonList = (added) => added ? JSON.parse(added) : [];
   const validAdded = (added) => Array.isArray(added) && added.length <= SHARE_MAX_ADDED &&
     added.every(u => typeof u === "string" && u.length <= SHARE_MAX_ADDED_URL && /^https?:\/\//i.test(u)) &&
     bytes(JSON.stringify(added)) <= SHARE_MAX_ADDED_BYTES;
-
-  // Older clients could save borrowed values as ordinary settings; check current copies and history.
-  async function borrowedKeyFilter(member, input, last) {
-    const candidates = [...await shareKeyFingerprints(input), ...await shareKeyFingerprints(last)];
-    const blocked = new Map(SHARE_KEYS.map(key => [key, new Set()]));
-    if (candidates.length) {
-      const sources = await rows("SELECT json_extract(o.v, '$.keys') AS offered, json_extract(p.v, '$.keys') AS pending " +
-        "FROM share_links l LEFT JOIN share_offers o ON o.owner = l.owner " +
-        "LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member WHERE l.member = ?", member);
-      for (const source of sources) {
-        for (const raw of [source.offered, source.pending]) {
-          const keys = raw && JSON.parse(raw);
-          for (const key of SHARE_KEYS) if (typeof keys?.[key] === "string") blocked.get(key).add(keys[key].trim());
-        }
-      }
-      const matches = await rows("SELECT field, fingerprint FROM share_key_history WHERE member = ? " +
-        "AND (field, fingerprint) IN (VALUES " + candidates.map(() => "(?, ?)").join(", ") + ")",
-        member, ...candidates.flatMap(({ key, hash }) => [key, hash]));
-      for (const { key, value, hash } of candidates) {
-        if (matches.some(match => match.field === key && match.fingerprint === hash)) blocked.get(key).add(value);
-      }
-    }
-    return {
-      blocked: (key, value) => typeof value === "string" && blocked.get(key).has(value.trim()),
-      fingerprint: (key, value) => typeof value === "string"
-        ? candidates.find(candidate => candidate.key === key && candidate.value === value.trim())?.hash : undefined,
-    };
-  }
 
   async function archiveChangedKeys(last, next) {
     if (same(last, next)) return;
@@ -1405,7 +1540,7 @@ async function share(request, env, account, email) {
         const [previous] = await rows("SELECT v, rev, name FROM share_offers WHERE owner = ?", account);
         const last = previous ? JSON.parse(previous.v) : null;
         // Legacy uploads included keys in the setup without an explicit account-wide choice; ignore that field.
-        const credentialsFilter = await borrowedKeyFilter(account, body.keys, last?.keys);
+        const credentialsFilter = await borrowedKeyFilter(db, account, body.keys, last?.keys);
         const credentials = shareCredentials({
           ...body, keyChoice: previous ? undefined : (!allowShareCredentials ? false : body.keyChoice),
           keys: allowShareCredentials ? body.keys : undefined,
@@ -1481,7 +1616,7 @@ async function share(request, env, account, email) {
           const last = JSON.parse(previous.v);
           const setup = shareSetup(last);
           const credentials = setup.addons
-            ? shareCredentials({ ...body, keyChoice: choice }, last, now, await borrowedKeyFilter(account, body.keys, last.keys))
+            ? shareCredentials({ ...body, keyChoice: choice }, last, now, await borrowedKeyFilter(db, account, body.keys, last.keys))
             : { shareKeys: choice ?? last.shareKeys };
           if (!credentials) return reply(request, 400, { error: "Those API keys can't be shared." });
           const updated = { ...setup, ...credentials };
@@ -1579,50 +1714,7 @@ async function share(request, env, account, email) {
         return reply(request, 200, { owner, name: c.name, rev, since: accepted.since, hasKeys, offer: { ...shareSetup(offer), keys: null } });
       }
       case "pull": {
-        const pulled = body.summary ? [] : [db.prepare("UPDATE share_links SET pulled = ? WHERE member = ? AND stopped IS NULL").bind(now, account)];
-        const list = (await batchWithActivity(db, [...pulled, db.prepare("SELECT l.owner, l.keep, l.allow_keep, l.allow_home, l.allow_settings, l.stopped, l.since, l.pulled_rev, l.added, o.name, o.rev, o.v, " +
-          "p.rev AS pending_rev, p.v AS pending_v, p.viewer, g.since AS key_grant FROM share_links l " +
-          "LEFT JOIN share_offers o ON o.owner = l.owner LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member " +
-          "LEFT JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
-          "WHERE l.member = ? ORDER BY l.stopped IS NULL, l.since, l.owner").bind(account)], account, now, !!body.summary))[pulled.length].results || [];
-        const out = await Promise.all(list.map(async l => {
-          const stopped = !!l.stopped || !l.v;
-          const added = addonList(l.added);
-          const allowKeep = !!l.keep && !!l.allow_keep;
-          const fresh = !stopped && (l.pulled_rev == null || (allowKeep && l.rev > l.pulled_rev));
-          const current = stopped ? null : JSON.parse(l.v);
-          let keys = allowShareCredentials && l.key_grant ? shareLiveKeys(current) : null;
-          if (keys) {
-            const { blocked } = await borrowedKeyFilter(l.owner, keys);
-            keys = Object.fromEntries(Object.entries(keys).filter(([key, value]) => !blocked(key, value)));
-            if (!Object.keys(keys).length) keys = null;
-          }
-          const setup = fresh && !body.summary ? JSON.parse(l.pending_v || l.v) : null;
-          const allowedSettings = setup && l.allow_settings && setup.settings
-            ? Object.fromEntries(Object.entries(setup.settings).filter(([k]) => !SHARE_PERSONAL.includes(k)))
-            : null;
-          const offer = setup && {
-            v: setup.v,
-            addons: setup.addons,
-            home: l.allow_home ? setup.home : null,
-            settings: allowedSettings && Object.keys(allowedSettings).length ? allowedSettings : null,
-            keys: null,
-            keep: allowKeep,
-          };
-          return { owner: l.owner, name: l.name || "", since: l.since, rev: l.pending_rev || l.rev || 0, viewer: l.viewer,
-            keep: allowKeep, stopped, added, ...(!stopped && body.borrowedKeys === true ? { keys } : { hasKeys: !!keys }), ...(offer ? { offer } : {}) };
-        }));
-        if (body.borrowedKeys === true) {
-          const seen = (await Promise.all(out.map(async link =>
-            (await shareKeyFingerprints(link.keys)).map(item => ({ ...item, owner: link.owner }))
-          ))).flat();
-          if (seen.length) await db.batch(seen.map(({ owner: keyOwner, key, hash }) =>
-            db.prepare(
-              "INSERT INTO share_key_history(member, field, fingerprint, seen_at, owner) VALUES (?, ?, ?, ?, ?) " +
-              "ON CONFLICT(member, field, fingerprint) DO UPDATE SET seen_at = MAX(share_key_history.seen_at, excluded.seen_at)"
-            ).bind(account, key, hash, now, keyOwner)));
-        }
-        return reply(request, 200, { from: out, now });
+        return reply(request, 200, { from: await sharedWith(env, account, now, { summary: !!body.summary, borrowedKeys: body.borrowedKeys === true }), now });
       }
       // Serialize Stremio read/modify/write; recheck the share after acquiring the lock and before staging writes.
       case "lock": {
@@ -1636,7 +1728,7 @@ async function share(request, env, account, email) {
         const links = await rows("SELECT l.owner, l.since, l.stopped, l.added, l.pulled_rev, l.keep, l.allow_keep, COALESCE(p.rev, o.rev) AS rev " +
           "FROM share_links l LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member " +
           "LEFT JOIN share_offers o ON o.owner = l.owner WHERE l.member = ?", account);
-        if (summary) return reply(request, 200, { token: nextToken, added: links.flatMap(l => addonList(l.added)) });
+        if (summary) return reply(request, 200, { token: nextToken, added: links.flatMap(l => shareAddonList(l.added)) });
         const link = links.find(l => l.owner === owner && l.since === since);
         const work = link && (body.stopped ? link.stopped != null :
           link.stopped == null && link.rev === rev && (link.pulled_rev == null || (link.keep && link.allow_keep && link.pulled_rev < rev)));
@@ -1648,9 +1740,9 @@ async function share(request, env, account, email) {
           return stale();
         }
         const other = links.filter(l => l.owner !== owner);
-        const active = other.filter(l => l.stopped == null).flatMap(l => addonList(l.added));
-        const stopped = other.filter(l => l.stopped != null).flatMap(l => addonList(l.added));
-        return reply(request, 200, { token: nextToken, added: addonList(link.added), other: [...new Set(active)], stopping: [...new Set(stopped)] });
+        const active = other.filter(l => l.stopped == null).flatMap(l => shareAddonList(l.added));
+        const stopped = other.filter(l => l.stopped != null).flatMap(l => shareAddonList(l.added));
+        return reply(request, 200, { token: nextToken, added: shareAddonList(link.added), other: [...new Set(active)], stopping: [...new Set(stopped)] });
       }
       case "unlock": {
         await db.prepare("DELETE FROM share_addon_locks WHERE member = ? AND token = ?").bind(account, token).run();
@@ -2765,7 +2857,14 @@ export default {
     if (url.pathname === "/log" && !envBool(env?.ENABLE_REMOTE_LOG, false)) {
       return reply(request, 403, { error: "Remote problem logging is disabled on this sync server.", reason: "remoteLogDisabled" });
     }
-    const auth = request.headers.get("Authorization") || "", key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
+    const auth = request.headers.get("Authorization") || "";
+    let key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
+    if (!auth && /^text\/plain\b/i.test(request.headers.get("Content-Type") || "")) {
+      const sent = await sentOf(request);
+      if (sent.status) return reply(request, sent.status, { error: sent.status === 413 ? "Too much at once." : "That isn't a Vera sync." });
+      key = BODY_SESSION.exec(sent.text)?.[1].trim() || "";
+      request = { url: request.url, method: request.method, headers: request.headers, sent };
+    }
     if (!key || key.length > 200) return reply(request, 401, { error: "Sign in to Stremio to sync profiles." });
     let user;
     try { user = await userOf(key); } catch { return reply(request, 503, { error: "Stremio can't be reached right now." }); }
@@ -2797,6 +2896,7 @@ export default {
       seen.add(e.k);
       const raw = e.v === undefined ? null : e.v;
       const t = Number(e.t), v = JSON.stringify(raw);
+      if (SYNC_PACK_KEYS.test(e.k) && syncPack.isPacked(raw) && !syncPack.valid(raw)) return reply(request, 400, { error: "That isn't a Vera sync." });
       if (!Number.isFinite(t) || t <= 0 || t > now + 86400000) return reply(request, 400, { error: "Invalid sync revision." });
       if (bytes(v) > MAX_VALUE) return reply(request, 413, { error: `Too big to sync: ${e.k}` });
       if (e.k === "settings" && !validSettings(e.v, now)) return reply(request, 400, { error: "Invalid settings schema or revision." });
@@ -2853,7 +2953,10 @@ export default {
         // over as if this device had seen it. (Older clients would merge it with the copy that is gone.)
         if (reset && partial) for (const e of entries) if (e.b) e.b = 0;
       }
-      let changed = null;
+      // share: whether a setup is shared with this account or by it, in the same call (vera/sync/share.js, heard)
+      const extra = body.share === 1 ? [env.DB.prepare("SELECT EXISTS(SELECT 1 FROM share_offers WHERE owner = ?1) AS owner, " +
+        "EXISTS(SELECT 1 FROM share_links WHERE member = ?1) AS member").bind(account)] : [];
+      let changed = null, sharing = null;
       let echoSettings = false, written = new Map(), behind = new Set(), refused = [];
       // What this device doesn't have yet. landed: its own writes, already in the table when this is read.
       const changedSince = (landed = []) => {
@@ -2944,9 +3047,10 @@ export default {
           // Writes and answer in one call to D1. The answer leaves out what was just written; if a write lost to another
           // device after all, it is read again below. Proved in SyncEndpointSpec.lean (one_call_same_answer).
           const landed = writes.filter(e => e.k !== "settings" || written.has(e.k)).map(e => [e.k, e.t]);
-          const result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), changedSince(landed)], account, now);
+          const result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), changedSince(landed), ...extra], account, now);
           if (settingsIndex >= 0 && Number(result[settingsIndex]?.meta?.changes) !== 1) continue;
           if (writes.every((_, index) => Number(result[index]?.meta?.changes) === 1)) changed = result[writes.length].results || [];
+          if (extra.length) sharing = result[writes.length + 1].results?.[0];
           for (const [index, e] of writes.entries()) {
             if (e.k !== "settings" && Number(result[index]?.meta?.changes) === 1) written.set(e.k, e.t);
             else if (e.k !== "settings" && (e.b !== undefined || REQUIRE_BASE.test(e.k))) behind.add(e.k);
@@ -2954,14 +3058,28 @@ export default {
         }
         break;
       }
-      changed ??= (await batchWithActivity(env.DB, [changedSince()], account, now, true))[0].results || [];
-      const out = changed.filter(r => written.get(r.k) !== r.t);
+      if (!changed) {
+        const result = await batchWithActivity(env.DB, [changedSince(), ...extra], account, now, true);
+        changed = result[0].results || [];
+        if (extra.length) sharing = result[1].results?.[0];
+      }
+      let out = changed.filter(r => written.get(r.k) !== r.t);
+      // An app that doesn't say it can unpack gets the value itself; one that is damaged is left out.
+      if (body.pack !== 1 && out.some(r => SYNC_PACK_KEYS.test(r.k) && r.v.startsWith('{"$z":'))) {
+        out = (await Promise.all(out.map(async r => {
+          if (!SYNC_PACK_KEYS.test(r.k) || !r.v.startsWith('{"$z":')) return r;
+          try { return { ...r, v: await syncPack.text(JSON.parse(r.v)) }; } catch { return null; }
+        }))).filter(Boolean);
+      }
       if (!v2 && out.some(r => r.k === "settings" && hasEncryptedKeys(JSON.parse(r.v))))
         return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
       // v is stored as JSON: it goes out as it is.
       return replyText(request, 200, `{"now":${now},"entries":[` +
         out.map(r => `{"k":${JSON.stringify(r.k)},"t":${r.t},"v":${r.v}}`).join(",") + "]" +
-        (refused.length ? `,"refused":${JSON.stringify(refused)}` : "") + (reset ? ',"reset":true' : "") + "}");
+        (refused.length ? `,"refused":${JSON.stringify(refused)}` : "") + (reset ? ',"reset":true' : "") +
+        // api 3: takes the session in the body and packed values. log: whether it keeps problem logs.
+        `,"api":3,"log":${envBool(env?.ENABLE_REMOTE_LOG, false)}` +
+        (sharing ? `,"share":${JSON.stringify({ owner: !!sharing.owner, from: sharing.member ? await sharedWith(env, account, now, { summary: true, borrowedKeys: true }) : [] })}` : "") + "}");
     } catch (error) {
       if (String(error?.message).includes("VERA_SYNC_QUOTA")) return reply(request, 413, { error: "These profiles are too big to sync." });
       if (String(error?.message).includes("VERA_SYNC_ENCRYPTION")) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext." });

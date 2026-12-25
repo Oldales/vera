@@ -6,6 +6,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Quieter sync (all platforms):** Vera asks the sync server only when it can have something new. On an account's only
+  device that is about once a day while the app stays open, and when it is started again after 15 minutes; with a second
+  device about, it asks within 15 seconds to 5 minutes of coming back to the front, as often as before while both are in
+  use. What playing changes goes up at the pause, the stop or the close, and at most every half hour in between (three
+  hours on an only device). In a simulated day with a film, a phone alone went from 196 requests to 3, and one of two
+  devices from 197 to 12. A device added to an account may take up to a day, or until Vera is next opened, to be noticed
+  by the first one; opening Vera on it brings everything over at once. The big values (For you, watch stats, places) are
+  compressed before they are sent and stored that way, about half the size
+  (`vera/sync/pace.js`, `vera/sync/pack.js`, `SyncPaceSpec.lean`). Older apps keep working. A sync server you run yourself
+  needs `npm run deploy` for all of it; with an older one the app still asks less often and sends values as before.
 - **Lighter servers (all platforms):** Opening a title page no longer makes the catalog server read every film or show to
   find others with the same name; it now reads a few rows, and answers sooner. Apps in a browser window keep "not in the
   catalog" for 6 hours. The sync server does the same work in fewer steps, about a third less processing per sync in a local

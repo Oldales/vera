@@ -2,7 +2,7 @@
 
 Cloudflare Worker + D1 service backing Vera's multi-device sync (`/sync`), Share your setup (`/share`), Delete my data (`/delete`), and optional redacted problem logs (`/log`). Derived from dx.bi's profile-sync Worker (originally Nathflix, GPL-3.0).
 
-> **Important:** `tools/profile-sync/worker.js`, `tools/profile-sync/schema.sql`, and `tools/profile-sync/migrations/0001_initial.sql` are **generated artifacts** synced from `vera/sync/*` (`worker/*`, `quota.sql`, `share.sql`, `logs.sql`, `log-redact.js`, `vera/core/credentials.js`). Always edit the source modules under `vera/sync/` and run `node vera/sync-modules.mjs` — never edit the generated files directly.
+> **Important:** `tools/profile-sync/worker.js`, `tools/profile-sync/schema.sql`, and `tools/profile-sync/migrations/0001_initial.sql` are **generated artifacts** synced from `vera/sync/*` (`worker/*`, `pack.js`, `quota.sql`, `share.sql`, `logs.sql`, `log-redact.js`, `vera/core/credentials.js`). Always edit the source modules under `vera/sync/` and run `node vera/sync-modules.mjs` — never edit the generated files directly.
 
 ## What It Stores (Per Stremio Account)
 
@@ -14,6 +14,18 @@ Vera syncs for any signed-in Stremio account when Cloud Sync is enabled (includi
 - **Never stored:** Stremio session tokens (verified live on every request via `POST https://api.strem.io/api/getUser` with no isolate-local token cache), video stream links, or vault recovery keys.
 
 Workers Free allows 10 ms of processing time per request, and most of a sync's goes to calls out of the Worker, not to its own code. A read is one call to D1 and an upload two: the writes, the answer and the `last_seen` note go in one batch.
+
+### What the apps and the service agree on (`"api":3`)
+
+Every `/sync` answer says `"api":3` and `"log"` (whether it keeps problem logs). An app that has heard it:
+
+- **sends the session first in the body** (`{"auth":"<key>",…}` as `text/plain`), so a browser doesn't ask for permission with a request of its own first. The `Authorization` header keeps working; on a `401` the app goes back to it.
+- **packs big values** (`forYou`, `forYouSignals`, `statsShare`, `watchMarks`, `progress`, `cwDismissed`) as `{"$z": <base64 of the deflated JSON>}` (`vera/sync/pack.js`). They are stored as they come. An app that sends `"pack":1` gets them that way; any other gets the value itself.
+- **sends `"share":1`** and gets what is shared with the account in the same answer, so it asks `/share` only when something is.
+
+How often an app asks and how long a change waits is `vera/sync/pace.js`, proved with the rules above in `vera/proofs/SyncPaceSpec.lean`.
+
+> **Rolling back:** once apps have stored packed values, don't put a Worker from before `api` 3 back: it would hand packed values to apps that can't read them. Migration `0005_drop_entries_since.sql` only drops an index, and either Worker runs with or without it.
 
 `POST /delete` with `{"confirm":"delete"}` deletes all of this for the signed-in account in one transaction (`vera/sync/worker/erase.js`, proved in `vera/proofs/DeleteDataSpec.lean`). A Stremio profile of the account (`parent_id` set) gets a 403: only the account itself can delete. It keeps link records whose addons are still in a member's Stremio account (without the deleted account's name and email), key fingerprints, rate-limit counters, and a two-minute addon lock. D1's own restore points (Time Travel, 7 or 30 days) still hold deleted rows until they expire. A table added with an `account` column must be listed in `ERASE_OWN`: `vera/test/sync/delete-data.test.mjs` fails until it is. Redeploy the Worker to get it: on an older one the app says the server needs an update and deletes nothing.
 

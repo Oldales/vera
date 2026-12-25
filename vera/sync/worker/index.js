@@ -70,7 +70,14 @@ export default {
     if (url.pathname === "/log" && !envBool(env?.ENABLE_REMOTE_LOG, false)) {
       return reply(request, 403, { error: "Remote problem logging is disabled on this sync server.", reason: "remoteLogDisabled" });
     }
-    const auth = request.headers.get("Authorization") || "", key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
+    const auth = request.headers.get("Authorization") || "";
+    let key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
+    if (!auth && /^text\/plain\b/i.test(request.headers.get("Content-Type") || "")) {
+      const sent = await sentOf(request);
+      if (sent.status) return reply(request, sent.status, { error: sent.status === 413 ? "Too much at once." : "That isn't a Vera sync." });
+      key = BODY_SESSION.exec(sent.text)?.[1].trim() || "";
+      request = { url: request.url, method: request.method, headers: request.headers, sent };
+    }
     if (!key || key.length > 200) return reply(request, 401, { error: "Sign in to Stremio to sync profiles." });
     let user;
     try { user = await userOf(key); } catch { return reply(request, 503, { error: "Stremio can't be reached right now." }); }
@@ -102,6 +109,7 @@ export default {
       seen.add(e.k);
       const raw = e.v === undefined ? null : e.v;
       const t = Number(e.t), v = JSON.stringify(raw);
+      if (SYNC_PACK_KEYS.test(e.k) && syncPack.isPacked(raw) && !syncPack.valid(raw)) return reply(request, 400, { error: "That isn't a Vera sync." });
       if (!Number.isFinite(t) || t <= 0 || t > now + 86400000) return reply(request, 400, { error: "Invalid sync revision." });
       if (bytes(v) > MAX_VALUE) return reply(request, 413, { error: `Too big to sync: ${e.k}` });
       if (e.k === "settings" && !validSettings(e.v, now)) return reply(request, 400, { error: "Invalid settings schema or revision." });
@@ -158,7 +166,10 @@ export default {
         // over as if this device had seen it. (Older clients would merge it with the copy that is gone.)
         if (reset && partial) for (const e of entries) if (e.b) e.b = 0;
       }
-      let changed = null;
+      // share: whether a setup is shared with this account or by it, in the same call (vera/sync/share.js, heard)
+      const extra = body.share === 1 ? [env.DB.prepare("SELECT EXISTS(SELECT 1 FROM share_offers WHERE owner = ?1) AS owner, " +
+        "EXISTS(SELECT 1 FROM share_links WHERE member = ?1) AS member").bind(account)] : [];
+      let changed = null, sharing = null;
       let echoSettings = false, written = new Map(), behind = new Set(), refused = [];
       // What this device doesn't have yet. landed: its own writes, already in the table when this is read.
       const changedSince = (landed = []) => {
@@ -249,9 +260,10 @@ export default {
           // Writes and answer in one call to D1. The answer leaves out what was just written; if a write lost to another
           // device after all, it is read again below. Proved in SyncEndpointSpec.lean (one_call_same_answer).
           const landed = writes.filter(e => e.k !== "settings" || written.has(e.k)).map(e => [e.k, e.t]);
-          const result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), changedSince(landed)], account, now);
+          const result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), changedSince(landed), ...extra], account, now);
           if (settingsIndex >= 0 && Number(result[settingsIndex]?.meta?.changes) !== 1) continue;
           if (writes.every((_, index) => Number(result[index]?.meta?.changes) === 1)) changed = result[writes.length].results || [];
+          if (extra.length) sharing = result[writes.length + 1].results?.[0];
           for (const [index, e] of writes.entries()) {
             if (e.k !== "settings" && Number(result[index]?.meta?.changes) === 1) written.set(e.k, e.t);
             else if (e.k !== "settings" && (e.b !== undefined || REQUIRE_BASE.test(e.k))) behind.add(e.k);
@@ -259,14 +271,28 @@ export default {
         }
         break;
       }
-      changed ??= (await batchWithActivity(env.DB, [changedSince()], account, now, true))[0].results || [];
-      const out = changed.filter(r => written.get(r.k) !== r.t);
+      if (!changed) {
+        const result = await batchWithActivity(env.DB, [changedSince(), ...extra], account, now, true);
+        changed = result[0].results || [];
+        if (extra.length) sharing = result[1].results?.[0];
+      }
+      let out = changed.filter(r => written.get(r.k) !== r.t);
+      // An app that doesn't say it can unpack gets the value itself; one that is damaged is left out.
+      if (body.pack !== 1 && out.some(r => SYNC_PACK_KEYS.test(r.k) && r.v.startsWith('{"$z":'))) {
+        out = (await Promise.all(out.map(async r => {
+          if (!SYNC_PACK_KEYS.test(r.k) || !r.v.startsWith('{"$z":')) return r;
+          try { return { ...r, v: await syncPack.text(JSON.parse(r.v)) }; } catch { return null; }
+        }))).filter(Boolean);
+      }
       if (!v2 && out.some(r => r.k === "settings" && hasEncryptedKeys(JSON.parse(r.v))))
         return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
       // v is stored as JSON: it goes out as it is.
       return replyText(request, 200, `{"now":${now},"entries":[` +
         out.map(r => `{"k":${JSON.stringify(r.k)},"t":${r.t},"v":${r.v}}`).join(",") + "]" +
-        (refused.length ? `,"refused":${JSON.stringify(refused)}` : "") + (reset ? ',"reset":true' : "") + "}");
+        (refused.length ? `,"refused":${JSON.stringify(refused)}` : "") + (reset ? ',"reset":true' : "") +
+        // api 3: takes the session in the body and packed values. log: whether it keeps problem logs.
+        `,"api":3,"log":${envBool(env?.ENABLE_REMOTE_LOG, false)}` +
+        (sharing ? `,"share":${JSON.stringify({ owner: !!sharing.owner, from: sharing.member ? await sharedWith(env, account, now, { summary: true, borrowedKeys: true }) : [] })}` : "") + "}");
     } catch (error) {
       if (String(error?.message).includes("VERA_SYNC_QUOTA")) return reply(request, 413, { error: "These profiles are too big to sync." });
       if (String(error?.message).includes("VERA_SYNC_ENCRYPTION")) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext." });

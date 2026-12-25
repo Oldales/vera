@@ -1188,7 +1188,7 @@ test("REV 167: Home's pull-to-refresh makes For you again, even with a copy the 
 test("REV 167: a sync that lands after the pull never brings back another device's list from before it", { skip }, async () => {
   const shared = new Map();
   let made = 0, late = null;
-  const cloudSync = { on: () => true, lastOk: 0, run: () => { if (late) shared.set('forYou:a', late); } };
+  const cloudSync = { on: () => true, due: () => true, run: () => { if (late) shared.set('forYou:a', late); } };
   const app = recommendationRow({ shared, extra: { cloudSync }, recommend: async () => { made++; return { name: 'Row', list: [{ _id: 'tt40' + made, type: 'movie', name: 'Made ' + made }], fresh: [] }; } });
   const seed = app.row.seed();
   const sig = app.row.sig('a', seed._id);

@@ -181,10 +181,14 @@ function headers(request, status = 200) {
 const replyText = (req, status, text) => new Response(text, { status, headers: headers(req, status) });
 const reply = (req, status, body) => replyText(req, status, JSON.stringify(body));
 
-async function bodyOf(request, max = MAX_BODY) {
+// A request without an Authorization header can carry the session first in its body ({"auth":"<key>",…, sent as text/plain:
+// vera/sync/session.js), which a browser sends without asking first. The rest is read only once the session is known.
+const BODY_SESSION = /^\{"auth":"([^"\\]{1,200})"[,}]/;
+
+async function sentOf(request, max = MAX_BODY) {
   if (Number(request.headers.get("Content-Length")) > max) return { status: 413 };
   const reader = request.body?.getReader();
-  if (!reader) return { body: {} };
+  if (!reader) return { text: "", size: 0 };
   const chunks = []; let size = 0;
   try {
     while (true) {
@@ -195,7 +199,19 @@ async function bodyOf(request, max = MAX_BODY) {
     }
     const raw = new Uint8Array(size); let at = 0;
     for (const chunk of chunks) { raw.set(chunk, at); at += chunk.byteLength; }
-    return { body: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw) || "{}") };
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(raw), size };
+  } catch { return { status: 400 }; }
+}
+
+/** The request's JSON. request.sent: its body as sentOf already read it. */
+async function bodyOf(request, max = MAX_BODY) {
+  const { status, text, size } = request.sent || await sentOf(request, max);
+  if (status) return { status };
+  if (size > max) return { status: 413 };
+  try {
+    const body = JSON.parse(text || "{}");
+    if (request.sent && object(body)) delete body.auth;
+    return { body };
   } catch { return { status: 400 }; }
 }
 

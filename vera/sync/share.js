@@ -28,6 +28,32 @@
     keyPull: null,
     keyWrite: null,
     nextKeyPull: 0,
+    turn: 0, // moves on with everything asked of /share: a sync answer from before it says nothing any more
+
+    // What the last sync answer said of this account: "0": nothing is shared with it nor by it, "1": something is, and
+    // null: not known, or something was shared or taken here since. Proved in SyncPaceSpec.lean (touched_asks).
+    TOLD: "vera.shareTold:",
+    told(id = (cloudSync.auth() || {}).id || "") {
+      try { return localStorage.getItem(this.TOLD + id); } catch (_) { return null; }
+    },
+    tell(value, id = (cloudSync.auth() || {}).id || "") {
+      try {
+        if (value === null) localStorage.removeItem(this.TOLD + id);
+        else localStorage.setItem(this.TOLD + id, value);
+      } catch (_) { /* storage may be blocked: asked as before */ }
+    },
+    // The sync answer's `share`: { owner: this account offers a setup, from: the setups shared with it }, with their API
+    // keys as "pull" answers them. In turn with the pulls (pullKeys), so an older one never brings back a key taken off.
+    heard(share, turn) {
+      if (turn !== this.turn || !Array.isArray(share.from)) return;
+      this.tell(share.owner || share.from.length ? "1" : "0");
+      if (sharedSettings.loaded === false || (!share.from.length && !settings.veraBorrowedKey)) return;
+      let session;
+      try { session = this.session({ background: true }); } catch (_) { return; } // (signed out meanwhile)
+      const save = () => (turn === this.turn ? this.saveKeys(share.from, session) : false);
+      const queued = (this.keyPull ? this.keyPull.then(save, save) : save());
+      Promise.resolve(queued).catch((e) => log("shared API keys not saved", e.message));
+    },
 
     // Clear cached Share state tied to the prior sync server when the sync endpoint changes.
     resetForEndpoint() {
@@ -39,6 +65,8 @@
       this.choosing = null;
       this.keyPull = null;
       this.nextKeyPull = 0;
+      this.turn++;
+      this.tell(null);
       try { localStorage.removeItem(this.sentKey()); } catch (_) { /* ignore */ }
     },
 
@@ -74,6 +102,8 @@
       }
     },
     async ask(op, body = {}, session = this.session()) {
+      this.turn++;
+      if (op !== "pull" && op !== "links" && this.told(session.id) === "0") this.tell(null, session.id);
       // The lock can always be released with the credentials that acquired it, and its answer read after a switch.
       // (workerTransport checks the account before and after; this.check throws Share's own accountChanged)
       const r = await (session.transport || workerTransport).post("/share", {
@@ -643,6 +673,8 @@
         catch (_) { return this.syncing.promise.then(() => this.sync()); }
         return this.syncing.promise;
       }
+      // (as Vera opens and every half hour after: most accounts share nothing, and the sync says when that changes)
+      if (this.told(session.id) === "0") return { changed: false };
       let changed = false;
       const promise = (async () => {
         let problem = null;
