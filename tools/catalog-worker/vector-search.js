@@ -280,14 +280,15 @@ async function searchKeywords(env, description, params, buildCatalogPredicates, 
   return (results || []).map((r) => r.pk);
 }
 
-/** The live rows of these titles that pass every filter. Each statement carries all of the filter's values. */
+/** The live rows of these titles that pass every filter. Each statement carries all of the filter's values.
+ *  NOT INDEXED: by primary key, never through an index of the filter's (a media one holds every film or show). */
 async function hydrateRows(env, pks, predicates, selectCols) {
   const perStatement = MAX_BINDS - predicates.args.length;
   const statements = [];
   for (let i = 0; i < pks.length; i += perStatement) {
     const part = pks.slice(i, i + perStatement);
     const where = [`t.pk IN (${part.map(() => "?").join(",")})`, ...predicates.where];
-    statements.push(env.DB.prepare(`SELECT ${selectCols} FROM titles t WHERE ${where.join(" AND ")}`).bind(...part, ...predicates.args));
+    statements.push(env.DB.prepare(`SELECT ${selectCols} FROM titles t NOT INDEXED WHERE ${where.join(" AND ")}`).bind(...part, ...predicates.args));
   }
   const rows = new Map();
   if (!statements.length) return rows;

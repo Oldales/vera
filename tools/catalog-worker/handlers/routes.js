@@ -113,11 +113,11 @@ export async function handleTitle(env, rawId, params) {
       "SELECT r.rel, r.ord, t.id AS target_id, t.imdb_id AS target_imdb, t.media AS target_media, t.title AS target_title, t.year AS target_year, t.poster_path AS target_poster, t.score AS target_score "
       + "FROM title_relations r JOIN titles t ON t.pk = r.to_pk WHERE r.from_pk = ? AND t.is_adult = 0 ORDER BY r.ord ASC LIMIT 40"
     ).bind(row.pk).all(),
-    // Same-media exact-title collisions (keep pop filter & sort in JS so SQLite ALWAYS seeks idx_titles_title
-    // instead of scanning idx_titles_media_pop across thousands of rows).
+    // Same-media exact-title collisions. The + keeps SQLite off the media indexes: without it the live database read
+    // every film or show (17-36 thousand rows) for each title page. The pop filter & sort stay in JS for the same reason.
     env.DB.prepare(
       "SELECT id, imdb_id, title, year, runtime, net, status, pop, pk "
-      + "FROM titles WHERE title = ? COLLATE NOCASE AND media = ? AND pk != ? AND is_adult = 0 LIMIT 50"
+      + "FROM titles WHERE title = ? COLLATE NOCASE AND +media = ? AND pk != ? AND is_adult = 0 LIMIT 50"
     ).bind(row.title, row.media, row.pk).all(),
   ]);
 
@@ -262,8 +262,9 @@ export async function handleNeighbors(env, rawId, params) {
       where.push(ADULT_SAFE_SQL);
     }
 
+    // NOT INDEXED: look the ids up by primary key. Given a media filter, SQLite read that whole media index instead.
     const { results } = await env.DB.prepare(
-      `SELECT ${SELECT_COLS} FROM titles t WHERE ${where.join(" AND ")}`
+      `SELECT ${SELECT_COLS} FROM titles t NOT INDEXED WHERE ${where.join(" AND ")}`
     ).bind(...args).all();
 
     const byPk = new Map((results || []).map((r) => [r.pk, formatTitleRow(r)]));

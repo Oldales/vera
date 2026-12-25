@@ -872,4 +872,36 @@ theorem clamp_idempotent (t base now ahead : Nat) :
     · rfl
     · omega
 
+-- ---------------------------------------------------------------------------
+-- 9. The writes and the answer in one call to the database (`changedSince` in the Worker)
+-- ---------------------------------------------------------------------------
+
+/-- A stored row: its key, its time, and whether the answer's window (`since`, settings, `behind`) covers it. -/
+structure StoredRow where
+  k : Nat
+  t : Nat
+  covered : Bool
+  deriving DecidableEq, Repr
+
+/-- What the device is sent: the rows in the window, less its own writes. -/
+def answer (own : List (Nat × Nat)) (rows : List StoredRow) : List StoredRow :=
+  (rows.filter (·.covered)).filter (fun r => !own.contains (r.k, r.t))
+
+/-- `landed`: the writes left out while reading. `own`: the ones the Worker leaves out afterwards. -/
+def oneCall (landed own : List (Nat × Nat)) (rows : List StoredRow) : List StoredRow :=
+  answer own (rows.filter (fun r => !landed.contains (r.k, r.t)))
+
+/-- When every write went in, `landed` is part of `own`: the answer is the one a separate read gave. -/
+theorem one_call_same_answer (landed own : List (Nat × Nat)) (rows : List StoredRow) (h : ∀ w ∈ landed, w ∈ own) :
+    oneCall landed own rows = answer own rows := by
+  simp only [oneCall, answer, List.filter_filter]
+  apply List.filter_congr
+  intro r _
+  by_cases hl : (r.k, r.t) ∈ landed
+  · simp [hl, h _ hl]
+  · simp [hl]
+
+/-- When one lost, it isn't in `own`, and leaving it out could hide the row that beat it: so the Worker reads again. -/
+example : oneCall [(1, 5)] [] [⟨1, 5, true⟩] = [] ∧ answer [] [⟨1, 5, true⟩] = [⟨1, 5, true⟩] := by decide
+
 end Vera.SyncEndpoint

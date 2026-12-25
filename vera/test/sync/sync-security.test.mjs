@@ -84,7 +84,7 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     assert.deepEqual(reply.body.entries.find(e => e.k === "settings").v, merged);
     assert.deepEqual((await send()).body.entries.find(e => e.k === "settings").v, merged);
   }));
-  test("writes superseded after the batch return the newer progress and settings", () => fixture(async ({ env, send }) => {
+  test("writes superseded after the batch bring the newer progress and settings with the next sync", () => fixture(async ({ env, send }) => {
     const db = env.DB, now = Date.now();
     const progress = entry("progress:viewer", { position: 200 }, now);
     const settings = entry("settings", { tmdbKey: { v: "newest", at: 3 } }, now);
@@ -101,8 +101,62 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
       } },
     });
     assert.equal(reply.status, 200);
-    assert.deepEqual(reply.body.entries.find(e => e.k === progress.k), progress);
-    assert.deepEqual(reply.body.entries.find(e => e.k === settings.k).v, { ...old.v, ...settings.v });
+    const next = await send([], "parent", {}, JSON.stringify({ since: reply.body.now, entries: [] }));
+    assert.deepEqual(next.body.entries.find(e => e.k === progress.k), progress);
+    assert.deepEqual(next.body.entries.find(e => e.k === settings.k).v, { ...old.v, ...settings.v });
+  }));
+  // Every call to D1 costs the Worker processing time (10 ms a request on the free plan).
+  test("a read is one call to D1, an upload two, and what was just sent isn't read back", () => fixture(async ({ env, send }) => {
+    const calls = [], db = env.DB;
+    let rowsRead;
+    env.DB = { ...db,
+      prepare: sql => ({ ...db.prepare(sql), bind: (...v) => {
+        const s = db.prepare(sql).bind(...v);
+        return { ...s, all: () => { calls.push("all"); return s.all(); }, run: () => { calls.push("run"); return s.run(); } };
+      } }),
+      batch: async list => { calls.push("batch"); const result = await db.batch(list); rowsRead = result.at(-2).results.length; return result; },
+    };
+    const other = entry("hidden:v2", [{ id: "tt1", name: 'L\u00e9o "\u2028" \\ \u754c' }], Date.now() - 5);
+    assert.equal((await send([other])).status, 200);
+    assert.deepEqual(calls.splice(0), ["all", "batch"]);
+    const read = await send([], "parent", {}, JSON.stringify({ protocol: 2, since: 0, entries: [] }));
+    assert.deepEqual(read.body.entries, [other]);
+    assert.deepEqual(calls.splice(0), ["batch"]);
+    const reply = await send([entry("viewers", { list: [] }), entry("settings", { tmdbKey: { v: "a", at: 1 } })]);
+    assert.deepEqual(reply.body.entries, [other]);
+    assert.deepEqual(calls.splice(0), ["all", "batch"]);
+    assert.equal(rowsRead, 1);
+  }));
+  test("a server without the account_activity table still syncs and shares", () => fixture(async ({ worker, env, send }) => {
+    await env.DB.prepare("DROP TABLE account_activity").run();
+    const mine = entry("viewers", { list: [] });
+    assert.equal((await send([mine])).status, 200);
+    assert.deepEqual((await send()).body.entries, [mine]);
+    const pull = await worker.fetch(new Request("https://sync.example/share", { method: "POST", headers: { Authorization: "Stremio parent" }, body: '{"op":"pull"}' }), env);
+    assert.deepEqual((await pull.json()).from, []);
+  }));
+  test("a device still reads when D1 takes no more writes today", () => fixture(async ({ env, send }) => {
+    const mine = entry("viewers", { list: [] });
+    assert.equal((await send([mine])).status, 200);
+    await env.DB.prepare("CREATE TRIGGER full BEFORE INSERT ON account_activity BEGIN SELECT RAISE(ABORT, 'daily write limit'); END").run();
+    assert.deepEqual((await send()).body.entries, [mine]);
+  }));
+  test("an upload that fails on its way to D1 isn't sent there twice", () => fixture(async ({ env, send }) => {
+    const db = env.DB;
+    let batches = 0;
+    const DB = { ...db, batch: async () => { batches++; throw new Error("D1_ERROR: Network connection lost."); } };
+    assert.equal((await send([entry("viewers", { list: [] })], "parent", { DB })).status, 503);
+    assert.equal(batches, 1);
+  }));
+  test("settings sent again in another key order change nothing", () => fixture(async ({ env, send }) => {
+    const v = { tmdbKey: { v: "a", at: 1 }, mdblistKey: { v: "b", at: 2 } };
+    assert.equal((await send([entry("settings", v, Date.now() - 10)])).status, 200);
+    const before = env.DB.dump();
+    const reply = await send([entry("settings", { mdblistKey: { at: 2, v: "b" }, tmdbKey: { at: 1, v: "a" } })]);
+    assert.deepEqual(reply.body.entries, []);
+    assert.deepEqual(env.DB.dump(), before);
+    assert.equal((await send([entry("settings", { tmdbKey: { v: "c", at: 3 } })])).status, 200);
+    assert.notDeepEqual(env.DB.dump(), before);
   }));
   test("a losing write at quota returns the winner and saves the rest of the batch", () => fixture(async ({ env, send }) => {
     const db = env.DB, now = Date.now();

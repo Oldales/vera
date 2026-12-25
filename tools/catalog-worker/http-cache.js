@@ -12,6 +12,8 @@ export const ALLOWED_ORIGINS = new Set([
 
 const EDGE_CACHE_TTL_SEC = 6 * 3600;
 const BROWSER_CACHE_TTL_SEC = 300;
+// "Not in the catalog": the catalog changes once a day, and apps asked about the same missing titles on every visit.
+const MISSING_CACHE_TTL_SEC = 6 * 3600;
 export const META_LRU_TTL_MS = 60 * 1000;
 export const QUERY_LRU_TTL_MS = 5 * 60 * 1000;
 const MAX_LRU_ENTRIES = 200;
@@ -236,6 +238,11 @@ export async function cachedJson(request, urlObj, ctx, ttlMs, producer, cacheSal
   }
 
   const result = await producer();
+  if (result && result.status === 404) {
+    const missing = jsonResponse(request, 404, result.body);
+    missing.headers.set("Cache-Control", `public, max-age=${MISSING_CACHE_TTL_SEC}`);
+    return missing;
+  }
   if (!result || result.status !== 200) {
     return jsonResponse(request, (result && result.status) || 500, (result && result.body) || { error: "Internal error" });
   }
