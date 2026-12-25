@@ -430,11 +430,17 @@ def mutateAddons (p : ProfileState) (nextAddons : List Nat) : ProfileState × Bo
     (p', true)
 
 def profileLogout (p : ProfileState) (officialAddons : List Nat) : ProfileState :=
-  { uid := none,
+  let nextProfile : ProfileState := {
+    uid := none,
     addons := officialAddons,
     addonsLocked := false,
     addonsLoading := false,
-    addonsGeneration := p.addonsGeneration + 1 }
+    addonsGeneration := p.addonsGeneration
+  }
+  if nextProfile != p then
+    { nextProfile with addonsGeneration := p.addonsGeneration + 1 }
+  else
+    p
 
 def engineSettled (wantUid actualUid : Option Nat) (addonsLoading : Bool) : Bool :=
   (match wantUid with | none => true | some w => actualUid == some w) && !addonsLoading
@@ -499,7 +505,16 @@ theorem supersede_addons_pull_clears_loading_and_invalidates_prior_pull (p : Pro
 
 theorem logout_clears_loading (p : ProfileState) (official : List Nat) :
     (profileLogout p official).addonsLoading = false := by
-  rfl
+  unfold profileLogout
+  dsimp only
+  split
+  · rfl
+  · rename_i hNotNe
+    have hEq :
+        ({ uid := none, addons := official, addonsLocked := false,
+           addonsLoading := false, addonsGeneration := p.addonsGeneration } : ProfileState) = p := by
+      simpa [bne_iff_ne] using hNotNe
+    rw [← hEq]
 
 /-! ## 3. F-4: iOS LAN-Server Safety for `Stream::convert` -/
 
