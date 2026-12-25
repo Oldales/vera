@@ -96,7 +96,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -122,7 +122,13 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **Subtitles on one spot:** Media3 draws each line on its own, over any other on its spot. `VeraSubtitleStack.kt` joins
   such lines into one block just before they're drawn (`PlayerActivity`'s `Renderers`, after `VeraSubtitleClean`), and
   remembers each line's row until it ends, for every format, in the file or from an addon (`SubtitleStackSpec.lean`).
-  Signs placed near each other can still overlap.
+- **Signs (ASS lines with `\pos` or `\move`):** Media3's parser drops a line's own size and colours, so
+  `VeraSubtitleSigns.kt` writes them in front of the sign's words before parsing (`parserFactory(signs = true)`, the
+  player only: the cast converter must stay without). `VeraSubtitleLayer.kt` takes them off again, draws signs in a view
+  of its own at the file's size and colours, and moves dialogue off them (`VeraSubtitlePlace.kt`,
+  `SubtitleSignSpec.lean`). Set the dialogue's size through `VeraSubtitleLayer.setTextSize`, never on the
+  `SubtitleView`: it has to be measured too. Not followed: rotation, fades, `\clip`, fonts, drawn shapes, and movement
+  (a `\move` sign sits at its end point). Signs near each other can overlap.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.

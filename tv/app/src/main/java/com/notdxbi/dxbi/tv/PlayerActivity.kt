@@ -64,7 +64,7 @@ import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
-import com.notdxbi.dxbi.tv.playback.VeraSubtitleStack
+import com.notdxbi.dxbi.tv.playback.VeraSubtitleLayer
 import com.notdxbi.dxbi.tv.playback.veraHttpStatus
 import com.notdxbi.dxbi.tv.playback.veraKeepScreenOn
 
@@ -81,6 +81,8 @@ class PlayerActivity : AppCompatActivity() {
     private var extras: PlayerHooks? = null
     // the subtitles' size (Stremio's setting), put back after the phone app's small window's bigger one
     private var subtitleSize = SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
+    // Vera: draws the signs of an ASS file, and keeps the dialogue off them
+    private var subtitleLayer: VeraSubtitleLayer? = null
     private lateinit var zoom: PictureZoom
     private var party = false
     // Vera (REV 128): whether this viewer hosts the watch party. A guest follows the host's episode: no Next of
@@ -267,8 +269,8 @@ class PlayerActivity : AppCompatActivity() {
 
     private inner class Renderers : DefaultRenderersFactory(this) {
         override fun buildTextRenderers(context: android.content.Context, output: TextOutput, outputLooper: Looper, extensionRendererMode: Int, out: ArrayList<Renderer>) {
-            val stack = VeraSubtitleStack()
-            val cleanOutput = TextOutput { cueGroup -> output.onCues(stack.stack(VeraSubtitleClean.cleanCueGroup(cueGroup))) }
+            val layer = subtitleLayer
+            val cleanOutput = TextOutput { cueGroup -> output.onCues(layer?.show(cueGroup) ?: cueGroup) }
             val own = ArrayList<Renderer>()
             super.buildTextRenderers(context, cleanOutput, outputLooper, extensionRendererMode, own)
             own.mapTo(out) { DelayedText(it) { subtitleDelayMs * 1000 } }
@@ -447,6 +449,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         setContentView(R.layout.activity_player)
         playerView = findViewById(R.id.player_view)
+        subtitleLayer = playerView.subtitleView?.let(::VeraSubtitleLayer)
         clock = findViewById(R.id.clock)
         seekFlash = findViewById(R.id.seek_flash)
         skipButton = findViewById(R.id.skip_button)
@@ -643,7 +646,7 @@ class PlayerActivity : AppCompatActivity() {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
         val veraSources = DefaultMediaSourceFactory(dataSource)
-            .setSubtitleParserFactory(VeraSubtitleClean.parserFactory())
+            .setSubtitleParserFactory(VeraSubtitleClean.parserFactory(signs = true))
         if (resolvedHintUrl != null) {
             veraSources.setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
                 override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -1588,9 +1591,9 @@ class PlayerActivity : AppCompatActivity() {
             seekFlash.visibility = View.GONE
             // (its countdown stops too: closing the small window mustn't start the next episode)
             if (::upNextCard.isInitialized) hideUpNext()
-            playerView.subtitleView?.setFractionalTextSize(subtitleSize * 1.6f)
+            subtitleLayer?.setTextSize(subtitleSize * 1.6f)
         } else {
-            playerView.subtitleView?.setFractionalTextSize(subtitleSize)
+            subtitleLayer?.setTextSize(subtitleSize)
             // The small window was closed (not opened back up): the video's over
             if (lifecycle.currentState == Lifecycle.State.CREATED) finishWith()
         }
@@ -1603,6 +1606,7 @@ class PlayerActivity : AppCompatActivity() {
         override val seekFlash get() = this@PlayerActivity.seekFlash
         override fun seek(direction: Int) = this@PlayerActivity.seek(direction)
         override fun shiftSubtitles(byMs: Long) = this@PlayerActivity.shiftSubtitles(byMs)
+        override fun subtitleTextSize(fraction: Float) { subtitleLayer?.setTextSize(fraction) }
         override fun leaveParty() { PlaybackBus.listener?.onPartyLeave() }
         override fun finishWith(ended: Boolean, next: Boolean, positionMs: Long?, durationMs: Long?) =
             this@PlayerActivity.finishWith(ended = ended, next = next, positionMs = positionMs, durationMs = durationMs)
@@ -1725,6 +1729,7 @@ class PlayerActivity : AppCompatActivity() {
             (subs.parent as? android.view.ViewGroup)?.removeView(subs)
             overlay.addView(subs, android.widget.FrameLayout.LayoutParams(0, 0))
         }
+        val signs = subtitleLayer?.attach(overlay)
         preDrawListener?.let { old ->
             val vto = playerView.viewTreeObserver
             if (vto.isAlive) vto.removeOnPreDrawListener(old)
@@ -1742,7 +1747,7 @@ class PlayerActivity : AppCompatActivity() {
             )
             if (subShownRect.width() <= 0 || subShownRect.height() <= 0 || subShownRect == subLastRect) return@OnPreDrawListener true
             subLastRect.set(subShownRect)
-            subs.layoutParams = (subs.layoutParams as android.widget.FrameLayout.LayoutParams).apply {
+            for (view in listOfNotNull(subs, signs)) view.layoutParams = (view.layoutParams as android.widget.FrameLayout.LayoutParams).apply {
                 width = subShownRect.width()
                 height = subShownRect.height()
                 leftMargin = subShownRect.left
@@ -1854,7 +1859,8 @@ class PlayerActivity : AppCompatActivity() {
         view.setApplyEmbeddedFontSizes(false)
         val size = style.optDouble("size", 100.0).coerceIn(50.0, 300.0) / 100
         subtitleSize = (SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * size).toFloat()
-        view.setFractionalTextSize(subtitleSize)
+        subtitleLayer?.setTypeface(typeface)
+        subtitleLayer?.setTextSize(subtitleSize)
         // Stremio's offset is how far up from the bottom of the picture the lines sit
         val offset = style.optDouble("offset", 5.0).coerceIn(0.0, 40.0) / 100
         view.setBottomPaddingFraction(0f)

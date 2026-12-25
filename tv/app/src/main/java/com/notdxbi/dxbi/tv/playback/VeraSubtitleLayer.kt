@@ -1,0 +1,258 @@
+package com.notdxbi.dxbi.tv.playback
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.view.View
+import android.view.ViewGroup
+import androidx.annotation.OptIn
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.SubtitleView
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+
+/**
+ * Vera: what the player shows of the subtitles. Dialogue goes to Media3's [SubtitleView], in the viewer's size and
+ * colours. Signs ([SignLook]) are drawn by a view of our own under it, in the file's size and colours and on the file's
+ * spot. Dialogue that would land on a sign moves ([VeraSubtitlePlace]), so its size is measured here the way Media3 draws it.
+ *
+ * One per player; everything on the main thread.
+ */
+@OptIn(UnstableApi::class)
+class VeraSubtitleLayer(private val dialogue: SubtitleView) {
+    private val signs = SignView(dialogue.context)
+    private val stack = VeraSubtitleStack(::rowsOnScreen)
+    private val measure = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    private var textSize = SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
+
+    /** What shows now: the dialogue where the file has it, before any of it moved */
+    private var talk = emptyList<Cue>()
+    /** Where each block of dialogue is, by the edge it belongs to and its place across */
+    private var places = emptyMap<Pair<Float, Float>, Place>()
+
+    private class Place(val words: Set<String>, val y: Int)
+
+    init {
+        dialogue.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) again()
+        }
+    }
+
+    /** Puts the signs' view just under the dialogue's; [subtitlesOnScreen][com.notdxbi.dxbi.tv.PlayerActivity] sizes both */
+    fun attach(parent: ViewGroup): View {
+        (signs.parent as? ViewGroup)?.removeView(signs)
+        parent.addView(signs, parent.indexOfChild(dialogue).coerceAtLeast(0), android.widget.FrameLayout.LayoutParams(0, 0))
+        return signs
+    }
+
+    /** The dialogue's size, as [SubtitleView.setFractionalTextSize] takes it */
+    fun setTextSize(fraction: Float) {
+        textSize = fraction
+        dialogue.setFractionalTextSize(fraction)
+        again()
+    }
+
+    fun setTypeface(typeface: Typeface) {
+        measure.typeface = typeface
+    }
+
+    /** Takes the signs out of what shows from now on; what comes back is the dialogue, for the player's own view */
+    fun show(group: CueGroup): CueGroup {
+        val lines = ArrayList<Cue>(group.cues.size)
+        // (a glow and a shadow come as copies of a sign, on its spot: the last one is on top)
+        val boards = LinkedHashMap<List<Any>, Pair<Cue, SignLook>>()
+        for (marked in group.cues) {
+            val (cue, look) = VeraSubtitleSigns.read(marked)
+            if (look == null) {
+                lines += cue
+                continue
+            }
+            val key = listOf(cue.text.toString(), cue.position, cue.line, cue.positionAnchor, cue.lineAnchor)
+            boards.remove(key)
+            boards[key] = cue to look
+        }
+        signs.show(boards.values.sortedBy { it.first.zIndex })
+        talk = stack.stack(VeraSubtitleClean.cleanCues(lines))
+        return CueGroup(placed(), group.presentationTimeUs)
+    }
+
+    /** The picture or the text changed size: the same lines, measured again */
+    private fun again() {
+        signs.invalidate()
+        if (talk.isEmpty()) return
+        places = emptyMap()
+        val now = placed()
+        // (this can come from inside a layout)
+        dialogue.post { if (talk.isNotEmpty()) dialogue.setCues(now) }
+    }
+
+    private fun placed(): List<Cue> {
+        val before = places
+        val after = HashMap<Pair<Float, Float>, Place>()
+        val room = dialogue.height
+        val inner = room - dialogue.paddingTop - dialogue.paddingBottom
+        val out = if (room <= 0 || inner <= 0) talk else {
+            // (nothing in the way and nothing moved: not measured at all)
+            val boards = if (talk.isEmpty()) emptyList() else signs.inTheWay()
+            if (boards.isEmpty() && before.isEmpty()) talk
+            else talk.map { place(it, before, after, boards, room, inner) }
+        }
+        places = after
+        return out
+    }
+
+    private fun place(
+        cue: Cue, before: Map<Pair<Float, Float>, Place>, after: MutableMap<Pair<Float, Float>, Place>,
+        boards: List<RectF>, room: Int, inner: Int,
+    ): Cue {
+        // An ASS line with no spot of its own, at the bottom or the top. Nothing else has signs around it.
+        if (cue.text == null || cue.lineType != Cue.LINE_TYPE_FRACTION || cue.verticalType != Cue.TYPE_UNSET) return cue
+        val up = when (cue.lineAnchor) {
+            Cue.ANCHOR_TYPE_END -> true
+            Cue.ANCHOR_TYPE_START -> false
+            else -> return cue
+        }
+        val key = cue.line to cue.position
+        val edge = dialogue.paddingTop + (inner * cue.line).roundToInt()
+        val base = if (up) room - edge else edge
+        val text = layout(cue.text.toString())
+        val width = (0 until text.lineCount).maxOf { text.getLineWidth(it) } + 2 * sidePadding()
+        val left = dialogue.width * cue.position - when (cue.positionAnchor) {
+            Cue.ANCHOR_TYPE_END -> width
+            Cue.ANCHOR_TYPE_MIDDLE -> width / 2
+            else -> 0f
+        }
+        val ways = boards.filter { it.left < left + width && it.right > left }.map {
+            if (up) VeraSubtitlePlace.Sign(room - ceil(it.bottom).toInt(), room - it.top.toInt())
+            else VeraSubtitlePlace.Sign(it.top.toInt(), ceil(it.bottom).toInt())
+        }
+        val words = cue.text.toString().lineSequence().filter { it.isNotBlank() }.toSet()
+        val prev = before[key]?.takeIf { p -> words.any { it in p.words } }?.y
+        val y = VeraSubtitlePlace.place(prev, base, text.height, (textPx() * GAP).roundToInt(), room, ways)
+        after[key] = Place(words, y)
+        if (y == base) return cue
+        val moved = ((if (up) room - y else y) - dialogue.paddingTop).toFloat() / inner
+        return cue.buildUpon().setLine(moved, Cue.LINE_TYPE_FRACTION).build()
+    }
+
+    // Media3's SubtitlePainter: the text is a part of the height inside the padding, with an eighth of it on each side
+    private fun textPx() = textSize * (dialogue.height - dialogue.paddingTop - dialogue.paddingBottom)
+    private fun sidePadding() = (textPx() * .125f + .5f).toInt()
+
+    private fun layout(text: String): StaticLayout {
+        measure.textSize = textPx()
+        return layout(text, measure, (dialogue.width - 2 * sidePadding()).coerceAtLeast(1), Layout.Alignment.ALIGN_CENTER, true)
+    }
+
+    /** How many lines of the picture some words take */
+    private fun rowsOnScreen(text: String): Int =
+        if (dialogue.width <= 0 || textPx() <= 0f) VeraSubtitleStack.rowsInFile(text) else layout(text).lineCount
+
+    /** The signs, as their file has them */
+    private class SignView(context: Context) : View(context) {
+        private class Board(val text: StaticLayout, val look: SignLook, val box: RectF, val border: Float)
+
+        private var signs = emptyList<Pair<Cue, SignLook>>()
+        private var boards = emptyList<Board>()
+        private var laidOut = 0 to 0
+        private val fill = Paint()
+
+        init {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        fun show(signs: List<Pair<Cue, SignLook>>) {
+            if (signs.isEmpty() && this.signs.isEmpty()) return
+            this.signs = signs
+            laidOut = 0 to 0
+            invalidate()
+        }
+
+        /** Where the signs are, but for those one can hardly see */
+        fun inTheWay(): List<RectF> = boards().filter {
+            maxOf(it.look.color ushr 24, if (it.border > 0) it.look.outline ushr 24 else 0) >= FAINT
+        }.map { it.box }
+
+        private fun boards(): List<Board> {
+            if (laidOut != width to height) {
+                boards = if (width <= 0 || height <= 0) emptyList() else signs.map { (cue, look) -> board(cue, look) }
+                laidOut = width to height
+            }
+            return boards
+        }
+
+        private fun board(cue: Cue, look: SignLook): Board {
+            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+            paint.typeface = Typeface.create(
+                Typeface.DEFAULT,
+                (if (look.bold) Typeface.BOLD else 0) or (if (look.italic) Typeface.ITALIC else 0),
+            )
+            // (ASS counts a font's full height, Android the size it was drawn at)
+            paint.textSize = 100f
+            paint.textSize = 100f * look.size * height / (paint.fontMetrics.descent - paint.fontMetrics.ascent)
+            paint.textScaleX = look.stretch
+            val words = cue.text.toString()
+            val align = cue.textAlignment ?: Layout.Alignment.ALIGN_CENTER
+            val wide = ceil(Layout.getDesiredWidth(words, paint)).toInt().coerceIn(1, width)
+            var text = layout(words, paint, wide, align, false)
+            // (words that had to wrap leave room at the sides)
+            val needed = ceil((0 until text.lineCount).maxOf { text.getLineWidth(it) }).toInt().coerceIn(1, wide)
+            if (needed < wide) text = layout(words, paint, needed, align, false)
+            val left = width * cue.position - when (cue.positionAnchor) {
+                Cue.ANCHOR_TYPE_END -> text.width.toFloat()
+                Cue.ANCHOR_TYPE_MIDDLE -> text.width / 2f
+                else -> 0f
+            }
+            val top = height * cue.line - when (cue.lineAnchor) {
+                Cue.ANCHOR_TYPE_END -> text.height.toFloat()
+                Cue.ANCHOR_TYPE_MIDDLE -> text.height / 2f
+                else -> 0f
+            }
+            val border = look.border * height
+            return Board(text, look, RectF(left - border, top - border, left + text.width + border, top + text.height + border), border)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            for (b in boards()) draw(canvas, b)
+        }
+
+        private fun draw(canvas: Canvas, b: Board) {
+            val paint = b.text.paint
+            if (b.look.box) {
+                fill.color = b.look.outline
+                canvas.drawRect(b.box, fill)
+            }
+            canvas.save()
+            canvas.translate(b.box.left + b.border, b.box.top + b.border)
+            if (!b.look.box && b.border > 0f && b.look.outline ushr 24 > 0) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeJoin = Paint.Join.ROUND
+                paint.strokeWidth = 2 * b.border
+                paint.color = b.look.outline
+                b.text.draw(canvas)
+            }
+            paint.style = Paint.Style.FILL
+            paint.color = b.look.color
+            b.text.draw(canvas)
+            canvas.restore()
+        }
+    }
+
+    private companion object {
+        /** The air between dialogue that moved and the sign, as a part of its text's size */
+        const val GAP = .2f
+        /** Less solid than a quarter: a glow or a shade, which dialogue can go over */
+        const val FAINT = 0x40
+
+        @Suppress("DEPRECATION") // (its replacement needs Android 6, and Media3 lays its lines out with this one)
+        fun layout(text: String, paint: TextPaint, width: Int, align: Layout.Alignment, padding: Boolean) =
+            StaticLayout(text, paint, width, align, 1f, 0f, padding)
+    }
+}
