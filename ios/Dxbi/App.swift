@@ -60,8 +60,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 struct RootView: View {
     @Environment(Stremio.self) private var stremio
     @State private var tab = AppTab.home
-    /** Profile's icon: the viewer's own face */
+    /** Profile's icon: the viewer's own face, on the accent colour when they have none of their own */
     @State private var face: UIImage?
+    private struct FaceKey: Equatable {
+        var viewer: Viewer?
+        var accent: UInt32
+    }
     @State private var update: Updates.Release?
     @Environment(\.scenePhase) private var scenePhase
     // Vera: "Who's watching?" once at start when there's more than one viewer (UI/Profiles/WhoIsWatchingView.swift)
@@ -223,7 +227,7 @@ struct RootView: View {
                 Label { Text("Profile") } icon: { face.map(Image.init(uiImage:)) ?? Image(systemName: "person.crop.circle.fill") }
             }
         }
-        .task(id: stremio.viewer) {
+        .task(id: FaceKey(viewer: stremio.viewer, accent: VeraAccent.shared.rgb)) {
             face = stremio.viewer?.tabIcon()
             guard let viewer = stremio.viewer, let url = viewer.picture, let photo = await VeraImageCache.shared.load(url, maxPixelSize: 384), !Task.isCancelled else { return }
             face = viewer.tabIcon(photo)

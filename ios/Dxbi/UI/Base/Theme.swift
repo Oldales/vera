@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 // Vera's tokens (DESIGN.md sections 3, 5 and 7), under the names Android uses (VeraUi.kt, VeraTokens). Screens take their
-// colours, sizes and times from here and never write one out: vera/test/platform/ios-base.test.mjs checks both.
+// colours, sizes and times from here: vera/test/platform/ios-base.test.mjs checks the colours, text styles and times.
 
 extension Color {
     init(hex: UInt32, alpha: Double = 1) {

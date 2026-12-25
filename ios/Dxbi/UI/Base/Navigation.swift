@@ -148,8 +148,8 @@ struct Stack<Content: View>: View {
         .environment(\.veraWidth, width)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .toasts()
-        // (its pages are the viewer's: another one starts at the top. The first one known isn't another)
-        .onChange(of: stremio.viewer?.id) { old, new in if old != nil && old != new { path = [] } }
+        // (its pages are the viewer's: another one, or theirs made a kids profile, starts at the top)
+        .onChange(of: stremio.veraCacheViewer) { old, new in if old != nil && old != new { path = [] } }
         .onChange(of: asked) { _, now in if now != nil { path = [] } }
         .onChange(of: opened.wrappedValue, initial: true) { _, ref in
             guard let ref else { return }

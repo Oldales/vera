@@ -18,7 +18,7 @@ Every screen takes its look from here, and writes out no colour, text style or a
 | `Theme.swift`, `Type.swift` | [DESIGN.md](../DESIGN.md)'s colours (`Dx`), spacing, corners, sizes, motion, haptics and type (`.veraFont(.header)`) |
 | `Cards.swift`, `Rows.swift` | Poster, wide, Continue Watching and episode cards; row header, shelf, grid, list |
 | `Controls.swift`, `ViewerFace.swift` | Buttons, chips, badges, progress line, text field, loading; a viewer's face |
-| `Overlays.swift` | Sheet, hold menu, the message at the foot (`stremio.show("Removed") { undo }`), empty state |
+| `Overlays.swift`, `TitleMenu.swift` | Sheet, hold menu and the one every poster has, the message at the foot (`stremio.show("Removed") { undo }`), empty state |
 | `Navigation.swift` | The tabs, and `Route`: every screen a tab can open |
 | `Pictures.swift`, `Compat.swift` | Loading pictures and logos; glass on iOS 26 and what stands in for it before |
 | `Gallery.swift` | All of the parts on made-up data, for their pictures. Only in a debug build for the simulator: `-VeraFixture <file> -VeraGallery type`, `controls`, `cards` or `overlays` |
@@ -36,7 +36,7 @@ keeps, goes in its own `Engine/Stremio+….swift`; its `…Lane` class there is 
 | Profiles, settings | `UI/Profiles/`, `UI/Settings/` | `Stremio+Profiles.swift` |
 | Library, downloads | `UI/Library/`, `Player/Downloads.swift` | `Stremio+Library.swift` |
 | Player | `Player/` | `Stremio+Play.swift` |
-| Lumi, launch, app icons | `UI/Lumi/` | |
+| Lumi, launch, app icons | `UI/Lumi/` | `Stremio+Lumi.swift` |
 | Watch party, notices, stats | `UI/Party/`, `UI/Notices/`, `UI/Stats/` | `Stremio+Party.swift`, `Stremio+Stats.swift` |
 
 Each part's screen tests are in its own `Tests/UI/ScreenTests+….swift`. A row or button that opens another part's screen

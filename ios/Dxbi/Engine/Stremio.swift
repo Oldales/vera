@@ -17,7 +17,7 @@ protocol LaneState: AnyObject {
  * so the app opens on the last Home it showed) and what they can do. All of it through [Page].
  *
  * This file is the part every screen shares: the page's state, who's watching, signing out. What a screen can do is in its
- * lane's Stremio+Home, +Title, +Search, +Profiles, +Library, +Play, +Party (and +Stats).
+ * lane's Stremio+Home, +Title, +Search, +Profiles, +Library, +Play, +Party, +Lumi (and +Stats).
  */
 @MainActor
 @Observable
@@ -36,7 +36,8 @@ final class Stremio {
     @ObservationIgnored let libraryLane = LibraryLane()
     @ObservationIgnored let playLane = PlayLane()
     @ObservationIgnored let partyLane = PartyLane()
-    private var lanes: [any LaneState] { [homeLane, titleLane, searchLane, profilesLane, libraryLane, playLane, partyLane] }
+    @ObservationIgnored let lumiLane = LumiLane()
+    private var lanes: [any LaneState] { [homeLane, titleLane, searchLane, profilesLane, libraryLane, playLane, partyLane, lumiLane] }
 
     var ready = false
     var account: Account?
@@ -54,7 +55,8 @@ final class Stremio {
     var viewer: Viewer?
     // Vera (REV 90): increments on sign-out / account switch so App.swift re-enables "Who's watching?"
     var veraSignOutSeq = 0
-    @ObservationIgnored var veraCacheViewer: String?
+    /** Whose Home, Library and open pages these are ("id:kids"): from the last start until the page has said */
+    var veraCacheViewer: String?
     @ObservationIgnored var veraBillboardViewer: String?
     @ObservationIgnored private var veraLastAccount = ""
     @ObservationIgnored private var veraLastAccountHasId = false

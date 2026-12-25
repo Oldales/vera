@@ -16,12 +16,13 @@ struct HomeView: View {
         GeometryReader { g in
             let width = g.size.width
             let wide = width > g.size.height
+            let tall = stremio.billboard.isEmpty ? 90 : wide ? g.size.height * 0.92 : min(g.size.height * 0.74, width * 1.55)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: VeraSpace.rowBottom) {
                     if !stremio.billboard.isEmpty {
-                        Billboard(titles: stremio.billboard, opened: $opened, height: wide ? g.size.height * 0.92 : min(g.size.height * 0.74, width * 1.55))
+                        Billboard(titles: stremio.billboard, opened: $opened, height: tall)
                     } else {
-                        Color.clear.frame(height: 90)
+                        Color.clear.frame(height: tall)
                     }
                     if types.count > 1 { kinds }
                     if !stremio.continueWatching.isEmpty && kind == nil {
@@ -62,7 +63,8 @@ struct HomeView: View {
                 // (level with the bar's buttons, and it leaves with the billboard)
                 .overlay(alignment: .topLeading) {
                     Text("Home").veraFont(.screen).foregroundStyle(Dx.ivory).accessibilityAddTraits(.isHeader)
-                        .frame(height: VeraSize.touch)
+                        .frame(minHeight: VeraSize.touch)
+                        .accessibilityHidden(pastBillboard)
                         .padding(.leading, VeraSpace.gutter)
                         .padding(.top, max(g.safeAreaInsets.top - VeraSize.bar, 0))
                 }
@@ -70,7 +72,7 @@ struct HomeView: View {
             .scrollIndicators(.hidden)
             // the billboard shows through the top bar; once it's scrolled away, rows
             // fade out under the title instead of running into it
-            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > min(g.size.height * 0.74, width * 1.55) - 140 } action: { _, past in
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > max(tall - 140, VeraSize.touch) } action: { _, past in
                 pastBillboard = past
             }
             .dxScrollEdgeEffectHidden(!pastBillboard)
@@ -82,7 +84,7 @@ struct HomeView: View {
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text("Home").veraFont(.header).foregroundStyle(Dx.ivory).opacity(pastBillboard ? 1 : 0).accessibilityHidden(true)
+                Text("Home").veraFont(.header).foregroundStyle(Dx.ivory).opacity(pastBillboard ? 1 : 0).accessibilityAddTraits(.isHeader).accessibilityHidden(!pastBillboard)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { party = true } label: { Image(systemName: "person.2.fill") }.accessibilityLabel("Watch party")
@@ -91,7 +93,7 @@ struct HomeView: View {
         .navigationDestination(item: $opened) { TitleView(ref: $0) }
         .sheet(isPresented: $party) { PartyView() }
         .refreshable { stremio.refreshExtras() }
-        .onChange(of: stremio.viewer?.id) { oldId, newId in if oldId != nil && oldId != newId { kind = nil; opened = nil } }
+        .onChange(of: stremio.veraCacheViewer) { oldId, newId in if oldId != nil && oldId != newId { kind = nil; opened = nil } }
     }
 
     private var types: [String] { ["movie", "series", "anime"].filter { t in stremio.rows.contains { $0.type == t } } }

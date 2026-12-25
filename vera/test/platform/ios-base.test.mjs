@@ -56,14 +56,13 @@ test("a screen writes out no colour, text style or animation time of its own", (
 
 describe("the seams", () => {
   const lanes = {
-    Home: ["Home"], Title: ["Title", "Streams"], Search: ["Search"], Profiles: ["Profiles", "Settings"], Library: ["Library"], Play: [], Party: ["Party", "Notices"],
+    Home: ["Home"], Title: ["Title", "Streams"], Search: ["Search"], Profiles: ["Profiles", "Settings"], Library: ["Library"], Play: [], Party: ["Party", "Notices"], Lumi: ["Lumi"],
   };
 
   test("every lane has its folders and its part of the engine, which forgets the viewer before", () => {
     const core = read("ios/Dxbi/Engine/Stremio.swift");
-    for (const [lane, folders] of Object.entries({ ...lanes, Lumi: ["Lumi"] })) {
+    for (const [lane, folders] of Object.entries(lanes)) {
       for (const folder of folders) assert.ok(readdirSync(join(repoRoot, UI, folder)).some((name) => name.endsWith(".swift")), `UI/${folder}`);
-      if (!(lane in lanes)) continue;
       assert.match(read(`ios/Dxbi/Engine/Stremio+${lane}.swift`), new RegExp(`final class ${lane}Lane: LaneState \\{`));
       const name = `${lane[0].toLowerCase()}${lane.slice(1)}Lane`;
       assert.match(core, new RegExp(`let ${name} = ${lane}Lane\\(\\)`));
@@ -75,13 +74,13 @@ describe("the seams", () => {
 
   test("every tab starts over for another viewer, and Search for a name tapped further in", () => {
     const stack = /struct Stack<[\s\S]*?\n\}/.exec(navigation)[0];
-    assert.match(stack, /\.onChange\(of: stremio\.viewer\?\.id\) \{ old, new in if old != nil && old != new \{ path = \[\] \} \}/);
+    assert.match(stack, /\.onChange\(of: stremio\.veraCacheViewer\) \{ old, new in if old != nil && old != new \{ path = \[\] \} \}/);
     assert.match(stack, /\.onChange\(of: asked\) \{ _, now in if now != nil \{ path = \[\] \} \}/);
     assert.match(code("ios/Dxbi/App.swift"), /Stack\(asked: stremio\.pendingSearch\) \{ SearchView\(\) \}/);
     // (a page opened beside the path isn't emptied with it: whoever opens one that way closes it)
     const beside = screens.filter((file) => /navigationDestination\((item|isPresented):/.test(code(file)));
     assert.deepEqual(beside, [`${UI}/Home/HomeView.swift`]);
-    assert.match(code(beside[0]), /if oldId != nil && oldId != newId \{ kind = nil; opened = nil \}/);
+    assert.match(code(beside[0]), /onChange\(of: stremio\.veraCacheViewer\) \{ oldId, newId in if oldId != nil && oldId != newId \{ kind = nil; opened = nil \}/);
   });
 
   test("a screen that isn't built yet can't be opened", () => {
