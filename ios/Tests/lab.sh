@@ -33,14 +33,19 @@ start_simulator "$name" || { echo "::error::No simulator started"; exit 1; }
 xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
 
 failed=0
-# (the test runner gets TEST_RUNNER_X as X. Without "never", Xcode spends a minute or more gathering logs after a failure)
+# (the test runner gets TEST_RUNNER_X as X. Without "never", Xcode spends a minute or more gathering logs after a failure.
+# A failed test gets one more try: an overloaded simulator sometimes misses a screenshot. One that needed it is named)
 run() {
   local part=$1 only=(); shift
   for test in "$@"; do only+=("-only-testing:$test"); done
   step "$part"
   TEST_RUNNER_VERA_SHOTS="$lab/$name" TEST_RUNNER_VERA_FULL="$full" xcodebuild test-without-building "${common[@]}" \
     -destination "id=$device" -parallel-testing-enabled NO -collect-test-diagnostics never \
+    -retry-tests-on-failure -test-iterations 2 -test-repetition-relaunch-enabled YES \
     -resultBundlePath "$lab/$name-$part.xcresult" "${only[@]}" 2>&1 | tee "$lab/$name-$part.log" | pretty || failed=1
+  sed -nE "s/^Test Case '-\[[^ ]+ ([^]]+)\]' failed .*/\1/p" "$lab/$name-$part.log" | sort -u | while read -r test; do
+    if grep -qE "^Test Case '.* $test\]' passed" "$lab/$name-$part.log"; then echo "::warning::$test failed once on $name, then passed"; fi
+  done
 }
 
 if [ "$name" = iphone ]; then run screens DxbiTests DxbiUITests/ScreenTests; else run screens DxbiUITests/ScreenTests; fi

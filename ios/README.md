@@ -32,6 +32,8 @@ open Dxbi.xcodeproj
 
 Those runs start from a simulator that has already set iOS up, which halves the wait for it. `.github/workflows/ios-simulator.yml`
 checks daily that there is one for the iOS GitHub's Macs have now (`Tests/simulator.sh`); without it a run only takes longer.
+If a kept one ever makes good tests fail, delete it (`gh cache list --key simulator- --repo Oldales/vera`, then `gh cache delete
+<name>`) and run that workflow again.
 
 The screens open on a made-up account: `Engine/Fixture.swift` answers in place of the hidden page from a file in
 `Tests/Fixtures`. It's only in a debug build for the simulator, and starting with one wipes the app's settings there.
