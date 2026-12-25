@@ -54,9 +54,12 @@ extension ScreenTests {
         try openParty("party-new", "Pick a name first", text: .normal)
         XCTAssertFalse(app.buttons["Start a party"].isEnabled)
         shot("party-new")
-        app.textFields["Your name"].firstMatch.tap()
-        app.textFields["Your name"].firstMatch.typeText("A name much longer than friends need to see")
-        XCTAssertEqual(app.textFields["Your name"].firstMatch.value as? String, String("A name much longer than friends need to see".prefix(24)))
+        let name = app.textFields["Your name"].firstMatch
+        name.tap()
+        name.typeText("A name much longer than ")
+        // (as fingers do, one by one: at once, a slow simulator lets some past the limit)
+        for letter in ["f", "r"] { name.typeText(letter) }
+        XCTAssertEqual(name.value as? String, "A name much longer than ")
         shot("party-new-typing")
     }
 

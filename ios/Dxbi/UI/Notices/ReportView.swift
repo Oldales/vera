@@ -147,6 +147,7 @@ struct ReportView: View {
         typing = false
         busy = true
         problem = nil
+        let text = String(text.prefix(Self.longest))
         Task {
             if let shown = preview {
                 switch await stremio.report(text, draftId: shown.string("draftId")) {

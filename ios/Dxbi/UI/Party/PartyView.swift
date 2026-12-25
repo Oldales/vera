@@ -52,6 +52,8 @@ struct PartyView: View {
 private struct PartyLobby: View {
     private enum Field { case name, code }
     static let problemPlace = "party-problem"
+    private static let longestName = 24
+    private static let longestCode = 14
 
     @Environment(Stremio.self) private var stremio
     @Environment(\.dynamicTypeSize) private var textSize
@@ -70,8 +72,9 @@ private struct PartyLobby: View {
     }
 
     private var going: PartyLane.Going? { stremio.partyLane.going }
-    private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var cleanCode: String { code.trimmingCharacters(in: .whitespacesAndNewlines) }
+    // (cut here too: a field typed in faster than it's drawn can get past its limit)
+    private var cleanName: String { String(name.prefix(Self.longestName)).trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var cleanCode: String { String(code.prefix(Self.longestCode)).trimmingCharacters(in: .whitespacesAndNewlines) }
     private var named: Bool { !cleanName.isEmpty }
 
     var body: some View {
@@ -88,7 +91,7 @@ private struct PartyLobby: View {
                     .padding(.vertical, VeraSpace.sm)
                     .veraField()
                     .accessibilityLabel("Your name")
-                    .onChange(of: name) { _, now in if now.count > 24 { name = String(now.prefix(24)) } }
+                    .onChange(of: name) { _, now in if now.count > Self.longestName { name = String(now.prefix(Self.longestName)) } }
             }
             VeraButton(label: going == .starting ? "Starting…" : "Start a party", kind: .primary, wide: true) {
                 go { await stremio.startParty(name: cleanName) }
@@ -105,7 +108,7 @@ private struct PartyLobby: View {
                     .padding(.vertical, VeraSpace.sm)
                     .veraField()
                     .accessibilityLabel("Party code")
-                    .onChange(of: code) { _, now in if now.count > 14 { code = String(now.prefix(14)) } }
+                    .onChange(of: code) { _, now in if now.count > Self.longestCode { code = String(now.prefix(Self.longestCode)) } }
                     .onSubmit(join)
                 VeraButton(label: going == .joining ? "Joining…" : "Join", wide: textSize.isAccessibilitySize, action: join).disabled(!named || cleanCode.isEmpty)
             }
@@ -158,6 +161,8 @@ private struct PartyRoom: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dynamicTypeSize) private var textSize
     var state: JSON
+    /** The longest message */
+    private static let longest = 300
     @State private var words = ""
     @State private var chatHeight: CGFloat = 0
     @FocusState private var typing: Bool
@@ -213,7 +218,7 @@ private struct PartyRoom: View {
                         .padding(.vertical, VeraSpace.sm)
                         .veraField()
                         .accessibilityLabel("Say something")
-                        .onChange(of: words) { _, now in if now.count > 300 { words = String(now.prefix(300)) } }
+                        .onChange(of: words) { _, now in if now.count > Self.longest { words = String(now.prefix(Self.longest)) } }
                         .onSubmit {
                             say()
                             typing = true
@@ -312,7 +317,7 @@ private struct PartyRoom: View {
         .frame(height: min(max(chatHeight, 1), chatRoom))
     }
 
-    private var clean: String { words.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var clean: String { String(words.prefix(Self.longest)).trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func say() {
         let text = clean
