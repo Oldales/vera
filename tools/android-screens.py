@@ -169,9 +169,11 @@ def boot():
     folder = sdk() / IMAGE.replace(";", "/")
     if not folder.is_dir():
         subprocess.run([tool("cmdline-tools", "latest", "bin", "sdkmanager"), "emulator", IMAGE], input="y\n" * 20, text=True, check=True, stdout=subprocess.DEVNULL)
+    # (said out loud, so avdmanager, the emulator and this look in one place: on GitHub's machines they don't by themselves)
+    home = Path(os.environ.setdefault("ANDROID_AVD_HOME", str(Path.home() / ".android/avd")))
+    home.mkdir(parents=True, exist_ok=True)
     if AVD not in run(tool("emulator", "emulator"), "-list-avds").split():
         subprocess.run([tool("cmdline-tools", "latest", "bin", "avdmanager"), "create", "avd", "-n", AVD, "-k", IMAGE, "-d", "pixel_6"], input="no\n", text=True, check=True, stdout=subprocess.DEVNULL)
-        home = Path(os.environ.get("ANDROID_AVD_HOME") or Path.home() / ".android/avd")
         config = home / f"{AVD}.avd/config.ini"
         lines = [line for line in config.read_text().splitlines() if line.split("=")[0].strip() not in SIZE]
         config.write_text("\n".join(lines + [f"{key}={value}" for key, value in SIZE.items()]) + "\n")
@@ -185,7 +187,8 @@ def boot():
     end = time.time() + 600
     while phone("shell", "getprop", "sys.boot_completed", check=False) != "1":
         if time.time() > end:
-            sys.exit("the emulator didn't start in 10 minutes")
+            said = Path(log.name).read_text(errors="replace")[-3000:] if log != subprocess.DEVNULL else ""
+            sys.exit(f"the emulator didn't start in 10 minutes\n{said}")
         time.sleep(3)
     return phone
 
