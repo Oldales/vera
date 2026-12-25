@@ -62,7 +62,7 @@ struct HomeView: View {
                     Text("Home").veraFont(.screen).foregroundStyle(Dx.ivory).accessibilityAddTraits(.isHeader)
                         .frame(height: VeraSize.touch)
                         .padding(.leading, VeraSpace.gutter)
-                        .padding(.top, max(g.safeAreaInsets.top - VeraSize.touch, 0))
+                        .padding(.top, max(g.safeAreaInsets.top - VeraSize.bar, 0))
                 }
             }
             .scrollIndicators(.hidden)

@@ -114,6 +114,8 @@ enum VeraSize {
     static let chip: CGFloat = 36
     static let icon: CGFloat = 20
     static let progress: CGFloat = 3
+    /** The navigation bar's, with its buttons at the top of it (iOS 26 leaves room under them) */
+    static let bar: CGFloat = { if #available(iOS 26.0, *) { return 54 } else { return 44 } }()
 
     /** Posters side by side on a screen [width] wide, as on Android */
     static func columns(_ width: CGFloat) -> Int {
