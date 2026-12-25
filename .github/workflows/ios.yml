@@ -55,6 +55,19 @@ jobs:
           key: spm-${{ hashFiles('ios/project.yml') }}
           restore-keys: spm-
 
+      # A simulator that has already set iOS up (ios-simulator.yml keeps an iPhone). Without one the run only takes longer
+      - id: simulator
+        run: |
+          key=$(bash ios/Tests/simulator.sh key "$DEVICE")
+          echo "key=$key" | tee -a "$GITHUB_OUTPUT"
+        env:
+          DEVICE: ${{ matrix.device }}
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/simulator
+          key: ${{ steps.simulator.outputs.key }}
+
       - name: Build mobile JS bundles
         run: |
           npm ci

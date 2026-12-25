@@ -15,13 +15,7 @@ lab="$PWD/build/lab"
 rm -rf "$lab"
 mkdir -p "$lab/$name"
 
-case $name in
-  iphone) kinds=("iPhone 15" "iPhone 17 Pro") ;;
-  small) kinds=("iPhone SE (3rd generation)") ;;
-  ipad) kinds=("iPad Pro 13-inch (M5)" "iPad Pro 13-inch (M4)") ;;
-  *) echo "iphone, small or ipad"; exit 2 ;;
-esac
-
+source Tests/simulator.sh
 step() { echo "== $1 ($((SECONDS / 60))m$((SECONDS % 60))s)"; }
 
 common=(-project Dxbi.xcodeproj -scheme Dxbi -configuration Debug -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages)
@@ -32,23 +26,10 @@ xcodegen generate || exit 1
 xcodebuild build-for-testing "${common[@]}" -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
   COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf | pretty || exit 1
 
-# After the build, not next to it: a new simulator's first start keeps every core busy for two minutes, and both at once
-# took GitHub's small Macs longer than one after the other
+# (after the build, not next to it: together they take the three cores of GitHub's Macs longer)
 step "start the simulator"
-# The newest iOS this Mac has
-runtime=$(xcrun simctl list runtimes -j | python3 -c '
-import json, sys
-found = [r for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and r["platform"] == "iOS"]
-print(max(found, key=lambda r: [int(n) for n in r["version"].split(".")])["identifier"])') || exit 1
-
-device=""
-for kind in "${kinds[@]}"; do
-  device=$(xcrun simctl create "vera-$name" "$kind" "$runtime" 2>/dev/null) && break
-done
-if [ -z "$device" ]; then echo "::error::No simulator for $name (${kinds[*]})"; exit 1; fi
-echo "$name: $kind, $runtime"
-trap 'xcrun simctl shutdown "$device"; xcrun simctl delete "$device"' EXIT
-xcrun simctl boot "$device" && xcrun simctl bootstatus "$device" >/dev/null || { echo "::error::The simulator didn't start"; exit 1; }
+trap 'if [ -n "${device:-}" ]; then xcrun simctl shutdown "$device"; xcrun simctl delete "$device"; fi' EXIT
+start_simulator "$name" || exit 1
 xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
 
 failed=0

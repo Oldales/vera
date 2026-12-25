@@ -10,7 +10,6 @@ final class ScreenTests: FixtureCase {
         for size in sizes {
             try open("home", text: size)
             waitFor("Continue Watching")
-            shot("home")
             app.buttons["Profile and settings"].firstMatch.tap()
             waitFor("Addons")
             shot("profile")
@@ -21,6 +20,10 @@ final class ScreenTests: FixtureCase {
             tab("Library")
             waitFor("TV Shows")
             shot("library")
+            // (not at the start: the first start on a new simulator is slow to load the pictures)
+            tab("Home")
+            waitFor("Continue Watching")
+            shot("home")
             tab("Search")
             let field = app.searchFields.firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 10))

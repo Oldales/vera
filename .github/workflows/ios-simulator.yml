@@ -1,0 +1,57 @@
+name: iPhone simulator
+
+# Keeps a simulator that has already set iOS up, for the pull request runs in ios.yml to start from (ios/Tests/simulator.sh
+# says why). Looks every day, and makes a new one only when GitHub's Macs have a new iOS or the last one was cleared away.
+# What main keeps, every pull request can use. Read-only permissions, zero secrets.
+on:
+  schedule:
+    - cron: "20 5 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &paths
+      - ios/Tests/simulator.sh
+      - .github/workflows/ios-simulator.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  keep:
+    # the same Mac as ios.yml
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+
+      - id: simulator
+        run: |
+          key=$(bash ios/Tests/simulator.sh key iphone)
+          echo "key=$key" | tee -a "$GITHUB_OUTPUT"
+
+      - id: found
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/simulator
+          key: ${{ steps.simulator.outputs.key }}
+          lookup-only: true
+
+      - if: steps.found.outputs.cache-hit != 'true'
+        run: bash ios/Tests/simulator.sh keep iphone
+
+      - if: steps.found.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/simulator
+          key: ${{ steps.simulator.outputs.key }}

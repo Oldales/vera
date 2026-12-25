@@ -30,6 +30,9 @@ open Dxbi.xcodeproj
 (`.github/workflows/ios.yml`): one iPhone for a draft, two iPhones and an iPad once it's ready for review.
 `python tools/ios-check.py` fetches the pictures from any computer.
 
+Those runs start from a simulator that has already set iOS up, which halves the wait for it. `.github/workflows/ios-simulator.yml`
+checks daily that there is one for the iOS GitHub's Macs have now (`Tests/simulator.sh`); without it a run only takes longer.
+
 The screens open on a made-up account: `Engine/Fixture.swift` answers in place of the hidden page from a file in
 `Tests/Fixtures`. It's only in a debug build for the simulator, and starting with one wipes the app's settings there.
 
