@@ -40,6 +40,8 @@ final class VeraFixture {
     private let dx: JSON
     private let settings: Any?
     private weak var page: Page?
+    /** Who was chosen on Who's Watching since the start */
+    private var chosen: String?
 
     private init(_ file: JSON) {
         let drawn = Self.draw(file) as? JSON ?? [:]
@@ -72,6 +74,11 @@ final class VeraFixture {
             guard let answer = dx[method] else {
                 print("[fixture] no answer for \(method)")
                 return nil
+            }
+            if method == "phone.veraChooseViewer" { chosen = (args["args"] as? [Any])?.first as? String }
+            if method == "phone.viewers", let chosen, var viewers = answer as? JSON {
+                viewers["current"] = chosen
+                return viewers
             }
             return answer is NSNull ? nil : answer
         default: return nil

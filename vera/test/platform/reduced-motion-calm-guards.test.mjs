@@ -16,7 +16,7 @@ test("REV 180 (REV 155 review note #3): VeraShare SettingUpRing stops infinite t
 });
 
 test("REV 180 (REV 155 review note #2): iOS HomeView Billboard respects accessibilityReduceMotion on drag and transitions", () => {
-  const src = read("ios/Dxbi/UI/HomeView.swift");
+  const src = read("ios/Dxbi/UI/Home/HomeView.swift");
   const idx = src.indexOf("private struct Billboard");
   assert.ok(idx > 0, "Billboard struct exists");
   const block = src.slice(idx, idx + 2400);

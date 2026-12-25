@@ -3,6 +3,8 @@ import XCTest
 /**
  * Every screen. Each step says what has to be on it, so an empty screen fails, and keeps a picture: what it looks like is
  * for people to check. Starting the app is the slow part, so screens that can be reached from one another share a start.
+ *
+ * Here: the tabs, the base and starting. Each part of the app has its own tests in ScreenTests+….swift.
  */
 final class ScreenTests: FixtureCase {
     /** Home, then everything one tap away from it */
@@ -10,13 +12,9 @@ final class ScreenTests: FixtureCase {
         for size in sizes {
             try open("home", text: size)
             waitFor("Continue Watching")
-            app.buttons["Profile and settings"].firstMatch.tap()
+            tab("Profile")
             waitFor("Stremio account")
             shot("profile")
-            app.buttons["Done"].firstMatch.tap()
-            tab("Discover")
-            waitFor("Mystery")
-            shot("discover")
             tab("Library")
             waitFor("TV Shows")
             shot("library")
@@ -35,53 +33,45 @@ final class ScreenTests: FixtureCase {
         }
     }
 
-    func testFilmAndItsStreams() throws {
+    /** The base by itself: every shared part (UI/Base/Gallery.swift), and what opens over a screen */
+    func testGallery() throws {
         for size in sizes {
-            try open("home", title: "movie/tt99999902", text: size)
-            waitFor("Two engineers")
-            shot("film")
-            app.buttons["Play"].firstMatch.tap()
-            waitFor("Play the Best Stream")
-            shot("streams")
+            for (page, words) in [("type", "Hero"), ("controls", "Finding streams"), ("cards", "Posters")] {
+                try open("home", gallery: page, text: size)
+                waitFor(words)
+                shot("gallery-\(page)")
+                app.swipeUp()
+                shot("gallery-\(page)-end")
+            }
+            try open("home", gallery: "overlays", text: size)
+            waitFor("Make it yours")
+            app.buttons["Show a message with Undo"].firstMatch.tap()
+            waitFor("Removed from your Library")
+            shot("gallery-toast")
+            // (before it leaves by itself)
+            try open("home", gallery: "overlays", text: size)
+            waitFor("Make it yours")
+            app.buttons["Show a message with Undo"].firstMatch.tap()
+            app.buttons["Undo"].firstMatch.tap()
+            waitFor("Back in your Library")
+            app.buttons["Open the sheet"].firstMatch.tap()
+            waitFor("Mark as watched")
+            shot("gallery-sheet")
+            // (over the sheet, not behind it)
+            app.buttons["Say something here"].firstMatch.tap()
+            waitFor("Removed from Continue Watching")
+            shot("gallery-sheet-toast")
         }
     }
 
-    func testSeries() throws {
+    /** Holding a poster: what it is, then what can be done with it */
+    func testHoldMenu() throws {
         for size in sizes {
-            try open("home", title: "series/tt99999911", text: size)
-            waitFor("Resume S2, E3")
-            shot("series")
-            app.swipeUp()
-            shot("series-episodes")
-        }
-    }
-
-    func testWhoIsWatching() throws {
-        for size in sizes {
-            try open("viewers", text: size)
-            waitFor("Alexandria")
-            shot("who")
-        }
-    }
-
-    func testSignedOut() throws {
-        for size in sizes {
-            try open("signed-out", text: size)
-            waitFor("Continue Without an Account")
-            shot("welcome")
-        }
-    }
-
-    func testLongNamesAndNoPictures() throws {
-        for size in sizes {
-            try open("long", title: "movie/fixture:21", text: size)
-            waitFor("No picture, no logo")
-            shot("film-long")
-            app.navigationBars.buttons.firstMatch.tap()
-            waitFor("Continue Watching")
-            shot("home-long")
-            app.swipeUp()
-            shot("home-long-rows")
+            try open("home", gallery: "cards", text: size)
+            waitFor("The Long Orbit")
+            element("The Long Orbit").press(forDuration: 1)
+            waitFor("Details")
+            shot("gallery-hold")
         }
     }
 
@@ -93,15 +83,6 @@ final class ScreenTests: FixtureCase {
             tab("Library")
             waitFor("Your Library Is Empty")
             shot("library-empty")
-        }
-    }
-
-    func testTitleNotForAKidsProfile() throws {
-        for size in sizes {
-            try open("kids", title: "movie/tt99999902", text: size)
-            waitFor("Not for Robin")
-            XCTAssertFalse(app.buttons["Play"].exists)
-            shot("film-kids")
         }
     }
 

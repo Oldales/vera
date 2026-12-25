@@ -36,7 +36,15 @@ targets:
         buildPhase: resources
       - path: ../vera/dist/mobile/whats-new.md
         buildPhase: resources
-      - path: ../tv/app/src/main/res/font/anton.ttf
+      - path: ../tv/app/src/main/res/font/bricolage_grotesque_600.ttf
+        buildPhase: resources
+      - path: ../tv/app/src/main/res/font/bricolage_grotesque_700.ttf
+        buildPhase: resources
+      - path: ../tv/app/src/main/res/font/inter_400.ttf
+        buildPhase: resources
+      - path: ../tv/app/src/main/res/font/inter_500.ttf
+        buildPhase: resources
+      - path: ../tv/app/src/main/res/font/inter_600.ttf
         buildPhase: resources
     dependencies:
       - package: MPVKit
@@ -65,7 +73,11 @@ targets:
         UIBackgroundModes:
           - audio
         UIAppFonts:
-          - anton.ttf
+          - bricolage_grotesque_600.ttf
+          - bricolage_grotesque_700.ttf
+          - inter_400.ttf
+          - inter_500.ttf
+          - inter_600.ttf
         UIUserInterfaceStyle: Dark
         ITSAppUsesNonExemptEncryption: false
         # A streaming server on the network (Stremio or dx.bi on a computer) plays torrents for the phone
