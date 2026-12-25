@@ -38,6 +38,9 @@ enum Updates {
 
     /** A newer release to offer, or nil (none, offline, or skipped) */
     static func check(onFailure: @MainActor () -> Void) async -> Release? {
+        #if DEBUG && targetEnvironment(simulator)
+        if VeraFixture.current != nil { return nil }
+        #endif
         guard Date().timeIntervalSince(lastCheck) > recheck, veraDue(), !repo.isEmpty, repo.contains("/") else { return nil }
         lastCheck = Date()
         var found = await fromApi()

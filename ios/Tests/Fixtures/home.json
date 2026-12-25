@@ -1,0 +1,1095 @@
+{
+  "states": {
+    "ctx": {"signedIn": true, "user": {"email": "sam@example.com"}, "veraShareAccount": "fixture-account", "settings": {}},
+    "board": {
+      "catalogs": [
+        {
+          "index": 0,
+          "key": "popular",
+          "name": "Popular",
+          "type": "movie",
+          "addon": "Fixture",
+          "discover": "#/discover/fixture/movie/popular",
+          "state": "Ready",
+          "items": [
+            {
+              "id": "tt99999901",
+              "type": "movie",
+              "name": "Harbour Lights",
+              "poster": "drawn:poster:Harbour Lights",
+              "background": "drawn:wide:Harbour Lights",
+              "logo": "drawn:logo:Harbour Lights",
+              "year": "2024"
+            },
+            {
+              "id": "tt99999902",
+              "type": "movie",
+              "name": "The Long Orbit",
+              "poster": "drawn:poster:The Long Orbit",
+              "background": "drawn:wide:The Long Orbit",
+              "logo": "drawn:logo:The Long Orbit",
+              "year": "2025"
+            },
+            {
+              "id": "tt99999903",
+              "type": "movie",
+              "name": "Paper Tigers",
+              "poster": "drawn:poster:Paper Tigers",
+              "background": "drawn:wide:Paper Tigers",
+              "logo": "drawn:logo:Paper Tigers",
+              "year": "2023"
+            },
+            {
+              "id": "tt99999904",
+              "type": "movie",
+              "name": "Saltwater",
+              "poster": "drawn:poster:Saltwater",
+              "background": "drawn:wide:Saltwater",
+              "logo": "drawn:logo:Saltwater",
+              "year": "2022"
+            },
+            {
+              "id": "tt99999905",
+              "type": "movie",
+              "name": "Midnight at the Museum of Clocks",
+              "poster": "drawn:poster:Midnight at the Museum of Clocks",
+              "background": "drawn:wide:Midnight at the Museum of Clocks",
+              "logo": "drawn:logo:Midnight at the Museum of Clocks",
+              "year": "2021"
+            },
+            {
+              "id": "tt99999906",
+              "type": "movie",
+              "name": "Red Line",
+              "poster": "drawn:poster:Red Line",
+              "background": "drawn:wide:Red Line",
+              "logo": "drawn:logo:Red Line",
+              "year": "2025"
+            },
+            {
+              "id": "tt99999907",
+              "type": "movie",
+              "name": "A Quiet Harvest",
+              "poster": "drawn:poster:A Quiet Harvest",
+              "background": "drawn:wide:A Quiet Harvest",
+              "logo": "drawn:logo:A Quiet Harvest",
+              "year": "2020"
+            },
+            {
+              "id": "tt99999908",
+              "type": "movie",
+              "name": "Glasshouse",
+              "poster": "drawn:poster:Glasshouse",
+              "background": "drawn:wide:Glasshouse",
+              "logo": "drawn:logo:Glasshouse",
+              "year": "2024"
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "key": "popular-series",
+          "name": "Popular",
+          "type": "series",
+          "addon": "Fixture",
+          "discover": "#/discover/fixture/series/popular-series",
+          "state": "Ready",
+          "items": [
+            {
+              "id": "tt99999911",
+              "type": "series",
+              "name": "North Station",
+              "poster": "drawn:poster:North Station",
+              "background": "drawn:wide:North Station",
+              "logo": "drawn:logo:North Station",
+              "year": "2021-"
+            },
+            {
+              "id": "tt99999912",
+              "type": "series",
+              "name": "Little Robots",
+              "poster": "drawn:poster:Little Robots",
+              "background": "drawn:wide:Little Robots",
+              "logo": "drawn:logo:Little Robots",
+              "year": "2023-"
+            },
+            {
+              "id": "tt99999913",
+              "type": "series",
+              "name": "The Cartographers",
+              "poster": "drawn:poster:The Cartographers",
+              "background": "drawn:wide:The Cartographers",
+              "logo": "drawn:logo:The Cartographers",
+              "year": "2019-2024"
+            },
+            {
+              "id": "tt99999914",
+              "type": "series",
+              "name": "Second Kitchen",
+              "poster": "drawn:poster:Second Kitchen",
+              "background": "drawn:wide:Second Kitchen",
+              "logo": "drawn:logo:Second Kitchen",
+              "year": "2022-"
+            },
+            {
+              "id": "tt99999915",
+              "type": "series",
+              "name": "Cold Water Bay",
+              "poster": "drawn:poster:Cold Water Bay",
+              "background": "drawn:wide:Cold Water Bay",
+              "logo": "drawn:logo:Cold Water Bay",
+              "year": "2020-"
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "key": "new",
+          "name": "New",
+          "type": "movie",
+          "addon": "Fixture",
+          "discover": "#/discover/fixture/movie/new",
+          "state": "Ready",
+          "items": [
+            {
+              "id": "tt99999908",
+              "type": "movie",
+              "name": "Glasshouse",
+              "poster": "drawn:poster:Glasshouse",
+              "background": "drawn:wide:Glasshouse",
+              "logo": "drawn:logo:Glasshouse",
+              "year": "2024"
+            },
+            {
+              "id": "tt99999907",
+              "type": "movie",
+              "name": "A Quiet Harvest",
+              "poster": "drawn:poster:A Quiet Harvest",
+              "background": "drawn:wide:A Quiet Harvest",
+              "logo": "drawn:logo:A Quiet Harvest",
+              "year": "2020"
+            },
+            {
+              "id": "tt99999906",
+              "type": "movie",
+              "name": "Red Line",
+              "poster": "drawn:poster:Red Line",
+              "background": "drawn:wide:Red Line",
+              "logo": "drawn:logo:Red Line",
+              "year": "2025"
+            },
+            {
+              "id": "tt99999905",
+              "type": "movie",
+              "name": "Midnight at the Museum of Clocks",
+              "poster": "drawn:poster:Midnight at the Museum of Clocks",
+              "background": "drawn:wide:Midnight at the Museum of Clocks",
+              "logo": "drawn:logo:Midnight at the Museum of Clocks",
+              "year": "2021"
+            },
+            {
+              "id": "tt99999904",
+              "type": "movie",
+              "name": "Saltwater",
+              "poster": "drawn:poster:Saltwater",
+              "background": "drawn:wide:Saltwater",
+              "logo": "drawn:logo:Saltwater",
+              "year": "2022"
+            },
+            {
+              "id": "tt99999903",
+              "type": "movie",
+              "name": "Paper Tigers",
+              "poster": "drawn:poster:Paper Tigers",
+              "background": "drawn:wide:Paper Tigers",
+              "logo": "drawn:logo:Paper Tigers",
+              "year": "2023"
+            },
+            {
+              "id": "tt99999902",
+              "type": "movie",
+              "name": "The Long Orbit",
+              "poster": "drawn:poster:The Long Orbit",
+              "background": "drawn:wide:The Long Orbit",
+              "logo": "drawn:logo:The Long Orbit",
+              "year": "2025"
+            },
+            {
+              "id": "tt99999901",
+              "type": "movie",
+              "name": "Harbour Lights",
+              "poster": "drawn:poster:Harbour Lights",
+              "background": "drawn:wide:Harbour Lights",
+              "logo": "drawn:logo:Harbour Lights",
+              "year": "2024"
+            }
+          ]
+        }
+      ]
+    },
+    "continue_watching_preview": {
+      "items": [
+        {
+          "id": "tt99999911",
+          "type": "series",
+          "name": "North Station",
+          "poster": "drawn:poster:North Station",
+          "background": "drawn:wide:North Station",
+          "logo": "drawn:logo:North Station",
+          "year": "2021-",
+          "progress": 42,
+          "videoId": "tt99999911:2:3",
+          "notifications": 2
+        },
+        {
+          "id": "tt99999901",
+          "type": "movie",
+          "name": "Harbour Lights",
+          "poster": "drawn:poster:Harbour Lights",
+          "background": "drawn:wide:Harbour Lights",
+          "logo": "drawn:logo:Harbour Lights",
+          "year": "2024",
+          "progress": 71,
+          "videoId": "tt99999901",
+          "notifications": 0
+        }
+      ]
+    },
+    "discover": {
+      "request": {"base": "fixture", "path": {"resource": "catalog", "type": "movie", "id": "popular", "extra": []}},
+      "types": [
+        {"type": "movie", "selected": true, "link": "#/discover/fixture/movie/popular"},
+        {"type": "series", "selected": false, "link": "#/discover/fixture/series/popular"}
+      ],
+      "catalogs": [
+        {"name": "Popular", "addon": "Cinemeta", "selected": true, "link": "#/discover/fixture/movie/popular"},
+        {"name": "New", "addon": "Cinemeta", "selected": false, "link": "#/discover/fixture/movie/new"}
+      ],
+      "genres": ["Action", "Comedy", "Drama", "Mystery"],
+      "state": "Ready",
+      "items": [
+        {
+          "id": "tt99999901",
+          "type": "movie",
+          "name": "Harbour Lights",
+          "poster": "drawn:poster:Harbour Lights",
+          "background": "drawn:wide:Harbour Lights",
+          "logo": "drawn:logo:Harbour Lights",
+          "year": "2024"
+        },
+        {
+          "id": "tt99999902",
+          "type": "movie",
+          "name": "The Long Orbit",
+          "poster": "drawn:poster:The Long Orbit",
+          "background": "drawn:wide:The Long Orbit",
+          "logo": "drawn:logo:The Long Orbit",
+          "year": "2025"
+        },
+        {
+          "id": "tt99999903",
+          "type": "movie",
+          "name": "Paper Tigers",
+          "poster": "drawn:poster:Paper Tigers",
+          "background": "drawn:wide:Paper Tigers",
+          "logo": "drawn:logo:Paper Tigers",
+          "year": "2023"
+        },
+        {
+          "id": "tt99999904",
+          "type": "movie",
+          "name": "Saltwater",
+          "poster": "drawn:poster:Saltwater",
+          "background": "drawn:wide:Saltwater",
+          "logo": "drawn:logo:Saltwater",
+          "year": "2022"
+        },
+        {
+          "id": "tt99999905",
+          "type": "movie",
+          "name": "Midnight at the Museum of Clocks",
+          "poster": "drawn:poster:Midnight at the Museum of Clocks",
+          "background": "drawn:wide:Midnight at the Museum of Clocks",
+          "logo": "drawn:logo:Midnight at the Museum of Clocks",
+          "year": "2021"
+        },
+        {
+          "id": "tt99999906",
+          "type": "movie",
+          "name": "Red Line",
+          "poster": "drawn:poster:Red Line",
+          "background": "drawn:wide:Red Line",
+          "logo": "drawn:logo:Red Line",
+          "year": "2025"
+        },
+        {
+          "id": "tt99999907",
+          "type": "movie",
+          "name": "A Quiet Harvest",
+          "poster": "drawn:poster:A Quiet Harvest",
+          "background": "drawn:wide:A Quiet Harvest",
+          "logo": "drawn:logo:A Quiet Harvest",
+          "year": "2020"
+        },
+        {
+          "id": "tt99999908",
+          "type": "movie",
+          "name": "Glasshouse",
+          "poster": "drawn:poster:Glasshouse",
+          "background": "drawn:wide:Glasshouse",
+          "logo": "drawn:logo:Glasshouse",
+          "year": "2024"
+        }
+      ],
+      "nextPage": false
+    },
+    "library": {
+      "items": [
+        {
+          "id": "tt99999901",
+          "type": "movie",
+          "name": "Harbour Lights",
+          "poster": "drawn:poster:Harbour Lights",
+          "background": "drawn:wide:Harbour Lights",
+          "logo": "drawn:logo:Harbour Lights",
+          "year": "2024",
+          "inLibrary": true,
+          "watched": true
+        },
+        {
+          "id": "tt99999902",
+          "type": "movie",
+          "name": "The Long Orbit",
+          "poster": "drawn:poster:The Long Orbit",
+          "background": "drawn:wide:The Long Orbit",
+          "logo": "drawn:logo:The Long Orbit",
+          "year": "2025",
+          "inLibrary": true,
+          "watched": false
+        },
+        {
+          "id": "tt99999903",
+          "type": "movie",
+          "name": "Paper Tigers",
+          "poster": "drawn:poster:Paper Tigers",
+          "background": "drawn:wide:Paper Tigers",
+          "logo": "drawn:logo:Paper Tigers",
+          "year": "2023",
+          "inLibrary": true,
+          "watched": false
+        },
+        {
+          "id": "tt99999904",
+          "type": "movie",
+          "name": "Saltwater",
+          "poster": "drawn:poster:Saltwater",
+          "background": "drawn:wide:Saltwater",
+          "logo": "drawn:logo:Saltwater",
+          "year": "2022",
+          "inLibrary": true,
+          "watched": true
+        },
+        {
+          "id": "tt99999905",
+          "type": "movie",
+          "name": "Midnight at the Museum of Clocks",
+          "poster": "drawn:poster:Midnight at the Museum of Clocks",
+          "background": "drawn:wide:Midnight at the Museum of Clocks",
+          "logo": "drawn:logo:Midnight at the Museum of Clocks",
+          "year": "2021",
+          "inLibrary": true,
+          "watched": false
+        },
+        {
+          "id": "tt99999911",
+          "type": "series",
+          "name": "North Station",
+          "poster": "drawn:poster:North Station",
+          "background": "drawn:wide:North Station",
+          "logo": "drawn:logo:North Station",
+          "year": "2021-",
+          "inLibrary": true,
+          "watched": false
+        },
+        {
+          "id": "tt99999912",
+          "type": "series",
+          "name": "Little Robots",
+          "poster": "drawn:poster:Little Robots",
+          "background": "drawn:wide:Little Robots",
+          "logo": "drawn:logo:Little Robots",
+          "year": "2023-",
+          "inLibrary": true,
+          "watched": true
+        },
+        {
+          "id": "tt99999913",
+          "type": "series",
+          "name": "The Cartographers",
+          "poster": "drawn:poster:The Cartographers",
+          "background": "drawn:wide:The Cartographers",
+          "logo": "drawn:logo:The Cartographers",
+          "year": "2019-2024",
+          "inLibrary": true,
+          "watched": false
+        },
+        {
+          "id": "tt99999914",
+          "type": "series",
+          "name": "Second Kitchen",
+          "poster": "drawn:poster:Second Kitchen",
+          "background": "drawn:wide:Second Kitchen",
+          "logo": "drawn:logo:Second Kitchen",
+          "year": "2022-",
+          "inLibrary": true,
+          "watched": false
+        },
+        {
+          "id": "tt99999915",
+          "type": "series",
+          "name": "Cold Water Bay",
+          "poster": "drawn:poster:Cold Water Bay",
+          "background": "drawn:wide:Cold Water Bay",
+          "logo": "drawn:logo:Cold Water Bay",
+          "year": "2020-",
+          "inLibrary": true,
+          "watched": true
+        }
+      ]
+    },
+    "search": {
+      "catalogs": [
+        {
+          "index": 0,
+          "key": "search-movie",
+          "name": "Popular",
+          "type": "movie",
+          "addon": "Fixture",
+          "discover": "#/discover/fixture/movie/search-movie",
+          "state": "Ready",
+          "items": [
+            {
+              "id": "tt99999902",
+              "type": "movie",
+              "name": "The Long Orbit",
+              "poster": "drawn:poster:The Long Orbit",
+              "background": "drawn:wide:The Long Orbit",
+              "logo": "drawn:logo:The Long Orbit",
+              "year": "2025"
+            },
+            {
+              "id": "tt99999906",
+              "type": "movie",
+              "name": "Red Line",
+              "poster": "drawn:poster:Red Line",
+              "background": "drawn:wide:Red Line",
+              "logo": "drawn:logo:Red Line",
+              "year": "2025"
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "key": "search-series",
+          "name": "Popular",
+          "type": "series",
+          "addon": "Fixture",
+          "discover": "#/discover/fixture/series/search-series",
+          "state": "Ready",
+          "items": [
+            {
+              "id": "tt99999911",
+              "type": "series",
+              "name": "North Station",
+              "poster": "drawn:poster:North Station",
+              "background": "drawn:wide:North Station",
+              "logo": "drawn:logo:North Station",
+              "year": "2021-"
+            }
+          ]
+        }
+      ]
+    },
+    "installed_addons": {
+      "items": [
+        {
+          "transportUrl": "https://addon.invalid/manifest.json",
+          "id": "fixture.first",
+          "name": "First Addon",
+          "version": "1.0.0",
+          "description": "Films and shows for the tests.",
+          "types": ["movie", "series"],
+          "official": false,
+          "protected": false,
+          "configurable": true,
+          "installed": true
+        }
+      ]
+    }
+  },
+  "titles": {
+    "tt99999902": {
+      "state": "Ready",
+      "meta": {
+        "id": "tt99999902",
+        "type": "movie",
+        "name": "The Long Orbit",
+        "poster": "drawn:poster:The Long Orbit",
+        "background": "drawn:wide:The Long Orbit",
+        "logo": "drawn:logo:The Long Orbit",
+        "year": "2025",
+        "runtime": "2h 28min",
+        "genres": ["Science Fiction", "Adventure"],
+        "description": "Two engineers have nine days to turn a cargo ship around, and only one of them wants to go home.",
+        "cast": ["Ada Moreau", "Tom Okafor", "Lena Fisk", "Ravi Anand"],
+        "directors": ["Ines Duarte"],
+        "videos": []
+      },
+      "streams": [{"state": "Ready", "items": []}]
+    },
+    "tt99999911": {
+      "state": "Ready",
+      "meta": {
+        "id": "tt99999911",
+        "type": "series",
+        "name": "North Station",
+        "poster": "drawn:poster:North Station",
+        "background": "drawn:wide:North Station",
+        "logo": "drawn:logo:North Station",
+        "year": "2021-",
+        "runtime": "52min",
+        "genres": ["Drama", "Crime"],
+        "description": "The night shift at a railway station where nobody is only passing through.",
+        "cast": ["Marta Lind", "Joe Abara", "Nell Quinn"],
+        "directors": [],
+        "videos": [
+          {
+            "id": "tt99999911:1:1",
+            "title": "Platform Nine",
+            "season": 1,
+            "episode": 1,
+            "thumbnail": "drawn:wide:North Station S1 E1",
+            "released": "2021-01-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": true,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:1:2",
+            "title": "The Lost Property Office",
+            "season": 1,
+            "episode": 2,
+            "thumbnail": "drawn:wide:North Station S1 E2",
+            "released": "2021-02-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": true,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:1:3",
+            "title": "Signal Failure",
+            "season": 1,
+            "episode": 3,
+            "thumbnail": "drawn:wide:North Station S1 E3",
+            "released": "2021-03-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": true,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:1:4",
+            "title": "Replacement Bus",
+            "season": 1,
+            "episode": 4,
+            "thumbnail": "drawn:wide:North Station S1 E4",
+            "released": "2021-04-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": true,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:1:5",
+            "title": "Quiet Coach",
+            "season": 1,
+            "episode": 5,
+            "thumbnail": "drawn:wide:North Station S1 E5",
+            "released": "2021-05-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": true,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:1:6",
+            "title": "Last Orders",
+            "season": 1,
+            "episode": 6,
+            "thumbnail": "drawn:wide:North Station S1 E6",
+            "released": "2021-06-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": true,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:2:1",
+            "title": "Platform Nine",
+            "season": 2,
+            "episode": 1,
+            "thumbnail": "drawn:wide:North Station S2 E1",
+            "released": "2022-01-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": true,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:2:2",
+            "title": "The Lost Property Office",
+            "season": 2,
+            "episode": 2,
+            "thumbnail": "drawn:wide:North Station S2 E2",
+            "released": "2022-02-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": true,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:2:3",
+            "title": "Signal Failure",
+            "season": 2,
+            "episode": 3,
+            "thumbnail": "drawn:wide:North Station S2 E3",
+            "released": "2022-03-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": false,
+            "progress": 42,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:2:4",
+            "title": "Replacement Bus",
+            "season": 2,
+            "episode": 4,
+            "thumbnail": "drawn:wide:North Station S2 E4",
+            "released": "2022-04-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:2:5",
+            "title": "Quiet Coach",
+            "season": 2,
+            "episode": 5,
+            "thumbnail": "drawn:wide:North Station S2 E5",
+            "released": "2022-05-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:2:6",
+            "title": "Last Orders",
+            "season": 2,
+            "episode": 6,
+            "thumbnail": "drawn:wide:North Station S2 E6",
+            "released": "2022-06-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:3:1",
+            "title": "Platform Nine",
+            "season": 3,
+            "episode": 1,
+            "thumbnail": "drawn:wide:North Station S3 E1",
+            "released": "2023-01-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:3:2",
+            "title": "The Lost Property Office",
+            "season": 3,
+            "episode": 2,
+            "thumbnail": "drawn:wide:North Station S3 E2",
+            "released": "2023-02-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:3:3",
+            "title": "Signal Failure",
+            "season": 3,
+            "episode": 3,
+            "thumbnail": "drawn:wide:North Station S3 E3",
+            "released": "2023-03-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:3:4",
+            "title": "Replacement Bus",
+            "season": 3,
+            "episode": 4,
+            "thumbnail": "drawn:wide:North Station S3 E4",
+            "released": "2023-04-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:3:5",
+            "title": "Quiet Coach",
+            "season": 3,
+            "episode": 5,
+            "thumbnail": "drawn:wide:North Station S3 E5",
+            "released": "2023-05-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          },
+          {
+            "id": "tt99999911:3:6",
+            "title": "Last Orders",
+            "season": 3,
+            "episode": 6,
+            "thumbnail": "drawn:wide:North Station S3 E6",
+            "released": "2023-06-12T00:00:00.000Z",
+            "overview": "Someone has left a suitcase on the bridge, and everyone on shift is sure it belongs to somebody else.",
+            "watched": false,
+            "progress": null,
+            "upcoming": false
+          }
+        ]
+      },
+      "resume": {"videoId": "tt99999911:2:3", "timeOffset": 1200000, "duration": 3120000},
+      "streams": []
+    }
+  },
+  "dx": {
+    "phone.viewers": {"list": [{"id": "main", "name": "Sam", "kids": false, "colour": "#3f7a68"}], "current": "main", "accent": "#E5A93C"},
+    "phone.veraWho": {"show": false, "mustChoose": false, "canAdd": true},
+    "phone.layout": {"order": [], "hidden": [], "names": {}},
+    "phone.billboard": [
+      {
+        "id": "tt99999902",
+        "type": "movie",
+        "name": "The Long Orbit",
+        "poster": "drawn:poster:The Long Orbit",
+        "background": "drawn:wide:The Long Orbit",
+        "logo": "drawn:logo:The Long Orbit",
+        "year": "2025",
+        "runtime": "2h 28min",
+        "genres": ["Science Fiction", "Adventure"],
+        "description": "Two engineers have nine days to turn a cargo ship around, and only one of them wants to go home."
+      },
+      {
+        "id": "tt99999913",
+        "type": "series",
+        "name": "The Cartographers",
+        "poster": "drawn:poster:The Cartographers",
+        "background": "drawn:wide:The Cartographers",
+        "logo": "drawn:logo:The Cartographers",
+        "year": "2019-2024",
+        "runtime": "58min",
+        "genres": ["Adventure"],
+        "description": "They draw the maps. Someone keeps changing the land."
+      },
+      {
+        "id": "tt99999901",
+        "type": "movie",
+        "name": "Harbour Lights",
+        "poster": "drawn:poster:Harbour Lights",
+        "background": "drawn:wide:Harbour Lights",
+        "logo": "drawn:logo:Harbour Lights",
+        "year": "2024",
+        "runtime": "2h 6min",
+        "genres": ["Drama", "Mystery"],
+        "description": "A lighthouse keeper's daughter finds letters that were never sent, and the town that would rather she hadn't."
+      }
+    ],
+    "phone.myList": [
+      {
+        "name": "My List",
+        "items": [
+          {
+            "id": "tt99999903",
+            "type": "movie",
+            "name": "Paper Tigers",
+            "poster": "drawn:poster:Paper Tigers",
+            "background": "drawn:wide:Paper Tigers",
+            "logo": "drawn:logo:Paper Tigers",
+            "year": "2023"
+          },
+          {
+            "id": "tt99999912",
+            "type": "series",
+            "name": "Little Robots",
+            "poster": "drawn:poster:Little Robots",
+            "background": "drawn:wide:Little Robots",
+            "logo": "drawn:logo:Little Robots",
+            "year": "2023-"
+          },
+          {
+            "id": "tt99999905",
+            "type": "movie",
+            "name": "Midnight at the Museum of Clocks",
+            "poster": "drawn:poster:Midnight at the Museum of Clocks",
+            "background": "drawn:wide:Midnight at the Museum of Clocks",
+            "logo": "drawn:logo:Midnight at the Museum of Clocks",
+            "year": "2021"
+          },
+          {
+            "id": "tt99999914",
+            "type": "series",
+            "name": "Second Kitchen",
+            "poster": "drawn:poster:Second Kitchen",
+            "background": "drawn:wide:Second Kitchen",
+            "logo": "drawn:logo:Second Kitchen",
+            "year": "2022-"
+          }
+        ]
+      }
+    ],
+    "phone.forYou": {
+      "name": "Because you watched North Station",
+      "items": [
+        {
+          "id": "tt99999915",
+          "type": "series",
+          "name": "Cold Water Bay",
+          "poster": "drawn:poster:Cold Water Bay",
+          "background": "drawn:wide:Cold Water Bay",
+          "logo": "drawn:logo:Cold Water Bay",
+          "year": "2020-"
+        },
+        {
+          "id": "tt99999904",
+          "type": "movie",
+          "name": "Saltwater",
+          "poster": "drawn:poster:Saltwater",
+          "background": "drawn:wide:Saltwater",
+          "logo": "drawn:logo:Saltwater",
+          "year": "2022"
+        },
+        {
+          "id": "tt99999913",
+          "type": "series",
+          "name": "The Cartographers",
+          "poster": "drawn:poster:The Cartographers",
+          "background": "drawn:wide:The Cartographers",
+          "logo": "drawn:logo:The Cartographers",
+          "year": "2019-2024"
+        },
+        {
+          "id": "tt99999908",
+          "type": "movie",
+          "name": "Glasshouse",
+          "poster": "drawn:poster:Glasshouse",
+          "background": "drawn:wide:Glasshouse",
+          "logo": "drawn:logo:Glasshouse",
+          "year": "2024"
+        }
+      ]
+    },
+    "phone.airing": [
+      {
+        "id": "tt99999912",
+        "name": "Little Robots",
+        "background": "drawn:wide:Little Robots",
+        "still": "drawn:wide:Little Robots S3 E4",
+        "season": 3,
+        "episode": 4,
+        "title": "The Charger",
+        "more": 0,
+        "when": "Today",
+        "countdown": "",
+        "out": true
+      },
+      {
+        "id": "tt99999914",
+        "name": "Second Kitchen",
+        "background": "drawn:wide:Second Kitchen",
+        "still": "drawn:wide:Second Kitchen S2 E7",
+        "season": 2,
+        "episode": 7,
+        "title": "Service",
+        "more": 1,
+        "when": "Friday",
+        "countdown": "In 2 days",
+        "out": false
+      }
+    ],
+    "phone.veraAiringLater": [
+      {
+        "id": "tt99999912",
+        "name": "Little Robots",
+        "background": "drawn:wide:Little Robots",
+        "still": "drawn:wide:Little Robots S3 E4",
+        "season": 3,
+        "episode": 4,
+        "title": "The Charger",
+        "more": 0,
+        "when": "Today",
+        "countdown": "",
+        "out": true
+      },
+      {
+        "id": "tt99999914",
+        "name": "Second Kitchen",
+        "background": "drawn:wide:Second Kitchen",
+        "still": "drawn:wide:Second Kitchen S2 E7",
+        "season": 2,
+        "episode": 7,
+        "title": "Service",
+        "more": 1,
+        "when": "Friday",
+        "countdown": "In 2 days",
+        "out": false
+      }
+    ],
+    "phone.streams": {
+      "justPlay": false,
+      "settled": true,
+      "videoId": "tt99999902",
+      "pick": 0,
+      "how": "best",
+      "items": [
+        {
+          "play": "#/player/fixture/0",
+          "addon": "First Addon",
+          "filename": "The.Long.Orbit.2025.2160p.WEB.HDR.HEVC.mkv",
+          "label": "4K HDR",
+          "torrent": false,
+          "provider": "Fixture",
+          "site": "",
+          "codec": "HEVC",
+          "instant": true,
+          "pending": false,
+          "lesser": false,
+          "res": 2160,
+          "hdr": true,
+          "dv": false,
+          "size": 18400000000.0,
+          "seeds": -1,
+          "source": "WEB",
+          "langs": ["en", "fr"]
+        },
+        {
+          "play": "#/player/fixture/1",
+          "addon": "First Addon",
+          "filename": "The.Long.Orbit.2025.2160p.BluRay.Remux.DV.mkv",
+          "label": "4K Dolby Vision",
+          "torrent": false,
+          "provider": "Fixture",
+          "site": "",
+          "codec": "HEVC",
+          "instant": false,
+          "pending": false,
+          "lesser": false,
+          "res": 2160,
+          "hdr": false,
+          "dv": true,
+          "size": 61200000000.0,
+          "seeds": -1,
+          "source": "Remux",
+          "langs": ["en"]
+        },
+        {
+          "play": "#/player/fixture/2",
+          "addon": "Second Addon",
+          "filename": "The.Long.Orbit.2025.1080p.WEB.H264.mkv",
+          "label": "1080p",
+          "torrent": false,
+          "provider": "Fixture",
+          "site": "",
+          "codec": "H.264",
+          "instant": true,
+          "pending": false,
+          "lesser": false,
+          "res": 1080,
+          "hdr": false,
+          "dv": false,
+          "size": 5100000000.0,
+          "seeds": -1,
+          "source": "WEB",
+          "langs": ["en"]
+        },
+        {
+          "play": "#/player/fixture/3",
+          "addon": "Second Addon",
+          "filename": "The.Long.Orbit.2025.720p.HDTV.mkv",
+          "label": "720p",
+          "torrent": true,
+          "provider": "Fixture",
+          "site": "",
+          "codec": "H.264",
+          "instant": false,
+          "pending": false,
+          "lesser": false,
+          "res": 720,
+          "hdr": false,
+          "dv": false,
+          "size": 1300000000.0,
+          "seeds": 148,
+          "source": "HDTV",
+          "langs": ["en"]
+        }
+      ]
+    },
+    "phone.reviews": {
+      "scores": [
+        {"source": "imdb", "name": "IMDb", "note": "", "value": "8.1", "votes": 120400},
+        {"source": "tomatoes", "name": "Tomatometer", "note": "", "value": "93%", "votes": 210},
+        {"source": "letterboxd", "name": "Letterboxd", "note": "", "value": "4.0", "votes": 88000}
+      ],
+      "critics": {"text": ["Patient, tense and very well built."]},
+      "audience": {
+        "total": 1,
+        "reviews": [{"author": "nightshift", "rating": 9, "when": "March 2025", "text": "The last half hour earns every minute before it."}]
+      }
+    },
+    "phone.cast": null,
+    "phone.stats": null,
+    "phone.party.state": null
+  },
+  "settings": [
+    {
+      "key": "exampleToggle",
+      "type": "toggle",
+      "label": "Autoplay the next episode",
+      "description": "Starts the next one when an episode ends.",
+      "group": "Playback",
+      "value": true
+    },
+    {
+      "key": "exampleSelect",
+      "type": "select",
+      "label": "Preferred quality",
+      "description": "",
+      "group": "Playback",
+      "value": "1080",
+      "options": [{"value": "2160", "label": "4K"}, {"value": "1080", "label": "1080p"}]
+    },
+    {"key": "tmdbKey", "type": "text", "label": "TMDB API key", "description": "Adds cast pictures.", "group": "API keys", "value": ""}
+  ]
+}

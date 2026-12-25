@@ -10,7 +10,15 @@ struct DxbiApp: App {
     init() {
         // Posters and backdrops: kept so rows scroll and the app opens without fetching them again
         URLCache.shared = URLCache(memoryCapacity: 80 << 20, diskCapacity: 600 << 20)
-        _stremio = State(initialValue: Stremio())
+        #if DEBUG && targetEnvironment(simulator)
+        // (a test's made-up account: Engine/Fixture.swift)
+        VeraFixture.prepare()
+        #endif
+        let stremio = Stremio()
+        #if DEBUG && targetEnvironment(simulator)
+        stremio.pendingTitle = VeraFixture.title
+        #endif
+        _stremio = State(initialValue: stremio)
     }
 
     var body: some Scene {

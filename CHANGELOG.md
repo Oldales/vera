@@ -6,6 +6,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Development (nothing changes in the apps):** Pull requests that touch the iPhone app now build it on a Mac, run its first
+  tests and take pictures of every screen on two iPhones and an iPad (`.github/workflows/ios.yml`, `ios/Tests`,
+  `tools/ios-check.py`).
 - **Pick the quality for the TV (Android phone and tablet):** With a TV connected, Play now asks for a quality: 4K, 1080p or
   720p, each with the size of what would play and Vera's own pick marked. Vera takes the best stream in it that keeps your
   language, checks its link and sends your subtitles along. A stand-in is looked for in the same quality first, and the next

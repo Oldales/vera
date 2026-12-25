@@ -1,5 +1,5 @@
 # dx.bi for iPhone. XcodeGen makes the Xcode project from this (`xcodegen` in ios/; the .xcodeproj
-# isn't kept in git). GitHub Actions builds it on a Mac: .github/workflows/ios.yml
+# isn't kept in git). GitHub Actions builds it on a Mac: .github/workflows/build.yml (releases), ios.yml (pull requests)
 name: Dxbi
 options:
   bundleIdPrefix: com.oldales
@@ -89,4 +89,55 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGN_IDENTITY: ""
+        # (the simulator's own signature, which needs no account: without one the app has no Keychain there)
+        "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  # Tests, on the simulator only: ios/Tests/lab.sh runs them, .github/workflows/ios.yml runs that
+  DxbiTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/Unit
+    dependencies:
+      - target: Dxbi
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.oldales.vera.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+  DxbiUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/UI
+      # The made-up accounts the app opens with (Engine/Fixture.swift): in the test, never in the app
+      - path: Tests/Fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: Dxbi
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.oldales.vera.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+schemes:
+  Dxbi:
+    build:
+      targets:
+        Dxbi: all
+        DxbiTests: [test]
+        DxbiUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      # (the unit tests run inside the app: it opens with nothing, not Stremio's page)
+      commandLineArguments:
+        "-VeraFixture none": true
+      targets:
+        - DxbiTests
+        - DxbiUITests
+    archive:
+      config: Release

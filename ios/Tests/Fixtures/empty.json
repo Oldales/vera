@@ -1,0 +1,20 @@
+{
+  "states": {
+    "ctx": {"signedIn": true, "user": {"email": "sam@example.com"}, "veraShareAccount": "fixture-account", "settings": {}},
+    "board": {"catalogs": []},
+    "continue_watching_preview": {"items": []},
+    "library": {"items": []},
+    "search": {"catalogs": []},
+    "discover": {"state": "Err", "items": []}
+  },
+  "dx": {
+    "phone.viewers": {"list": [{"id": "main", "name": "Sam", "kids": false, "colour": "#3f7a68"}], "current": "main", "accent": "#E5A93C"},
+    "phone.veraWho": {"show": false, "mustChoose": false, "canAdd": true},
+    "phone.layout": {"order": [], "hidden": [], "names": {}},
+    "phone.billboard": [],
+    "phone.myList": [],
+    "phone.airing": [],
+    "phone.veraAiringLater": [],
+    "phone.forYou": {"name": "", "items": []}
+  }
+}
