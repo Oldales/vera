@@ -18,8 +18,15 @@ const utf8 = new TextEncoder();
 const bytes = value => utf8.encode(value).byteLength;
 const object = v => v !== null && typeof v === "object" && !Array.isArray(v);
 const own = (v, k) => Object.prototype.hasOwnProperty.call(v, k);
-const canonical = (_, v) => object(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v;
-const same = (a, b) => JSON.stringify(a, canonical) === JSON.stringify(b, canonical);
+const defined = v => Object.keys(v).filter(k => v[k] !== undefined);
+// The same JSON, whatever the order of the keys (a key that is undefined isn't in the JSON).
+function same(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => same(v, b[i]));
+  if (!object(a) || !object(b)) return false;
+  const keys = defined(a);
+  return keys.length === defined(b).length && keys.every(k => own(b, k) && same(a[k], b[k]));
+}
 const encrypted = v => object(v) && v.enc === 1;
 const hasEncryptedKeys = settings => API_KEYS.some(k => encrypted(settings?.[k]?.v));
 const hasPlaintextKeys = settings => object(settings) && API_KEYS.some(k => own(settings, k) && !encrypted(settings[k]?.v));
@@ -31,14 +38,24 @@ const envBool = (value, fallback) => {
 };
 const IDLE_ACCOUNT_DAYS_DEFAULT = 120;
 const IDLE_SEEN_THROTTLE = 86400000;
+const activityStatement = (db, account, now) => db.prepare(
+  "INSERT INTO account_activity(account, last_seen) VALUES (?, ?) " +
+  "ON CONFLICT(account) DO UPDATE SET last_seen = excluded.last_seen " +
+  "WHERE excluded.last_seen - account_activity.last_seen >= ?",
+).bind(account, now, IDLE_SEEN_THROTTLE);
 async function touchAccountActivity(db, account, now) {
-  try {
-    await db.prepare(
-      "INSERT INTO account_activity(account, last_seen) VALUES (?, ?) " +
-      "ON CONFLICT(account) DO UPDATE SET last_seen = excluded.last_seen " +
-      "WHERE excluded.last_seen - account_activity.last_seen >= ?",
-    ).bind(account, now, IDLE_SEEN_THROTTLE).run();
-  } catch { /* account_activity migration may not be applied yet */ }
+  try { await activityStatement(db, account, now).run(); } catch { /* account_activity migration may not be applied yet */ }
+}
+/** Runs the statements and notes the account as active, in one call to D1: each call costs the Worker processing time.
+ *  readOnly: the statements change nothing, so they may run again on their own whatever went wrong. */
+async function batchWithActivity(db, statements, account, now, readOnly = false) {
+  try { return await db.batch([...statements, activityStatement(db, account, now)]); }
+  catch (error) {
+    // The note may be what failed: its migration isn't applied yet, or D1's writes for the day are used up. A device can
+    // still read then. Writes go again only when it is sure that none went in.
+    if (!readOnly && !String(error?.message).includes("no such table: account_activity")) throw error;
+    return db.batch(statements);
+  }
 }
 
 async function sha256(text) {
@@ -153,7 +170,7 @@ function headers(request, status = 200) {
     "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
     "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
-    ...(new URL(request.url).protocol === "https:" ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
+    ...(request.url.startsWith("https:") ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
     "Access-Control-Allow-Origin": allowOrigin, "Vary": "Origin",
     "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "X-Vera-Sync": "2", "Access-Control-Expose-Headers": "Retry-After, X-Vera-Sync", "Access-Control-Max-Age": "86400",
@@ -161,7 +178,8 @@ function headers(request, status = 200) {
   };
 }
 
-const reply = (req, status, body) => new Response(JSON.stringify(body), { status, headers: headers(req, status) });
+const replyText = (req, status, text) => new Response(text, { status, headers: headers(req, status) });
+const reply = (req, status, body) => replyText(req, status, JSON.stringify(body));
 
 async function bodyOf(request, max = MAX_BODY) {
   if (Number(request.headers.get("Content-Length")) > max) return { status: 413 };

@@ -9,6 +9,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Vera's own look (iPhone and iPad):** The app now has Vera's colours, type, buttons, cards and sheets, as on the Android
   phone. The tabs are Home, Search, Library and Profile, with your picture on it; Discover is now **Browse** in Search. For
   development, each part of the app has its own files (`ios/Dxbi/UI/Base`, `ios/README.md`).
+- **Lighter servers (all platforms):** Opening a title page no longer makes the catalog server read every film or show to
+  find others with the same name; it now reads a few rows, and answers sooner. Apps in a browser window keep "not in the
+  catalog" for 6 hours. The sync server does the same work in fewer steps, about a third less processing per sync in a local
+  test. What the apps get stays the same (`tools/catalog-worker/README.md`, `one_call_same_answer` in
+  `SyncEndpointSpec.lean`).
 - **Development (nothing changes in the apps):** Pull requests that touch the iPhone app now build it on a Mac, run its first
   tests and take pictures of every screen on two iPhones and an iPad (`.github/workflows/ios.yml`, `ios/Tests`,
   `tools/ios-check.py`).
@@ -18,6 +23,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   episode stays in it. Tick **Choose the stream myself** under them and a tap opens the stream list in that quality instead,
   with Vera's pick on top; each Play starts without the tick (`CastChooser.kt`, `castQualityPick` in `PickerSpec.lean`,
   `Chooser` in `CastSessionSpec.lean`).
+- **Signs look like signs (Android phone and tablet, TV):** Anime subtitles that translate text in the picture (a name on
+  a door, a chart) now show it in the size and colours the subtitle file gives it, on its spot, instead of as large as
+  the dialogue. What people say moves off a sign it would have covered. Your own subtitle size and colours still
+  apply to the dialogue. Signs that move (a scrolling chart, credits, a ticker) move with the picture, and words the
+  file hides no longer show. They stay on their place in the picture when paused, and also show right after a jump into
+  a scene full of them (`VeraSubtitleLayer.kt`, `VeraFrameClock.kt`, `SubtitleSignSpec.lean`, `SubtitleReadSpec.lean`).
+- **Easier to read over a bright picture (Android phone and tablet, TV):** The outline around subtitles is a little
+  thicker, and grows with the text. Its colour is still yours to choose (`VeraSubtitleEdge.kt`).
+- **Two people talking, with long lines (Android phone and tablet, TV):** When the lower line had wrapped and ended first,
+  the one above it dropped down. It now stays where it is (`VeraSubtitleStack.kt`).
 
 ## 2.38.631
 

@@ -121,6 +121,49 @@ test("filtered Mood keywords use one FTS lookup before fetching titles by primar
   assert.match(plan[1], /SEARCH t USING INTEGER PRIMARY KEY/);
 });
 
+// The live database made its Highest Rated indexes last, and SQLite then took the media one for all of these: every film
+// or show read for each title page. In schema.sql's own order the same queries looked fine.
+test("no title lookup reads a whole media index, whichever index was made last", async () => {
+  const env = withNeighbours();
+  const { db } = env.DB;
+  for (const name of ["idx_titles_rated", "idx_titles_media_rated"]) {
+    const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE name = ?").get(name);
+    db.exec(`DROP INDEX ${name}`);
+    db.exec(sql);
+  }
+  const prepare = env.DB.prepare.bind(env.DB);
+  const plans = [];
+  env.DB.prepare = (sql) => {
+    if (/FROM titles\b/.test(sql)) plans.push({ sql, plan: db.prepare("EXPLAIN QUERY PLAN " + sql).all().map((r) => r.detail).join(" | ") });
+    return prepare(sql);
+  };
+  clearWorkerCaches();
+  const page = await worker.fetch(new Request("https://catalog.example/v1/title/movie:1"), env);
+  assert.equal(page.status, 200);
+  assert.equal((await neighbours(env, "?semantic=1&media=movie")).status, 200);
+  assert.equal((await post(env, ask("cozy rain", { media: "movie" }))).status, 200);
+  const lookups = plans.filter(({ sql }) => /title = \?|t\.pk IN/.test(sql));
+  assert.ok(lookups.some(({ sql }) => /title = \?/.test(sql)), "same-name titles");
+  assert.ok(lookups.filter(({ sql }) => /t\.pk IN/.test(sql)).length >= 2, "neighbours and Moods");
+  for (const { sql, plan } of lookups) {
+    assert.match(plan, /idx_titles_title \(title=\?\)|INTEGER PRIMARY KEY/, sql);
+    assert.doesNotMatch(plan, /media=\?|SCAN/, sql);
+  }
+});
+
+test("a title that isn't in the catalog is remembered by the app, except behind an age limit", async () => {
+  const env = makeEnv();
+  const get = (path) => worker.fetch(new Request(`https://catalog.example${path}`), env);
+  const missing = await get("/v1/title/tt9999999");
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.get("Cache-Control"), "public, max-age=21600");
+  assert.equal(missing.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.equal((await get("/v1/neighbors/tt9999999?kidsSafe=1")).headers.get("Cache-Control"), "no-store");
+  assert.equal((await get("/v1/nothing-here")).headers.get("Cache-Control"), "no-store");
+  env.DB.prepare = () => { throw new Error("down"); };
+  assert.equal((await get("/v1/title/tt9999998")).headers.get("Cache-Control"), "no-store");
+});
+
 test("a description finds titles by meaning, in an order that repeats", async () => {
   const env = makeEnv();
   const a = await post(env, ask("cozy rain with friends"));
