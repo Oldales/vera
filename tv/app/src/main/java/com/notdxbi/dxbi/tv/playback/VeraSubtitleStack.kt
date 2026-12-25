@@ -13,13 +13,18 @@ import androidx.media3.common.util.UnstableApi
  * A line keeps its row until it ends, so the rows are remembered from one moment to the next: one of these per player.
  * The same words on the same spot (a sign's glow and shadow come as copies of it) take one row.
  *
- * An empty row is as high as its line's own line breaks. If that line had also wrapped on screen, the row is shorter than
- * the line was, and a line above it still moves.
+ * An empty row is as high as its line was, also when that had wrapped: [rowsOf] says how many lines of the picture some
+ * words take.
  *
  * Rules and proofs: `vera/proofs/SubtitleStackSpec.lean`.
  */
 @OptIn(UnstableApi::class)
-class VeraSubtitleStack {
+class VeraSubtitleStack(private val rowsOf: (String) -> Int = ::rowsInFile) {
+    companion object {
+        /** The lines some words were written on, when it isn't known how they wrap */
+        fun rowsInFile(text: String) = text.count { it == '\n' } + 1
+    }
+
     private data class Spot(
         val position: Float,
         val positionAnchor: Int,
@@ -87,7 +92,7 @@ class VeraSubtitleStack {
         val text: Appendable = if (lines.values.any { it.text is Spanned }) SpannableStringBuilder() else StringBuilder()
         (if (growsUp(first)) placed.asReversed() else placed).forEachIndexed { i, row ->
             if (i > 0) text.append('\n')
-            if (row.showing) text.append(lines.getValue(row.text).text) else repeat(row.text.count { it == '\n' }) { text.append('\n') }
+            if (row.showing) text.append(lines.getValue(row.text).text) else repeat(rowsOf(row.text) - 1) { text.append('\n') }
         }
         return first.buildUpon().setText(if (text is Spanned) text else text.toString()).build()
     }

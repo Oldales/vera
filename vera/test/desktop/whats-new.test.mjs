@@ -257,7 +257,7 @@ describe("What's new: the notes ship with every app", () => {
         assert.equal(readWhatsNew("0.0.0"), "", "a version without notes has none");
         assert.match(read("tv/app/build.gradle.kts"), /vera\/notes/);
         assert.match(read("ios/project.yml"), /vera\/dist\/mobile\/whats-new\.md/);
-        assert.match(read("ios/Dxbi/UI/WhatsNewView.swift"), /forResource: "whats-new", withExtension: "md"/);
+        assert.match(read("ios/Dxbi/UI/Notices/WhatsNewView.swift"), /forResource: "whats-new", withExtension: "md"/);
         assert.match(read("app/src/core/WhatsNew.ts"), /"static", "whats-new\.md"/);
     });
 });
