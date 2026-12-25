@@ -119,7 +119,7 @@ class VeraSubtitleSignsTest {
 
     @Test
     fun linesNobodyIsMeantToSeeLoseTheirWords() {
-        for (line in listOf(line("Hidden", ">Ignite"), line("Hidden", "{\\pos(3,4)}>Ignite"), line("Main", "{\\alpha&HFF&}note"), line("Main", "{\\pos(3,4)\\fs0}note"))) {
+        for (line in listOf(line("Hidden", ">Ignite"), line("Hidden", "{\\pos(3,4)}>Ignite"), line("Main", "{\\alpha&HFF&}note"), line("Main", "{\\pos(3,4)\\fscx0}note"), line("Hidden", "{\\fs0\\alpha&H00&\\fscx100\\fscy100}note"))) {
             assertEquals("", words(inVideo.mark(line)))
         }
         assertEquals(line("Hidden", "") + "\r\n", inVideo.mark(line("Hidden", ">Ignite") + "\r\n"))
@@ -139,6 +139,19 @@ class VeraSubtitleSignsTest {
         assertEquals(12f / 360, fade.size, 1e-6f)
         // one that's half see-through and fades out stays half see-through
         assertEquals(0x7FFFFFFF, look("Main", "{\\pos(3,4)\\alpha&H80&\\t(500,1000,\\alpha&HFF&)}Sign")!!.color)
+    }
+
+    @Test
+    fun aTagThatSaysNothingGoesBackToTheStyle() {
+        for (words in listOf("{\\alpha&HFF&}note{\\alpha}Hello", "{\\alpha&HFF&\\t(0,300,\\alpha)}Title", "{\\fs0}Hello", "{\\fscx0}note{\\fscx}Hello")) {
+            assertEquals(words, words(inVideo.mark(line("Main", words))))
+        }
+        val main = look("Main", "{\\pos(3,4)}Sign")
+        assertEquals(main, look("Main", "{\\pos(3,4)\\fs9\\fscx20\\fscy30\\bord7\\b1\\i1\\c&HFF&\\3c&HFF&\\1a&H50&\\3a&H50&\\fs\\fscx\\fscy\\bord\\b\\i\\c\\3c\\1a\\3a}Sign"))
+        assertEquals(main, look("Main", "{\\pos(3,4)\\fs0}Sign"))
+        // (others that start alike say nothing about it, and the &H may be left out)
+        val red = look("Main", "{\\pos(3,4)\\b1\\i1\\c0000FF\\clip(1,2,3,4)\\iclip(1,2,3,4)\\blur2\\be1\\bord}Sign")!!
+        assertEquals(main!!.copy(color = 0xFFFF0000.toInt(), bold = true, italic = true), red)
     }
 
     @Test
@@ -170,7 +183,13 @@ class VeraSubtitleSignsTest {
         assertSpot(320f, 100f, "{\\move(-200,100,320,100)}Sign")
         // a chart that scrolls out of the picture (19:30 in that episode) is where it starts
         assertSpot(324f, 16f, "{\\fs12\\3a&H00&\\move(324,16,324,-188)}Kenjaku's Objective (Road Map)")
+        // credits and a ticker that cross it: halfway
+        assertSpot(320f, 180f, "{\\move(320,400,320,-40)}Credits")
+        assertSpot(250f, 30f, "{\\move(700,30,-200,30)}Ticker")
+        assertSpot(170f, 100f, "{\\an7\\move(640,100,-300,100)}Ticker")
+        // one that's never in it, and one that ends right at the edge it comes from
         assertSpot(-90f, -9f, "{\\move(-20,-10,-90,-9)}Sign")
+        assertSpot(320f, 360f, "{\\an2\\move(320,400,320,360)}Sign")
         // (one that isn't closed, as that episode has it at 13:44)
         assertSpot(322f, 290f, "{\\c&H140A9E&\\move(322,383,322,290\\fs14)\\clip(0,44,640,316)}The Evolution of Mankind Throughout All Japan")
         for (words in listOf("{\\pos(3)}Said", "{\\pos(a,b)}Said", "{\\pos(NaN,2)}Said", "{\\move(1,2,3)}Said")) {
@@ -203,6 +222,9 @@ class VeraSubtitleSignsTest {
         val own = plain.copy(outline = 0xFF000000.toInt(), border = .02f)
         assertEquals(listOf(own), VeraSubtitleSigns.layers(listOf(copy(0, glow), copy(0, own))).map { it.second })
         assertEquals(listOf(own.copy(color = glow.color)), VeraSubtitleSigns.layers(listOf(copy(0, glow), copy(0, own.copy(color = 0x00112233)))).map { it.second })
+        // a box under it stays a box
+        val box = plain.copy(outline = 0xFF000000.toInt(), border = .02f, box = true)
+        assertEquals(listOf(box.copy(color = plain.color)), VeraSubtitleSigns.layers(listOf(copy(0, box.copy(color = glow.color)), copy(1, plain))).map { it.second })
         // other words or another spot: another sign, the lowest layer first
         val signs = VeraSubtitleSigns.layers(listOf(copy(2, plain), copy(1, glow, "Other"), copy(0, glow, line = .6f)))
         assertEquals(listOf(0, 1, 2), signs.map { it.first.zIndex })

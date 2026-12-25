@@ -128,19 +128,21 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
     ): Cue {
         // An ASS line with no spot of its own, at the bottom or the top. Nothing else has signs around it.
         if (cue.text == null || cue.lineType != Cue.LINE_TYPE_FRACTION || cue.verticalType != Cue.TYPE_UNSET) return cue
-        val up = when (cue.lineAnchor) {
-            Cue.ANCHOR_TYPE_END -> true
-            Cue.ANCHOR_TYPE_START -> false
+        // (Media3 says no spot at all when it doesn't know the line's style, and draws it in the middle at the bottom)
+        val nowhere = cue.line == Cue.DIMEN_UNSET
+        val up = when {
+            nowhere || cue.lineAnchor == Cue.ANCHOR_TYPE_END -> true
+            cue.lineAnchor == Cue.ANCHOR_TYPE_START -> false
             else -> return cue
         }
         val key = cue.line to cue.position
         // (on the picture, where the signs are: the controls push the dialogue's whole view up)
         val lift = lift()
-        val edge = dialogue.paddingTop + (inner * cue.line).roundToInt() - lift
+        val edge = dialogue.paddingTop + (inner * if (nowhere) 1f else cue.line).roundToInt() - lift
         val base = if (up) room - edge else edge
         val text = layout(cue.text.toString())
         val width = (0 until text.lineCount).maxOf { text.getLineWidth(it) } + 2 * sidePadding()
-        val left = dialogue.width * cue.position - when (cue.positionAnchor) {
+        val left = if (cue.position == Cue.DIMEN_UNSET) (dialogue.width - width) / 2 else dialogue.width * cue.position - when (cue.positionAnchor) {
             Cue.ANCHOR_TYPE_END -> width
             Cue.ANCHOR_TYPE_MIDDLE -> width / 2
             else -> 0f
@@ -155,7 +157,8 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
         after[key] = Place(words, y)
         if (y == base) return cue
         val moved = ((if (up) room - y else y) + lift - dialogue.paddingTop).toFloat() / inner
-        return cue.buildUpon().setLine(moved, Cue.LINE_TYPE_FRACTION).build()
+        return cue.buildUpon().setLine(moved, Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(if (up) Cue.ANCHOR_TYPE_END else Cue.ANCHOR_TYPE_START).build()
     }
 
     // Media3's SubtitlePainter: the text is a part of the height inside the padding, with an eighth of it on each side

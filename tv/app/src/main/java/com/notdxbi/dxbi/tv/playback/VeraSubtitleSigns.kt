@@ -95,7 +95,8 @@ class VeraSubtitleSigns private constructor(
 
     /**
      * Where the file puts a line, in parts of the picture: its first `\pos` or `\move`. The way of a `\move` isn't
-     * followed: such a sign is where it ends, or where it starts when it leaves the picture (a chart scrolling by).
+     * followed: such a sign is where it ends, or where it starts when it leaves the picture (a chart scrolling by), or
+     * halfway when it only crosses it (credits).
      */
     private fun spot(words: String): Pair<Float, Float>? {
         val (resX, resY) = playRes ?: return null
@@ -108,8 +109,9 @@ class VeraSubtitleSigns private constructor(
                 val start = point(0) ?: continue
                 if (m.groupValues[1] == "pos") return start
                 val end = point(2) ?: continue
-                fun inside(p: Pair<Float, Float>) = p.first in 0f..1f && p.second in 0f..1f
-                return if (!inside(end) && inside(start)) start else end
+                val half = (start.first + end.first) / 2 to (start.second + end.second) / 2
+                // (on the very edge doesn't count: the words may all be past it)
+                return listOf(end, start, half).firstOrNull { (x, y) -> x > 0 && x < 1 && y > 0 && y < 1 } ?: end
             }
         }
         return null
@@ -151,27 +153,29 @@ class VeraSubtitleSigns private constructor(
         return null
     }
 
-    /** [s] with some tags on top; [own]: the line's style, which `\r` goes back to */
+    /** [s] with some tags on top; [own]: the line's style, which `\r` and a tag that says nothing go back to */
     private fun with(s: Style, tags: String, own: Style): Style = TAGS.findAll(tags).fold(s) { was, m ->
-        val number = number(m.groupValues[2]) ?: 0f
-        val hex = m.groupValues[4].toLongOrNull(16) ?: 0L
+        val number = number(m.groupValues[2])
+        val hex = m.groupValues[4].toLongOrNull(16)
+        fun color(was: Long, own: Long) = was and ALPHA_BITS or ((hex ?: own) and COLOR_BITS)
+        fun alpha(was: Long, own: Long) = was and COLOR_BITS or (if (hex == null) own and ALPHA_BITS else hex and 0xFF shl 24)
         when (m.groupValues[1] + m.groupValues[3]) {
-            // (+2 and -1 are tenths of what it was)
-            "fs" -> was.copy(size = if (m.groupValues[2][0].isDigit()) number else was.size * (1 + number / 10))
-            "fscx" -> was.copy(scaleX = number)
-            "fscy" -> was.copy(scaleY = number)
-            "bord" -> was.copy(border = number)
+            // (+2 and -1 are tenths of what it was; no size at all is the style's)
+            "fs" -> {
+                val size = if (number == null || m.groupValues[2][0].isDigit()) number else was.size * (1 + number / 10)
+                was.copy(size = size?.takeIf { it > 0 } ?: own.size)
+            }
+            "fscx" -> was.copy(scaleX = number ?: own.scaleX)
+            "fscy" -> was.copy(scaleY = number ?: own.scaleY)
+            "bord" -> was.copy(border = number ?: own.border)
             // (\b700 is a weight)
-            "b" -> was.copy(bold = number == 1f || number >= 600f)
-            "i" -> was.copy(italic = number == 1f)
-            "c", "1c" -> was.copy(fill = was.fill and ALPHA_BITS or (hex and COLOR_BITS))
-            "3c" -> was.copy(outline = was.outline and ALPHA_BITS or (hex and COLOR_BITS))
-            "1a" -> was.copy(fill = was.fill and COLOR_BITS or (hex and 0xFF shl 24))
-            "3a" -> was.copy(outline = was.outline and COLOR_BITS or (hex and 0xFF shl 24))
-            "alpha" -> was.copy(
-                fill = was.fill and COLOR_BITS or (hex and 0xFF shl 24),
-                outline = was.outline and COLOR_BITS or (hex and 0xFF shl 24),
-            )
+            "b" -> was.copy(bold = number?.let { it == 1f || it >= 600f } ?: own.bold)
+            "i" -> was.copy(italic = number?.let { it == 1f } ?: own.italic)
+            "c", "1c" -> was.copy(fill = color(was.fill, own.fill))
+            "3c" -> was.copy(outline = color(was.outline, own.outline))
+            "1a" -> was.copy(fill = alpha(was.fill, own.fill))
+            "3a" -> was.copy(outline = alpha(was.outline, own.outline))
+            "alpha" -> was.copy(fill = alpha(was.fill, own.fill), outline = alpha(was.outline, own.outline))
             else -> styles[key(m.groupValues[5])] ?: own // \r
         }
     }
@@ -201,7 +205,11 @@ class VeraSubtitleSigns private constructor(
         private val PLACED = Regex("""\\(pos|move)\s*\(([^()}\\]*)""")
         private val CHANGES = Regex("""\\t\s*\(((?:[^()]|\([^()]*\))*)\)?""")
         private val NUMBER = Regex("""[+-]?(?:\d+\.?\d*|\.\d+)""")
-        private val TAGS = Regex("""\\(?:(fscx|fscy|fs|bord|b|i)([+-]?\d+(?:\.\d+)?)|(1c|3c|c|alpha|1a|3a)&H([0-9a-fA-F]+)&?|r([^\\]*))""")
+        // (a tag with nothing after it counts too, but \clip isn't a \c, nor \blur a \b)
+        private val TAGS = Regex(
+            """\\(?:(fscx|fscy|fs|bord|b|i)(?:([+-]?\d+(?:\.\d+)?)|(?=\s*(?:\\|$)))""" +
+                """|(1c|3c|c|alpha|1a|3a)(?:&?H?([0-9a-fA-F]+)&?|(?=[&H\s]*(?:\\|$)))|r([^\\]*))""",
+        )
         private val OVERRIDES = Regex("""\{[^}]*\}""")
         private val SPACES = Regex("""\\[Nnh]|\s""")
         private val HEADER_LINE = Regex("""^\s*(PlayResX|PlayResY|Format|Style)\s*:(.*)$""", RegexOption.IGNORE_CASE)
@@ -312,7 +320,7 @@ class VeraSubtitleSigns private constructor(
                 val spot = listOf(cue.text.toString(), cue.position, cue.line, cue.positionAnchor, cue.lineAnchor)
                 val under = boards.remove(spot)?.second
                 var l = look
-                if (under != null && !l.outlined && under.outlined && !under.box) l = l.copy(outline = under.outline, border = under.border)
+                if (under != null && !l.outlined && under.outlined) l = l.copy(outline = under.outline, border = under.border, box = under.box)
                 if (under != null && l.color ushr 24 <= SEEN) l = l.copy(color = under.color)
                 boards[spot] = cue to l
             }
