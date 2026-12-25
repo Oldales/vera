@@ -2,9 +2,9 @@
 # Subtitle lines that would land on a sign (phone and TV player)
 
 `VeraSubtitlePlace.kt` follows these rules. A sign is a line an ASS file puts on a spot of its own (a name on a
-door, a note over the picture). The file means it to be there, so it never moves. What people say has no spot of
-its own: it goes at the bottom of the picture (or at the top, for a file that says so), as one block
-(`SubtitleStackSpec.lean`). When that block would touch a sign, the block moves:
+door, a note over the picture). The file means it to be there, so it never moves out of the way. What people
+say has no spot of its own: it goes at the bottom of the picture (or at the top, for a file that says so), as one
+block (`SubtitleStackSpec.lean`). When that block would touch a sign, the block moves:
 
 * it goes to the nearest place, away from its edge, where it touches no sign;
 * once moved it stays there while its line shows and no sign comes in its way, so it doesn't hop about;
@@ -13,6 +13,9 @@ its own: it goes at the bottom of the picture (or at the top, for a file that sa
 
 Heights are pixels counted from the block's own edge into the picture: up from the bottom, or down from the top. So
 one rule does both. Only signs that share some of the block's width are passed in.
+
+A sign may travel (`\move`). The block keeps off everything the sign passes over (`sweep`), so it moves once, at the
+start, and not along with the sign (`never_run_over`).
 -/
 
 namespace SubtitleSign
@@ -183,7 +186,84 @@ theorem in_the_picture (prev : Option Int) (base h gap room : Int) (signs : List
     · next c => exact ⟨c.1, c.2.1⟩
     · exact new
 
+/-! ## Signs that travel (`\move(x1,y1,x2,y2,t1,t2)`)
+
+Times are from the line's start. A coordinate goes from `a` to `b` between `t1` and `t2`, and rests before and after. -/
+
+/-- The file's times, as libass takes them: in order, and without any it's the line's whole length -/
+def times (t1 t2 length : Int) : Int × Int :=
+  let lo := min t1 t2
+  let hi := max t1 t2
+  if hi ≤ 0 then (0, length) else (lo, hi)
+
+/-- Where a coordinate is at `t` -/
+def at_ (a b t1 t2 t : Int) : Int :=
+  if t ≤ t1 then a else if t2 ≤ t then b else a + (b - a) * (t - t1) / (t2 - t1)
+
+theorem starts (a b t1 t2 t : Int) (h : t ≤ t1) : at_ a b t1 t2 t = a := by simp [at_, h]
+
+theorem arrives (a b t1 t2 t : Int) (h : t1 < t) (h' : t2 ≤ t) : at_ a b t1 t2 t = b := by
+  have : ¬ t ≤ t1 := by omega
+  simp [at_, this, h']
+
+/-- A part of `d` that is no more than the whole of it lies between nothing and `d`. -/
+theorem part_between (d n m : Int) (n0 : 0 ≤ n) (nm : n ≤ m) (m0 : 0 < m) :
+    min 0 d ≤ d * n / m ∧ d * n / m ≤ max 0 d := by
+  rcases Int.le_total 0 d with h | h
+  · have lo : 0 ≤ d * n / m := Int.ediv_nonneg (Int.mul_nonneg h n0) (by omega)
+    have hi : d * n / m ≤ d := by
+      have : d * n / m ≤ d * m / m := Int.ediv_le_ediv m0 (Int.mul_le_mul_of_nonneg_left nm h)
+      rwa [Int.mul_ediv_cancel _ (by omega)] at this
+    omega
+  · have hi : d * n / m ≤ 0 := by
+      have : d * n / m ≤ 0 / m := Int.ediv_le_ediv m0 (Int.mul_nonpos_of_nonpos_of_nonneg h n0)
+      simpa using this
+    have lo : d ≤ d * n / m := by
+      have : d * m / m ≤ d * n / m := Int.ediv_le_ediv m0 (Int.mul_le_mul_of_nonpos_left h nm)
+      rwa [Int.mul_ediv_cancel _ (by omega)] at this
+    omega
+
+/-- It never leaves the way between its two ends. -/
+theorem on_its_way (a b t1 t2 t : Int) : min a b ≤ at_ a b t1 t2 t ∧ at_ a b t1 t2 t ≤ max a b := by
+  unfold at_
+  split
+  · omega
+  · split
+    · omega
+    · have := part_between (b - a) (t - t1) (t2 - t1) (by omega) (by omega) (by omega)
+      omega
+
+/-- The sign at `t`, `h` high, when its lower edge goes from `a` to `b` -/
+def Sign.on (a b h t1 t2 t : Int) : Sign := ⟨at_ a b t1 t2 t, at_ a b t1 t2 t + h⟩
+
+/-- Everything it passes over -/
+def sweep (a b h : Int) : Sign := ⟨min a b, max a b + h⟩
+
+/-- A block that's clear of everything the sign passes over is clear of the sign at every moment. -/
+theorem never_run_over (height gap y a b h t1 t2 t : Int) (free : ¬ Hits height gap y (sweep a b h)) :
+    ¬ Hits height gap y (Sign.on a b h t1 t2 t) := by
+  have := on_its_way a b t1 t2 t
+  unfold Hits sweep at free
+  unfold Hits Sign.on
+  simp only at *
+  omega
+
+/-- A sign that goes nowhere is in the way just as one that can't move. -/
+theorem sweep_still (a h : Int) : sweep a a h = ⟨a, a + h⟩ := by simp [sweep]
+
 /-! ## Examples -/
+
+#guard times 0 0 5000 = (0, 5000)
+#guard times 20 2854 5000 = (20, 2854)
+#guard times 900 100 5000 = (100, 900)
+#guard at_ 102 124 0 1000 500 = 113
+#guard at_ 501 229 0 4000 1000 = 433
+#guard at_ 326 179 5988 8906 100 = 326
+#guard at_ 326 179 5988 8906 9000 = 179
+-- a ticker along the bottom: the line goes above it, and stays there
+#guard place none 54 150 10 1080 [sweep 60 60 60] = 130
+-- credits from the bottom to the top: there's no room, so the line stays where it was
+#guard place none 54 150 10 1080 [sweep (-60) 1080 60] = 54
 
 -- a sign low in the picture: the line goes just above it; one higher up doesn't matter
 #guard place none 54 150 10 1080 [⟨60, 120⟩] = 130

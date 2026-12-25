@@ -20,7 +20,21 @@ data class SignLook(
     val box: Boolean,
     val bold: Boolean,
     val italic: Boolean,
+    /** Where it goes, when it doesn't stay on its spot */
+    val move: SignMove? = null,
+    /** The words nobody is meant to see. They still take their room: a file may draw a sign's halves as two lines. */
+    val hidden: List<IntRange> = emptyList(),
 )
+
+/** Vera: a sign's way from its spot to [x], [y] (parts of the picture), between two moments of the video in ms */
+data class SignMove(val x: Float, val y: Float, val from: Long, val to: Long) {
+    /** How much of the way it has gone at [now], 0 to 1 (`at_` in `SubtitleSignSpec.lean`) */
+    fun part(now: Long): Float = when {
+        now <= from -> 0f
+        now >= to -> 1f
+        else -> (now - from).toFloat() / (to - from)
+    }
+}
 
 /**
  * Vera: Media3's ASS parser keeps where a line goes but not its own size and colours (`\fs`, `\c`, `\3c`, …). [mark] reads
@@ -28,9 +42,11 @@ data class SignLook(
  * way they last through everything Media3 does with the text. [read] takes them off again just before drawing.
  *
  * The spot goes with it, read here: Media3 knows no spot past the picture's left or top edge, and would put such a sign at
- * the bottom.
+ * the bottom. So does the way of a `\move`. A line in a video file doesn't know when it starts, so its times are filled in
+ * later, by [timed].
  *
- * Lines nobody is meant to see (no size, or fully see-through) lose their words here: fansubs keep notes in such lines.
+ * Words nobody is meant to see (no size, or fully see-through) are taken out here: fansubs keep notes in them. Only in a
+ * sign that also has words to see do they keep their room.
  */
 @OptIn(UnstableApi::class)
 class VeraSubtitleSigns private constructor(
@@ -38,7 +54,12 @@ class VeraSubtitleSigns private constructor(
     private val playRes: Pair<Float, Float>?,
     private val styles: Map<String, Style>,
     private val events: Columns,
+    /** The lines come one by one out of a video file, each counting its time from its own start */
+    private val inVideo: Boolean,
 ) {
+    /** A file's spot for a sign, and its way from there; the times are the line's own, in ms */
+    private class Spot(val x: Float, val y: Float, val move: SignMove? = null)
+
     private data class Style(
         val size: Float = 18f,
         val scaleX: Float = 100f,
@@ -50,12 +71,16 @@ class VeraSubtitleSigns private constructor(
         val bold: Boolean = false,
         val italic: Boolean = false,
     ) {
-        val seen get() = size > 0f && scaleX > 0f && scaleY > 0f &&
+        /** Has a size: it takes room, seen or not */
+        val sized get() = size > 0f && scaleX > 0f && scaleY > 0f
+        val seen get() = sized &&
             (argb(fill) ushr 24 > SEEN || (border > 0f && argb(outline) ushr 24 > SEEN))
     }
 
     private class Columns(names: List<String>) {
         val count = names.size
+        val start = names.indexOf("start")
+        val end = names.indexOf("end")
         val style = names.indexOf("style")
         val text = names.indexOf("text")
     }
@@ -79,26 +104,29 @@ class VeraSubtitleSigns private constructor(
         if (events.text < 0 || events.text != events.count - 1) return line
         var at = DIALOGUE.length
         var style = ""
+        var start: Long? = null
+        var end: Long? = null
         for (i in 0 until events.text) {
             val comma = line.indexOf(',', at)
             if (comma < 0) return line
-            if (i == events.style) style = line.substring(at, comma)
+            when (i) {
+                events.style -> style = line.substring(at, comma)
+                events.start -> start = time(line.substring(at, comma))
+                events.end -> end = time(line.substring(at, comma))
+            }
             at = comma + 1
         }
-        val words = line.substring(at)
+        val words = line.substring(at).trimEnd('\n', '\r')
+        val lineEnd = line.substring(at + words.length)
         if (visible(words).isEmpty()) return line
-        val look = lookOf(styles[key(style)] ?: styles[key("Default")] ?: Style(), words)
-            ?: return line.substring(0, at) + words.takeLastWhile { it == '\n' || it == '\r' }
-        val (x, y) = spot(words) ?: return line
-        return line.substring(0, at) + write(look, x, y) + words
+        val spot = spot(words, start ?: 0, end ?: 0)
+        val (look, shown) = lookOf(styles[key(style)] ?: styles[key("Default")] ?: Style(), words, spot != null)
+            ?: return line.substring(0, at) + lineEnd
+        return line.substring(0, at) + (if (spot == null) "" else write(look, spot)) + shown + lineEnd
     }
 
-    /**
-     * Where the file puts a line, in parts of the picture: its first `\pos` or `\move`. The way of a `\move` isn't
-     * followed: such a sign is where it ends, or where it starts when it leaves the picture (a chart scrolling by), or
-     * halfway when it only crosses it (credits).
-     */
-    private fun spot(words: String): Pair<Float, Float>? {
+    /** Where the file puts a line that shows from [start] to [end], in parts of the picture: its first `\pos` or `\move` */
+    private fun spot(words: String, start: Long, end: Long): Spot? {
         val (resX, resY) = playRes ?: return null
         for (tags in OVERRIDES.findAll(words)) {
             for (m in PLACED.findAll(tags.value)) {
@@ -106,19 +134,30 @@ class VeraSubtitleSigns private constructor(
                 fun point(i: Int): Pair<Float, Float>? {
                     return (at.getOrNull(i) ?: return null) / resX to (at.getOrNull(i + 1) ?: return null) / resY
                 }
-                val start = point(0) ?: continue
-                if (m.groupValues[1] == "pos") return start
-                val end = point(2) ?: continue
-                val half = (start.first + end.first) / 2 to (start.second + end.second) / 2
-                // (on the very edge doesn't count: the words may all be past it)
-                return listOf(end, start, half).firstOrNull { (x, y) -> x > 0 && x < 1 && y > 0 && y < 1 } ?: end
+                val (x, y) = point(0) ?: continue
+                if (m.groupValues[1] == "pos") return Spot(x, y)
+                val (toX, toY) = point(2) ?: continue
+                // (its times are in order, and without any it takes as long as the line: `times` in the proof)
+                val times = listOf(at.getOrNull(4) ?: 0f, at.getOrNull(5) ?: 0f).map { it.toLong() }.sorted()
+                val length = maxOf(0, end - start)
+                val (from, to) = if (times[1] <= 0) listOf(0, length) else times
+                val whole = SignMove(toX, toY, from, to)
+                // Only as far as it gets while the line shows: dialogue keeps off all of the way
+                val gets = whole.part(length)
+                if (gets <= 0 || (toX == x && toY == y)) return Spot(x, y)
+                return Spot(x, y, SignMove(x + (toX - x) * gets, y + (toY - y) * gets, start + from, start + minOf(to, length)))
             }
         }
         return null
     }
 
-    /** The look of the first words one can see; null when there are none */
-    private fun lookOf(style: Style, words: String): SignLook? {
+    /**
+     * The look of the first words one can see, and all the words without those one can't; null when there are none to see.
+     * In a sign ([marked]) the hidden words that take room stay, between two marks.
+     */
+    private fun lookOf(style: Style, words: String, marked: Boolean): Pair<SignLook, String>? {
+        var look: SignLook? = null
+        val shown = StringBuilder(words.length)
         // What the words are now, and what they turn into (`\t`). That isn't followed over time, but words that come up
         // from nothing (they fade or pop in) have the last look one can see them in.
         var now = style
@@ -129,13 +168,20 @@ class VeraSubtitleSigns private constructor(
             val end = if (words[at] == '{') words.indexOf('}', at) else -1
             if (end < 0) {
                 val next = words.indexOf('{', at + 1).let { if (it < 0) words.length else it }
-                if (visible(words.substring(at, next)).isNotEmpty()) {
-                    if (now.seen) return look(now)
-                    up?.let { return look(it) }
+                val piece = words.substring(at, next)
+                val seen = if (now.seen) now else up
+                when {
+                    visible(piece).isEmpty() -> shown.append(piece)
+                    seen != null -> {
+                        if (look == null) look = look(seen)
+                        shown.append(piece)
+                    }
+                    marked && now.sized -> shown.append(HIDE).append(piece).append(SHOW)
                 }
                 at = next
                 continue
             }
+            shown.append(words, at, end + 1)
             val tags = words.substring(at + 1, end)
             var from = 0
             for (change in CHANGES.findAll(tags) + null) {
@@ -150,7 +196,7 @@ class VeraSubtitleSigns private constructor(
             }
             at = end + 1
         }
-        return null
+        return look?.let { it to shown.toString() }
     }
 
     /** [s] with some tags on top; [own]: the line's style, which `\r` and a tag that says nothing go back to */
@@ -180,6 +226,14 @@ class VeraSubtitleSigns private constructor(
         }
     }
 
+    /** [look] and [spot], in front of a sign's words */
+    private fun write(look: SignLook, spot: Spot) = buildString {
+        append(OPEN)
+        with(look) { append(listOf(size, stretch, color, outline, border, box, bold, italic, spot.x, spot.y).joinToString(";")) }
+        spot.move?.run { append(";$x;$y;$from;$to").append(if (inVideo) LATER else "") }
+        append(CLOSE)
+    }
+
     private fun look(s: Style): SignLook {
         val resY = playRes?.second ?: 288f
         return SignLook(
@@ -198,6 +252,8 @@ class VeraSubtitleSigns private constructor(
         private const val DIALOGUE = "Dialogue:"
         private const val OPEN = '\uE7A0'
         private const val CLOSE = '\uE7A1'
+        private const val HIDE = '\uE7A2'
+        private const val SHOW = '\uE7A3'
         private const val COLOR_BITS = 0x00FFFFFFL
         private const val ALPHA_BITS = 0xFF000000L
         private const val SEEN = 2
@@ -210,6 +266,8 @@ class VeraSubtitleSigns private constructor(
             """\\(?:(fscx|fscy|fs|bord|b|i)(?:([+-]?\d+(?:\.\d+)?)|(?=\s*(?:\\|$)))""" +
                 """|(1c|3c|c|alpha|1a|3a)(?:&?H?([0-9a-fA-F]+)&?|(?=[&H\s]*(?:\\|$)))|r([^\\]*))""",
         )
+        // (Media3's own; the last two digits are hundredths)
+        private val TIME = Regex("""(?:(\d+):)?(\d+):(\d+)[:.](\d+)""")
         private val OVERRIDES = Regex("""\{[^}]*\}""")
         private val SPACES = Regex("""\\[Nnh]|\s""")
         private val HEADER_LINE = Regex("""^\s*(PlayResX|PlayResY|Format|Style)\s*:(.*)$""", RegexOption.IGNORE_CASE)
@@ -217,6 +275,12 @@ class VeraSubtitleSigns private constructor(
         private fun visible(words: String) = SPACES.replace(OVERRIDES.replace(words, ""), "")
         // (Kotlin takes "NaN" and "1f" for numbers)
         private fun number(s: String?) = s?.trim()?.takeIf(NUMBER::matches)?.toFloatOrNull()?.takeIf(Float::isFinite)
+        private fun time(s: String): Long? {
+            val (h, m, sec, part) = TIME.matchEntire(s.trim())?.destructured ?: return null
+            fun long(n: String) = if (n.isEmpty()) 0 else n.toLongOrNull()
+            return ((long(h) ?: return null) * 3600 + (long(m) ?: return null) * 60 + (long(sec) ?: return null)) * 1000 +
+                (long(part) ?: return null) * 10
+        }
         private fun key(style: String) = style.trim().trimStart('*').lowercase()
 
         /** ASS counts &HAABBGGRR, and its alpha the other way round: 00 is solid */
@@ -278,13 +342,26 @@ class VeraSubtitleSigns private constructor(
                 playRes = if (x > 0 && y > 0) x to y else null,
                 styles = styles,
                 events = Columns(format?.substringAfter(':')?.let(::columns) ?: events.orEmpty()),
+                inVideo = format != null,
             )
         }
 
-        private fun write(l: SignLook, x: Float, y: Float) = buildString {
-            append(OPEN)
-            append(listOf(l.size, l.stretch, l.color, l.outline, l.border, l.box, l.bold, l.italic, x, y).joinToString(";"))
-            append(CLOSE)
+        /** The last field of a line in a video file: its times still count from its own start */
+        private const val LATER = ";+"
+
+        /**
+         * [text] with its times in the video, now that it's known when its line starts ([startMs]); null when there is
+         * nothing to fill in
+         */
+        fun timed(text: CharSequence, startMs: Long): String? {
+            if (text.isEmpty() || text[0] != OPEN) return null
+            val end = text.indexOf(CLOSE)
+            if (end < 0 || !text.substring(1, end).endsWith(LATER)) return null
+            val f = text.substring(1, end - LATER.length).split(';')
+            if (f.size != 14) return null
+            val from = f[12].toLongOrNull() ?: return null
+            val to = f[13].toLongOrNull() ?: return null
+            return OPEN + (f.take(12) + (from + startMs) + (to + startMs)).joinToString(";") + text.substring(end)
         }
 
         /** [cue] as the file has it, on the file's spot, and its look when it's a sign */
@@ -293,19 +370,34 @@ class VeraSubtitleSigns private constructor(
             if (text.isEmpty() || text[0] != OPEN) return cue to null
             val end = text.indexOf(CLOSE)
             if (end < 0) return cue to null
-            val f = text.substring(1, end).split(';')
+            val f = text.substring(1, end).removeSuffix(LATER).split(';')
             // (a file may have these two characters by itself: then they're its words)
-            if (f.size != 10) return cue to null
+            if (f.size != 10 && f.size != 14) return cue to null
             fun float(i: Int) = f[i].toFloatOrNull()?.takeIf(Float::isFinite)
+            val move = if (f.size == 10) null else SignMove(
+                float(10) ?: return cue to null, float(11) ?: return cue to null,
+                f[12].toLongOrNull() ?: return cue to null, f[13].toLongOrNull() ?: return cue to null,
+            )
+            val words = StringBuilder()
+            val hidden = ArrayList<IntRange>()
+            var from = -1
+            for (c in text.subSequence(end + 1, text.length)) when (c) {
+                HIDE -> from = words.length
+                SHOW -> {
+                    if (from in 0 until words.length) hidden += from until words.length
+                    from = -1
+                }
+                else -> words.append(c)
+            }
             val look = SignLook(
                 float(0) ?: return cue to null, float(1) ?: return cue to null,
                 f[2].toIntOrNull() ?: return cue to null, f[3].toIntOrNull() ?: return cue to null,
                 float(4) ?: return cue to null,
-                f[5].toBoolean(), f[6].toBoolean(), f[7].toBoolean(),
+                f[5].toBoolean(), f[6].toBoolean(), f[7].toBoolean(), move, hidden,
             )
             val x = float(8) ?: return cue to null
             val y = float(9) ?: return cue to null
-            return cue.buildUpon().setText(text.subSequence(end + 1, text.length))
+            return cue.buildUpon().setText(words.toString())
                 .setPosition(x).setLine(y, Cue.LINE_TYPE_FRACTION).build() to look
         }
 
@@ -317,7 +409,7 @@ class VeraSubtitleSigns private constructor(
         fun layers(signs: List<Pair<Cue, SignLook>>): List<Pair<Cue, SignLook>> {
             val boards = LinkedHashMap<List<Any?>, Pair<Cue, SignLook>>()
             for ((cue, look) in signs.sortedBy { it.first.zIndex }) {
-                val spot = listOf(cue.text.toString(), cue.position, cue.line, cue.positionAnchor, cue.lineAnchor)
+                val spot = listOf(cue.text.toString(), cue.position, cue.line, cue.positionAnchor, cue.lineAnchor, look.move, look.hidden)
                 val under = boards.remove(spot)?.second
                 var l = look
                 if (under != null && !l.outlined && under.outlined) l = l.copy(outline = under.outline, border = under.border, box = under.box)

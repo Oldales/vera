@@ -2,12 +2,16 @@ package com.notdxbi.dxbi.tv.playback
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
+import android.text.Spanned
+import android.text.SpannableString
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.ForegroundColorSpan
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.OptIn
@@ -21,13 +25,19 @@ import kotlin.math.roundToInt
 /**
  * Vera: what the player shows of the subtitles. Dialogue goes to Media3's [SubtitleView], in the viewer's size and
  * colours. Signs ([SignLook]) are drawn by a view of our own under it, in the file's size and colours and on the file's
- * spot. Dialogue that would land on a sign moves ([VeraSubtitlePlace]), so its size is measured here the way Media3 draws it.
+ * spot, and followed along its way when it has one. Dialogue that would land on a sign moves ([VeraSubtitlePlace]), so its size is measured here the way Media3 draws it.
  *
  * One per player; everything on the main thread.
  */
 @OptIn(UnstableApi::class)
-class VeraSubtitleLayer(private val dialogue: SubtitleView) {
-    private val signs = SignView(dialogue.context)
+class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: Clock) {
+    /** Where the subtitles are in the video */
+    interface Clock {
+        val nowMs: Long
+        val running: Boolean
+    }
+
+    private val signs = SignView(dialogue.context, clock)
     private val stack = VeraSubtitleStack(::rowsOnScreen)
     private val measure = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private var textSize = SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
@@ -65,6 +75,9 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
         if (lift() != liftNow && (places.isNotEmpty() || signs.any)) again()
         liftNow = lift()
     }
+
+    /** The video goes on after a stop: signs on their way go on with it */
+    fun resume() = signs.invalidate()
 
     private fun lift() = -dialogue.translationY.roundToInt()
 
@@ -175,8 +188,12 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
         if (dialogue.width <= 0 || textPx() <= 0f) VeraSubtitleStack.rowsInFile(text) else layout(text).lineCount
 
     /** The signs, as their file has them */
-    private class SignView(context: Context) : View(context) {
-        private class Board(val text: StaticLayout, val look: SignLook, val box: RectF, val border: Float)
+    private class SignView(context: Context, private val clock: Clock) : View(context) {
+        /** [box]: where it starts; [goX], [goY]: how far it goes from there */
+        private class Board(val text: StaticLayout, val look: SignLook, val box: RectF, val border: Float, val goX: Float, val goY: Float) {
+            /** Everything it passes over (`sweep` in the proof) */
+            val way = RectF(box).apply { union(RectF(box).apply { offset(goX, goY) }) }
+        }
 
         private var signs = emptyList<Pair<Cue, SignLook>>()
         private var boards = emptyList<Board>()
@@ -195,10 +212,10 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
             invalidate()
         }
 
-        /** Where the signs are, but for those one can hardly see */
+        /** Where the signs are and will go, but for those one can hardly see */
         fun inTheWay(): List<RectF> = boards().filter {
             maxOf(it.look.color ushr 24, if (it.border > 0) it.look.outline ushr 24 else 0) >= FAINT
-        }.map { it.box }
+        }.map { it.way }
 
         private fun boards(): List<Board> {
             if (laidOut != width to height) {
@@ -218,7 +235,8 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
             paint.textSize = 100f
             paint.textSize = 100f * look.size * height / (paint.fontMetrics.descent - paint.fontMetrics.ascent)
             paint.textScaleX = look.stretch
-            val words = cue.text.toString()
+            val words = SpannableString(cue.text.toString())
+            for (part in look.hidden) words.setSpan(ForegroundColorSpan(Color.TRANSPARENT), part.first, part.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             val align = cue.textAlignment ?: Layout.Alignment.ALIGN_CENTER
             val wide = ceil(Layout.getDesiredWidth(words, paint)).toInt().coerceIn(1, width)
             var text = layout(words, paint, wide, align, false)
@@ -236,11 +254,23 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
                 else -> 0f
             }
             val border = look.border * height
-            return Board(text, look, RectF(left - border, top - border, left + text.width + border, top + text.height + border), border)
+            return Board(
+                text, look, RectF(left - border, top - border, left + text.width + border, top + text.height + border), border,
+                goX = look.move?.let { (it.x - cue.position) * width } ?: 0f,
+                goY = look.move?.let { (it.y - cue.line) * height } ?: 0f,
+            )
         }
 
         override fun onDraw(canvas: Canvas) {
-            for (b in boards()) draw(canvas, b)
+            val now = clock.nowMs
+            for (b in boards()) {
+                val gone = b.look.move?.part(now) ?: 0f
+                canvas.save()
+                canvas.translate(b.goX * gone, b.goY * gone)
+                draw(canvas, b)
+                canvas.restore()
+            }
+            if (clock.running && boards.any { b -> b.look.move.let { it != null && now < it.to } }) postInvalidateOnAnimation()
         }
 
         private fun draw(canvas: Canvas, b: Board) {
@@ -272,7 +302,7 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView) {
         const val FAINT = 0x40
 
         @Suppress("DEPRECATION") // (its replacement needs Android 6, and Media3 lays its lines out with this one)
-        fun layout(text: String, paint: TextPaint, width: Int, align: Layout.Alignment, padding: Boolean) =
+        fun layout(text: CharSequence, paint: TextPaint, width: Int, align: Layout.Alignment, padding: Boolean) =
             StaticLayout(text, paint, width, align, 1f, 0f, padding)
     }
 }

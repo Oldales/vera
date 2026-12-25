@@ -449,7 +449,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         setContentView(R.layout.activity_player)
         playerView = findViewById(R.id.player_view)
-        subtitleLayer = playerView.subtitleView?.let(::VeraSubtitleLayer)
+        subtitleLayer = playerView.subtitleView?.let { VeraSubtitleLayer(it, subtitleClock) }
         clock = findViewById(R.id.clock)
         seekFlash = findViewById(R.id.seek_flash)
         skipButton = findViewById(R.id.skip_button)
@@ -887,6 +887,7 @@ class PlayerActivity : AppCompatActivity() {
                 if (isPlaying && !veraRendered && exo.videoFormat == null && exo.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO } && stream.optBoolean("veraLogRetry")) onRenderedFirstFrame()
                 if (!BuildConfig.PHONE_UI && PlaybackBus.player === this@PlayerActivity) PlaybackBus.playing(isPlaying)
                 extras?.changed()
+                if (isPlaying) subtitleLayer?.resume()
             }
         })
         if (PlaybackBus.takeQueuedClose(veraPlaybackId)) {
@@ -1719,6 +1720,11 @@ class PlayerActivity : AppCompatActivity() {
      */
     private var preDrawListener: android.view.ViewTreeObserver.OnPreDrawListener? = null
     private val subLastRect = android.graphics.Rect()
+    private val subtitleClock = object : VeraSubtitleLayer.Clock {
+        override val nowMs get() = (player?.currentPosition ?: 0) - subtitleDelayMs
+        override val running get() = player?.isPlaying == true
+    }
+
     private val subShownRect = android.graphics.Rect()
 
     private fun subtitlesOnScreen() {

@@ -7,6 +7,7 @@ import androidx.media3.common.util.Consumer
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.SubtitleParser
 import com.notdxbi.dxbi.tv.playback.SignLook
+import com.notdxbi.dxbi.tv.playback.SignMove
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleSigns
 import org.junit.Assert.assertEquals
@@ -144,7 +145,7 @@ class VeraSubtitleSignsTest {
     @Test
     fun aTagThatSaysNothingGoesBackToTheStyle() {
         for (words in listOf("{\\alpha&HFF&}note{\\alpha}Hello", "{\\alpha&HFF&\\t(0,300,\\alpha)}Title", "{\\fs0}Hello", "{\\fscx0}note{\\fscx}Hello")) {
-            assertEquals(words, words(inVideo.mark(line("Main", words))))
+            assertEquals(words.replace("note", ""), words(inVideo.mark(line("Main", words))))
         }
         val main = look("Main", "{\\pos(3,4)}Sign")
         assertEquals(main, look("Main", "{\\pos(3,4)\\fs9\\fscx20\\fscy30\\bord7\\b1\\i1\\c&HFF&\\3c&HFF&\\1a&H50&\\3a&H50&\\fs\\fscx\\fscy\\bord\\b\\i\\c\\3c\\1a\\3a}Sign"))
@@ -156,8 +157,8 @@ class VeraSubtitleSignsTest {
 
     @Test
     fun aLineOnlyPartlyHiddenStays() {
-        for (words in listOf("{\\alpha&HFF&}First {\\alpha&H00&}second", "{\\fscx0\\fscy0\\t(0,200,\\fscx100\\fscy100)}Said", "{\\alpha&HFF&}One {\\r}two")) {
-            assertEquals(words, words(inVideo.mark(line("Main", words))))
+        for (words in listOf("{\\alpha&HFF&}First {\\alpha&H00&}second", "{\\fscx0\\fscy0\\t(0,200,\\fscx100\\fscy100)}Said", "{\\alpha&HFF&}First {\\r}two")) {
+            assertEquals(words.replace("First ", ""), words(inVideo.mark(line("Main", words))))
         }
         assertEquals(0xFF0000FF.toInt(), look("Main", "{\\pos(3,4)\\alpha&HFF&}First {\\alpha&H00&\\c&HFF0000&}second")!!.color)
         // (hidden words, then only a line break)
@@ -179,22 +180,100 @@ class VeraSubtitleSignsTest {
     fun aSignIsOnTheFilesSpotAlsoWhenMedia3WouldNotTakeIt() {
         assertSpot(320f, 138f, "{\\pos(320,138)}Sign")
         assertSpot(-12.5f, 40f, "{\\pos (-12.5, 40)}Sign")
-        assertSpot(320f, 40f, "{\\an8}{\\fs12\\move(320,2,320,40,0,500)}Sign")
-        assertSpot(320f, 100f, "{\\move(-200,100,320,100)}Sign")
-        // a chart that scrolls out of the picture (19:30 in that episode) is where it starts
+        // (where it starts: a chart that scrolls out of the picture, credits that aren't in it yet)
+        assertSpot(320f, 2f, "{\\an8}{\\fs12\\move(320,2,320,40,0,500)}Sign")
+        assertSpot(-200f, 100f, "{\\move(-200,100,320,100)}Sign")
         assertSpot(324f, 16f, "{\\fs12\\3a&H00&\\move(324,16,324,-188)}Kenjaku's Objective (Road Map)")
-        // credits and a ticker that cross it: halfway
-        assertSpot(320f, 180f, "{\\move(320,400,320,-40)}Credits")
-        assertSpot(250f, 30f, "{\\move(700,30,-200,30)}Ticker")
-        assertSpot(170f, 100f, "{\\an7\\move(640,100,-300,100)}Ticker")
-        // one that's never in it, and one that ends right at the edge it comes from
-        assertSpot(-90f, -9f, "{\\move(-20,-10,-90,-9)}Sign")
-        assertSpot(320f, 360f, "{\\an2\\move(320,400,320,360)}Sign")
+        assertSpot(320f, 400f, "{\\move(320,400,320,-40)}Credits")
         // (one that isn't closed, as that episode has it at 13:44)
-        assertSpot(322f, 290f, "{\\c&H140A9E&\\move(322,383,322,290\\fs14)\\clip(0,44,640,316)}The Evolution of Mankind Throughout All Japan")
+        assertSpot(322f, 383f, "{\\c&H140A9E&\\move(322,383,322,290\\fs14)\\clip(0,44,640,316)}The Evolution of Mankind Throughout All Japan")
         for (words in listOf("{\\pos(3)}Said", "{\\pos(a,b)}Said", "{\\pos(NaN,2)}Said", "{\\move(1,2,3)}Said")) {
             assertEquals(words, words(inVideo.mark(line("Main", words))))
         }
+    }
+
+    /** A line of 4 s that starts [startMs] into the video */
+    private fun move(words: String, startMs: Long = 0): SignMove? {
+        val marked = words(inVideo.mark(line("Main", words)))
+        return VeraSubtitleSigns.read(Cue.Builder().setText(VeraSubtitleSigns.timed(marked, startMs) ?: marked).build()).second!!.move
+    }
+
+    private fun assertMove(x: Float, y: Float, from: Long, to: Long, move: SignMove?) {
+        assertEquals(x, move!!.x * 640, .01f)
+        assertEquals(y, move.y * 360, .01f)
+        assertEquals(from to to, move.from to move.to)
+    }
+
+    @Test
+    fun aSignGoesItsWayWhileItsLineShows() {
+        // without times it takes as long as the line
+        assertMove(324f, -188f, 0, 4000, move("{\\move(324,16,324,-188)}Kenjaku's Objective (Road Map)"))
+        assertMove(324f, -188f, 1170100, 1174100, move("{\\move(324,16,324,-188)}Kenjaku's Objective (Road Map)", 1170100))
+        assertMove(179f, 224f, 60100, 60500, move("{\\move(326,224,179,224,100,500)}Sign", 60000))
+        // (times the wrong way round)
+        assertMove(179f, 224f, 100, 500, move("{\\move(326,224,179,224,500,100)}Sign"))
+        // only as far as it gets in time: half of it here, and nowhere at all
+        assertMove(200f, 50f, 2000, 4000, move("{\\move(100,50,300,50,2000,6000)}Sign"))
+        assertNull(move("{\\move(326,224,179,224,5988,8906)}Sign"))
+        assertNull(move("{\\move(320,40,320,40)}Sign"))
+        assertNull(move("{\\pos(320,40)}Sign"))
+        // the first one counts
+        assertNull(move("{\\pos(320,40)\\move(1,2,3,4)}Sign"))
+    }
+
+    @Test
+    fun aSignOnItsWayIsWhereTheProofSays() {
+        val move = SignMove(1f, 1f, 1000, 3000)
+        assertEquals(listOf(0f, 0f, .25f, .5f, 1f, 1f), listOf(0L, 1000, 1500, 2000, 3000, 9000).map(move::part))
+        // there at once
+        assertEquals(listOf(0f, 1f), listOf(1000L, 1001).map(SignMove(1f, 1f, 1000, 1000)::part))
+    }
+
+    @Test
+    fun aFileOfItsOwnKnowsWhenItsLinesStart() {
+        val words = "{\\move(10,20,30,40)}Sign"
+        val file = header + "Dialogue: 0,0:01:01.50,1:00:02.00,Main,,0,0,0,,$words\n"
+        val marked = VeraSubtitleSigns.of(file).mark(file).lines().let { it[it.size - 2] }.split(',', limit = 10).last()
+        assertNull(VeraSubtitleSigns.timed(marked, 5000))
+        val (cue, look) = VeraSubtitleSigns.read(Cue.Builder().setText(marked).build())
+        assertEquals(words, cue.text.toString())
+        assertMove(30f, 40f, 61500, 3602000, look!!.move)
+    }
+
+    @Test
+    fun onlyAMovingSignInAVideoGetsItsTimesLater() {
+        for (words in listOf("Said", "{\\pos(1,2)}Sign", "")) assertNull(VeraSubtitleSigns.timed(words(inVideo.mark(line("Main", words))), 5000))
+        val once = VeraSubtitleSigns.timed(words(inVideo.mark(line("Main", "{\\move(1,2,3,4)}Sign"))), 5000)!!
+        assertNull(VeraSubtitleSigns.timed(once, 5000))
+        for (text in listOf("\uE7A0", "\uE7A0;+\uE7A1a", "\uE7A01;1;1;1;1;true;true;true;1;1;1;1;a;b;+\uE7A1c")) assertNull(VeraSubtitleSigns.timed(text, 1))
+    }
+
+    @Test
+    fun hiddenWordsOfALineDoNotShow() {
+        // what people say loses them, line ending kept
+        val line = line("Main", "{\\alpha&HFF&}note{\\alpha}Hello")
+        assertEquals(line.replace("note", "") + "\r\n", inVideo.mark(line + "\r\n"))
+        assertEquals("One {\\alpha&HFF&}", words(inVideo.mark(line("Main", "One {\\alpha&HFF&}two"))))
+        assertEquals("One {\\alpha&HFF&}\nx", words(inVideo.mark(line("Main", "One {\\alpha&HFF&}two\nx"))))
+        // words that come up later do show
+        val later = "One {\\alpha&HFF&\\t(500,500,\\alpha&H00&)}two"
+        assertEquals(later, words(inVideo.mark(line("Main", later))))
+        // a sign keeps their room, but not that of words with no size
+        fun sign(words: String) = VeraSubtitleSigns.read(Cue.Builder().setText(words(inVideo.mark(line("Main", words))).replace(Regex("\\{[^}]*\\}"), "")).build())
+        val (cue, look) = sign("{\\pos(3,4)\\alpha&HFF&}Hid{\\alpha}seen{\\alpha&HFF&} no{\\fscx0}ne")
+        assertEquals("Hidseen no", cue.text.toString())
+        assertEquals(listOf(0..2, 7..9), look!!.hidden)
+        assertEquals(0xFFFFFFFF.toInt(), look.color)
+    }
+
+    @Test
+    fun twoHalvesOfASignAreNotCopies() {
+        val left = plain.copy(hidden = listOf(2..3))
+        val right = plain.copy(hidden = listOf(0..1))
+        assertEquals(listOf(left, right), VeraSubtitleSigns.layers(listOf(copy(0, left), copy(0, right))).map { it.second })
+        val going = plain.copy(move = SignMove(1f, 1f, 0, 9))
+        assertEquals(listOf(plain, going), VeraSubtitleSigns.layers(listOf(copy(0, plain), copy(0, going))).map { it.second })
+        assertEquals(1, VeraSubtitleSigns.layers(listOf(copy(0, going), copy(1, going))).size)
     }
 
     @Test

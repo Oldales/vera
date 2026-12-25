@@ -127,9 +127,11 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   player only: the cast converter must stay without). `VeraSubtitleLayer.kt` takes them off again, draws signs in a view
   of its own at the file's size and colours, and moves dialogue off them (`VeraSubtitlePlace.kt`,
   `SubtitleSignSpec.lean`). Set the dialogue's size through `VeraSubtitleLayer.setTextSize`, never on the
-  `SubtitleView`: it has to be measured too. Not followed: rotation, fades, `\clip`, fonts, drawn shapes, and movement
-  (a `\move` sign sits at its end point, at its start when it leaves the picture, or halfway when it only crosses
-  it). Copies of a sign on one spot become one (`VeraSubtitleSigns.layers`). Signs near each other can overlap.
+  `SubtitleView`: it has to be measured too. A `\move` sign is drawn where it is at that moment; dialogue keeps off its whole
+  way, so it moves once (`sweep` in the proof). A line in a video file learns its start time only at the renderer
+  (`TimedSigns` in `DelayedText.kt`). Hidden words (`\alpha&HFF&`) go, but in a sign they keep their room: files draw one
+  sign's halves as two lines. Not followed: rotation, fades, `\clip`, fonts and drawn shapes. Copies of a sign on one spot
+  become one (`VeraSubtitleSigns.layers`). Signs near each other can overlap.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.

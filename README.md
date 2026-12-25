@@ -56,7 +56,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Just press Play` — stream picker weighs your languages, exact episode, device decode capabilities (Dolby Vision, HDR, 4K, AV1, Atmos), bitrate cap, and quality preferences while skipping dead links and trailers.
 - `Wrong-video & 18+ protection` — adult and VR releases are filtered before ranking. The 18+ option is off by default and never available to Kids profiles. Mislabeled files can be hidden across all synced devices.
 - `Auto subtitles` — subtitles in your language start on their own when the audio is in another one, full tracks ahead of signs-only ones. Or have them always on, or always off.
-- `Signs stay readable` — on Android phones, tablets and TV, translated signs in anime keep the size, colours and spot their subtitle file gives them, and what people say moves out of their way.
+- `Signs stay readable` — on Android phones, tablets and TV, translated signs in anime keep the size, colours and spot their subtitle file gives them and move with the picture, and what people say moves out of their way.
 - `Play Next & skip segments` — preloads the next episode before you get there and skips intros and credits.
 - `Quick title pages` — trailers appear first on the phone, and More Like This and the Collection shelf are saved on your device, so a title you open again is usually ready at once.
 - `Ready when you are` — on the phone and tablet, Home and titles you opened before show at once from saved content, then update without moving the rows you're looking at (pull to refresh shows everything new at once). Streams you just looked up are kept for 10 minutes (up to an hour when the addon allows it). It does less on mobile data and nothing early in battery saver.

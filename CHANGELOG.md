@@ -15,7 +15,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Signs look like signs (Android phone and tablet, TV):** Anime subtitles that translate text in the picture (a name on
   a door, a chart) now show it in the size and colours the subtitle file gives it, on its spot, instead of as large as
   the dialogue. What people say moves off a sign it would have covered. Your own subtitle size and colours still
-  apply to the dialogue (`VeraSubtitleLayer.kt`, `SubtitleSignSpec.lean`).
+  apply to the dialogue. Signs that move (a scrolling chart, credits, a ticker) move with the picture, and words the
+  file hides no longer show (`VeraSubtitleLayer.kt`, `SubtitleSignSpec.lean`).
 - **Two people talking, with long lines (Android phone and tablet, TV):** When the lower line had wrapped and ended first,
   the one above it dropped down. It now stays where it is (`VeraSubtitleStack.kt`).
 
