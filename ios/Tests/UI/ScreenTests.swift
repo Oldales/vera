@@ -10,13 +10,9 @@ final class ScreenTests: FixtureCase {
         for size in sizes {
             try open("home", text: size)
             waitFor("Continue Watching")
-            app.buttons["Profile and settings"].firstMatch.tap()
+            tab("Profile")
             waitFor("Stremio account")
             shot("profile")
-            app.buttons["Done"].firstMatch.tap()
-            tab("Discover")
-            waitFor("Mystery")
-            shot("discover")
             tab("Library")
             waitFor("TV Shows")
             shot("library")
@@ -32,6 +28,57 @@ final class ScreenTests: FixtureCase {
             field.typeText("orbit\n")
             waitFor("Popular Movies")
             shot("search-found")
+        }
+    }
+
+    /** Every catalog the addons have, from Search */
+    func testBrowse() throws {
+        for size in sizes {
+            try open("home", text: size)
+            waitFor("Continue Watching")
+            tab("Search")
+            waitFor("Every catalog your addons have")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Browse")).firstMatch.tap()
+            waitFor("Mystery")
+            shot("discover")
+        }
+    }
+
+    /** The base by itself: every shared part (UI/Base/Gallery.swift), and what opens over a screen */
+    func testGallery() throws {
+        for size in sizes {
+            for (page, words) in [("type", "Hero"), ("controls", "Finding streams"), ("cards", "Posters")] {
+                try open("home", gallery: page, text: size)
+                waitFor(words)
+                shot("gallery-\(page)")
+                app.swipeUp()
+                shot("gallery-\(page)-end")
+            }
+            try open("home", gallery: "overlays", text: size)
+            waitFor("Make it yours")
+            app.buttons["Show a message with Undo"].firstMatch.tap()
+            waitFor("Removed from your Library")
+            shot("gallery-toast")
+            // (before it leaves by itself)
+            try open("home", gallery: "overlays", text: size)
+            waitFor("Make it yours")
+            app.buttons["Show a message with Undo"].firstMatch.tap()
+            app.buttons["Undo"].firstMatch.tap()
+            waitFor("Back in your Library")
+            app.buttons["Open the sheet"].firstMatch.tap()
+            waitFor("Mark as watched")
+            shot("gallery-sheet")
+        }
+    }
+
+    /** Holding a poster: what it is, then what can be done with it */
+    func testHoldMenu() throws {
+        for size in sizes {
+            try open("home", gallery: "cards", text: size)
+            waitFor("The Long Orbit")
+            element("The Long Orbit").press(forDuration: 1)
+            waitFor("Details")
+            shot("gallery-hold")
         }
     }
 
