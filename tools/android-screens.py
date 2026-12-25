@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -124,9 +125,16 @@ class Phone:
     def __init__(self, serial):
         self.adb = sdk() / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
         self.serial = serial
+        self.restart = None  # (only an emulator this started itself may be started again)
 
     def __call__(self, *cmd, check=True, timeout=300):
         return run(self.adb, "-s", self.serial, *cmd, check=check, timeout=timeout)
+
+    def answers(self):
+        try:
+            return self("shell", "getprop", "sys.boot_completed", check=False, timeout=30) == "1"
+        except subprocess.TimeoutExpired:
+            return False
 
     def test(self, name, **said):
         """One test in a process of its own, on a cleared app. What went wrong, if anything did, and what the app asked for in vain"""
@@ -138,7 +146,7 @@ class Phone:
             answer = self("shell", "am", "instrument", "-w", "-e", "class", f"{CLASSES}.{name}", *extras, RUNNER, check=False, timeout=900)
         except subprocess.TimeoutExpired:
             answer = "it took over 15 minutes"
-        log = self("logcat", "-d", "-v", "raw", "-s", "VeraLab", "VeraWords", "AndroidRuntime:E", check=False).splitlines()
+        log = self("logcat", "-d", "-v", "raw", "-s", "VeraLab", "VeraWords", "AndroidRuntime:E", check=False, timeout=60).splitlines()
         wrong = "" if re.search(r"^OK \(1 test\)", answer, re.M) else reason(answer, log)
         return wrong, list(dict.fromkeys(line for line in log if line and not line.startswith("---------")))
 
@@ -177,20 +185,57 @@ def boot():
         config = home / f"{AVD}.avd/config.ini"
         lines = [line for line in config.read_text().splitlines() if line.split("=")[0].strip() not in SIZE]
         config.write_text("\n".join(lines + [f"{key}={value}" for key, value in SIZE.items()]) + "\n")
-    serial = "emulator-5570"
+    phone = Phone("emulator-5570")
+    phone.restart = lambda: start(phone, tool("emulator", "emulator"))
+    phone.process = None
+    phone.restart()
+    return phone
+
+
+def start(phone, emulator):
+    if phone.process:
+        stop(phone.process)
     draws = os.environ.get("EMULATOR_GPU", "host")
-    log = open(ROOT / "tv/app/build/emulator.log", "w") if (ROOT / "tv/app/build").is_dir() else subprocess.DEVNULL
-    subprocess.Popen([tool("emulator", "emulator"), "-avd", AVD, "-port", serial[-4:], "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-no-metrics", "-gpu", draws],
-                     stdout=log, stderr=log, start_new_session=True)
-    phone = Phone(serial)
+    log = ROOT / "tv/app/build/emulator.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "w") as out:
+        phone.process = subprocess.Popen(
+            [emulator, "-avd", AVD, "-port", phone.serial[-4:], "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-no-metrics", "-gpu", draws],
+            stdout=out, stderr=out, start_new_session=True)
     print("starting the emulator…", flush=True)
     end = time.time() + 600
-    while phone("shell", "getprop", "sys.boot_completed", check=False) != "1":
-        if time.time() > end:
-            said = Path(log.name).read_text(errors="replace")[-3000:] if log != subprocess.DEVNULL else ""
-            sys.exit(f"the emulator didn't start in 10 minutes\n{said}")
+    while not phone.answers():
+        if time.time() > end or phone.process.poll() is not None:
+            sys.exit(f"the emulator didn't start\n{log.read_text(errors='replace')[-3000:]}")
         time.sleep(3)
-    return phone
+
+
+def stop(process):
+    """The emulator and what it started, also when it no longer listens"""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    process.wait(30)
+
+
+def attempt(phone, name):
+    try:
+        wrong, log = phone.test(f"ScreenTests#{name}")
+    except (subprocess.TimeoutExpired, SystemExit) as e:
+        if not phone.restart:
+            raise
+        wrong, log = str(e)[:300], []
+    # (an emulator that died says nothing about the screen: a new one goes on where it stopped)
+    if wrong and phone.restart and not phone.answers():
+        print(f"the emulator stopped during {name}", flush=True)
+        phone.restart()
+        install(phone)
+        wrong = f"the emulator stopped ({wrong})"
+    return wrong, log
 
 
 def take(phone, tests, out):
@@ -198,12 +243,12 @@ def take(phone, tests, out):
     failed, asked, pictures = {}, {}, {}
     for name in tests:
         began = time.time()
-        wrong, log = phone.test(f"ScreenTests#{name}")
+        wrong, log = attempt(phone, name)
         if wrong:
             # (once more: an emulator can be slow once. A step that's wrong fails again; what it saw is kept either way)
             phone("pull", f"{ON_PHONE}/failed-{name}.png", out, check=False)
             print(f"again {name}: {wrong[:300]}", flush=True)
-            wrong, log = phone.test(f"ScreenTests#{name}")
+            wrong, log = attempt(phone, name)
         got = phone("shell", "ls", ON_PHONE, check=False).split() if not wrong or "No such" not in wrong else []
         got = [f for f in got if f.endswith(".png")]
         if got:
