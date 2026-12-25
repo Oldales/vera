@@ -243,9 +243,14 @@ object VeraSubtitleClean {
      * Returns a [SubtitleParser.Factory] wrapping [delegate] that:
      * - sniffs unknown-extension sideloaded subtitles marked with [MIME_AUTO] from their bytes;
      * - transcodes non-UTF-8 text subtitles (BOM-less UTF-16, Windows-1252, Windows-1251, …) to UTF-8;
-     * - strips ASS/SSA vector drawing commands before parsing `text/x-ssa` tracks and cleans emitted cues.
+     * - strips ASS/SSA vector drawing commands before parsing `text/x-ssa` tracks and cleans emitted cues;
+     * - with [signs], keeps each sign's own look in front of its words ([VeraSubtitleSigns]), for a player that takes it
+     *   off again. Without, the words come as they are.
      */
-    fun parserFactory(delegate: SubtitleParser.Factory = DefaultSubtitleParserFactory()): SubtitleParser.Factory =
+    fun parserFactory(
+        delegate: SubtitleParser.Factory = DefaultSubtitleParserFactory(),
+        signs: Boolean = false,
+    ): SubtitleParser.Factory =
         object : SubtitleParser.Factory {
             override fun supportsFormat(format: Format): Boolean =
                 format.sampleMimeType == MIME_AUTO || delegate.supportsFormat(format)
@@ -256,12 +261,15 @@ object VeraSubtitleClean {
 
             override fun create(format: Format): SubtitleParser {
                 if (format.sampleMimeType == MIME_AUTO) {
-                    return createAutoSniffParser(format, delegate)
+                    return createAutoSniffParser(format, delegate, signs)
                 }
                 val base = delegate.create(format)
                 val mime = format.sampleMimeType
                 val isSsa = mime == MimeTypes.TEXT_SSA
                 val isText = mime in TEXT_MIMES
+                // (a video file says its lines' columns and its head apart from the lines)
+                val head = if (signs && isSsa) format.initializationData.map { String(it, Charsets.UTF_8) } else emptyList()
+                val looks = if (head.size > 1) VeraSubtitleSigns.of(head[1], head[0]) else null
                 val replaceMode = base.cueReplacementBehavior == Format.CUE_REPLACEMENT_BEHAVIOR_REPLACE
                 return object : SubtitleParser {
                     override fun getCueReplacementBehavior(): Int = base.cueReplacementBehavior
@@ -292,6 +300,12 @@ object VeraSubtitleClean {
                         }
                         if (length < 4) {
                             base.parse(data, offset, length, outputOptions, filteredOutput)
+                            return
+                        }
+                        if (signs) {
+                            val text = stripAssDrawings(String(data, offset + detected.bomLen, length - detected.bomLen, detected.charset))
+                            val utf8 = (looks ?: VeraSubtitleSigns.of(text)).mark(text).toByteArray(Charsets.UTF_8)
+                            base.parse(utf8, 0, utf8.size, outputOptions, filteredOutput)
                             return
                         }
                         if (detected.charset == Charsets.UTF_8 &&
@@ -327,7 +341,7 @@ object VeraSubtitleClean {
             }
         }
 
-    private fun createAutoSniffParser(format: Format, delegate: SubtitleParser.Factory): SubtitleParser {
+    private fun createAutoSniffParser(format: Format, delegate: SubtitleParser.Factory, signs: Boolean): SubtitleParser {
         val parsers = HashMap<String, SubtitleParser>(2)
         return object : SubtitleParser {
             override fun getCueReplacementBehavior(): Int = Format.CUE_REPLACEMENT_BEHAVIOR_MERGE
@@ -351,7 +365,7 @@ object VeraSubtitleClean {
                 val replaceMode = target.cueReplacementBehavior == Format.CUE_REPLACEMENT_BEHAVIOR_REPLACE
                 val filteredOutput = filterOutput(output, replaceMode)
                 val finalText = when (sniffedMime) {
-                    MimeTypes.TEXT_SSA -> stripAssDrawings(rawText)
+                    MimeTypes.TEXT_SSA -> stripAssDrawings(rawText).let { if (signs) VeraSubtitleSigns.of(it).mark(it) else it }
                     MimeTypes.APPLICATION_TTML -> rewriteXmlEncodingToUtf8(rawText)
                     else -> rawText
                 }
