@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Newer video player on iPhone and iPad:** Upgraded the built-in iOS player (`streamyfin/MPVKit` `1.1.1-av1`) to
+  mpv 0.42.0 and FFmpeg 9.1 (LGPL-3.0-or-later), reusing connections across HLS segments, falling back to stereo on
+  audio routes whose channel layout mpv cannot use, and verifying HTTPS stream certificates against Mozilla's CA root
+  bundle (`ios/Dxbi/Resources/cacert.pem`). Self-signed or incomplete-chain HTTPS servers will no longer play; plain
+  `http://` LAN servers (including a local Stremio streaming server on port 11470) are unaffected
+  (`ios/Packages/MPVKit/Package.swift`, `ios/Dxbi/Player/MPV.swift`, `ios/Tests/Unit/MPVTests.swift`).
 - **Lighter servers (all platforms):** Opening a title page no longer makes the catalog server read every film or show to
   find others with the same name; it now reads a few rows, and answers sooner. Apps in a browser window keep "not in the
   catalog" for 6 hours. The sync server does the same work in fewer steps, about a third less processing per sync in a local

@@ -16,10 +16,9 @@ settings:
     DEVELOPMENT_TEAM: ""
     TARGETED_DEVICE_FAMILY: "1,2"
 packages:
-  # Streamyfin's build of MPVKit: mpv with an AVFoundation video output, which picture in picture needs
+  # Streamyfin's build of MPVKit (1.1.1-av1: mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later, vo=avfoundation)
   MPVKit:
-    url: https://github.com/streamyfin/MPVKit.git
-    exactVersion: 0.41.0-av5
+    path: Packages/MPVKit
 targets:
   Dxbi:
     type: application
@@ -40,7 +39,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: MPVKit
-        product: MPVKit-GPL
+        product: MPVKitAV
     info:
       path: Dxbi/Info.plist
       properties:

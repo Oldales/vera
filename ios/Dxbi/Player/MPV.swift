@@ -39,6 +39,8 @@ final class MPV {
     private(set) var speed: Double = 1
     private(set) var tracks: [Track] = []
     private(set) var started = false
+    /// Non-empty only if mpv rejected a startup option or failed to initialize (checked by unit tests).
+    private(set) var initOptionErrors: [String] = []
     private var pendingSeek: (target: Double, requested: Date)?
     var pendingSeekTarget: Double? {
         guard let pendingSeek, Date().timeIntervalSince(pendingSeek.requested) < 5 else { return nil }
@@ -58,6 +60,10 @@ final class MPV {
     }
     private let queue = DispatchQueue(label: "dxbi.mpv", qos: .userInitiated)
 
+    static var caBundlePath: String? {
+        Bundle.main.path(forResource: "cacert", ofType: "pem")
+    }
+
     init() {
         layer.videoGravity = .resizeAspect
         layer.preventsDisplaySleepDuringVideoPlayback = true
@@ -67,7 +73,10 @@ final class MPV {
             CMTimebaseSetRate(timebase, rate: 0)
             layer.controlTimebase = timebase
         }
-        guard let mpv = mpv_create() else { return }
+        guard let mpv = mpv_create() else {
+            initOptionErrors.append("mpv_create failed")
+            return
+        }
         opened = mpv
         option("wid", layer)
         set("vo", "avfoundation")
@@ -86,8 +95,20 @@ final class MPV {
         set("network-timeout", "30")
         set("user-agent", "Mozilla/5.0 dx.bi")
         set("sub-ass-override", "scale")
+        // GnuTLS in MPVKit has no access to iOS's system trust store; verify HTTPS against the bundled Mozilla CA roots.
+        // Fail closed (keep tls-verify=yes) if the CA file is ever missing from the app bundle.
+        set("tls-verify", "yes")
+        if let caPath = Self.caBundlePath {
+            set("tls-ca-file", caPath)
+        } else {
+            initOptionErrors.append("tls-ca-file: missing bundled cacert.pem")
+            assertionFailure("Missing bundled cacert.pem for mpv TLS verification")
+        }
         mpv_request_log_messages(mpv, "no")
-        mpv_initialize(mpv)
+        let initStatus = mpv_initialize(mpv)
+        if initStatus < 0 {
+            initOptionErrors.append("mpv_initialize: \(String(cString: mpv_error_string(initStatus)))")
+        }
         for (name, format) in [("time-pos", MPV_FORMAT_DOUBLE), ("duration", MPV_FORMAT_DOUBLE), ("pause", MPV_FORMAT_FLAG),
                                ("paused-for-cache", MPV_FORMAT_FLAG), ("speed", MPV_FORMAT_DOUBLE), ("track-list", MPV_FORMAT_NONE),
                                ("seeking", MPV_FORMAT_FLAG), ("core-idle", MPV_FORMAT_FLAG)] {
@@ -126,14 +147,69 @@ final class MPV {
 
     private func set(_ name: String, _ value: String) {
         guard let handle else { return }
-        mpv_set_option_string(handle, name, value)
+        let status = mpv_set_option_string(handle, name, value)
+        if status < 0 {
+            initOptionErrors.append("\(name)=\(value): \(String(cString: mpv_error_string(status)))")
+        }
     }
 
     private func option(_ name: String, _ layer: CALayer) {
         guard let handle else { return }
         var pointer = Int64(Int(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
-        mpv_set_option(handle, name, MPV_FORMAT_INT64, &pointer)
+        let status = mpv_set_option(handle, name, MPV_FORMAT_INT64, &pointer)
+        if status < 0 {
+            initOptionErrors.append("\(name): \(String(cString: mpv_error_string(status)))")
+        }
     }
+
+    func optionValue(_ name: String) -> String? {
+        string(name)
+    }
+
+    #if DEBUG
+    /// Minimal synchronous TLS probe used by `DxbiTests` to prove GnuTLS + `tls-ca-file` works end to end.
+    static func probeHTTPS(url: String, caFile: String, timeout: TimeInterval = 20) -> (loaded: Bool, error: String?) {
+        guard let mpv = mpv_create() else { return (false, "mpv_create failed") }
+        defer { mpv_terminate_destroy(mpv) }
+        for (name, value) in [
+            ("config", "no"),
+            ("vo", "null"),
+            ("ao", "null"),
+            ("tls-verify", "yes"),
+            ("tls-ca-file", caFile),
+            ("network-timeout", String(Int(max(5, timeout)))),
+        ] {
+            let status = mpv_set_option_string(mpv, name, value)
+            if status < 0 { return (false, "option \(name): \(String(cString: mpv_error_string(status)))") }
+        }
+        mpv_request_log_messages(mpv, "no")
+        let initStatus = mpv_initialize(mpv)
+        if initStatus < 0 { return (false, "mpv_initialize: \(String(cString: mpv_error_string(initStatus)))") }
+        var args: [UnsafePointer<CChar>?] = ["loadfile", url].map { UnsafePointer(strdup($0)) } + [nil]
+        defer { for p in args where p != nil { free(UnsafeMutablePointer(mutating: p)) } }
+        let cmdStatus = mpv_command(mpv, &args)
+        if cmdStatus < 0 { return (false, "loadfile: \(String(cString: mpv_error_string(cmdStatus)))") }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            guard let event = mpv_wait_event(mpv, 0.5) else { continue }
+            switch event.pointee.event_id {
+            case MPV_EVENT_FILE_LOADED:
+                return (true, nil)
+            case MPV_EVENT_END_FILE:
+                guard let data = event.pointee.data?.assumingMemoryBound(to: mpv_event_end_file.self).pointee else {
+                    return (false, "end_file")
+                }
+                if data.reason == MPV_END_FILE_REASON_EOF { return (true, nil) }
+                return (false, String(cString: mpv_error_string(data.error)))
+            case MPV_EVENT_SHUTDOWN:
+                return (false, "shutdown")
+            default:
+                break
+            }
+        }
+        return (false, "timed out")
+    }
+    #endif
 
     // Everything asked of mpv goes through its own queue: mpv can take a moment to answer (opening a
     // stream, fetching a subtitle file), and waiting on the main thread held up the whole screen
