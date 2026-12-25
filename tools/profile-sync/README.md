@@ -13,6 +13,8 @@ Vera syncs for any signed-in Stremio account when Cloud Sync is enabled (includi
 - **Problem log (`/log`, disabled by default):** when `ENABLE_REMOTE_LOG = "true"` on a self-hosted Worker, stores code-validated automatic failure logs, hourly operation timings, Android crash logs, and user-submitted redacted reports (30-day hourly cron retention). When disabled (`ENABLE_REMOTE_LOG = "false"`), `/log` returns a terminal HTTP `403`.
 - **Never stored:** Stremio session tokens (verified live on every request via `POST https://api.strem.io/api/getUser` with no isolate-local token cache), video stream links, or vault recovery keys.
 
+Workers Free allows 10 ms of processing time per request, and most of a sync's goes to calls out of the Worker, not to its own code. A read is one call to D1 and an upload two: the writes, the answer and the `last_seen` note go in one batch.
+
 `POST /delete` with `{"confirm":"delete"}` deletes all of this for the signed-in account in one transaction (`vera/sync/worker/erase.js`, proved in `vera/proofs/DeleteDataSpec.lean`). A Stremio profile of the account (`parent_id` set) gets a 403: only the account itself can delete. It keeps link records whose addons are still in a member's Stremio account (without the deleted account's name and email), key fingerprints, rate-limit counters, and a two-minute addon lock. D1's own restore points (Time Travel, 7 or 30 days) still hold deleted rows until they expire. A table added with an `account` column must be listed in `ERASE_OWN`: `vera/test/sync/delete-data.test.mjs` fails until it is. Redeploy the Worker to get it: on an older one the app says the server needs an update and deletes nothing.
 
 ## Configuration Variables (`wrangler.toml`)

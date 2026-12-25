@@ -36,6 +36,8 @@ node --test "tools/catalog-eval/test/*.test.mjs"
 - `maxAge` must be an integer from 0 to 21 (anything else is a 400); a negative or fractional stored `age_rating` counts as unrated, so only `unrated_kids_safe` titles pass. `kidsSafe=1` and `maxAge` also require `is_adult = 0` and `kids_blocked = 0` (overriding `includeAdult=1`).
 - General queries (`/v1/query`, `/v1/neighbors`, `/v1/person`, `/v1/franchise`, `/v1/vibe`, `/v1/moods/search`, `/v1/for-you/search`) hide `is_adult = 1` by default unless `includeAdult=1` is passed (direct `/v1/title/:id` and `/v1/titles` ID lookups stay readable).
 - Answers to requests with `maxAge`, `kidsSafe`, or `includeAdult=1` are never cached (`Cache-Control: no-store`, no isolate or edge cache), so a title blocked in D1 disappears on the next request.
+- "Title not found" and "Franchise not found" may be kept by the app for 6 hours (`Cache-Control: public, max-age=21600`), so a title that isn't in the catalog isn't asked about on every visit. Never for a request with an age limit, and never for an error.
+- A lookup by title ID or by name must not let SQLite use an index that starts with `media`: it then reads every film or show (17,000 to 36,000 rows) for a handful of titles. Which index it takes depends on the order they were made in, so a test on a fresh `schema.sql` can look fine. ID lookups that carry filters say `NOT INDEXED`, and the same-name lookup writes `+media = ?`.
 - An R2 neighbor or franchise shard that fails to read or parse is a 500 with `no-store`, never an empty list that gets cached.
 - `/v1/franchise/:id` salts its cache key with the 60s-cached `meta.catalog_version` (`f:<version>`) so fresh catalog syncs bypass stale edge/isolate responses automatically without waiting for `s-maxage`.
 

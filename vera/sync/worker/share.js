@@ -164,7 +164,7 @@ async function share(request, env, account, email) {
     return reply(request, 400, { error: "Choose whether to share API keys." });
   }
   const db = env.DB, now = Date.now(), hour = Math.floor(now / 3600000);
-  await touchAccountActivity(db, account, now);
+  if (body.op !== "pull") await touchAccountActivity(db, account, now); // (pull: with its own statements)
   const allowShareCredentials = envBool(env?.ALLOW_SHARE_CREDENTIALS, true);
   const credentialsDisabled = () => reply(request, 403, { error: "Sharing API keys is disabled on this sync server. Addon-only setup sharing is still available.", reason: "shareCredentialsDisabled" });
   const rows = async (sql, ...args) => (await db.prepare(sql).bind(...args).all()).results || [];
@@ -447,12 +447,12 @@ async function share(request, env, account, email) {
         return reply(request, 200, { owner, name: c.name, rev, since: accepted.since, hasKeys, offer: { ...shareSetup(offer), keys: null } });
       }
       case "pull": {
-        if (!body.summary) await db.prepare("UPDATE share_links SET pulled = ? WHERE member = ? AND stopped IS NULL").bind(now, account).run();
-        const list = await rows("SELECT l.owner, l.keep, l.allow_keep, l.allow_home, l.allow_settings, l.stopped, l.since, l.pulled_rev, l.added, o.name, o.rev, o.v, " +
+        const pulled = body.summary ? [] : [db.prepare("UPDATE share_links SET pulled = ? WHERE member = ? AND stopped IS NULL").bind(now, account)];
+        const list = (await batchWithActivity(db, [...pulled, db.prepare("SELECT l.owner, l.keep, l.allow_keep, l.allow_home, l.allow_settings, l.stopped, l.since, l.pulled_rev, l.added, o.name, o.rev, o.v, " +
           "p.rev AS pending_rev, p.v AS pending_v, p.viewer, g.since AS key_grant FROM share_links l " +
           "LEFT JOIN share_offers o ON o.owner = l.owner LEFT JOIN share_copy p ON p.owner = l.owner AND p.member = l.member " +
           "LEFT JOIN share_key_grants g ON g.owner = l.owner AND g.member = l.member AND g.since = l.since " +
-          "WHERE l.member = ? ORDER BY l.stopped IS NULL, l.since, l.owner", account);
+          "WHERE l.member = ? ORDER BY l.stopped IS NULL, l.since, l.owner").bind(account)], account, now))[pulled.length].results || [];
         const out = await Promise.all(list.map(async l => {
           const stopped = !!l.stopped || !l.v;
           const added = addonList(l.added);
