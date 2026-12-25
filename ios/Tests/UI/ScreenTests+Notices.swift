@@ -148,6 +148,8 @@ extension ScreenTests {
         waitFor("Also sent")
         app.buttons["Send report"].firstMatch.tap()
         waitFor("Couldn't send the report")
+        // (in sight, not under the long preview)
+        XCTAssertTrue(app.staticTexts["Couldn't send the report. Try again in a moment."].isHittable)
         shot("report-unsent")
     }
 }

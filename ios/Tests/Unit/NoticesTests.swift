@@ -40,7 +40,8 @@ final class NoticesTests: XCTestCase {
     func testReachFailurePicture() throws {
         guard let folder = ProcessInfo.processInfo.environment["VERA_SHOTS"] else { return }
         let view = ReachFailure(text: "None of them answered. Check your connection and try again. Downloads still play.", second: .init {}) {}
-            .frame(width: 393, height: 852)
+            .frame(width: 393)
+            .frame(minHeight: 852)
             .font(VeraType.body.font)
             .foregroundStyle(Dx.text)
             .background(Dx.ground)

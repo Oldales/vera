@@ -35,16 +35,16 @@ struct ReportView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: VeraSpace.md) {
                 if let preview { sending(preview) } else { note }
-                if let problem { Text(problem).veraFont(.small).foregroundStyle(Dx.danger) }
             }
             .frame(maxWidth: 640, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding(VeraSpace.gutter)
         }
         .scrollDismissesKeyboard(.interactively)
-        // (what is sent can be long: the buttons stay in reach)
+        // (what is sent can be long: the buttons stay in reach, and why it failed is beside them)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: VeraSpace.sm) {
+                if let problem { Text(problem).veraFont(.small).foregroundStyle(Dx.danger).frame(maxWidth: .infinity, alignment: .leading) }
                 VeraButton(label: busy ? "Working…" : preview == nil ? "Preview" : "Send report", kind: .primary, wide: true) { go() }
                 if preview != nil {
                     VeraButton(label: "Edit note", wide: true) {
@@ -66,7 +66,7 @@ struct ReportView: View {
     @ViewBuilder
     private var note: some View {
         Text("What went wrong, and what were you doing?").veraFont(.small).foregroundStyle(Dx.secondary).accessibilityHidden(true)
-        TextField("The calendar is empty, though shows I follow are airing", text: $text, axis: .vertical)
+        TextField("What went wrong", text: $text, prompt: Text("The calendar is empty, though shows I follow are airing").foregroundStyle(Dx.quiet), axis: .vertical)
             .lineLimit(5...12)
             .focused($typing)
             .disabled(busy)

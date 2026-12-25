@@ -88,7 +88,7 @@ private struct PartyLobby: View {
             LumiMark(symbol: "person.2.fill").frame(maxWidth: .infinity)
             VStack(alignment: .leading, spacing: VeraSpace.sm) {
                 SectionTitle("Your name").accessibilityHidden(true)
-                TextField("What should friends see?", text: $name)
+                TextField("Your name", text: $name, prompt: Text("What should friends see?").foregroundStyle(Dx.quiet))
                     .textInputAutocapitalization(.words)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
@@ -103,7 +103,7 @@ private struct PartyLobby: View {
             Text("or join one").veraFont(.meta).foregroundStyle(Dx.muted).frame(maxWidth: .infinity)
             let row = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: VeraSpace.md)) : AnyLayout(HStackLayout(spacing: VeraSpace.md))
             row {
-                TextField("Party code", text: $code)
+                TextField("Party code", text: $code, prompt: Text("Party code").foregroundStyle(Dx.quiet))
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .submitLabel(.join)
@@ -208,7 +208,7 @@ private struct PartyRoom: View {
                 SectionTitle("Chat").accessibilityAddTraits(.isHeader)
                 if chat.isEmpty { Text("No messages yet.").veraFont(.small).foregroundStyle(Dx.muted) } else { messages }
                 HStack(spacing: VeraSpace.sm) {
-                    TextField("Say something…", text: $words)
+                    TextField("Say something", text: $words, prompt: Text("Say something…").foregroundStyle(Dx.quiet))
                         .focused($typing)
                         .submitLabel(.send)
                         .veraField()

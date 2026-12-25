@@ -4,6 +4,7 @@ import SwiftUI
  * "Couldn't reach your addons" (Android's VeraReachFailure): what happened, what still works, then Try again and a second
  * way on (Downloads, or Play downloaded on a title that's saved). For a screen that has nothing because its sources
  * failed: Home, typed Search, a title page. Those say it in their own [text]; the watch party in its own [title] too.
+ * It goes in a ScrollView: at the largest text it is taller than a phone.
  */
 struct ReachFailure: View {
     struct Second {
