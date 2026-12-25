@@ -36,7 +36,17 @@ extension ScreenTests {
             press("Start a party")
             waitFor("The party didn't start")
             shot("party-lobby-problem")
+            XCTAssertTrue(app.staticTexts["The party didn't start. Try again."].isHittable)
         }
+        // (joining with the keyboard up: what went wrong isn't under it)
+        try openParty("party-lobby", "Rejoin last party", text: .normal)
+        app.textFields["Party code"].firstMatch.tap()
+        app.textFields["Party code"].firstMatch.typeText("LAMP-4242-ORBT")
+        app.buttons["Join"].firstMatch.tap()
+        waitFor("Couldn't join the party")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Couldn't join the party. Try again."].isHittable)
+        shot("party-join-problem")
     }
 
     /** The first time: no name yet, so nothing can be started */
@@ -130,10 +140,11 @@ extension ScreenTests {
             app.buttons["Edit note"].firstMatch.tap()
             waitFor("Don't include passwords")
             shot("report-typing")
-            app.buttons["Preview"].firstMatch.tap()
+            press("Preview")
             waitFor("Also sent")
             app.buttons["Send report"].firstMatch.tap()
-            waitFor("FX42QT")
+            // (the code alone is in the preview too)
+            waitFor("Your report code is FX42QT")
             shot("report-sent")
         }
     }

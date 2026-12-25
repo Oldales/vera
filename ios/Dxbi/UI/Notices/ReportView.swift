@@ -5,6 +5,7 @@ struct ReportView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
     @FocusState private var typing: Bool
     @State private var text = ""
     @State private var busy = false
@@ -20,10 +21,14 @@ struct ReportView: View {
 
     private enum Step { case writing, preview, sent }
     private var step: Step { code != nil ? .sent : preview != nil ? .preview : .writing }
+    /** A step's words come in once the last step's are gone: faded together they'd be on top of each other */
+    private static let swap = AnyTransition.asymmetric(insertion: .opacity, removal: .identity)
+    /** Large text and a keyboard leave no room for pinned buttons: they're under the note then */
+    private var crowded: Bool { typing && textSize.isAccessibilitySize }
 
     var body: some View {
         Group {
-            if let code { sent(code) } else { report }
+            if let code { sent(code).transition(Self.swap) } else { report.transition(Self.swap) }
         }
         .animation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui)), value: step)
         .screenBackground()
@@ -34,7 +39,12 @@ struct ReportView: View {
     private var report: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: VeraSpace.md) {
-                if let preview { sending(preview) } else { note }
+                if let preview {
+                    VStack(alignment: .leading, spacing: VeraSpace.md) { sending(preview) }.transition(Self.swap)
+                } else {
+                    VStack(alignment: .leading, spacing: VeraSpace.md) { note }.transition(Self.swap)
+                }
+                if crowded { buttons }
             }
             .frame(maxWidth: 640, alignment: .leading)
             .frame(maxWidth: .infinity)
@@ -43,37 +53,51 @@ struct ReportView: View {
         .scrollDismissesKeyboard(.interactively)
         // (what is sent can be long: the buttons stay in reach, and why it failed is beside them)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: VeraSpace.sm) {
-                if let problem { Text(problem).veraFont(.small).foregroundStyle(Dx.danger).frame(maxWidth: .infinity, alignment: .leading) }
-                VeraButton(label: busy ? "Working…" : preview == nil ? "Preview" : "Send report", kind: .primary, wide: true) { go() }
-                if preview != nil {
-                    VeraButton(label: "Edit note", wide: true) {
-                        preview = nil
-                        problem = nil
-                        typing = true
-                    }
-                }
+            if !crowded {
+                buttons
+                    .frame(maxWidth: 640)
+                    .padding(.horizontal, VeraSpace.gutter)
+                    .padding(.vertical, VeraSpace.md)
+                    .frame(maxWidth: .infinity)
+                    .background(Dx.ground)
             }
-            .disabled(busy)
-            .frame(maxWidth: 640)
-            .padding(.horizontal, VeraSpace.gutter)
-            .padding(.vertical, VeraSpace.md)
-            .frame(maxWidth: .infinity)
-            .background(Dx.ground)
         }
+    }
+
+    private var buttons: some View {
+        VStack(spacing: VeraSpace.sm) {
+            if let problem { Text(problem).veraFont(.small).foregroundStyle(Dx.danger).frame(maxWidth: .infinity, alignment: .leading) }
+            VeraButton(label: busy ? "Working…" : preview == nil ? "Preview" : "Send report", kind: .primary, wide: true) { go() }
+                .contentTransition(.identity)
+            if preview != nil {
+                VeraButton(label: "Edit note", wide: true) {
+                    preview = nil
+                    problem = nil
+                    typing = true
+                }
+                .transition(Self.swap)
+            }
+        }
+        .disabled(busy)
     }
 
     @ViewBuilder
     private var note: some View {
         Text("What went wrong, and what were you doing?").veraFont(.small).foregroundStyle(Dx.secondary).accessibilityHidden(true)
-        TextField("What went wrong", text: $text, prompt: Text("The calendar is empty, though shows I follow are airing").foregroundStyle(Dx.quiet), axis: .vertical)
-            .lineLimit(5...12)
-            .focused($typing)
-            .disabled(busy)
-            .padding(.vertical, VeraSpace.md)
-            .veraField()
-            .accessibilityLabel("What went wrong, and what were you doing?")
-            .onChange(of: text) { _, now in if now.count > Self.longest { text = String(now.prefix(Self.longest)) } }
+        ZStack(alignment: .topLeading) {
+            // (the field's own prompt is cut, and drops from its place, once large text takes it past a few lines)
+            if text.isEmpty {
+                Text("The calendar is empty, though shows I follow are airing").foregroundStyle(Dx.quiet).accessibilityHidden(true).allowsHitTesting(false)
+            }
+            TextField("What went wrong", text: $text, prompt: Text(verbatim: ""), axis: .vertical)
+                .lineLimit(5...12)
+                .focused($typing)
+                .disabled(busy)
+                .accessibilityLabel("What went wrong, and what were you doing?")
+                .onChange(of: text) { _, now in if now.count > Self.longest { text = String(now.prefix(Self.longest)) } }
+        }
+        .padding(.vertical, VeraSpace.md)
+        .veraField()
         Text("Don't include passwords or keys. Sent to your configured sync server if remote logging is enabled.").veraFont(.meta).foregroundStyle(Dx.muted)
     }
 

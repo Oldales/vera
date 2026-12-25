@@ -16,22 +16,26 @@ struct PartyView: View {
     var body: some View {
         // (as tall as what's on it; taller by hand, or for the keyboard)
         VeraSheet(title: "Watch party", meta: "Watch in sync with friends", detents: [.height(tall + VeraSize.bar + VeraSpace.xl), .large]) {
-            ScrollView {
-                Group {
-                    if let state {
-                        if state.bool("active") { PartyRoom(state: state, refresh: refresh) } else { PartyLobby(state: state, refresh: refresh) }
-                    } else if misses > 1 {
-                        ReachFailure(title: "Watch party didn't load", text: "Check your connection and try again.") {
-                            misses = 0
-                            asked += 1
+            ScrollViewReader { scroll in
+                ScrollView {
+                    Group {
+                        if let state {
+                            if state.bool("active") { PartyRoom(state: state, refresh: refresh) } else {
+                                PartyLobby(state: state, refresh: refresh) { scroll.scrollTo(PartyLobby.problemPlace) }
+                            }
+                        } else if misses > 1 {
+                            ReachFailure(title: "Watch party didn't load", text: "Check your connection and try again.") {
+                                misses = 0
+                                asked += 1
+                            }
+                        } else {
+                            Loading()
                         }
-                    } else {
-                        Loading()
                     }
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
                 }
-                .frame(maxWidth: 640)
-                .frame(maxWidth: .infinity)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
@@ -61,20 +65,26 @@ struct PartyView: View {
 
 private struct PartyLobby: View {
     enum Going { case starting, joining, rejoining }
+    private enum Field { case name, code }
+    static let problemPlace = "party-problem"
 
     @Environment(Stremio.self) private var stremio
     @Environment(\.dynamicTypeSize) private var textSize
     var state: JSON
     /** Asks the page again; what it says now */
     var refresh: () async -> JSON?
+    /** Scrolls to the problem: with large text it's below the sheet's edge */
+    var showProblem: () -> Void
+    @FocusState private var typing: Field?
     @State private var name: String
     @State private var code = ""
     @State private var going: Going?
     @State private var problem: String?
 
-    init(state: JSON, refresh: @escaping () async -> JSON?) {
+    init(state: JSON, refresh: @escaping () async -> JSON?, showProblem: @escaping () -> Void) {
         self.state = state
         self.refresh = refresh
+        self.showProblem = showProblem
         // (the name they had last time)
         _name = State(initialValue: state.string("name"))
     }
@@ -92,6 +102,9 @@ private struct PartyLobby: View {
                     .textInputAutocapitalization(.words)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
+                    .focused($typing, equals: .name)
+                    // (the largest text is as tall as the field)
+                    .padding(.vertical, VeraSpace.sm)
                     .veraField()
                     .accessibilityLabel("Your name")
                     .onChange(of: name) { _, now in if now.count > 24 { name = String(now.prefix(24)) } }
@@ -107,6 +120,8 @@ private struct PartyLobby: View {
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .submitLabel(.join)
+                    .focused($typing, equals: .code)
+                    .padding(.vertical, VeraSpace.sm)
                     .veraField()
                     .accessibilityLabel("Party code")
                     .onChange(of: code) { _, now in if now.count > 14 { code = String(now.prefix(14)) } }
@@ -114,13 +129,15 @@ private struct PartyLobby: View {
                 VeraButton(label: going == .joining ? "Joining…" : "Join", wide: textSize.isAccessibilitySize, action: join).disabled(!named || cleanCode.isEmpty)
             }
             if let last = state.text("lastCode") {
-                VeraButton(label: going == .rejoining ? "Joining…" : "Rejoin last party · \(last)", wide: true) {
+                // (at the largest text sizes all of it on one line would be small print)
+                VeraButton(label: going == .rejoining ? "Joining…" : textSize.isAccessibilitySize ? "Rejoin \(last)" : "Rejoin last party · \(last)", wide: true) {
                     go(.rejoining) { await stremio.joinParty(code: last, name: cleanName) }
                 }
+                .accessibilityLabel(going == .rejoining ? Text("Joining…") : Text("Rejoin last party, \(Text(last).speechSpellsOutCharacters())"))
                 .disabled(!named)
             }
             if !named { Text("Pick a name first, so friends know who joined.").veraFont(.small).foregroundStyle(Dx.secondary) }
-            if let problem { Text(problem).veraFont(.small).foregroundStyle(Dx.danger) }
+            if let problem { Text(problem).veraFont(.small).foregroundStyle(Dx.danger).id(Self.problemPlace) }
             HStack(alignment: .firstTextBaseline, spacing: VeraSpace.sm) {
                 Image(systemName: "lock").accessibilityHidden(true)
                 Text("End-to-end encrypted with the party code. Everyone streams from their own addons and debrid account: links and keys are never shared.")
@@ -139,18 +156,24 @@ private struct PartyLobby: View {
         go(.joining) { await stremio.joinParty(code: cleanCode, name: cleanName) }
     }
 
-    /** A problem is said here: a message at the foot would be under the keyboard */
+    /** A problem is said here, with the keyboard gone: it would be over it */
     private func go(_ way: Going, _ work: @escaping () async -> String?) {
         guard going == nil else { return }
         going = way
         problem = nil
+        typing = nil
         Task {
             var why = await work()
             let now = await refresh()
             if why == nil, now?.bool("active") != true { why = way == .starting ? "The party didn't start. Try again." : "Couldn't join the party. Try again." }
             problem = why
-            if let why { UIAccessibility.post(notification: .announcement, argument: why) }
             going = nil
+            if let why {
+                UIAccessibility.post(notification: .announcement, argument: why)
+                // (once it's drawn, and the sheet has grown with it)
+                try? await Task.sleep(for: .seconds(VeraMotion.ui))
+                showProblem()
+            }
         }
     }
 }
@@ -211,6 +234,7 @@ private struct PartyRoom: View {
                     TextField("Say something", text: $words, prompt: Text("Say something…").foregroundStyle(Dx.quiet))
                         .focused($typing)
                         .submitLabel(.send)
+                        .padding(.vertical, VeraSpace.sm)
                         .veraField()
                         .accessibilityLabel("Say something")
                         .onChange(of: words) { _, now in if now.count > 300 { words = String(now.prefix(300)) } }
@@ -268,7 +292,7 @@ private struct PartyRoom: View {
         return row {
             VStack(alignment: .leading, spacing: VeraSpace.hair) {
                 SectionTitle("Now watching")
-                Text(media.string("title")).veraFont(.card).foregroundStyle(Dx.text).lineLimit(textSize.isAccessibilitySize ? 3 : 1)
+                Text(media.string("title")).veraFont(.card).foregroundStyle(Dx.text).lineLimit(textSize.isAccessibilitySize ? nil : 1)
                 Text(media.bool("playing") ? "Playing" : "Paused").veraFont(.meta).foregroundStyle(Dx.muted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

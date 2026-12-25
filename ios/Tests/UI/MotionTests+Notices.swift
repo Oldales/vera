@@ -38,7 +38,8 @@ extension MotionTests {
         waitFor("Also sent")
         Thread.sleep(forTimeInterval: 0.7)
         app.buttons["Send report"].firstMatch.tap()
-        waitFor("FX42QT")
-        Thread.sleep(forTimeInterval: 0.7)
+        // (not the code: it's in the preview too)
+        waitFor("Report sent")
+        Thread.sleep(forTimeInterval: 1.5)
     }
 }
