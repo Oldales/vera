@@ -37,16 +37,16 @@ extension ScreenTests {
             waitFor("The party didn't start")
             shot("party-lobby-problem")
             XCTAssertTrue(app.staticTexts["The party didn't start. Try again."].isHittable)
+            guard size == .normal else { continue }
+            // (joining with the keyboard up: what went wrong isn't under it)
+            app.textFields["Party code"].firstMatch.tap()
+            app.textFields["Party code"].firstMatch.typeText("LAMP-4242-ORBT")
+            app.buttons["Join"].firstMatch.tap()
+            waitFor("Couldn't join the party")
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Couldn't join the party. Try again."].isHittable)
+            shot("party-join-problem")
         }
-        // (joining with the keyboard up: what went wrong isn't under it)
-        try openParty("party-lobby", "Rejoin last party", text: .normal)
-        app.textFields["Party code"].firstMatch.tap()
-        app.textFields["Party code"].firstMatch.typeText("LAMP-4242-ORBT")
-        app.buttons["Join"].firstMatch.tap()
-        waitFor("Couldn't join the party")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Couldn't join the party. Try again."].isHittable)
-        shot("party-join-problem")
     }
 
     /** The first time: no name yet, so nothing can be started */

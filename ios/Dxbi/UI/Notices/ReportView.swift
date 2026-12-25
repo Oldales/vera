@@ -68,17 +68,17 @@ struct ReportView: View {
         VStack(spacing: VeraSpace.sm) {
             if let problem { Text(problem).veraFont(.small).foregroundStyle(Dx.danger).frame(maxWidth: .infinity, alignment: .leading) }
             VeraButton(label: busy ? "Working…" : preview == nil ? "Preview" : "Send report", kind: .primary, wide: true) { go() }
-                .contentTransition(.identity)
             if preview != nil {
                 VeraButton(label: "Edit note", wide: true) {
                     preview = nil
                     problem = nil
                     typing = true
                 }
-                .transition(Self.swap)
             }
         }
         .disabled(busy)
+        // (the first would slide up from over the second)
+        .transaction(value: step) { $0.animation = nil }
     }
 
     @ViewBuilder
