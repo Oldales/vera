@@ -29,7 +29,7 @@ xcodebuild build-for-testing "${common[@]}" -destination 'generic/platform=iOS S
 # (after the build, not next to it: together they take the three cores of GitHub's Macs longer)
 step "start the simulator"
 trap 'if [ -n "${device:-}" ]; then xcrun simctl shutdown "$device"; xcrun simctl delete "$device"; fi' EXIT
-start_simulator "$name" || exit 1
+start_simulator "$name" || { echo "::error::No simulator started"; exit 1; }
 xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
 
 failed=0
@@ -54,4 +54,7 @@ fi
 
 step finished
 ls "$lab/$name"
+# (tests can pass and leave nothing to look at)
+if ! ls "$lab/$name"/*.png >/dev/null 2>&1; then echo "::error::No pictures"; failed=1; fi
+if [ "$name" = iphone ] && [ -n "$full" ] && [ ! -s "$lab/motion.mp4" ]; then echo "::error::No clip"; failed=1; fi
 exit $failed

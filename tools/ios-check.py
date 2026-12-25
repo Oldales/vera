@@ -40,6 +40,8 @@ def out(*cmd):
 
 branch = opt.branch or out("git", "rev-parse", "--abbrev-ref", "HEAD")
 commit = None if opt.branch else out("git", "rev-parse", "HEAD")
+if branch == "HEAD":
+    sys.exit("not on a branch: say which with --branch")
 
 
 def find():
@@ -97,7 +99,8 @@ for name in names:
         x += image.width + 20
     sheet.save(sheets / f"{name}.png")
 
-print(f"{run['conclusion']}: {len(names)} screens in {sheets}")
+devices = [d for d in DEVICES if any((shots / d).glob("*.png"))]
+print(f"{run['conclusion']} for {run['headSha'][:7]}: {len(names)} screens on {', '.join(devices) or 'no device'} in {sheets}")
 if (shots / "motion.mp4").exists():
     print(f"clip: {shots / 'motion.mp4'}")
-sys.exit(run["conclusion"] != "success")
+sys.exit(run["conclusion"] != "success" or not names)

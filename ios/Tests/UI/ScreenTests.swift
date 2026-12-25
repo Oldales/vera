@@ -86,24 +86,30 @@ final class ScreenTests: FixtureCase {
     }
 
     func testNothingYet() throws {
-        try open("empty")
-        waitFor("Nothing to show yet")
-        shot("home-empty")
-        tab("Library")
-        waitFor("Your Library Is Empty")
-        shot("library-empty")
+        for size in sizes {
+            try open("empty", text: size)
+            waitFor("Nothing to show yet")
+            shot("home-empty")
+            tab("Library")
+            waitFor("Your Library Is Empty")
+            shot("library-empty")
+        }
     }
 
     func testTitleNotForAKidsProfile() throws {
-        try open("kids", title: "movie/tt99999902")
-        waitFor("Not for Robin")
-        XCTAssertFalse(app.buttons["Play"].exists)
-        shot("film-kids")
+        for size in sizes {
+            try open("kids", title: "movie/tt99999902", text: size)
+            waitFor("Not for Robin")
+            XCTAssertFalse(app.buttons["Play"].exists)
+            shot("film-kids")
+        }
     }
 
     func testStarting() throws {
-        try open("starting")
-        waitFor("Starting")
-        shot("starting")
+        for size in sizes {
+            try open("starting", text: size)
+            waitFor("Starting")
+            shot("starting")
+        }
     }
 }
