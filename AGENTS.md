@@ -88,7 +88,10 @@ the largest text and a clip. So keep a pull request a draft while working on it.
 - `python tools/ios-check.py` waits for this branch's run and lays the pictures side by side. Look at them: a green run
   only says the words are there.
 - The screens open on made-up accounts in `ios/Tests/Fixtures` (what the hidden page would answer). A new screen or state
-  gets a fixture and a test in `ios/Tests/UI/ScreenTests.swift`. No real titles, pictures or web addresses go in them.
+  gets a fixture, and a test in its part's own `ios/Tests/UI/ScreenTests+….swift` (an extension of `ScreenTests`: the run
+  only opens that class). No real titles, pictures or web addresses go in them.
+- Shared parts, colours and type are in `ios/Dxbi/UI/Base` (its gallery is in the pictures); each part of the app has its
+  own folder and `Stremio+….swift` ([ios/README.md](ios/README.md)).
 - The simulator can't prove video, picture-in-picture, background downloads or real scrolling: those need an iPhone.
 
 ### Checking the phone app on an emulator

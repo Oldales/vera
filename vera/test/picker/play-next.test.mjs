@@ -1726,7 +1726,7 @@ describe("REV 128 Play Next picker, short-show timing, Watch Party & lifecycle r
     assert.match(tv, /api\.diagnostics\.skipSegments\(skipType, skipMetaId, videoId, \{ async: true \}\)/);
     assert.match(plugin, /veraNextTriggerSec\(v\.duration, creditsAtSec, 35\)/);
     assert.match(plugin, /"upNext","veraUpNextCard"/);
-    const swift = read(repoRoot, "ios/Dxbi/UI/AccountView.swift");
+    const swift = read(repoRoot, "ios/Dxbi/UI/Settings/VeraSettingsView.swift");
     const webOnly = swift.slice(swift.indexOf("private static let webOnly"), swift.indexOf("]", swift.indexOf("private static let webOnly")));
     assert.match(webOnly, /"veraUpNextCard"/);
   });

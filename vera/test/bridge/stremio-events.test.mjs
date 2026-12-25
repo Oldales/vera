@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import { test } from 'node:test';
 import { createScaledClock, repoRoot as _veraRepoRoot, withAccountGlobals } from "../repo.mjs";
+import { stremioSwift as readStremioSwift } from "../ios.mjs";
 
 // A switch of Stremio's profiles waits for Stremio's own answer where the core's events reach the plugin (the phone
 // and iPad apps' engine), as Stremio's own app does, instead of looking at the profiles for 5 s (vera/profiles/stremio.js)
@@ -481,7 +482,7 @@ test("cold-start phone.veraChooseViewer hydrates veraStremio before switching an
   const modelsSwift = readFileSync(join(android, 'ios/Dxbi/Engine/Models.swift'), 'utf8');
   assert.match(modelsSwift, /accountId = o\.text\("veraShareAccount"\)/);
   assert.match(modelsSwift, /var accountKey: String/);
-  const stremioSwift = readFileSync(join(android, 'ios/Dxbi/Engine/Stremio.swift'), 'utf8');
+  const stremioSwift = readStremioSwift(android);
   assert.match(stremioSwift, /let nextKey = nextAccount\?\.accountKey \?\? ""/);
   assert.match(stremioSwift, /let upgradingKey = !prevHasId && !prevKey\.isEmpty && nextHasId/);
 });

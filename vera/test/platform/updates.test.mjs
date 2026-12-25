@@ -12,7 +12,7 @@ const readme = readFileSync(join(repoRoot, "README.md"), "utf8");
 const updatesKt = readFileSync(join(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/Updates.kt"), "utf8").replace(/\r\n/g, "\n");
 const autoUpdateTs = readFileSync(join(buildRoot, "app/src/core/AutoUpdate.ts"), "utf8").replace(/\r\n/g, "\n");
 const updateModalTs = readFileSync(join(buildRoot, "app/src/components/update-modal/updateModal.ts"), "utf8").replace(/\r\n/g, "\n");
-const iosApp = readFileSync(join(iosRoot, "ios/Dxbi/App.swift"), "utf8").replace(/\r\n/g, "\n");
+const iosOffer = readFileSync(join(iosRoot, "ios/Dxbi/UI/Notices/UpdateOffer.swift"), "utf8").replace(/\r\n/g, "\n");
 const iosUpdates = readFileSync(join(iosRoot, "ios/Dxbi/Engine/Updates.swift"), "utf8").replace(/\r\n/g, "\n");
 
 function loadReleaseNotesRenderer() {
@@ -55,11 +55,11 @@ test("the iPad looks once a day too, and its popup says it in the same words", (
     assert.match(iosUpdates, /return last == 0 \|\| age < 0 \|\| age >= 24 \* 60 \* 60/);
     assert.doesNotMatch(iosUpdates, /age >= 7 \* 24 \* 60 \* 60/);
     assert.match(iosUpdates, /private static let asset = "Vera-iOS\.ipa"/);
-    assert.match(iosApp, /\.alert\("Update available", isPresented:/);
-    assert.match(iosApp, /Text\("\\\(Page\.version\) → \\\(update\?\.version \?\? ""\)"\)/);
-    assert.match(iosApp, /Button\("Open the Release"\) \{ UIApplication\.shared\.open\(release\.page\) \}/);
-    assert.match(iosApp, /Button\("Skip This Version"\) \{ Updates\.skip\(release\) \}/);
-    assert.match(iosApp, /Button\("Not Now", role: \.cancel\)/);
+    assert.match(iosOffer, /\.alert\("Update available", isPresented:/);
+    assert.match(iosOffer, /Text\("\\\(Page\.version\) → \\\(update\?\.version \?\? ""\)"\)/);
+    assert.match(iosOffer, /Button\("Open the Release"\) \{ UIApplication\.shared\.open\(release\.page\) \}/);
+    assert.match(iosOffer, /Button\("Skip This Version"\) \{ Updates\.skip\(release\) \}/);
+    assert.match(iosOffer, /Button\("Not Now", role: \.cancel\)/);
 });
 
 test("Step 0.1 transition: iOS and Android updaters fall back cleanly when private token is revoked", () => {
