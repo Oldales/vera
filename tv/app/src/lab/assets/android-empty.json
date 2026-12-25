@@ -1,0 +1,12 @@
+{
+  "from": "android.json",
+  "states": {"board": {"catalogs": []}, "continue_watching_preview": {"items": []}, "library": {"items": []}, "search": {"catalogs": []}},
+  "dx": {
+    "phone.billboard": [],
+    "phone.myList": [],
+    "phone.airing": [],
+    "phone.veraAiringLater": [],
+    "phone.forYou": {"name": "", "items": []},
+    "phone.veraLibraryCategories": {"list": []}
+  }
+}

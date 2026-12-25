@@ -18,6 +18,13 @@ This folder houses Vera's backend Cloudflare Workers, offline catalog/vector pip
 - **Built-in theme:** After editing `dxbi.theme.css`, embed it into `dxbi.plugin.js` with `node tools/bundle-theme.mjs`.
 - **Upstream dx.bi test suite:** Run via `node vera/test/dxbi-tests.mjs` from the repo root (invokes the `tools/*-test.mjs` scripts).
 
+## Pictures of Every Android Screen
+
+`python tools/android-screens.py --fetch` gets the newest pictures of every phone screen (the `screens` branch) and says
+whether the app has changed since. With `--serial <emulator>` or `--boot` it takes them from the code you have here, on
+made-up data. `--help` lists the options. `tools/android-lab-data.mjs` writes the made-up account's Settings and Moods from
+the plugin; the `lab` build runs it.
+
 ## Phone Check
 
 `python tools/ios-check.py` fetches the pictures GitHub's Mac took of the iPhone app for this branch's pull request, and

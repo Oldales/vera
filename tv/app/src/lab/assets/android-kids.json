@@ -1,0 +1,26 @@
+{
+  "from": "android.json",
+  "titles": {"tt99999902": {"vera": {"block": "yes", "viewer": "Robin"}}},
+  "dx": {
+    "phone.viewers": {"list": [{"id": "three", "name": "Robin", "kids": true, "colour": "#41679a"}], "current": "three"},
+    "phone.veraProfiles": {
+      "current": "three",
+      "list": [
+        {
+          "id": "three",
+          "name": "Robin",
+          "colour": "#41679a",
+          "icon": null,
+          "image": null,
+          "kids": 10,
+          "accent": "",
+          "pinToOpen": false,
+          "autoplay": true,
+          "admin": false,
+          "stremioPin": false,
+          "manageAddons": true
+        }
+      ]
+    }
+  }
+}

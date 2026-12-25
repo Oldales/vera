@@ -1,0 +1,24 @@
+{
+  "url": "https://lab.invalid/file/video.mp4",
+  "title": "North Station",
+  "subtitle": "S2 E3 · Signal Failure",
+  "quality": "1080p",
+  "provider": "First Addon",
+  "accent": "#E5A93C",
+  "audioLanguage": "eng",
+  "skips": [
+    {"type": "intro", "start": 60, "end": 120},
+    {"type": "credits", "start": 1365, "end": null}
+  ],
+  "subtitles": [
+    {"url": "https://lab.invalid/file/captions.vtt", "lang": "eng", "label": "English"},
+    {"url": "https://lab.invalid/file/captions.vtt?fr", "lang": "fre", "label": "French"}
+  ],
+  "next": {"title": "The Long Way Round", "thumbnail": "https://lab.invalid/drawn/wide/North%20Station.png"},
+  "upNext": "10",
+  "qualities": [
+    {"label": "4K", "res": 2160, "mbps": 24.5, "link": "https://lab.invalid/file/video.mp4?4k"},
+    {"label": "1080p", "res": 1080, "mbps": 8.2, "link": "https://lab.invalid/file/video.mp4", "current": true},
+    {"label": "720p", "res": 720, "mbps": 3.1, "link": "https://lab.invalid/file/video.mp4?720"}
+  ]
+}
