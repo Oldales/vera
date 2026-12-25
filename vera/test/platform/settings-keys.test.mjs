@@ -73,7 +73,7 @@ describe("API keys in Settings", () => {
   test("phone and iPhone hide exactly the shared list of keys", () => {
     const want = [...CREDENTIAL_KEYS].sort();
     const phone = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraSettingsCatalog.kt");
-    const ios = read("ios/Dxbi/UI/AccountView.swift");
+    const ios = read("ios/Dxbi/UI/Settings/VeraSettingsView.swift");
     assert.deepEqual(quoted(/val SECRET = setOf\(([^)]*)\)/.exec(phone)[1]), want);
     assert.deepEqual(quoted(/secret: Set<String> = \[([^\]]*)\]/.exec(ios)[1]), want);
   });

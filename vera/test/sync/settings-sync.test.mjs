@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { syncEnv } from "../sync-env.mjs";
 import { createScaledClock, repoRoot as _veraRepoRoot } from "../repo.mjs";
+import { stremioSwift as readStremioSwift } from "../ios.mjs";
 
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const tick = () => new Promise((r) => setImmediate(r));
@@ -21,7 +22,7 @@ const skip = !root ? "VERA_BUILD not set" : !source.includes("// Vera: the newes
 function nativeBridges() {
   const read = name => root && existsSync(join(root, name)) ? readFileSync(join(root, name), "utf8") : "";
   const android = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt");
-  const ios = read("ios/Dxbi/Engine/Stremio.swift");
+  const ios = root && existsSync(join(root, "ios/Dxbi/Engine/Stremio.swift")) ? readStremioSwift(root) : "";
   const androidMs = android.includes("suspend fun veraCall")
     ? Number((android.match(/"phone\.veraSyncVault"\s*->\s*([\d_]+)/)?.[1] || android.match(/method == "phone\.veraSyncVault"\) ([\d_]+) else 20_000/)?.[1] || "20000").replaceAll("_", ""))
     : 0;

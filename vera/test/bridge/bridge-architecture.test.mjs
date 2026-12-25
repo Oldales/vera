@@ -26,6 +26,7 @@ import { createEngineViews, epNum, normalizeCatalogExtra, projectAddonsSnapshot,
 import { SHARED_SETTINGS, SHARED_SETTINGS_JSON } from "../../core/settings-shared.js";
 import { partyRules } from "../../party/rules.js";
 import { androidRoot, iosRoot, repoRoot } from "../repo.mjs";
+import { stremioSwift as readStremioSwift } from "../ios.mjs";
 
 const read = (base, rel) => readFileSync(join(base, rel), "utf8").replace(/\r\n/g, "\n");
 
@@ -353,7 +354,7 @@ describe("Cross-platform Bridge Contract & Extracted Core/Party ES Modules", () 
       read(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/Bridge.kt"),
       read(androidRoot, "tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Engine.kt"),
       read(iosRoot, "ios/Dxbi/Engine/Page.swift"),
-      read(iosRoot, "ios/Dxbi/Engine/Stremio.swift"),
+      readStremioSwift(iosRoot),
     ].join("\n");
 
     for (const cb of NATIVE_TO_JS_CALLBACKS.tv) {

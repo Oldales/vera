@@ -17,6 +17,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { runWithApiKeys, repoRoot } from "../repo.mjs";
 import { syncEnv } from "../sync-env.mjs";
+import { stremioSwift as readStremioSwift } from "../ios.mjs";
 
 const source = readFileSync(resolve(repoRoot, "dxbi.plugin.js"), "utf8").replace(/\r\n/g, "\n");
 const pick = (from, to) => {
@@ -323,11 +324,11 @@ test("the phone's Continue without an account calls cloudSync.enterGuest (Androi
   // (REV 195: guest mode only once cloudSync.enterGuest confirmed it; before that the account screen stays)
   assert.ok(fn.indexOf("optBoolean(\"ok\")") < fn.indexOf("guest.value = true"), "Android: guest only after ok");
   assert.match(fn, /if \(!ok\) return VERA_GUEST_UNCONFIRMED/);
-  const swift = readFileSync(resolve(repoRoot, "ios/Dxbi/Engine/Stremio.swift"), "utf8");
+  const swift = readStremioSwift();
   assert.match(swift, /func continueAsGuest\(\) async -> String\? \{\s*guard await veraSignOutSettled\(\) else \{ return Self\.signOutPending \}\s*let r = await dx\("phone\.veraContinueAsGuest"\) as\? JSON\s*guard r\?\.bool\("ok"\) == true else \{ return [^}]*\}\s*guest = true/);
-  const account = readFileSync(resolve(repoRoot, "ios/Dxbi/UI/AccountView.swift"), "utf8");
-  assert.match(account, /Button\("Continue Without an Account"\) \{ continueAsGuest\(\) \}/);
-  assert.match(account, /problem = await stremio\.continueAsGuest\(\)/);
+  const welcome = readFileSync(resolve(repoRoot, "ios/Dxbi/UI/Profiles/WelcomeView.swift"), "utf8");
+  assert.match(welcome, /Button\("Continue Without an Account"\) \{ continueAsGuest\(\) \}/);
+  assert.match(welcome, /problem = await stremio\.continueAsGuest\(\)/);
 });
 
 // -------------------------------------------------------------------------------------------------

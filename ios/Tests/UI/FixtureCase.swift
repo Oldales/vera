@@ -19,14 +19,15 @@ class FixtureCase: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
-    /** [title]: "series/tt99999911", to open on that title's page */
-    func open(_ fixture: String, title: String? = nil, text: TextSize = .normal) throws {
+    /** [title]: "series/tt99999911", to open on that title's page. [gallery]: a page of UI/Base/Gallery.swift instead of the app */
+    func open(_ fixture: String, title: String? = nil, gallery: String? = nil, text: TextSize = .normal) throws {
         let file = try XCTUnwrap(Bundle(for: FixtureCase.self).url(forResource: fixture, withExtension: "json", subdirectory: "Fixtures"), "no fixture \(fixture)")
         self.text = text
         app.terminate()
         app = XCUIApplication()
         app.launchArguments = ["-VeraFixture", file.path, "-UIPreferredContentSizeCategoryName", text.rawValue]
         if let title { app.launchArguments += ["-VeraFixtureTitle", title] }
+        if let gallery { app.launchArguments += ["-VeraGallery", gallery] }
         app.launch()
     }
 
