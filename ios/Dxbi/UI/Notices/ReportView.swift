@@ -73,6 +73,8 @@ struct ReportView: View {
         VStack(spacing: VeraSpace.sm) {
             if let problem { Text(problem).veraFont(.small).foregroundStyle(Dx.danger).frame(maxWidth: .infinity, alignment: .leading) }
             VeraButton(label: busy ? "Working…" : preview == nil ? "Preview" : "Send report", kind: .primary, wide: true) { go() }
+                // (its words change at once: they'd fade over each other)
+                .contentTransition(.identity)
             if preview != nil {
                 VeraButton(label: "Edit note", wide: true) {
                     preview = nil
