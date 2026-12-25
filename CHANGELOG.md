@@ -6,6 +6,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Development (nothing changes in the apps):** Pictures of every screen of the Android phone app, on made-up films, are
+  taken again at every change to `main` and kept on the [`screens` branch](https://github.com/Oldales/vera/tree/screens),
+  so there is always a current reference for design work (`.github/workflows/android-screens.yml`,
+  `tools/android-screens.py`, `tv/app/src/lab`).
 - **Development (nothing changes in the apps):** Pull requests that touch the iPhone app now build it on a Mac, run its first
   tests and take pictures of every screen on two iPhones and an iPad (`.github/workflows/ios.yml`, `ios/Tests`,
   `tools/ios-check.py`).

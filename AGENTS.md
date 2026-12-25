@@ -91,6 +91,24 @@ the largest text and a clip. So keep a pull request a draft while working on it.
   gets a fixture and a test in `ios/Tests/UI/ScreenTests.swift`. No real titles, pictures or web addresses go in them.
 - The simulator can't prove video, picture-in-picture, background downloads or real scrolling: those need an iPhone.
 
+### Every Android screen, as pictures
+
+The pictures on the [`screens` branch](https://github.com/Oldales/vera/tree/screens) are the design reference for what
+the phone app looks like now ([DESIGN.md](DESIGN.md)). `.github/workflows/android-screens.yml` takes them again at every
+change to `main`; a pull request gets the same of its own code (the run's `android-screens` file).
+
+- `python tools/android-screens.py --fetch` gets the newest into `design/android-screens/` (not in Git). It exits 1 and
+  says so when they are older than the app on `main`, or when some are missing.
+- The app in them is the `lab` build: the real screens on a made-up account (`tv/app/src/lab`, over `ios/Tests/Fixtures`).
+  Settings and Moods come from the plugin itself (`tools/android-lab-data.mjs`), so a new setting shows up by itself.
+- **A new screen, sheet or state gets its step** in `tv/app/src/androidTestMobile/…/lab/ScreenTests.kt`, and what it
+  asks for goes in `tv/app/src/lab/assets/android.json`: the run lists what the app asked for in vain.
+  `vera/test/platform/android-screens.test.mjs` fails for a page of `PhoneApp.kt` without one.
+- A step looks for words on the screen: when you rename a button, rename it there. `--serial <emulator> home film` runs
+  only those, and `--explore "tap:Search; words; shot:a"` tries steps without writing them. Look at the pictures: a green run only
+  says the words are there.
+- Nothing real goes in the made-up account: ids are `tt999999xx`, pictures are drawn. The repo is public.
+
 ### Checking the phone app on an emulator
 
 Always check a phone change in the running app: some crashes only show up there. Keep it to few runs:

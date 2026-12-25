@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Every screen of the Android phone app, as pictures.
+
+    python tools/android-screens.py --fetch
+
+gets the newest ones into design/android-screens (not in Git) and says which commit they're of, and whether main has
+changed the app since. GitHub takes them again at every change to main (.github/workflows/android-screens.yml) and
+keeps them on the branch "screens": https://github.com/Oldales/vera/tree/screens
+
+To take them from the code you have here, on an emulator (the app is a build of its own, on made-up data):
+
+    python tools/android-screens.py --serial emulator-5560               every screen
+    python tools/android-screens.py --serial emulator-5560 home film     the ones these tests take
+    python tools/android-screens.py --boot                               on an emulator it makes and starts itself
+    python tools/android-screens.py --serial … --explore "wait:Continue Watching; tap:Search; words; shot:search"
+
+--explore is for writing a new step (tv/app/src/androidTestMobile/…/lab/ScreenTests.kt): it does what it's told and says
+what's on the screen. --fixture opens another made-up account (tv/app/src/lab/assets). Exits 1 if a screen couldn't be
+opened, or if the pictures --fetch got are older than the app on main.
+"""
+import argparse
+import base64
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TV = ROOT / "tv"
+TESTS = TV / "app/src/androidTestMobile/java/com/notdxbi/dxbi/tv/lab/ScreenTests.kt"
+PKG = "com.oldales.vera.lab"
+RUNNER = f"{PKG}.test/androidx.test.runner.AndroidJUnitRunner"
+CLASSES = "com.notdxbi.dxbi.tv.lab"
+ON_PHONE = "/data/local/tmp/vera-screens"
+BRANCH = "screens"
+# What the phone app is made of (the workflow's `paths` are the same)
+APP = ["tv", "vera", "dxbi.plugin.js", "ios/Tests/Fixtures", ":!vera/proofs", ":!vera/test", ":!vera/notes"]
+# The phone in the design's mockups: 393 x 852 dp
+AVD, IMAGE, SIZE = "vera-screens", "system-images;android-35;google_apis;x86_64", {"hw.lcd.width": 1179, "hw.lcd.height": 2556, "hw.lcd.density": 480}
+
+
+KEPT, HERE = ROOT / "design/android-screens", ROOT / "design/android-screens-here"
+
+
+def arguments():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("tests", nargs="*", help="tests of ScreenTests.kt (default: all)")
+    ap.add_argument("--fetch", action="store_true", help="get the newest pictures of main")
+    ap.add_argument("--serial", help="the emulator to use, as adb devices names it")
+    ap.add_argument("--boot", action="store_true", help="make and start an emulator for it, and close it at the end")
+    ap.add_argument("--no-build", action="store_true", help="with the app as it was built last")
+    ap.add_argument("--explore", metavar="STEPS")
+    ap.add_argument("--fixture", default="android")
+    ap.add_argument("--out", type=Path, help="default: design/android-screens for --fetch, design/android-screens-here for the rest")
+    ap.add_argument("--shard", metavar="1/4", help="only this part of the tests")
+    ap.add_argument("--join", nargs="+", type=Path, metavar="FOLDER", help="make one set of the shards' folders")
+    return ap.parse_args()
+
+
+def run(*cmd, cwd=ROOT, timeout=900, check=True):
+    p = subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    if check and p.returncode:
+        sys.exit(f"{' '.join(map(str, cmd))[:200]}: exit {p.returncode}\n{(p.stdout + p.stderr).strip()[-4000:]}")
+    return p.stdout.strip()
+
+
+def all_tests():
+    return re.findall(r"@Test\s+fun (\w+)\(", TESTS.read_text(encoding="utf-8"))
+
+
+# ---- the pictures main has
+
+
+def fetch(out):
+    run("git", "fetch", "--quiet", "--depth=1", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
+    run("git", "fetch", "--quiet", "origin", "main")
+    tar = subprocess.run(["git", "archive", f"origin/{BRANCH}"], cwd=ROOT, capture_output=True, check=True).stdout
+    empty(out)
+    with tarfile.open(fileobj=io.BytesIO(tar)) as files:
+        files.extractall(out, filter="data")
+    taken = json.loads((out / "taken.json").read_text(encoding="utf-8"))
+    print(f"{len(list(out.glob('*.png')))} pictures in {out}\nof main at {taken['commit'][:8]}, taken {taken['at']}")
+    if taken["failed"]:
+        print(f"NOT COMPLETE: these screens couldn't be opened, so their pictures are missing: {', '.join(taken['failed'])}")
+    known = subprocess.run(["git", "cat-file", "-e", taken["commit"]], cwd=ROOT, capture_output=True).returncode == 0
+    since = run("git", "log", "--oneline", f"{taken['commit']}..origin/main", "--", *APP) if known else "(its commit isn't here)"
+    if since:
+        print(f"OLD: main has changed the app since:\n{since}\nThe new pictures come when this has finished: "
+              "https://github.com/Oldales/vera/actions/workflows/android-screens.yml")
+        return 1
+    print("Nothing in the app has changed on main since.")
+    return 1 if taken["failed"] else 0
+
+
+def empty(folder):
+    """Only ever a folder of pictures this made: anything else in it stops here"""
+    if folder.exists():
+        other = [f.name for f in folder.iterdir() if f.suffix != ".png" and f.name not in ("taken.json", "README.md")]
+        if other:
+            sys.exit(f"{folder} has something else in it ({', '.join(other[:3])}): give another with --out")
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+
+
+# ---- taking them
+
+
+def sdk():
+    for at in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"), r"D:\Android\Sdk", Path.home() / "Android/Sdk", Path.home() / "Library/Android/sdk"):
+        if at and Path(at).is_dir():
+            return Path(at)
+    sys.exit("no Android SDK: set ANDROID_HOME")
+
+
+class Phone:
+    def __init__(self, serial):
+        self.adb = sdk() / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
+        self.serial = serial
+
+    def __call__(self, *cmd, check=True, timeout=300):
+        return run(self.adb, "-s", self.serial, *cmd, check=check, timeout=timeout)
+
+    def test(self, name, **said):
+        """One test in a process of its own, on a cleared app. What went wrong, if anything did, and what the app asked for in vain"""
+        self("shell", "pm", "clear", PKG)
+        self("shell", "rm", "-rf", ON_PHONE)
+        self("logcat", "-c", check=False)
+        extras = [part for key, value in said.items() for part in ("-e", key, value)]
+        try:
+            answer = self("shell", "am", "instrument", "-w", "-e", "class", f"{CLASSES}.{name}", *extras, RUNNER, check=False, timeout=900)
+        except subprocess.TimeoutExpired:
+            answer = "it took over 15 minutes"
+        log = self("logcat", "-d", "-v", "raw", "-s", "VeraLab", "VeraWords", "AndroidRuntime:E", check=False).splitlines()
+        wrong = "" if re.search(r"^OK \(1 test\)", answer, re.M) else reason(answer, log)
+        return wrong, list(dict.fromkeys(line for line in log if line and not line.startswith("---------")))
+
+
+def reason(answer, log):
+    for line in answer.splitlines():
+        if re.search(r"(Error|Exception)\b.*:|shortMsg|took over", line) and not line.startswith("Error in "):
+            return line.strip()[:600]
+    crash = [line for line in log if "FATAL" in line or "Exception" in line]
+    return (crash or [answer[-600:]])[0]
+
+
+def build():
+    print("building…", flush=True)
+    gradle = TV / ("gradlew.bat" if os.name == "nt" else "gradlew")
+    run(gradle, "assembleMobileLab", "assembleMobileLabAndroidTest", "--build-cache", "-q", cwd=TV, timeout=3600)
+
+
+def install(phone):
+    apks = TV / "app/build/outputs/apk"
+    for apk in (apks / "mobile/lab/app-mobile-universal-lab.apk", *(apks / "androidTest/mobile/lab").glob("*.apk")):
+        phone("install", "-r", "-t", apk)
+
+
+def boot():
+    """An emulator of its own, as the design's phone is"""
+    tool = lambda *at: next((f for f in (sdk().joinpath(*at).with_suffix(s) for s in (".bat", ".exe", "")) if f.is_file()), None)
+    folder = sdk() / IMAGE.replace(";", "/")
+    if not folder.is_dir():
+        subprocess.run([tool("cmdline-tools", "latest", "bin", "sdkmanager"), "emulator", IMAGE], input="y\n" * 20, text=True, check=True, stdout=subprocess.DEVNULL)
+    if AVD not in run(tool("emulator", "emulator"), "-list-avds").split():
+        subprocess.run([tool("cmdline-tools", "latest", "bin", "avdmanager"), "create", "avd", "-n", AVD, "-k", IMAGE, "-d", "pixel_6"], input="no\n", text=True, check=True, stdout=subprocess.DEVNULL)
+        home = Path(os.environ.get("ANDROID_AVD_HOME") or Path.home() / ".android/avd")
+        config = home / f"{AVD}.avd/config.ini"
+        lines = [line for line in config.read_text().splitlines() if line.split("=")[0].strip() not in SIZE]
+        config.write_text("\n".join(lines + [f"{key}={value}" for key, value in SIZE.items()]) + "\n")
+    serial = "emulator-5570"
+    draws = os.environ.get("EMULATOR_GPU", "host")
+    log = open(ROOT / "tv/app/build/emulator.log", "w") if (ROOT / "tv/app/build").is_dir() else subprocess.DEVNULL
+    subprocess.Popen([tool("emulator", "emulator"), "-avd", AVD, "-port", serial[-4:], "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-no-metrics", "-gpu", draws],
+                     stdout=log, stderr=log, start_new_session=True)
+    phone = Phone(serial)
+    print("starting the emulator…", flush=True)
+    end = time.time() + 600
+    while phone("shell", "getprop", "sys.boot_completed", check=False) != "1":
+        if time.time() > end:
+            sys.exit("the emulator didn't start in 10 minutes")
+        time.sleep(3)
+    return phone
+
+
+def take(phone, tests, out):
+    empty(out)
+    failed, asked, pictures = {}, {}, {}
+    for name in tests:
+        began = time.time()
+        wrong, log = phone.test(f"ScreenTests#{name}")
+        if wrong:
+            # (once more: an emulator can be slow once. A step that's wrong fails again; what it saw is kept either way)
+            phone("pull", f"{ON_PHONE}/failed-{name}.png", out, check=False)
+            print(f"again {name}: {wrong[:300]}", flush=True)
+            wrong, log = phone.test(f"ScreenTests#{name}")
+        got = phone("shell", "ls", ON_PHONE, check=False).split() if not wrong or "No such" not in wrong else []
+        got = [f for f in got if f.endswith(".png")]
+        if got:
+            phone("pull", f"{ON_PHONE}/.", out)
+        pictures[name] = [f[:-4] for f in sorted(got, key=lambda f: (re.sub(r"(-\d+)?\.png$", "", f), len(f), f)) if not f.startswith("failed-")]
+        if wrong:
+            failed[name] = wrong
+        vain = [line for line in log if line.startswith("no ")]
+        if vain:
+            asked[name] = vain
+        print(f"{'FAILED' if wrong else 'ok'} {name} {time.time() - began:.0f} s{': ' + wrong if wrong else ''}", flush=True)
+        for line in vain:
+            print(f"   {line}", flush=True)
+    write(out, pictures, failed, asked)
+    return 1 if failed else 0
+
+
+# ---- the set
+
+
+def write(out, pictures, failed, asked):
+    commit = os.environ.get("SCREENS_COMMIT") or run("git", "rev-parse", "HEAD")
+    changed = "" if os.environ.get("SCREENS_COMMIT") or not run("git", "status", "--porcelain", "--", *APP) else " with changes that aren't committed"
+    taken = {"commit": commit, "at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "failed": failed, "asked": asked, "pictures": pictures}
+    (out / "taken.json").write_text(json.dumps(taken, indent=1), encoding="utf-8")
+    words = [
+        "# Every screen of Vera on an Android phone", "",
+        f"Taken {taken['at']} from the app at commit [`{commit[:8]}`](https://github.com/Oldales/vera/commit/{commit}){changed}, on made-up films and people. "
+        "GitHub takes them all again at every change to `main`, so don't edit this branch. "
+        "`python tools/android-screens.py --fetch` gets them and says whether they're still current.", "",
+    ]
+    if failed:
+        words += ["> [!WARNING]", "> These couldn't be opened, so their pictures are missing: " + ", ".join(failed), ""]
+    for name, shown in pictures.items():
+        if shown:
+            words += [f"## {title(name)}", "", "\n".join(f'<a href="{p}.png"><img src="{p}.png" height="420" alt="{p}" title="{p}"></a>' for p in shown), ""]
+    (out / "README.md").write_text("\n".join(words), encoding="utf-8")
+
+
+def title(name):
+    return re.sub(r"(?<=[a-z])([A-Z])", lambda m: " " + m[1].lower(), name).capitalize()
+
+
+def join(folders, out):
+    empty(out)
+    parts = []
+    for folder in folders:
+        parts.append(json.loads((folder / "taken.json").read_text(encoding="utf-8")))
+        for picture in folder.glob("*.png"):
+            if not picture.name.startswith("failed-"):
+                shutil.copy(picture, out)
+    both = {key: {name: said for part in parts for name, said in part[key].items()} for key in ("pictures", "failed", "asked")}
+    # (a part that never came back is a failure, not a shorter gallery)
+    for name in all_tests():
+        if name not in both["pictures"]:
+            both["failed"][name] = "its part of the run gave nothing back"
+    order = {name: both["pictures"].get(name, []) for name in all_tests()}
+    write(out, order, both["failed"], both["asked"])
+    print(f"{sum(map(len, order.values()))} pictures; failed: {', '.join(both['failed']) or 'none'}")
+    for name, lines in both["asked"].items():
+        # (GitHub shows these on the run's page)
+        print(f"::warning title={title(name)}::the made-up account has no answer for: {' | '.join(lines)[:900]}")
+    for name, why in both["failed"].items():
+        print(f"::error title={title(name)}::{why[:900]}")
+    return 1 if both["failed"] else 0
+
+
+def main():
+    opt = arguments()
+    if opt.fetch:
+        return fetch(opt.out or KEPT)
+    if opt.join:
+        return join(opt.join, opt.out or HERE)
+    tests = opt.tests or all_tests()
+    unknown = set(tests) - set(all_tests())
+    if unknown:
+        sys.exit(f"no such test: {', '.join(unknown)}. There are: {', '.join(all_tests())}")
+    if opt.shard:
+        part, parts = map(int, opt.shard.split("/"))
+        tests = tests[part - 1::parts]
+    if not opt.boot and not opt.serial:
+        sys.exit("say which emulator with --serial, or --boot for one of its own")
+    # (built first: an emulator beside Gradle is too slow to answer)
+    if not opt.no_build:
+        build()
+    phone = boot() if opt.boot else Phone(opt.serial)
+    try:
+        return on(phone, tests, opt)
+    finally:
+        if opt.boot:
+            phone("emu", "kill", check=False)
+
+
+def on(phone, tests, opt):
+    install(phone)
+    out = opt.out or HERE
+    if not opt.explore:
+        return take(phone, tests, out)
+    wrong, log = phone.test("Explore", steps=base64.b64encode(opt.explore.encode()).decode(), fixture=opt.fixture)
+    print("\n".join(log))
+    empty(out)
+    phone("pull", f"{ON_PHONE}/.", out, check=False)
+    print(wrong or f"pictures in {out}")
+    return 1 if wrong else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
