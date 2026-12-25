@@ -4,7 +4,7 @@ SwiftUI + MPVKit app for iPhone and iPad (iOS 18+, Liquid Glass on iOS 26+). Sha
 
 ## Architecture (`ios/Dxbi/`)
 
-- **`Engine/`:** `Page.swift` hosts the hidden `WKWebView` pointing at `https://vera-web-cxg.pages.dev/` with a JS bridge matching Android's `DxbiTV` / `__veraBridge` contract (`vera/bridge/contract.js`); `Stremio.swift` and `Models.swift` expose reactive state to SwiftUI (each part of the app has its own file next to it, below); `SavedSettings.swift` keeps the plugin's settings in UserDefaults and its API keys in the Keychain (`Keychain.swift`), so a new API key's name goes in `SavedSettings.secretKeys` as well; no addon address is saved with the kept account, board or Continue Watching state (`Stremio.forDisk`); `Updates.swift` checks `Oldales/vera` releases once a day for `Vera-iOS.ipa`, and only opens release pages on `https://github.com`; `NetGuard.swift` has the rules for addresses and headers that come from addons or the page: which headers may be sent, what stays behind on a redirect to another site, no redirect from https to http, and which addresses are private; `StremioLink.swift` reads `stremio://` links (an addon's `https` manifest, which `App.swift` asks about before installing, or a title, which opens on Home). A sign-out is kept (`signingOut`) and asked of the page again until it says no one is signed in.
+- **`Engine/`:** `Page.swift` hosts the hidden `WKWebView` pointing at `https://vera-web-cxg.pages.dev/` with a JS bridge matching Android's `DxbiTV` / `__veraBridge` contract (`vera/bridge/contract.js`); `Stremio.swift` and `Models.swift` expose reactive state to SwiftUI (each part of the app has its own file next to it, below); `SavedSettings.swift` keeps the plugin's settings in UserDefaults and its API keys in the Keychain (`Keychain.swift`), so a new API key's name goes in `SavedSettings.secretKeys` as well; no addon address is saved with the kept account, board or Continue Watching state (`Stremio.forDisk`); `Updates.swift` checks `Oldales/vera` releases once a day for `Vera-iOS.ipa`, offers a newer one once nothing else is on screen (`Updates.desk.clear`, which `WhatsNewSheet` keeps), and only opens release pages on `https://github.com`; `Updates.ask` is *Check for updates*, for a row that asks at once; `NetGuard.swift` has the rules for addresses and headers that come from addons or the page: which headers may be sent, what stays behind on a redirect to another site, no redirect from https to http, and which addresses are private; `StremioLink.swift` reads `stremio://` links (an addon's `https` manifest, which `App.swift` asks about before installing, or a title, which opens on Home). A sign-out is kept (`signingOut`) and asked of the page again until it says no one is signed in.
 - **`Player/`:** `MPV.swift` (MPVKit with AVFoundation video output for Picture-in-Picture), `Playback.swift` (a stream with its own headers has its redirects followed first, so its cookies and tokens aren't sent on to another site), `PlayerHost.swift`, `Downloads.swift` (background `URLSession`, redirects followed first in the same way; each download belongs to the account that made it, as on Windows, and the others don't see it), `SavedDownload.swift` (what a download's `item.json` keeps: never the stream's address or headers; older ones are cleaned at start), `SubtitleFetch.swift` (subtitles from the web, fetched without the stream's headers and up to 5 MB, and from a private or local address only when the stream itself is on that same one; mpv only gets the local file), and `OtherApp.swift` (Infuse, VLC, Outplayer, SenPlayer). Because iOS cannot run a local torrent engine, torrents require a Stremio streaming server on the network or debrid streams.
 - **`UI/`:** Native SwiftUI views. `App.swift` keeps a cover over the tabs at start until the page has said who may use them. Everything kept from kids (other apps, downloads, Sign In and Sign Out) also stays closed until then; only Downloads opens without the page, when the last viewer it was opened for wasn't a kid. Saved pictures are cleared when the viewer changes or signs out.
 
@@ -42,6 +42,10 @@ keeps, goes in its own `Engine/Stremio+….swift`; its `…Lane` class there is 
 Each part's screen tests are in its own `Tests/UI/ScreenTests+….swift`. A row or button that opens another part's screen
 is added by the part whose list it's in: the rows for Customise Lumi and the app icon come with Settings.
 
+What Vera tells of itself (a new version, What's new) is a `NoticeSheet`: as tall as its words, with its buttons always in
+reach. A screen with nothing on it because its sources failed shows `ReachFailure`, Android's *Couldn't reach your addons*.
+Both are in `UI/Notices/`.
+
 A screen that isn't built yet already has its file and its `Route`, and says `ComingScreen`. Nothing in the app may open one
 until it's built.
 
@@ -73,7 +77,8 @@ If a kept one ever makes good tests fail, delete it (`gh cache list --key simula
 <name>`) and run that workflow again.
 
 The screens open on a made-up account: `Engine/Fixture.swift` answers in place of the hidden page from a file in
-`Tests/Fixtures`. It's only in a debug build for the simulator, and starting with one wipes the app's settings there.
+`Tests/Fixtures`. A fixture's `dx` can also hold a new version (`vera.release`, as GitHub tells of one) and notes to show
+(`vera.whatsNew`). It's only in a debug build for the simulator, and starting with one wipes the app's settings there.
 
 ## Releases
 
