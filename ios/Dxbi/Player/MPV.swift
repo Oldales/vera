@@ -185,7 +185,8 @@ final class MPV {
         mpv_request_log_messages(mpv, "no")
         let initStatus = mpv_initialize(mpv)
         if initStatus < 0 { return (false, "mpv_initialize: \(String(cString: mpv_error_string(initStatus)))") }
-        var args: [UnsafePointer<CChar>?] = ["loadfile", url].map { UnsafePointer(strdup($0)) } + [nil]
+        var args: [UnsafePointer<CChar>?] = ["loadfile", url].map { UnsafePointer(strdup($0)) }
+        args.append(nil)
         defer { for p in args where p != nil { free(UnsafeMutablePointer(mutating: p)) } }
         let cmdStatus = mpv_command(mpv, &args)
         if cmdStatus < 0 { return (false, "loadfile: \(String(cString: mpv_error_string(cmdStatus)))") }
