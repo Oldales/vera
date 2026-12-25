@@ -374,6 +374,7 @@ function lastStream(extra = {}) {
   api.cloud.local = (k) => caches.delete(k);
   api.cloud.dirty = new Set();
   api.cloud.tooBig = new Map();
+  api.cloud.waiting = new Map();
   return { last: api.veraLast, switchAccount: () => api.cloud.switchAccount(), data, caches, cleared, session: ctx.accountSession };
 }
 

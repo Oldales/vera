@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS entries (
   s INTEGER NOT NULL,
   PRIMARY KEY (account, k)
 );
-CREATE INDEX IF NOT EXISTS entries_since ON entries (account, s);
+DROP INDEX IF EXISTS entries_since;
 
 -- VERA:BEGIN vera/sync/quota.sql
 -- Apply before deploying the hardened Worker. Triggers enforce byte and row limits inside

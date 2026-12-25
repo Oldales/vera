@@ -28,6 +28,48 @@
     keyPull: null,
     keyWrite: null,
     nextKeyPull: 0,
+    turn: 0, // moves on with everything asked of /share: a sync answer from before it says nothing any more
+
+    // What the last sync answer said of this account: "0": nothing is shared with it nor by it, "1": something is, and
+    // null: not known, or something was shared or taken here since. Proved in SyncPaceSpec.lean (touched_asks).
+    TOLD: "vera.shareTold:",
+    // Only what the service in use said counts, and only while it is one that says it (api 3).
+    told(id = (cloudSync.auth() || {}).id || "") {
+      const service = cloudSync.service?.() || {};
+      if (!(service.api >= 3)) return null;
+      try {
+        const [value, at] = (localStorage.getItem(this.TOLD + id) || "").split(" ");
+        return value && at === service.at ? value : null;
+      } catch (_) { return null; }
+    },
+    tell(value, id = (cloudSync.auth() || {}).id || "") {
+      try {
+        if (value === null) localStorage.removeItem(this.TOLD + id);
+        else localStorage.setItem(this.TOLD + id, `${value} ${cloudSync.activeEndpoint()}`);
+      } catch (_) { /* storage may be blocked: asked as before */ }
+    },
+    // The sync answer's `share`: { owner: this account offers a setup, from: the setups shared with it }, with their API
+    // keys as "pull" answers them. A sync asks for it only with no pull on its way, and a pull since moves the turn on: an
+    // older answer never brings back a key taken off (SyncPaceSpec.lean, saved_in_order).
+    heard(share, turn) {
+      if (turn !== this.turn || !Array.isArray(share.from)) return;
+      const none = !share.owner && !share.from.length;
+      this.tell(none ? (settings.veraBorrowedKey ? null : "0") : "1"); // (none, with a key still here: said once it is gone)
+      if (sharedSettings.loaded === false || (!share.from.length && !settings.veraBorrowedKey)) return;
+      let session;
+      try { session = this.session({ background: true }); } catch (_) { return; } // (signed out meanwhile)
+      // (a pull asked for while it saves goes after it)
+      const saving = this.saveKeys(share.from, session);
+      this.keyPull = saving;
+      const clear = () => { if (this.keyPull === saving) this.keyPull = null; };
+      saving.then(clear, clear);
+      saving.then(() => { if (none && turn === this.turn) this.tell("0", session.id); }, (e) => log("shared API keys not saved", e.message));
+    },
+    // The sync's answer came without it
+    unheard() {
+      this.tell(null);
+      this.syncKeys();
+    },
 
     // Clear cached Share state tied to the prior sync server when the sync endpoint changes.
     resetForEndpoint() {
@@ -39,6 +81,8 @@
       this.choosing = null;
       this.keyPull = null;
       this.nextKeyPull = 0;
+      this.turn++;
+      this.tell(null);
       try { localStorage.removeItem(this.sentKey()); } catch (_) { /* ignore */ }
     },
 
@@ -74,6 +118,8 @@
       }
     },
     async ask(op, body = {}, session = this.session()) {
+      this.turn++;
+      if (op !== "pull" && op !== "links" && this.told(session.id) === "0") this.tell(null, session.id);
       // The lock can always be released with the credentials that acquired it, and its answer read after a switch.
       // (workerTransport checks the account before and after; this.check throws Share's own accountChanged)
       const r = await (session.transport || workerTransport).post("/share", {
@@ -643,6 +689,8 @@
         catch (_) { return this.syncing.promise.then(() => this.sync()); }
         return this.syncing.promise;
       }
+      // (as Vera opens and every half hour after: most accounts share nothing, and the sync says when that changes)
+      if (this.told(session.id) === "0") return { changed: false };
       let changed = false;
       const promise = (async () => {
         let problem = null;

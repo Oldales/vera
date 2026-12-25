@@ -114,7 +114,7 @@ None of these are needed; each one only adds extras. On the phone they're all in
 <details>
 <summary>Cloud sync, self-hosting & privacy</summary>
 
-Vera can sync profiles, settings, moods, and watch stats between your devices. Read [PRIVACY.md](PRIVACY.md) for exactly what is stored and where.
+Vera can sync profiles, settings, moods, and watch stats between your devices. It asks the server only when there can be something new: about once a day on an only device, within seconds to minutes while several are in use. Read [PRIVACY.md](PRIVACY.md) for exactly what is stored and where.
 
 - **Local only:** *Settings → Privacy & sync* → turn off **Cloud sync**. Nothing goes to a Vera server.
 - **Your own server:** deploy the sync Worker to your Cloudflare account, then enter its URL under *Settings → Privacy & sync → Sync server*.

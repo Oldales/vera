@@ -169,15 +169,16 @@ describe("Settings follow the account (patch section 17)", { skip }, () => {
     const held = { fetch: async (req, env) => { const response = await service.fetch(req, env); await gate; return response; }, env: service.env };
     const pc = device("pc", {}, held, log);
     pc.sharedSettings.start(); await settle([pc], 2);
+    pc.cloudSync.others = () => "known"; // (an account's only device waits a minute: sync-pace.test.mjs)
     gate = new Promise(resolve => { release = resolve; });
     const inFlight = pc.cloudSync.run();
     await tick();
     await pc.choose("forYou", false);
     pc.cloudSync.changed("settings");
-    assert.equal(pc.delays().at(-1), 2000);
+    assert.ok(Math.abs(pc.delays().at(-1) - 2000) < 200);
     release(); await inFlight;
     assert.ok(pc.cloudSync.dirty.has("settings"));
-    assert.equal(pc.delays().at(-1), 2000);
+    assert.ok(Math.abs(pc.delays().at(-1) - 2000) < 200);
   }));
   test("native recovery setup completes on a slow successful connection before the actual bridge deadline", { timeout: 95000, skip: !nativeBridges().deadlines.length && "mobile patches not applied to this build" }, () => accounts(async (service, db, log) => {
     const clock = createScaledClock(20);
@@ -202,10 +203,15 @@ describe("Settings follow the account (patch section 17)", { skip }, () => {
   test("settings schedule quickly while frequent progress updates retain the slower debounce", () => accounts(async (service, db, log) => {
     const pc = device("pc", {}, service, log);
     pc.sharedSettings.start(); await settle([pc], 2);
-    pc.cloudSync.changed("settings"); assert.equal(pc.delays().at(-1), 2000);
-    pc.cloudSync.changed("progress:main"); assert.equal(pc.delays().at(-1), 2000);
+    // Counted down from the change, so a slow computer may be a few ms into it.
+    const waits = (ms, why) => { const got = pc.delays().at(-1); assert.ok(got <= ms && got > ms - 1000, `${why || "wait"}: ${got}, not ${ms}`); };
+    pc.cloudSync.changed("settings"); waits(60000, "an account's only device");
+    pc.cloudSync.dirty.clear();
+    pc.cloudSync.others = () => "known";
+    pc.cloudSync.changed("settings"); waits(2000);
+    pc.cloudSync.changed("progress:main"); waits(2000);
     await pc.sync();
-    pc.cloudSync.changed("progress:main"); assert.equal(pc.delays().at(-1), 20000);
+    pc.cloudSync.changed("progress:main"); waits(20000);
   }));
   test("server Retry-After controls retry without dropping unsent settings", () => accounts(async (service, db, log) => {
     const throttled = { env: service.env, fetch: async () => new Response('{"error":"limited"}', { status: 429, headers: { "Retry-After": "60" } }) };

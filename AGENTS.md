@@ -62,6 +62,9 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
 - Title page extras (`vera/reco/more-like.js`): the page gets the plain More Like This row at once, and the AI order only
   goes into the saved answer for the next open. Saved answers (`vera/reco/more-like/saved.js`) hold nothing about the
   viewer, so viewer rules run on every read. The phone also loads the videos on their own (`Stremio.veraVideos`).
+- Sync asks and sends by the pure rules in `vera/sync/pace.js` (`SyncPaceSpec.lean`): start an exchange with
+  `cloudSync.look(moment)` or `changed(key)`, never with a timer of your own calling `run()`. A key added to
+  `SYNC_PACK_KEYS` (`vera/sync/pack.js`, in the plugin and the Worker) needs the Worker deployed before the apps.
 - Settings shared by every platform live in `vera/core/settings-shared.js`; TV2 screens are assembled from
   `vera/tv2/manifest.mjs`.
 
@@ -131,7 +134,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleReloadSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `SyncPaceSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety

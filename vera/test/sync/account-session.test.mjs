@@ -355,7 +355,7 @@ test("plugin: every part registers its own reset once, in the phase it needs", (
   const made = plugin.indexOf("const accountSession = createAccountSession({ readAuth: () => cloudSync.auth() });");
   assert.ok(made > 0 && made < regs[0].at);
   assert.ok(block(plugin, "vera/sync/session.js").includes("export") === false, "ESM syntax stripped");
-  assert.ok(plugin.includes("const workerTransport = createWorkerTransport({ endpoint: () => cloudSync.activeEndpoint(), fetch: workerFetch, session: accountSession });"));
+  assert.ok(plugin.includes("endpoint: () => cloudSync.activeEndpoint(), fetch: workerFetch, session: accountSession,"));
 });
 
 test("plugin: switchAccount is the session's reset; the forYou signals and search shares keep their own resets", () => {
