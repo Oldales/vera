@@ -39,6 +39,10 @@ abstract class ScreenCase {
         // Android's own words that would cover the app: how to leave the full screen, and an app that's slow to answer
         device.executeShellCommand("settings put secure immersive_mode_confirmations confirmed")
         device.executeShellCommand("settings put global hide_error_dialogs 1")
+        // Its own movement of a window that opens: on a slow phone it can stop halfway, and the whole app stays a bit too low.
+        // (Vera's own animations follow another setting, which stays as it is)
+        device.executeShellCommand("settings put global window_animation_scale 0")
+        device.executeShellCommand("settings put global transition_animation_scale 0")
         device.executeShellCommand("settings put global sysui_demo_allowed 1")
         statusBar("notifications -e visible false", "battery -e level 100 -e plugged false")
     }

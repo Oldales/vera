@@ -416,7 +416,9 @@ class ScreenTests : ScreenCase() {
     fun nothingYet() {
         open("android-empty")
         waitFor("Welcome")
-        shot("home-loading")
+        // (at once: Home gives up after 15 s, and a slow phone may already be there)
+        keep("home-loading")
+        if (shows("Couldn't reach your addons", 0)) throw AssertionError("too slow for a picture of Home while it loads")
         waitFor("Couldn't reach your addons")
         shot("home-failed")
         tap("Library")
@@ -486,15 +488,10 @@ class ScreenTests : ScreenCase() {
         moment("player")
         controls()
         tap("Sideways")
-        waitFor("Upright")
+        // (by how the screen is, not by its button: the buttons hide themselves after 5 s)
+        if (!until { device.displayWidth > device.displayHeight }) throw AssertionError("the player never turned sideways")
         moment("player-sideways")
-        controls()
-        find("Lock the screen")?.click()
-        gone("Sideways")
-        gone("Upright")
-        SystemClock.sleep(2_500)
-        device.click(device.displayWidth / 2, device.displayHeight / 3)
-        waitFor("Unlock the screen")
+        lock()
         SystemClock.sleep(400)
         keep("player-locked")
     }
@@ -556,10 +553,24 @@ class ScreenTests : ScreenCase() {
     /** The player's buttons, which go away by themselves: a tap on the picture has them back */
     private fun controls() {
         repeat(10) {
-            if (shows("Lock the screen", 800)) return
+            if (shows("Lock the screen", 1_500)) return
             device.click(device.displayWidth / 2, device.displayHeight / 4)
         }
         waitFor("Lock the screen")
+    }
+
+    /** Locked, with the button that unlocks it. Again when the button was gone before the tap reached it */
+    private fun lock() {
+        repeat(5) {
+            controls()
+            runCatching { find("Lock the screen")?.click() }
+            SystemClock.sleep(2_500)
+            repeat(3) {
+                device.click(device.displayWidth / 2, device.displayHeight / 3)
+                if (shows("Unlock the screen", 1_500)) return
+            }
+        }
+        waitFor("Unlock the screen")
     }
 
     /** With the player's buttons, once they've come in: they're gone again before [shot] is sure nothing moves */
