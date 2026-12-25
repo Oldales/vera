@@ -65,8 +65,11 @@ test("the iPhone and iPad look once a day too, and offer it on a sheet that open
 test("the iPhone's offer waits until nothing else is on screen, and the day's look counts only once it's offered", () => {
     const check = sliceBetween(iosUpdates, "static func check(", "static func ask(");
     assert.match(check, /if wanted \{ await untilClear\(\) \}\n\s*defaults\.set\(Date\(\)\.timeIntervalSince1970, forKey: "vera\.lastCheck"\)/);
-    assert.match(iosUpdates, /if desk\.clear, let front = PlayerHost\.front\(\), front\.presentingViewController == nil \{ return \}/);
+    assert.match(iosUpdates, /while !\(desk\.clear && bare\) \{/);
+    assert.match(iosUpdates, /static var bare: Bool \{ PlayerHost\.front\(\)\.map \{ \$0\.presentingViewController == nil \} \?\? false \}/);
     const news = readFileSync(join(iosRoot, "ios/Dxbi/UI/Notices/WhatsNewView.swift"), "utf8").replace(/\r\n/g, "\n");
+    // (What's new waits for an open sheet too, and stays queued until then)
+    assert.match(news, /while !Task\.isCancelled, !Updates\.bare \{[^\n]*\n\s*guard !Task\.isCancelled else \{ return \}\n\s*news = waiting/);
     assert.match(news, /news == nil && \(welcome \|\| \(quiet && waiting == nil\)\), initial: true\) \{ _, clear in Updates\.desk\.clear = clear \}/);
 });
 

@@ -163,8 +163,13 @@ private struct PartyRoom: View {
     var state: JSON
     /** The longest message */
     private static let longest = 300
+    /** Looking for a stream takes a while; the page doesn't say when it found none */
+    private static let patience: TimeInterval = 20
     @State private var words = ""
     @State private var chatHeight: CGFloat = 0
+    /** Join (or Resume) was pressed, and what the party watches isn't open yet */
+    @State private var opening = false
+    @State private var notOpened = false
     @FocusState private var typing: Bool
     /** The chat's own room on the sheet: past it, it scrolls */
     @ScaledMetric(relativeTo: .body) private var chatRoom: CGFloat = 180
@@ -270,6 +275,31 @@ private struct PartyRoom: View {
 
     /** What's on, and the way (back) into it when it isn't open here */
     private func watching(_ media: JSON) -> some View {
+        VStack(alignment: .leading, spacing: VeraSpace.sm) {
+            card(media)
+            if notOpened, !media.bool("here") {
+                Text(Self.notOpenedWords).veraFont(.small).foregroundStyle(Dx.danger)
+            }
+        }
+        .task(id: opening) { if opening { await untilOpen() } }
+        .onChange(of: media.string("title")) { _, _ in notOpened = false }
+        .onChange(of: media.bool("here")) { _, _ in notOpened = false }
+    }
+
+    private static let notOpenedWords = "It didn't open here. Try again, or pick a stream on its title page."
+
+    private var opened: Bool { stremio.playback != nil || stremio.partyLane.state?.object("media")?.bool("here") == true }
+
+    private func untilOpen() async {
+        let end = Date(timeIntervalSinceNow: Self.patience)
+        while !opened, Date() < end, !Task.isCancelled { try? await Task.sleep(for: .seconds(0.5)) }
+        guard !Task.isCancelled else { return }
+        opening = false
+        notOpened = !opened
+        if notOpened { UIAccessibility.post(notification: .announcement, argument: Self.notOpenedWords) }
+    }
+
+    private func card(_ media: JSON) -> some View {
         let row = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.md)) : AnyLayout(HStackLayout(spacing: VeraSpace.md))
         return row {
             VStack(alignment: .leading, spacing: VeraSpace.hair) {
@@ -280,7 +310,12 @@ private struct PartyRoom: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
             if !media.bool("here") {
-                VeraButton(label: host ? "Resume" : "Join", kind: .primary, wide: textSize.isAccessibilitySize) { stremio.rejoinParty() }
+                VeraButton(label: opening ? "Opening…" : host ? "Resume" : "Join", kind: .primary, wide: textSize.isAccessibilitySize) {
+                    notOpened = false
+                    opening = true
+                    stremio.rejoinParty()
+                }
+                .disabled(opening)
             }
         }
         .padding(VeraSpace.md)

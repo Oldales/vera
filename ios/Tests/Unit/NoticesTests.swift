@@ -75,6 +75,18 @@ final class NoticesTests: XCTestCase {
         XCTAssertEqual(try go(.leaving, ["active": true]), "didn't work")
         lane.heard(["active": false], asked: lane.turn)
         XCTAssertNil(lane.problem)
+        // (and with the sheet closed meanwhile, and the page not saying at first)
+        let ways: [(PartyLane.Going, Bool)] = [(.leaving, false), (.starting, true), (.joining, true)]
+        for (way, now) in ways {
+            let turn = try XCTUnwrap(lane.begin(way))
+            lane.sheetClosed()
+            lane.finish(nil, why: nil, words: "didn't work", asked: try XCTUnwrap(lane.done(turn)))
+            XCTAssertEqual(lane.problem, "didn't work")
+            lane.heard(["active": !now], asked: lane.turn)
+            XCTAssertEqual(lane.problem, "didn't work")
+            lane.heard(["active": now], asked: lane.turn)
+            XCTAssertNil(lane.problem)
+        }
     }
 
     /** Another viewer: how the one before's party went is nothing to them */

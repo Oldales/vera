@@ -63,6 +63,8 @@ struct WhatsNewSheet: ViewModifier {
             .task(id: quiet && waiting != nil) {
                 guard quiet, waiting != nil else { return }
                 try? await Task.sleep(for: .seconds(1))
+                // (someone was quicker, and opened a sheet: after that one)
+                while !Task.isCancelled, !Updates.bare { try? await Task.sleep(for: .seconds(0.5)) }
                 guard !Task.isCancelled else { return }
                 news = waiting
                 waiting = nil

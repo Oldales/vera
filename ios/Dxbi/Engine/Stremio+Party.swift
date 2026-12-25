@@ -17,6 +17,8 @@ final class PartyLane: LaneState {
     private(set) var going: Going?
     /** Why the last of those didn't work */
     private(set) var problem: String?
+    /** What that was to come to (in a party, or out of one): once the page tells of it, it did work */
+    @ObservationIgnored private var wanted: Bool?
     /** Goes up when who is in the party may have changed: what was asked before that is out of date */
     @ObservationIgnored private(set) var turn = 0
 
@@ -25,8 +27,8 @@ final class PartyLane: LaneState {
         guard asked == turn else { return }
         misses = now == nil ? misses + 1 : 0
         guard let now else { return }
-        // (in or out after all: "Couldn't leave" is nothing to say in the lobby)
-        if let state, state.bool("active") != now.bool("active") { problem = nil }
+        // (it worked after all: "Couldn't leave" is nothing to say in the lobby)
+        if now.bool("active") == wanted { problem = nil }
         state = now
     }
 
@@ -35,6 +37,7 @@ final class PartyLane: LaneState {
         guard going == nil else { return nil }
         going = way
         problem = nil
+        wanted = nil
         turn += 1
         return turn
     }
@@ -51,7 +54,8 @@ final class PartyLane: LaneState {
         guard asked == turn, let way = going else { return }
         heard(now, asked: asked)
         let active = now?.bool("active")
-        problem = active == (way != .leaving) ? nil : why ?? words
+        wanted = way != .leaving
+        problem = active == wanted ? nil : why ?? words
         going = nil
     }
 

@@ -18,7 +18,7 @@ struct NoticeSheet<Meta: View, Content: View, Actions: View>: View {
     @State private var room: CGFloat = 0
 
     /** At the largest text a small phone has no room left between the headline and the buttons: the headline scrolls too */
-    private var tight: Bool { room > 0 && room - head - foot < 120 && words > 120 }
+    private var tight: Bool { room > 0 && room - head - foot < 200 && words > 120 }
     /** Nor over the buttons: all of it scrolls */
     private var cramped: Bool { tight && room - foot < 200 }
 

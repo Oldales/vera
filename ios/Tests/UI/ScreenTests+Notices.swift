@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /** Watch party, the update sheet, What's new and Report a problem */
@@ -89,6 +90,15 @@ extension ScreenTests {
             waitFor("The newest message")
             shot("party-guest")
         }
+        // (the made-up page finds no stream. Once is enough: it takes as long as someone would wait. Not on the iPad,
+        // whose run is the longest)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        try openParty("party-guest", "Reconnecting", text: .normal)
+        app.buttons["Join"].firstMatch.tap()
+        waitFor("Opening…")
+        waitFor("It didn't open here")
+        XCTAssertTrue(app.buttons["Join"].isEnabled)
+        shot("party-not-opened")
     }
 
     func testPartyWaiting() throws {

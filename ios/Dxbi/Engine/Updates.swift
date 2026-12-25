@@ -103,11 +103,11 @@ enum Updates {
 
     /** Not over Who's watching, What's new, a video or an open sheet: it waits for the app's own screens */
     private static func untilClear() async {
-        while true {
-            if desk.clear, let front = PlayerHost.front(), front.presentingViewController == nil { return }
-            try? await Task.sleep(for: .seconds(0.5))
-        }
+        while !(desk.clear && bare) { try? await Task.sleep(for: .seconds(0.5)) }
     }
+
+    /** The app's own screens are in front, with nothing over them, coming or going: a sheet asked for now does open */
+    static var bare: Bool { PlayerHost.front().map { $0.presentingViewController == nil } ?? false }
 
     static func skip(_ release: Release) {
         defaults.set(release.version, forKey: "update.skipped")
