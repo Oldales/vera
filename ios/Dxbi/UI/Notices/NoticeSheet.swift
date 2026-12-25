@@ -2,8 +2,7 @@ import SwiftUI
 
 /**
  * What Vera tells of itself (a new version, what's new in this one), as tall as what it says: Lumi and a headline, a
- * line, what there is to read, then the buttons. Only the reading scrolls, so the buttons stay in reach with long notes
- * and the largest text.
+ * line, what there is to read, then the buttons. Those stay in reach with long notes and the largest text.
  */
 struct NoticeSheet<Meta: View, Content: View, Actions: View>: View {
     var symbol: String
@@ -18,18 +17,23 @@ struct NoticeSheet<Meta: View, Content: View, Actions: View>: View {
     @State private var foot: CGFloat = 80
     @State private var room: CGFloat = 0
 
-    /** At the largest text a small phone has no room left between the headline and the buttons: then all of it scrolls */
+    /** At the largest text a small phone has no room left between the headline and the buttons: the headline scrolls too */
     private var tight: Bool { room > 0 && room - head - foot < 120 && words > 120 }
+    /** Nor over the buttons: all of it scrolls */
+    private var cramped: Bool { tight && room - foot < 200 }
 
     var body: some View {
         Group {
             if tight {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        header
-                        reading
-                        footer
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            header
+                            reading
+                            if cramped { footer }
+                        }
                     }
+                    if !cramped { footer }
                 }
             } else {
                 VStack(spacing: 0) {

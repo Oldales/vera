@@ -67,7 +67,7 @@ test("the iPhone's offer waits until nothing else is on screen, and the day's lo
     assert.match(check, /if wanted \{ await untilClear\(\) \}\n\s*defaults\.set\(Date\(\)\.timeIntervalSince1970, forKey: "vera\.lastCheck"\)/);
     assert.match(iosUpdates, /if desk\.clear, let front = PlayerHost\.front\(\), front\.presentingViewController == nil \{ return \}/);
     const news = readFileSync(join(iosRoot, "ios/Dxbi/UI/Notices/WhatsNewView.swift"), "utf8").replace(/\r\n/g, "\n");
-    assert.match(news, /\(quiet \|\| welcome\) && waiting == nil && news == nil, initial: true\) \{ _, clear in Updates\.desk\.clear = clear \}/);
+    assert.match(news, /news == nil && \(welcome \|\| \(quiet && waiting == nil\)\), initial: true\) \{ _, clear in Updates\.desk\.clear = clear \}/);
 });
 
 test("Check for updates says the same on the iPhone as on Android", () => {

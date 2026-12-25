@@ -1,5 +1,5 @@
 {
-  "from": "home.json",
+  "from": "update.json",
   "dx": {
     "vera.whatsNew": {
       "version": "2.39.0",

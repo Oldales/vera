@@ -36,6 +36,57 @@ final class NoticesTests: XCTestCase {
         XCTAssertNil(Updates.stillNewer(nil, current: "2.38.631", skipped: nil))
     }
 
+    /** Closed and opened again while a party starts, the sheet can't start a second */
+    func testOnePartyAtATime() throws {
+        let lane = PartyLane()
+        let inside: JSON = ["active": true], outside: JSON = ["active": false]
+        lane.heard(outside, asked: lane.turn)
+        let poll = lane.turn
+        let start = try XCTUnwrap(lane.begin(.starting))
+        lane.sheetClosed()
+        XCTAssertEqual(lane.going, .starting)
+        XCTAssertNil(lane.begin(.joining))
+        let after = try XCTUnwrap(lane.done(start))
+        lane.finish(inside, why: nil, words: "didn't start", asked: after)
+        XCTAssertNil(lane.going)
+        XCTAssertNil(lane.problem)
+        // (asked before it started, answered after)
+        lane.heard(outside, asked: poll)
+        XCTAssertEqual(lane.state?.bool("active"), true)
+    }
+
+    /** How it went is what the party is now, and a page that says nothing isn't a yes */
+    func testPartyProblems() throws {
+        let lane = PartyLane()
+        func go(_ way: PartyLane.Going, _ now: JSON?, why: String? = nil) throws -> String? {
+            let turn = try XCTUnwrap(lane.begin(way))
+            lane.finish(now, why: why, words: "didn't work", asked: try XCTUnwrap(lane.done(turn)))
+            return lane.problem
+        }
+        XCTAssertEqual(try go(.joining, ["active": false]), "didn't work")
+        XCTAssertEqual(try go(.joining, ["active": false], why: "No party has that code"), "No party has that code")
+        XCTAssertNil(try go(.joining, ["active": true], why: "Took too long"))
+        XCTAssertEqual(try go(.leaving, ["active": true]), "didn't work")
+        XCTAssertEqual(try go(.leaving, nil), "didn't work")
+        XCTAssertEqual(lane.state?.bool("active"), true)
+        XCTAssertNil(try go(.leaving, ["active": false]))
+        // (it left after all)
+        _ = try go(.joining, ["active": true])
+        XCTAssertEqual(try go(.leaving, ["active": true]), "didn't work")
+        lane.heard(["active": false], asked: lane.turn)
+        XCTAssertNil(lane.problem)
+    }
+
+    /** Another viewer: how the one before's party went is nothing to them */
+    func testPartyOfTheViewerBefore() throws {
+        let lane = PartyLane()
+        let start = try XCTUnwrap(lane.begin(.starting))
+        lane.forget()
+        XCTAssertNil(lane.going)
+        XCTAssertNil(lane.done(start))
+        XCTAssertNil(lane.state)
+    }
+
     /** No screen shows it yet (Home, Search and the title page will): its picture is taken here */
     func testReachFailurePicture() throws {
         guard let folder = ProcessInfo.processInfo.environment["VERA_SHOTS"] else { return }

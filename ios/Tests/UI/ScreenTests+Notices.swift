@@ -70,6 +70,10 @@ extension ScreenTests {
                 press("Copy the party code")
                 waitFor("Code copied")
                 XCTAssertFalse(app.buttons["Resume"].exists)
+                // (the made-up page never lets go of it)
+                press("Leave party")
+                waitFor("Couldn't leave the party")
+                XCTAssertTrue(app.buttons["Leave party"].isEnabled)
             }
         }
     }
@@ -105,6 +109,7 @@ extension ScreenTests {
             waitFor("A new look")
             XCTAssertFalse(element("Not for this device").exists)
             shot("update")
+            XCTAssertTrue(app.buttons["Open the release page"].isHittable)
             press("Not now")
             waitFor("Continue Watching")
             XCTAssertTrue(app.buttons["Open the release page"].waitForNonExistence(timeout: 5))
@@ -120,13 +125,25 @@ extension ScreenTests {
         XCTAssertTrue(app.buttons["Open the release page"].waitForNonExistence(timeout: 5))
     }
 
+    /** Nobody signed in, and notes still to be shown: they don't hold back the release that may be what's needed to get in */
+    func testUpdateOnTheWelcomeScreen() throws {
+        try open("update-signed-out")
+        waitFor("Vera 2.39.0 is ready")
+        XCTAssertFalse(app.buttons["Got it"].exists)
+        press("Not now")
+        waitFor("Continue Without an Account")
+    }
+
+    /** With a new release there too: that one comes after */
     func testWhatsNew() throws {
         for size in sizes {
             try open("whats-new", text: size)
             waitFor("What's new in Vera 2.39.0")
             shot("whats-new")
+            XCTAssertFalse(app.buttons["Open the release page"].exists)
             press("Got it")
-            XCTAssertTrue(app.buttons["Got it"].waitForNonExistence(timeout: 5))
+            waitFor("Vera 2.39.0 is ready")
+            XCTAssertFalse(app.buttons["Got it"].exists)
         }
     }
 
@@ -134,17 +151,24 @@ extension ScreenTests {
         for size in sizes {
             try openReport("report", text: size)
             shot("report")
+            let note = element("what were you doing")
+            if size == .normal {
+                note.tap()
+                note.typeText("It stopped halfway")
+            }
             app.buttons["Preview"].firstMatch.tap()
             waitFor("Also sent")
             shot("report-preview")
             app.buttons["Edit note"].firstMatch.tap()
             waitFor("Don't include passwords")
+            if size == .normal { XCTAssertEqual(note.value as? String, "It stopped halfway") }
             shot("report-typing")
             press("Preview")
             waitFor("Also sent")
             app.buttons["Send report"].firstMatch.tap()
             // (the code alone is in the preview too)
             waitFor("Your report code is FX42QT")
+            XCTAssertTrue(app.buttons["Done"].isHittable)
             shot("report-sent")
         }
     }

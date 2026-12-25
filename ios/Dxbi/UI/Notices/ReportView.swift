@@ -34,6 +34,8 @@ struct ReportView: View {
         .screenBackground()
         .navigationTitle(step == .preview ? "Preview report" : "Report a problem")
         .navigationBarTitleDisplayMode(.inline)
+        // (gone back while it's sent, nobody would see its code, or that it failed)
+        .navigationBarBackButtonHidden(busy && preview != nil)
     }
 
     private var report: some View {
@@ -53,15 +55,18 @@ struct ReportView: View {
         .scrollDismissesKeyboard(.interactively)
         // (what is sent can be long: the buttons stay in reach, and why it failed is beside them)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !crowded {
-                buttons
-                    .frame(maxWidth: 640)
-                    .padding(.horizontal, VeraSpace.gutter)
-                    .padding(.vertical, VeraSpace.md)
-                    .frame(maxWidth: .infinity)
-                    .background(Dx.ground)
-            }
+            if !crowded { foot(buttons) }
         }
+    }
+
+    /** Buttons that stay at the foot, over what scrolls */
+    private func foot(_ buttons: some View) -> some View {
+        buttons
+            .frame(maxWidth: 640)
+            .padding(.horizontal, VeraSpace.gutter)
+            .padding(.vertical, VeraSpace.md)
+            .frame(maxWidth: .infinity)
+            .background(Dx.ground)
     }
 
     private var buttons: some View {
@@ -117,14 +122,23 @@ struct ReportView: View {
     }
 
     private func sent(_ code: String) -> some View {
-        ScrollView {
+        // (large text would push the buttons under the tab bar)
+        let pinned = textSize.isAccessibilitySize
+        return ScrollView {
             EmptyState(symbol: "checkmark", title: "Report sent", text: "Thanks! Your report code is \(code). Sent to your configured sync server with the details of what happened.") {
-                VeraButton(label: "Copy the code", icon: "doc.on.doc", wide: true) {
-                    UIPasteboard.general.string = code
-                    stremio.show("Code copied")
-                }
-                VeraButton(label: "Done", kind: .primary, wide: true) { dismiss() }
+                if !pinned { sentButtons(code) }
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if pinned { foot(sentButtons(code)) } }
+    }
+
+    private func sentButtons(_ code: String) -> some View {
+        VStack(spacing: VeraSpace.sm) {
+            VeraButton(label: "Copy the code", icon: "doc.on.doc", wide: true) {
+                UIPasteboard.general.string = code
+                stremio.show("Code copied")
+            }
+            VeraButton(label: "Done", kind: .primary, wide: true) { dismiss() }
         }
     }
 

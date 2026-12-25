@@ -39,7 +39,8 @@ extension WhatsNew {
 
 /**
  * Shows the notes once `quiet` has held for a moment: one screen can close just before the next opens. It also tells
- * Updates when a new release may be offered: never over something else, and after these notes
+ * Updates when a new release may be offered: never over something else, and after these notes. (Not on the welcome screen:
+ * the notes only come once someone is in, and who can't get in needs the release)
  */
 struct WhatsNewSheet: ViewModifier {
     var quiet: Bool
@@ -53,7 +54,7 @@ struct WhatsNewSheet: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: (quiet || welcome) && waiting == nil && news == nil, initial: true) { _, clear in Updates.desk.clear = clear }
+            .onChange(of: news == nil && (welcome || (quiet && waiting == nil)), initial: true) { _, clear in Updates.desk.clear = clear }
             .onAppear {
                 guard !asked else { return }
                 asked = true

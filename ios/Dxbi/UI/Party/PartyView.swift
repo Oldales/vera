@@ -6,10 +6,6 @@ import SwiftUI
  */
 struct PartyView: View {
     @Environment(Stremio.self) private var stremio
-    /** The party as the page tells of it (`phone.party.state`); nil until it has */
-    @State private var state: JSON?
-    /** Times in a row the page didn't say */
-    @State private var misses = 0
     @State private var asked = 0
     @State private var tall: CGFloat = 420
 
@@ -19,13 +15,13 @@ struct PartyView: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     Group {
-                        if let state {
-                            if state.bool("active") { PartyRoom(state: state, refresh: refresh) } else {
-                                PartyLobby(state: state, refresh: refresh) { scroll.scrollTo(PartyLobby.problemPlace) }
+                        if let state = stremio.partyLane.state {
+                            if state.bool("active") { PartyRoom(state: state) } else {
+                                PartyLobby(state: state) { scroll.scrollTo(PartyLobby.problemPlace) }
                             }
-                        } else if misses > 1 {
+                        } else if stremio.partyLane.misses > 1 {
                             ReachFailure(title: "Watch party didn't load", text: "Check your connection and try again.") {
-                                misses = 0
+                                stremio.partyLane.again()
                                 asked += 1
                             }
                         } else {
@@ -42,53 +38,38 @@ struct PartyView: View {
             .task(id: asked) {
                 // kept current while it's open: people join, the host plays, chat arrives
                 while !Task.isCancelled {
-                    _ = await refresh()
+                    await stremio.refreshParty()
                     try? await Task.sleep(for: .seconds(1.5))
                 }
             }
         }
-    }
-
-    private func refresh() async -> JSON? {
-        let now = await stremio.party()
-        if let now {
-            state = now
-            misses = 0
-        } else if !Task.isCancelled {
-            misses += 1
-        }
-        return now
+        .onDisappear { stremio.partyLane.sheetClosed() }
     }
 }
 
 // MARK: - Before a party
 
 private struct PartyLobby: View {
-    enum Going { case starting, joining, rejoining }
     private enum Field { case name, code }
     static let problemPlace = "party-problem"
 
     @Environment(Stremio.self) private var stremio
     @Environment(\.dynamicTypeSize) private var textSize
     var state: JSON
-    /** Asks the page again; what it says now */
-    var refresh: () async -> JSON?
     /** Scrolls to the problem: with large text it's below the sheet's edge */
     var showProblem: () -> Void
     @FocusState private var typing: Field?
     @State private var name: String
     @State private var code = ""
-    @State private var going: Going?
-    @State private var problem: String?
 
-    init(state: JSON, refresh: @escaping () async -> JSON?, showProblem: @escaping () -> Void) {
+    init(state: JSON, showProblem: @escaping () -> Void) {
         self.state = state
-        self.refresh = refresh
         self.showProblem = showProblem
         // (the name they had last time)
         _name = State(initialValue: state.string("name"))
     }
 
+    private var going: PartyLane.Going? { stremio.partyLane.going }
     private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var cleanCode: String { code.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var named: Bool { !cleanName.isEmpty }
@@ -110,7 +91,7 @@ private struct PartyLobby: View {
                     .onChange(of: name) { _, now in if now.count > 24 { name = String(now.prefix(24)) } }
             }
             VeraButton(label: going == .starting ? "Starting…" : "Start a party", kind: .primary, wide: true) {
-                go(.starting) { await stremio.startParty(name: cleanName) }
+                go { await stremio.startParty(name: cleanName) }
             }
             .disabled(!named)
             Text("or join one").veraFont(.meta).foregroundStyle(Dx.muted).frame(maxWidth: .infinity)
@@ -131,13 +112,13 @@ private struct PartyLobby: View {
             if let last = state.text("lastCode") {
                 // (at the largest text sizes all of it on one line would be small print)
                 VeraButton(label: going == .rejoining ? "Joining…" : textSize.isAccessibilitySize ? "Rejoin \(last)" : "Rejoin last party · \(last)", wide: true) {
-                    go(.rejoining) { await stremio.joinParty(code: last, name: cleanName) }
+                    go { await stremio.joinParty(code: last, name: cleanName, again: true) }
                 }
                 .accessibilityLabel(going == .rejoining ? Text("Joining…") : Text("Rejoin last party, \(Text(last).speechSpellsOutCharacters())"))
                 .disabled(!named)
             }
             if !named { Text("Pick a name first, so friends know who joined.").veraFont(.small).foregroundStyle(Dx.secondary) }
-            if let problem { Text(problem).veraFont(.small).foregroundStyle(Dx.danger).id(Self.problemPlace) }
+            if let problem = stremio.partyLane.problem { Text(problem).veraFont(.small).foregroundStyle(Dx.danger).id(Self.problemPlace) }
             HStack(alignment: .firstTextBaseline, spacing: VeraSpace.sm) {
                 Image(systemName: "lock").accessibilityHidden(true)
                 Text("End-to-end encrypted with the party code. Everyone streams from their own addons and debrid account: links and keys are never shared.")
@@ -153,22 +134,15 @@ private struct PartyLobby: View {
 
     private func join() {
         guard named, !cleanCode.isEmpty else { return }
-        go(.joining) { await stremio.joinParty(code: cleanCode, name: cleanName) }
+        go { await stremio.joinParty(code: cleanCode, name: cleanName) }
     }
 
     /** A problem is said here, with the keyboard gone: it would be over it */
-    private func go(_ way: Going, _ work: @escaping () async -> String?) {
-        guard going == nil else { return }
-        going = way
-        problem = nil
+    private func go(_ work: @escaping () async -> Void) {
         typing = nil
         Task {
-            var why = await work()
-            let now = await refresh()
-            if why == nil, now?.bool("active") != true { why = way == .starting ? "The party didn't start. Try again." : "Couldn't join the party. Try again." }
-            problem = why
-            going = nil
-            if let why {
+            await work()
+            if let why = stremio.partyLane.problem {
                 UIAccessibility.post(notification: .announcement, argument: why)
                 // (once it's drawn, and the sheet has grown with it)
                 try? await Task.sleep(for: .seconds(VeraMotion.ui))
@@ -184,10 +158,7 @@ private struct PartyRoom: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dynamicTypeSize) private var textSize
     var state: JSON
-    /** Asks the page again; what it says now */
-    var refresh: () async -> JSON?
     @State private var words = ""
-    @State private var leaving = false
     @State private var chatHeight: CGFloat = 0
     @FocusState private var typing: Bool
     /** The chat's own room on the sheet: past it, it scrolls */
@@ -198,15 +169,20 @@ private struct PartyRoom: View {
     private var members: [JSON] { state.objects("members") }
     private var chat: [JSON] { state.objects("chat") }
 
+    private var leaving: Bool { stremio.partyLane.going == .leaving }
+    /** The page has stopped telling of it: what's here is from a while ago */
+    private var stale: Bool { stremio.partyLane.misses > 2 }
+    private var connected: Bool { state.bool("connected") && !state.bool("connecting") && !stale }
+
     private var status: String {
-        if state.bool("connecting") { return "Connecting…" }
-        return state.bool("connected") ? "Connected · \(members.count) watching" : "Reconnecting…"
+        if connected { return "Connected · \(members.count) watching" }
+        return state.bool("connecting") && !stale ? "Connecting…" : "Reconnecting…"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: VeraSpace.xl) {
             VStack(alignment: .leading, spacing: VeraSpace.sm) {
-                Text(status).veraFont(.label).foregroundStyle(state.bool("connected") && !state.bool("connecting") ? Dx.ok : Dx.muted)
+                Text(status).veraFont(.label).foregroundStyle(connected ? Dx.ok : Dx.muted)
                 SectionTitle("Party code · send it to friends").accessibilityHidden(true)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: VeraSpace.sm) {
@@ -247,15 +223,16 @@ private struct PartyRoom: View {
                         .opacity(clean.isEmpty ? 0.45 : 1)
                 }
             }
-            VeraButton(label: "Leave party", wide: true) {
-                leaving = true
-                Task {
-                    await stremio.leaveParty()
-                    _ = await refresh()
-                    leaving = false
+            VStack(alignment: .leading, spacing: VeraSpace.md) {
+                if let problem = stremio.partyLane.problem { Text(problem).veraFont(.small).foregroundStyle(Dx.danger) }
+                VeraButton(label: leaving ? "Leaving…" : "Leave party", wide: true) {
+                    Task {
+                        await stremio.leaveParty()
+                        if let why = stremio.partyLane.problem { UIAccessibility.post(notification: .announcement, argument: why) }
+                    }
                 }
+                .disabled(leaving)
             }
-            .disabled(leaving)
         }
         .padding(.horizontal, VeraSpace.gutter)
         .padding(.top, VeraSpace.md)
@@ -343,7 +320,7 @@ private struct PartyRoom: View {
         words = ""
         Task {
             await stremio.sayInParty(text)
-            _ = await refresh()
+            await stremio.refreshParty()
         }
     }
 }

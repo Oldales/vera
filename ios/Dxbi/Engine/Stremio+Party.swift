@@ -1,28 +1,113 @@
 import Foundation
 import Observation
 
-/** The small screens' own state (LaneState, Stremio.swift) */
+/**
+ * The watch party, as the page last told of it, and what is being done about being in one. It is kept here, not in the
+ * sheet: closed and opened again while a party starts, the sheet still waits for that one and can't start a second.
+ */
 @MainActor
 @Observable
 final class PartyLane: LaneState {
-    func forget() {}
+    enum Going { case starting, joining, rejoining, leaving }
+
+    /** `phone.party.state`; nil until the page has said */
+    private(set) var state: JSON?
+    /** Times in a row the page didn't say */
+    private(set) var misses = 0
+    private(set) var going: Going?
+    /** Why the last of those didn't work */
+    private(set) var problem: String?
+    /** Goes up when who is in the party may have changed: what was asked before that is out of date */
+    @ObservationIgnored private(set) var turn = 0
+
+    /** What the page said, or that it didn't, when asked in turn [asked] */
+    func heard(_ now: JSON?, asked: Int) {
+        guard asked == turn else { return }
+        misses = now == nil ? misses + 1 : 0
+        guard let now else { return }
+        // (in or out after all: "Couldn't leave" is nothing to say in the lobby)
+        if let state, state.bool("active") != now.bool("active") { problem = nil }
+        state = now
+    }
+
+    /** One at a time; nil while another is going. Else its turn, for [done] */
+    func begin(_ way: Going) -> Int? {
+        guard going == nil else { return nil }
+        going = way
+        problem = nil
+        turn += 1
+        return turn
+    }
+
+    /** The page is done with it: the turn to ask in how it went, nil when it no longer matters (another viewer) */
+    func done(_ asked: Int) -> Int? {
+        guard asked == turn else { return nil }
+        turn += 1
+        return turn
+    }
+
+    /** How it went is what the party is now, whatever the page answered: [why] it didn't, or else [words] */
+    func finish(_ now: JSON?, why: String?, words: String, asked: Int) {
+        guard asked == turn, let way = going else { return }
+        heard(now, asked: asked)
+        let active = now?.bool("active")
+        problem = active == (way != .leaving) ? nil : why ?? words
+        going = nil
+    }
+
+    /** Try again */
+    func again() { misses = 0 }
+
+    /** The sheet closed: the next one asks anew. What is still going stays, and so does how it ends */
+    func sheetClosed() {
+        state = nil
+        misses = 0
+        if going == nil { problem = nil }
+    }
+
+    func forget() {
+        turn += 1
+        going = nil
+        sheetClosed()
+    }
 }
 
 /** Watch party (dx.bi's own: end-to-end encrypted, everyone streams from their own addons) and reports (lane 8) */
 extension Stremio {
-    func party() async -> JSON? { await dx("phone.party.state") as? JSON }
+    private func party() async -> JSON? { await dx("phone.party.state") as? JSON }
 
-    func startParty(name: String) async -> String? {
-        await attempt("dx", ["method": "phone.party.start", "args": [name]])
+    func refreshParty() async {
+        let asked = partyLane.turn
+        let now = await party()
+        if !Task.isCancelled { partyLane.heard(now, asked: asked) }
     }
 
-    func joinParty(code: String, name: String) async -> String? {
-        await attempt("dx", ["method": "phone.party.join", "args": [code, name]])
+    func startParty(name: String) async {
+        await changeParty(.starting, "The party didn't start. Try again.") { await self.attempt("dx", ["method": "phone.party.start", "args": [name]]) }
+    }
+
+    func joinParty(code: String, name: String, again: Bool = false) async {
+        await changeParty(again ? .rejoining : .joining, "Couldn't join the party. Try again.") {
+            await self.attempt("dx", ["method": "phone.party.join", "args": [code, name]])
+        }
+    }
+
+    func leaveParty() async {
+        await changeParty(.leaving, "Couldn't leave the party. Try again.") {
+            await self.dx("phone.party.leave")
+            return nil
+        }
+    }
+
+    private func changeParty(_ way: PartyLane.Going, _ words: String, _ work: () async -> String?) async {
+        guard let turn = partyLane.begin(way) else { return }
+        let why = await work()
+        guard let after = partyLane.done(turn) else { return }
+        partyLane.finish(await party(), why: why, words: words, asked: after)
     }
 
     /** Opens what the party is watching: the host goes on with it, a guest joins in */
     func rejoinParty() { Task { await dx("phone.party.rejoin") } }
-    func leaveParty() async { await dx("phone.party.leave") }
     func sayInParty(_ text: String) async { await dx("phone.party.say", text) }
 
     /**
