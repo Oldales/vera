@@ -32,6 +32,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   episode stays in it. Tick **Choose the stream myself** under them and a tap opens the stream list in that quality instead,
   with Vera's pick on top; each Play starts without the tick (`CastChooser.kt`, `castQualityPick` in `PickerSpec.lean`,
   `Chooser` in `CastSessionSpec.lean`).
+- **Signs look like signs (Android phone and tablet, TV):** Anime subtitles that translate text in the picture (a name on
+  a door, a chart) now show it in the size and colours the subtitle file gives it, on its spot, instead of as large as
+  the dialogue. What people say moves off a sign it would have covered. Your own subtitle size and colours still
+  apply to the dialogue. Signs that move (a scrolling chart, credits, a ticker) move with the picture, and words the
+  file hides no longer show. They stay on their place in the picture when paused, and also show right after a jump into
+  a scene full of them (`VeraSubtitleLayer.kt`, `VeraFrameClock.kt`, `SubtitleSignSpec.lean`, `SubtitleReadSpec.lean`).
+- **Easier to read over a bright picture (Android phone and tablet, TV):** The outline around subtitles is a little
+  thicker, and grows with the text. Its colour is still yours to choose (`VeraSubtitleEdge.kt`).
+- **Two people talking, with long lines (Android phone and tablet, TV):** When the lower line had wrapped and ended first,
+  the one above it dropped down. It now stays where it is (`VeraSubtitleStack.kt`).
 
 ## 2.38.631
 

@@ -111,7 +111,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `SyncPaceSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -137,7 +137,20 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **Subtitles on one spot:** Media3 draws each line on its own, over any other on its spot. `VeraSubtitleStack.kt` joins
   such lines into one block just before they're drawn (`PlayerActivity`'s `Renderers`, after `VeraSubtitleClean`), and
   remembers each line's row until it ends, for every format, in the file or from an addon (`SubtitleStackSpec.lean`).
-  Signs placed near each other can still overlap.
+- **Signs (ASS lines with `\pos` or `\move`):** Media3's parser drops a line's own size and colours, so
+  `VeraSubtitleSigns.kt` writes them in front of the sign's words before parsing (`parserFactory(signs = true)`, the
+  player only: the cast converter must stay without). `VeraSubtitleLayer.kt` takes them off again, draws signs in a view
+  of its own at the file's size and colours, and moves dialogue off them (`VeraSubtitlePlace.kt`,
+  `SubtitleSignSpec.lean`). Set the dialogue's size through `VeraSubtitleLayer.setTextSize`, never on the
+  `SubtitleView`: it has to be measured too. A `\move` sign is drawn where it is at that moment; dialogue keeps off its whole
+  way, so it moves once (`sweep` in the proof). A line in a video file learns its start time only at the renderer
+  (`TimedSigns` in `DelayedText.kt`). Hidden words (`\alpha&HFF&`) go, but in a sign they keep their room: files draw one
+  sign's halves as two lines. Not followed: rotation, fades, `\clip`, fonts and drawn shapes. Copies of a sign on one spot
+  become one (`VeraSubtitleSigns.layers`). Signs near each other can overlap. A moving sign goes by the frame on screen
+  (`VeraFrameClock.kt`), not the player's position, which is a few frames off when paused.
+- **Many subtitle lines at once:** Media3's renderer reads one line each time it draws, too few after a jump into a scene
+  with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most (`SubtitleReadSpec.lean`).
+- **The dialogue's outline** is a part of the text's size (`VeraSubtitleEdge.kt`); Media3's own is 2dp whatever the size.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.
