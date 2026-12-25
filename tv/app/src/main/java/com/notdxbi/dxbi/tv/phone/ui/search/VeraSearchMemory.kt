@@ -13,9 +13,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
-/** The grid's types: All (films and series together), Films, Series */
-internal val SEARCH_GRID_TYPES = listOf("all" to "All", "movie" to "Films", "series" to "Series")
-
 /** What Search's last config said, per viewer, so a cold launch paints the saved screen whole before the next one comes */
 internal const val SEARCH_LAUNCH = "vera.search.launch"
 
@@ -65,25 +62,6 @@ object VeraSearchMemory {
         SearchGridKept.clear()
         SearchTypedKept.clear()
     }
-}
-
-/** What's on in typed search's filters (in memory; a new search keeps only the sort and Hide watched) */
-internal data class TypedFilters(
-    val type: String = "all",
-    val sort: String = "best",
-    val decades: Set<Int> = emptySet(),
-    val genres: Map<String, Int> = emptyMap(),
-    val rating: Int = 0,
-    val hideWatched: Boolean = false,
-    // (Highest rated turned around: lowest first. The only typed order with another way round)
-    val reverse: Boolean = false,
-) {
-    val count: Int
-        get() =
-            // (the order isn't a choice here: it shows on the count line, as on the grid)
-            (if (decades.isNotEmpty()) 1 else 0) + genres.size + (if (rating > 0) 1 else 0) + (if (hideWatched) 1 else 0)
-
-    fun cleared() = copy(sort = "best", decades = emptySet(), genres = emptyMap(), rating = 0, hideWatched = false, reverse = false)
 }
 
 /**

@@ -114,12 +114,12 @@ class VeraLibraryGroupsTest {
     }
 
     @Test fun categoriesRoundTripThroughJson() {
-        val back = VeraLibraryCategories.parse(VeraLibraryCategories.toJson(listOf(sci, kids)))
+        val back = libraryCategoriesFrom(libraryCategoriesJson(listOf(sci, kids)))
         assertEquals(listOf(sci, kids), back)
         // (a row without an id is dropped; a blank name gets one)
         val odd = JSONArray().put(JSONObject().put("name", "x")).put(JSONObject().put("id", "k").put("name", ""))
-        assertEquals(listOf(LibraryCategory("k", "Untitled", emptyList())), VeraLibraryCategories.parse(odd))
-        assertTrue(VeraLibraryCategories.newId().matches(Regex("^[\\w-]{1,40}$")))
+        assertEquals(listOf(LibraryCategory("k", "Untitled", emptyList())), libraryCategoriesFrom(odd))
+        assertTrue(libraryCategoryNewId().matches(Regex("^[\\w-]{1,40}$")))
     }
 
     @Test fun selectionStartsWithTheHeldTitleAndLeavesClean() {

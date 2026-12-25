@@ -70,7 +70,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.notdxbi.dxbi.tv.phone.Stremio
-import com.notdxbi.dxbi.tv.phone.net.VeraNet
+import com.notdxbi.dxbi.tv.phone.net.veraNet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -160,7 +160,7 @@ private fun Shows(stremio: Stremio, viewerId: String, onPick: (Pick) -> Unit) {
         if (term.isEmpty()) { results = null; problem = null; return }
         searchJob = scope.launch {
             try {
-                val list = VeraNet.get(context).avatars.searchShows(term)
+                val list = veraNet(context).avatars.searchShows(term)
                 if (q.trim() != term) return@launch
                 problem = null
                 results = list.map { Show(it.optString("key"), it.optString("name")) }
@@ -212,7 +212,7 @@ private fun CharacterRow(stremio: Stremio, show: Show, onPick: (Pick) -> Unit) {
     var failed by remember(show.key) { mutableStateOf<String?>(null) }
     LaunchedEffect(show.key) {
         try {
-            val list = VeraNet.get(context).avatars.charactersOf(show.key, show.name)
+            val list = veraNet(context).avatars.charactersOf(show.key, show.name)
             chars = list.map { it.optString("name") to it.optString("image") }.filter { it.second.isNotEmpty() }
         } catch (e: CancellationException) {
             throw e
