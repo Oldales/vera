@@ -42,10 +42,18 @@ describe("VeraShared", () => {
   test("has every function the screens were promised", () => {
     const asked = [...swift.matchAll(/\b(?:ask|listen|tell)\("(\w+)"/g)].map((m) => m[1]);
     assert.deepEqual([...new Set(asked)].sort(), [
-      "about", "allowed", "avatarFaces", "avatarShows", "brands", "browse", "categoryProblem", "closeTo", "details", "filled", "genreIcon", "icon", "moods", "more",
-      "person", "personGrid", "releaseBadge", "reviews", "rowGrid", "search", "searchPage", "skipTimes", "sorted", "split", "splitEpisode", "spotlights", "studio",
-      "studioGrid", "trailers",
+      "about", "account", "allowed", "avatarFaces", "avatarShows", "brands", "browse", "categoryProblem", "closeTo", "details", "filled", "genreIcon", "icon", "moods",
+      "more", "page", "person", "personGrid", "releaseBadge", "reviews", "rowGrid", "search", "searchPage", "settings", "skipTimes", "sorted", "split", "splitEpisode",
+      "spotlights", "studio", "studioGrid", "trailers", "watched",
     ], "the list is frozen: add to it, and to this test, but don't rename or drop one");
+  });
+
+  test("asks for nothing the engine doesn't know", () => {
+    const front = "tv/engine-ios/src/nativeMain/kotlin/front";
+    const kotlin = readdirSync(join(repoRoot, front)).map((name) => read(`${front}/${name}`)).join("\n");
+    for (const [, how, name] of swift.matchAll(/\b(ask|listen|tell)\("(\w+)"/g)) {
+      assert.ok(kotlin.includes(how === "tell" ? `"${name}" ->` : `"${name}" to {`), `${name}: not in ${front}`);
+    }
   });
 
   test("shows nothing of Kotlin to the screens", () => {

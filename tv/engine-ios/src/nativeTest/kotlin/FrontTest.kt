@@ -1,0 +1,452 @@
+package front
+
+import com.notdxbi.dxbi.tv.diagnostics.VeraWire
+import com.notdxbi.dxbi.tv.diagnostics.WireAnswer
+import com.notdxbi.dxbi.tv.diagnostics.WireAsk
+import com.notdxbi.dxbi.tv.phone.objects
+import com.notdxbi.dxbi.tv.phone.strings
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.rules.TemporaryFolder
+
+/** The front door as the iPhone app uses it: only names and JSON text, with made-up sites and a made-up page behind it */
+class FrontTest {
+    /** Sites by the start of their address. One that isn't here can't be reached */
+    private val sites = ConcurrentHashMap<String, suspend (String) -> String?>()
+    private val asked = CopyOnWriteArrayList<String>()
+    private val wire = object : VeraWire {
+        private val scope = CoroutineScope(Dispatchers.IO)
+        override fun send(ask: WireAsk, done: (WireAnswer) -> Unit): Call {
+            asked.add(ask.url)
+            val site = sites.entries.toList().firstOrNull { ask.url.startsWith(it.key) }?.value
+            val job = scope.launch {
+                val body = site?.invoke(ask.url)
+                done(if (body == null) WireAnswer(0, "", failed = "no connection") else WireAnswer(200, body, cacheControl = "no-store"))
+            }
+            return object : Call { override fun cancel() = job.cancel() }
+        }
+    }
+
+    private val page = ConcurrentHashMap<String, suspend (JSONArray) -> Any?>()
+    private val pageAsked = CopyOnWriteArrayList<String>()
+    private val logs = CopyOnWriteArrayList<String>()
+    private val host = object : FrontHost {
+        private val scope = CoroutineScope(Dispatchers.IO)
+        override fun page(method: String, args: String, viewer: String, done: (String?) -> Unit) {
+            pageAsked.add("$viewer $method $args")
+            scope.launch { done(page[method]?.invoke(JSONArray(args))?.let(::textOf)) }
+        }
+        override fun resend() {}
+        override fun log(text: String) { logs.add(text) }
+    }
+    private val folder = TemporaryFolder().root
+
+    private fun front(settings: String? = "{}") = Front.start(FrontStart("1.2.3", false, folder.path, 300f, settings), wire, host)
+
+    private fun Front.rules(viewer: String, kidsAge: Int = 0, vararg hidden: String) = tell("page", json("type" to "rules", "data" to json(
+        "viewerId" to viewer, "viewerName" to viewer, "kidsAge" to kidsAge, "hidden" to hidden.toList(), "allowed" to emptyList<String>(),
+    )).toString())
+
+    private fun Front.addons(viewer: String) = tell("page", json("type" to "addons", "data" to json(
+        "viewer" to viewer, "settled" to true, "addons" to listOf(json("transportUrl" to "https://addon.example/manifest.json", "manifest" to json(
+            "id" to "example", "name" to "Example", "types" to listOf("movie", "series"), "idPrefixes" to listOf("tt"), "resources" to listOf("catalog", "meta"),
+            "catalogs" to listOf(json("id" to "top", "type" to "movie", "name" to "Films", "extra" to listOf(json("name" to "search", "isRequired" to true)))),
+        ))),
+    )).toString())
+
+    private fun Front.ready() = tell("page", """{"type":"ready"}""")
+    private fun Front.watching(viewer: String = "ann", kidsAge: Int = 0) { rules(viewer, kidsAge); addons(viewer); ready() }
+
+    private fun film(id: String, name: String, vararg more: Pair<String, Any?>) = json("id" to id, "type" to "movie", "name" to name, *more)
+    private fun metas(vararg titles: JSONObject) = json("metas" to titles.toList()).toString()
+
+    private fun <T> soon(block: suspend () -> T): T = runBlocking { withTimeout(20_000) { block() } }
+    private fun until(what: () -> Boolean) = soon { while (!what()) delay(10) }
+    private fun test(block: suspend () -> Unit) = soon(block)
+
+    private suspend fun Front.answer(name: String, args: JSONObject = JSONObject()): Any? {
+        val got = CompletableDeferred<String?>()
+        ask(name, args.toString()) { assertTrue(got.complete(it), "$name answered twice") }
+        return got.await()?.let(::parse)
+    }
+
+    private suspend fun Front.all(name: String, args: JSONObject): List<Any?> {
+        val got = CopyOnWriteArrayList<String>()
+        val over = CompletableDeferred<Unit>()
+        listen(name, args.toString(), { got.add(it) }) { assertTrue(over.complete(Unit), "$name ended twice") }
+        over.await()
+        return got.toList().map(::parse)
+    }
+
+    // MARK: The door itself
+
+    @Test
+    fun whatItCantDoIsNoAnswer() = test {
+        val f = front()
+        assertNull(f.answer("nothing"))
+        assertEquals(emptyList(), f.all("nothing", JSONObject()))
+        f.tell("nothing", "{}")
+        f.tell("page", "not JSON")
+        assertEquals(4, logs.size)
+    }
+
+    @Test
+    fun aFailureIsNoAnswerAndSaysWhich() = test {
+        val f = front()
+        f.watching()
+        // (no such order: an error inside the engine)
+        assertNull(f.answer("sorted", json("streams" to emptyList<Any>(), "by" to "Nonsense")))
+        assertEquals(listOf("sorted: NoSuchElementException"), logs.toList())
+        assertEquals("tvmovie", f.answer("genreIcon", json("name" to "Nothing like it")))
+    }
+
+    @Test
+    fun anotherViewerEndsWhatWasAsked() = test {
+        val asking = CompletableDeferred<Unit>()
+        page["phone.veraMore"] = { asking.complete(Unit); delay(60_000); null }
+        val f = front("""{"veraOpenRouterKey":"k"}""")
+        f.watching("ann")
+        val first = CompletableDeferred<String?>()
+        f.ask("more", """{"type":"movie","id":"tt0000001"}""") { first.complete(it) }
+        asking.await()
+        f.rules("ben")
+        assertNull(first.await())
+        // (and it goes on for the new one)
+        page["phone.veraMore"] = { json("like" to listOf(film("tt0000002", "Two"))) }
+        val more = f.answer("more", json("type" to "movie", "id" to "tt0000001")) as JSONObject
+        assertEquals(listOf("tt0000002"), more.optJSONArray("like").objects().map { it.optString("id") })
+        assertTrue(pageAsked.last().startsWith("ben phone.veraMore"))
+    }
+
+    @Test
+    fun signingOutEndsItTooAndTheNextWaitsForAViewer() = test {
+        val f = front()
+        f.watching()
+        f.tell("page", """{"type":"rules","data":null}""")
+        val got = CompletableDeferred<String?>()
+        f.ask("moods", "{}") { got.complete(it) }
+        delay(200)
+        assertTrue(got.isActive)
+        f.rules("ben")
+        assertNotNull(got.await())
+    }
+
+    @Test
+    fun callingItOffIsOneNull() = test {
+        val f = front()
+        val got = CopyOnWriteArrayList<String?>()
+        val job = f.ask("moods", "{}") { got.add(it) }
+        job.cancel()
+        job.cancel()
+        until { got.size == 1 }
+        f.rules("ann")
+        delay(100)
+        assertEquals(listOf<String?>(null), got.toList())
+    }
+
+    @Test
+    fun anotherAccountStartsEmpty() = test {
+        sites["https://addon.example/meta/movie/tt0000001.json"] = { json("meta" to film("tt0000001", "One")).toString() }
+        val f = front()
+        f.tell("account", """{"key":"one@example.com","share":""}""")
+        f.watching()
+        f.all("details", json("type" to "movie", "id" to "tt0000001"))
+        assertNotNull(f.net.metaKeep?.get("ann", "movie", "tt0000001"))
+        // (the app opened again: the same account keeps it)
+        front().let { again ->
+            again.tell("account", """{"key":"one@example.com","share":""}""")
+            assertNotNull(again.net.metaKeep?.get("ann", "movie", "tt0000001"))
+            again.tell("account", """{"key":"","share":""}""")
+            assertNull(again.net.metaKeep?.get("ann", "movie", "tt0000001"))
+        }
+        assertTrue(folder.listFiles().orEmpty().none { it.isFile && it.readText().contains("example.com") })
+    }
+
+    @Test
+    fun aBorrowedKeyGoesWithItsAccount() {
+        val f = front(json("veraBorrowedKey" to json("account" to "me", "tmdbKey" to json("v" to "theirs", "from" to "Ann")).toString()).toString())
+        assertEquals("", f.settings.tmdbKey)
+        f.tell("account", """{"key":"a","share":"me"}""")
+        assertEquals("theirs", f.settings.tmdbKey)
+        f.tell("settings", json("text" to """{"tmdbKey":"mine"}""").toString())
+        assertEquals("mine", f.settings.tmdbKey)
+        f.tell("settings", """{"text":null}""")
+        assertEquals("", f.settings.tmdbKey)
+    }
+
+    // MARK: Typed words
+
+    private fun search(answer: String) {
+        sites["https://addon.example/catalog/movie/top/search="] = { answer }
+        page["phone.veraSearchMarks"] = { json("marks" to json("tt0000002" to json("watched" to true))) }
+        page["phone.veraKnownAges"] = { JSONArray() }
+    }
+
+    @Test
+    fun wordsFindTitles() = test {
+        search(metas(film("tt0000003", "Lighthouse Keepers", "releaseInfo" to "2003"), film("tt0000001", "Lighthouse", "releaseInfo" to "2019"), film("tt0000002", "The Lighthouse Road", "releaseInfo" to "1994")))
+        val f = front()
+        f.watching()
+        val answers = f.all("search", json("words" to " lighthouse ")).map { it as JSONObject }
+        val last = answers.last()
+        assertEquals("lighthouse", last.optString("words"))
+        assertEquals("results", last.optString("state"))
+        assertEquals(false, last.optBoolean("waiting"))
+        assertEquals("none", last.optString("facts"))
+        val titles = last.optJSONArray("titles").objects()
+        assertEquals("tt0000001", titles[0].optString("id"))
+        assertEquals(setOf("tt0000001", "tt0000002", "tt0000003"), titles.map { it.optString("id") }.toSet())
+        assertEquals(listOf("tt0000002"), titles.filter { it.optBoolean("watched") }.map { it.optString("id") })
+
+        // (what's shown of them)
+        suspend fun page(vararg choices: Pair<String, Any?>) = f.answer("searchPage", json("found" to last, "choices" to json("type" to "all", "sort" to "best", *choices))) as JSONObject
+        fun ids(o: JSONObject) = o.optJSONArray("titles").objects().map { it.optString("id") }
+        val plain = page()
+        assertEquals("tt0000001", plain.optJSONObject("top")?.optString("id"))
+        assertEquals(2, ids(plain).size)
+        assertEquals(1, page("hideWatched" to true).optInt("hiddenWatched"))
+        assertEquals(listOf("tt0000002"), ids(page("decades" to listOf(1990))))
+        assertEquals(listOf("tt0000003", "tt0000002"), ids(page("sort" to "newest")))
+        assertEquals(emptyList(), ids(page("type" to "series")))
+    }
+
+    @Test
+    fun nothingFoundAndNobodyAnswering() = test {
+        search(metas())
+        val f = front()
+        f.watching()
+        assertEquals("empty", (f.all("search", json("words" to "zzzz")).last() as JSONObject).optString("state"))
+        sites.remove("https://addon.example/catalog/movie/top/search=")
+        assertEquals("failed", (f.all("search", json("words" to "yyyy")).last() as JSONObject).optString("state"))
+        assertEquals(emptyList(), f.all("search", json("words" to "y")))
+    }
+
+    @Test
+    fun aKidsProfileSeesOnlyWhatIsForIt() = test {
+        search(metas(film("tt0000001", "Lighthouse"), film("tt0000002", "Lighthouse Two"), film("tt0000003", "Lighthouse Three")))
+        page["phone.veraKnownAges"] = { JSONArray("""[["movie:tt0000001",6],["movie:tt0000002",17]]""") }
+        val f = front()
+        f.watching("kid", kidsAge = 8)
+        until { f.net.ageLookup.known("movie", "tt0000001") != com.notdxbi.dxbi.tv.phone.net.AgeState.Unknown }
+        val found = f.all("search", json("words" to "lighthouse")).map { it as JSONObject }
+        // (the third's age can't be looked up: left out, and in no answer before either)
+        for (o in found) assertTrue(o.optJSONArray("titles").objects().all { it.optString("id") == "tt0000001" })
+        assertEquals(1, found.last().optJSONArray("titles").objects().size)
+        val kept = f.answer("allowed", json("titles" to listOf(film("tt0000001", "One"), film("tt0000002", "Two")))) as JSONArray
+        assertEquals(listOf("tt0000001"), kept.objects().map { it.optString("id") })
+    }
+
+    @Test
+    fun quickTypingAsksNobodyForTheWordsLeft() = test {
+        search(metas(film("tt0000001", "Lighthouse")))
+        val f = front()
+        f.watching()
+        for (n in 2..9) { f.listen("search", json("words" to "lighthouse".take(n)).toString(), {}, {}).cancel() }
+        f.all("search", json("words" to "lighthouse"))
+        assertEquals(1, asked.count { it.startsWith("https://addon.example/catalog") })
+    }
+
+    // MARK: The title page
+
+    @Test
+    fun detailsFirstAsLastSeen() = test {
+        var name = "One"
+        sites["https://addon.example/meta/movie/tt0000001.json"] = { json("meta" to film("tt0000001", name, "cast" to listOf("Ann"))).toString() }
+        val f = front()
+        f.watching()
+        val ask = json("type" to "movie", "id" to "tt0000001")
+        fun names(of: List<Any?>) = of.map { (it as JSONObject).optJSONObject("meta")?.optString("name") }
+        assertEquals(listOf<String?>("One"), names(f.all("details", ask)))
+        f.net.addons.clearMemory()
+        assertEquals(listOf<String?>("One"), names(f.all("details", ask)))
+        name = "One, renamed"
+        f.net.addons.clearMemory()
+        val both = f.all("details", ask)
+        assertEquals(listOf<String?>("One", "One, renamed"), names(both))
+        assertEquals("no", (both.last() as JSONObject).optJSONObject("vera")?.optString("block"))
+        // (not from another viewer's visit)
+        f.rules("ben"); f.addons("ben")
+        assertEquals(listOf<String?>("One, renamed"), names(f.all("details", ask)))
+    }
+
+    @Test
+    fun moreLikeThisIsInTheCollectionOrTheList() = test {
+        page["phone.veraMore"] = {
+            json(
+                "like" to listOf(film("tt0000002", "Two"), film("tt0000003", "Three")), "videos" to listOf(json("key" to "abcdefghijk", "name" to "Trailer", "type" to "Trailer")),
+                "collection" to json("name" to "The Set", "items" to listOf(film("tt0000001", "One", "current" to true, "year" to "2001"), film("tt0000002", "Two", "year" to "2004"))),
+            )
+        }
+        val f = front("""{"veraOpenRouterKey":"k"}""")
+        f.watching()
+        val more = f.answer("more", json("type" to "movie", "id" to "tt0000001")) as JSONObject
+        assertEquals(listOf("tt0000003"), more.optJSONArray("like").objects().map { it.optString("id") })
+        assertEquals(listOf("2001", "2004"), more.optJSONObject("collection")?.optJSONArray("items").objects().map { it.optString("line") })
+        assertEquals("abcdefghijk", more.optJSONArray("videos").objects().single().optString("key"))
+    }
+
+    @Test
+    fun streamsInOrder() = test {
+        val f = front()
+        val streams = listOf(json("index" to 4, "res" to 1080, "size" to 5e9, "seeds" to 9), json("index" to 7, "res" to 2160, "size" to 9e9, "seeds" to 1, "instant" to true), json("index" to 9, "res" to 1080, "size" to 0, "seeds" to 30))
+        suspend fun sorted(by: String, vararg more: Pair<String, Any?>) = (f.answer("sorted", json("streams" to streams, "by" to by, *more)) as JSONArray).toString()
+        assertEquals("[7,9,4]", sorted("Best"))
+        assertEquals("[9,4,7]", sorted("Seeds"))
+        assertEquals("[4,7,9]", sorted("Smallest"))
+        assertEquals("[9,4]", sorted("Best", "quality" to "1080p"))
+        assertEquals("[7]", sorted("Addon", "ready" to true))
+    }
+
+    // MARK: Browse
+
+    private inner class Browse(val front: Front, start: JSONObject? = null, id: String = "b", said: () -> Unit = {}) {
+        val states = CopyOnWriteArrayList<JSONObject>()
+        val over = CompletableDeferred<Unit>()
+        val id = id
+        init { said() }
+        val job = front.listen("browse", json("session" to id, "grid" to start).toString(), { states.add(JSONObject(it)) }) { over.complete(Unit) }
+        val now: JSONObject get() = states.last()
+        fun act(what: String, vararg more: Pair<String, Any?>) = front.tell("browse", json("session" to id, "do" to what, *more).toString())
+        fun ids() = now.optJSONArray("titles").objects().map { it.optString("id") }
+        fun until(what: (JSONObject) -> Boolean) = this@FrontTest.until { states.lastOrNull()?.let(what) == true }
+        fun loaded(titles: Int) = until { !it.optBoolean("loading") && it.optJSONArray("titles").objects().size == titles }
+    }
+
+    private fun browse(pages: Int = 2) {
+        page["phone.veraSearchConfig"] = { a ->
+            json("keyed" to true, "tmdb" to true, "catalogs" to emptyList<Any>(), "genres" to listOf(json("id" to if (a.optString(0) == "series") "10759" else "28", "name" to if (a.optString(0) == "series") "Action & Adventure" else "Action")),
+                "prefs" to json("type" to "movie", "sort" to "popular", "genres" to JSONObject()))
+        }
+        page["phone.veraSearchPrefs"] = { a -> a.optJSONObject(0) }
+        page["phone.veraSearchBrowse"] = { a ->
+            val type = a.optJSONObject(0)?.optString("type").orEmpty()
+            val at = a.optInt(1)
+            json("items" to listOf(json("id" to "$type-$at", "type" to type, "name" to "Title $at")), "more" to (at < pages), "total" to pages)
+        }
+    }
+
+    @Test
+    fun browsingPageByPage() = test {
+        browse()
+        val f = front()
+        f.watching()
+        val b = Browse(f)
+        b.loaded(1)
+        assertTrue(b.now.optBoolean("atHome"))
+        assertEquals(listOf("28"), b.now.optJSONArray("genres").objects().map { it.optString("id") })
+        // (a choice made: a grid of its own)
+        b.act("show", "grid" to JSONObject(b.now.optJSONObject("grid").toString()).put("genres", json("28" to 1)))
+        b.until { !it.optBoolean("atHome") && !it.optBoolean("loading") }
+        assertEquals("Action", b.now.optJSONObject("heading")?.optString("title"))
+        assertEquals(1, b.now.optInt("choices"))
+        b.act("more")
+        b.loaded(2)
+        assertEquals(listOf("movie-1", "movie-2"), b.ids())
+        assertEquals(false, b.now.optBoolean("more"))
+        assertEquals("2 titles", b.now.optString("count"))
+        b.act("more")
+        // (the genre goes along by its name)
+        b.act("type", "type" to "series")
+        b.until { it.optJSONObject("grid")?.optString("type") == "series" && it.optJSONArray("titles").objects().firstOrNull()?.optString("type") == "series" }
+        assertEquals(1, b.now.optJSONObject("grid")?.optJSONObject("genres")?.optInt("10759"))
+        b.act("home")
+        b.until { it.optBoolean("atHome") }
+        b.job.cancel()
+        b.over.await()
+        assertEquals(2, pageAsked.count { it.contains("veraSearchBrowse") && it.contains("\"28\"") && it.contains("movie") })
+    }
+
+    @Test
+    fun aBrowseComesBackAsItWasLeft() = test {
+        browse(pages = 1)
+        val f = front()
+        f.watching()
+        val mood = (f.answer("moods") as JSONArray).objects().first { it.optString("id") == "cozy" }
+        val b = Browse(f)
+        b.loaded(1)
+        b.act("show", "grid" to mood.optJSONObject("grid"))
+        b.until { it.optJSONObject("heading")?.optString("title") == "Cozy" && !it.optBoolean("loading") && it.optJSONArray("titles").objects().firstOrNull()?.optString("id") == "all-1" }
+        b.job.cancel()
+        b.over.await()
+        pageAsked.clear()
+        val again = Browse(f, id = "c")
+        again.loaded(1)
+        assertEquals("Cozy", again.states.first().optJSONObject("heading")?.optString("title"))
+        assertEquals(listOf("all-1"), again.states.first().optJSONArray("titles").objects().map { it.optString("id") })
+        assertEquals(0, pageAsked.count { it.contains("veraSearchBrowse") })
+        // (leaving the mood goes back to the type there was before it)
+        again.act("home")
+        again.until { it.optBoolean("atHome") }
+        assertEquals("movie", again.now.optJSONObject("grid")?.optString("type"))
+        // (one opened from a title page has nothing to do with it)
+        val person = f.answer("personGrid", json("id" to 7, "name" to "Ann")) as JSONObject
+        val other = Browse(f, person, "d")
+        other.loaded(1)
+        assertEquals("Ann", other.now.optJSONObject("heading")?.optString("title"))
+        assertTrue(again.now.optBoolean("atHome"))
+    }
+
+    @Test
+    fun whatIsSaidBeforeABrowseIsOnIsKept() = test {
+        browse()
+        val f = front()
+        f.watching()
+        val popular = (f.answer("spotlights") as JSONArray).objects().single()
+        val b = Browse(f, id = "early", said = { f.tell("browse", json("session" to "early", "do" to "show", "grid" to popular.optJSONObject("grid")).toString()) })
+        b.until { it.optJSONObject("heading")?.optString("title") == "Popular now" && !it.optBoolean("atHome") && !it.optBoolean("loading") }
+        assertNull(b.now.optJSONObject("grid")?.opt("veraSpot"))
+        repeat(30) { f.tell("browse", """{"session":"never$it","do":"more"}""") }
+        b.act("more")
+        b.loaded(2)
+    }
+
+    @Test
+    fun anotherViewersBrowseEnds() = test {
+        browse()
+        val f = front()
+        f.watching()
+        val b = Browse(f)
+        b.loaded(1)
+        val before = b.states.size
+        f.rules("ben")
+        b.over.await()
+        b.act("more")
+        delay(200)
+        assertEquals(before, b.states.size)
+        f.addons("ben")
+        assertNotEquals(0, Browse(f, id = "ben").also { it.loaded(1) }.states.size)
+    }
+
+    @Test
+    fun rowsGenresAndPictures() = test {
+        val f = front()
+        f.rules("ann")
+        val row = f.answer("rowGrid", json("link" to "#/discover/https%3A%2F%2Faddon.example%2Fmanifest.json/movie/top", "name" to "Popular", "addon" to "Example")) as JSONObject
+        assertEquals("https://addon.example/manifest.json|movie|top", row.optString("catalog"))
+        assertEquals("Popular", row.optString("preset"))
+        assertNull(f.answer("rowGrid", json("link" to "elsewhere", "name" to "", "addon" to "")))
+        val icon = f.answer("icon", json("name" to "cozy")) as JSONObject
+        assertTrue(icon.optJSONArray("line").strings().isNotEmpty())
+        assertEquals(10, (f.answer("brands", json("type" to "all")) as JSONArray).length())
+        assertNotNull(f.answer("categoryProblem", json("name" to "Comfort", "others" to listOf("comfort"))))
+        assertNull(f.answer("categoryProblem", json("name" to "Comfort", "others" to emptyList<String>())))
+        assertEquals(emptyList(), logs.toList())
+    }
+}
