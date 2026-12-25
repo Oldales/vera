@@ -76,8 +76,12 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
         liftNow = lift()
     }
 
-    /** The video goes on after a stop, or the subtitles' time shifted: signs on their way are somewhere else */
-    fun moved() = signs.invalidate()
+    /** The video goes on or stops, or the subtitles' time shifted: signs on their way are somewhere else */
+    fun moved() {
+        signs.invalidate()
+        // (the last frames before a stop show a moment after it)
+        signs.postInvalidateDelayed(LAST_FRAMES_MS)
+    }
 
     private fun lift() = -dialogue.translationY.roundToInt()
 
@@ -132,7 +136,7 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
             else talk.map { place(it, before, after, boards, room, inner) }
         }
         places = after
-        return out
+        return out.map { cue -> cue.text?.let { cue.buildUpon().setText(VeraSubtitleEdge.around(it)).build() } ?: cue }
     }
 
     private fun place(
@@ -198,6 +202,9 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
         private var signs = emptyList<Pair<Cue, SignLook>>()
         private var boards = emptyList<Board>()
         private var laidOut = 0 to 0
+        /** The words of the signs showing, laid out for a picture this size: a scene may have the same one a hundred times, and new ones each frame */
+        private var texts = HashMap<List<Any?>, StaticLayout>()
+        private var textsFor = 0 to 0
         private val fill = Paint()
         val any get() = signs.isNotEmpty()
 
@@ -219,13 +226,19 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
 
         private fun boards(): List<Board> {
             if (laidOut != width to height) {
-                boards = if (width <= 0 || height <= 0) emptyList() else signs.map { (cue, look) -> board(cue, look) }
+                val before = if (textsFor == width to height) texts else HashMap()
+                texts = HashMap()
+                textsFor = width to height
+                boards = if (width <= 0 || height <= 0) emptyList() else signs.map { (cue, look) ->
+                    val words = listOf(cue.text.toString(), cue.textAlignment, look.copy(move = null))
+                    board(cue, look, texts.getOrPut(words) { before[words] ?: text(cue, look) })
+                }
                 laidOut = width to height
             }
             return boards
         }
 
-        private fun board(cue: Cue, look: SignLook): Board {
+        private fun text(cue: Cue, look: SignLook): StaticLayout {
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
             paint.typeface = Typeface.create(
                 Typeface.DEFAULT,
@@ -239,10 +252,13 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
             for (part in look.hidden) words.setSpan(ForegroundColorSpan(Color.TRANSPARENT), part.first, part.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             val align = cue.textAlignment ?: Layout.Alignment.ALIGN_CENTER
             val wide = ceil(Layout.getDesiredWidth(words, paint)).toInt().coerceIn(1, if (look.wraps) width else Int.MAX_VALUE)
-            var text = layout(words, paint, wide, align, false)
+            val text = layout(words, paint, wide, align, false)
             // (words that had to wrap leave room at the sides)
             val needed = ceil((0 until text.lineCount).maxOf { text.getLineWidth(it) }).toInt().coerceIn(1, wide)
-            if (needed < wide) text = layout(words, paint, needed, align, false)
+            return if (needed < wide) layout(words, paint, needed, align, false) else text
+        }
+
+        private fun board(cue: Cue, look: SignLook, text: StaticLayout): Board {
             val left = width * cue.position - when (cue.positionAnchor) {
                 Cue.ANCHOR_TYPE_END -> text.width.toFloat()
                 Cue.ANCHOR_TYPE_MIDDLE -> text.width / 2f
@@ -300,6 +316,8 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
         const val GAP = .2f
         /** Less solid than a quarter: a glow or a shade, which dialogue can go over */
         const val FAINT = 0x40
+        /** Longer than a frame of the video waits to show */
+        const val LAST_FRAMES_MS = 100L
 
         @Suppress("DEPRECATION") // (its replacement needs Android 6, and Media3 lays its lines out with this one)
         fun layout(text: CharSequence, paint: TextPaint, width: Int, align: Layout.Alignment, padding: Boolean) =

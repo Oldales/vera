@@ -20,6 +20,9 @@ import org.junit.Test
 class DelayedTextTest {
     private var given: SampleStream? = null
     private var rendered = 0L
+    private val draws = ArrayList<Long>()
+    private var reading = false
+    private var read = 0
 
     private inline fun <reified T> fake(crossinline does: (String, Array<Any?>) -> Any?): T =
         Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, args -> does(method.name, args ?: emptyArray()) } as T
@@ -28,7 +31,14 @@ class DelayedTextTest {
         when (name) {
             "enable", "replaceStream" -> { given = args.first { it is SampleStream } as SampleStream; null }
             "getStream" -> given
-            "render" -> { rendered = args[0] as Long; null }
+            "render" -> {
+                rendered = args[0] as Long
+                draws += rendered
+                // (as Media3's own: one line each time)
+                if (reading && given!!.readData(FormatHolder(), DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL), 0) == C.RESULT_BUFFER_READ) read++
+                null
+            }
+            "resetPosition" -> null
             else -> error(name)
         }
     }
@@ -82,5 +92,72 @@ class DelayedTextTest {
     fun subtitlesComeLaterByTheDelay() {
         text.render(1_000_000, 0)
         assertEquals(750_000, rendered)
+    }
+
+    /** Lines that start at these moments; those from [here] on are still to come over the network */
+    private fun lines(vararg startsMs: Long, here: () -> Int = { startsMs.size }) = fake<SampleStream> { _, args ->
+        if (read >= here()) C.RESULT_NOTHING_READ
+        else {
+            (args[1] as DecoderInputBuffer).timeUs = startsMs[read] * 1000
+            C.RESULT_BUFFER_READ
+        }
+    }
+
+    private fun draw(ms: Long): Int {
+        draws.clear()
+        text.render(ms * 1000 + 250_000, 0)
+        assertEquals("the last one is for the moment itself", ms * 1000, draws.last())
+        assertEquals("the others show nothing", true, draws.dropLast(1).all { it == 0L })
+        return read
+    }
+
+    @Test
+    fun afterAJumpEveryLineThatHasStartedIsReadAtOnce() {
+        reading = true
+        enable(lines(10, 20, 30, 40, 50, 60, 70), ass)
+        // (40 says it's enough, and Media3 reads one more whenever it draws)
+        assertEquals(5, draw(30))
+        // in time: one at a time, as ever
+        assertEquals(6, draw(31))
+        assertEquals(1, draws.size)
+        // a jump back starts over
+        read = 0
+        text.resetPosition(0, false)
+        assertEquals(5, draw(30))
+    }
+
+    @Test
+    fun itTakesSeveralGoesWhenThereAreTooMany() {
+        reading = true
+        enable(lines(*LongArray(200) { it.toLong() }), ass)
+        assertEquals(65, draw(1000))
+        assertEquals(130, draw(1010))
+        assertEquals(195, draw(1020))
+        assertEquals(200, draw(1030))
+    }
+
+    @Test
+    fun linesThatArentHereYetArentWaitedFor() {
+        reading = true
+        var here = 2
+        enable(lines(10, 20, 30, 40, here = { here }), ass)
+        assertEquals(2, draw(35))
+        here = 4
+        assertEquals(4, draw(36))
+    }
+
+    @Test
+    fun otherSubtitlesAreReadAsEver() {
+        reading = true
+        enable(lines(10, 20, 30, 40), srt)
+        assertEquals(1, draw(30))
+        assertEquals(2, draw(31))
+    }
+
+    @Test
+    fun aLineCountsFromWhereItsVideoStarts() {
+        reading = true
+        text.enable(RendererConfiguration.DEFAULT, arrayOf(ass), lines(10, 20, 30, 40), 0, false, true, 0, 1_000_000, MediaPeriodId(Any()))
+        assertEquals(3, draw(1010))
     }
 }

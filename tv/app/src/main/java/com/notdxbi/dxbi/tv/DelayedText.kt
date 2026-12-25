@@ -19,21 +19,46 @@ import com.notdxbi.dxbi.tv.playback.VeraSubtitleSigns
 /**
  * The subtitle renderer, told the position [delayUs] earlier: subtitle sync (positive = later). What it reads goes through
  * [TimedSigns] first.
+ *
+ * By itself Media3's renderer reads one line each time it draws. That's too slow just after a jump into a scene whose signs
+ * are written once per frame, so here it reads on until it's in time (rules and proofs: `vera/proofs/SubtitleReadSpec.lean`).
  */
 @OptIn(UnstableApi::class)
 class DelayedText(private val renderer: Renderer, private val delayUs: () -> Long) : Renderer by renderer {
-    override fun render(positionUs: Long, elapsedRealtimeUs: Long) = renderer.render(positionUs - delayUs(), elapsedRealtimeUs)
+    private var lines: TimedSigns? = null
+
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+        val now = positionUs - delayUs()
+        lines?.let { lines ->
+            var left = AT_ONCE
+            while (left-- > 0 && lines.late(now)) {
+                val before = lines.reads
+                // (at the very start nothing shows yet, so the lines on their way there don't all come out one after another)
+                renderer.render(0, elapsedRealtimeUs)
+                if (lines.reads == before) break
+            }
+        }
+        renderer.render(now, elapsedRealtimeUs)
+    }
+
+    override fun resetPosition(positionUs: Long, sampleStreamIsResetToKeyFrame: Boolean) {
+        lines?.last = C.TIME_UNSET
+        renderer.resetPosition(positionUs, sampleStreamIsResetToKeyFrame)
+    }
+
+    private fun timed(stream: SampleStream, formats: Array<Format>, offsetUs: Long) =
+        TimedSigns(stream, formats.firstOrNull(), offsetUs).also { lines = it }
 
     override fun enable(
         configuration: RendererConfiguration, formats: Array<Format>, stream: SampleStream, positionUs: Long, joining: Boolean,
         mayRenderStartOfStream: Boolean, startPositionUs: Long, offsetUs: Long, mediaPeriodId: MediaPeriodId,
     ) = renderer.enable(
-        configuration, formats, TimedSigns(stream, formats.firstOrNull()), positionUs, joining, mayRenderStartOfStream, startPositionUs, offsetUs, mediaPeriodId,
+        configuration, formats, timed(stream, formats, offsetUs), positionUs, joining, mayRenderStartOfStream, startPositionUs, offsetUs, mediaPeriodId,
     )
 
     override fun replaceStream(
         formats: Array<Format>, stream: SampleStream, startPositionUs: Long, offsetUs: Long, mediaPeriodId: MediaPeriodId,
-    ) = renderer.replaceStream(formats, TimedSigns(stream, formats.firstOrNull()), startPositionUs, offsetUs, mediaPeriodId)
+    ) = renderer.replaceStream(formats, timed(stream, formats, offsetUs), startPositionUs, offsetUs, mediaPeriodId)
 
     /** The player's own: it looks at this to see whether the renderer still reads what it should */
     override fun getStream(): SampleStream? = renderer.stream.let { if (it is TimedSigns) it.stream else it }
@@ -45,6 +70,11 @@ class DelayedText(private val renderer: Renderer, private val delayUs: () -> Lon
     override fun enableMayRenderStartOfStream() = renderer.enableMayRenderStartOfStream()
     override fun getDurationToProgressUs(positionUs: Long, elapsedRealtimeUs: Long) = renderer.getDurationToProgressUs(positionUs, elapsedRealtimeUs)
     override fun supportsResetPositionWithoutKeyFrameReset(positionUs: Long) = renderer.supportsResetPositionWithoutKeyFrameReset(positionUs)
+
+    private companion object {
+        /** The most lines read in one go: the player's sound and picture wait meanwhile */
+        const val AT_ONCE = 64
+    }
 }
 
 /**
@@ -52,15 +82,28 @@ class DelayedText(private val renderer: Renderer, private val delayUs: () -> Lon
  * has to know ([VeraSubtitleSigns.timed]).
  */
 @OptIn(UnstableApi::class)
-private class TimedSigns(val stream: SampleStream, private var format: Format?) : SampleStream by stream {
+private class TimedSigns(val stream: SampleStream, private var format: Format?, private val offsetUs: Long) : SampleStream by stream {
+    /** When the line read last starts, on the renderer's clock; none since a jump: [C.TIME_UNSET] */
+    var last = C.TIME_UNSET
+    /** How often something came out of the stream */
+    var reads = 0
+        private set
+
+    /** Whether there may be lines at [now] that weren't read yet. Only ASS files have that many. */
+    fun late(now: Long) = isAss() && (last == C.TIME_UNSET || last <= now)
+
     private val decoder = CueDecoder()
     private val encoder = CueEncoder()
 
     override fun readData(formatHolder: FormatHolder, buffer: DecoderInputBuffer, readFlags: Int): Int {
         val result = stream.readData(formatHolder, buffer, readFlags)
         if (result == C.RESULT_FORMAT_READ) format = formatHolder.format
+        if (result != C.RESULT_NOTHING_READ) reads++
         val unread = readFlags and (SampleStream.FLAG_PEEK or SampleStream.FLAG_OMIT_SAMPLE_DATA) != 0
-        if (result == C.RESULT_BUFFER_READ && !unread && !buffer.isEndOfStream && isAss()) fill(buffer)
+        if (result == C.RESULT_BUFFER_READ && !unread && !buffer.isEndOfStream && isAss()) {
+            last = buffer.timeUs + offsetUs
+            fill(buffer)
+        }
         return result
     }
 

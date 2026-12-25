@@ -64,6 +64,7 @@ import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
+import com.notdxbi.dxbi.tv.playback.VeraFrameClock
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleLayer
 import com.notdxbi.dxbi.tv.playback.veraHttpStatus
 import com.notdxbi.dxbi.tv.playback.veraKeepScreenOn
@@ -671,6 +672,7 @@ class PlayerActivity : AppCompatActivity() {
             .build()
         player = exo
         playerView.player = exo
+        exo.setVideoFrameMetadataListener(frameClock)
         val accent = try { Color.parseColor(stream.optString("accent")) } catch (_: Exception) { Color.parseColor("#E5A93C") }
         zoom = PictureZoom(playerView)
         subtitlesOnScreen()
@@ -887,7 +889,8 @@ class PlayerActivity : AppCompatActivity() {
                 if (isPlaying && !veraRendered && exo.videoFormat == null && exo.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO } && stream.optBoolean("veraLogRetry")) onRenderedFirstFrame()
                 if (!BuildConfig.PHONE_UI && PlaybackBus.player === this@PlayerActivity) PlaybackBus.playing(isPlaying)
                 extras?.changed()
-                if (isPlaying) subtitleLayer?.moved()
+                playing = isPlaying
+                subtitleLayer?.moved()
             }
         })
         if (PlaybackBus.takeQueuedClose(veraPlaybackId)) {
@@ -1721,8 +1724,11 @@ class PlayerActivity : AppCompatActivity() {
      */
     private var preDrawListener: android.view.ViewTreeObserver.OnPreDrawListener? = null
     private val subLastRect = android.graphics.Rect()
+    // (a jump while paused shows its frame a little later)
+    @Volatile private var playing = false
+    private val frameClock = VeraFrameClock(onFrame = { if (!playing) handler.post { subtitleLayer?.moved() } })
     private val subtitleClock = object : VeraSubtitleLayer.Clock {
-        override val nowMs get() = (player?.currentPosition ?: 0) - subtitleDelayMs
+        override val nowMs get() = frameClock.at(player?.currentPosition ?: 0) - subtitleDelayMs
         override val running get() = player?.isPlaying == true
     }
 
