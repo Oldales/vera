@@ -427,3 +427,6 @@ func typeName(_ type: String) -> String {
     default: type.capitalized
     }
 }
+
+// A mistake on purpose: the iPhone check has to turn red
+let onPurpose: Int = "not a number"
