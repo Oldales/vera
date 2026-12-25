@@ -82,7 +82,8 @@ R8 optimization; pass `-PveraR8Optimize=true` to check that locally.
 ### Checking the iPhone app without a Mac
 
 A pull request that touches `ios/` is built and tested on GitHub's Mac (`.github/workflows/ios.yml` runs
-`ios/Tests/lab.sh`). It opens every screen on a small iPhone, a new iPhone and an iPad, in normal and largest text.
+`ios/Tests/lab.sh`). A draft gets a short run: every screen on one iPhone. Marking it ready adds a small iPhone, an iPad,
+the largest text and a clip. So keep a pull request a draft while working on it.
 
 - `python tools/ios-check.py` waits for this branch's run and lays the pictures side by side. Look at them: a green run
   only says the words are there.

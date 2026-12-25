@@ -1,10 +1,12 @@
 name: iPhone
 
 # Pull requests that touch the iPhone app: it has to compile, pass its tests and open every screen, on a made-up account
-# (ios/Tests). The pictures and the clip are the run's "iphone-lab" file: tools/ios-check.py fetches them.
-# Read-only permissions, zero secrets.
+# (ios/Tests). A draft gets the short run: one iPhone, normal text. Ready for review gets everything: a small iPhone and an
+# iPad too, each on a Mac of its own, the largest text, and a clip. The pictures are the run's "iphone-lab-…" files:
+# tools/ios-check.py fetches them. Read-only permissions, zero secrets.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ios/**
       - .github/workflows/ios.yml
@@ -23,7 +25,11 @@ jobs:
   iphone:
     # the same Mac as the release build (build.yml)
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJSON(github.event.pull_request.draft && '["iphone"]' || '["iphone", "small", "ipad"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -55,12 +61,15 @@ jobs:
           node vera/build-bundles.mjs --target mobile --out vera/dist/mobile
 
       - name: Build, test and take the pictures
-        run: bash ios/Tests/lab.sh
+        env:
+          FULL: ${{ !github.event.pull_request.draft && 'full' || '' }}
+          DEVICE: ${{ matrix.device }}
+        run: bash ios/Tests/lab.sh "$DEVICE" $FULL
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: iphone-lab
+          name: iphone-lab-${{ matrix.device }}
           path: |
             ios/build/lab/*/*.png
             ios/build/lab/motion.mp4
@@ -71,7 +80,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
-          name: iphone-lab-results
+          name: iphone-results-${{ matrix.device }}
           path: ios/build/lab/*.xcresult
           if-no-files-found: ignore
           retention-days: 3

@@ -8,6 +8,9 @@ class FixtureCase: XCTestCase {
         var tag: String { self == .normal ? "" : "-largest" }
     }
 
+    /** The largest text too, when lab.sh was asked for everything */
+    var sizes: [TextSize] { ProcessInfo.processInfo.environment["VERA_FULL"]?.isEmpty == false ? TextSize.allCases : [.normal] }
+
     private(set) var app = XCUIApplication()
     private var text = TextSize.normal
 

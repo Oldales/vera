@@ -1,84 +1,26 @@
 import XCTest
 
 /**
- * Every screen, in normal and in the largest text. Each test says what has to be on it, so an empty screen fails, and
- * keeps a picture: what it looks like is for people to check.
+ * Every screen. Each step says what has to be on it, so an empty screen fails, and keeps a picture: what it looks like is
+ * for people to check. Starting the app is the slow part, so screens that can be reached from one another share a start.
  */
 final class ScreenTests: FixtureCase {
-    private func inBothSizes(_ check: (TextSize) throws -> Void) rethrows {
-        for size in TextSize.allCases { try check(size) }
-    }
-
-    func testSignedOut() throws {
-        try inBothSizes { size in
-            try open("signed-out", text: size)
-            waitFor("Continue Without an Account")
-            shot("welcome")
-        }
-    }
-
-    func testStarting() throws {
-        try open("starting")
-        waitFor("Starting")
-        shot("starting")
-    }
-
-    func testHome() throws {
-        try inBothSizes { size in
+    /** Home, then everything one tap away from it */
+    func testAroundTheApp() throws {
+        for size in sizes {
             try open("home", text: size)
             waitFor("Continue Watching")
             shot("home")
-            app.swipeUp()
-            shot("home-rows")
-        }
-    }
-
-    func testHomeWithNothing() throws {
-        try open("empty")
-        waitFor("Nothing to show yet")
-        shot("home-empty")
-    }
-
-    func testHomeWithLongNamesAndNoPictures() throws {
-        try inBothSizes { size in
-            try open("long", text: size)
-            waitFor("Continue Watching")
-            shot("home-long")
-        }
-    }
-
-    func testDiscover() throws {
-        try inBothSizes { size in
-            try open("home", text: size)
-            waitFor("Continue Watching")
+            app.buttons["Profile and settings"].firstMatch.tap()
+            waitFor("Your Stats")
+            shot("profile")
+            app.buttons["Done"].firstMatch.tap()
             tab("Discover")
             waitFor("Mystery")
             shot("discover")
-        }
-    }
-
-    func testLibrary() throws {
-        try inBothSizes { size in
-            try open("home", text: size)
-            waitFor("Continue Watching")
             tab("Library")
             waitFor("TV Shows")
             shot("library")
-        }
-    }
-
-    func testLibraryWithNothing() throws {
-        try open("empty")
-        waitFor("Nothing to show yet")
-        tab("Library")
-        waitFor("Your Library Is Empty")
-        shot("library-empty")
-    }
-
-    func testSearch() throws {
-        try inBothSizes { size in
-            try open("home", text: size)
-            waitFor("Continue Watching")
             tab("Search")
             let field = app.searchFields.firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 10))
@@ -90,16 +32,19 @@ final class ScreenTests: FixtureCase {
         }
     }
 
-    func testFilm() throws {
-        try inBothSizes { size in
+    func testFilmAndItsStreams() throws {
+        for size in sizes {
             try open("home", title: "movie/tt99999902", text: size)
             waitFor("Two engineers")
             shot("film")
+            app.buttons["Play"].firstMatch.tap()
+            waitFor("Play the Best Stream")
+            shot("streams")
         }
     }
 
     func testSeries() throws {
-        try inBothSizes { size in
+        for size in sizes {
             try open("home", title: "series/tt99999911", text: size)
             waitFor("Resume S2, E3")
             shot("series")
@@ -108,10 +53,42 @@ final class ScreenTests: FixtureCase {
         }
     }
 
-    func testTitleWithLongNameAndNoPicture() throws {
-        try open("long", title: "movie/fixture:21")
-        waitFor("No picture, no logo")
-        shot("film-long")
+    func testWhoIsWatching() throws {
+        for size in sizes {
+            try open("viewers", text: size)
+            waitFor("Alexandria")
+            shot("who")
+        }
+    }
+
+    func testSignedOut() throws {
+        for size in sizes {
+            try open("signed-out", text: size)
+            waitFor("Continue Without an Account")
+            shot("welcome")
+        }
+    }
+
+    func testLongNamesAndNoPictures() throws {
+        for size in sizes {
+            try open("long", title: "movie/fixture:21", text: size)
+            waitFor("No picture, no logo")
+            shot("film-long")
+            app.navigationBars.buttons.firstMatch.tap()
+            waitFor("Continue Watching")
+            shot("home-long")
+            app.swipeUp()
+            shot("home-long-rows")
+        }
+    }
+
+    func testNothingYet() throws {
+        try open("empty")
+        waitFor("Nothing to show yet")
+        shot("home-empty")
+        tab("Library")
+        waitFor("Your Library Is Empty")
+        shot("library-empty")
     }
 
     func testTitleNotForAKidsProfile() throws {
@@ -121,31 +98,9 @@ final class ScreenTests: FixtureCase {
         shot("film-kids")
     }
 
-    func testStreams() throws {
-        try inBothSizes { size in
-            try open("home", title: "movie/tt99999902", text: size)
-            waitFor("Two engineers")
-            app.buttons["Play"].firstMatch.tap()
-            waitFor("Play the Best Stream")
-            shot("streams")
-        }
-    }
-
-    func testProfileAndSettings() throws {
-        try inBothSizes { size in
-            try open("home", text: size)
-            waitFor("Continue Watching")
-            app.buttons["Profile and settings"].firstMatch.tap()
-            waitFor("Your Stats")
-            shot("profile")
-        }
-    }
-
-    func testWhoIsWatching() throws {
-        try inBothSizes { size in
-            try open("viewers", text: size)
-            waitFor("Alexandria")
-            shot("who")
-        }
+    func testStarting() throws {
+        try open("starting")
+        waitFor("Starting")
+        shot("starting")
     }
 }

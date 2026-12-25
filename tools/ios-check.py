@@ -6,8 +6,8 @@
     python tools/ios-check.py --ref D:/shots/home  with Android's picture of the same name first
 
 It waits for the run, saves everything under --out/<branch>, and makes sheets/<screen>.png: the same screen on the
-iPhone, the small iPhone and the iPad. Exits 1 if the run failed. Push the branch and open its pull request first: only
-pull requests are built. Needs the GitHub CLI and Pillow.
+iPhone, the small iPhone and the iPad (a draft pull request only has the iPhone). Exits 1 if the run failed. Push the
+branch and open its pull request first: only pull requests are built. Needs the GitHub CLI and Pillow.
 """
 import argparse
 import json
@@ -65,11 +65,15 @@ while True:
 folder = opt.out / re.sub(r"[^\w.-]+", "-", branch)
 shots = folder / "lab"
 shutil.rmtree(shots, ignore_errors=True)
-shots.mkdir(parents=True)
-got = subprocess.run(["gh", "run", "download", str(run["databaseId"]), "--repo", opt.repo, "--name", "iphone-lab", "--dir", str(shots)],
+shutil.rmtree(folder / "got", ignore_errors=True)
+got = subprocess.run(["gh", "run", "download", str(run["databaseId"]), "--repo", opt.repo, "--pattern", "iphone-lab-*", "--dir", str(folder / "got")],
                      capture_output=True, text=True, encoding="utf-8")
 if got.returncode:
     sys.exit(f"{run['conclusion']}, and no pictures: {got.stderr.strip()}")
+# (one folder per device's Mac: joined)
+for part in (folder / "got").iterdir():
+    shutil.copytree(part, shots, dirs_exist_ok=True)
+shutil.rmtree(folder / "got")
 
 from PIL import Image, ImageDraw  # noqa: E402 (only once there's something to lay out)
 
