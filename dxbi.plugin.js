@@ -17103,7 +17103,7 @@ const partyRules = {
       try { localStorage.setItem("dxbi.addonBackup", JSON.stringify({ t: Date.now(), addons: profile.addons })); } catch (_) { /* undo just won't be offered */ }
       const manifests = await Promise.all(missing.map((p) => fetch(p.url, { signal: AbortSignal.timeout(15000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null)));
       const latest = await getState("ctx").catch(() => null);
-      if (!latest?.profile || profileOwnerId(latest) !== startOwner || latest.profile.addonsLocked) return 0;
+      if (!latest?.profile || profileOwnerId(latest) !== startOwner || addonsMutBlocked(latest.profile)) return 0;
       let added = 0;
       missing.forEach((p, i) => {
         const manifest = manifests[i];
@@ -17285,7 +17285,7 @@ const partyRules = {
         try { localStorage.removeItem(this.KEY); localStorage.removeItem(this.SETUP); } catch (_) { /* ignore */ }
         return true;
       }
-      if (profile.addonsLocked) {
+      if (addonsMutBlocked(profile)) {
         profile = await ensureAddonsUnlocked(ctx);
         if (!profile || !Array.isArray(profile.addons)) return false;
         if (profile.auth) {
@@ -17307,7 +17307,7 @@ const partyRules = {
         const latestProfile = (await getState("ctx").catch(() => null))?.profile;
         if (!latestProfile) return false;
         if (latestProfile.auth) return true;
-        if (latestProfile.addonsLocked) return false;
+        if (addonsMutBlocked(latestProfile)) return false;
         const addons = latestProfile.addons || profile.addons;
         const uninstall = (a) => dispatch({ action: "Ctx", args: { action: "UninstallAddon", args: a } });
         const install = (x) => dispatch({ action: "Ctx", args: { action: "InstallAddon", args: x } });
