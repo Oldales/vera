@@ -28,6 +28,8 @@ describe("the Kotlin shared with the iPhone app", () => {
       assert.ok(!/\bandroid\.\w+\.\w+/.test(kotlin.replace(/^import .*$/gm, "")), "nothing of Android, written out either");
       // (it would compile there, and lock nothing)
       assert.ok(!/@Synchronized\b/.test(kotlin), "`= synchronized(this) { … }` instead of @Synchronized");
+      // (an entry can't be read there once its map has changed: the app closes)
+      assert.ok(!/\.entries\.to(Mutable)?List\(\)/.test(kotlin), "`map.toList()` instead of `map.entries.toList()`");
       // (Kotlin/Native's regular expressions refuse it, the first time the file is used)
       assert.ok(!kotlin.includes("p{N}"), String.raw`\p{Nd}\p{Nl}\p{No} instead of \p{N}`);
     });
