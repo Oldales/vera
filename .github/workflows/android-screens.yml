@@ -14,7 +14,7 @@ on:
       - tv/**
       - vera/**
       - "!vera/proofs/**"
-      - "!vera/test/**"
+      - "!vera/test/**/*.test.mjs"
       - "!vera/notes/**"
       - dxbi.plugin.js
       - ios/Tests/Fixtures/**
@@ -123,7 +123,8 @@ jobs:
           path: ${{ runner.temp }}/pictures
           retention-days: 14
 
-  # (also when a screen couldn't be opened: the page then names it, and the others are still current)
+  # (also when a screen couldn't be opened: the page then names it, and the others are still current. Not when a part of
+  # the run gave nothing back: there's no "android-screens" file then, and this stops at its first step)
   publish:
     needs: together
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.together.result != 'skipped' }}

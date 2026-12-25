@@ -8,7 +8,7 @@ This document is the single source of truth for Vera's visual identity, typograp
 
 > **Every screen as it is now:** the Android phone app is the reference for the other apps. Pictures of all its screens,
 > sheets and menus, the player and the cast screens are on the [`screens` branch](https://github.com/Oldales/vera/tree/screens),
-> on made-up films. GitHub takes them again at every change to `main`. Look at them before designing or building a
+> on made-up films. GitHub takes them again whenever the app changes on `main`. Look at them before designing or building a
 > screen: `python tools/android-screens.py --fetch` puts them in `design/android-screens/` and says **OLD** if the app
 > has changed since. Don't work from saved screenshots or older mockups when these show the screen. The TV app isn't in them.
 

@@ -50,8 +50,10 @@ test("a picture's name is used once", () => {
 
 test("the pictures are taken again at every change of the app, and called old by the same list", () => {
   const paths = workflow.match(/paths: &paths\n((?: {6}- .*\n)+)/)[1].split("\n").filter(Boolean).map((line) => line.slice(8).replaceAll('"', "").replace(/\/\*\*$/, ""));
-  const app = JSON.parse(tool.match(/^APP = (\[.*\])$/m)[1]).map((path) => path.replace(/^:!/, "!"));
-  assert.deepEqual(paths.filter((path) => !path.startsWith("tools/") && !path.startsWith(".github/")).sort(), app.sort());
+  const app = JSON.parse(tool.match(/^APP = (\[.*\])$/m)[1]).map((path) => path.replace(/^:(!|\(exclude,glob\))/, "!"));
+  // (a change of how they're taken takes them again, but doesn't make them old)
+  const how = ["tools/android-screens.py", ".github/workflows/android-screens.yml"];
+  assert.deepEqual(paths.filter((path) => !how.includes(path)).sort(), app.sort());
   assert.match(workflow, /branches: \[main\]/);
   assert.match(workflow, /pull_request:\n {4}paths: \*paths/);
 });

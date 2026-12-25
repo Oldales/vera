@@ -41,7 +41,7 @@ CLASSES = "com.notdxbi.dxbi.tv.lab"
 ON_PHONE = "/data/local/tmp/vera-screens"
 BRANCH = "screens"
 # What the phone app is made of (the workflow's `paths` are the same)
-APP = ["tv", "vera", "dxbi.plugin.js", "ios/Tests/Fixtures", ":!vera/proofs", ":!vera/test", ":!vera/notes"]
+APP = ["tv", "vera", "dxbi.plugin.js", "ios/Tests/Fixtures", "tools/android-lab-data.mjs", ":!vera/proofs", ":(exclude,glob)vera/test/**/*.test.mjs", ":!vera/notes"]
 # The phone in the design's mockups: 393 x 852 dp
 AVD, IMAGE, SIZE = "vera-screens", "system-images;android-35;google_apis;x86_64", {"hw.lcd.width": 1179, "hw.lcd.height": 2556, "hw.lcd.density": 480}
 
@@ -92,7 +92,7 @@ def fetch(out):
     known = subprocess.run(["git", "cat-file", "-e", taken["commit"]], cwd=ROOT, capture_output=True).returncode == 0
     since = run("git", "log", "--oneline", f"{taken['commit']}..origin/main", "--", *APP) if known else "(its commit isn't here)"
     if since:
-        print(f"OLD: main has changed the app since:\n{since}\nThe new pictures come when this has finished: "
+        print(f"OLD: main has changed the app since:\n{since}\nThe new pictures come when this has finished (if it failed, run it again there): "
               "https://github.com/Oldales/vera/actions/workflows/android-screens.yml")
         return 1
     print("Nothing in the app has changed on main since.")
@@ -100,13 +100,14 @@ def fetch(out):
 
 
 def empty(folder):
-    """Only ever a folder of pictures this made: anything else in it stops here"""
-    if folder.exists():
+    """Only ever a folder this made (it has a taken.json from the start): any other with something in it stops here"""
+    if folder.exists() and any(folder.iterdir()):
         other = [f.name for f in folder.iterdir() if f.suffix != ".png" and f.name not in ("taken.json", "README.md")]
-        if other:
-            sys.exit(f"{folder} has something else in it ({', '.join(other[:3])}): give another with --out")
+        if other or not (folder / "taken.json").is_file():
+            sys.exit(f"{folder} isn't a folder of these pictures: give another with --out")
         shutil.rmtree(folder)
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "taken.json").write_text("{}", encoding="utf-8")
 
 
 # ---- taking them
@@ -205,6 +206,8 @@ def take(phone, tests, out):
         if got:
             phone("pull", f"{ON_PHONE}/.", out)
         pictures[name] = [f[:-4] for f in sorted(got, key=lambda f: (re.sub(r"(-\d+)?\.png$", "", f), len(f), f)) if not f.startswith("failed-")]
+        if not wrong and not pictures[name]:
+            wrong = "it kept no picture"
         if wrong:
             failed[name] = wrong
         vain = [line for line in log if line.startswith("no ")]
@@ -244,19 +247,19 @@ def title(name):
 
 
 def join(folders, out):
+    parts = [json.loads((folder / "taken.json").read_text(encoding="utf-8")) for folder in folders]
+    parts = [part for part in parts if part]
+    # (a part of the run that never finished says nothing about the app: the set from before stays, and is called old)
+    gone = set(all_tests()) - {name for part in parts for name in part["pictures"]}
+    if gone:
+        sys.exit(f"::error::a part of the run gave nothing back ({', '.join(sorted(gone))}): run it again")
     empty(out)
-    parts = []
     for folder in folders:
-        parts.append(json.loads((folder / "taken.json").read_text(encoding="utf-8")))
         for picture in folder.glob("*.png"):
             if not picture.name.startswith("failed-"):
                 shutil.copy(picture, out)
     both = {key: {name: said for part in parts for name, said in part[key].items()} for key in ("pictures", "failed", "asked")}
-    # (a part that never came back is a failure, not a shorter gallery)
-    for name in all_tests():
-        if name not in both["pictures"]:
-            both["failed"][name] = "its part of the run gave nothing back"
-    order = {name: both["pictures"].get(name, []) for name in all_tests()}
+    order = {name: both["pictures"][name] for name in all_tests()}
     write(out, order, both["failed"], both["asked"])
     print(f"{sum(map(len, order.values()))} pictures; failed: {', '.join(both['failed']) or 'none'}")
     for name, lines in both["asked"].items():
