@@ -23,7 +23,8 @@ start_simulator() {
   if [ -f "$kept/$1.tzst" ]; then
     if make_simulator "$1" "$kept/$1.tzst"; then return 0; fi
     echo "::warning::The kept simulator didn't work: starting a new one"
-    if [ -n "$device" ]; then xcrun simctl shutdown "$device"; xcrun simctl delete "$device"; fi
+    # (it may never have started: shutdown fails then)
+    if [ -n "$device" ]; then xcrun simctl shutdown "$device" 2>/dev/null || true; xcrun simctl delete "$device" || true; fi
   fi
   make_simulator "$1"
 }
