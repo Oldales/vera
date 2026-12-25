@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Filtered streams stay hidden (Windows, TV web):** Picking a filter in the grouped stream list now hides rows that don't
+  match instead of letting clean-row styling keep them visible (`dxbi.theme.css`, upstream `dx.bi` `#135`).
+- **Android player & image loader updates (Android phone and tablet, TV):** Updated Media3 to `1.9.5` (fixing audio
+  timestamp drift across consecutive offloaded transitions while staying on `1.9.x` for Jellyfin's FFmpeg decoder) and
+  Coil to `3.1.0` (faster `AsyncImage` with fewer allocations, keeping `compose-bom` `2024.12.01` aligned;
+  `tv/app/build.gradle.kts`).
 - **Lighter servers (all platforms):** Opening a title page no longer makes the catalog server read every film or show to
   find others with the same name; it now reads a few rows, and answers sooner. Apps in a browser window keep "not in the
   catalog" for 6 hours. The sync server does the same work in fewer steps, about a third less processing per sync in a local
