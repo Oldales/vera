@@ -28,7 +28,7 @@ const code = [
   pick("  const viewers = {", "/* VERA:END vera/profiles/stremio.js */"),
   pick("  const viewerProgress = {", "    // What the player and Stremio's own actions say"), "  };",
   pick("  const veraShare = {", "/* VERA:END vera/sync/share.js */"),
-  "this.store = store; this.cloudSync = cloudSync; this.viewers = viewers; this.veraShare = veraShare; this.workerTransport = workerTransport; this.sharedSettings = sharedSettings;",
+  "this.store = store; this.cloudSync = cloudSync; this.syncMerge = syncMerge; this.viewers = viewers; this.veraShare = veraShare; this.workerTransport = workerTransport; this.sharedSettings = sharedSettings;",
 ].join("\n");
 
 const turns = async (n = 30) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
@@ -570,4 +570,117 @@ test("the Worker: a body without a session is refused after its first piece, not
   assert.ok(pieces <= 2, "read: " + pieces);
   assert.equal((await send('{"auth":"')).status, 401, "a session cut short");
   assert.ok(pieces <= 3, "read: " + pieces);
+}));
+
+test("taking out the last thing on an old copy keeps what the other device added", () => world(async ({ device, pass }) => {
+  const layout = { order: [], hidden: ["r9"], names: {}, vera42: true };
+  const a = device({ data: { "homeLayout:main": layout, "libraryCategories:main": { list: [{ id: "c1", name: "Comfort", ids: ["tt1"] }] } } });
+  a.cloudSync.start();
+  await pass(4.5 * DAY);
+  const b = device();
+  b.cloudSync.start();
+  await pass(2 * MINUTE);
+  b.store.set("homeLayout:main", { ...layout, order: ["r2", "r1"], names: { r1: "One" } });
+  b.store.set("libraryCategories:main", { list: [{ id: "c1", name: "Comfort", ids: ["tt1"] }, { id: "c2", name: "Late night", ids: ["tt9"] }] });
+  await pass(HOUR);
+  a.store.set("homeLayout:main", null);
+  a.store.set("libraryCategories:main", null);
+  await pass(5 * MINUTE);
+  b.hide(); await pass(6 * MINUTE); b.show(); await pass(5000);
+  for (const d of [a, b]) {
+    assert.deepEqual(plain(d.store.get("homeLayout:main", null)), { order: ["r2", "r1"], hidden: [], names: { r1: "One" }, vera42: true });
+    assert.deepEqual(plain(d.store.get("libraryCategories:main", null)), { list: [{ id: "c2", name: "Late night", ids: ["tt9"] }] });
+  }
+  // both empty it: nothing is left, and nothing goes round
+  a.store.set("libraryCategories:main", null); b.store.set("libraryCategories:main", null);
+  a.store.set("homeLayout:main", null); b.store.set("homeLayout:main", null);
+  await pass(HOUR);
+  for (const d of [a, b]) {
+    assert.equal(d.store.get("homeLayout:main", null), null);
+    assert.equal(d.store.get("libraryCategories:main", null), null);
+    assert.equal(d.cloudSync.dirty.size, 0);
+  }
+}));
+
+test("merging Home rows part by part: random copies agree on both devices, and lose nothing only one changed", () => world(async ({ device }) => {
+  const { syncMerge } = device();
+  let seed = 5;
+  const int = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 2147483648 * n); };
+  const some = (list) => list.filter(() => int(2));
+  const shape = (d) => (d.order.length || d.hidden.length || Object.keys(d.names).length ? { ...d, vera42: true } : null);
+  const make = () => shape({ order: some(["a", "b", "c"]), hidden: some(["x", "y", "z"]), names: Object.fromEntries(some(["a", "b"]).map((n) => [n, "N" + int(3)])) });
+  const full = (v) => ({ order: [], hidden: [], names: {}, ...(v || {}) }), tidy = (v) => v && { ...v, hidden: [...v.hidden].sort() };
+  for (let i = 0; i < 3000; i++) {
+    const base = make(), mine = make(), theirs = make(), newer = !!int(2);
+    const got = plain(syncMerge.layout({ t: 5, v: base }, mine, theirs, newer)), other = plain(syncMerge.layout({ t: 5, v: base }, theirs, mine, !newer));
+    assert.deepEqual(tidy(got), tidy(other), "both devices end the same");
+    const [g, b, m, t] = [got, base, mine, theirs].map(full), eq = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+    if (got) assert.equal(got.vera42, true);
+    const parts = [["order", (v) => v.order], ...["x", "y", "z"].map((h) => [h, (v) => v.hidden.includes(h)]), ...["a", "b"].map((n) => ["name " + n, (v) => v.names[n] ?? null])];
+    for (const [name, of] of parts) {
+      const want = eq(of(m), of(b)) ? of(t) : eq(of(t), of(b)) ? of(m) : newer ? of(t) : of(m);
+      assert.deepEqual(of(g), want, name + " " + JSON.stringify({ base, mine, theirs, newer, got }));
+    }
+  }
+}));
+
+test("a shared key here is looked at as before while the sync doesn't say whether it still is shared", () => world(async ({ device, pass, db, now }) => {
+  const run = (sql, ...args) => db.prepare(sql).bind(...args).run();
+  await run("INSERT INTO share_offers(owner,name,v,rev,at) VALUES ('u1','Alex',?,1,?)", JSON.stringify({ v: 1, addons: [], shareKeys: true, keys: { tmdbKey: "k-1" } }), now());
+  await run("INSERT INTO share_links(owner,member,name,email,keep,since,pulled_rev,added) VALUES ('u1','u2','B','b',1,5,1,'[]')");
+  await run("INSERT INTO share_key_grants(owner,member,since) VALUES ('u1','u2',5)");
+  const a = device({ account: "u2" });
+  a.cloudSync.start();
+  await pass(HOUR);
+  assert.ok(a.settings.veraBorrowedKey);
+  // one answer comes without it
+  const real = a.fetch;
+  a.fetch = async (url, init) => {
+    const r = await real(url, init);
+    if (!String(url).endsWith("/sync")) return r;
+    a.fetch = real;
+    const { share, ...rest } = await r.json();
+    return Response.json(rest);
+  };
+  a.store.set("hidden:main", ["movie:tt1"]);
+  await pass(2 * MINUTE);
+  assert.equal(a.fetch, real);
+  assert.equal(a.cloudSync.others(), "known");
+  await run("UPDATE share_links SET stopped = ? WHERE member = 'u2'", now());
+  await pass(20 * MINUTE);
+  assert.equal(a.settings.veraBorrowedKey, "", "gone while the app stayed open");
+  assert.equal(a.veraShare.told(), "1", "(a stopped link is kept until its addons are off)");
+}));
+
+test("nothing shared is said only once the shared key is off this device", () => world(async ({ device, pass }) => {
+  const a = device({ account: "u2" });
+  a.settings.veraBorrowedKey = JSON.stringify({ account: "u2", tmdbKey: { v: "k", from: "Alex", owner: "u1" } });
+  const save = a.veraShare.saveKeys;
+  a.veraShare.saveKeys = async () => { throw new Error("storage"); };
+  a.cloudSync.start();
+  await pass(10000);
+  assert.equal(a.veraShare.told(), null);
+  assert.equal(a.cloudSync.others(), "known");
+  a.veraShare.saveKeys = save;
+  await pass(20 * MINUTE);
+  assert.equal(a.settings.veraBorrowedKey, "");
+  await pass(20 * MINUTE);
+  assert.equal(a.veraShare.told(), "0");
+}));
+
+test("a start asks at once while the profiles haven't been given their places here", () => world(async ({ device, pass }) => {
+  const local = new Map([["dxbi.progressSeeded", "1"]]);
+  const first = device({ local, data: { viewers: people() } });
+  first.cloudSync.start();
+  await pass(5 * MINUTE);
+  first.stop();
+  for (const seeded of [true, false]) {
+    if (!seeded) local.delete("dxbi.progressSeeded");
+    const a = device({ local, data: { viewers: people() } });
+    a.cloudSync.start();
+    assert.notEqual(a.cloudSync.lastOkAccount, "u1", "no answer yet");
+    await pass(10000);
+    assert.equal(a.syncs(), seeded ? 0 : 1);
+    a.stop();
+  }
 }));

@@ -47,7 +47,8 @@
     // older answer never brings back a key taken off (SyncPaceSpec.lean, saved_in_order).
     heard(share, turn) {
       if (turn !== this.turn || !Array.isArray(share.from)) return;
-      this.tell(share.owner || share.from.length ? "1" : "0");
+      const none = !share.owner && !share.from.length;
+      this.tell(none ? (settings.veraBorrowedKey ? null : "0") : "1"); // (none, with a key still here: said once it is gone)
       if (sharedSettings.loaded === false || (!share.from.length && !settings.veraBorrowedKey)) return;
       let session;
       try { session = this.session({ background: true }); } catch (_) { return; } // (signed out meanwhile)
@@ -56,7 +57,7 @@
       this.keyPull = saving;
       const clear = () => { if (this.keyPull === saving) this.keyPull = null; };
       saving.then(clear, clear);
-      saving.catch((e) => log("shared API keys not saved", e.message));
+      saving.then(() => { if (none && turn === this.turn) this.tell("0", session.id); }, (e) => log("shared API keys not saved", e.message));
     },
     // The sync's answer came without it
     unheard() {

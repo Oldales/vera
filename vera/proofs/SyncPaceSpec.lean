@@ -178,6 +178,16 @@ theorem both_edits_stay {P A : Type} [DecidableEq A] (base mine theirs : P → A
     · simp [m, h]
   · intro h; simp [h]
 
+/-- A copy with everything taken out is stored as nothing at all. It is merged as one whose parts are all empty. -/
+def partsOf {P A : Type} (empty : A) : Option (P → A) → P → A
+  | some v => v
+  | none => fun _ => empty
+
+/-- So taking out the last thing here doesn't take what the other device added since. -/
+theorem emptied_copy_keeps_theirs {P A : Type} [DecidableEq A] (empty : A) (base theirs : P → A) (n : Bool) (p : P)
+    (added : base p = empty) : merged base (partsOf empty none) theirs n p = theirs p := by
+  simp [merged, three, partsOf, added]
+
 /-- What both changed is the newer copy's, as it was when the newer copy replaced the other whole. -/
 theorem both_changed_newer_wins {P A : Type} [DecidableEq A] (base mine theirs : P → A) (n : Bool) (p : P)
     (m : mine p ≠ base p) (t : theirs p ≠ base p) : merged base mine theirs n p = if n then theirs p else mine p := by
@@ -250,6 +260,19 @@ theorem older_service_still_answers (believed readsBody valid : Bool) :
 structure Share where
   nothing : Bool
   turn : Nat
+
+/-- Whether something may be shared with this account (`others`): what the last sync answer said, and yes while nothing
+    was said. -/
+def mayBeShared (told : Option Bool) : Bool := told.getD true
+
+/-- `some false` is said only with no shared key left here (veraShare.heard). -/
+def saysNothing (said : Bool) (hasKey : Bool) : Option Bool := if said then some true else if hasKey then none else some false
+
+/-- A device with a shared key never falls back to asking once a day, whatever the last answer said or left out: a key
+    taken off goes at the pace of an account with others. -/
+theorem key_never_alone (said : Bool) (ago : Option Nat) :
+    others ago (mayBeShared (saysNothing said true)) ≠ .alone ∧ others ago (mayBeShared none) ≠ .alone := by
+  cases said <;> exact ⟨shared_not_alone ago, shared_not_alone ago⟩
 
 /-- Something is asked of /share. A change (not a look) forgets what was said. -/
 def Share.ask (s : Share) (change : Bool) : Share := ⟨s.nothing && !change, s.turn + 1⟩

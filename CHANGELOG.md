@@ -12,7 +12,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   use. What playing changes goes up at the pause, the stop or the close, and at most every half hour in between (three
   hours on an only device). In a simulated day with a film, a phone alone went from 196 requests to 3, and one of two
   devices from 197 to 12. A device added to an account may take up to a day, or until Vera is next opened, to be noticed
-  by the first one; opening Vera on it brings everything over at once. The big values (For you, watch stats, places) are
+  by the first one; opening Vera on it brings everything over at once. An API key someone stops sharing leaves the other's
+  open app within 15 minutes (30 while playing; 3 before), and at once when Vera is opened again after 5. The big values (For you, watch stats, places) are
   compressed before they are sent and stored that way, about half the size
   (`vera/sync/pace.js`, `vera/sync/pack.js`, `SyncPaceSpec.lean`). Two devices that change the same Home or the same Library
   categories now keep both changes. Older apps keep working. A sync server you run yourself
