@@ -17,7 +17,7 @@ struct TitleView: View {
     @State private var streamsOpen = false
     @State private var season: Int?
     @State private var lastStreamsKey = ""
-    @State private var tint = Color(white: 0.16)
+    @State private var tint = Dx.raised
     @State private var reviews: Reviews?
     @State private var reviewsOpen = false
     @State private var moreText = false
@@ -47,11 +47,11 @@ struct TitleView: View {
         .onChange(of: details?.veraBlock, initial: true) { old, block in
             if block != nil || old != nil { blockChanged(block) }
         }
-        // the art's colour above, black below (what shows past either end of the page)
+        // the art's colour above, the ground below (what shows past either end of the page)
         .background {
             VStack(spacing: 0) {
                 tint
-                Color.black
+                Dx.ground
             }
             .ignoresSafeArea()
         }
@@ -65,8 +65,6 @@ struct TitleView: View {
             StreamsSheet(choices: current, heading: title.name, subheading: episodeLine) { option, target in
                 play(option, in: target)
             }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $reviewsOpen) { ReviewsView(title: title, reviews: reviews) }
         .onAppear {
@@ -106,7 +104,7 @@ struct TitleView: View {
             cast = await stremio.cast(ref.type, imdbId ?? "", names: names)
         }
         .task(id: title.background ?? title.poster) {
-            if let c = await ArtColour.of(title.backdrop) { withAnimation(.easeOut(duration: 0.4)) { tint = c } }
+            if let c = await ArtColour.of(title.backdrop) { withAnimation(VeraMotion.out(VeraMotion.slow)) { tint = c } }
         }
         // a series: the episode they're on, ready before Play is pressed
         .onChange(of: details?.state == .ready, initial: true) { whenReady() }
@@ -148,13 +146,13 @@ struct TitleView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header(width: width)
-                VStack(alignment: .leading, spacing: 30) {
+                VStack(alignment: .leading, spacing: VeraSpace.rowBottom) {
                     if ref.type == "series" { episodes(width: width) }
                     extras
                 }
-                .padding(.vertical, 26)
+                .padding(.vertical, VeraSpace.xxl)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.black)
+                .background(Dx.ground)
             }
         }
         .scrollIndicators(.hidden)
@@ -167,25 +165,21 @@ struct TitleView: View {
     private func notFor(_ block: String) -> some View {
         let viewer = details?.veraViewer ?? ""
         let who = viewer.isEmpty ? "this profile" : viewer
-        return VStack(spacing: 14) {
+        return VStack(spacing: VeraSpace.md) {
             if block == "pending" {
-                ProgressView().controlSize(.large)
+                ProgressView().controlSize(.large).tint(Dx.muted)
                 Text("Checking what this title is rated…").foregroundStyle(Dx.muted)
             } else {
-                Image(systemName: block == "hidden" ? "eye.slash" : "lock.fill")
-                    .font(.system(size: 40, weight: .semibold))
-                    .foregroundStyle(Dx.muted)
-                    .accessibilityHidden(true)
-                Text(block == "hidden" ? "Hidden on \(who)" : "Not for \(who)").font(.title2.bold())
+                LumiMark(symbol: block == "hidden" ? "eye.slash" : "lock.fill")
+                Text(block == "hidden" ? "Hidden on \(who)" : "Not for \(who)").veraFont(.editorial).foregroundStyle(Dx.ivory)
                 Text(block == "hidden" ? "This title was hidden on this profile." : "This title isn't rated for this profile.")
                     .foregroundStyle(Dx.muted)
             }
-            Button("Go back") { dismiss() }
-                .foregroundStyle(.white)
-                .padding(.top, 10)
+            VeraButton(label: "Go back") { dismiss() }
+                .padding(.top, VeraSpace.sm)
         }
         .multilineTextAlignment(.center)
-        .padding(.horizontal, Dx.gutter)
+        .padding(.horizontal, VeraSpace.gutter)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -291,26 +285,25 @@ struct TitleView: View {
 
     private func header(width: CGFloat) -> some View {
         let artHeight = width * 0.9
-        return VStack(spacing: 14) {
+        return VStack(spacing: VeraSpace.md) {
             // the art is behind (below); this space shows it, with the logo low on it
             Color.clear
                 .frame(width: width, height: artHeight)
                 .overlay(alignment: .bottom) {
-                    TitleLogo(title: title, maxHeight: 110, textSize: 38)
+                    TitleLogo(title: title, maxHeight: 110)
                         .frame(maxWidth: min(width * 0.75, 380))
                         .padding(.bottom, -10)
                 }
-            VStack(spacing: 14) {
+            VStack(spacing: VeraSpace.md) {
                 Text(([typeName(title.type)] + title.genres.prefix(3)).joined(separator: " · "))
-                    .font(.subheadline)
-                    .foregroundStyle(Dx.muted)
-                    .padding(.top, 6)
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.secondary)
+                    .padding(.top, VeraSpace.sm)
                 buttons
                 if let d = title.description {
-                    Button { withAnimation(.snappy) { moreText.toggle() } } label: {
+                    Button { withAnimation(VeraMotion.standard(VeraMotion.ui)) { moreText.toggle() } } label: {
                         Text(d)
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(Dx.secondary)
                             .lineLimit(moreText ? nil : 3)
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -320,8 +313,8 @@ struct TitleView: View {
                 facts
                 if let scores = reviews?.scores, !scores.isEmpty { scoreRow(scores) }
             }
-            .padding(.horizontal, Dx.gutter)
-            .padding(.bottom, 24)
+            .padding(.horizontal, VeraSpace.gutter)
+            .padding(.bottom, VeraSpace.xxl)
         }
         .background(alignment: .top) {
             // The page scrolls up over the art, which stays where it is and fades and
@@ -329,7 +322,7 @@ struct TitleView: View {
             Art(url: title.backdrop)
                 .frame(width: width, height: artHeight)
                 .clipped()
-                .overlay(LinearGradient(stops: [.init(color: .black.opacity(0.3), location: 0), .init(color: .clear, location: 0.3), .init(color: tint, location: 1)], startPoint: .top, endPoint: .bottom))
+                .overlay(LinearGradient(stops: [.init(color: Dx.ground.opacity(0.3), location: 0), .init(color: tint.opacity(0), location: 0.3), .init(color: tint, location: 1)], startPoint: .top, endPoint: .bottom))
                 .visualEffect { content, proxy in
                     let y = proxy.frame(in: .scrollView(axis: .vertical)).minY
                     let covered = min(max(-y / (artHeight * 0.8), 0), 1)
@@ -340,16 +333,16 @@ struct TitleView: View {
                         .opacity(1 - covered)
                 }
         }
-        // the art's colour runs down to the end of the scores, where the seasons start on black
+        // the art's colour runs down to the end of the scores, where the seasons start on the ground
         .background(tint)
     }
 
     private var buttons: some View {
         let inList = title.inLibrary
-        return HStack(spacing: 12) {
-            PrimaryPill(label: playLabel) { start(details.flatMap(nextVideo)?.id) }
+        return HStack(spacing: VeraSpace.md) {
+            VeraButton(label: playLabel, icon: "play.fill", kind: .primary, wide: true) { start(details.flatMap(nextVideo)?.id) }
                 .disabled(details?.state != .ready)
-            GlassCircle(icon: inList ? "checkmark" : "plus", label: inList ? "Remove from Library" : "Add to Library") {
+            CircleButton(icon: inList ? "checkmark" : "plus", label: inList ? "Remove from Library" : "Add to Library") {
                 stremio.setInLibrary(!inList)
                 stremio.show(inList ? "Removed from your Library" : "Added to your Library")
             }
@@ -369,35 +362,34 @@ struct TitleView: View {
                     Button { play(pick, in: .download) } label: { Label("Download", systemImage: "arrow.down.circle") }
                 }
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 20, weight: .semibold)).frame(width: 36, height: 36)
+                CircleFace(icon: "ellipsis")
             }
-            .dxGlassButton()
-            .buttonBorderShape(.circle)
+            .accessibilityLabel("More")
         }
         .frame(maxWidth: 400)
     }
 
     private var facts: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: VeraSpace.sm) {
             Text([title.year, title.runtime].compactMap { $0 }.joined(separator: " · "))
             if title.watched { Badge(text: "WATCHED") }
             Spacer(minLength: 0)
         }
-        .font(.subheadline)
-        .foregroundStyle(Dx.muted)
+        .veraFont(.meta)
+        .foregroundStyle(Dx.secondary)
     }
 
     private func scoreRow(_ scores: [Score]) -> some View {
         Button { reviewsOpen = true } label: {
             ScrollView(.horizontal) {
-                HStack(spacing: 14) {
+                HStack(spacing: VeraSpace.lg) {
                     ForEach(scores.prefix(5)) { s in
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(s.value).font(.headline)
-                            Text(s.name).font(.caption).foregroundStyle(Dx.muted)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(s.value).veraFont(.card)
+                            Text(s.name).veraFont(.meta).foregroundStyle(Dx.secondary)
                         }
                     }
-                    Image(systemName: "chevron.right").foregroundStyle(Dx.muted)
+                    Image(systemName: "chevron.right").foregroundStyle(Dx.secondary).accessibilityHidden(true)
                 }
             }
             .scrollIndicators(.hidden)
@@ -411,35 +403,36 @@ struct TitleView: View {
     private func episodes(width: CGFloat) -> some View {
         if let d = details, !d.videos.isEmpty {
             let shown = d.videos.filter { $0.season == (season ?? d.seasons.first) }
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 0) {
                 Menu {
                     Picker("Season", selection: Binding(get: { season ?? d.seasons.first ?? 1 }, set: { season = $0 })) {
                         ForEach(d.seasons, id: \.self) { s in Text(s == 0 ? "Specials" : "Season \(s)").tag(s) }
                     }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: VeraSpace.sm) {
                         let s = season ?? d.seasons.first ?? 1
-                        Text(s == 0 ? "Specials" : "Season \(s)").font(.title2.bold())
-                        Image(systemName: "chevron.up.chevron.down").font(.headline).foregroundStyle(Dx.muted)
+                        Text(s == 0 ? "Specials" : "Season \(s)").veraFont(.header)
+                        Image(systemName: "chevron.down").font(.system(size: 13, weight: .semibold)).foregroundStyle(Dx.muted).accessibilityHidden(true)
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Dx.text)
+                    .frame(minHeight: VeraSize.touch)
                 }
-                .padding(.horizontal, Dx.gutter)
+                .padding(.horizontal, VeraSpace.gutter)
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
-                        LazyHStack(spacing: 14) {
+                        LazyHStack(alignment: .top, spacing: VeraSpace.md) {
                             ForEach(shown) { v in episodeButton(v, width: min(width * 0.72, 340), d: d).id(v.id) }
                         }
                         .scrollTargetLayout()
-                        .padding(.horizontal, Dx.gutter)
                     }
+                    .contentMargins(.horizontal, VeraSpace.gutter, for: .scrollContent)
                     .scrollTargetBehavior(.viewAligned)
                     .scrollIndicators(.hidden)
                     // the episode they're on, in view (once the episodes are there, and again on its season)
                     .task(id: "\(shown.count)-\(season ?? -1)-\(d.videoId ?? "")") {
                         guard let v = nextVideo(d), shown.contains(where: { $0.id == v.id }) else { return }
                         try? await Task.sleep(for: .milliseconds(250))
-                        withAnimation(.smooth) { proxy.scrollTo(v.id, anchor: .leading) }
+                        withAnimation(VeraMotion.standard(VeraMotion.move)) { proxy.scrollTo(v.id, anchor: .leading) }
                     }
                 }
             }
@@ -450,8 +443,8 @@ struct TitleView: View {
         Button { start(v.id) } label: {
             EpisodeCard(video: v, width: width, fallbackArt: title.backdrop, playing: v.id == nextVideo(d)?.id)
         }
-        .buttonStyle(.plain)
-        .contextMenu {
+        .buttonStyle(VeraPressStyle())
+        .holdMenu(v.title.ifEmpty(title.name), meta: [v.season, v.episode].contains(nil) ? "" : "S\(v.season ?? 0), E\(v.episode ?? 0)") {
             Button { start(v.id) } label: { Label("Play", systemImage: "play.fill") }
             Button {
                 choices = nil
@@ -475,10 +468,10 @@ struct TitleView: View {
     @ViewBuilder
     private var extras: some View {
         if let d = details, !(d.cast.isEmpty && d.directors.isEmpty) || cast?.isEmpty == false {
-            VStack(alignment: .leading, spacing: 12) {
-                SectionHeader(title: "Cast & Crew")
+            VStack(alignment: .leading, spacing: 0) {
+                RowHeader(title: "Cast & Crew")
                 ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 10) {
+                    HStack(alignment: .top, spacing: VeraSpace.sm) {
                         if let cast, !cast.isEmpty {
                             ForEach(Array(cast.enumerated()), id: \.offset) { _, p in person(name: p.string("name"), role: p.text("role"), photo: p.text("photo")) }
                         } else if let d = details {
@@ -486,7 +479,7 @@ struct TitleView: View {
                             ForEach(d.cast.prefix(15), id: \.self) { person(name: $0, role: nil, photo: nil) }
                         }
                     }
-                    .padding(.horizontal, Dx.gutter)
+                    .padding(.horizontal, VeraSpace.gutter)
                 }
                 .scrollIndicators(.hidden)
             }
@@ -496,10 +489,11 @@ struct TitleView: View {
     /** Someone in it: tapping them searches for them, as on the desktop */
     private func person(name: String, role: String?, photo: String?) -> some View {
         Button { stremio.searchFor(name) } label: {
-            VStack(spacing: 6) {
+            VStack(spacing: VeraSpace.xs) {
                 ZStack {
                     Text(name.split(separator: " ").compactMap(\.first).prefix(2).map(String.init).joined())
-                        .font(.title2.weight(.semibold))
+                        .veraFont(.editorial)
+                        .foregroundStyle(Dx.muted)
                     if let photo, let url = URL(string: photo) {
                         AsyncImage(url: url) { phase in
                             if let image = phase.image { image.resizable().scaledToFill() }
@@ -507,13 +501,14 @@ struct TitleView: View {
                     }
                 }
                 .frame(width: 76, height: 76)
+                .background(Dx.raised)
                 .clipShape(.circle)
-                .dxGlass(in: .circle)
-                Text(name).font(.footnote).lineLimit(2).multilineTextAlignment(.center)
-                if let role, !role.isEmpty { Text(role).font(.caption).foregroundStyle(Dx.muted).lineLimit(2).multilineTextAlignment(.center) }
+                .overlay(Circle().strokeBorder(Dx.hairline))
+                Text(name).veraFont(.label).lineLimit(2).multilineTextAlignment(.center).padding(.top, VeraSpace.xs)
+                if let role, !role.isEmpty { Text(role).veraFont(.meta).foregroundStyle(Dx.muted).lineLimit(2).multilineTextAlignment(.center) }
             }
             .frame(width: 92)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(VeraPressStyle())
     }
 }

@@ -503,6 +503,19 @@ struct Viewer: Identifiable, Hashable {
     var id: String
     var name: String
     var kids: Bool = false
+    /** Their colour, an icon (an emoji) and a show character's picture, when they've picked them */
+    var rgb: UInt32?
+    var icon: String?
+    var picture: URL?
+
+    /** What stands in for a picture: their icon, or their first letter */
+    var mark: String { icon ?? String(name.prefix(1)).uppercased() }
+}
+
+extension Viewer {
+    init(_ o: JSON) {
+        self.init(id: o.string("id"), name: o.string("name"), kids: o.bool("kids"), rgb: veraHex(o.text("colour")), icon: o.text("icon"), picture: o.text("image").flatMap { URL(string: $0) })
+    }
 }
 
 struct HomeLayout {

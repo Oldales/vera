@@ -12,10 +12,9 @@ struct StatsView: View {
             if let s = stats {
                 content(s)
             } else if loaded {
-                ContentUnavailableView("Watch Stats Are Off", systemImage: "chart.bar", description: Text("Turn on Watch stats in Vera Settings to count how long you watch."))
-                    .padding(.top, 60)
+                EmptyState(symbol: "chart.bar", title: "Watch Stats Are Off", text: "Turn on Watch stats in Vera Settings to count how long you watch.")
             } else {
-                ProgressView().padding(60)
+                Loading()
             }
         }
         .screenBackground()
@@ -29,10 +28,10 @@ struct StatsView: View {
     private func content(_ s: JSON) -> some View {
         let year = s.string("year")
         let since = Date(timeIntervalSince1970: s.double("since") / 1000)
-        return VStack(alignment: .leading, spacing: 26) {
+        return VStack(alignment: .leading, spacing: VeraSpace.section) {
             Text("\(hours(s.double("total"))) in total · since \(since.formatted(date: .long, time: .omitted))")
-                .font(.subheadline).foregroundStyle(Dx.muted)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 12)], spacing: 12) {
+                .veraFont(.small).foregroundStyle(Dx.muted)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: VeraSpace.sm)], spacing: VeraSpace.sm) {
                 ForEach(Array(s.objects("tiles").enumerated()), id: \.offset) { _, t in
                     tile(t.string("label"), hours(t.double("sec")))
                 }
@@ -42,8 +41,8 @@ struct StatsView: View {
             section("Last 30 Days") {
                 Chart(Array(s.objects("days").enumerated()), id: \.offset) { _, d in
                     BarMark(x: .value("Day", day(d.string("day")), unit: .day), y: .value("Minutes", d.double("sec") / 60))
-                        .foregroundStyle(Dx.accent.gradient)
-                        .clipShape(.rect(cornerRadius: 3))
+                        .foregroundStyle(Dx.accent)
+                        .clipShape(.rect(cornerRadius: VeraRadius.micro))
                 }
                 .chartYAxis { AxisMarks { v in AxisValueLabel { if let m = v.as(Double.self) { Text(hours(m * 60)) } } } }
                 .chartXAxis { AxisMarks(values: .stride(by: .day, count: 7)) { _ in AxisValueLabel(format: .dateTime.day().month(.abbreviated)) } }
@@ -55,12 +54,12 @@ struct StatsView: View {
                     Text("Nothing yet this year. Start watching and it shows up here.").foregroundStyle(Dx.muted)
                 }
                 ForEach(Array(top.enumerated()), id: \.offset) { i, t in
-                    HStack(spacing: 14) {
-                        Text("\(i + 1)").font(.title2.bold()).frame(width: 28)
-                        Art(url: veraGridPoster(URL(string: t.string("poster"))), maxPixelSize: 384).frame(width: 46, height: 68).clipShape(.rect(cornerRadius: 8))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(t.string("name")).font(.headline).lineLimit(2)
-                            Text("\(t.string("type") == "series" ? "Series" : "Film") · \(hours(t.double("sec")))").font(.subheadline).foregroundStyle(Dx.muted)
+                    HStack(spacing: VeraSpace.md) {
+                        Text("\(i + 1)").veraFont(.sheet).foregroundStyle(Dx.muted).frame(width: 28)
+                        Art(url: veraGridPoster(URL(string: t.string("poster"))), maxPixelSize: 384).frame(width: 46, height: 68).clipShape(.rect(cornerRadius: VeraRadius.small))
+                        VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                            Text(t.string("name")).veraFont(.card).lineLimit(2)
+                            Text("\(t.string("type") == "series" ? "Series" : "Film") · \(hours(t.double("sec")))").veraFont(.meta).foregroundStyle(Dx.muted)
                         }
                     }
                 }
@@ -75,8 +74,8 @@ struct StatsView: View {
                     let share = g.double("sec") / total
                     HStack {
                         Text(g.string("name")).frame(width: 110, alignment: .leading)
-                        ProgressLine(value: share, colour: Dx.accent)
-                        Text("\(Int((share * 100).rounded()))%").font(.footnote.monospacedDigit()).frame(width: 40, alignment: .trailing)
+                        ProgressLine(value: share)
+                        Text("\(Int((share * 100).rounded()))%").veraFont(.meta).frame(width: 40, alignment: .trailing)
                     }
                 }
             }
@@ -86,25 +85,26 @@ struct StatsView: View {
                 fact("In your Stremio library", "\(s.int("movies")) films · \(s.int("series")) series")
             }
             Text("Stats stay on this phone (saved with Vera's data). Only time spent actually playing counts.")
-                .font(.footnote).foregroundStyle(Dx.faint)
+                .veraFont(.meta).foregroundStyle(Dx.quiet)
         }
-        .padding(Dx.gutter)
+        .padding(VeraSpace.gutter)
     }
 
     private func tile(_ label: String, _ value: String, note: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.subheadline).foregroundStyle(Dx.muted)
-            Text(value).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.7)
-            if let note { Text(note).font(.caption).foregroundStyle(Dx.faint) }
+        VStack(alignment: .leading, spacing: VeraSpace.xs) {
+            Text(label).veraFont(.meta).foregroundStyle(Dx.muted)
+            Text(value).veraFont(.editorial).lineLimit(1).minimumScaleFactor(0.7)
+            if let note { Text(note).veraFont(.meta).foregroundStyle(Dx.quiet) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .dxGlass(in: .rect(cornerRadius: 20))
+        .padding(VeraSpace.lg)
+        .background(Dx.surface)
+        .veraCard()
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.title3.bold())
+        VStack(alignment: .leading, spacing: VeraSpace.md) {
+            Text(title).veraFont(.header).accessibilityAddTraits(.isHeader)
             content()
         }
     }
@@ -113,7 +113,7 @@ struct StatsView: View {
         HStack {
             Text(label).foregroundStyle(Dx.muted)
             Spacer()
-            Text(value).fontWeight(.semibold)
+            Text(value).veraFont(.control)
         }
     }
 

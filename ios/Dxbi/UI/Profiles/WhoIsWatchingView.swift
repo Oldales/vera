@@ -47,35 +47,35 @@ struct WhoIsWatchingView: View {
 
     var body: some View {
         ZStack {
-            Dx.background.ignoresSafeArea()
+            Dx.ground.ignoresSafeArea()
             ScrollView {
-                VStack(spacing: 32) {
-                    Text("Who's watching?").font(.largeTitle.bold()).foregroundStyle(.white)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 112, maximum: 150), spacing: 24)], spacing: 28) {
+                VStack(spacing: VeraSpace.xxxl) {
+                    Text("Who's watching?").veraFont(.screen).foregroundStyle(Dx.ivory).accessibilityAddTraits(.isHeader)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 112, maximum: 150), spacing: VeraSpace.xxl)], spacing: VeraSpace.section) {
                         ForEach(list.indices, id: \.self) { i in tile(list[i]) }
                         if mayAdd && stremio.viewer?.kids == false { addTile }
                     }
                     .frame(maxWidth: 640)
                     if let problem {
-                        Text(problem).foregroundStyle(Dx.accent).multilineTextAlignment(.center)
+                        Text(problem).foregroundStyle(Dx.danger).multilineTextAlignment(.center)
                     }
                     Text("Each viewer has their own Continue Watching, hidden titles, stats and Home rows. To rename or remove viewers, make a kids profile, or pick an avatar or accent colour, use Manage viewers on the computer.")
-                        .font(.footnote)
+                        .veraFont(.small)
                         .foregroundStyle(Dx.muted)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 480)
                     if loaded && !mustChoose {
-                        Button("Done") { done() }.foregroundStyle(Dx.muted).disabled(busy)
+                        Button("Done") { done() }.buttonStyle(VeraButtonStyle()).disabled(busy)
                     }
-                    if !loaded && !loadFailed { ProgressView() }
+                    if !loaded && !loadFailed { ProgressView().tint(Dx.muted) }
                     if loadFailed {
-                        Button("Try Again") { Task { await load() } }.foregroundStyle(.white).disabled(busy)
+                        Button("Try Again") { Task { await load() } }.buttonStyle(VeraButtonStyle(kind: .primary)).disabled(busy)
                     }
                     if mustChoose || loadFailed {
-                        Button("Sign Out") { askSignOut = true }.foregroundStyle(Dx.muted).disabled(busy)
+                        Button("Sign Out") { askSignOut = true }.buttonStyle(VeraButtonStyle()).disabled(busy)
                     }
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, VeraSpace.gutter)
                 .padding(.vertical, 48)
                 .frame(maxWidth: .infinity)
             }
@@ -127,32 +127,16 @@ struct WhoIsWatchingView: View {
         return Button {
             choose(id, pin: nil)
         } label: {
-            VStack(spacing: 8) {
+            VStack(spacing: VeraSpace.sm) {
                 // their picture, or their first letter (picked in Manage viewers on the computer)
-                Text(v.text("image") == nil ? (v.text("icon") ?? String(name.prefix(1)).uppercased()) : String(name.prefix(1)).uppercased())
-                    .font(.system(size: v.text("icon") == nil || v.text("image") != nil ? 40 : 52, weight: .black))
-                    .foregroundStyle(.white)
-                    .frame(width: 96, height: 96)
-                    .background(colour(v.text("colour")), in: RoundedRectangle(cornerRadius: 20))
-                    // a show character's picture over it (the letter shows while it loads or if it can't)
-                    .overlay {
-                        if let image = v.text("image"), let url = URL(string: image) {
-                            AsyncImage(url: url) { phase in
-                                if let picture = phase.image { picture.resizable().scaledToFill() } else { Color.clear }
-                            }
-                            .frame(width: 96, height: 96, alignment: .top)
-                            .clipShape(RoundedRectangle(cornerRadius: 20))
-                        }
-                    }
+                ViewerFace(viewer: Viewer(v), size: 96, radius: VeraRadius.hero)
                     .padding(5)
-                    .overlay(RoundedRectangle(cornerRadius: 24).stroke(here ? Color.white : Color.clear, lineWidth: 3))
-                Text(name).lineLimit(1).foregroundStyle(here ? Color.white : Dx.muted)
-                if v.bool("kids") {
-                    Text("Kids").font(.caption2.weight(.semibold)).foregroundStyle(Dx.accent)
-                }
+                    .overlay(RoundedRectangle(cornerRadius: VeraRadius.hero + 5).strokeBorder(here ? Dx.ivory : .clear, lineWidth: 2))
+                Text(name).veraFont(.control).lineLimit(1).foregroundStyle(here ? Dx.ivory : Dx.secondary)
+                if v.bool("kids") { Badge(text: "KIDS", tone: .quiet) }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(VeraPressStyle())
         .disabled(busy)
     }
 
@@ -168,24 +152,19 @@ struct WhoIsWatchingView: View {
             newName = ""
             adding = true
         } label: {
-            VStack(spacing: 8) {
+            VStack(spacing: VeraSpace.sm) {
                 Image(systemName: "plus")
-                    .font(.system(size: 36, weight: .semibold))
-                    .foregroundStyle(Dx.muted)
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(Dx.secondary)
                     .frame(width: 96, height: 96)
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Dx.muted, lineWidth: 2))
+                    .background(Dx.surface, in: .rect(cornerRadius: VeraRadius.hero))
+                    .overlay(RoundedRectangle(cornerRadius: VeraRadius.hero).strokeBorder(Dx.border))
                     .padding(5)
-                Text("Add profile").foregroundStyle(Dx.muted)
+                Text("Add profile").veraFont(.control).foregroundStyle(Dx.secondary)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(VeraPressStyle())
         .disabled(busy)
-    }
-
-    /** A viewer's colour ("#rrggbb"), or the accent */
-    private func colour(_ hex: String?) -> Color {
-        guard let hex, hex.hasPrefix("#"), hex.count == 7, let n = UInt32(hex.dropFirst(), radix: 16) else { return Dx.accent }
-        return Color(red: Double((n >> 16) & 0xFF) / 255, green: Double((n >> 8) & 0xFF) / 255, blue: Double(n & 0xFF) / 255)
     }
 
     /** Done never leaves a locked viewer in use (the button is hidden then; this is for a tap already on its way) */

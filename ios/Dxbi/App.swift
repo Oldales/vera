@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import WebKit
 
 @main
 struct DxbiApp: App {
@@ -14,6 +13,7 @@ struct DxbiApp: App {
         // (a test's made-up account: Engine/Fixture.swift)
         VeraFixture.prepare()
         #endif
+        VeraAppearance.apply()
         let stremio = Stremio()
         #if DEBUG && targetEnvironment(simulator)
         stremio.pendingTitle = VeraFixture.title
@@ -23,11 +23,23 @@ struct DxbiApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            first
                 .environment(stremio)
                 .preferredColorScheme(.dark)
-                .tint(.white)
+                .tint(Dx.ivory)
+                .font(VeraType.body.font)
+                .foregroundStyle(Dx.text)
         }
+    }
+
+    @ViewBuilder
+    private var first: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        // (every shared part on one page, for its pictures: UI/Base/Gallery.swift)
+        if let page = Gallery.page { Gallery(page: page) } else { RootView() }
+        #else
+        RootView()
+        #endif
     }
 }
 
@@ -45,22 +57,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-enum AppTab: Hashable { case home, discover, library, search }
-
-/** Where a tab's stack can go */
-enum Route: Hashable {
-    case title(TitleRef)
-    /** A row's See All: a Discover link and the row's name */
-    case browse(link: String, name: String)
-    case library
-}
-
 struct RootView: View {
     @Environment(Stremio.self) private var stremio
     @State private var tab = AppTab.home
+    /** Profile's icon: the viewer's own face */
+    @State private var face: UIImage?
     @State private var update: Updates.Release?
     @Environment(\.scenePhase) private var scenePhase
-    // Vera: "Who's watching?" once at start when there's more than one viewer (UI/VeraWho.swift)
+    // Vera: "Who's watching?" once at start when there's more than one viewer (UI/Profiles/WhoIsWatchingView.swift)
     @State private var veraWho = false
     @State private var veraWhoAsked = false
     /** The screens may show: nobody has to choose, or someone has. Until then a cover stands in for them, so the Home kept
@@ -69,7 +73,7 @@ struct RootView: View {
     /** Which asking an answer belongs to: one from before a sign-out, or after someone chose, is dropped */
     @State private var veraWhoRun = 0
     @State private var veraWhoSettled = false
-    // Vera: "What's new", once on the first open after an update (UI/WhatsNewView.swift)
+    // Vera: "What's new", once on the first open after an update (UI/Notices/WhatsNewView.swift)
     @State private var news: WhatsNew.News?
 
     /** Past the welcome screen: signed in, or browsing without an account */
@@ -89,9 +93,9 @@ struct RootView: View {
                 .accessibilityHidden(true)
                 .ignoresSafeArea()
             if inside {
-                if veraWhoClear { tabs } else { LaunchCover().task { await veraWhoUnanswered() } }
+                if veraWhoClear { tabs } else { LaunchCover().toasts().task { await veraWhoUnanswered() } }
             } else {
-                WelcomeView()
+                WelcomeView().toasts()
             }
         }
         .screenBackground()
@@ -124,38 +128,13 @@ struct RootView: View {
         .modifier(WhatsNewSheet(quiet: quiet, news: $news))
         .onOpenURL { openLink($0) }
         .onChange(of: addonDue, initial: true) { _, address in if let address { askAddon(address) } }
-        .overlay(alignment: .top) {
-            if let message = stremio.message {
-                Text(message)
-                    .font(.subheadline.weight(.medium))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
-                    .dxGlass(in: .capsule)
-                    .padding(.horizontal, 24)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .onTapGesture { stremio.message = nil }
-            }
-        }
-        .animation(.spring(duration: 0.35), value: stremio.message)
         // A new release: offered once when the app opens or comes back (every few hours at most)
         .onChange(of: scenePhase, initial: true) { _, phase in
             guard phase == .active else { return }
             if stremio.ready { stremio.freshen() }
             Task { if let found = await Updates.check(onFailure: { stremio.page.js("window.veraLog?.add('update', 'noRelease')") }) { update = found } }
         }
-        .alert("Update available", isPresented: Binding(get: { update != nil && news == nil }, set: { if !$0 { update = nil } }), presenting: update) { release in
-            Button("Open the Release") { UIApplication.shared.open(release.page) }
-            Button("Skip This Version") { Updates.skip(release) }
-            Button("Not Now", role: .cancel) {}
-        } message: { release in
-            if let notes = release.notes {
-                Text("\(Page.version) → \(release.version)\n\n\(WhatsNew.plainAlertText(notes))")
-            } else {
-                Text("\(Page.version) → \(update?.version ?? "")")
-            }
-        }
+        .updateOffer($update, waits: news != nil)
     }
 
     // MARK: - stremio:// links
@@ -199,6 +178,7 @@ struct RootView: View {
 
     private func veraWhoReset() {
         veraWhoRun += 1
+        tab = .home
         veraWhoAsked = false
         veraWhoClear = false
         veraWhoSettled = false
@@ -231,15 +211,23 @@ struct RootView: View {
             Tab("Home", systemImage: "house.fill", value: AppTab.home) {
                 Stack(opened: Binding(get: { stremio.pendingTitle }, set: { stremio.pendingTitle = $0 })) { HomeView() }
             }
-            Tab("Discover", systemImage: "square.grid.2x2.fill", value: AppTab.discover) {
-                Stack { DiscoverView() }
+            Tab("Search", systemImage: "magnifyingglass", value: AppTab.search) {
+                Stack { SearchView() }
             }
             Tab("Library", systemImage: "rectangle.stack.fill", value: AppTab.library) {
                 Stack { LibraryView() }
             }
-            Tab(value: AppTab.search, role: .search) {
-                Stack { SearchView() }
+            Tab(value: AppTab.profile) {
+                // (its pages are the viewer's: another one starts at the top of it)
+                Stack(emptiedBy: stremio.viewer?.id) { ProfileView() }
+            } label: {
+                Label { Text("Profile") } icon: { face.map(Image.init(uiImage:)) ?? Image(systemName: "person.crop.circle.fill") }
             }
+        }
+        .task(id: stremio.viewer) {
+            face = stremio.viewer?.tabIcon()
+            guard let viewer = stremio.viewer, let url = viewer.picture, let photo = await VeraImageCache.shared.load(url, maxPixelSize: 384), !Task.isCancelled else { return }
+            face = viewer.tabIcon(photo)
         }
         .dxMinimizeTabBarOnScroll()
         .onChange(of: stremio.pendingSearch) { _, q in if q != nil { tab = .search } }
@@ -247,7 +235,7 @@ struct RootView: View {
 }
 
 /**
- * "Install this addon?", for a link from outside the app. Over whatever is open, the Profile sheet too: an alert of
+ * "Install this addon?", for a link from outside the app. Over whatever is open, a sheet too: an alert of
  * RootView's own never shows while a sheet is over it
  */
 @MainActor
@@ -264,125 +252,5 @@ private enum AddonPrompt {
         alert.addAction(UIAlertAction(title: "Not Now", style: .cancel) { _ in answer(false) })
         alert.addAction(UIAlertAction(title: "Install", style: .default) { _ in answer(true) })
         front.present(alert, animated: true)
-    }
-}
-
-/** In place of the screens while it isn't known yet who may use them */
-private struct LaunchCover: View {
-    var body: some View {
-        VStack(spacing: 28) {
-            Logo(size: 84)
-            ProgressView()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Dx.background.ignoresSafeArea())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Starting")
-    }
-}
-
-private struct ZoomKey: EnvironmentKey {
-    static let defaultValue: Namespace.ID? = nil
-}
-
-extension EnvironmentValues {
-    /** The tab's namespace: titles open by growing out of the card that was tapped */
-    var zoom: Namespace.ID? {
-        get { self[ZoomKey.self] }
-        set { self[ZoomKey.self] = newValue }
-    }
-}
-
-/** A tab's navigation, with every screen it can open */
-struct Stack<Content: View>: View {
-    /** A title to open here, from a link: taken once it has */
-    var opened: Binding<TitleRef?> = .constant(nil)
-    @ViewBuilder var content: Content
-    @State private var path: [Route] = []
-    @Namespace private var zoom
-
-    var body: some View {
-        NavigationStack(path: $path) {
-            content
-                .navigationDestination(for: Route.self) { route in
-                    Group {
-                        switch route {
-                        case .title(let ref):
-                            TitleView(ref: ref)
-                                .navigationTransition(.zoom(sourceID: ref.id, in: zoom))
-                        case .browse(let link, let name):
-                            BrowseView(link: link, name: name)
-                        case .library:
-                            LibraryView()
-                        }
-                    }
-                }
-        }
-        .environment(\.zoom, zoom)
-        .onChange(of: opened.wrappedValue, initial: true) { _, ref in
-            guard let ref else { return }
-            opened.wrappedValue = nil
-            path.append(.title(ref))
-        }
-    }
-}
-
-extension View {
-    /** The card a title opens from (see Stack) */
-    @ViewBuilder
-    func zoomSource(_ id: String) -> some View {
-        modifier(ZoomSource(id: id))
-    }
-}
-
-private struct ZoomSource: ViewModifier {
-    var id: String
-    @Environment(\.zoom) private var zoom
-    func body(content: Content) -> some View {
-        if let zoom { content.matchedTransitionSource(id: id, in: zoom) } else { content }
-    }
-}
-
-/** The page, in the window but out of sight */
-struct PageHost: UIViewRepresentable {
-    let webView: WKWebView
-    func makeUIView(context: Context) -> PageBox {
-        let box = PageBox()
-        PageBox.home = box
-        box.take(webView)
-        return box
-    }
-    func updateUIView(_ view: PageBox, context: Context) {}
-}
-
-/**
- * Where the page is. A web view out of the window stops working (iOS pauses its page), and the
- * player's full-screen cover takes the app's screens, this one included, out of the window while it
- * shows: so the page goes along with the player, under the video, and comes back when it closes.
- * Without that, watch progress and how the player closed only reached Stremio now and then.
- */
-final class PageBox: UIView {
-    static weak var home: PageBox?
-
-    func take(_ webView: WKWebView) {
-        webView.alpha = 1
-        webView.isUserInteractionEnabled = true
-        webView.frame = bounds
-        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addSubview(webView)
-    }
-
-    /** Under the player's picture (kept the size it was, so the page isn't laid out again) */
-    static func lend(_ webView: WKWebView, to view: UIView) {
-        let size = webView.bounds.size
-        webView.autoresizingMask = []
-        webView.frame = CGRect(origin: .zero, size: size.width > 0 ? size : CGSize(width: 400, height: 800))
-        webView.alpha = 0.02
-        webView.isUserInteractionEnabled = false
-        view.insertSubview(webView, at: 0)
-    }
-
-    static func bringBack(_ webView: WKWebView) {
-        home?.take(webView)
     }
 }

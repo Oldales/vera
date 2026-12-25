@@ -63,45 +63,44 @@ struct WhatsNewView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("What's new in Vera \(news.version)")
-                .font(.title2.bold())
+                .veraFont(.editorial)
+                .foregroundStyle(Dx.ivory)
                 .accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, 24)
-                .padding(.top, 32)
-                .padding(.bottom, 16)
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.top, VeraSpace.xxxl)
+                .padding(.bottom, VeraSpace.lg)
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: VeraSpace.lg) {
                     ForEach(Array(news.lines.enumerated()), id: \.offset) { _, line in
                         if let item = WhatsNew.splitItem(line) {
-                            VStack(alignment: .leading, spacing: 3) {
+                            VStack(alignment: .leading, spacing: VeraSpace.xs) {
                                 Text(item.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
+                                    .veraFont(.card)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Text(styled(item.body))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Dx.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         } else {
-                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            HStack(alignment: .firstTextBaseline, spacing: VeraSpace.sm) {
                                 Text("•").foregroundStyle(Dx.muted).accessibilityHidden(true)
                                 Text(styled(line)).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
                 }
-                .font(.subheadline)
+                .veraFont(.small)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 24)
-                .padding(.bottom, 16)
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.bottom, VeraSpace.lg)
             }
-            Button { dismiss() } label: { Text("Got it").frame(maxWidth: .infinity) }
-                .controlSize(.large)
-                .dxGlassButton()
-                .padding(.horizontal, 24)
-                .padding(.vertical, 16)
+            VeraButton(label: "Got it", kind: .primary, wide: true) { dismiss() }
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.vertical, VeraSpace.lg)
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .presentationBackground(Dx.surface)
         .onAppear { WhatsNew.shown() }
     }
 

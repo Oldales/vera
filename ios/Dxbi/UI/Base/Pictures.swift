@@ -1,44 +1,7 @@
 import CoreImage
 import ImageIO
-import Observation
 import SwiftUI
 import UIKit
-
-/** Vera: the viewer's accent colour (their own, or Settings'), from the plugin's phone.viewers */
-@Observable final class VeraAccent {
-    static let shared = VeraAccent()
-    var colour = Color(red: 0.898, green: 0.035, blue: 0.078)
-
-    func set(_ hex: String?) {
-        guard let hex, hex.hasPrefix("#"), hex.count == 7, let n = UInt32(hex.dropFirst(), radix: 16) else { return }
-        let next = Color(red: Double((n >> 16) & 0xFF) / 255, green: Double((n >> 8) & 0xFF) / 255, blue: Double(n & 0xFF) / 255)
-        if next != colour { colour = next }
-    }
-}
-
-enum Dx {
-    /** dx.bi's red: progress, what's chosen */
-    static var accent: Color { VeraAccent.shared.colour }
-    static let background = Color.black
-    static let raised = Color(white: 0.12)
-    static let muted = Color.white.opacity(0.62)
-    static let faint = Color.white.opacity(0.4)
-    static let gutter: CGFloat = 20
-}
-
-/** VERA wordmark in Anton, matching Android */
-struct Logo: View {
-    var size: CGFloat = 30
-    var body: some View {
-        Text("VERA")
-            .font(.custom("Anton-Regular", size: size))
-            .foregroundStyle(Dx.accent)
-            .shadow(color: Dx.accent.opacity(0.55), radius: size / 5)
-            .accessibilityLabel("Vera")
-    }
-}
-
-// MARK: - Pictures
 
 /** Request smaller bytes for grid posters when the source has a standard TMDB or Metahub size variant. */
 func veraGridPoster(_ url: URL?) -> URL? {
@@ -185,6 +148,9 @@ struct Art: View {
     var url: URL?
     var contentMode: ContentMode = .fill
     var maxPixelSize: Int = 0
+    /** Written on the card while there's no picture (and for good when there is none) */
+    var name: String?
+    var waiting = Dx.placeholder
     @State private var loaded: UIImage?
     @State private var loadedKey: ArtLoadKey?
 
@@ -200,10 +166,13 @@ struct Art: View {
             if let img = shown {
                 Image(uiImage: img).resizable().aspectRatio(contentMode: contentMode)
             } else {
-                Rectangle().fill(Dx.raised)
+                Rectangle().fill(waiting)
+                if let name {
+                    Text(name).veraFont(.card).foregroundStyle(Dx.muted).multilineTextAlignment(.center).lineLimit(4).padding(VeraSpace.sm)
+                }
             }
         }
-        .animation(.easeOut(duration: 0.25), value: shown != nil)
+        .animation(VeraMotion.out(VeraMotion.ui), value: shown != nil)
         .task(id: currentKey) {
             let key = currentKey
             guard let url = key.url else {
@@ -229,7 +198,8 @@ struct Art: View {
 struct TitleLogo: View {
     var title: Title
     var maxHeight: CGFloat = 100
-    var textSize: CGFloat = 34
+    /** The name's, when it's words */
+    var type = VeraType.hero
     var alignment: Alignment = .center
     @State private var loaded: UIImage?
     @State private var settledUrl: URL?
@@ -244,16 +214,16 @@ struct TitleLogo: View {
         Group {
             if let image = shown {
                 Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: maxHeight, alignment: alignment)
-                    .shadow(color: .black.opacity(0.5), radius: 12)
+                    .accessibilityLabel(title.name)
             } else if let url = title.logoURL, settledUrl != url {
                 Color.clear.frame(height: maxHeight * 0.6)
             } else {
                 Text(title.name)
-                    .font(.system(size: textSize, weight: .heavy))
+                    .veraFont(type)
+                    .foregroundStyle(Dx.ivory)
                     .multilineTextAlignment(alignment == .leading ? .leading : .center)
                     .lineLimit(3)
                     .minimumScaleFactor(0.6)
-                    .shadow(color: .black.opacity(0.5), radius: 10)
             }
         }
         .task(id: title.logoURL) {
@@ -313,117 +283,5 @@ enum ArtColour {
         }
         inFlight[url] = task
         return await task.value
-    }
-}
-
-// MARK: - Buttons
-
-/** The white Play pill */
-struct PrimaryPill: View {
-    var label: String
-    var icon: String = "play.fill"
-    var action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            Label(label, systemImage: icon)
-                .font(.headline)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, minHeight: 50)
-        }
-        .dxGlassProminentButton()
-        .tint(.white)
-        .foregroundStyle(.black)
-        .buttonBorderShape(.capsule)
-    }
-}
-
-/** A round glass button (+, ✓, ⋯) */
-struct GlassCircle: View {
-    var icon: String
-    var label: String
-    var size: CGFloat = 50
-    var action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: size * 0.4, weight: .semibold))
-                .frame(width: size - 14, height: size - 14)
-                .contentTransition(.symbolEffect(.replace))
-        }
-        .dxGlassButton()
-        .buttonBorderShape(.circle)
-        .accessibilityLabel(label)
-    }
-}
-
-/** "Continue Watching ›": a row's title, which opens all of it */
-struct SectionHeader: View {
-    var title: String
-    var action: (() -> Void)?
-    var body: some View {
-        Button {
-            action?()
-        } label: {
-            HStack(spacing: 4) {
-                Text(title).font(.title2.bold()).lineLimit(1)
-                if action != nil { Image(systemName: "chevron.right").font(.title3.weight(.bold)).foregroundStyle(Dx.muted) }
-            }
-            .foregroundStyle(.white)
-        }
-        .buttonStyle(.plain)
-        .disabled(action == nil)
-        .padding(.horizontal, Dx.gutter)
-    }
-}
-
-/** A small outlined tag (New, 4K, HDR…) */
-struct Badge: View {
-    var text: String
-    var filled = false
-    var colour: Color = .white
-    var body: some View {
-        Text(text)
-            .font(.caption.weight(.bold))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .foregroundStyle(filled ? .black : colour)
-            .background(filled ? AnyShapeStyle(colour) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(filled ? .clear : colour.opacity(0.7), lineWidth: 1.2))
-    }
-}
-
-/** A thin progress line */
-struct ProgressLine: View {
-    var value: Double
-    var colour: Color = .white
-    var body: some View {
-        GeometryReader { g in
-            Capsule().fill(.white.opacity(0.3))
-                .overlay(alignment: .leading) { Capsule().fill(colour).frame(width: g.size.width * min(max(value, 0), 1)) }
-        }
-        .frame(height: 4)
-    }
-}
-
-extension View {
-    /** The page's black, edge to edge */
-    func screenBackground() -> some View { background(Dx.background.ignoresSafeArea()) }
-}
-
-/** "S1, E3" from Stremio's video id (tt0000:1:3) */
-func episodeLabel(_ videoId: String?) -> String? {
-    guard let parts = videoId?.split(separator: ":"), parts.count >= 3, let s = Int(parts[parts.count - 2]), let e = Int(parts[parts.count - 1]) else { return nil }
-    return "S\(s), E\(e)"
-}
-
-func typeName(_ type: String) -> String {
-    switch type {
-    case "movie": "Movie"
-    case "series": "TV Show"
-    case "anime": "Anime"
-    case "channel": "Channel"
-    case "tv": "Live TV"
-    default: type.capitalized
     }
 }

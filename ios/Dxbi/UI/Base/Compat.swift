@@ -35,9 +35,4 @@ extension View {
     func dxScrollEdgeEffectHidden(_ hidden: Bool) -> some View {
         if #available(iOS 26.0, *) { self.scrollEdgeEffectHidden(hidden, for: .top) } else { self }
     }
-
-    @ViewBuilder
-    func dxNavigationSubtitle(_ text: String) -> some View {
-        if #available(iOS 26.0, *) { self.navigationSubtitle(text) } else { self }
-    }
 }

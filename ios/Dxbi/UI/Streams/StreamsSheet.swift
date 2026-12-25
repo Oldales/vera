@@ -35,42 +35,39 @@ struct StreamsSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        VeraSheet(title: heading, meta: subheading, done: false) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: VeraSpace.sm) {
                     if let best = choices?.picked { pick(best) }
                     if all.count > 1 { filters }
                     ForEach(shown) { s in row(s, picked: s.index == choices?.pick) }
                     status
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 30)
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.bottom, VeraSpace.section)
             }
-            .navigationTitle(heading)
-            .dxNavigationSubtitle(subheading ?? "")
-            .navigationBarTitleDisplayMode(.inline)
         }
     }
 
     private func pick(_ best: StreamOption) -> some View {
         Button { onPlay(best, .player) } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "play.fill").font(.title2)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(choices?.sameAsLastTime == true ? "Play · Same as Last Time" : "Play the Best Stream").font(.headline)
+            HStack(spacing: VeraSpace.md) {
+                Image(systemName: "play.fill").font(.system(size: VeraSize.icon))
+                VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                    Text(choices?.sameAsLastTime == true ? "Play · Same as Last Time" : "Play the Best Stream").veraFont(.control)
                     Text([best.label, best.provider, best.sizeText].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.footnote).opacity(0.7).lineLimit(1)
-                    if !best.filename.isEmpty { Text(best.filename).font(.footnote).opacity(0.6).lineLimit(2) }
+                        .veraFont(.meta).lineLimit(1)
+                    if !best.filename.isEmpty { Text(best.filename).veraFont(.meta).lineLimit(2) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if best.instant { Image(systemName: "bolt.fill").foregroundStyle(.green) }
+                if best.instant { Image(systemName: "bolt.fill").accessibilityLabel("Instant") }
             }
-            .padding(16)
-            .foregroundStyle(.black)
-            .background(.white, in: .rect(cornerRadius: 20))
+            .padding(VeraSpace.lg)
+            .foregroundStyle(Dx.ink)
+            .background(Dx.ivory, in: .rect(cornerRadius: VeraRadius.control))
         }
-        .buttonStyle(.plain)
-        .padding(.top, 6)
+        .buttonStyle(VeraPressStyle())
+        .padding(.top, VeraSpace.sm)
     }
 
     private var filters: some View {
@@ -83,17 +80,17 @@ struct StreamsSheet: View {
         let qualities = qualityRes.keys.sorted { (qualityRes[$0] ?? 0) > (qualityRes[$1] ?? 0) }
         let providers = providerSet.sorted()
         return ScrollView(.horizontal) {
-            HStack(spacing: 8) {
+            HStack(spacing: VeraSpace.sm) {
                 Menu {
                     Picker("Sort", selection: $sort) { ForEach(Sort.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
-                } label: { chip(sort.rawValue) }
+                } label: { ChipFace(text: sort.rawValue, tail: .menu) }
                 if qualities.count > 1 {
                     Menu {
                         Picker("Quality", selection: $quality) {
                             Text("Any Quality").tag(String?.none)
                             ForEach(qualities, id: \.self) { Text($0).tag(String?.some($0)) }
                         }
-                    } label: { chip(quality ?? "Any Quality") }
+                    } label: { ChipFace(text: quality ?? "Any Quality", on: quality != nil, tail: .menu) }
                 }
                 if providers.count > 1 {
                     Menu {
@@ -101,63 +98,50 @@ struct StreamsSheet: View {
                             Text("Any Source").tag(String?.none)
                             ForEach(providers, id: \.self) { Text($0).tag(String?.some($0)) }
                         }
-                    } label: { chip(provider ?? "Any Source") }
+                    } label: { ChipFace(text: provider ?? "Any Source", on: provider != nil, tail: .menu) }
                 }
                 if all.contains(where: \.instant) && all.contains(where: { !$0.instant }) {
-                    Button { instantOnly.toggle() } label: { chip("Instant Only", on: instantOnly, menu: false) }
+                    Chip(text: "Instant Only", on: instantOnly) { instantOnly.toggle() }
                 }
             }
-            .padding(.vertical, 4)
         }
         .scrollIndicators(.hidden)
-    }
-
-    private func chip(_ text: String, on: Bool = false, menu: Bool = true) -> some View {
-        HStack(spacing: 4) {
-            Text(text)
-            if menu { Image(systemName: "chevron.down").font(.caption2.weight(.bold)) }
-        }
-        .font(.subheadline.weight(.semibold))
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .foregroundStyle(on ? .black : .white)
-        .background(on ? AnyShapeStyle(.white) : AnyShapeStyle(.clear), in: .capsule)
-        .dxGlass(interactive: true, hidden: on, in: .capsule)
+        .scrollClipDisabled()
     }
 
     private func row(_ s: StreamOption, picked: Bool) -> some View {
         Button { onPlay(s, .player) } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Badge(text: s.quality, filled: true)
+            VStack(alignment: .leading, spacing: VeraSpace.sm) {
+                HStack(spacing: VeraSpace.xs) {
+                    Badge(text: s.quality, tone: .filled)
                     if s.dv { Badge(text: "DOLBY VISION") } else if s.hdr { Badge(text: "HDR") }
-                    if !s.source.isEmpty && s.source != "Other" { Badge(text: s.source.uppercased(), colour: s.source == "CAM" ? .red : .white) }
+                    if !s.source.isEmpty && s.source != "Other" { Badge(text: s.source.uppercased(), tone: s.source == "CAM" ? .danger : .plain) }
                     if !s.codec.isEmpty { Badge(text: s.codec) }
                     Spacer(minLength: 0)
-                    if s.instant { Badge(text: "INSTANT", colour: .green) }
-                    else if s.pending { Badge(text: "NOT CACHED", colour: .yellow) }
-                    else if s.torrent { Badge(text: "TORRENT", colour: Dx.muted) }
+                    if s.instant { Badge(text: "INSTANT", tone: .ok) }
+                    else if s.pending { Badge(text: "NOT CACHED", tone: .warn) }
+                    else if s.torrent { Badge(text: "TORRENT", tone: .quiet) }
                 }
                 // the file name, always: it says what the stream really is
                 if !s.filename.isEmpty {
-                    Text(s.filename).font(.subheadline).lineLimit(3).multilineTextAlignment(.leading)
+                    Text(s.filename).veraFont(.small).foregroundStyle(Dx.text).lineLimit(3).multilineTextAlignment(.leading)
                 }
                 Text(Array(Set([s.provider, s.site])).filter { !$0.isEmpty }.sorted().joined(separator: " · "))
-                    .font(s.filename.isEmpty ? .headline : .footnote.weight(.semibold))
-                    .foregroundStyle(s.filename.isEmpty ? .white : Dx.muted)
+                    .veraFont(s.filename.isEmpty ? .card : .label)
+                    .foregroundStyle(s.filename.isEmpty ? Dx.text : Dx.secondary)
                     .lineLimit(1)
                 let facts = [s.sizeText, s.seeds >= 0 ? "\(s.seeds) seeds" : nil, s.langs.filter { !$0.hasPrefix("Not listed") }.joined(separator: ", ").ifEmpty("-"), s.addon != s.provider ? s.addon : nil]
                     .compactMap { $0 }.filter { !$0.isEmpty && $0 != "-" }
-                if !facts.isEmpty { Text(facts.joined(separator: " · ")).font(.footnote).foregroundStyle(Dx.muted).lineLimit(2) }
-                if s.lesser { Text("Upscaled, high frame rate or 3D: may not look as good as it says").font(.caption).foregroundStyle(Dx.faint) }
+                if !facts.isEmpty { Text(facts.joined(separator: " · ")).veraFont(.meta).foregroundStyle(Dx.muted).lineLimit(2) }
+                if s.lesser { Text("Upscaled, high frame rate or 3D: may not look as good as it says").veraFont(.meta).foregroundStyle(Dx.quiet) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(Dx.raised.opacity(0.7), in: .rect(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(picked ? Dx.accent : .clear, lineWidth: 1.5))
+            .padding(VeraSpace.md)
+            .background(Dx.raised)
+            .veraCard(VeraRadius.control, picked: picked)
         }
-        .buttonStyle(.plain)
-        .contextMenu {
+        .buttonStyle(VeraPressStyle(scale: 0.98))
+        .holdMenu(s.quality, meta: [s.provider, s.sizeText].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")) {
             Button { onPlay(s, .player) } label: { Label("Play", systemImage: "play.fill") }
             if stremio.viewer?.kids == false {
                 Button { onPlay(s, .otherApp) } label: { Label("Play with External Player", systemImage: "arrow.up.forward.app") }
@@ -170,14 +154,9 @@ struct StreamsSheet: View {
     @ViewBuilder
     private var status: some View {
         if choices == nil || choices?.settled == false {
-            HStack(spacing: 10) {
-                ProgressView()
-                Text(all.isEmpty ? "Finding streams…" : "More addons answering…").foregroundStyle(Dx.muted)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(24)
+            Loading(text: all.isEmpty ? "Finding streams…" : "More addons answering…")
         } else if all.isEmpty {
-            ContentUnavailableView("No Streams", systemImage: "play.slash", description: Text("Your addons may not have this one yet."))
+            EmptyState(symbol: "play.slash", title: "No Streams", text: "Your addons may not have this one yet.")
         } else if shown.isEmpty {
             Text("Nothing matches those filters.").foregroundStyle(Dx.muted).padding()
         }

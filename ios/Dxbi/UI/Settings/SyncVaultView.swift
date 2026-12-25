@@ -10,7 +10,7 @@ struct VeraSyncVaultView: View {
     @State private var confirmStartOver = false
 
     var body: some View {
-        Form {
+        VeraList {
             Section {
                 Text("Create a recovery key on your first device, save a safe copy, then enter it on your other devices. Cloudflare never receives this key. Losing every copy means re-entering your API keys.")
                 TextField("Recovery key", text: $key)
