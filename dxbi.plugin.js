@@ -18702,10 +18702,10 @@ const syncPack = {
 
     // Vera: a profile's Home rows (homeLayout) and Library categories, part by part: a device that asks once a day can
     // change one thing on a copy another device has changed since. Both parts stay, and the newer copy wins what both
-    // changed. With no base it is the newer copy, whole, as it was before. Proved in SyncPaceSpec.lean (both_edits_stay)
+    // changed. Two first copies, neither device having seen the other's, are both made from nothing.
+    // Proved in SyncPaceSpec.lean (both_edits_stay, first_copies_both_stay)
     // (null is a copy with everything taken out: no rows arranged, no categories)
     layout(base, mine, theirs, theirsNewer) {
-      if (!base || !base.t) return theirsNewer ? theirs : mine;
       if (this.same(mine, base.v) || this.same(theirs, base.v)) return this.three(base.v, mine, theirs, theirsNewer); // (as it is)
       const o = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
       const full = (v) => ({ order: [], hidden: [], names: {}, ...(o(v) ? v : {}) });
@@ -18726,7 +18726,6 @@ const syncPack = {
       return (out.order || []).length || out.hidden.length || Object.keys(out.names).length ? out : null;
     },
     categories(base, mine, theirs, theirsNewer) {
-      if (!base || !base.t) return theirsNewer ? theirs : mine;
       if (this.same(mine, base.v) || this.same(theirs, base.v)) return this.three(base.v, mine, theirs, theirsNewer);
       const id = (c) => (c && typeof c === "object" && c.id) || null;
       const of = (v) => (v && Array.isArray(v.list) ? v.list : []);
@@ -18734,7 +18733,7 @@ const syncPack = {
       const b = by(base.v), m = by(mine), t = by(theirs);
       const list = this.list(of(base.v), of(mine), of(theirs), theirsNewer, id).map((c) => {
         const bb = b.get(c.id), mm = m.get(c.id), tt = t.get(c.id);
-        return bb && mm && tt ? { ...c, name: this.three(bb.name, mm.name, tt.name, theirsNewer), ids: this.titles(bb.ids, mm.ids, tt.ids, theirsNewer) } : c;
+        return mm && tt ? { ...c, name: this.three(bb && bb.name, mm.name, tt.name, theirsNewer), ids: this.titles(bb && bb.ids, mm.ids, tt.ids, theirsNewer) } : c;
       });
       return list.length ? { list } : null;
     },
@@ -20112,10 +20111,11 @@ const syncPack = {
         } else if (/^veraMoods:/.test(key) && e.v && typeof e.v === "object") {
           // Vera (REV 117): pinned Mood rows, own moods and favourites, one by one (no base yet: both devices' stay)
           if (!this.keep(key, e, before, syncMerge.moods(base && base.v, before, e.v, newer), undefined, key !== e.k)) continue;
-        } else if (base && base.t && /^(homeLayout|libraryCategories):/.test(key) && before !== undefined && viewers.list().list.some((x) => x.id === key.slice(key.indexOf(":") + 1))) {
-          // (a deleted profile's are cleared whole, below)
+        } else if (((base && base.t) || (key === e.k && (this.dirty.has(key) || !!(sent && sent.has(key))))) && /^(homeLayout|libraryCategories):/.test(key) && before !== undefined && viewers.list().list.some((x) => x.id === key.slice(key.indexOf(":") + 1))) {
+          // (a deleted profile's are cleared whole, below. Made here before the account's copy was ever seen: both were
+          // made from nothing)
           const how = key.startsWith("homeLayout:") ? "layout" : "categories";
-          if (!this.keep(key, e, before, syncMerge[how](base, before, e.v, newer))) continue;
+          if (!this.keep(key, e, before, syncMerge[how](base && base.t ? base : { t: 1, v: null }, before, e.v, newer))) continue;
         } else if (base && Array.isArray(base.v) && Array.isArray(before) && Array.isArray(e.v)) {
           // Vera: kidsAllow, hidden:<viewer> (a base at 0, dropBases: what the other device has counts as known)
           if (!this.keep(key, e, before, syncMerge.titles(base.t ? base.v : [...base.v, ...e.v], before, e.v, newer), undefined, key !== e.k)) continue;
@@ -70853,13 +70853,19 @@ function createMoods(deps = {}) {
     // What the last sync answer said of this account: "0": nothing is shared with it nor by it, "1": something is, and
     // null: not known, or something was shared or taken here since. Proved in SyncPaceSpec.lean (touched_asks).
     TOLD: "vera.shareTold:",
+    // Only what the service in use said counts, and only while it is one that says it (api 3).
     told(id = (cloudSync.auth() || {}).id || "") {
-      try { return localStorage.getItem(this.TOLD + id); } catch (_) { return null; }
+      const service = cloudSync.service?.() || {};
+      if (!(service.api >= 3)) return null;
+      try {
+        const [value, at] = (localStorage.getItem(this.TOLD + id) || "").split(" ");
+        return value && at === service.at ? value : null;
+      } catch (_) { return null; }
     },
     tell(value, id = (cloudSync.auth() || {}).id || "") {
       try {
         if (value === null) localStorage.removeItem(this.TOLD + id);
-        else localStorage.setItem(this.TOLD + id, value);
+        else localStorage.setItem(this.TOLD + id, `${value} ${cloudSync.activeEndpoint()}`);
       } catch (_) { /* storage may be blocked: asked as before */ }
     },
     // The sync answer's `share`: { owner: this account offers a setup, from: the setups shared with it }, with their API

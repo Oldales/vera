@@ -684,3 +684,48 @@ test("a start asks at once while the profiles haven't been given their places he
     a.stop();
   }
 }));
+
+test("two devices that each make the first Home rows and categories, neither knowing the other: both stay", () => world(async ({ device, pass }) => {
+  const a = device(), b = device();
+  a.cloudSync.start(); b.cloudSync.start();
+  await pass(4.5 * DAY);
+  assert.equal(b.cloudSync.others(), "alone");
+  b.hide();
+  a.store.set("homeLayout:main", { order: [], hidden: ["rowA"], names: {}, vera42: true });
+  a.store.set("libraryCategories:main", { list: [{ id: "c1", name: "Comfort", ids: ["tt1"] }] });
+  await pass(HOUR);
+  b.show();
+  await pass(30000);
+  assert.equal(b.store.get("libraryCategories:main", null), null, "not asked yet");
+  b.store.set("homeLayout:main", { order: [], hidden: ["rowB"], names: {}, vera42: true });
+  b.store.set("libraryCategories:main", { list: [{ id: "c2", name: "Late", ids: ["tt2"] }] });
+  await pass(2 * MINUTE);
+  a.hide(); await pass(DAY); a.show(); await pass(10 * MINUTE);
+  for (const d of [a, b]) {
+    assert.deepEqual([...d.store.get("homeLayout:main").hidden].sort(), ["rowA", "rowB"]);
+    assert.deepEqual(plain(d.store.get("libraryCategories:main")).list.map((c) => c.id).sort(), ["c1", "c2"]);
+    assert.equal(d.cloudSync.dirty.size, 0);
+  }
+}));
+
+test("nothing shared, said by one service, isn't believed of another nor of an older one", () => world(async ({ device, pass, service }) => {
+  const a = device({ account: "u2" });
+  a.cloudSync.start();
+  await pass(MINUTE);
+  assert.equal(a.veraShare.told(), "0");
+  const kept = a.localStorage.getItem("vera.shareTold:u2");
+  a.localStorage.setItem("vera.syncEndpoint", "https://other.example/sync");
+  assert.notEqual(a.cloudSync.activeEndpoint(), "https://sync.example/sync", "another service in use");
+  a.localStorage.setItem("vera.shareTold:u2", kept);
+  a.localStorage.setItem("vera.syncService", JSON.stringify({ at: a.cloudSync.activeEndpoint(), api: 3, log: false }));
+  assert.equal(a.veraShare.told(), null);
+  a.localStorage.removeItem("vera.syncEndpoint");
+  assert.equal(a.veraShare.told(), null, "(the service's own word is kept for one address)");
+  // the same service, put back to an older version
+  service.older = true;
+  await pass(DAY + HOUR);
+  a.store.set("hidden:main", ["movie:tt1"]);
+  await pass(5 * MINUTE);
+  assert.equal(a.veraShare.told(), null);
+  assert.ok(a.requests.some((r) => r.path === "/share"), "asked as before");
+}));

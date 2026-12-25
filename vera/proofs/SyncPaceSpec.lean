@@ -188,6 +188,12 @@ theorem emptied_copy_keeps_theirs {P A : Type} [DecidableEq A] (empty : A) (base
     (added : base p = empty) : merged base (partsOf empty none) theirs n p = theirs p := by
   simp [merged, three, partsOf, added]
 
+/-- Two devices that each made the first copy, neither having seen the other's: both are merged as made from nothing
+    (`base` empty), so what only one of them has stays. -/
+theorem first_copies_both_stay {P A : Type} [DecidableEq A] (empty : A) (mine theirs : P → A) (n : Bool) (p : P)
+    (only_mine : theirs p = empty) : merged (partsOf empty none) mine theirs n p = mine p :=
+  (both_edits_stay (partsOf empty none) mine theirs n p).1 only_mine
+
 /-- What both changed is the newer copy's, as it was when the newer copy replaced the other whole. -/
 theorem both_changed_newer_wins {P A : Type} [DecidableEq A] (base mine theirs : P → A) (n : Bool) (p : P)
     (m : mine p ≠ base p) (t : theirs p ≠ base p) : merged base mine theirs n p = if n then theirs p else mine p := by

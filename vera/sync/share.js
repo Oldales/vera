@@ -33,13 +33,19 @@
     // What the last sync answer said of this account: "0": nothing is shared with it nor by it, "1": something is, and
     // null: not known, or something was shared or taken here since. Proved in SyncPaceSpec.lean (touched_asks).
     TOLD: "vera.shareTold:",
+    // Only what the service in use said counts, and only while it is one that says it (api 3).
     told(id = (cloudSync.auth() || {}).id || "") {
-      try { return localStorage.getItem(this.TOLD + id); } catch (_) { return null; }
+      const service = cloudSync.service?.() || {};
+      if (!(service.api >= 3)) return null;
+      try {
+        const [value, at] = (localStorage.getItem(this.TOLD + id) || "").split(" ");
+        return value && at === service.at ? value : null;
+      } catch (_) { return null; }
     },
     tell(value, id = (cloudSync.auth() || {}).id || "") {
       try {
         if (value === null) localStorage.removeItem(this.TOLD + id);
-        else localStorage.setItem(this.TOLD + id, value);
+        else localStorage.setItem(this.TOLD + id, `${value} ${cloudSync.activeEndpoint()}`);
       } catch (_) { /* storage may be blocked: asked as before */ }
     },
     // The sync answer's `share`: { owner: this account offers a setup, from: the setups shared with it }, with their API
