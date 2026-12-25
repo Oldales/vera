@@ -167,6 +167,7 @@ class PhoneControls(
     private val sound: SoundMode,
     private val zoom: PictureZoom,
     private val subtitleDelay: (Long) -> Long,
+    private val subtitleTextSize: (Float) -> Unit,
     private val accent: Int,
     private val stream: JSONObject,
     hasNext: Boolean,
@@ -516,7 +517,7 @@ class PhoneControls(
     private fun applySize() {
         val style = stream.optJSONObject("subtitleStyle")
         val base = SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * ((style?.optDouble("size", 100.0) ?: 100.0).coerceIn(50.0, 300.0) / 100).toFloat()
-        playerView.subtitleView?.setFractionalTextSize(base * sizeFactor)
+        subtitleTextSize(base * sizeFactor)
     }
 
     // -----------------------------------------------------------------------------------------------

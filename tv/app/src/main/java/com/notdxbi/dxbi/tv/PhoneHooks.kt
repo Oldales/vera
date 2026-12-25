@@ -114,6 +114,8 @@ interface PlayerHost {
     val seekFlash: TextView
     fun seek(direction: Int)
     fun shiftSubtitles(byMs: Long): Long
+    /** The dialogue's size, as a part of the picture's height (signs keep their file's) */
+    fun subtitleTextSize(fraction: Float) {}
     fun flash(text: String, forMs: Long)
     fun leaveParty()
     /** Closes the player ([positionMs]/[durationMs]: where another app left it, instead of this one) */

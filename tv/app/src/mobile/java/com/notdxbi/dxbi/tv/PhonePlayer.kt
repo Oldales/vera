@@ -94,7 +94,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     override fun controls(exo: ExoPlayer, sound: SoundMode, zoom: PictureZoom, accent: Int, hasNext: Boolean, showClock: Boolean): Controls =
         PhoneControls(
-            activity, host.playerView, exo, sound, zoom, host::shiftSubtitles, accent,
+            activity, host.playerView, exo, sound, zoom, host::shiftSubtitles, host::subtitleTextSize, accent,
             stream = stream,
             hasNext = hasNext,
             showClock = showClock,
