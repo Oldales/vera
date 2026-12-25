@@ -23,4 +23,15 @@ xcodegen generate
 open Dxbi.xcodeproj
 ```
 
+## Tests
+
+`ios/Tests/lab.sh` (on a Mac, after the bundles above) builds the app for the simulator, runs the unit tests in
+`Tests/Unit`, then opens every screen on three simulators and leaves pictures and a clip in `ios/build/lab`. Pull requests
+run it on GitHub (`.github/workflows/ios.yml`); `python tools/ios-check.py` fetches the pictures from any computer.
+
+The screens open on a made-up account: `Engine/Fixture.swift` answers in place of the hidden page from a file in
+`Tests/Fixtures`. It's only in a debug build for the simulator, and starting with one wipes the app's settings there.
+
+## Releases
+
 CI (`.github/workflows/build.yml`) builds an unsigned `Vera-iOS.ipa` with `MARKETING_VERSION` computed from `vera/UPSTREAM` + `vera/REV` (`ios/project.yml` intentionally keeps a static version so CI's SPM cache stays warm). Sideload via SideStore, AltStore, or Sideloadly.

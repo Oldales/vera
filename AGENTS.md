@@ -79,6 +79,17 @@ cd tv && ./gradlew testMobileDebugUnitTest testTvDebugUnitTest
 `./gradlew assembleMobilePreview` builds a quick universal phone APK (`com.oldales.vera.dev`). Release builds use full
 R8 optimization; pass `-PveraR8Optimize=true` to check that locally.
 
+### Checking the iPhone app without a Mac
+
+A pull request that touches `ios/` is built and tested on GitHub's Mac (`.github/workflows/ios.yml` runs
+`ios/Tests/lab.sh`). It opens every screen on a small iPhone, a new iPhone and an iPad, in normal and largest text.
+
+- `python tools/ios-check.py` waits for this branch's run and lays the pictures side by side. Look at them: a green run
+  only says the words are there.
+- The screens open on made-up accounts in `ios/Tests/Fixtures` (what the hidden page would answer). A new screen or state
+  gets a fixture and a test in `ios/Tests/UI/ScreenTests.swift`. No real titles, pictures or web addresses go in them.
+- The simulator can't prove video, picture-in-picture, background downloads or real scrolling: those need an iPhone.
+
 ### Checking the phone app on an emulator
 
 Always check a phone change in the running app: some crashes only show up there. Keep it to few runs:

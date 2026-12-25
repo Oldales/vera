@@ -20,6 +20,9 @@ This folder houses Vera's backend Cloudflare Workers, offline catalog/vector pip
 
 ## Phone Check
 
+`python tools/ios-check.py` fetches the pictures GitHub's Mac took of the iPhone app for this branch's pull request, and
+lays the small iPhone, the new iPhone and the iPad side by side. It needs the GitHub CLI and Pillow.
+
 `python tools/phone-check.py --device <agent-device.cmd> "Hacks" "Sicario"` opens titles in the dev phone app on the
 emulator, prints one line per title and saves a sheet of pictures. It exits 1 if a title failed, the app crashed or the
 player opened. `--help` lists the options. Needs Pillow; `--record` also needs `ffmpeg` and `numpy`.
