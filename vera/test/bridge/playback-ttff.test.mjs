@@ -7,6 +7,7 @@ import { createPlaybackSession } from "../../bridge/playback-session.js";
 import { createPluginAdapter } from "../../bridge/plugin-adapter.js";
 import { createSubtitleHelper } from "../../bridge/playback/subtitles.js";
 import { createPayloadHelper } from "../../bridge/playback/payload.js";
+import { stremioSwift as readStremioSwift } from "../ios.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -335,8 +336,8 @@ describe("REV 101 playback TTFF improvements", () => {
     const detailKt = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/DetailScreen.kt");
     const pageSwift = read("ios/Dxbi/Engine/Page.swift");
     const playbackSwift = read("ios/Dxbi/Player/Playback.swift");
-    const stremioSwift = read("ios/Dxbi/Engine/Stremio.swift");
-    const titleSwift = read("ios/Dxbi/UI/TitleView.swift");
+    const stremioSwift = readStremioSwift();
+    const titleSwift = read("ios/Dxbi/UI/Title/TitleView.swift");
     const routeHealthJs = read("vera/picker/route-health.js");
 
     // Plugin API & zero-debounce direct streams

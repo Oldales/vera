@@ -69,7 +69,7 @@ struct PartyView: View {
         }
         Section("Chat") {
             ForEach(Array(s.objects("chat").enumerated()), id: \.offset) { _, m in
-                Text("\(Text(m.string("name") + ":").bold()) \(m.string("text"))")
+                Text("\(Text(m.string("name") + ":").font(VeraType.control.font)) \(m.string("text"))")
             }
             HStack {
                 TextField("Say something", text: $message).onSubmit(say)

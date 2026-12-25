@@ -390,7 +390,7 @@ test("the three switches are on by default, separate, stay on the device, and wi
   const pluginSettingsKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/net/VeraPluginSettings.kt");
   assert.match(pluginSettingsKt, /val veraVectorMoreLike: Boolean = true/);
   assert.match(pluginSettingsKt, /optStrictBoolean\(obj, "veraVectorMoreLike", true\)/);
-  const iosAccount = read("ios/Dxbi/UI/AccountView.swift");
+  const iosAccount = read("ios/Dxbi/UI/Settings/VeraSettingsView.swift");
   assert.match(iosAccount, /"veraVectorMoods", "veraVectorMoreLike"/, "iOS hides unused Moods and More Like This toggles");
   assert.doesNotMatch(iosAccount, /webOnly[\s\S]*?"veraVectorForYou"/, "iOS exposes veraVectorForYou in Vera Settings");
   const wrangler = read("tools/catalog-worker/wrangler.toml");

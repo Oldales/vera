@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import { test } from 'node:test';
 import { createScaledClock, repoRoot as _veraRepoRoot } from "../repo.mjs";
+import { stremioSwift as readStremioSwift } from "../ios.mjs";
 
 // Airing this week (and New episode badges) are built from the profile's own library, not the one switched away
 // from (REV 48, vera/patch.mjs section 29). Runs dx.bi's episode index from the built plugin with Stremio's saved
@@ -240,7 +241,7 @@ test("the late ask waiting on an empty library on its way doesn't hold the page 
 
 test("the iPad asks again too, up to 8 times", () => {
   const ios = (process.env.VERA_IOS_BUILD || _veraRepoRoot) || join(new URL('../../..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-  const swift = readFileSync(join(ios, 'ios/Dxbi/Engine/Stremio.swift'), 'utf8').replace(/\r\n/g, '\n');
+  const swift = readStremioSwift(ios);
   assert.match(swift, /veraAiringTask = Task \{\n {12,20}for _ in 0\.\.<8 \{/);
   assert.match(swift, /await dx\("phone\.veraAiringLater"\) as\? \[Any\]/);
 });

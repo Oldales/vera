@@ -5,15 +5,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, test } from "node:test";
 import { repoRoot } from "../repo.mjs";
+import { stremioSwift } from "../ios.mjs";
 
 const read = (rel) => (existsSync(resolve(repoRoot, rel)) ? readFileSync(resolve(repoRoot, rel), "utf8") : "");
 const mpv = read("ios/Dxbi/Player/MPV.swift");
 const playback = read("ios/Dxbi/Player/Playback.swift");
 const playerHost = read("ios/Dxbi/Player/PlayerHost.swift");
 const downloads = read("ios/Dxbi/Player/Downloads.swift");
-const stremio = read("ios/Dxbi/Engine/Stremio.swift");
+const stremio = stremioSwift();
 const link = read("ios/Dxbi/Engine/StremioLink.swift");
 const app = read("ios/Dxbi/App.swift");
+const navigation = read("ios/Dxbi/UI/Base/Navigation.swift");
 
 /** The code between the braces that follow [start] */
 function whole(source, start) {
@@ -81,7 +83,7 @@ describe("calls and headphones", () => {
 
 describe("one video at a time, and nothing of it after it closes", () => {
   test("the one before ends before another takes its place", () => {
-    inOrder(body(stremio, "private func handOver("), "playback?.finish(ended: false)", "window.__dxbiIos.active =", "self.playback = playback");
+    inOrder(body(stremio, "func handOver("), "playback?.finish(ended: false)", "window.__dxbiIos.active =", "self.playback = playback");
     inOrder(body(stremio, "func play(download item"), "self.playback?.finish(ended: false)", "Playback(payload: payload, stremio: self)", "self.playback = playback");
   });
 
@@ -150,7 +152,7 @@ describe("accounts", () => {
   });
 
   test("signing in and going on without an account wait for it", () => {
-    assert.match(body(stremio, "private func veraSignOutSettled()"), /addingTimeInterval\(20\)/);
+    assert.match(body(stremio, "func veraSignOutSettled()"), /addingTimeInterval\(20\)/);
     for (const [start, then] of [["func signIn(email", 'ask("signIn"'], ["func continueAsGuest()", "phone.veraContinueAsGuest"]]) {
       inOrder(body(stremio, start), "guard await veraSignOutSettled() else { return Self.signOutPending }", then);
     }
@@ -177,6 +179,6 @@ describe("stremio:// links", () => {
   test("a title opens on Home", () => {
     inOrder(body(app, "private func openLink("), "stremio.pendingTitle = TitleRef(type: type, id: id)", "tab = .home");
     assert.match(app, /Stack\(opened: Binding\(get: \{ stremio\.pendingTitle \}/);
-    assert.match(app, /path\.append\(\.title\(ref\)\)/);
+    assert.match(navigation, /path\.append\(\.title\(ref\)\)/);
   });
 });

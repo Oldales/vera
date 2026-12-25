@@ -46,8 +46,6 @@ targets:
         buildPhase: resources
       - path: ../tv/app/src/main/res/font/inter_600.ttf
         buildPhase: resources
-      - path: ../tv/app/src/main/res/font/inter_700.ttf
-        buildPhase: resources
     dependencies:
       - package: MPVKit
         product: MPVKit-GPL
@@ -80,7 +78,6 @@ targets:
           - inter_400.ttf
           - inter_500.ttf
           - inter_600.ttf
-          - inter_700.ttf
         UIUserInterfaceStyle: Dark
         ITSAppUsesNonExemptEncryption: false
         # A streaming server on the network (Stremio or dx.bi on a computer) plays torrents for the phone
