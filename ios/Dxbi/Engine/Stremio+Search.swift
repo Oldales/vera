@@ -5,6 +5,9 @@ import Observation
 @MainActor
 @Observable
 final class SearchLane: LaneState {
+    /** How many times a search was asked for from another page: the Search tab comes forward, at its first screen */
+    fileprivate(set) var asked = 0
+
     func forget() {}
 }
 
@@ -58,5 +61,8 @@ extension Stremio {
         if let link = allRows.first(where: { $0.type == "movie" })?.discover ?? allRows.first?.discover { discover(link: link) }
     }
 
-    func searchFor(_ text: String) { pendingSearch = text }
+    func searchFor(_ text: String) {
+        pendingSearch = text
+        searchLane.asked += 1
+    }
 }

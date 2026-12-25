@@ -20,8 +20,8 @@ extension ScreenTests {
 
     /** What one viewer had open isn't there for the next */
     func testAnotherViewerStartsOver() throws {
-        try open("another-viewer", title: "movie/tt99999902")
-        waitFor("Two engineers")
+        try open("another-viewer", title: "series/tt99999911")
+        waitFor("Resume S2, E3")
         tab("Profile")
         waitFor("Who's Watching?")
         element("Who's Watching?").tap()
@@ -30,7 +30,7 @@ extension ScreenTests {
         waitFor("Stremio account")
         tab("Home")
         waitFor("Continue Watching")
-        XCTAssertFalse(element("Two engineers have nine days").exists)
+        XCTAssertFalse(element("Resume S2, E3").exists)
         shot("home-another-viewer")
     }
 }

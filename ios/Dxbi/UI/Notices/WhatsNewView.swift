@@ -98,6 +98,7 @@ struct WhatsNewView: View {
                 .padding(.horizontal, VeraSpace.gutter)
                 .padding(.vertical, VeraSpace.lg)
         }
+        .toasts()
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Dx.surface)

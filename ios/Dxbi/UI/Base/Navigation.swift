@@ -125,8 +125,8 @@ extension EnvironmentValues {
 struct Stack<Content: View>: View {
     /** A title to open here, from a link: taken once it has */
     var opened: Binding<TitleRef?> = .constant(nil)
-    /** Something for the first screen, asked for from further in (a search): back to it when this has a value */
-    var asked: String?
+    /** How many times something was asked of the first screen from further in (a search): back to it each time */
+    var asked = 0
     @ViewBuilder var content: Content
     @Environment(Stremio.self) private var stremio
     @State private var path: [Route] = []
@@ -150,7 +150,7 @@ struct Stack<Content: View>: View {
         .toasts()
         // (its pages are the viewer's: another one, or theirs made a kids profile, starts at the top)
         .onChange(of: stremio.veraCacheViewer) { old, new in if old != nil && old != new { path = [] } }
-        .onChange(of: asked) { _, now in if now != nil { path = [] } }
+        .onChange(of: asked) { path = [] }
         .onChange(of: opened.wrappedValue, initial: true) { _, ref in
             guard let ref else { return }
             opened.wrappedValue = nil

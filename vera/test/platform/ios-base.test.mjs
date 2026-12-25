@@ -75,12 +75,13 @@ describe("the seams", () => {
   test("every tab starts over for another viewer, and Search for a name tapped further in", () => {
     const stack = /struct Stack<[\s\S]*?\n\}/.exec(navigation)[0];
     assert.match(stack, /\.onChange\(of: stremio\.veraCacheViewer\) \{ old, new in if old != nil && old != new \{ path = \[\] \} \}/);
-    assert.match(stack, /\.onChange\(of: asked\) \{ _, now in if now != nil \{ path = \[\] \} \}/);
-    assert.match(code("ios/Dxbi/App.swift"), /Stack\(asked: stremio\.pendingSearch\) \{ SearchView\(\) \}/);
+    assert.match(stack, /\.onChange\(of: asked\) \{ path = \[\] \}/);
+    assert.match(code("ios/Dxbi/App.swift"), /Stack\(asked: stremio\.searchLane\.asked\) \{ SearchView\(\) \}/);
+    assert.match(code("ios/Dxbi/App.swift"), /onChange\(of: stremio\.searchLane\.asked\) \{ tab = \.search \}/);
     // (a page opened beside the path isn't emptied with it: whoever opens one that way closes it)
     const beside = screens.filter((file) => /navigationDestination\((item|isPresented):/.test(code(file)));
     assert.deepEqual(beside, [`${UI}/Home/HomeView.swift`]);
-    assert.match(code(beside[0]), /onChange\(of: stremio\.veraCacheViewer\) \{ oldId, newId in if oldId != nil && oldId != newId \{ kind = nil; opened = nil \}/);
+    assert.match(code(beside[0]), /onChange\(of: stremio\.veraCacheViewer\) \{ oldId, newId in if oldId != nil && oldId != newId \{ kind = nil; opened = nil; party = false \}/);
   });
 
   test("a screen that isn't built yet can't be opened", () => {

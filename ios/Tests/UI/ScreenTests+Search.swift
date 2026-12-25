@@ -29,7 +29,9 @@ extension ScreenTests {
         for _ in 0..<4 where !(name.exists && name.isHittable) { app.swipeUp() }
         name.tap()
         waitFor("Popular Movies")
-        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "Ada Moreau")
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertEqual(field.value as? String, "Ada Moreau")
         shot("search-name")
     }
 }

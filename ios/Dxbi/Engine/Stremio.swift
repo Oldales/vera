@@ -354,6 +354,10 @@ final class Stremio {
                 searchRequestId += 1
                 search = []
                 searchLoading = false
+                library = []
+                discover = nil
+                details = nil
+                pendingSearch = nil
                 veraCacheViewer = whoTag
                 for k in ["state.board", "state.continue_watching_preview", "x.billboard", "x.billboardViewer", "x.myList", "x.forYou", "x.airing", "x.layout"] {
                     cache.removeObject(forKey: k)

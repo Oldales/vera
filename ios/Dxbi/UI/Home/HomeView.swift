@@ -22,7 +22,7 @@ struct HomeView: View {
                     if !stremio.billboard.isEmpty {
                         Billboard(titles: stremio.billboard, opened: $opened, height: tall)
                     } else {
-                        Color.clear.frame(height: tall)
+                        name(under: g.safeAreaInsets.top)
                     }
                     if types.count > 1 { kinds }
                     if !stremio.continueWatching.isEmpty && kind == nil {
@@ -62,11 +62,7 @@ struct HomeView: View {
                 .padding(.bottom, VeraSpace.xxxl)
                 // (level with the bar's buttons, and it leaves with the billboard)
                 .overlay(alignment: .topLeading) {
-                    Text("Home").veraFont(.screen).foregroundStyle(Dx.ivory).accessibilityAddTraits(.isHeader)
-                        .frame(minHeight: VeraSize.touch)
-                        .accessibilityHidden(pastBillboard)
-                        .padding(.leading, VeraSpace.gutter)
-                        .padding(.top, max(g.safeAreaInsets.top - VeraSize.bar, 0))
+                    if !stremio.billboard.isEmpty { name(under: g.safeAreaInsets.top) }
                 }
             }
             .scrollIndicators(.hidden)
@@ -93,7 +89,17 @@ struct HomeView: View {
         .navigationDestination(item: $opened) { TitleView(ref: $0) }
         .sheet(isPresented: $party) { PartyView() }
         .refreshable { stremio.refreshExtras() }
-        .onChange(of: stremio.veraCacheViewer) { oldId, newId in if oldId != nil && oldId != newId { kind = nil; opened = nil } }
+        .onChange(of: stremio.veraCacheViewer) { oldId, newId in if oldId != nil && oldId != newId { kind = nil; opened = nil; party = false } }
+    }
+
+    /** The page's name, until the bar says it */
+    private func name(under top: CGFloat) -> some View {
+        Text("Home").veraFont(.screen).foregroundStyle(Dx.ivory).accessibilityAddTraits(.isHeader)
+            .frame(minHeight: VeraSize.touch)
+            .opacity(pastBillboard ? 0 : 1)
+            .accessibilityHidden(pastBillboard)
+            .padding(.leading, VeraSpace.gutter)
+            .padding(.top, max(top - VeraSize.bar, 0))
     }
 
     private var types: [String] { ["movie", "series", "anime"].filter { t in stremio.rows.contains { $0.type == t } } }

@@ -139,6 +139,7 @@ describe("P5-1b: iOS Search viewer switch reset", () => {
     assert.ok(switchBlockEnd > switchBlockStart);
     const switchBlock = refreshExtrasFn.slice(switchBlockStart, switchBlockEnd);
     assert.match(switchBlock, /\bsearch\s*=\s*\[\]/);
+    for (const gone of ["library = []", "discover = nil", "details = nil", "pendingSearch = nil"]) assert.ok(switchBlock.includes(gone), gone);
 
     const onSwitchFn = extractSwiftMethod(stremioSwift, "func veraOnViewerSwitch(");
     assert.match(onSwitchFn, /\bsearchRequestId\s*\+=\s*1/);
@@ -153,7 +154,7 @@ describe("P5-1b: iOS Search viewer switch reset", () => {
     assert.match(applyFn, /req\s*>\s*0\s*&&\s*req\s*==\s*searchRequestId\s*&&\s*data\.string\("viewer"\)\s*==\s*currentViewer/);
     assert.match(applyFn, /search = Row\.list\(data\)\s+searchLoading = false/);
     const browse = read("ios/Dxbi/UI/Search/SearchView.swift");
-    assert.match(browse, /if oldId == nil, newId != nil, !searched\.isEmpty \{ stremio\.search\(searched\) \}/);
+    assert.match(browse, /if old\.id == nil, new\.id != nil, !searched\.isEmpty \{ stremio\.search\(searched\) \}/);
     assert.match(browse, /\.onChange\(of: stremio\.ready\) \{ _, ready in\s+if ready, !searched\.isEmpty \{ stremio\.search\(searched\) \}/);
     assert.doesNotMatch(browse, /stremio\.search\.isEmpty/);
   });

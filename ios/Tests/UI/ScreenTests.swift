@@ -59,7 +59,7 @@ final class ScreenTests: FixtureCase {
             shot("gallery-sheet")
             // (over the sheet, not behind it)
             app.buttons["Say something here"].firstMatch.tap()
-            waitFor("That code didn't work")
+            waitFor("Removed from Continue Watching")
             shot("gallery-sheet-toast")
         }
     }

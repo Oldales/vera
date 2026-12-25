@@ -216,7 +216,7 @@ struct RootView: View {
                 Stack(opened: Binding(get: { stremio.pendingTitle }, set: { stremio.pendingTitle = $0 })) { HomeView() }
             }
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search) {
-                Stack(asked: stremio.pendingSearch) { SearchView() }
+                Stack(asked: stremio.searchLane.asked) { SearchView() }
             }
             Tab("Library", systemImage: "rectangle.stack.fill", value: AppTab.library) {
                 Stack { LibraryView() }
@@ -233,7 +233,7 @@ struct RootView: View {
             face = viewer.tabIcon(photo)
         }
         .dxMinimizeTabBarOnScroll()
-        .onChange(of: stremio.pendingSearch) { _, q in if q != nil { tab = .search } }
+        .onChange(of: stremio.searchLane.asked) { tab = .search }
     }
 }
 

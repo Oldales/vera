@@ -35,6 +35,6 @@ struct LibraryView: View {
         }
         .onAppear { stremio.loadLibrary(type) }
         .onChange(of: type) { _, t in stremio.loadLibrary(t) }
-        .onChange(of: stremio.viewer?.id) { oldId, newId in if oldId != nil && oldId != newId { stremio.loadLibrary(type) } }
+        .onChange(of: stremio.veraCacheViewer) { oldId, newId in if oldId != nil && oldId != newId { type = nil; stremio.loadLibrary() } }
     }
 }

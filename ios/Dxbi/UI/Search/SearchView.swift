@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct SearchView: View {
+    private struct Who: Equatable { var id: String?; var tag: String? }
+
     @Environment(Stremio.self) private var stremio
     @State private var query = ""
     @State private var searched = ""
@@ -71,10 +73,11 @@ struct SearchView: View {
             run()
         }
         .onChange(of: query) { _, q in if q.isEmpty { searched = "" } }
-        .onChange(of: stremio.viewer?.id, initial: true) { oldId, newId in
+        .onChange(of: Who(id: stremio.viewer?.id, tag: stremio.veraCacheViewer), initial: true) { old, new in
             recentText = recentKey.flatMap { UserDefaults.standard.string(forKey: $0) } ?? ""
-            if oldId != nil && oldId != newId { query = ""; searched = "" }
-            if oldId == nil, newId != nil, !searched.isEmpty { stremio.search(searched) }
+            // (another viewer, or theirs made a kids profile; the one kept here from last time is known before the page says who)
+            if old.tag != nil && old.tag != new.tag { query = ""; searched = "" }
+            if old.id == nil, new.id != nil, !searched.isEmpty { stremio.search(searched) }
         }
         .onChange(of: stremio.ready) { _, ready in
             if ready, !searched.isEmpty { stremio.search(searched) }
