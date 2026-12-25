@@ -1,0 +1,108 @@
+{
+  "from": "home.json",
+  "states": {
+    "board": {
+      "catalogs": [
+        {
+          "index": 0,
+          "key": "long",
+          "name": "A Catalog With a Name That Goes On for Much Longer Than the Screen Is Wide",
+          "type": "movie",
+          "addon": "Fixture",
+          "discover": "#/discover/fixture/movie/long",
+          "state": "Ready",
+          "items": [
+            {
+              "id": "fixture:21",
+              "type": "movie",
+              "name": "The Extraordinarily Long and Rather Unlikely Adventures of the Lighthouse Keeper's Second-Best Umbrella",
+              "poster": "",
+              "background": "",
+              "logo": "",
+              "genres": []
+            },
+            {
+              "id": "tt99999901",
+              "type": "movie",
+              "name": "Harbour Lights",
+              "poster": "drawn:poster:Harbour Lights",
+              "background": "drawn:wide:Harbour Lights",
+              "logo": "drawn:logo:Harbour Lights",
+              "year": "2024"
+            },
+            {
+              "id": "tt99999902",
+              "type": "movie",
+              "name": "The Long Orbit",
+              "poster": "drawn:poster:The Long Orbit",
+              "background": "drawn:wide:The Long Orbit",
+              "logo": "drawn:logo:The Long Orbit",
+              "year": "2025"
+            },
+            {
+              "id": "tt99999903",
+              "type": "movie",
+              "name": "Paper Tigers",
+              "poster": "drawn:poster:Paper Tigers",
+              "background": "drawn:wide:Paper Tigers",
+              "logo": "drawn:logo:Paper Tigers",
+              "year": "2023"
+            }
+          ]
+        }
+      ]
+    },
+    "continue_watching_preview": {
+      "items": [
+        {
+          "id": "fixture:21",
+          "type": "movie",
+          "name": "The Extraordinarily Long and Rather Unlikely Adventures of the Lighthouse Keeper's Second-Best Umbrella",
+          "poster": "",
+          "background": "",
+          "logo": "",
+          "genres": [],
+          "progress": 12,
+          "videoId": "fixture:21",
+          "notifications": 0
+        }
+      ]
+    }
+  },
+  "titles": {
+    "fixture:21": {
+      "state": "Ready",
+      "meta": {
+        "id": "fixture:21",
+        "type": "movie",
+        "name": "The Extraordinarily Long and Rather Unlikely Adventures of the Lighthouse Keeper's Second-Best Umbrella",
+        "poster": "",
+        "background": "",
+        "logo": "",
+        "genres": [],
+        "description": "No picture, no logo, and a name that doesn't fit. No picture, no logo, and a name that doesn't fit. No picture, no logo, and a name that doesn't fit. No picture, no logo, and a name that doesn't fit. No picture, no logo, and a name that doesn't fit. No picture, no logo, and a name that doesn't fit. ",
+        "cast": [],
+        "directors": [],
+        "videos": []
+      },
+      "streams": []
+    }
+  },
+  "dx": {
+    "phone.billboard": [
+      {
+        "id": "fixture:21",
+        "type": "movie",
+        "name": "The Extraordinarily Long and Rather Unlikely Adventures of the Lighthouse Keeper's Second-Best Umbrella",
+        "poster": "",
+        "background": "",
+        "logo": "",
+        "genres": []
+      }
+    ],
+    "phone.myList": [],
+    "phone.airing": [],
+    "phone.veraAiringLater": [],
+    "phone.forYou": {"name": "", "items": []}
+  }
+}

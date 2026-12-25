@@ -1,0 +1,59 @@
+import XCTest
+
+/** Opens the app on a made-up account (ios/Tests/Fixtures, Engine/Fixture.swift) and keeps pictures of it */
+class FixtureCase: XCTestCase {
+    enum TextSize: String, CaseIterable {
+        case normal = "UICTContentSizeCategoryL"
+        case largest = "UICTContentSizeCategoryAccessibilityXXXL"
+        var tag: String { self == .normal ? "" : "-largest" }
+    }
+
+    private(set) var app = XCUIApplication()
+    private var text = TextSize.normal
+
+    override func setUp() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    /** [title]: "series/tt99999911", to open on that title's page */
+    func open(_ fixture: String, title: String? = nil, text: TextSize = .normal) throws {
+        let file = try XCTUnwrap(Bundle(for: FixtureCase.self).url(forResource: fixture, withExtension: "json", subdirectory: "Fixtures"), "no fixture \(fixture)")
+        self.text = text
+        app.terminate()
+        app = XCUIApplication()
+        app.launchArguments = ["-VeraFixture", file.path, "-UIPreferredContentSizeCategoryName", text.rawValue]
+        if let title { app.launchArguments += ["-VeraFixtureTitle", title] }
+        app.launch()
+    }
+
+    /** Anything on screen that says [text] */
+    func element(_ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+    }
+
+    func waitFor(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+        if element(text).waitForExistence(timeout: 30) { return }
+        shot("missing")
+        XCTFail("\"\(text)\" never showed", file: file, line: line)
+    }
+
+    /** Along the bottom on an iPhone, along the top on an iPad */
+    func tab(_ name: String) {
+        let bar = app.tabBars.buttons[name].firstMatch
+        (bar.exists ? bar : app.buttons[name].firstMatch).tap()
+    }
+
+    /** A picture of the whole screen, once what was moving has settled: in lab.sh's folder and in the test's result */
+    func shot(_ name: String) {
+        Thread.sleep(forTimeInterval: 1.2)
+        let picture = XCUIScreen.main.screenshot()
+        let attached = XCTAttachment(screenshot: picture)
+        attached.name = name + text.tag
+        attached.lifetime = .keepAlways
+        add(attached)
+        guard let folder = ProcessInfo.processInfo.environment["VERA_SHOTS"] else { return }
+        let file = URL(fileURLWithPath: folder).appendingPathComponent("\(name)\(text.tag).png")
+        XCTAssertNoThrow(try picture.pngRepresentation.write(to: file))
+    }
+}
