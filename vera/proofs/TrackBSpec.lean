@@ -366,38 +366,75 @@ theorem time_changed_then_ended_never_double_counts (s : PlayerLibState)
   simp [onTimeChanged, onEnded, itemStateUpdate, applyCompletionMark,
         hFresh, hSeason, hSameVid, hFlag, hCross]
 
-/-! ## 2. F-3: Profile Switch & `addonsLoading` Isolation -/
+/-! ## 2. F-3: Profile Switch, Generation-Gated Pulls & `addonsLoading` Isolation -/
 
 structure ProfileState where
   uid : Option Nat
   addons : List Nat
   addonsLocked : Bool
   addonsLoading : Bool
+  addonsGeneration : Nat
   deriving DecidableEq, Repr
 
+/-- Models `Internal::ProfileSwitched`: when state changes, bumps `addonsGeneration` and
+    dispatches a pull tagged with the new generation while setting `addonsLoading := true`. -/
 def profileSwitch (p : ProfileState) (newUid : Nat) : ProfileState × Bool :=
   let sameUid := p.uid == some newUid
-  let next : ProfileState := {
+  let nextProfile : ProfileState := {
     uid := some newUid,
     addons := if sameUid then p.addons else [],
     addonsLocked := false,
-    addonsLoading := true
+    addonsLoading := true,
+    addonsGeneration := p.addonsGeneration
   }
-  (next, next != p)
+  if nextProfile != p then
+    ({ nextProfile with addonsGeneration := p.addonsGeneration + 1 }, true)
+  else
+    (p, false)
 
-def addonsApiResult (p : ProfileState) (res : Option (List Nat)) : ProfileState × Bool :=
+/-- Models `Internal::AddonsAPIResult { auth_key, generation, result }`.
+    Returns `(nextState, hasChanged, emittedAddonsPulledEvent)`.
+    Stale generations are silently discarded (`hasChanged = false`, no `AddonsPulledFromAPI`
+    event emitted) so bridge waiters do not wake early and `addonsLoading` stays intact. -/
+def addonsApiResult (p : ProfileState) (pullGen : Nat) (res : Option (List Nat)) :
+    ProfileState × Bool × Bool :=
+  if pullGen != p.addonsGeneration then
+    (p, false, false)
+  else
+    let wasLoading := p.addonsLoading
+    match res with
+    | some newAddons =>
+        let addonsChanged := p.addons != newAddons
+        let next := { p with addons := newAddons, addonsLocked := false, addonsLoading := false }
+        (next, addonsChanged || wasLoading || p.addonsLocked, true)
+    | none =>
+        let next := { p with addonsLocked := true, addonsLoading := false }
+        (next, wasLoading || !p.addonsLocked, true)
+
+/-- Models `supersede_addons_pull` used by every non-pull generation bump
+    (`PushAddonsToAPI`, `UserAPIResult` auth/uid overwrites, and unlocked mutations):
+    clears `addonsLoading`, bumps `addonsGeneration`, and reports `wasLoading` so callers
+    can guarantee `NewState` fires. -/
+def supersedeAddonsPull (p : ProfileState) : ProfileState × Bool :=
   let wasLoading := p.addonsLoading
-  match res with
-  | some newAddons =>
-      let addonsChanged := p.addons != newAddons
-      let next := { p with addons := newAddons, addonsLocked := false, addonsLoading := false }
-      (next, addonsChanged || wasLoading || p.addonsLocked)
-  | none =>
-      let next := { p with addonsLocked := true, addonsLoading := false }
-      (next, wasLoading || !p.addonsLocked)
+  ({ p with addonsLoading := false, addonsGeneration := p.addonsGeneration + 1 }, wasLoading)
 
-def profileLogout (officialAddons : List Nat) : ProfileState :=
-  { uid := none, addons := officialAddons, addonsLocked := false, addonsLoading := false }
+/-- Models `InstallAddon` / `UpgradeAddon` / `UninstallAddon` guard: refused while
+    `addonsLocked || addonsLoading` so a partial list cannot be pushed or marked settled
+    before a `ProfileSwitched` pull resolves. -/
+def mutateAddons (p : ProfileState) (nextAddons : List Nat) : ProfileState × Bool :=
+  if p.addonsLocked || p.addonsLoading then
+    (p, false)
+  else
+    let (p', _) := supersedeAddonsPull { p with addons := nextAddons }
+    (p', true)
+
+def profileLogout (p : ProfileState) (officialAddons : List Nat) : ProfileState :=
+  { uid := none,
+    addons := officialAddons,
+    addonsLocked := false,
+    addonsLoading := false,
+    addonsGeneration := p.addonsGeneration + 1 }
 
 def engineSettled (wantUid actualUid : Option Nat) (addonsLoading : Bool) : Bool :=
   (match wantUid with | none => true | some w => actualUid == some w) && !addonsLoading
@@ -407,23 +444,61 @@ theorem diff_uid_never_leaks_addons (p : ProfileState) (newUid : Nat)
     let (p', _) := profileSwitch p newUid
     p'.addons = [] ∧ p'.addonsLoading = true ∧ engineSettled (some newUid) p'.uid p'.addonsLoading = false := by
   have hBeq : (p.uid == some newUid) = false := beq_false_of_ne hDiff
-  simp [profileSwitch, engineSettled, hBeq]
+  have hNe : ({ uid := some newUid, addons := [], addonsLocked := false, addonsLoading := true, addonsGeneration := p.addonsGeneration } != p) = true := by
+    cases p with
+    | mk uid addons locked loading gen =>
+        simp only [bne_iff_ne, ne_eq]
+        intro hEq
+        cases hEq
+        exact hDiff rfl
+  simp [profileSwitch, engineSettled, hBeq, hNe]
 
 theorem same_uid_preserves_addons (p : ProfileState) (u : Nat)
     (hSame : p.uid = some u) :
     (profileSwitch p u).1.addons = p.addons := by
-  simp [profileSwitch, hSame]
+  unfold profileSwitch
+  simp only [hSame, beq_self_eq_true, ite_true]
+  split <;> rfl
 
-theorem addons_result_clears_loading_and_emits_new_state (p : ProfileState) (res : Option (List Nat))
+theorem stale_addons_result_is_silent_and_preserves_loading (p : ProfileState)
+    (pullGen : Nat) (res : Option (List Nat))
+    (hStale : pullGen ≠ p.addonsGeneration) :
+    let (p', changed, emitted) := addonsApiResult p pullGen res
+    p' = p ∧ changed = false ∧ emitted = false := by
+  have hNe : (pullGen != p.addonsGeneration) = true := bne_iff_ne.mpr hStale
+  simp [addonsApiResult, hNe]
+
+theorem addons_result_clears_loading_and_emits_new_state (p : ProfileState)
+    (res : Option (List Nat))
     (hLoading : p.addonsLoading = true) :
-    let (p', changed) := addonsApiResult p res
-    p'.addonsLoading = false ∧ changed = true := by
+    let (p', changed, emitted) := addonsApiResult p p.addonsGeneration res
+    p'.addonsLoading = false ∧ changed = true ∧ emitted = true := by
   cases res with
   | none => simp [addonsApiResult, hLoading]
   | some xs => simp [addonsApiResult, hLoading]
 
-theorem logout_clears_loading (official : List Nat) :
-    (profileLogout official).addonsLoading = false := by
+theorem mutate_addons_refused_while_loading (p : ProfileState) (nextAddons : List Nat)
+    (hLoading : p.addonsLoading = true) :
+    let (p', applied) := mutateAddons p nextAddons
+    p' = p ∧ applied = false := by
+  simp [mutateAddons, hLoading]
+
+theorem supersede_addons_pull_clears_loading_and_invalidates_prior_pull (p : ProfileState)
+    (res : Option (List Nat))
+    (hLoading : p.addonsLoading = true) :
+    let (p', wasLoading) := supersedeAddonsPull p
+    let (pAfterStale, staleChanged, staleEmitted) := addonsApiResult p' p.addonsGeneration res
+    p'.addonsLoading = false ∧
+    wasLoading = true ∧
+    pAfterStale = p' ∧
+    staleChanged = false ∧
+    staleEmitted = false := by
+  have hNe : (p.addonsGeneration != p.addonsGeneration + 1) = true := by
+    simp [bne_iff_ne]
+  simp [supersedeAddonsPull, addonsApiResult, hLoading, hNe]
+
+theorem logout_clears_loading (p : ProfileState) (official : List Nat) :
+    (profileLogout p official).addonsLoading = false := by
   rfl
 
 /-! ## 3. F-4: iOS LAN-Server Safety for `Stream::convert` -/
