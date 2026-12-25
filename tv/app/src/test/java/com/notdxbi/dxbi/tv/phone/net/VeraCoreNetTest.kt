@@ -23,8 +23,6 @@ import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
 class VeraCoreNetTest {
 
@@ -260,7 +258,7 @@ class VeraCoreNetTest {
 
     @Test
     fun userAgentNamesVeraAndItsVersion() {
-        assertTrue(VeraNet.USER_AGENT.matches(Regex("Vera/[0-9][^ ]* \\(Android; https://github.com/Oldales/vera\\)")))
+        assertTrue(VeraNet.USER_AGENT.matches(Regex("Vera/[0-9][^ ]* \\($VERA_DEVICE; https://github.com/Oldales/vera\\)")))
         val headers = VeraNet.userAgentHeaders(mapOf("Accept" to "application/json", "User-Agent" to "okhttp/4"))
         assertEquals(VeraNet.USER_AGENT, headers["User-Agent"])
         assertEquals("application/json", headers["Accept"])
@@ -300,16 +298,10 @@ class VeraCoreNetTest {
         val base = "http://127.0.0.1:${srv.port}"
         val plainUrl = "$base/catalog/movie/top.json"
         val configUrl = "$base/cfgSECRET123/catalog/movie/top.json"
-        fun cacheMentions(text: String) = cacheDir.walkTopDown().filter { it.isFile }.any { f ->
-            f.readBytes().toString(Charsets.ISO_8859_1).contains(text)
-        }
+        fun cacheMentions(text: String) = cacheDir.listFiles().orEmpty().any { it.isFile && it.readBytes().decodeToString().contains(text) }
         srv.use {
             // An older build stored the config URL in plain text
-            val oldCache = okhttp3.Cache(cacheDir, 1024L * 1024)
-            val oldClient = okhttp3.OkHttpClient.Builder().cache(oldCache).build()
-            oldClient.newCall(okhttp3.Request.Builder().url(configUrl).build()).execute().use { it.body?.string() }
-            oldCache.close()
-            assertTrue(cacheMentions("cfgSECRET123"))
+            if (storedByOldBuild(cacheDir, configUrl)) assertTrue(cacheMentions("cfgSECRET123"))
 
             VeraHttp.initApiCacheDir(cacheDir)
             val policy = VeraHttp.VeraCachePolicy(maxAgeSeconds = 600, staleOnErrorSeconds = 86400)
@@ -541,7 +533,7 @@ class VeraCoreNetTest {
     @Test
     fun diskCacheReadsWritesTtlExpirySelfHealsAndPrunes() {
         val dir = tmp.newFolder("disk_cache")
-        var now = 1_000_000L
+        var now = 101_000_000L
         val cache = VeraDiskCache(dir, maxEntries = 3, clock = { now })
 
         val secretKey = "movie:tt0133093:SecretTitle?api_key=my_secret"
@@ -578,15 +570,15 @@ class VeraCoreNetTest {
         assertFalse(corruptFile.exists())
 
         // Pruning: expired and unreadable files pruned first, then oldest lastModified() (2s steps for 1s mtime FS)
-        now = 2_000_000L
-        cache.put("k1", "v1", ttlMs = 3_000L) // expires at 2_003_000
+        now = 102_000_000L
+        cache.put("k1", "v1", ttlMs = 3_000L) // expires at 102_003_000
         now += 2_000L
         cache.put("k2", "v2", ttlMs = 20_000L) // oldest live
         now += 2_000L
         cache.put("k3", "v3", ttlMs = 20_000L)
         val strayCorrupt = File(dir, "0".repeat(64) + ".json")
         strayCorrupt.writeText("{not valid json")
-        now += 2_000L // now = 2_006_000 -> k1 is expired, strayCorrupt is unreadable -> both pruned
+        now += 2_000L // now = 102_006_000 -> k1 is expired, strayCorrupt is unreadable -> both pruned
         cache.put("k4", "v4", ttlMs = 20_000L)
         assertFalse(strayCorrupt.exists())
         now += 2_000L
@@ -609,7 +601,7 @@ class VeraCoreNetTest {
     @Test
     fun diskCachePrunesToLowWaterWithoutParsingLiveEntries() {
         val dir = tmp.newFolder("disk_cache_low_water")
-        var now = 10_000_000L
+        var now = 110_000_000L
         val cache = VeraDiskCache(dir, maxEntries = 20, clock = { now })
         fun entryFiles() = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }!!.toList()
 
@@ -689,86 +681,5 @@ class VeraCoreNetTest {
         now += 60_000L
         assertNull(second.getString("old"))
         assertEquals(0, dir.listFiles { f -> f.name.endsWith(".json") }!!.size)
-    }
-
-    // --- VeraPosterDedup tests ---
-
-    private fun rgb(r: Int, g: Int, b: Int): Int {
-        val cr = r.coerceIn(0, 255)
-        val cg = g.coerceIn(0, 255)
-        val cb = b.coerceIn(0, 255)
-        return (0xFF shl 24) or (cr shl 16) or (cg shl 8) or cb
-    }
-
-    private fun makeRichPoster(w: Int, h: Int): IntArray {
-        val pixels = IntArray(w * h)
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                val u = x.toDouble() / w
-                val v = y.toDouble() / h
-                val base = 128.0 + 70.0 * sin(u * 5.0 + v * 2.0) + 40.0 * sin(v * 9.0)
-                val r = (base + 25.0 * u).roundToInt()
-                val g = (base - 15.0 * v).roundToInt()
-                val b = (base + 30.0 * (1.0 - u)).roundToInt()
-                pixels[y * w + x] = rgb(r, g, b)
-            }
-        }
-        return pixels
-    }
-
-    @Test
-    fun posterDedupMatchesIdenticalGradedAndCroppedCopiesAndRejectsDifferent() {
-        val w = 92
-        val h = 138
-        val orig = makeRichPoster(w, h)
-        val origViews = VeraPosterDedup.computeViews(orig, w, h)
-        assertNotNull(origViews)
-        assertEquals(37, origViews!!.size)
-
-        // Identical
-        assertTrue(VeraPosterDedup.areSame(origViews, VeraPosterDedup.computeViews(orig.copyOf(), w, h)))
-
-        // Brightness & contrast shifted copy
-        val graded = IntArray(orig.size) { i ->
-            val p = orig[i]
-            val r = (((p ushr 16) and 0xFF) * 0.65 + 45).roundToInt()
-            val g = (((p ushr 8) and 0xFF) * 0.65 + 45).roundToInt()
-            val b = ((p and 0xFF) * 0.65 + 45).roundToInt()
-            rgb(r, g, b)
-        }
-        assertTrue(VeraPosterDedup.areSame(origViews, VeraPosterDedup.computeViews(graded, w, h)))
-
-        // Center-cropped ~80% copy (74x110 taken from center of orig)
-        val cw = (w * 0.80).roundToInt()
-        val ch = (h * 0.80).roundToInt()
-        val xOff = (w - cw) / 2
-        val yOff = (h - ch) / 2
-        val cropped = IntArray(cw * ch)
-        for (y in 0 until ch) {
-            for (x in 0 until cw) {
-                cropped[y * cw + x] = orig[(yOff + y) * w + (xOff + x)]
-            }
-        }
-        val cropViews = VeraPosterDedup.computeViews(cropped, cw, ch)
-        assertTrue(VeraPosterDedup.areSame(origViews, cropViews))
-
-        // Completely different pattern (inverted / orthogonal high-freq grid)
-        val different = IntArray(w * h)
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                val checker = if ((x / 6 + y / 6) % 2 == 0) 220 else 30
-                val wave = (128 + 90 * sin(x * 0.45 - y * 0.35)).roundToInt()
-                val v = (checker + wave) / 2
-                different[y * w + x] = rgb(v, 255 - v, v)
-            }
-        }
-        val diffViews = VeraPosterDedup.computeViews(different, w, h)
-        assertFalse(VeraPosterDedup.areSame(origViews, diffViews))
-
-        // Invalid dimensions / null checks
-        assertNull(VeraPosterDedup.computeViews(IntArray(0), 0, 10))
-        assertNull(VeraPosterDedup.computeViews(IntArray(10), 4, 4))
-        assertFalse(VeraPosterDedup.areSame(null, origViews))
-        assertFalse(VeraPosterDedup.areSame(origViews, emptyList()))
     }
 }

@@ -122,3 +122,7 @@ kotlin {
         }
     }
 }
+
+tasks.withType<org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest>().configureEach {
+    environment("VERA_FIXTURES", file("../../vera/test/fixtures").absolutePath, false)
+}

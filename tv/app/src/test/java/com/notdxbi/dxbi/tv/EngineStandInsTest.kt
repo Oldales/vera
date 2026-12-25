@@ -94,10 +94,38 @@ class EngineStandInsTest {
         )
         assertEquals("https://example.com/a?b", "https://example.com/a".toHttpUrlOrNull()!!.newBuilder().addQueryParameter("b", null).build().toString())
         assertEquals("a b", "https://example.com/?q=a+b".toHttpUrlOrNull()!!.queryParameter("q"))
+        assertEquals(listOf("a", "B c", "d"), "https://example.com/?a=1&B+c=2&d&a=3".toHttpUrlOrNull()!!.queryParameterNames.toList())
+        assertEquals(listOf(4, 1, 0), listOf("?a=1&B+c=2&d&a=3", "?", "").map { ("https://example.com/$it").toHttpUrlOrNull()!!.querySize })
         assertEquals("a b", "https://example.com/?q=a%20b".toHttpUrlOrNull()!!.queryParameter("q"))
         assertTrue("https://example.com/".toHttpUrlOrNull() == "https://EXAMPLE.com".toHttpUrlOrNull())
         assertEquals(443, u.port)
         assertTrue(u.isHttps)
+    }
+
+    @Test
+    fun aRedirectLeadsWhereOkHttpSaysItDoes() {
+        val from = "https://u:p@one.example:8443/a/b;c/d?q=1#f".toHttpUrlOrNull()!!
+        fun to(link: String) = from.resolve(link)?.toString()
+        val site = "https://u:p@one.example:8443"
+        assertEquals("https://two.example/x?y", to("https://two.example/x?y"))
+        assertEquals("http://two.example/", to("HTTP://two.example"))
+        assertEquals("https://two.example/x", to("//two.example/x"))
+        assertEquals("https://two.example/x", to("\\\\two.example/x"))
+        assertEquals("$site/x/y", to("/x/y"))
+        assertEquals("$site/a/b;c/x", to("x"))
+        assertEquals("$site/a/x/", to("../x/"))
+        assertEquals("$site/x", to("../../../../x"))
+        assertEquals("$site/a/b;c/d?z=2", to("?z=2"))
+        assertEquals("$site/a/b;c/d?q=1#g", to("#g"))
+        assertEquals("$site/a/b;c/d?q=1", to(""))
+        assertEquals("$site/a/b;c/x", to("https:x"))
+        assertEquals("$site/x%20y?a%20b", to(" /x y?a b "))
+        assertEquals("http://x/", to("http:x"))
+        assertEquals(null, to("ftp://two.example/x"))
+        assertEquals(null, to("javascript:alert(1)"))
+        assertEquals(null, to("file:///etc/passwd"))
+        assertEquals("$site/a/b;c/1x:y", to("1x:y"))
+        assertEquals(null, to("https://"))
     }
 
     @Test

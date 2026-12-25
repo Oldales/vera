@@ -22,3 +22,9 @@ phone/ui/VeraPrefetchQueueTest.kt
 phone/ui/VeraSearchAiWaitTest.kt
 phone/ui/VeraStreamSortTest.kt
 phone/ui/settings/VeraAvatarRetryTest.kt
+phone/net/VeraCoreNetTest.kt
+phone/net/VeraAddonAndRestrictTest.kt
+phone/net/VeraCatalogClientTest.kt
+phone/net/VeraReviewsAndSkipTest.kt
+phone/net/VeraSearchNetFixesTest.kt
+phone/net/VeraTmdbAndAboutTest.kt
