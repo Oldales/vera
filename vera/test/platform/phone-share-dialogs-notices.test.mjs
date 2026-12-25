@@ -48,8 +48,8 @@ test("Cancel code's failure is the app's snackbar, same words", () => {
 test("The scanner's problems go on the code field's line", () => {
   assert.match(share, /private fun veraScan\(context: android\.content\.Context, onProblem: \(String\) -> Unit, onCode: \(String\) -> Unit\)/);
   assert.match(share, /onProblem\("Couldn't open the scanner\. Type the code instead\."\)/);
-  assert.match(share, /if \(code\.length == 6\) onCode\(code\) else onProblem\("That isn't a Vera code\."\)/);
+  assert.match(share, /if \(code\.length == 8\) onCode\(code\) else onProblem\("That isn't a Vera code\."\)/);
   assert.match(share, /veraScan\(context, onProblem = \{ problem = it \}\) \{ scanned -> typed = scanned; problem = null; look\(scanned\) \}/);
   // (the line under the field shows `problem` in the soft error red, not the accent)
-  assert.match(share, /Text\(problem \?: "6 letters and numbers", color = if \(problem != null\) VeraTokens\.DestructiveSoft else Dx\.Muted/);
+  assert.match(share, /Text\(problem \?: "8 letters and numbers", color = if \(problem != null\) VeraTokens\.DestructiveSoft else Dx\.Muted/);
 });

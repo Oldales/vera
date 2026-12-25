@@ -159,6 +159,7 @@ describe("Wave A2: P3-2 veraShare waits for AddonsPulledFromAPI after lock relea
     };
     const share = runSlice(`${shareSource}\nveraShare`, {
       window: win, setTimeout, clearTimeout, Promise, JSON, Date, Set, Map, Array, Object,
+      crypto: globalThis.crypto, TextEncoder, Uint8Array,
       core: () => ({ dispatch: (a) => dispatched.push(a) }),
       cloudSync: { auth: () => ({ key: "k", id: "u" }) },
       viewers: { current: () => ({ id: "v1", name: "Test" }) },
@@ -192,6 +193,7 @@ describe("Wave A2: P3-2 veraShare waits for AddonsPulledFromAPI after lock relea
     };
     const share = runSlice(`${shareSource}\nveraShare`, {
       window: win, setTimeout, clearTimeout, Promise, JSON, Date, Set, Map, Array, Object,
+      crypto: globalThis.crypto, TextEncoder, Uint8Array,
       AbortSignal: { timeout: () => undefined },
       fetch: async (url) => {
         if (String(url).includes("addonCollectionGet")) return { ok: true, json: async () => ({ result: { addons: [] } }) };
@@ -260,6 +262,7 @@ describe("Wave A2: P3-2 veraShare waits for AddonsPulledFromAPI after lock relea
     const win = { __veraOnCoreEvent: () => () => {} };
     const share = runSlice(`${shareSource}\nveraShare`, {
       window: win, setTimeout, clearTimeout, Promise, JSON, Date, Set, Map, Array, Object,
+      crypto: globalThis.crypto, TextEncoder, Uint8Array,
       core: () => ({ dispatch: () => Promise.reject(new Error("worker busy")) }),
       cloudSync: { auth: () => ({ key: "k", id: "u" }) },
       viewers: { current: () => ({ id: "v1", name: "Test" }) },

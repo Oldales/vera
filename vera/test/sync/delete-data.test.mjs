@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import vm from "node:vm";
+import { createHash } from "node:crypto";
 import { syncEnv } from "../sync-env.mjs";
 import { repoRoot, withAccountGlobals } from "../repo.mjs";
 
@@ -19,13 +20,16 @@ const USERS = {
   sam2: { _id: "sam", email: "sam@example.com" }, // (sam, signed in again)
 };
 const ADDON = "https://aiostreams.example/SECRETKEY/manifest.json";
-const offer = (extra = {}) => ({
-  v: 1, keep: true,
-  addons: [{ transportUrl: ADDON, manifest: { id: "aiostreams", name: "AIOStreams", types: ["movie"] }, flags: {} }],
-  home: { order: ["a"], hidden: [], names: {} },
-  settings: { ratings: true },
-  keys: null,
-  ...extra,
+const ADDON_HASH = createHash("sha256").update(ADDON).digest("hex");
+const makeCodeId = (seed) => createHash("sha256").update(String(seed)).digest("hex").slice(0, 32);
+const makePub = (seed) => "B" + Buffer.alloc(64, seed).toString("base64url").slice(0, 86);
+const makeNonce = (seed) => Buffer.alloc(32, seed).toString("base64url");
+const makeCommit = (pub, nonce) => createHash("sha256").update(`vera-share-commit-v2|${pub}|${nonce}`).digest("hex");
+const makeIv = (seed) => Buffer.alloc(12, seed).toString("base64url");
+const makeCt = (seed) => Buffer.alloc(48, seed).toString("base64url");
+const sharePreview = (ownerName) => ({
+  name: ownerName, keep: true, home: true, settings: true,
+  addons: [{ name: "AIOStreams", host: "aiostreams.example", types: ["movie"] }],
 });
 
 async function server(fn) {
@@ -70,16 +74,22 @@ async function server(fn) {
     }
     return out;
   };
-  /** `member` uses `owner`'s setup; `added`: the addon links their Vera put into their Stremio account. */
+  /** `member` uses `owner`'s setup via Share v2; `added`: addon URLs (hashed as in Share v2) their Vera put into their Stremio account. */
   const link = async (owner, member, added = null) => {
-    const made = await ask(owner, { op: "offer", offer: offer(), name: owner.toUpperCase() });
+    const codeId = makeCodeId(`${owner}-${member}-${Math.random()}`);
+    const ownerPub = makePub(1), ownerNonce = makeNonce(2), memberPub = makePub(3);
+    const made = await ask(owner, { op: "code", codeId, ownerCommit: makeCommit(ownerPub, ownerNonce), preview: sharePreview(owner.toUpperCase()) });
     assert.equal(made.status, 200);
-    const { body: { code } } = await ask(owner, { op: "code", rev: made.body.rev });
-    const { body: { rev } } = await ask(member, { op: "peek", code });
-    assert.equal((await ask(member, { op: "take", code, name: member.toUpperCase(), owner, rev, viewer: "main" })).status, 200);
-    if (added) await env.DB.prepare("UPDATE share_links SET added = ?, pulled = 1, pulled_rev = ? WHERE owner = ? AND member = ?")
-      .bind(JSON.stringify(added), rev, owner, member).run();
-    return code;
+    assert.equal((await ask(member, { op: "peek", codeId })).status, 200);
+    assert.equal((await ask(member, { op: "claim", codeId, memberPub, name: member.toUpperCase(), viewer: "main" })).status, 200);
+    assert.equal((await ask(owner, { op: "reveal", codeId, ownerPub, ownerNonce, memberPub })).status, 200);
+    assert.equal((await ask(owner, { op: "approve", codeId, memberPub, iv: makeIv(4), ciphertext: makeCt(5) })).status, 200);
+    if (added) {
+      const hashed = added.map((u) => createHash("sha256").update(u).digest("hex"));
+      await env.DB.prepare("UPDATE share_links SET added = ?, pulled = 1, pulled_rev = 1 WHERE owner = ? AND member = ?")
+        .bind(JSON.stringify(hashed), owner, member).run();
+    }
+    return codeId;
   };
   /** The member's Vera has taken the addons of a setup that stopped off their Stremio account. */
   const takenOff = async (member, owner) => {
@@ -93,18 +103,18 @@ async function server(fn) {
 }
 
 describe("Delete my data: the Worker", () => {
-  test("every table with the account in it is emptied for that account only", () => server(async ({ erase, fill, count }) => {
+  test("every table with the account in it is emptied for that account only", () => server(async ({ env, erase, fill, count, rows }) => {
     await fill("alex");
     await fill("sam");
+    await env.DB.prepare("INSERT INTO share_tries(scope, hour, n) VALUES ('acct:alex', 1, 3)").run();
     const before = await count("sam");
-    assert.ok(Object.keys(before).length >= 12, "the fixture fills every table with an account column");
+    assert.ok(Object.keys(before).length >= 11, "the fixture fills every table with an account column");
     for (const [table, n] of Object.entries(await count("alex"))) assert.ok(n > 0, table);
 
     assert.deepEqual(await erase("alex"), { status: 200, body: { ok: true, deleted: true, pending: 0 } });
 
-    const { share_tries: tries, ...rest } = await count("alex");
-    assert.equal(tries, 1, "the counter that stops code guessing stays (it runs out by itself)");
-    for (const [table, n] of Object.entries(rest)) assert.equal(n, 0, `${table} still has rows`);
+    assert.equal((await rows("SELECT n FROM share_tries WHERE scope = 'acct:alex'"))[0]?.n, 3, "the counter that stops code guessing stays (it runs out by itself)");
+    for (const [table, n] of Object.entries(await count("alex"))) assert.equal(n, 0, `${table} still has rows`);
     assert.deepEqual(await count("sam"), before, "another account keeps everything");
   }));
 
@@ -147,10 +157,8 @@ describe("Delete my data: the Worker", () => {
     await link("alex", "sam", [ADDON]);
     await link("alex", "jo");
     assert.equal((await erase("alex")).status, 200);
-    assert.deepEqual(await rows("SELECT * FROM share_offers"), []);
     assert.deepEqual(await rows("SELECT * FROM share_codes"), []);
-    assert.deepEqual(await rows("SELECT * FROM share_copy"), []);
-    assert.deepEqual(await rows("SELECT * FROM share_key_grants"), []);
+    assert.deepEqual(await rows("SELECT * FROM share_envelopes"), []);
     const left = await rows("SELECT * FROM share_links");
     assert.deepEqual(left.map((l) => l.member), ["sam"], "a link with nothing to take off goes at once");
     assert.ok(left[0].stopped > 0);
@@ -169,27 +177,25 @@ describe("Delete my data: the Worker", () => {
     assert.deepEqual([left.name, left.email], ["", ""]);
     assert.ok(left.stopped > 0);
     assert.deepEqual((await ask("alex", { op: "links" })).body.links.filter((l) => !l.stopped), [], "the owner no longer sees them");
-    assert.equal((await rows("SELECT * FROM share_offers")).length, 1, "the owner's setup stays");
+    assert.deepEqual(await rows("SELECT * FROM share_envelopes"), [], "pending encrypted envelopes are purged");
     assert.ok(!JSON.stringify([await rows("SELECT * FROM share_links"), await rows("SELECT * FROM share_codes")]).includes("sam@"), "no e-mail is left");
   }));
 
-  test("a code someone used stays used after they delete their data", () => server(async ({ erase, ask, link, rows }) => {
-    const code = await link("alex", "sam");
+  test("a code someone used stays unusable after they delete their data", () => server(async ({ erase, ask, link, rows }) => {
+    const codeId = await link("alex", "sam");
     assert.equal((await erase("sam")).status, 200);
-    assert.equal((await ask("alex", { op: "codeState", code })).body.state, "ended", "the owner doesn't see it as waiting");
-    assert.equal((await ask("jo", { op: "peek", code })).status, 410);
-    assert.equal((await ask("jo", { op: "take", code, name: "JO", owner: "alex", rev: 1, viewer: "main" })).status, 410);
+    assert.equal((await ask("alex", { op: "codeState", codeId })).body.state, "denied", "the owner doesn't see it as waiting");
+    assert.equal((await ask("jo", { op: "peek", codeId })).status, 410);
+    assert.equal((await ask("jo", { op: "claim", codeId, memberPub: makePub(9), name: "JO", viewer: "main" })).status, 410);
     assert.deepEqual(await rows("SELECT * FROM share_links"), []);
     assert.ok(!(await rows("SELECT * FROM share_codes")).some((c) => c.used_by === "sam"));
   }));
 
-  test("an owner with twenty members and three keys: every key is remembered, in few statements", () => server(async ({ env, erase, rows }) => {
+  test("an owner with twenty members deletes everything in one small batch", () => server(async ({ env, erase, rows }) => {
     const run = (sql, ...args) => env.DB.prepare(sql).bind(...args).run();
-    const keys = { tmdbKey: "k1", tvdbKey: "k2", mdblistKey: "k3" };
-    await run("INSERT INTO share_offers(owner, name, v, rev, at) VALUES ('alex', 'A', ?, 1, 1)", JSON.stringify(offer({ shareKeys: true, keys })));
     for (let i = 0; i < 20; i++) {
-      await run("INSERT INTO share_links(owner, member, name, email, keep, since, added) VALUES ('alex', ?, 'M', 'm', 1, 7, '[]')", "m" + i);
-      await run("INSERT INTO share_key_grants(owner, member, since) VALUES ('alex', ?, 7)", "m" + i);
+      await run("INSERT INTO share_links(owner, member, name, email, owner_name, viewer, keep, allow_home, allow_settings, since, rev, added) VALUES ('alex', ?, 'M', 'm', 'A', 'main', 1, 0, 0, 7, 1, '[]')", "m" + i);
+      await run("INSERT INTO share_envelopes(owner, member, since, rev, iv, ciphertext, at) VALUES ('alex', ?, 7, 1, ?, ?, 7)", "m" + i, makeIv(1), makeCt(2));
     }
     // (D1's own limit is 50 statements in a request on its free plan)
     let asked = 0;
@@ -199,10 +205,7 @@ describe("Delete my data: the Worker", () => {
     env.DB.batch = (list) => { asked += list.length; return batch(list); };
     try { assert.equal((await erase("alex")).status, 200); } finally { Object.assign(env.DB, { prepare, batch }); }
     assert.ok(asked < 50, `${asked} statements`);
-    const kept = await rows("SELECT * FROM share_key_history WHERE owner = 'alex'");
-    assert.equal(kept.length, 60);
-    assert.ok(kept.every((r) => /^[0-9a-f]{64}$/.test(r.fingerprint) && r.seen_at > 1e12 && keys[r.field] && /^m\d+$/.test(r.member)));
-    assert.equal(new Set(kept.map((r) => r.fingerprint)).size, 3);
+    assert.deepEqual(await rows("SELECT * FROM share_envelopes"), []);
     assert.deepEqual(await rows("SELECT * FROM share_links"), []);
   }));
 
@@ -217,7 +220,7 @@ describe("Delete my data: the Worker", () => {
     await link("alex", "sam", [ADDON]);
     await fill("alex");
     const before = await count("alex");
-    await env.DB.prepare("DROP TABLE share_key_history").run();
+    await env.DB.prepare("DROP TABLE share_envelopes").run();
     assert.equal((await erase("alex")).status, 503);
     assert.deepEqual(await count("alex"), before);
   }));
@@ -525,8 +528,7 @@ describe("Delete my data: the app", () => {
       assert.equal(dev.file.veraBorrowedKey, "");
       assert.equal(dev.file.profileSync, false);
       assert.deepEqual(await s.rows("SELECT * FROM share_links"), []);
-      for (const [table, n] of Object.entries(await s.count("sam"))) if (table !== "share_tries") assert.equal(n, 0, `${table}: the clean-up leaves no trace`);
-      assert.equal((await s.rows("SELECT * FROM share_offers")).length, 1, "the owner's setup stays");
+      for (const [table, n] of Object.entries(await s.count("sam"))) assert.equal(n, 0, `${table}: the clean-up leaves no trace`);
     }));
   }
 

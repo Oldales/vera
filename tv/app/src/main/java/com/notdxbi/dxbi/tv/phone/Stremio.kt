@@ -782,13 +782,13 @@ class Stremio(
             "phone.veraSyncVault" -> 90_000
             "phone.veraChooseViewer" -> 40_000
             // Includes a brief wait for another device's share lock and the request to release it.
-            "phone.veraShareStep" -> 150_000
-            // Code creation may also be queued behind a background offer on this page.
-            "phone.veraShareCode" -> 210_000
+            "phone.veraShareStep", "phone.veraShareDisconnect" -> 150_000
+            // Code creation / approval encrypts and may wait on a lock.
+            "phone.veraShareCode", "phone.veraShareApprove" -> 210_000
             "phone.veraShareSync" -> 240_000
             // (the addons of setups from others come off too, one setup at a time)
             "phone.veraDeleteData" -> if (args.firstOrNull() == "delete") 300_000 else 20_000
-            "phone.veraShareState", "phone.veraSharePeek", "phone.veraShareTake" -> 90_000
+            "phone.veraShareState", "phone.veraSharePeek", "phone.veraShareClaim", "phone.veraShareClaimState" -> 90_000
             "phone.veraShareOptions" -> 120_000
             "phone.billboard", "phone.veraUpgradeBillboard" -> 35_000
             else -> 20_000
