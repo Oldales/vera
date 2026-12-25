@@ -33,7 +33,8 @@ class DelayedText(private val renderer: Renderer, private val delayUs: () -> Lon
             var left = AT_ONCE
             while (left-- > 0 && lines.late(now)) {
                 val before = lines.reads
-                // (at the very start nothing shows yet, so the lines on their way there don't all come out one after another)
+                // (at the very start nothing shows yet, so the lines on their way there don't all come out one after another.
+                // The draw after it then shows its lines anew, so it's only for when there's something to read)
                 renderer.render(0, elapsedRealtimeUs)
                 if (lines.reads == before) break
             }
@@ -42,7 +43,7 @@ class DelayedText(private val renderer: Renderer, private val delayUs: () -> Lon
     }
 
     override fun resetPosition(positionUs: Long, sampleStreamIsResetToKeyFrame: Boolean) {
-        lines?.last = C.TIME_UNSET
+        lines?.jumped()
         renderer.resetPosition(positionUs, sampleStreamIsResetToKeyFrame)
     }
 
@@ -84,13 +85,19 @@ class DelayedText(private val renderer: Renderer, private val delayUs: () -> Lon
 @OptIn(UnstableApi::class)
 private class TimedSigns(val stream: SampleStream, private var format: Format?, private val offsetUs: Long) : SampleStream by stream {
     /** When the line read last starts, on the renderer's clock; none since a jump: [C.TIME_UNSET] */
-    var last = C.TIME_UNSET
+    private var last = C.TIME_UNSET
+    private var ended = false
     /** How often something came out of the stream */
     var reads = 0
         private set
 
-    /** Whether there may be lines at [now] that weren't read yet. Only ASS files have that many. */
-    fun late(now: Long) = isAss() && (last == C.TIME_UNSET || last <= now)
+    /** Whether there are more lines here, and some may have started by [now]. Only ASS files have that many. */
+    fun late(now: Long) = isAss() && !ended && stream.isReady && (last == C.TIME_UNSET || last <= now)
+
+    fun jumped() {
+        last = C.TIME_UNSET
+        ended = false
+    }
 
     private val decoder = CueDecoder()
     private val encoder = CueEncoder()
@@ -100,9 +107,12 @@ private class TimedSigns(val stream: SampleStream, private var format: Format?, 
         if (result == C.RESULT_FORMAT_READ) format = formatHolder.format
         if (result != C.RESULT_NOTHING_READ) reads++
         val unread = readFlags and (SampleStream.FLAG_PEEK or SampleStream.FLAG_OMIT_SAMPLE_DATA) != 0
-        if (result == C.RESULT_BUFFER_READ && !unread && !buffer.isEndOfStream && isAss()) {
-            last = buffer.timeUs + offsetUs
-            fill(buffer)
+        if (result == C.RESULT_BUFFER_READ && !unread) {
+            if (buffer.isEndOfStream) ended = true
+            else if (isAss()) {
+                last = buffer.timeUs + offsetUs
+                fill(buffer)
+            }
         }
         return result
     }

@@ -94,10 +94,13 @@ class DelayedTextTest {
         assertEquals(750_000, rendered)
     }
 
-    /** Lines that start at these moments; those from [here] on are still to come over the network */
-    private fun lines(vararg startsMs: Long, here: () -> Int = { startsMs.size }) = fake<SampleStream> { _, args ->
-        if (read >= here()) C.RESULT_NOTHING_READ
-        else {
+    /** Lines that start at these moments; those from [here] on are still to come over the network. [whole]: then the end */
+    private fun lines(vararg startsMs: Long, whole: Boolean = false, here: () -> Int = { startsMs.size }) = fake<SampleStream> { name, args ->
+        if (name == "isReady") read < here() || whole
+        else if (read >= here()) {
+            if (whole) (args[1] as DecoderInputBuffer).addFlag(C.BUFFER_FLAG_END_OF_STREAM)
+            if (whole) C.RESULT_BUFFER_READ else C.RESULT_NOTHING_READ
+        } else {
             (args[1] as DecoderInputBuffer).timeUs = startsMs[read] * 1000
             C.RESULT_BUFFER_READ
         }
@@ -142,8 +145,29 @@ class DelayedTextTest {
         var here = 2
         enable(lines(10, 20, 30, 40, here = { here }), ass)
         assertEquals(2, draw(35))
+        // (a draw at 0 makes the next one show its lines again, so a gap must not have one each time)
+        for (ms in 36L..40L) {
+            assertEquals(2, draw(ms))
+            assertEquals(1, draws.size)
+        }
         here = 4
-        assertEquals(4, draw(36))
+        assertEquals(4, draw(41))
+    }
+
+    @Test
+    fun afterTheLastLineItStopsReadingAhead() {
+        reading = true
+        enable(lines(10, 20, whole = true), ass)
+        draw(30)
+        for (ms in 31L..35L) {
+            draw(ms)
+            assertEquals(1, draws.size)
+        }
+        // a jump back starts over
+        read = 0
+        text.resetPosition(0, false)
+        draw(30)
+        assertEquals(true, draws.size > 1)
     }
 
     @Test
