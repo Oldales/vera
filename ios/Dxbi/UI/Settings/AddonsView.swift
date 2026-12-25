@@ -18,7 +18,7 @@ struct AddonsView: View {
                 .listRowBackground(Color.clear)
             }
             if list == "installed" {
-                Section("Add from a link") {
+                VeraSection("Add from a link") {
                     HStack {
                         TextField("https://…/manifest.json", text: $link)
                             .keyboardType(.URL)

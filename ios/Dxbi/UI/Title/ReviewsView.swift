@@ -10,7 +10,7 @@ struct ReviewsView: View {
             VeraList {
                 if let r = reviews {
                     if !r.scores.isEmpty {
-                        Section("Scores") {
+                        VeraSection("Scores") {
                             ForEach(r.scores) { s in
                                 HStack {
                                     VStack(alignment: .leading) {
@@ -24,9 +24,9 @@ struct ReviewsView: View {
                         }
                     }
                     if !r.critics.isEmpty {
-                        Section("Critics") { ForEach(r.critics, id: \.self) { Text($0) } }
+                        VeraSection("Critics") { ForEach(r.critics, id: \.self) { Text($0) } }
                     }
-                    Section(r.audienceTotal > 0 ? "Audience · \(r.audienceTotal)" : "Audience") {
+                    VeraSection(r.audienceTotal > 0 ? "Audience · \(r.audienceTotal)" : "Audience") {
                         if r.audience.isEmpty {
                             Text(r.audienceProblem ?? "No audience reviews for this one.").foregroundStyle(Dx.muted)
                         }

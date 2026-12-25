@@ -50,7 +50,7 @@ struct TitleView: View {
         // the art's colour above, the ground below (what shows past either end of the page)
         .background {
             VStack(spacing: 0) {
-                tint
+                blocked ? Dx.ground : tint
                 Dx.ground
             }
             .ignoresSafeArea()

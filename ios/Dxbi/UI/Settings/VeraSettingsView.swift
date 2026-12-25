@@ -19,7 +19,7 @@ struct DxbiSettingsView: View {
             if let settings {
                 let groups = settings.reduce(into: [String]()) { if !$0.contains($1.group) { $0.append($1.group) } }
                 ForEach(groups, id: \.self) { group in
-                    Section(group.isEmpty ? "General" : group) {
+                    VeraSection(group.isEmpty ? "General" : group) {
                         ForEach(settings.filter { $0.group == group }) { s in SettingRow(setting: s) { json in save(s, json) } }
                     }
                 }

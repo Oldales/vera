@@ -31,13 +31,13 @@ struct PartyView: View {
         Section {
             TextField("Your name", text: $name)
         } footer: {
-            Text("Watch together, in sync, with friends anywhere. End-to-end encrypted.")
+            SectionNote("Watch together, in sync, with friends anywhere. End-to-end encrypted.")
         }
-        Section("Start a party") {
+        VeraSection("Start a party") {
             Button { go { await stremio.startParty(name: name) } } label: { Label("Start a Party", systemImage: "person.2.fill") }
                 .disabled(name.isEmpty || busy)
         }
-        Section("Join a party") {
+        VeraSection("Join a party") {
             TextField("Party code", text: $code)
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()
@@ -57,9 +57,9 @@ struct PartyView: View {
             .frame(maxWidth: .infinity)
         }
         if let media = s.object("media") {
-            Section("Playing") { Label(media.string("title"), systemImage: media.bool("playing") ? "play.fill" : "pause.fill") }
+            VeraSection("Playing") { Label(media.string("title"), systemImage: media.bool("playing") ? "play.fill" : "pause.fill") }
         }
-        Section("People") {
+        VeraSection("People") {
             ForEach(Array(s.objects("members").enumerated()), id: \.offset) { _, m in
                 VStack(alignment: .leading) {
                     Text(m.string("name") + (m.bool("self") ? " (you)" : "") + (m.bool("host") ? " · Host" : "")).veraFont(.card)
@@ -67,7 +67,7 @@ struct PartyView: View {
                 }
             }
         }
-        Section("Chat") {
+        VeraSection("Chat") {
             ForEach(Array(s.objects("chat").enumerated()), id: \.offset) { _, m in
                 Text("\(Text(m.string("name") + ":").font(VeraType.control.font)) \(m.string("text"))")
             }

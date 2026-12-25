@@ -51,7 +51,7 @@ struct WhoIsWatchingView: View {
             ScrollView {
                 VStack(spacing: VeraSpace.xxxl) {
                     Text("Who's watching?").veraFont(.screen).foregroundStyle(Dx.ivory).accessibilityAddTraits(.isHeader)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 112, maximum: 150), spacing: VeraSpace.xxl)], spacing: VeraSpace.section) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 112, maximum: 150), spacing: VeraSpace.xxl, alignment: .top)], spacing: VeraSpace.section) {
                         ForEach(list.indices, id: \.self) { i in tile(list[i]) }
                         if mayAdd && stremio.viewer?.kids == false { addTile }
                     }

@@ -55,7 +55,7 @@ struct ProfileView: View {
                     }
                 }
             } footer: {
-                Text("Vera \(Page.version) · Not affiliated with Stremio.")
+                SectionNote("Vera \(Page.version) · Not affiliated with Stremio.")
             }
         }
         .navigationTitle("Profile")

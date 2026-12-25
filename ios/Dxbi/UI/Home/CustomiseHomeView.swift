@@ -23,7 +23,7 @@ struct CustomiseHomeView: View {
                 .onMove { from, to in keys.move(fromOffsets: from, toOffset: to); save() }
                 .tint(Dx.accent)
             } footer: {
-                Text("Drag to reorder. Vera saves this to your profile, so your other devices follow it.")
+                SectionNote("Drag to reorder. Vera saves this to your profile, so your other devices follow it.")
             }
         }
         .environment(\.editMode, .constant(.active))

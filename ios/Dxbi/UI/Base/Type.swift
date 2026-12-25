@@ -62,8 +62,14 @@ enum VeraType: CaseIterable {
     /** Between two lines, over the height the font has by itself (Bricolage 1.2, Inter 1.21) */
     var lineSpacing: CGFloat { max(spec.line - (spec.font.hasPrefix("Inter") ? 1.21 : 1.2), 0) * spec.size }
 
-    /** Its digits are all as wide as each other, so a count or a time never jitters */
-    var font: Font { Font.custom(spec.font, size: spec.size, relativeTo: spec.grows).monospacedDigit() }
+    /** In the small styles every digit is as wide as the next, so a count or a time never jitters (as on Android) */
+    var font: Font {
+        let font = Font.custom(spec.font, size: spec.size, relativeTo: spec.grows)
+        switch self {
+        case .label, .meta, .micro: return font.monospacedDigit()
+        default: return font
+        }
+    }
 
     /** For UIKit's bars, which don't grow */
     func uiFont(_ size: CGFloat? = nil) -> UIFont {

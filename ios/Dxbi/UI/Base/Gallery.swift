@@ -156,7 +156,7 @@ struct Gallery: View {
 
     private var overlays: some View {
         VeraList {
-            Section("Opens") {
+            VeraSection("Opens") {
                 Button("Open the sheet") { sheet = true }
                 Button("Show a message") { stremio.show("Added to your Library") }
                 Button("Show a message with Undo") { stremio.show("Removed from your Library") { stremio.show("Back in your Library") } }
@@ -173,7 +173,7 @@ struct Gallery: View {
     private var sheetPage: some View {
         VeraSheet(title: "The Long Orbit", meta: "Film · 2025") {
             VeraList {
-                Section("On a sheet") {
+                VeraSection("On a sheet") {
                     Label("Mark as watched", systemImage: "eye")
                     Label("Your rating", systemImage: "star")
                 }

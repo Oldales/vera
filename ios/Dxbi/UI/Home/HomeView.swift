@@ -21,7 +21,7 @@ struct HomeView: View {
                     } else {
                         Color.clear.frame(height: 90)
                     }
-                    kinds
+                    if types.count > 1 { kinds }
                     if !stremio.continueWatching.isEmpty && kind == nil {
                         Shelf(title: "Continue Watching", gap: VeraSpace.md) {
                             ForEach(stremio.continueWatching) { item in
@@ -57,6 +57,13 @@ struct HomeView: View {
                     }
                 }
                 .padding(.bottom, VeraSpace.xxxl)
+                // (level with the bar's buttons, and it leaves with the billboard)
+                .overlay(alignment: .topLeading) {
+                    Text("Home").veraFont(.screen).foregroundStyle(Dx.ivory).accessibilityAddTraits(.isHeader)
+                        .frame(height: VeraSize.touch)
+                        .padding(.leading, VeraSpace.gutter)
+                        .padding(.top, max(g.safeAreaInsets.top - VeraSize.touch, 0))
+                }
             }
             .scrollIndicators(.hidden)
             // the billboard shows through the top bar; once it's scrolled away, rows
@@ -69,9 +76,12 @@ struct HomeView: View {
         }
         .screenBackground()
         .navigationTitle("Home")
-        .toolbarTitleDisplayMode(.inlineLarge)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text("Home").veraFont(.header).foregroundStyle(Dx.ivory).opacity(pastBillboard ? 1 : 0).accessibilityHidden(true)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { party = true } label: { Image(systemName: "person.2.fill") }.accessibilityLabel("Watch party")
             }
@@ -81,10 +91,11 @@ struct HomeView: View {
         .onChange(of: stremio.viewer?.id) { oldId, newId in if oldId != nil && oldId != newId { kind = nil } }
     }
 
+    private var types: [String] { ["movie", "series", "anime"].filter { t in stremio.rows.contains { $0.type == t } } }
+
     /** Movies · Series chips */
     private var kinds: some View {
-        let types = ["movie", "series", "anime"].filter { t in stremio.rows.contains { $0.type == t } }
-        return ChipRow {
+        ChipRow {
             ForEach(types.prefix(4), id: \.self) { t in
                 let on = kind == t
                 Chip(text: t == "movie" ? "Movies" : t == "series" ? "TV Shows" : typeName(t), on: on, tail: on ? .clear : .none) {
@@ -92,8 +103,6 @@ struct HomeView: View {
                 }
             }
         }
-        .opacity(types.count > 1 ? 1 : 0)
-        .frame(height: types.count > 1 ? nil : 0)
     }
 
     private func titleRow(_ name: String, _ items: [Title], rank: Bool = false, see: Route? = nil) -> some View {

@@ -24,7 +24,7 @@ struct ReportView: View {
                 }
             } else {
                 if let preview {
-                    Section("Preview report") {
+                    VeraSection("Preview report") {
                         let note = preview.string("note")
                         Text("Note to send: " + (note.isEmpty ? "(empty)" : note))
                         Text("Also sent: " + preview.string("context")).foregroundStyle(Dx.secondary)
@@ -35,7 +35,7 @@ struct ReportView: View {
                             .lineLimit(5...12)
                             .disabled(sending)
                     } footer: {
-                        Text("Don't include passwords or keys. Sent to your configured sync server if remote logging is enabled.")
+                        SectionNote("Don't include passwords or keys. Sent to your configured sync server if remote logging is enabled.")
                     }
                 }
                 if let problem { Section { Text(problem).foregroundStyle(Dx.danger) } }

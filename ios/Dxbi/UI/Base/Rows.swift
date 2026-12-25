@@ -106,6 +106,34 @@ struct PosterGrid: View {
     }
 }
 
+/** A group of a VeraList under a small title */
+struct VeraSection<Content: View>: View {
+    var title: String
+    @ViewBuilder var content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        Section { content } header: { SectionTitle(title) }
+    }
+}
+
+struct SectionTitle: View {
+    var text: String
+    init(_ text: String) { self.text = text }
+    var body: some View { Text(text).veraFont(.label).foregroundStyle(Dx.muted).textCase(nil) }
+}
+
+/** What stands under a group: a line about it */
+struct SectionNote: View {
+    var text: String
+    init(_ text: String) { self.text = text }
+    var body: some View { Text(text).veraFont(.meta).foregroundStyle(Dx.muted) }
+}
+
 /**
  * A page of settings or lines: Apple's own grouped list on Vera's ground and surfaces. Everything a List takes goes in it
  */

@@ -16,10 +16,10 @@ struct PlaybackSettingsView: View {
                         ForEach(OtherApp.all) { app in Text(app.name + (app.installed ? "" : " (not installed)")).tag(String?.some(app.id)) }
                     }
                 } footer: {
-                    Text("Vera's player plays almost anything. Another app keeps no watch progress in Stremio.")
+                    SectionNote("Vera's player plays almost anything. Another app keeps no watch progress in Stremio.")
                 }
             }
-            Section("Languages") {
+            VeraSection("Languages") {
                 LanguagePicker(title: "Audio", value: settings.string("audioLanguage")) { stremio.updateSettings(["audioLanguage": $0]) }
                 LanguagePicker(title: "Subtitles", value: settings.string("subtitlesLanguage")) { stremio.updateSettings(["subtitlesLanguage": $0]) }
             }
@@ -32,9 +32,9 @@ struct PlaybackSettingsView: View {
                         .onSubmit { stremio.updateSettings(["streamingServerUrl": server]) }
                         .onAppear { server = settings.string("streamingServerUrl") }
                 } header: {
-                    Text("Streaming server")
+                    SectionTitle("Streaming server")
                 } footer: {
-                    Text("Torrents need Stremio (or Vera) running on a computer: put its address here. Debrid streams play without one.")
+                    SectionNote("Torrents need Stremio (or Vera) running on a computer: put its address here. Debrid streams play without one.")
                 }
             }
         }
