@@ -182,34 +182,40 @@ const replyText = (req, status, text) => new Response(text, { status, headers: h
 const reply = (req, status, body) => replyText(req, status, JSON.stringify(body));
 
 // A request without an Authorization header can carry the session first in its body ({"auth":"<key>",…, sent as text/plain:
-// vera/sync/session.js), which a browser sends without asking first. The rest is read only once the session is known.
-const BODY_SESSION = /^\{"auth":"([^"\\]{1,200})"[,}]/;
+// vera/sync/session.js), which a browser sends without asking first. The rest is read once Stremio knows the session.
+const BODY_SESSION = /^\{"auth":"([^"\\]{1,200})"[,}]/, SESSION_WITHIN = 256;
 
-async function sentOf(request, max = MAX_BODY) {
-  if (Number(request.headers.get("Content-Length")) > max) return { status: 413 };
-  const reader = request.body?.getReader();
-  if (!reader) return { text: "", size: 0 };
-  const chunks = []; let size = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read(); if (done) break;
-      size += value.byteLength;
-      if (size > max) { await reader.cancel(); return { status: 413 }; }
-      chunks.push(value);
-    }
-    const raw = new Uint8Array(size); let at = 0;
-    for (const chunk of chunks) { raw.set(chunk, at); at += chunk.byteLength; }
-    return { text: new TextDecoder("utf-8", { fatal: true }).decode(raw), size };
-  } catch { return { status: 400 }; }
+const reading = request => ({ reader: request.body?.getReader(), chunks: [], size: 0, done: !request.body });
+async function readMore(from) {
+  const { value, done } = await from.reader.read();
+  if (done) from.done = true;
+  else { from.chunks.push(value); from.size += value.byteLength; }
+}
+function bytesOf({ chunks, size }) {
+  const raw = new Uint8Array(size); let at = 0;
+  for (const chunk of chunks) { raw.set(chunk, at); at += chunk.byteLength; }
+  return raw;
 }
 
-/** The request's JSON. request.sent: its body as sentOf already read it. */
+/** As much of the body as can hold the session (start), and where the rest is read from. */
+async function startOf(request) {
+  const from = reading(request);
+  try { while (!from.done && from.size < SESSION_WITHIN) await readMore(from); } catch { return { ...from, start: "", failed: true }; }
+  return { ...from, start: new TextDecoder().decode(bytesOf(from).subarray(0, SESSION_WITHIN)) };
+}
+
+/** The request's JSON. request.sent: its body as startOf began to read it. */
 async function bodyOf(request, max = MAX_BODY) {
-  const { status, text, size } = request.sent || await sentOf(request, max);
-  if (status) return { status };
-  if (size > max) return { status: 413 };
+  if (Number(request.headers.get("Content-Length")) > max) return { status: 413 };
+  const from = request.sent || reading(request);
   try {
-    const body = JSON.parse(text || "{}");
+    if (from.failed) return { status: 400 };
+    for (;;) {
+      if (from.size > max) { if (!from.done) await from.reader.cancel(); return { status: 413 }; }
+      if (from.done) break;
+      await readMore(from);
+    }
+    const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytesOf(from)) || "{}");
     if (request.sent && object(body)) delete body.auth;
     return { body };
   } catch { return { status: 400 }; }

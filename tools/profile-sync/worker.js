@@ -1144,34 +1144,40 @@ const replyText = (req, status, text) => new Response(text, { status, headers: h
 const reply = (req, status, body) => replyText(req, status, JSON.stringify(body));
 
 // A request without an Authorization header can carry the session first in its body ({"auth":"<key>",…, sent as text/plain:
-// vera/sync/session.js), which a browser sends without asking first. The rest is read only once the session is known.
-const BODY_SESSION = /^\{"auth":"([^"\\]{1,200})"[,}]/;
+// vera/sync/session.js), which a browser sends without asking first. The rest is read once Stremio knows the session.
+const BODY_SESSION = /^\{"auth":"([^"\\]{1,200})"[,}]/, SESSION_WITHIN = 256;
 
-async function sentOf(request, max = MAX_BODY) {
-  if (Number(request.headers.get("Content-Length")) > max) return { status: 413 };
-  const reader = request.body?.getReader();
-  if (!reader) return { text: "", size: 0 };
-  const chunks = []; let size = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read(); if (done) break;
-      size += value.byteLength;
-      if (size > max) { await reader.cancel(); return { status: 413 }; }
-      chunks.push(value);
-    }
-    const raw = new Uint8Array(size); let at = 0;
-    for (const chunk of chunks) { raw.set(chunk, at); at += chunk.byteLength; }
-    return { text: new TextDecoder("utf-8", { fatal: true }).decode(raw), size };
-  } catch { return { status: 400 }; }
+const reading = request => ({ reader: request.body?.getReader(), chunks: [], size: 0, done: !request.body });
+async function readMore(from) {
+  const { value, done } = await from.reader.read();
+  if (done) from.done = true;
+  else { from.chunks.push(value); from.size += value.byteLength; }
+}
+function bytesOf({ chunks, size }) {
+  const raw = new Uint8Array(size); let at = 0;
+  for (const chunk of chunks) { raw.set(chunk, at); at += chunk.byteLength; }
+  return raw;
 }
 
-/** The request's JSON. request.sent: its body as sentOf already read it. */
+/** As much of the body as can hold the session (start), and where the rest is read from. */
+async function startOf(request) {
+  const from = reading(request);
+  try { while (!from.done && from.size < SESSION_WITHIN) await readMore(from); } catch { return { ...from, start: "", failed: true }; }
+  return { ...from, start: new TextDecoder().decode(bytesOf(from).subarray(0, SESSION_WITHIN)) };
+}
+
+/** The request's JSON. request.sent: its body as startOf began to read it. */
 async function bodyOf(request, max = MAX_BODY) {
-  const { status, text, size } = request.sent || await sentOf(request, max);
-  if (status) return { status };
-  if (size > max) return { status: 413 };
+  if (Number(request.headers.get("Content-Length")) > max) return { status: 413 };
+  const from = request.sent || reading(request);
   try {
-    const body = JSON.parse(text || "{}");
+    if (from.failed) return { status: 400 };
+    for (;;) {
+      if (from.size > max) { if (!from.done) await from.reader.cancel(); return { status: 413 }; }
+      if (from.done) break;
+      await readMore(from);
+    }
+    const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytesOf(from)) || "{}");
     if (request.sent && object(body)) delete body.auth;
     return { body };
   } catch { return { status: 400 }; }
@@ -2860,9 +2866,8 @@ export default {
     const auth = request.headers.get("Authorization") || "";
     let key = auth.startsWith("Stremio ") ? auth.slice(8).trim() : "";
     if (!auth && /^text\/plain\b/i.test(request.headers.get("Content-Type") || "")) {
-      const sent = await sentOf(request);
-      if (sent.status) return reply(request, sent.status, { error: sent.status === 413 ? "Too much at once." : "That isn't a Vera sync." });
-      key = BODY_SESSION.exec(sent.text)?.[1].trim() || "";
+      const sent = await startOf(request);
+      key = BODY_SESSION.exec(sent.start)?.[1].trim() || "";
       request = { url: request.url, method: request.method, headers: request.headers, sent };
     }
     if (!key || key.length > 200) return reply(request, 401, { error: "Sign in to Stremio to sync profiles." });
@@ -3073,13 +3078,21 @@ export default {
       }
       if (!v2 && out.some(r => r.k === "settings" && hasEncryptedKeys(JSON.parse(r.v))))
         return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
+      // What is shared with this account. What it sent is saved by now: when this can't be read it is left out, and the app
+      // asks /share for it.
+      let shared = null;
+      if (sharing) {
+        try {
+          shared = { owner: !!sharing.owner, from: sharing.member ? await sharedWith(env, account, now, { summary: true, borrowedKeys: true }) : [] };
+        } catch (error) { console.error("shared setups left out of a sync:", error?.name); }
+      }
       // v is stored as JSON: it goes out as it is.
       return replyText(request, 200, `{"now":${now},"entries":[` +
         out.map(r => `{"k":${JSON.stringify(r.k)},"t":${r.t},"v":${r.v}}`).join(",") + "]" +
         (refused.length ? `,"refused":${JSON.stringify(refused)}` : "") + (reset ? ',"reset":true' : "") +
         // api 3: takes the session in the body and packed values. log: whether it keeps problem logs.
         `,"api":3,"log":${envBool(env?.ENABLE_REMOTE_LOG, false)}` +
-        (sharing ? `,"share":${JSON.stringify({ owner: !!sharing.owner, from: sharing.member ? await sharedWith(env, account, now, { summary: true, borrowedKeys: true }) : [] })}` : "") + "}");
+        (shared ? `,"share":${JSON.stringify(shared)}` : "") + "}");
     } catch (error) {
       if (String(error?.message).includes("VERA_SYNC_QUOTA")) return reply(request, 413, { error: "These profiles are too big to sync." });
       if (String(error?.message).includes("VERA_SYNC_ENCRYPTION")) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext." });

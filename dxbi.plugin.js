@@ -17483,7 +17483,7 @@ const partyRules = {
   const SYNCED = /^(viewers|libraryOwners|kidsAllow|settings|parentPin|(homeLayout|hidden|cwDismissed|avatarPhoto|veraMoods|forYou|forYouSignals|statsShare|watchMarks|libraryCategories|statsHidden|progress):[\w-]{1,40})$/;
   // Vera: what two devices can change at once and is merged, not replaced: the copy the account had when this
   // device's was made (base) goes with it, so the service keeps a newer one and sends it back to merge
-  const SYNC_BASED = /^(viewers|libraryOwners|kidsAllow|(hidden|veraMoods|statsHidden|progress|cwDismissed):[\w-]{1,40})$/;
+  const SYNC_BASED = /^(viewers|libraryOwners|kidsAllow|(hidden|veraMoods|statsHidden|progress|cwDismissed|homeLayout|libraryCategories):[\w-]{1,40})$/;
   const SYNC_MAX_VALUE = 100 * 1024;
   // Vera: one device's own copy for a profile's other devices, <viewer>_<device> (statsShare: REV 41; forYouSignals: REV 117)
   const SYNC_PER_DEVICE = /^(statsShare|forYouSignals|watchMarks):/;
@@ -18700,6 +18700,47 @@ const syncPack = {
       return this.list(base, mine, theirs, theirsNewer, (x) => (x && typeof x === "object" ? x.key : x));
     },
 
+    // Vera: a profile's Home rows (homeLayout) and Library categories, part by part: a device that asks once a day can
+    // change one thing on a copy another device has changed since. Both parts stay, and the newer copy wins what both
+    // changed. With no base it is the newer copy, whole, as it was before. Proved in SyncPaceSpec.lean (both_edits_stay)
+    parts(base, mine, theirs, theirsNewer, merged) {
+      const o = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+      if (!base || !base.t) return theirsNewer ? theirs : mine;
+      const whole = this.three(base.v, mine, theirs, theirsNewer);
+      return o(mine) && o(theirs) && !this.same(mine, base.v) && !this.same(theirs, base.v) ? merged(o(base.v) ? base.v : {}) : whole;
+    },
+    layout(base, mine, theirs, theirsNewer) {
+      return this.parts(base, mine, theirs, theirsNewer, (was) => {
+        const out = {};
+        for (const k of new Set([...Object.keys(was), ...Object.keys(theirs), ...Object.keys(mine)])) {
+          const o = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+          let v;
+          if (k === "hidden") v = this.titles(was[k], mine[k], theirs[k], theirsNewer);
+          else if (k === "names" && o(mine[k]) && o(theirs[k])) {
+            v = {};
+            for (const n of new Set([...Object.keys(theirs[k]), ...Object.keys(mine[k])])) {
+              const name = this.three((was[k] || {})[n], mine[k][n], theirs[k][n], theirsNewer);
+              if (name !== undefined) v[n] = name;
+            }
+          } else v = this.three(was[k], mine[k], theirs[k], theirsNewer);
+          if (v !== undefined) out[k] = v;
+        }
+        return out;
+      });
+    },
+    categories(base, mine, theirs, theirsNewer) {
+      return this.parts(base, mine, theirs, theirsNewer, (was) => {
+        const id = (c) => (c && typeof c === "object" && c.id) || null;
+        const by = (v) => new Map((Array.isArray(v.list) ? v.list : []).filter(id).map((c) => [c.id, c]));
+        const b = by(was), m = by(mine), t = by(theirs);
+        const list = this.list(was.list, mine.list, theirs.list, theirsNewer, id).map((c) => {
+          const bb = b.get(c.id), mm = m.get(c.id), tt = t.get(c.id);
+          return bb && mm && tt ? { ...c, name: this.three(bb.name, mm.name, tt.name, theirsNewer), ids: this.titles(bb.ids, mm.ids, tt.ids, theirsNewer) } : c;
+        });
+        return list.length ? { list } : null;
+      });
+    },
+
     // Vera: a list item by item, by id(item) (titles above; REV 117's moods)
     list(base, mine, theirs, theirsNewer, id) {
       const arr = (list) => (Array.isArray(list) ? list : []);
@@ -18809,6 +18850,7 @@ const syncPack = {
   const cloudSync = {
     dirty: new Set(),
     timer: 0,
+    ranAt: 0, // when the last run ended: the next one by itself leaves some time (sendAt)
     waiting: new Map(), // key -> { first, last }: when it began to wait, and when it last changed (schedule)
     busy: false,
     lastTry: 0,
@@ -19300,7 +19342,11 @@ const syncPack = {
         const t = Math.min(last + wait * 1000, first + syncPace.atMost(wait) * 1000);
         if (at === null || t < at) at = t;
       }
-      return at === null ? null : Math.max(at, this.retryAt);
+      if (at === null) return null;
+      // (what a run left behind, whatever stopped it, waits as a new change does: never one run after another.
+      // Proved in SyncPaceSpec.lean: runs_apart)
+      const rest = this.ranAt <= now ? this.ranAt + (this.dirty.has("settings") ? 2000 : 20000) : 0;
+      return Math.max(at, this.retryAt, rest);
     },
     // soon: in two seconds, whatever waits (a request to go again, sync turned on, another service)
     schedule(soon = false) {
@@ -19429,6 +19475,15 @@ const syncPack = {
     // Vera: another server, or the same one with the account cleared: nothing here was made from what it has, and all of
     // it goes up. (kidsAllow keeps the list it had, at 0: a title taken back on another device stays taken back when the
     // two are merged, reset_never_loosens in SyncEndpointSpec.lean)
+    // Home rows and Library categories from a Vera that kept no base for them: a copy with nothing waiting to go is the
+    // account's as this device last had it
+    adoptBases() {
+      for (const [k, e] of Object.entries(store.data)) {
+        if (!/^(homeLayout|libraryCategories):/.test(k) || !SYNCED.test(k) || !e || e.base || e.v === undefined || !(Number(e.t) > 1) || this.dirty.has(k)) continue;
+        store.put(k, { ...e, base: this.baseOf(k, e.t, e.v) });
+      }
+    },
+
     dropBases() {
       for (const k of Object.keys(store.data)) {
         if (!SYNCED.test(k)) continue;
@@ -19764,7 +19819,8 @@ const syncPack = {
           if (!stillHere()) { requeue(); return; }
         }
         // pack: this app can unpack. share: what is shared with this account comes with the answer (veraShare.heard)
-        const shares = typeof veraShare !== "undefined" && typeof veraShare.heard === "function", shareTurn = shares ? veraShare.turn : 0;
+        // (not while a pull is on its way: which of the two the service reads last can't be told)
+        const shares = typeof veraShare !== "undefined" && typeof veraShare.heard === "function" && !veraShare.keyPull, shareTurn = shares ? veraShare.turn : 0;
         const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2, partial: true, ...(canPack ? { pack: 1 } : {}), ...(shares ? { share: 1 } : {}) });
         let r;
         try {
@@ -19864,6 +19920,7 @@ const syncPack = {
         this.local(this.SYNCED_AT + auth.id, String(this.lastOk));
         this.heardOthers(received, first, Number(answer.now) || this.lastOk, auth.id);
         if (shares && answer.share) veraShare.heard(answer.share, shareTurn);
+        else if (shares && this.service().api >= 3) veraShare.unheard(); // (the service couldn't read it: asked on its own)
         if (!this.noRoom.size || Date.now() >= this.noRoomUntil) this.batchMax = 200;
         // (an exchange that only asked for the time says nothing about what was refused before it)
         if (this.askClock !== "asked") this.failures = 0;
@@ -19922,6 +19979,7 @@ const syncPack = {
           for (const e of attempted) this.dirty.add(e.k);
         }
         this.busy = false;
+        this.ranAt = Date.now();
         if (this.local("dxbi.syncAccount") === auth.id) this.saveQueue(); // (Vera, REV 195)
         ran();
         for (const k of this.waiting.keys()) if (!this.dirty.has(k)) this.waiting.delete(k); // (it went)
@@ -20054,6 +20112,9 @@ const syncPack = {
         } else if (/^veraMoods:/.test(key) && e.v && typeof e.v === "object") {
           // Vera (REV 117): pinned Mood rows, own moods and favourites, one by one (no base yet: both devices' stay)
           if (!this.keep(key, e, before, syncMerge.moods(base && base.v, before, e.v, newer), undefined, key !== e.k)) continue;
+        } else if (base && base.t && /^(homeLayout|libraryCategories):/.test(key) && before !== undefined) {
+          const how = key.startsWith("homeLayout:") ? "layout" : "categories";
+          if (!this.keep(key, e, before, syncMerge[how](base, before, e.v, newer))) continue;
         } else if (base && Array.isArray(base.v) && Array.isArray(before) && Array.isArray(e.v)) {
           // Vera: kidsAllow, hidden:<viewer> (a base at 0, dropBases: what the other device has counts as known)
           if (!this.keep(key, e, before, syncMerge.titles(base.t ? base.v : [...base.v, ...e.v], before, e.v, newer), undefined, key !== e.k)) continue;
@@ -20151,6 +20212,7 @@ const syncPack = {
       if (auth) this.reconcileAccount();
       else this.noteGuest(); // (REV 194: a guest's device, an upgrade's included)
       this.loadQueue(); // (Vera, REV 195: edits an earlier start couldn't send; not another account's)
+      if (auth && this.queueLoaded === auth.id && Number(this.local("vera.syncSince:" + auth.id)) > 0) this.adoptBases();
       // (this device had the account's data in an earlier start: viewerProgress.seed and the problem log ask)
       if (auth && Number(this.local("vera.syncSince:" + auth.id)) > 0) this.lastOkAccount = auth.id;
       // back in front: what other devices did, when it's time to ask (syncPace.every); going to the back: send now
@@ -46782,7 +46844,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
 /* VERA:BEGIN vera/profiles/library-categories.js */
   // ---------------------------------------------------------------------------
   // Vera (main quest Phase 4): a viewer's own Library categories, in their order. One synced key a viewer
-  // (libraryCategories:<viewer>, last write wins like homeLayout), never inside homeLayout: older apps, Share
+  // (libraryCategories:<viewer>, merged like homeLayout: syncMerge.categories), never inside homeLayout: older apps, Share
   // your setup and the party stats save homeLayout as a fresh { order, hidden, names }, which would drop them.
   // A title can be in more than one category; titles in none show under "Default" on the phone.
   // ---------------------------------------------------------------------------
@@ -70800,16 +70862,25 @@ function createMoods(deps = {}) {
       } catch (_) { /* storage may be blocked: asked as before */ }
     },
     // The sync answer's `share`: { owner: this account offers a setup, from: the setups shared with it }, with their API
-    // keys as "pull" answers them. In turn with the pulls (pullKeys), so an older one never brings back a key taken off.
+    // keys as "pull" answers them. A sync asks for it only with no pull on its way, and a pull since moves the turn on: an
+    // older answer never brings back a key taken off (SyncPaceSpec.lean, saved_in_order).
     heard(share, turn) {
       if (turn !== this.turn || !Array.isArray(share.from)) return;
       this.tell(share.owner || share.from.length ? "1" : "0");
       if (sharedSettings.loaded === false || (!share.from.length && !settings.veraBorrowedKey)) return;
       let session;
       try { session = this.session({ background: true }); } catch (_) { return; } // (signed out meanwhile)
-      const save = () => (turn === this.turn ? this.saveKeys(share.from, session) : false);
-      const queued = (this.keyPull ? this.keyPull.then(save, save) : save());
-      Promise.resolve(queued).catch((e) => log("shared API keys not saved", e.message));
+      // (a pull asked for while it saves goes after it)
+      const saving = this.saveKeys(share.from, session);
+      this.keyPull = saving;
+      const clear = () => { if (this.keyPull === saving) this.keyPull = null; };
+      saving.then(clear, clear);
+      saving.catch((e) => log("shared API keys not saved", e.message));
+    },
+    // The sync's answer came without it
+    unheard() {
+      this.tell(null);
+      this.syncKeys();
     },
 
     // Clear cached Share state tied to the prior sync server when the sync endpoint changes.

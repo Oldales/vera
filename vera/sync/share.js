@@ -43,16 +43,25 @@
       } catch (_) { /* storage may be blocked: asked as before */ }
     },
     // The sync answer's `share`: { owner: this account offers a setup, from: the setups shared with it }, with their API
-    // keys as "pull" answers them. In turn with the pulls (pullKeys), so an older one never brings back a key taken off.
+    // keys as "pull" answers them. A sync asks for it only with no pull on its way, and a pull since moves the turn on: an
+    // older answer never brings back a key taken off (SyncPaceSpec.lean, saved_in_order).
     heard(share, turn) {
       if (turn !== this.turn || !Array.isArray(share.from)) return;
       this.tell(share.owner || share.from.length ? "1" : "0");
       if (sharedSettings.loaded === false || (!share.from.length && !settings.veraBorrowedKey)) return;
       let session;
       try { session = this.session({ background: true }); } catch (_) { return; } // (signed out meanwhile)
-      const save = () => (turn === this.turn ? this.saveKeys(share.from, session) : false);
-      const queued = (this.keyPull ? this.keyPull.then(save, save) : save());
-      Promise.resolve(queued).catch((e) => log("shared API keys not saved", e.message));
+      // (a pull asked for while it saves goes after it)
+      const saving = this.saveKeys(share.from, session);
+      this.keyPull = saving;
+      const clear = () => { if (this.keyPull === saving) this.keyPull = null; };
+      saving.then(clear, clear);
+      saving.catch((e) => log("shared API keys not saved", e.message));
+    },
+    // The sync's answer came without it
+    unheard() {
+      this.tell(null);
+      this.syncKeys();
     },
 
     // Clear cached Share state tied to the prior sync server when the sync endpoint changes.

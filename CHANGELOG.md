@@ -14,7 +14,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   devices from 197 to 12. A device added to an account may take up to a day, or until Vera is next opened, to be noticed
   by the first one; opening Vera on it brings everything over at once. The big values (For you, watch stats, places) are
   compressed before they are sent and stored that way, about half the size
-  (`vera/sync/pace.js`, `vera/sync/pack.js`, `SyncPaceSpec.lean`). Older apps keep working. A sync server you run yourself
+  (`vera/sync/pace.js`, `vera/sync/pack.js`, `SyncPaceSpec.lean`). Two devices that change the same Home or the same Library
+  categories now keep both changes. Older apps keep working. A sync server you run yourself
   needs `npm run deploy` for all of it; with an older one the app still asks less often and sends values as before.
 - **Lighter servers (all platforms):** Opening a title page no longer makes the catalog server read every film or show to
   find others with the same name; it now reads a few rows, and answers sooner. Apps in a browser window keep "not in the

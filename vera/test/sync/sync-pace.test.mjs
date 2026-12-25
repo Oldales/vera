@@ -433,3 +433,141 @@ test("a service that keeps no problem logs says so, and nothing is asked of it",
   a.cloudSync.activeEndpoint = () => "https://other.example.test/sync";
   assert.deepEqual(plain(a.cloudSync.service()), {}, "of its own address only");
 }, { env: { ENABLE_REMOTE_LOG: "false" } }));
+
+test("a lone device's edit on an old copy keeps what a new device changed meanwhile", () => world(async ({ device, pass, row, now }) => {
+  const layout = { order: ["r1", "r2"], hidden: ["r9"], names: { r1: "One" }, vera42: true };
+  const shelves = { list: [{ id: "c1", name: "Comfort", ids: ["tt1", "tt2"] }] };
+  const a = device({ data: { "homeLayout:main": layout, "libraryCategories:main": shelves, "homeLayout:k": { order: ["k1"], hidden: [], names: {} } } });
+  a.cloudSync.start();
+  await pass(4.5 * DAY);
+  assert.equal(a.cloudSync.others(), "alone");
+  const b = device();
+  b.cloudSync.start();
+  await pass(2 * MINUTE);
+  b.store.set("homeLayout:main", { order: ["r2", "r1"], hidden: ["r9", "r8"], names: { r1: "One", r2: "Two" }, vera42: true });
+  b.store.set("libraryCategories:main", { list: [{ id: "c1", name: "Cosy", ids: ["tt1", "tt2", "tt3"] }, { id: "c2", name: "Late", ids: [] }] });
+  b.store.set("homeLayout:k", null);
+  await pass(2 * MINUTE);
+  await pass(HOUR);
+  a.hide(); await pass(1000); a.show(); await pass(30000);
+  assert.deepEqual(plain(a.store.get("homeLayout:main", null)), layout, "not asked yet: it still shows its own");
+  a.store.set("homeLayout:main", { ...layout, hidden: ["r7"], names: { r1: "First" } });
+  a.store.set("libraryCategories:main", { list: [{ id: "c1", name: "Comfort", ids: ["tt2", "tt4"] }] });
+  a.store.set("homeLayout:k", { order: ["k1"], hidden: ["k2"], names: {} });
+  await pass(5 * MINUTE);
+  b.hide(); await pass(6 * MINUTE); b.show(); await pass(5000);
+  const want = { order: ["r2", "r1"], hidden: ["r7", "r8"], names: { r1: "First", r2: "Two" }, vera42: true };
+  const both = { list: [{ id: "c1", name: "Cosy", ids: ["tt2", "tt4", "tt3"] }, { id: "c2", name: "Late", ids: [] }] };
+  const sorted = (v) => v && { ...v, hidden: [...v.hidden].sort() };
+  for (const d of [a, b]) {
+    assert.deepEqual(sorted(plain(d.store.get("homeLayout:main", null))), want);
+    assert.deepEqual(plain(d.store.get("libraryCategories:main", null)), both);
+    assert.deepEqual(plain(d.store.get("homeLayout:k", null)), { order: ["k1"], hidden: ["k2"], names: {} }, "both changed all of it: the newer");
+  }
+  assert.deepEqual(sorted(plain(JSON.parse(row("homeLayout:main") === undefined ? "null" : typeof row("homeLayout:main") === "string" ? row("homeLayout:main") : JSON.stringify(row("homeLayout:main"))))), want);
+}));
+
+test("a Home arranged with an older Vera, which kept no base for it, is merged from the first edit on", () => world(async ({ device, pass }) => {
+  const local = new Map(), layout = { order: ["r1", "r2"], hidden: [], names: {}, vera42: true };
+  const old = device({ local, data: { "homeLayout:main": layout } });
+  old.cloudSync.start();
+  await pass(4.5 * DAY);
+  old.stop();
+  const { base, ...without } = old.store.data["homeLayout:main"];
+  assert.ok(base);
+  const a = device({ local });
+  a.store.data["homeLayout:main"] = plain(without);
+  a.cloudSync.start();
+  const b = device();
+  b.cloudSync.start();
+  await pass(2 * MINUTE);
+  b.store.set("homeLayout:main", { ...layout, order: ["r2", "r1"] });
+  await pass(HOUR);
+  a.store.set("homeLayout:main", { ...plain(a.store.get("homeLayout:main", null)), hidden: ["r5"] });
+  await pass(5 * MINUTE);
+  assert.deepEqual(plain(a.store.get("homeLayout:main", null)), { ...layout, order: ["r2", "r1"], hidden: ["r5"] });
+}));
+
+test("a run that can't get anywhere doesn't start another at once", () => world(async ({ device, pass }) => {
+  // (storage is full, and which account this device holds was never written)
+  const a = device({ local: new Map([["profile", JSON.stringify({ auth: { key: "key-u1", user: { _id: "u1" } } })]]) });
+  const set = a.localStorage.setItem;
+  a.localStorage.setItem = (k, v) => { if (k === "dxbi.syncAccount") throw new Error("QuotaExceededError"); return set(k, v); };
+  let runs = 0;
+  const run = a.cloudSync.run.bind(a.cloudSync);
+  a.cloudSync.run = (...x) => { if (++runs > 500) a.settings.profileSync = false; return run(...x); };
+  a.cloudSync.start();
+  a.store.set("hidden:main", ["movie:tt5"]);
+  await pass(5 * MINUTE);
+  assert.ok(runs >= 1 && runs <= 16, "runs in five minutes: " + runs);
+}));
+
+test("shared keys: neither a pull nor a sync read before the owner stopped brings the key back", () => world(async ({ device, pass, db, now }) => {
+  const run = (sql, ...args) => db.prepare(sql).bind(...args).run();
+  const a = device({ account: "u2" });
+  a.cloudSync.start();
+  await pass(HOUR);
+  await run("INSERT INTO share_offers(owner,name,v,rev,at) VALUES ('u1','Alex',?,1,?)", JSON.stringify({ v: 1, addons: [], shareKeys: true, keys: { tmdbKey: "k-1" } }), now());
+  await run("INSERT INTO share_links(owner,member,name,email,keep,since,pulled_rev,added) VALUES ('u1','u2','B','b',1,5,1,'[]')");
+  await run("INSERT INTO share_key_grants(owner,member,since) VALUES ('u1','u2',5)");
+  const has = () => !!a.settings.veraBorrowedKey;
+  const real = a.fetch;
+  const settle = async () => { for (let i = 0; i < 60; i++) await new Promise((r) => setImmediate(r)); };
+  for (const slow of ["/share", "/sync"]) {
+    await run("UPDATE share_links SET stopped = NULL WHERE member = 'u2'");
+    a.store.set("hidden:main", ["movie:" + slow]);
+    await pass(2 * MINUTE);
+    a.hide(); await pass(20 * MINUTE); a.show(); await pass(1000);
+    assert.ok(has(), "shared again");
+    // the slow one goes out first: a pull waits on its way there, a sync on its way back
+    let open; const gate = new Promise((r) => { open = r; });
+    a.fetch = async (url, init) => {
+      const held = String(url).endsWith(slow);
+      if (held && slow === "/share") await gate;
+      const r = await real(url, init);
+      if (held && slow === "/sync") await gate;
+      return r;
+    };
+    const pull = () => a.veraShare.pullKeys(true, a.veraShare.session()), sync = () => { a.store.set("hidden:main", ["movie:x" + slow]); return a.cloudSync.run(); };
+    const first = slow === "/share" ? pull() : sync();
+    await settle();
+    if (slow === "/share") { await sync(); await settle(); }
+    await run("UPDATE share_links SET stopped = ? WHERE member = 'u2'", now());
+    if (slow === "/sync") { await pull(); await settle(); assert.ok(!has(), "the pull took it off"); }
+    open(); await first; await settle();
+    a.fetch = real;
+    assert.ok(!has(), "gone, and it stays gone: slow " + slow);
+  }
+}));
+
+test("the Worker: shared setups that can't be read don't fail the sync, and are asked for on their own", () => world(async ({ device, pass, db, row, now }) => {
+  const run = (sql, ...args) => db.prepare(sql).bind(...args).run();
+  await run("INSERT INTO share_offers(owner,name,v,rev,at) VALUES ('u1','Alex','{broken',1,?)", now());
+  await run("INSERT INTO share_links(owner,member,name,email,keep,since,pulled_rev,added) VALUES ('u1','u2','B','b',1,5,1,'[]')");
+  const a = device({ account: "u2" });
+  a.cloudSync.start();
+  await pass(MINUTE);
+  const error = console.error; let said = 0; console.error = () => { said++; };
+  try {
+    a.store.set("hidden:main", ["movie:tt1"]);
+    await pass(2 * MINUTE);
+  } finally { console.error = error; }
+  assert.deepEqual(plain(a.store.data["hidden:main"].v), ["movie:tt1"]);
+  assert.ok(row("hidden:main", "u2") !== undefined, "saved");
+  assert.equal(a.cloudSync.failures, 0);
+  assert.ok(said >= 1, "the server's own log has it");
+  assert.equal(a.veraShare.told(), null, "not taken for nothing shared");
+  assert.ok(a.requests.some((r) => r.path === "/share"), "asked for on its own");
+}));
+
+test("the Worker: a body without a session is refused after its first piece, not read whole", () => world(async ({ worker, env }) => {
+  let pieces = 0;
+  const body = (first) => new ReadableStream({
+    pull(c) { pieces++; c.enqueue(new TextEncoder().encode(pieces === 1 ? first : " ".repeat(4096))); if (pieces > 300) c.close(); },
+  }, { highWaterMark: 0 });
+  const send = (first) => { pieces = 0; return worker.fetch(new Request("https://sync.example/sync", { method: "POST", headers: { "Content-Type": "text/plain" }, body: body(first), duplex: "half" }), env); };
+  assert.equal((await send('{"since":0,' + " ".repeat(300))).status, 401);
+  assert.ok(pieces <= 2, "read: " + pieces);
+  assert.equal((await send('{"auth":"')).status, 401, "a session cut short");
+  assert.ok(pieces <= 3, "read: " + pieces);
+}));

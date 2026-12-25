@@ -89,8 +89,8 @@ inductive Kind
     all the while, so a whole film goes at once. -/
 def holdMax (o : Others) : Nat := if o = .alone then 10800 else 1800
 
-/-- How long a change waits after the last one to the same thing (and `atMost` after the first). none: until the next exchange (`every`
-    brings one within a day, `asks_daily`), or until something else goes. -/
+/-- How long a change waits after the last one to the same thing (and `atMost` after the first). none: until the next
+    exchange (`every` brings one within a day, `asks_daily`), or until something else goes. -/
 def wait (k : Kind) (o : Others) (playing : Bool) : Option Nat :=
   match k, o, playing with
   | .made, .alone, _ => none
@@ -144,6 +144,45 @@ theorem soonest_le (l : List (Option Nat)) (n : Nat) (h : some n ∈ l) : ∃ m,
       | none => exact ⟨m, e, le⟩
       | some k => exact ⟨min k m, by simp [soonest, e], Nat.le_trans (Nat.min_le_right _ _) le⟩
 
+/-- When a device sends by itself: the change's own time, never before `retry` (the service said so, or it failed), and
+    never sooner than `rest` after the last run ended, whatever stopped that one (cloudSync.sendAt). -/
+def sendAt (due retry ranAt rest : Nat) : Nat := max (max due retry) (ranAt + rest)
+
+/-- What a run leaves behind never makes it run again at once, however long ago the change was. -/
+theorem runs_apart (due retry ranAt rest : Nat) : ranAt + rest ≤ sendAt due retry ranAt rest := Nat.le_max_right _ _
+
+/-- The rest never puts off a change made after it: one waits as long itself (`others_as_before`: 2 and 20 s). -/
+theorem rest_costs_nothing (changed w retry ranAt rest : Nat) (h : rest ≤ w) (after : ranAt ≤ changed) :
+    sendAt (changed + w) retry ranAt rest = max (changed + w) retry := by unfold sendAt; omega
+
+/-! ## Two devices changing the same thing
+
+    A device that asks once a day can change its Home rows on a copy another device has changed since. The service keeps
+    the newer row and sends it back (`stale_base_always_behind`, ViewerSyncSpec.lean), and the two are put together part
+    by part (syncMerge.layout, syncMerge.categories). `P`: a part (the order, one hidden row, one name, one category). -/
+
+def three {A : Type} [DecidableEq A] (base mine theirs : A) (theirsNewer : Bool) : A :=
+  if mine = base then theirs else if theirs = base then mine else if theirsNewer then theirs else mine
+
+def merged {P A : Type} [DecidableEq A] (base mine theirs : P → A) (theirsNewer : Bool) : P → A :=
+  fun p => three (base p) (mine p) (theirs p) theirsNewer
+
+/-- What only one of them changed stays, whichever copy is newer. -/
+theorem both_edits_stay {P A : Type} [DecidableEq A] (base mine theirs : P → A) (n : Bool) (p : P) :
+    (theirs p = base p → merged base mine theirs n p = mine p) ∧ (mine p = base p → merged base mine theirs n p = theirs p) := by
+  unfold merged three
+  constructor
+  · intro h
+    by_cases m : mine p = base p
+    · simp [m, h]
+    · simp [m, h]
+  · intro h; simp [h]
+
+/-- What both changed is the newer copy's, as it was when the newer copy replaced the other whole. -/
+theorem both_changed_newer_wins {P A : Type} [DecidableEq A] (base mine theirs : P → A) (n : Bool) (p : P)
+    (m : mine p ≠ base p) (t : theirs p ≠ base p) : merged base mine theirs n p = if n then theirs p else mine p := by
+  simp [merged, three, m, t]
+
 /-! ## Packed values
 
     An app that can packs a big value before it sends it, and the service stores what it was sent. An app that says it
@@ -161,12 +200,13 @@ def Stored.read (canUnpack : Bool) : Stored V → Option V
   | .plain v => some v
   | .packed v => if canUnpack then some v else none
 
-/-- The service's answer. `opens`: the service could unpack it (it always can what an app packed). -/
+/-- The service's answer. `opens`: the service could unpack it. It can what an app packed: only a value up to the size
+    limit goes up (cloudSync.run), and the same limit bounds the unpacking (SYNC_PACK_MAX). A damaged row is left out. -/
 def answer (canUnpack opens : Bool) : Stored V → Option (Stored V)
   | .plain v => some (.plain v)
   | .packed v => if canUnpack then some (.packed v) else if opens then some (.plain v) else none
 
-/-- Every app reads the value that was sent, whether it knows packed values or not. -/
+/-- Every app reads a value the service can unpack, whether it knows packed values or not. -/
 theorem everyone_reads_it (c : Bool) (s : Stored V) : (answer c true s).bind (Stored.read c) =
     some (match s with | .plain v => v | .packed v => v) := by
   cases s <;> cases c <;> rfl
@@ -202,14 +242,41 @@ theorem older_service_still_answers (believed readsBody valid : Bool) :
     (send believed readsBody valid).1 = service readsBody false valid ∧ (send believed readsBody valid).2 ≤ 2 := by
   cases believed <;> cases readsBody <;> cases valid <;> decide
 
-/-! ## Whether a shared setup is asked about -/
+/-! ## What is shared with the account
 
-/-- The sync answer says whether this account has anything shared, either way. Until the answer after a change here,
-    Vera asks as before. `told`: the last answer said there is nothing; `touched`: something was shared or taken here
-    since. -/
-def asksShares (told touched : Bool) : Bool := !told || touched
+    The sync answer says whether the account has anything shared, with its keys; `/share` pulls say it too. -/
 
-theorem touched_asks (told : Bool) : asksShares told true = true := by cases told <;> rfl
-theorem unknown_asks (touched : Bool) : asksShares false touched = true := by cases touched <;> rfl
+/-- `nothing`: the last answer said nothing is shared. `turn` moves on with everything asked of /share. -/
+structure Share where
+  nothing : Bool
+  turn : Nat
+
+/-- Something is asked of /share. A change (not a look) forgets what was said. -/
+def Share.ask (s : Share) (change : Bool) : Share := ⟨s.nothing && !change, s.turn + 1⟩
+
+/-- A sync answer, asked for at `turn`. One from before something was asked of /share since says nothing. -/
+def Share.heard (s : Share) (turn : Nat) (nothing : Bool) : Share := if turn = s.turn then ⟨nothing, s.turn⟩ else s
+
+/-- After a setup is shared or taken here, no sync answer already on its way stops Vera from asking about it. -/
+theorem change_asks_again (s : Share) (turn : Nat) (nothing : Bool) (h : turn ≤ s.turn) :
+    ((s.ask true).heard turn nothing).nothing = false := by
+  have : turn ≠ s.turn + 1 := by omega
+  simp [Share.ask, Share.heard, this]
+
+/-- A request for the shared keys: sent, read by the service, and its answer saved here. -/
+structure Asked where
+  sent : Nat
+  read : Nat
+  saved : Nat
+  sent_read : sent ≤ read
+  read_saved : read ≤ saved
+
+/-- A sync asks for the keys only with no pull on its way, and its keys are saved only if no pull was sent since. So of a
+    sync and a pull the one saved last is the one read last: keys taken off never come back from an older answer. -/
+theorem saved_in_order (sync pull : Asked) (none_on_its_way : pull.saved ≤ sync.sent ∨ sync.sent ≤ pull.sent)
+    (none_since : ¬ (sync.sent ≤ pull.sent ∧ pull.sent ≤ sync.saved)) :
+    (pull.saved ≤ sync.saved ∧ pull.read ≤ sync.read) ∨ (sync.saved ≤ pull.saved ∧ sync.read ≤ pull.read) := by
+  have := sync.sent_read; have := sync.read_saved; have := pull.sent_read; have := pull.read_saved
+  omega
 
 end SyncPace
