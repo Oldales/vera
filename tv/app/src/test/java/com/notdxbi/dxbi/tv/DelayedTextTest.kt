@@ -10,6 +10,7 @@ import androidx.media3.exoplayer.RendererConfiguration
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.source.SampleStream
 import java.lang.reflect.Proxy
+import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
@@ -86,6 +87,9 @@ class DelayedTextTest {
         assertEquals(false, looked())
         enable(stream(), srt)
         assertEquals(false, looked())
+        // (a link that doesn't say what it is: Media3 passes that on, and it can be ASS)
+        enable(stream(), ass.buildUpon().setCodecs(VeraSubtitleClean.MIME_AUTO).build())
+        assertEquals(true, looked())
     }
 
     @Test

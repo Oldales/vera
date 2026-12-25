@@ -245,11 +245,13 @@ object VeraSubtitleClean {
      * - transcodes non-UTF-8 text subtitles (BOM-less UTF-16, Windows-1252, Windows-1251, …) to UTF-8;
      * - strips ASS/SSA vector drawing commands before parsing `text/x-ssa` tracks and cleans emitted cues;
      * - with [signs], keeps each sign's own look in front of its words ([VeraSubtitleSigns]), for a player that takes it
-     *   off again. Without, the words come as they are.
+     *   off again. Without, the words come as they are;
+     * - with [lines] too, passes the signs and shapes on to libass ([VeraSignLines]).
      */
     fun parserFactory(
         delegate: SubtitleParser.Factory = DefaultSubtitleParserFactory(),
         signs: Boolean = false,
+        lines: VeraSignLines? = null,
     ): SubtitleParser.Factory =
         object : SubtitleParser.Factory {
             override fun supportsFormat(format: Format): Boolean =
@@ -261,7 +263,7 @@ object VeraSubtitleClean {
 
             override fun create(format: Format): SubtitleParser {
                 if (format.sampleMimeType == MIME_AUTO) {
-                    return createAutoSniffParser(format, delegate, signs)
+                    return createAutoSniffParser(format, delegate, signs, lines)
                 }
                 val base = delegate.create(format)
                 val mime = format.sampleMimeType
@@ -303,9 +305,14 @@ object VeraSubtitleClean {
                             return
                         }
                         if (signs) {
-                            val text = stripAssDrawings(String(data, offset + detected.bomLen, length - detected.bomLen, detected.charset))
-                            val utf8 = (looks ?: VeraSubtitleSigns.of(text)).mark(text).toByteArray(Charsets.UTF_8)
-                            base.parse(utf8, 0, utf8.size, outputOptions, filteredOutput)
+                            val raw = VeraSignLines.clean(String(data, offset + detected.bomLen, length - detected.bomLen, detected.charset))
+                            val whole = looks ?: VeraSubtitleSigns.of(raw)
+                            val text = stripAssDrawings(raw)
+                            fun parse(to: Consumer<CuesWithTiming>) {
+                                val utf8 = whole.mark(text).toByteArray(Charsets.UTF_8)
+                                base.parse(utf8, 0, utf8.size, outputOptions, filterOutput(to, replaceMode))
+                            }
+                            if (looks != null && lines != null) withLine(raw, looks, output, ::parse) else parse(withFile(raw, whole, lines, output))
                             return
                         }
                         if (detected.charset == Charsets.UTF_8 &&
@@ -341,7 +348,34 @@ object VeraSubtitleClean {
             }
         }
 
-    private fun createAutoSniffParser(format: Format, delegate: SubtitleParser.Factory, signs: Boolean): SubtitleParser {
+    /** [parse]s one line of a video file; one for libass travels behind what comes out ([VeraSignLines]) */
+    private fun withLine(raw: String, looks: VeraSubtitleSigns, output: Consumer<CuesWithTiming>, parse: (Consumer<CuesWithTiming>) -> Unit) {
+        val line = looks.drawn(raw) ?: return parse(output)
+        var sent = false
+        parse { cwt ->
+            val first = cwt.cues.firstOrNull { it.text != null }
+            if (sent || first == null) return@parse output.accept(cwt)
+            sent = true
+            output.accept(CuesWithTiming(cwt.cues.map {
+                if (it === first) it.buildUpon().setText(VeraSignLines.behind(it.text.toString(), line)).build() else it
+            }, cwt.startTimeUs, cwt.durationUs))
+        }
+        // (a shape has no words of its own, and neither has a sign that isn't seen from the start)
+        val length = looks.length(raw)
+        if (!sent && length > 0) output.accept(CuesWithTiming(listOf(Cue.Builder().setText(VeraSignLines.behind("", line)).build()), 0, length * 1000))
+    }
+
+    /** A whole file's lines for libass go apart; every subtitle that comes out says which file it's from */
+    private fun withFile(raw: String, looks: VeraSubtitleSigns, lines: VeraSignLines?, output: Consumer<CuesWithTiming>): Consumer<CuesWithTiming> {
+        val file = (lines ?: return output).keep(looks.drawnOnly(raw) ?: return output)
+        return Consumer { cwt ->
+            output.accept(CuesWithTiming(cwt.cues.map { cue ->
+                cue.text?.let { cue.buildUpon().setText(VeraSignLines.behind(it.toString(), file)).build() } ?: cue
+            }, cwt.startTimeUs, cwt.durationUs))
+        }
+    }
+
+    private fun createAutoSniffParser(format: Format, delegate: SubtitleParser.Factory, signs: Boolean, lines: VeraSignLines?): SubtitleParser {
         val parsers = HashMap<String, SubtitleParser>(2)
         return object : SubtitleParser {
             override fun getCueReplacementBehavior(): Int = Format.CUE_REPLACEMENT_BEHAVIOR_MERGE
@@ -357,20 +391,25 @@ object VeraSubtitleClean {
             ) {
                 if (length <= 0) return
                 val detected = detectEncoding(data, offset, length, format.language)
-                val rawText = String(data, offset + detected.bomLen, length - detected.bomLen, detected.charset)
+                val rawText = VeraSignLines.clean(String(data, offset + detected.bomLen, length - detected.bomLen, detected.charset))
                 val sniffedMime = sniffMimeType(rawText)
                 val target = parsers.getOrPut(sniffedMime) {
                     delegate.create(format.buildUpon().setSampleMimeType(sniffedMime).build())
                 }
                 val replaceMode = target.cueReplacementBehavior == Format.CUE_REPLACEMENT_BEHAVIOR_REPLACE
-                val filteredOutput = filterOutput(output, replaceMode)
+                var to = output
                 val finalText = when (sniffedMime) {
-                    MimeTypes.TEXT_SSA -> stripAssDrawings(rawText).let { if (signs) VeraSubtitleSigns.of(it).mark(it) else it }
+                    MimeTypes.TEXT_SSA -> stripAssDrawings(rawText).let {
+                        if (!signs) return@let it
+                        val whole = VeraSubtitleSigns.of(rawText)
+                        to = withFile(rawText, whole, lines, output)
+                        whole.mark(it)
+                    }
                     MimeTypes.APPLICATION_TTML -> rewriteXmlEncodingToUtf8(rawText)
                     else -> rawText
                 }
                 val utf8 = finalText.toByteArray(Charsets.UTF_8)
-                target.parse(utf8, 0, utf8.size, outputOptions, filteredOutput)
+                target.parse(utf8, 0, utf8.size, outputOptions, filterOutput(to, replaceMode))
             }
         }
     }

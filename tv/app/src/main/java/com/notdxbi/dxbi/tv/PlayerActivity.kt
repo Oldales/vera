@@ -22,6 +22,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -64,7 +65,10 @@ import com.notdxbi.dxbi.tv.playback.VeraPlayTiming
 import com.notdxbi.dxbi.tv.playback.VeraQualities
 import com.notdxbi.dxbi.tv.playback.VeraStreamHeaderInterceptor
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
+import com.notdxbi.dxbi.tv.playback.VeraExtractors
 import com.notdxbi.dxbi.tv.playback.VeraFrameClock
+import com.notdxbi.dxbi.tv.playback.VeraSignLines
+import com.notdxbi.dxbi.tv.playback.VeraSignStage
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleLayer
 import com.notdxbi.dxbi.tv.playback.veraHttpStatus
 import com.notdxbi.dxbi.tv.playback.veraKeepScreenOn
@@ -84,6 +88,8 @@ class PlayerActivity : AppCompatActivity() {
     private var subtitleSize = SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
     // Vera: draws the signs of an ASS file, and keeps the dialogue off them
     private var subtitleLayer: VeraSubtitleLayer? = null
+    private val signLines = VeraSignLines()
+    private var signStage: VeraSignStage? = null
     private lateinit var zoom: PictureZoom
     private var party = false
     // Vera (REV 128): whether this viewer hosts the watch party. A guest follows the host's episode: no Next of
@@ -274,7 +280,7 @@ class PlayerActivity : AppCompatActivity() {
             val cleanOutput = TextOutput { cueGroup -> output.onCues(layer?.show(cueGroup) ?: cueGroup) }
             val own = ArrayList<Renderer>()
             super.buildTextRenderers(context, cleanOutput, outputLooper, extensionRendererMode, own)
-            own.mapTo(out) { DelayedText(it) { subtitleDelayMs * 1000 } }
+            own.mapTo(out) { DelayedText(it, signStage) { subtitleDelayMs * 1000 } }
         }
 
         // Vera (REV 77): on a phone, Dolby Digital Plus and its Atmos form go to the FFmpeg decoder: the phone's own failed
@@ -450,7 +456,8 @@ class PlayerActivity : AppCompatActivity() {
         }
         setContentView(R.layout.activity_player)
         playerView = findViewById(R.id.player_view)
-        subtitleLayer = playerView.subtitleView?.let { VeraSubtitleLayer(it, subtitleClock) }
+        signStage = VeraSignStage.create(this, signLines) { subtitleDelayMs }
+        subtitleLayer = playerView.subtitleView?.let { VeraSubtitleLayer(it, subtitleClock, signStage) }
         clock = findViewById(R.id.clock)
         seekFlash = findViewById(R.id.seek_flash)
         skipButton = findViewById(R.id.skip_button)
@@ -646,8 +653,8 @@ class PlayerActivity : AppCompatActivity() {
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
-        val veraSources = DefaultMediaSourceFactory(dataSource)
-            .setSubtitleParserFactory(VeraSubtitleClean.parserFactory(signs = true))
+        val veraSources = (signStage?.let { DefaultMediaSourceFactory(dataSource, VeraExtractors(it::font)) } ?: DefaultMediaSourceFactory(dataSource))
+            .setSubtitleParserFactory(VeraSubtitleClean.parserFactory(signs = true, lines = signLines.takeIf { signStage != null }))
         if (resolvedHintUrl != null) {
             veraSources.setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
                 override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -821,7 +828,8 @@ class PlayerActivity : AppCompatActivity() {
                         }
                         if (idx != null) {
                             pendingSelectSubId = null
-                            skipNextTextSeek = true
+                            // (one that shows already brings no second change, so nothing to skip)
+                            if (g.isTrackSelected(idx)) lastText = listOf(g.getTrackFormat(idx).id) else skipNextTextSeek = true
                             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                 .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, idx))
@@ -832,9 +840,10 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { i -> g.getTrackFormat(i).id } }
                 if (text.isNotEmpty() && text != lastText) {
+                    val reloaded = extras?.textReloaded() == true // (Vera: it loads from here already)
                     if (skipNextTextSeek) skipNextTextSeek = false
                     else if (initialAutoTextPending || !veraRendered) initialAutoTextPending = false
-                    else exo.seekTo(exo.currentPosition)
+                    else if (!reloaded) exo.seekTo(exo.currentPosition)
                 } else if (skipNextTextSeek && text.isNotEmpty()) {
                     skipNextTextSeek = false
                 }
@@ -883,7 +892,10 @@ class PlayerActivity : AppCompatActivity() {
                 finishWith(error = lastError, veraFailed = retryCode)
             }
 
-            override fun onVideoSizeChanged(videoSize: VideoSize) { extras?.changed() }
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                extras?.changed()
+                signStage?.video(videoSize.width, videoSize.height)
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 // Vera: a retry with no picture (audio only) has played once it plays (round 6 review)
                 if (isPlaying && !veraRendered && exo.videoFormat == null && exo.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO } && stream.optBoolean("veraLogRetry")) onRenderedFirstFrame()
@@ -1486,6 +1498,7 @@ class PlayerActivity : AppCompatActivity() {
             playerView.player = null
             player?.release()
             player = null
+            signStage?.release()
             awaitingNextToken = nextToken
             awaitingTransitionLabel = transitionLabel!!
             keepScreen()
@@ -1520,6 +1533,7 @@ class PlayerActivity : AppCompatActivity() {
         playerView.player = null
         player?.release()
         player = null
+        signStage?.release()
     }
 
     // Vera (phone): which process this player ran in (onCreate)
@@ -1726,13 +1740,19 @@ class PlayerActivity : AppCompatActivity() {
     private val subLastRect = android.graphics.Rect()
     // (a jump while paused shows its frame a little later)
     @Volatile private var playing = false
-    private val frameClock = VeraFrameClock(onFrame = { if (!playing) handler.post { subtitleLayer?.moved() } })
+    private val frameClock = VeraFrameClock { timeMs, shownNs ->
+        val stage = signStage?.takeIf { !it.broken }
+        if (stage != null) stage.frame(timeMs, shownNs) else if (!playing) handler.post { subtitleLayer?.moved() }
+    }
     private val subtitleClock = object : VeraSubtitleLayer.Clock {
         override val nowMs get() = frameClock.at(player?.currentPosition ?: 0) - subtitleDelayMs
         override val running get() = player?.isPlaying == true
+        override val soonNs get() = frameClock.soon()
     }
 
     private val subShownRect = android.graphics.Rect()
+    private val subLastWhole = android.graphics.Rect()
+    private val subWholeRect = android.graphics.Rect()
 
     private fun subtitlesOnScreen() {
         val subs = playerView.subtitleView ?: return
@@ -1759,13 +1779,18 @@ class PlayerActivity : AppCompatActivity() {
                 maxOf(0, (cx - hw).toInt()), maxOf(0, (cy - hh).toInt()),
                 minOf(playerView.width, (cx + hw).toInt()), minOf(playerView.height, (cy + hh).toInt()),
             )
-            if (subShownRect.width() <= 0 || subShownRect.height() <= 0 || subShownRect == subLastRect) return@OnPreDrawListener true
+            // (signs are on the picture itself: zoomed in, they grow with it and its edges are outside the player)
+            subWholeRect.set((cx - hw).toInt(), (cy - hh).toInt(), (cx + hw).toInt(), (cy + hh).toInt())
+            if (subShownRect.width() <= 0 || subShownRect.height() <= 0 || subShownRect == subLastRect && subWholeRect == subLastWhole) return@OnPreDrawListener true
             subLastRect.set(subShownRect)
-            for (view in listOfNotNull(subs, signs)) view.layoutParams = (view.layoutParams as android.widget.FrameLayout.LayoutParams).apply {
-                width = subShownRect.width()
-                height = subShownRect.height()
-                leftMargin = subShownRect.left
-                topMargin = subShownRect.top
+            subLastWhole.set(subWholeRect)
+            for ((view, rect) in listOf(subs to subShownRect, signs to subWholeRect)) view?.layoutParams = (view.layoutParams as android.widget.FrameLayout.LayoutParams).apply {
+                width = rect.width()
+                height = rect.height()
+                leftMargin = rect.left
+                topMargin = rect.top
+                // (without, a phone in Arabic or Hebrew counts from the right)
+                gravity = android.view.Gravity.TOP or android.view.Gravity.LEFT
             }
             false // drawn on the next frame, at the new size
         }
@@ -1792,6 +1817,7 @@ class PlayerActivity : AppCompatActivity() {
         playerView.player = null
         player?.release()
         player = null
+        signStage?.release()
         if (keepWindow && !inPip) {
             showTransitionOverlay("")
         } else {
@@ -1838,6 +1864,7 @@ class PlayerActivity : AppCompatActivity() {
         extras?.release()
         player?.release()
         player = null
+        signStage?.release()
         super.onDestroy()
     }
 
@@ -1859,7 +1886,9 @@ class PlayerActivity : AppCompatActivity() {
         val opacity = (style.optDouble("opacity", 100.0) / 100).coerceIn(0.0, 1.0)
         val text = color("text", Color.WHITE).let { Color.argb((Color.alpha(it) * opacity).toInt(), Color.red(it), Color.green(it), Color.blue(it)) }
         val outline = color("outline", Color.BLACK)
-        val typeface = if (style.optBoolean("bold")) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        // (Inter, as the rest of Vera; letters it doesn't have come from the device's fonts)
+        val typeface = ResourcesCompat.getFont(this, if (style.optBoolean("bold")) R.font.inter_700 else R.font.inter_500)
+            ?: if (style.optBoolean("bold")) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         view.setStyle(CaptionStyleCompat(
             text,
             color("background", Color.TRANSPARENT),

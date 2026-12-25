@@ -282,6 +282,7 @@ internal class VeraPlayback(
         // (the audio and subtitle tracks not playing aren't loaded: in a 4K file with four audio tracks they took much of the
         // buffer. Switching to one loads from where the video is, like a short seek)
         sources.setLoadOnlySelectedTracks(true)
+        builder.setMediaSourceFactory(VeraTextReload(sources) { main.post { textReloaded = true; reloading() } }) // (and that goes for subtitles too)
         builder.setLoadControl(loadControl())
     }
 
@@ -510,6 +511,10 @@ internal class VeraPlayback(
         syncDuration()
         execute(health.onReloading())
     }
+
+    // (the video loads again for a subtitle track: VeraTextReload)
+    private var textReloaded = false
+    fun textReloaded(): Boolean = textReloaded.also { textReloaded = false }
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {

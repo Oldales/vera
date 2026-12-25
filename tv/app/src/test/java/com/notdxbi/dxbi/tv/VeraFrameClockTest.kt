@@ -9,7 +9,7 @@ import org.junit.Test
 class VeraFrameClockTest {
     private var nowMs = 0L
     private var told = 0
-    private val clock = VeraFrameClock({ nowMs * 1_000_000 }) { told++ }
+    private val clock = VeraFrameClock({ nowMs * 1_000_000 }) { _, _ -> told++ }
 
     private fun frame(timeMs: Long, shownMs: Long) = clock.onVideoFrameAboutToBeRendered(timeMs * 1000, shownMs * 1_000_000, Format.Builder().build(), null)
 

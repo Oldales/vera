@@ -164,6 +164,8 @@ interface PlayerHooks {
     fun closing(positionMs: Long, durationMs: Long) {}
     /** Vera: the player rebuilds its video at the same place (a subtitle that came later): not a stall */
     fun reloading() {}
+    /** Whether the video already loads again for the subtitle track just turned on (asked once) */
+    fun textReloaded(): Boolean = false
     /** Waiting for the network: a watch party hears it as buffering */
     val waiting: Boolean get() = false
     /** Its video plays on in another app right now (Play in another app), which says where it got to when it closes */

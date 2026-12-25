@@ -153,7 +153,7 @@ describe("REV 88: the patched apps", { skip: !root && "VERA_ANDROID_BUILD not se
     assert.match(player, /private fun veraLetGo\(\) \{\n\s+val phoneExtras = extras \?: return/);
     assert.match(player, /if \(torrent\) TorrentEngine\.close\(\)\n\s+veraLetGo\(\)\n\s+PlaybackBus\.completeHandoff\(incomingHandoffToken, seamless = false\)[\s\S]{0,120}finish\(\)/);
     // (a replaced player lets go of its decoder on a TV too)
-    assert.match(player, /if \(torrent && !nextIsTorrent\) TorrentEngine\.close\(\)\n\s+veraLetGo\(\)\n(?:\s*\/\/[^\n]*\n)?\s+if \(::controls\.isInitialized\) controls\.release\(\)\n\s+playerView\.player = null\n\s+player\?\.release\(\)\n\s+player = null\n\s+if \(keepWindow && !inPip\)/);
+    assert.match(player, /if \(torrent && !nextIsTorrent\) TorrentEngine\.close\(\)\n\s+veraLetGo\(\)\n(?:\s*\/\/[^\n]*\n)?\s+if \(::controls\.isInitialized\) controls\.release\(\)\n\s+playerView\.player = null\n\s+player\?\.release\(\)\n\s+player = null\n\s+signStage\?\.release\(\)\n\s+if \(keepWindow && !inPip\)/);
     assert.match(player, /PlaybackBus\.onPlayerShown\(this, incomingHandoffToken, startingToken, veraPlaybackId\)\n\s+finishReplacedPlayer\(\)/);
     assert.match(player, /this \$\{if \(phone\) "phone" else "TV"\} can't decode/);
     const hooks = main("PhoneHooks.kt");

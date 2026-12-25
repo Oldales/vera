@@ -14,17 +14,20 @@ import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId
 import androidx.media3.exoplayer.source.SampleStream
 import androidx.media3.extractor.text.CueDecoder
 import androidx.media3.extractor.text.CueEncoder
+import com.notdxbi.dxbi.tv.playback.VeraSignLines
+import com.notdxbi.dxbi.tv.playback.VeraSignSink
+import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleSigns
 
 /**
  * The subtitle renderer, told the position [delayUs] earlier: subtitle sync (positive = later). What it reads goes through
- * [TimedSigns] first.
+ * [TimedSigns] first, where the lines for libass go to [signs].
  *
  * By itself Media3's renderer reads one line each time it draws. That's too slow just after a jump into a scene whose signs
  * are written once per frame, so here it reads on until it's in time (rules and proofs: `vera/proofs/SubtitleReadSpec.lean`).
  */
 @OptIn(UnstableApi::class)
-class DelayedText(private val renderer: Renderer, private val delayUs: () -> Long) : Renderer by renderer {
+class DelayedText(private val renderer: Renderer, private val signs: VeraSignSink? = null, private val delayUs: () -> Long) : Renderer by renderer {
     private var lines: TimedSigns? = null
 
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
@@ -48,7 +51,7 @@ class DelayedText(private val renderer: Renderer, private val delayUs: () -> Lon
     }
 
     private fun timed(stream: SampleStream, formats: Array<Format>, offsetUs: Long) =
-        TimedSigns(stream, formats.firstOrNull(), offsetUs).also { lines = it }
+        TimedSigns(stream, formats.firstOrNull(), offsetUs, signs).also { lines = it }
 
     override fun enable(
         configuration: RendererConfiguration, formats: Array<Format>, stream: SampleStream, positionUs: Long, joining: Boolean,
@@ -60,6 +63,12 @@ class DelayedText(private val renderer: Renderer, private val delayUs: () -> Lon
     override fun replaceStream(
         formats: Array<Format>, stream: SampleStream, startPositionUs: Long, offsetUs: Long, mediaPeriodId: MediaPeriodId,
     ) = renderer.replaceStream(formats, timed(stream, formats, offsetUs), startPositionUs, offsetUs, mediaPeriodId)
+
+    override fun disable() {
+        renderer.disable()
+        lines = null
+        signs?.track(null)
+    }
 
     /** The player's own: it looks at this to see whether the renderer still reads what it should */
     override fun getStream(): SampleStream? = renderer.stream.let { if (it is TimedSigns) it.stream else it }
@@ -83,7 +92,9 @@ class DelayedText(private val renderer: Renderer, private val delayUs: () -> Lon
  * has to know ([VeraSubtitleSigns.timed]).
  */
 @OptIn(UnstableApi::class)
-private class TimedSigns(val stream: SampleStream, private var format: Format?, private val offsetUs: Long) : SampleStream by stream {
+private class TimedSigns(
+    val stream: SampleStream, private var format: Format?, private val offsetUs: Long, private val signs: VeraSignSink?,
+) : SampleStream by stream {
     /** When the line read last starts, on the renderer's clock; none since a jump: [C.TIME_UNSET] */
     private var last = C.TIME_UNSET
     private var ended = false
@@ -97,14 +108,25 @@ private class TimedSigns(val stream: SampleStream, private var format: Format?, 
     fun jumped() {
         last = C.TIME_UNSET
         ended = false
+        signs?.jumped()
     }
+
+    init {
+        track()
+    }
+
+    // (a video file has its head here, apart from its lines)
+    private fun track() = signs?.track(format?.takeIf { isAss() }?.initializationData?.getOrNull(1)?.let { String(it) })
 
     private val decoder = CueDecoder()
     private val encoder = CueEncoder()
 
     override fun readData(formatHolder: FormatHolder, buffer: DecoderInputBuffer, readFlags: Int): Int {
         val result = stream.readData(formatHolder, buffer, readFlags)
-        if (result == C.RESULT_FORMAT_READ) format = formatHolder.format
+        if (result == C.RESULT_FORMAT_READ && formatHolder.format != format) {
+            format = formatHolder.format
+            track()
+        }
         if (result != C.RESULT_NOTHING_READ) reads++
         val unread = readFlags and (SampleStream.FLAG_PEEK or SampleStream.FLAG_OMIT_SAMPLE_DATA) != 0
         if (result == C.RESULT_BUFFER_READ && !unread) {
@@ -117,16 +139,22 @@ private class TimedSigns(val stream: SampleStream, private var format: Format?, 
         return result
     }
 
-    private fun isAss() = format?.let { it.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES && it.codecs == MimeTypes.TEXT_SSA } == true
+    // (or may be: a link that doesn't say what it is only shows once it's read)
+    private fun isAss() = format?.let {
+        it.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES && (it.codecs == MimeTypes.TEXT_SSA || it.codecs == VeraSubtitleClean.MIME_AUTO)
+    } == true
 
     private fun fill(buffer: DecoderInputBuffer) {
         val data = buffer.data ?: return
         val lines = decoder.decode(buffer.timeUs, data.array(), data.arrayOffset(), data.position())
         var filled = false
-        val cues = lines.cues.map { cue ->
-            val text = cue.text?.let { VeraSubtitleSigns.timed(it, buffer.timeUs / 1000) } ?: return@map cue
+        val cues = lines.cues.mapNotNull { cue ->
+            val text = cue.text ?: return@mapNotNull cue
+            val words = VeraSignLines.take(text, buffer.timeUs / 1000, lines.durationUs / 1000, signs)
+            val timed = VeraSubtitleSigns.timed(words ?: text, buffer.timeUs / 1000) ?: words ?: return@mapNotNull cue
             filled = true
-            cue.buildUpon().setText(text).build()
+            // (a shape had no words)
+            if (timed.isEmpty()) null else cue.buildUpon().setText(timed).build()
         }
         if (!filled) return
         val bytes = encoder.encode(cues, lines.durationUs)

@@ -169,6 +169,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     override fun bandwidthFailed() = veraPlayback.gaveUpOnBandwidth()
     override fun closing(positionMs: Long, durationMs: Long) = veraPlayback.closing(positionMs, durationMs)
     override fun reloading() { if (offlineId == null && veraSavedId == null) veraPlayback.reloading() }
+    override fun textReloaded(): Boolean = veraPlayback.textReloaded()
     override val waiting get() = veraPlayback.waiting
 
     private fun playElsewhere() {
