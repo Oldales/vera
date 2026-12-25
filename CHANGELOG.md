@@ -10,6 +10,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   taken again at every change to `main` and kept on the [`screens` branch](https://github.com/Oldales/vera/tree/screens),
   so there is always a current reference for design work (`.github/workflows/android-screens.yml`,
   `tools/android-screens.py`, `tv/app/src/lab`).
+- **Vera's own look (iPhone and iPad):** The app now has Vera's colours, type, buttons, cards and sheets, as on the Android
+  phone. The tabs are Home, Search, Library and Profile, with your picture on it; Discover is now **Browse** in Search. For
+  development, each part of the app has its own files (`ios/Dxbi/UI/Base`, `ios/README.md`).
 - **Lighter servers (all platforms):** Opening a title page no longer makes the catalog server read every film or show to
   find others with the same name; it now reads a few rows, and answers sooner. Apps in a browser window keep "not in the
   catalog" for 6 hours. The sync server does the same work in fewer steps, about a third less processing per sync in a local
