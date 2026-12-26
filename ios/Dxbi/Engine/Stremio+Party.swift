@@ -22,14 +22,14 @@ final class PartyLane: LaneState {
     /** Goes up when who is in the party may have changed: what was asked before that is out of date */
     @ObservationIgnored private(set) var turn = 0
 
-    /** Join or Resume was pressed: the title that is being opened here */
+    /** Join or Resume was pressed: the video that is being opened here, by its id (two can have one title) */
     private(set) var opening: String?
     /** The one that didn't open */
     private(set) var notOpened: String?
     @ObservationIgnored private var opens = 0
     /**
-     * How long a title may take to open, in seconds: the page looks for a stream for up to 25 (findStream), then the player
-     * has to start. It doesn't say when it found none
+     * How long a video may take to open, in seconds: the page looks for a stream for up to 25 (findStream), then the player
+     * has to start. When the page says it found none, that's the end of it
      */
     static var patience: TimeInterval {
         #if DEBUG && targetEnvironment(simulator)
@@ -49,10 +49,13 @@ final class PartyLane: LaneState {
         watches(now)
     }
 
+    /** Which video [media] is. A page from before it said so has only the title */
+    static func video(_ media: JSON) -> String { media.text("videoId") ?? media.string("title") }
+
     /** One title at a time; nil while another opens. Else its number, for [isOpening] and [gaveUp] */
-    func startOpening(_ title: String) -> Int? {
+    func startOpening(_ video: String) -> Int? {
         guard opening == nil else { return nil }
-        opening = title
+        opening = video
         notOpened = nil
         opens += 1
         return opens
@@ -60,7 +63,7 @@ final class PartyLane: LaneState {
 
     func isOpening(_ asked: Int) -> Bool { asked == opens && opening != nil }
 
-    /** It took too long */
+    /** It took too long, or the page said it can't */
     func gaveUp(_ asked: Int) {
         guard isOpening(asked) else { return }
         notOpened = opening
@@ -74,8 +77,8 @@ final class PartyLane: LaneState {
 
     /** What the party watches now: once that is open here, or something else, the title asked for is done with */
     private func watches(_ now: JSON) {
-        guard let title = opening ?? notOpened else { return }
-        if let media = now.object("media"), !media.bool("here"), media.string("title") == title { return }
+        guard let video = opening ?? notOpened else { return }
+        if let media = now.object("media"), !media.bool("here"), Self.video(media) == video { return }
         opened()
     }
 
@@ -136,13 +139,19 @@ extension Stremio {
     }
 
     func startParty(name: String) async {
-        await changeParty(.starting, "The party didn't start. Try again.") { await self.attempt("dx", ["method": "phone.party.start", "args": [name]]) }
+        await changeParty(.starting, "The party didn't start. Try again.") { await self.intoParty("phone.party.start", [name]) }
     }
 
     func joinParty(code: String, name: String, again: Bool = false) async {
         await changeParty(again ? .rejoining : .joining, "Couldn't join the party. Try again.") {
-            await self.attempt("dx", ["method": "phone.party.join", "args": [code, name]])
+            await self.intoParty("phone.party.join", [code, name])
         }
+    }
+
+    /** For the viewer who pressed: a page that is still loading asks it later, and doesn't when another one is here by then */
+    private func intoParty(_ method: String, _ args: [Any]) async -> String? {
+        guard let who = viewer?.id else { return "Vera is still starting. Try again in a moment." }
+        return await attempt("dx", ["method": method, "args": args, "viewer": who])
     }
 
     func leaveParty() async {
@@ -159,11 +168,15 @@ extension Stremio {
         partyLane.finish(await party(), why: why, words: words, asked: after)
     }
 
-    /** Opens [title], which the party is watching: the host goes on with it, a guest joins in. The sheet may close meanwhile */
-    func rejoinParty(_ title: String) async {
-        guard let asked = partyLane.startOpening(title) else { return }
+    /** What the page answers when nothing will open; anything else, or no answer: it may still */
+    private static let notOpening: Set<String> = ["noStream", "notAllowed", "closed", "failed", "nothing"]
+
+    /** Opens [video], which the party is watching: the host goes on with it, a guest joins in. The sheet may close meanwhile */
+    func rejoinParty(_ video: String) async {
+        guard let asked = partyLane.startOpening(video) else { return }
         let end = Date(timeIntervalSinceNow: PartyLane.patience)
-        await dx("phone.party.rejoin")
+        let how = try? await page.call("dx", ["method": "phone.party.rejoin", "args": [Any]()], timeout: PartyLane.patience) as? String
+        if let how, Self.notOpening.contains(how) { return partyLane.gaveUp(asked) }
         while partyLane.isOpening(asked), playback == nil, Date() < end { try? await Task.sleep(for: .seconds(0.5)) }
         guard partyLane.isOpening(asked) else { return }
         // (with the sheet closed nobody heard what they watch by now: the next one hears it at once, and clears this)

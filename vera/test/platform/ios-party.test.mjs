@@ -14,3 +14,12 @@ test("Join gives the page's whole search for a stream time, and the player some 
     assert.ok(patience, "the sheet has its patience");
     assert.ok(Number(patience[1]) >= Number(search[1]) / 1000 + 10, `${patience[1]} s for a search of ${search[1]} ms`);
 });
+
+test("the answers that end Join at once are answers the page gives, and the others may still open", () => {
+    const plugin = read("dxbi.plugin.js");
+    const at = plugin.indexOf("async follow(media,");
+    const answers = new Set([...plugin.slice(at, plugin.indexOf("// --- chat ---", at)).matchAll(/return "(\w+)"/g)].map((m) => m[1]));
+    assert.deepEqual([...answers].sort(), ["closed", "failed", "here", "noStream", "notAllowed", "nothing", "opened", "opening", "overtaken"]);
+    const over = read("ios/Dxbi/Engine/Stremio+Party.swift").match(/notOpening: Set<String> = \[([^\]]*)\]/)[1].match(/\w+/g);
+    assert.deepEqual(over.sort(), ["closed", "failed", "noStream", "notAllowed", "nothing"]);
+});
