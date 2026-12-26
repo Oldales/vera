@@ -1,4 +1,4 @@
-// Vera TV2: Share your setup window (veraShare: Share this TV | Use a code)
+// Vera TV2: Share your setup v2 window (veraShare: Share this TV | Use a code)
 if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
   (() => {
     "use strict";
@@ -7,7 +7,6 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     const SHARE_OPTIONS = [
       ["home", "Home rows", "Your Home's row order, hidden rows and names"],
       ["settings", "Vera settings", "Search, ratings, Quick Play and Vera's other settings"],
-      ["keys", "API keys", "Your TMDB, MDBList and TVDB keys. Your OpenRouter key is never shared."],
       ["keep", "Keep up to date", "Your later changes reach them when their Vera opens"],
     ];
 
@@ -39,44 +38,57 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const initial = esc(String(st.name || "?").trim().charAt(0).toUpperCase() || "?");
         const sub = (key, text) => {
           if (key === "home" && !st.hasHome) return `${text}. You haven't changed Home yet.`;
-          if (key === "keys" && st.allowShareCredentials === false) return "API key sharing is disabled on this sync server.";
-          if (key === "keys" && !st.hasKeys) {
-            return st.hasBorrowedKeys ? "Keys shared with you stay with you: they're never passed on." : "You haven't added any API keys.";
-          }
           return text;
         };
-        const keysLocked = st.allowShareCredentials === false || (!o.keys && !st.hasKeys);
         const code = s.code;
         let codeHtml;
-        if (code && code.state === "waiting") {
+        if (code && code.state === "claimed" && code.member) {
+          const email = code.member.email || "";
+          const name = code.member.name || "";
+          const headline = email && name && email !== name ? `${esc(email)} (${esc(name)})` : esc(email || name || "Someone");
+          const sasLine = code.sas ? `<p class="vx-count">Security code: <b>${esc(code.sas)}</b> · Make sure their screen shows the same 6 digits</p>` : "";
+          codeHtml = `<p class="vx-ok"><b>${headline}</b> wants to use your code.</p>
+            ${sasLine}
+            <p class="vx-muted">Approve only if you recognize their account and the security code matches. Your setup is encrypted end-to-end before leaving this TV.</p>
+            <div class="vx-actions">
+              <button type="button" class="vx-btn vx-primary" data-k="approve-code" data-r="code" data-act="approve-code"${s.busy ? " disabled" : ""}>${s.busy === "approve" ? "Approving…" : "Approve"}</button>
+              <button type="button" class="vx-btn vx-danger" data-k="deny-code" data-r="code" data-act="deny-code"${s.busy ? " disabled" : ""}>Deny</button>
+            </div>`;
+        } else if (code && code.state === "waiting") {
           codeHtml = `<div class="vx-code" aria-label="Code ${esc(code.code.split("").join(" "))}">${code.code.split("").map((c) => `<span>${esc(c)}</span>`).join("")}</div>
             <p class="vx-count">Ends in <b>${minSec(code.deadline - Date.now())}</b> · Type it in Share your setup › Use a code on their Vera</p>
             <div class="vx-actions"><button type="button" class="vx-btn" data-k="cancel-code" data-r="code" data-act="cancel-code">Cancel code</button></div>`;
         } else {
-          const ended = code && code.state === "used"
-            ? `<p class="vx-ok">${esc((code.member && (code.member.name || code.member.email)) || "Someone")} used your code.</p>`
-            : code && code.state === "ended" ? `<p class="vx-muted">That code has ended.</p>` : "";
-          codeHtml = `${ended}<p class="vx-note">Addon URLs may contain embedded debrid tokens or keys — only share with people you trust, or self-host your own sync server.</p>
-            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="make" data-r="code" data-act="make"${s.busy === "make" || s.busy === "opt-keys" ? " disabled" : ""}>${s.busy === "make" ? "Making a code…" : "Make a 6-character code"}</button></div>
-            <p class="vx-muted">One code for one account. It works for 15 minutes.</p>`;
+          const ended = code && code.state === "approved"
+            ? `<p class="vx-ok">Approved ${esc((code.member && (code.member.name || code.member.email)) || "them")}. Their setup was encrypted end-to-end.</p>`
+            : code && code.state === "denied"
+              ? `<p class="vx-muted">Share request declined.</p>`
+              : code && code.state === "ended" ? `<p class="vx-muted">That code has ended.</p>` : "";
+          codeHtml = `${ended}<p class="vx-note">API keys are never shared — sync your own devices privately with Encrypted API-key sync in Settings. Addon URLs may contain embedded debrid tokens or keys — only approve people you trust.</p>
+            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="make" data-r="code" data-act="make"${s.busy === "make" ? " disabled" : ""}>${s.busy === "make" ? "Making a code…" : "Make an 8-character code"}</button></div>
+            <p class="vx-muted">One code for one account. You approve who uses it. Works for 15 minutes.</p>`;
         }
         const links = (st.links || []).map((l, i) => `<div class="vx-person">
-            <div class="vx-pname"><b>${esc(l.name || l.email || "Someone")}</b><small>${l.keep ? `Kept up to date · since ${esc(dayText(l.since))}` : "Copied once"}${l.keep && l.latest ? " · has your latest" : ""}</small></div>
-            ${l.keep ? `<button type="button" class="vx-chip is-on" data-k="keep-${i}" data-r="link-${i}" data-act="link-keep" data-i="${i}">Stop updates</button>` : ""}
+            <div class="vx-pname"><b>${esc(l.name || l.email || "Someone")}</b><small>${l.keep ? `Kept up to date · since ${esc(dayText(l.since))}${l.canPushHere === false ? " · updates push from the device that paired" : ""}` : "Copied once"}${l.keep && l.latest ? " · has your latest" : ""}</small></div>
+            ${l.keep ? `<button type="button" class="vx-chip is-on" data-k="keep-${i}" data-r="link-${i}" data-act="link-keep-off" data-i="${i}">Turn off updates</button>` : ""}
             <button type="button" class="vx-chip vx-danger${s.stopArm === i ? " is-armed" : ""}" data-k="stop-${i}" data-r="link-${i}" data-act="link-stop" data-i="${i}">${s.stopArm === i ? "Press again to stop" : "Stop sharing"}</button>
           </div>`).join("");
-        const from = (st.from || []).map((f, i) => `<div class="vx-person"><div class="vx-pname"><b>${esc(f.name || "Someone")}</b><small>${f.keep ? "Their changes reach you when Vera opens" : "You have a copy of their setup"}</small></div>
-            <button type="button" class="vx-chip vx-danger${s.leaveArm === i ? " is-armed" : ""}" data-k="leave-${i}" data-r="from-${i}" data-act="from-leave" data-i="${i}">${s.leaveArm === i ? "Press again to leave" : "Leave"}</button></div>`).join("");
+        const from = (st.from || []).map((f, i) => `<div class="vx-person">
+            <div class="vx-pname"><b>${esc(f.name || "Someone")}</b><small>${f.keep ? (f.canUpdateHere === false ? "Updates apply from the device that accepted this code" : "Their changes reach you when Vera opens") : "You have a copy of their setup"}</small></div>
+            ${f.keep ? `<button type="button" class="vx-chip is-on" data-k="from-keep-${i}" data-r="from-${i}" data-act="from-keep-off" data-i="${i}">Stop updates</button>` : ""}
+            <button type="button" class="vx-chip vx-danger${s.discArm === i ? " is-armed" : ""}" data-k="from-disc-${i}" data-r="from-${i}" data-act="from-disconnect" data-i="${i}">${s.discArm === i ? "Press again to disconnect" : "Disconnect"}</button>
+          </div>`).join("");
         return `<div class="vx-acct"><span class="vx-av">${initial}</span><div><b>${esc(st.name || "This profile")}</b><small>${esc([st.email, plural(Number(st.addons) || 0, "addon")].filter(Boolean).join(" · "))}</small></div></div>
-          <div class="vx-label">What they get <span>(your addons always go)</span></div>
-          ${SHARE_OPTIONS.map(([key, label, text]) => toggleHtml(`opt-${key}`, "opt", label, sub(key, text), !!o[key], ` data-opt="${key}"${s.busy === `opt-${key}` ? " disabled" : ""}${key === "keys" && keysLocked ? ' aria-disabled="true"' : ""}`)).join("")}
+          <div class="vx-label">What they get <span>(your HTTPS addons always go)</span></div>
+          ${SHARE_OPTIONS.map(([key, label, text]) => toggleHtml(`opt-${key}`, "opt", label, sub(key, text), !!o[key], ` data-opt="${key}"${s.busy === `opt-${key}` ? " disabled" : ""}`)).join("")}
           ${s.optErr ? `<p class="vx-err">${esc(s.optErr)}</p>` : ""}
           <div class="vx-label">Code</div>
           ${codeHtml}
           ${s.codeErr ? `<p class="vx-err">${esc(s.codeErr)}</p>` : ""}
           ${links ? `<div class="vx-label">Getting your setup</div>${links}` : ""}
           ${s.linkErr ? `<p class="vx-err">${esc(s.linkErr)}</p>` : ""}
-          ${from ? `<div class="vx-label">Setups you use</div>${from}` : ""}`;
+          ${from ? `<div class="vx-label">Setups you use</div>${from}` : ""}
+          ${s.fromErr ? `<p class="vx-err">${esc(s.fromErr)}</p>` : ""}`;
       }
 
       function codeTabHtml(s) {
@@ -86,20 +98,21 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const addons = Array.isArray(p.addons) ? p.addons : [];
           const shown = addons.slice(0, 8);
           const mine = Array.isArray(p.mine) ? p.mine.length : 0;
-          const settingKeys = Array.isArray(p.settingKeys) ? p.settingKeys : [];
-          const badges = [
-            p.home && "Home rows",
-            p.settings && (settingKeys.length ? `Vera settings (${settingKeys.length})` : "Vera settings"),
-            p.keys && "API keys",
-          ].filter(Boolean);
+          const badges = [p.home && "Home rows", p.settings && "Vera settings"].filter(Boolean);
           return `<div class="vx-preview"><h3>${esc(p.name || "Someone")}'s setup</h3>
             <p class="vx-muted">${plural(addons.length, "addon")}${p.keep ? " · kept up to date" : " · a one-time copy"}</p>
-            <ul class="vx-addons">${shown.map((a) => `<li>${esc(a.name)}${a.host ? ` <small>(${esc(a.host)}${a.insecure ? " · HTTP" : ""})</small>` : ""}</li>`).join("")}${addons.length > shown.length ? `<li class="more">and ${addons.length - shown.length} more</li>` : ""}</ul>
+            <ul class="vx-addons">${shown.map((a) => `<li>${esc(a.name)}${a.host ? ` <small>(${esc(a.host)})</small>` : ""}</li>`).join("")}${addons.length > shown.length ? `<li class="more">and ${addons.length - shown.length} more</li>` : ""}</ul>
             ${badges.length ? `<div class="vx-badges">${badges.map((b) => `<span>${esc(b)}</span>`).join("")}</div>` : ""}
-            ${p.settings && settingKeys.length ? `<p class="vx-note">Settings included: ${esc(settingKeys.slice(0, 10).join(", "))}${settingKeys.length > 10 ? ` and ${settingKeys.length - 10} more` : ""}.</p>` : ""}
-            ${p.keys ? `<p class="vx-note">Vera receives ${p.name ? `${esc(p.name)}'s` : "their"} TMDB, MDBList and TVDB keys to use until you add your own. Keys stop syncing when ${p.name ? `${esc(p.name)} stops` : "they stop"} sharing, but owners should rotate a key if they want to revoke access completely.</p>` : ""}
-            <p class="vx-note">Your own addons stay${mine ? ` (${plural(mine, "addon")})` : ""}: theirs go first, in their order.${p.keep ? " Their later changes reach you when Vera opens." : ""}</p></div>
-            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="apply" data-r="pv" data-act="apply" data-autofocus>Use this setup</button><button type="button" class="vx-btn" data-k="code-back" data-r="pv" data-act="code-back">Back</button></div>`;
+            <p class="vx-note">Your own addons stay${mine ? ` (${plural(mine, "addon")})` : ""}: theirs go first, in their order.${p.keep ? " Their later changes reach you when Vera opens — you can disconnect anytime." : ""}</p></div>
+            <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="apply" data-r="pv" data-act="apply" data-autofocus>Request setup</button><button type="button" class="vx-btn" data-k="code-back" data-r="pv" data-act="code-back">Back</button></div>`;
+        }
+        if (s.view === "waiting") {
+          const wInfo = s.claim || {};
+          return `<div class="vx-preview"><h3>Waiting for approval</h3>
+            <p class="vx-muted">Ask <b>${esc(wInfo.name || "them")}</b> to tap Approve on their Vera. Your setup will decrypt and install automatically.</p>
+            ${wInfo.sas ? `<p class="vx-count">Security code: <b>${esc(wInfo.sas)}</b> · Make sure their screen shows the same 6 digits</p>` : ""}
+            ${wInfo.error ? `<p class="vx-err">${esc(wInfo.error)}</p>` : ""}
+            <div class="vx-actions"><button type="button" class="vx-btn" data-k="claim-cancel" data-r="wt" data-act="code-back" data-autofocus>Back</button></div></div>`;
         }
         if (s.view === "apply") {
           const a = s.apply || {};
@@ -112,8 +125,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           return `<div class="vx-preview"><h3>Setting you up</h3><ol class="vx-steps">${steps}</ol>${done}</div>`;
         }
         const entry = s.entry || "";
-        const slots = Array.from({ length: 6 }, (_, i) => `<span class="${i < entry.length ? "is-set" : i === entry.length ? "is-next" : ""}">${esc(entry[i] || "")}</span>`).join("");
-        return `<p class="vx-muted">Type the 6-character code from the other person's Vera.</p>
+        const pendingClaim = s.st && s.st.pendingClaim;
+        const resumeHtml = pendingClaim && pendingClaim.code
+          ? `<div class="vx-preview"><p class="vx-muted"><b>Pending request for ${esc(pendingClaim.name || "their")}'s setup</b>${pendingClaim.sas ? ` · Security code: <b>${esc(pendingClaim.sas)}</b>` : ""}</p><div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="resume-claim" data-r="resume" data-act="resume-claim">Resume setup</button></div></div>`
+          : "";
+        const slots = Array.from({ length: 8 }, (_, i) => `<span class="${i < entry.length ? "is-set" : i === entry.length ? "is-next" : ""}">${esc(entry[i] || "")}</span>`).join("");
+        return `${resumeHtml}<p class="vx-muted">Type the 8-character code from the other person's Vera.</p>
           <div class="vx-code vx-code-entry" aria-label="Code typed: ${esc(entry)}">${slots}</div>
           ${keyboardHtml("sk", codeRows(SHARE_ALPHABET))}
           <div class="vx-actions"><button type="button" class="vx-btn vx-primary" data-k="lookup" data-r="lookup" data-act="lookup"${s.busy === "peek" ? " disabled" : ""}>${s.busy === "peek" ? "Looking up…" : "Look up code"}</button></div>
@@ -130,56 +147,97 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       async function shareLoad(w) {
         const st = await Promise.resolve(veraShare.state()).catch((e) => ({ signedIn: true, error: (e && e.message) || "Couldn't load Share your setup." }));
         w.s.st = st || { signedIn: true, error: "Couldn't load Share your setup." };
+        if (st && st.pending && (!w.s.code || w.s.code.state === "ended" || w.s.code.code === st.pending.code)) {
+          const left = Math.max(0, (Number(st.pending.expires) || 0) - (Number(st.now) || Date.now()));
+          w.s.code = {
+            code: st.pending.code,
+            sas: st.pending.sas || "",
+            deadline: Date.now() + left,
+            state: "claimed",
+            member: st.pending.member,
+          };
+        }
         w.refresh();
       }
 
       function shareCodeTick(w) {
         const s = w.s;
+        // Poll owner's code waiting for claim
         const code = s.code;
-        if (!code || code.state !== "waiting") return;
-        if (code.deadline - Date.now() <= 0) {
-          code.state = "ended";
-          w.refresh();
-          return;
+        if (code && (code.state === "waiting" || code.state === "claimed")) {
+          if (code.deadline - Date.now() <= 0) {
+            code.state = "ended";
+            w.refresh();
+          } else {
+            const count = w.entry && w.entry.sheet && w.entry.sheet.querySelector(".vx-count b");
+            if (count) count.textContent = minSec(code.deadline - Date.now());
+            s.ticks = (s.ticks || 0) + 1;
+            if (code.state === "waiting" && !(s.ticks % 3) && !s.polling) {
+              s.polling = true;
+              Promise.resolve(veraShare.codeState(code.code)).then((r) => {
+                if (s.code !== code || code.state !== "waiting" || !r || r.error) return;
+                if (r.state === "claimed") {
+                  code.state = "claimed";
+                  code.member = r.member || null;
+                  code.sas = r.sas || "";
+                  w.refresh("approve-code");
+                } else if (r.state === "approved") {
+                  code.state = "approved";
+                  code.member = r.member || null;
+                  shareLoad(w);
+                } else if (r.state === "ended" || r.state === "denied") {
+                  code.state = r.state;
+                  w.refresh();
+                }
+              }).catch(() => {}).finally(() => { s.polling = false; });
+            }
+          }
         }
-        const count = w.entry && w.entry.sheet && w.entry.sheet.querySelector(".vx-count b");
-        if (count) count.textContent = minSec(code.deadline - Date.now());
-        s.ticks = (s.ticks || 0) + 1;
-        if (s.ticks % 5 || s.polling) return;
-        s.polling = true;
-        Promise.resolve(veraShare.ask("codeState", { code: code.code })).then((r) => {
-          if (s.code !== code || code.state !== "waiting" || !r) return;
-          if (r.state === "used") {
-            code.state = "used";
-            code.member = r.member || null;
-            shareLoad(w);
-          } else if (r.state === "ended") code.state = "ended";
-          w.refresh();
-        }).catch(() => {}).finally(() => { s.polling = false; });
+        // Poll member's claimed code waiting for owner approval
+        if (s.view === "waiting" && s.claim && s.claim.code && !s.claim.error && !s.claimPolling) {
+          s.claimTicks = (s.claimTicks || 0) + 1;
+          if (!(s.claimTicks % 2)) {
+            s.claimPolling = true;
+            Promise.resolve(veraShare.claimState(s.claim.code)).then((r) => {
+              if (s.view !== "waiting" || !s.claim) return;
+              if (!r || r.error) {
+                s.claim.error = (r && r.error) || "Couldn't check approval. Try again.";
+                w.refresh();
+                return;
+              }
+              if (r.sas && r.sas !== s.claim.sas) {
+                s.claim.sas = r.sas;
+                w.refresh();
+              }
+              if (r.status === "approved") {
+                s.apply = {
+                  taken: r,
+                  steps: [
+                    { id: "addons", label: `Copying ${plural(Number(r.addons) || 0, "addon")}`, status: "wait" },
+                    r.home && { id: "home", label: "Home rows", status: "wait" },
+                    r.settings && { id: "settings", label: "Vera settings", status: "wait" },
+                    { id: "done", label: "Finishing", status: "wait" },
+                  ].filter(Boolean),
+                  error: "",
+                  done: false,
+                };
+                shareRunSteps(w);
+              }
+            }).catch(() => {}).finally(() => { s.claimPolling = false; });
+          }
+        }
       }
 
-      async function shareApply(w) {
+      async function shareRunSteps(w) {
         const s = w.s;
         if (s.applying) return;
+        const a = s.apply;
+        if (!a || !a.taken) return;
         s.applying = true;
         s.view = "apply";
-        const a = s.apply || (s.apply = { steps: [], taken: null });
         a.error = "";
+        a.msg = "Setting you up…";
         try {
-          if (!a.taken) {
-            a.msg = "Taking the setup…";
-            w.refresh();
-            const t = await Promise.resolve(veraShare.take(s.peek && s.peek.code)).catch((e) => ({ error: e && e.message }));
-            if (!t || t.error) { a.error = (t && t.error) || "Couldn't take that setup. Try again."; return; }
-            a.taken = t;
-            a.steps = [
-              { id: "addons", label: `Copying ${plural(Number(t.addons) || 0, "addon")}` },
-              t.home && { id: "home", label: "Home rows" },
-              (t.settings || t.keys) && { id: "settings", label: t.settings && t.keys ? "Vera settings and API keys" : t.keys ? "API keys" : "Vera settings" },
-              { id: "done", label: "Finishing" },
-            ].filter(Boolean).map((x) => ({ ...x, status: "wait" }));
-          }
-          a.msg = "Setting you up…";
           for (const step of a.steps) {
             if (step.status === "done") continue;
             step.status = "work";
@@ -200,12 +258,31 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         }
       }
 
+      async function shareClaim(w) {
+        const s = w.s;
+        if (s.busy || !s.peek || !s.peek.code) return;
+        s.busy = "claim";
+        const r = await Promise.resolve(veraShare.claim(s.peek.code)).catch((e) => ({ error: e && e.message }));
+        s.busy = null;
+        if (!r || r.error) {
+          s.peekErr = (r && r.error) || "Couldn't request that setup. Try again.";
+          s.view = "entry";
+          s.peek = null;
+          w.refresh("lookup");
+          return;
+        }
+        s.claim = { code: s.peek.code, name: r.name || s.peek.name || "them", sas: r.sas || s.peek.sas || "", error: "" };
+        s.claimTicks = 0;
+        s.view = "waiting";
+        w.refresh("claim-cancel");
+      }
+
       async function shareAct(name, el, w) {
         const s = w.s;
         if (name === "close") { w.close(true); return; }
         if (name === "tab") {
           const tab = el.dataset.tab === "code" ? "code" : "share";
-          if (s.tab !== tab) { s.tab = tab; s.stopArm = null; w.refresh(`tab-${tab}`); }
+          if (s.tab !== tab) { s.tab = tab; s.stopArm = null; s.discArm = null; w.refresh(`tab-${tab}`); }
           return;
         }
         if (name === "reload") { s.st = null; w.refresh(); await shareLoad(w); w.refresh("tab-share"); return; }
@@ -213,15 +290,14 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           const key = el.dataset.opt;
           if (!s.st || !s.st.options || !(key in s.st.options) || s.busy) return;
           const want = !s.st.options[key];
-          if (key === "keys" && want && !s.st.hasKeys) return;
-          if (key !== "keys") s.st.options = { ...s.st.options, [key]: want };
+          s.st.options = { ...s.st.options, [key]: want };
           s.busy = `opt-${key}`;
           s.optErr = "";
           w.refresh(`opt-${key}`);
           const r = await Promise.resolve(veraShare.updateOptions({ [key]: want })).catch((e) => ({ error: e && e.message }));
           s.busy = null;
           if (!r || r.error) {
-            s.optErr = (r && r.error) || (key === "keys" ? "Vera couldn't confirm the API key choice yet." : "Couldn't save that. Try again.");
+            s.optErr = (r && r.error) || "Couldn't save that. Try again.";
             if (typeof veraShare.options === "function") s.st.options = veraShare.options();
           } else {
             const next = { ...s.st.options };
@@ -235,98 +311,115 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (s.busy) return;
           s.busy = "make";
           s.codeErr = "";
-          const expectedKeys = !!(s.st && s.st.options && s.st.options.keys);
           w.refresh("make");
-          const r = await Promise.resolve(veraShare.makeCode(expectedKeys)).catch((e) => ({ error: e && e.message, reason: e && e.reason }));
+          const r = await Promise.resolve(veraShare.makeCode()).catch((e) => ({ error: e && e.message }));
+          s.busy = null;
           if (!r || r.error || !r.code) {
-            const errMsg = (r && r.error) || "Couldn't make a code. Try again.";
-            const shouldRefresh = !!(r && (
-              r.reason === "staleKeys"
-              || r.reason === "noKeys"
-              || r.reason === "changed"
-              || /changed on another device|wasn't saved for sharing|no shareable API keys/i.test(r.error || "")
-            ));
-            if (shouldRefresh) await shareLoad(w);
-            s.busy = null;
-            s.codeErr = errMsg;
+            s.codeErr = (r && r.error) || "Couldn't make a code. Try again.";
             w.refresh("make");
             return;
           }
-          s.busy = null;
           const left = Math.max(0, (Number(r.expires) || 0) - (Number(r.now) || 0)) || 15 * 60000;
           s.code = { code: String(r.code), deadline: Date.now() + left, state: "waiting" };
           s.ticks = 0;
           w.refresh("cancel-code");
           return;
         }
+        if (name === "approve-code") {
+          const code = s.code;
+          if (!code || code.state !== "claimed" || s.busy) return;
+          s.busy = "approve";
+          s.codeErr = "";
+          w.refresh("approve-code");
+          const r = await Promise.resolve(veraShare.approve(code.code, code.member && code.member.pub)).catch((e) => ({ error: e && e.message }));
+          s.busy = null;
+          if (!r || r.error) {
+            s.codeErr = (r && r.error) || "Couldn't approve that request. Try again.";
+            w.refresh("approve-code");
+            return;
+          }
+          code.state = "approved";
+          await shareLoad(w);
+          w.refresh("make");
+          return;
+        }
+        if (name === "deny-code") {
+          const code = s.code;
+          if (!code || s.busy) return;
+          s.busy = "deny";
+          s.codeErr = "";
+          const r = await Promise.resolve(veraShare.deny(code.code)).catch((e) => ({ error: e && e.message }));
+          s.busy = null;
+          if (r && r.error) s.codeErr = r.error;
+          else code.state = "denied";
+          w.refresh("make");
+          return;
+        }
         if (name === "cancel-code") {
           const code = s.code;
           if (!code || s.busy) return;
           s.busy = "cancel";
-          try {
-            await veraShare.ask("cancel", { code: code.code });
-            if (s.code === code) s.code = null;
-            s.codeErr = "";
-          } catch (e) {
-            s.codeErr = (e && e.message) || "Couldn't cancel the code. Try again.";
-          }
+          const r = await Promise.resolve(veraShare.cancel(code.code)).catch((e) => ({ error: e && e.message }));
           s.busy = null;
+          if (r && r.error) s.codeErr = r.error;
+          else { if (s.code === code) s.code = null; s.codeErr = ""; }
           w.refresh("make");
           return;
         }
-        if (name === "link-keep" || name === "link-stop") {
+        if (name === "link-keep-off" || name === "link-stop") {
           const i = Number(el.dataset.i);
           const l = s.st && s.st.links && s.st.links[i];
           if (!l || s.busy) return;
-          if (name === "link-keep" && !l.keep) return;
-          if (name === "link-stop" && s.stopArm !== i) { s.stopArm = i; s.leaveArm = null; w.refresh(`stop-${i}`); return; }
+          if (name === "link-stop" && s.stopArm !== i) { s.stopArm = i; w.refresh(`stop-${i}`); return; }
           s.stopArm = null;
-          s.leaveArm = null;
           s.busy = name;
           s.linkErr = "";
-          try {
-            if (name === "link-keep") await veraShare.ask("keep", { member: l.id, keep: false });
-            else await veraShare.ask("stop", { member: l.id });
-          } catch (e) {
-            s.linkErr = (e && e.message) || "Couldn't change that. Try again.";
-          }
+          const r = await Promise.resolve(name === "link-keep-off" ? veraShare.turnOffKeep(l.id) : veraShare.stop(l.id))
+            .catch((e) => ({ error: e && e.message }));
+          if (r && r.error) s.linkErr = r.error;
           s.busy = null;
           await shareLoad(w);
           const n = (s.st && s.st.links || []).length;
           w.refresh(n ? `stop-${Math.min(i, n - 1)}` : "make");
           return;
         }
-        if (name === "from-leave") {
+        if (name === "from-keep-off" || name === "from-disconnect") {
           const i = Number(el.dataset.i);
           const f = s.st && s.st.from && s.st.from[i];
           if (!f || s.busy) return;
-          if (s.leaveArm !== i) { s.leaveArm = i; s.stopArm = null; w.refresh(`leave-${i}`); return; }
-          s.leaveArm = null;
-          s.stopArm = null;
-          s.busy = "from-leave";
-          s.linkErr = "";
-          try {
-            const r = await Promise.resolve(veraShare.leave(f.owner));
-            if (r && r.error) s.linkErr = r.error;
-          } catch (e) {
-            s.linkErr = (e && e.message) || "Couldn't leave that setup. Try again.";
-          }
+          if (name === "from-disconnect" && s.discArm !== i) { s.discArm = i; w.refresh(`from-disc-${i}`); return; }
+          s.discArm = null;
+          s.busy = name;
+          s.fromErr = "";
+          const r = await Promise.resolve(name === "from-keep-off"
+            ? veraShare.turnOffIncomingKeep(f.owner)
+            : veraShare.disconnect(f.owner, true)).catch((e) => ({ error: e && e.message }));
+          if (r && r.error) s.fromErr = r.error;
           s.busy = null;
           await shareLoad(w);
-          const n = (s.st && s.st.from || []).length;
-          w.refresh(n ? `leave-${Math.min(i, n - 1)}` : "make");
+          w.refresh("tab-share");
           return;
         }
         if (name === "key" || name === "del" || name === "clear") {
           if (s.view !== "entry") return;
-          s.entry = applyKey(s.entry, name === "key" ? el.dataset.c : name === "del" ? "\b" : "clear", { max: 6, allow: SHARE_ALPHABET, upper: true });
+          s.entry = applyKey(s.entry, name === "key" ? el.dataset.c : name === "del" ? "\b" : "clear", { max: 8, allow: SHARE_ALPHABET, upper: true });
           s.peekErr = "";
           w.refresh();
           return;
         }
+        if (name === "resume-claim") {
+          const pc = s.st && s.st.pendingClaim;
+          if (!pc || !pc.code || s.busy) return;
+          s.entry = pc.code;
+          s.claim = { code: pc.code, name: pc.name || "them", sas: pc.sas || "", error: "" };
+          s.claimTicks = 1;
+          s.view = "waiting";
+          w.refresh("claim-cancel");
+          return;
+        }
         if (name === "lookup") {
           if (s.busy) return;
-          if ((s.entry || "").length !== 6) { s.peekErr = "Type all 6 characters of the code."; w.refresh("lookup"); return; }
+          if ((s.entry || "").length !== 8) { s.peekErr = "Type all 8 characters of the code."; w.refresh("lookup"); return; }
           s.busy = "peek";
           s.peekErr = "";
           w.refresh("lookup");
@@ -339,8 +432,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           w.refresh("apply");
           return;
         }
-        if (name === "code-back") { s.view = "entry"; s.peek = null; w.refresh("lookup"); return; }
-        if (name === "apply" || name === "apply-retry") { await shareApply(w); }
+        if (name === "code-back") { s.view = "entry"; s.peek = null; s.claim = null; w.refresh("lookup"); return; }
+        if (name === "apply") { await shareClaim(w); return; }
+        if (name === "apply-retry") { await shareRunSteps(w); }
       }
 
       function shareKey(e, w) {
@@ -349,12 +443,12 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const active = document.activeElement;
         if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && active && active.dataset && active.dataset.r === "tabs") {
           const tab = e.key === "ArrowLeft" ? "share" : "code";
-          if (s.tab !== tab) { s.tab = tab; s.stopArm = null; w.refresh(`tab-${tab}`); }
+          if (s.tab !== tab) { s.tab = tab; s.stopArm = null; s.discArm = null; w.refresh(`tab-${tab}`); }
           return true;
         }
-        if (isArrow(e) && (s.stopArm != null || s.leaveArm != null) && sheet) {
+        if (isArrow(e) && (s.stopArm != null || s.discArm != null) && sheet) {
           s.stopArm = null;
-          s.leaveArm = null;
+          s.discArm = null;
           move2d(sheet, e.key);
           w.refresh();
           return true;
@@ -362,7 +456,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (s.tab === "code" && s.view === "entry" && !(s.st && s.st.signedIn === false)) {
           const ch = typedChar(e);
           if (ch && ch !== " ") {
-            s.entry = applyKey(s.entry, ch, { max: 6, allow: SHARE_ALPHABET, upper: true });
+            s.entry = applyKey(s.entry, ch, { max: 8, allow: SHARE_ALPHABET, upper: true });
             s.peekErr = "";
             w.refresh();
             return true;
@@ -376,7 +470,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const openNow = () => openWindow({
           className: "vx-share",
           anchorEl,
-          state: { tab: "share", st: null, entry: "", view: "entry", code: null, busy: null, stopArm: null },
+          state: { tab: "share", st: null, entry: "", view: "entry", code: null, claim: null, busy: null, stopArm: null, discArm: null },
           render: shareRender,
           act: (name, el, win) => { shareAct(name, el, win).catch((err) => log("tv2 share", err)); },
           key: shareKey,

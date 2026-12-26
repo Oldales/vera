@@ -1,0 +1,19 @@
+{
+  "from": "android.json",
+  "dx": {
+    "phone.party.state": {
+      "active": true,
+      "connected": true,
+      "isHost": true,
+      "code": "LAMP-42",
+      "name": "Sam",
+      "media": {"title": "The Long Orbit", "playing": true, "here": true},
+      "members": [
+        {"name": "Sam", "self": true, "host": true, "line": "In sync"},
+        {"name": "Alexandria", "line": "In sync"},
+        {"name": "Robin", "line": "2 s behind"}
+      ],
+      "chat": [{"name": "Alexandria", "text": "Is that the ship from the first one?"}, {"name": "Sam", "text": "Wait for it", "mine": true}]
+    }
+  }
+}

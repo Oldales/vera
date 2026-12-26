@@ -12,12 +12,29 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   use. What playing changes goes up at the pause, the stop or the close, and at most every half hour in between (three
   hours on an only device). In a simulated day with a film, a phone alone went from 196 requests to 3, and one of two
   devices from 197 to 12. A device added to an account may take up to a day, or until Vera is next opened, to be noticed
-  by the first one; opening Vera on it brings everything over at once. An API key someone stops sharing leaves the other's
-  open app within 15 minutes (30 while playing; 3 before), and at once when Vera is opened again after 5. The big values (For you, watch stats, places) are
-  compressed before they are sent and stored that way, about half the size
+  by the first one; opening Vera on it brings everything over at once. The sync answer also says whether a setup is shared with you or by you, so
+  an app with neither no longer asks about sharing. The big values (For you, watch stats, places) are compressed before they
+  are sent and stored that way, about half the size
   (`vera/sync/pace.js`, `vera/sync/pack.js`, `SyncPaceSpec.lean`). Two devices that change the same Home or the same Library
   categories now keep both changes. Older apps keep working. A sync server you run yourself
   needs `npm run deploy` for all of it; with an older one the app still asks less often and sends values as before.
+- **Newer video player on iPhone and iPad:** Upgraded the built-in iOS player (`streamyfin/MPVKit` `1.1.1-av1`) to
+  mpv 0.42.0 and FFmpeg 9.1 (LGPL-3.0-or-later), reusing connections across HLS segments, falling back to stereo on
+  audio routes whose channel layout mpv cannot use, and verifying HTTPS stream certificates against Mozilla's CA root
+  bundle (`ios/Dxbi/Resources/cacert.pem`). Self-signed or incomplete-chain HTTPS servers will no longer play; plain
+  `http://` LAN servers (including a local Stremio streaming server on port 11470) are unaffected
+  (`ios/Packages/MPVKit/Package.swift`, `ios/Dxbi/Player/MPV.swift`, `ios/Tests/Unit/MPVTests.swift`).
+- **Filtered streams stay hidden (Windows, TV web):** Picking a filter in the grouped stream list now hides rows that don't
+  match instead of letting clean-row styling keep them visible (`dxbi.theme.css`, upstream `dx.bi` `#135`).
+- **Android player & image loader updates (Android phone and tablet, TV):** Updated Media3 to `1.9.5` (fixing audio
+  timestamp drift across consecutive offloaded transitions while staying on `1.9.x` for Jellyfin's FFmpeg decoder) and
+  Coil to `3.1.0` (faster `AsyncImage` with fewer allocations, keeping `compose-bom` `2024.12.01` aligned;
+  `tv/app/build.gradle.kts`).
+- **Share your setup v2 security overhaul (all platforms & sync Worker):** Replaced plaintext setup sharing with Vaudenay commit-then-reveal end-to-end encrypted (ECDH P-256 + HKDF-SHA256 + AES-GCM) per-link envelopes, client-only 8-character codes (weekly-salted PBKDF2 lookup IDs), 6-digit security code verification (SAS) and explicit owner approval before any setup leaves the device, immutable link scope (`allowHome`/`allowSettings`), monotonic updates (`keep` can only be turned off), member-initiated **Disconnect**, monotonic update revision replay protection, hostname previews, SHA-256 borrowed-addon tracking, strict HTTPS/public-host/manifest addon and settings validation, automatic TV/Desktop share sync, account-switch cleanup, D1 envelope quota triggers and cron TTLs, and full removal of API-key sharing (API keys stay private via **Encrypted API-key sync**). **Migration note:** upgrading the sync server (`0005_share_v2.sql`) stops legacy v1 shares so old borrowed addons are cleaned up on next sync (and purged within 14 days); re-share with a new encrypted v2 code. Proved in `vera/proofs/ShareSetupSpec.lean`.
+- **Development (nothing changes in the apps):** Pictures of every screen of the Android phone app, on made-up films, are
+  taken again at every change to `main` and kept on the [`screens` branch](https://github.com/Oldales/vera/tree/screens),
+  so there is always a current reference for design work (`.github/workflows/android-screens.yml`,
+  `tools/android-screens.py`, `tv/app/src/lab`).
 - **Vera's own look (iPhone and iPad):** The app now has Vera's colours, type, buttons, cards and sheets, as on the Android
   phone. The tabs are Home, Search, Library and Profile, with your picture on it; Discover is now **Browse** in Search. For
   development, each part of the app has its own files (`ios/Dxbi/UI/Base`, `ios/README.md`).
@@ -43,8 +60,20 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   apply to the dialogue. Signs that move (a scrolling chart, credits, a ticker) move with the picture, and words the
   file hides no longer show. They stay on their place in the picture when paused, and also show right after a jump into
   a scene full of them (`VeraSubtitleLayer.kt`, `VeraFrameClock.kt`, `SubtitleSignSpec.lean`, `SubtitleReadSpec.lean`).
-- **Easier to read over a bright picture (Android phone and tablet, TV):** The outline around subtitles is a little
-  thicker, and grows with the text. Its colour is still yours to choose (`VeraSubtitleEdge.kt`).
+- **Signs exactly as they were made (Android phone and tablet, TV):** Signs are now drawn by libass, as in mpv and VLC, so
+  they come in the file's own fonts, tilted, faded, blurred and cut as their maker meant, and the shapes some fan releases
+  draw over the Japanese text show too. Each is drawn for its frame of the video, a frame ahead. Official subtitles
+  often put an outline far too thick around small signs: that is now a thin, soft edge (`VeraSignStage.kt`, `VeraMkv.kt`,
+  `SubtitleStageSpec.lean`). With Fill or zoom, signs stay on their place in the picture. Android 7, and a device that
+  can't start libass, draw signs as described above, with the thinner edge.
+- **A new look for what people say (Android phone and tablet, TV):** Subtitles are in Inter, with a hairline edge and a soft
+  shade in place of the thick outline, both in step with the text's size. The colours, the size and Bold are still yours to
+  choose, and no outline is still none (`VeraSubtitleEdge.kt`).
+- **Subtitles come back when you turn them on again (Android phone and tablet, TV):** Turned off and on, or changed to another
+  language in the same video file, subtitles could stay away for up to a minute and a half. They now show at once, also the
+  line being said, and the video doesn't stop for it (`VeraOwnText.kt`, `VeraTextTracks.kt`, `SubtitleKeptSpec.lean`).
+- **Subtitles keep the language you picked (Android phone and tablet, TV):** Turned off and on, they come back in the same
+  language, also in the next video, and no longer in your first one (`PlayerTrackController.kt`, `SubtitleAutoSpec.lean`).
 - **Two people talking, with long lines (Android phone and tablet, TV):** When the lower line had wrapped and ended first,
   the one above it dropped down. It now stays where it is (`VeraSubtitleStack.kt`).
 

@@ -97,6 +97,25 @@ the largest text and a clip. So keep a pull request a draft while working on it.
   own folder and `Stremio+….swift` ([ios/README.md](ios/README.md)).
 - The simulator can't prove video, picture-in-picture, background downloads or real scrolling: those need an iPhone.
 
+### Every Android screen, as pictures
+
+The pictures on the [`screens` branch](https://github.com/Oldales/vera/tree/screens) are the design reference for what
+the phone app looks like now ([DESIGN.md](DESIGN.md)). `.github/workflows/android-screens.yml` takes them again at every
+change to `main`; a pull request gets the same of its own code (the run's `android-screens` file), and can't be merged
+when a screen no longer opens. That takes about 20 minutes; the check passes at once when the app didn't change.
+
+- `python tools/android-screens.py --fetch` gets the newest into `design/android-screens/` (not in Git). It exits 1 and
+  says so when they are older than the app on `main`, or when some are missing.
+- The app in them is the `lab` build: the real screens on a made-up account (`tv/app/src/lab`, over `ios/Tests/Fixtures`).
+  Settings and Moods come from the plugin itself (`tools/android-lab-data.mjs`), so a new setting shows up by itself.
+- **A new screen, sheet or state gets its step** in `tv/app/src/androidTestMobile/…/lab/ScreenTests.kt`, and what it
+  asks for goes in `tv/app/src/lab/assets/android.json`: the run lists what the app asked for in vain.
+  `vera/test/platform/android-screens.test.mjs` fails for a page of `PhoneApp.kt` without one.
+- A step looks for words on the screen: when you rename a button, rename it there. `--serial <emulator> home film` runs
+  only those, and `--explore "tap:Search; words; shot:a"` tries steps without writing them. Look at the pictures: a green run only
+  says the words are there.
+- Nothing real goes in the made-up account: ids are `tt999999xx`, pictures are drawn. The repo is public.
+
 ### Checking the phone app on an emulator
 
 Always check a phone change in the running app: some crashes only show up there. Keep it to few runs:
@@ -114,7 +133,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `SyncPaceSpec`, `SyncQuotaSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -152,8 +171,20 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   become one (`VeraSubtitleSigns.layers`). Signs near each other can overlap. A moving sign goes by the frame on screen
   (`VeraFrameClock.kt`), not the player's position, which is a few frames off when paused.
 - **Many subtitle lines at once:** Media3's renderer reads one line each time it draws, too few after a jump into a scene
-  with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most (`SubtitleReadSpec.lean`).
-- **The dialogue's outline** is a part of the text's size (`VeraSubtitleEdge.kt`); Media3's own is 2dp whatever the size.
+  with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most while it plays (`SubtitleReadSpec.lean`).
+- **Tracks that don't play aren't loaded** (`setLoadOnlySelectedTracks` in `VeraPlayback.kt`), so Media3 has nothing of a
+  subtitle track that was off for the part that is loaded. `VeraOwnText.kt` therefore gives the player the lines of a
+  video's own tracks itself, from `VeraTextTracks.kt`, which keeps those of every track as the file loads
+  (`SubtitleKeptSpec.lean`). Only when some are missing (too many for its memory, TV captions) does the video load again; the emulator's own H.264
+  decoder can hang on that right at a start: use the software one.
+- **Signs are drawn by libass** (`VeraSignStage.kt`, `SubtitleStageSpec.lean`), on a thread of its own. A sign's line travels
+  behind the words of its cue (`VeraSignLines.kt`), `DelayedText.kt` takes it off, `VeraMkv.kt` hands over the file's
+  fonts. `VeraFrameClock` tells of each frame about 50 ms early and `VeraFramePace.kt` guesses the next one; a drawing
+  made for a guess only stays when the frame that comes has the same lines. `VeraSubtitleLayer.kt` still works out where signs
+  are, to keep dialogue off them, and draws them itself where libass isn't used (Android 7, or no room left for its font settings). Dialogue never goes to libass: it keeps the
+  viewer's look. The emulator is too slow to judge a sign's timing by; the ARM build there also can't see the font settings.
+- **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own
+  is a hard 2dp whatever the size.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play and the player, and `rememberCasting()` or `Cast.ready` while a screen is drawn.

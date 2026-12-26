@@ -617,7 +617,7 @@
     },
 
     // What the service said of itself in its last answer (vera.syncService, for the address in use only): api 3 takes the
-    // session in the body and packed values, and brings what is shared with this account in its answer; log: whether it
+    // session in the body and packed values, and says in its answer whether anything is shared with this account; log: whether it
     // keeps problem logs. {}: an older service, or one not heard yet.
     SERVICE: "vera.syncService",
     _serviceRaw: null,
@@ -646,9 +646,6 @@
     playing() { return this.player.on && Math.abs(Date.now() - this.player.at) < 120000; },
     others() {
       const id = (this.auth() || {}).id || "";
-      // (not said by a service that does say it: something was shared or taken here since, or it couldn't be read)
-      const told = typeof veraShare !== "undefined" && typeof veraShare.told === "function" ? veraShare.told(id) : "0";
-      const shared = told === "1" || (told === null && this.service().api >= 3);
       let at = Number(this.local(this.OTHERS + id)) || 0;
       if (!at) {
         // (a device from before this rule: the copies the account's other devices keep here say when they were made)
@@ -656,7 +653,7 @@
         for (const [k, e] of Object.entries(store.data)) if (SYNC_PER_DEVICE.test(k) && e && e.v && !k.endsWith(mine)) at = Math.max(at, Number(e.t) || 0);
       }
       const now = this.serverNow(Number(this.local("vera.syncSince:" + id)) || 0);
-      return syncPace.others(at ? Math.max(0, ((Number.isFinite(now) ? now : Date.now()) - at) / 1000) : null, shared);
+      return syncPace.others(at ? Math.max(0, ((Number.isFinite(now) ? now : Date.now()) - at) / 1000) : null);
     },
     // Entries another device changed. A first exchange brings the account as it is, this device's own from before a
     // sign-out too: that counts as another device for three days, and whatever one changes after that goes on from there.
@@ -887,6 +884,11 @@
         this.local(this.PURGE + previous, null);
         this.local(this.STASH + previous, null);
         this.local("vera.syncRecovery:" + previous, null);
+        this.local("vera.shareOptions:" + previous, null);
+        this.local("vera.shareSent:" + previous, null);
+        this.local("vera.sharePending:" + previous, null);
+        this.local("vera.shareClaim:" + previous, null);
+        this.local("vera.shareKeys:" + previous, null);
         this.local(this.LEFT_OUT + previous, null);
         this.local(this.OTHERS + previous, null);
         this.local(this.SYNCED_AT + previous, null);
@@ -1131,6 +1133,11 @@
         this.local(this.LAST_ENDPOINT_KEY + previous, null);
         this.local(this.BEFORE_OFF_KEY + previous, null);
         this.local("vera.syncRecovery:" + previous, null);
+        this.local("vera.shareOptions:" + previous, null);
+        this.local("vera.shareSent:" + previous, null);
+        this.local("vera.sharePending:" + previous, null);
+        this.local("vera.shareClaim:" + previous, null);
+        this.local("vera.shareKeys:" + previous, null);
       }
       this.local("dxbi.syncAccount", null);
       this.noteGuest(); // (REV 194: what's made signed out from now on is a guest's)
@@ -1305,9 +1312,8 @@
           encoded = await Promise.all(encoded.map(async (e) => (SYNC_PACK_KEYS.test(e.k) ? { ...e, v: await syncPack.pack(e.v) } : e)));
           if (!stillHere()) { requeue(); return; }
         }
-        // pack: this app can unpack. share: what is shared with this account comes with the answer (veraShare.heard)
-        // (not while a pull is on its way: which of the two the service reads last can't be told)
-        const shares = typeof veraShare !== "undefined" && typeof veraShare.heard === "function" && !veraShare.keyPull, shareTurn = shares ? veraShare.turn : 0;
+        // pack: this app can unpack. share: the answer says whether anything is shared with this account (veraShare.heard)
+        const shares = typeof veraShare !== "undefined" && typeof veraShare.heard === "function", shareTurn = shares ? veraShare.turn : 0;
         const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2, partial: true, ...(canPack ? { pack: 1 } : {}), ...(shares ? { share: 1 } : {}) });
         let r;
         try {
@@ -1406,8 +1412,7 @@
         this.lastOkAccount = auth.id;
         this.local(this.SYNCED_AT + auth.id, String(this.lastOk));
         this.heardOthers(received, first, Number(answer.now) || this.lastOk, auth.id);
-        if (shares && answer.share) veraShare.heard(answer.share, shareTurn);
-        else if (shares && this.service().api >= 3) veraShare.unheard(); // (the service couldn't read it: asked on its own)
+        if (shares) veraShare.heard(answer.share, shareTurn);
         if (!this.noRoom.size || Date.now() >= this.noRoomUntil) this.batchMax = 200;
         // (an exchange that only asked for the time says nothing about what was refused before it)
         if (this.askClock !== "asked") this.failures = 0;
@@ -1690,9 +1695,10 @@
     },
 
     pullSharedKeys() {
-      if (this.on() && this.service().api >= 3) return; // (they come with the sync's own answer, or as unheard asks)
       if (typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ === "mobile" && !/dxbi-ios/i.test(navigator.userAgent)) return;
-      if (sharedSettings.loaded && this.auth() && typeof veraShare !== "undefined") veraShare.syncKeys();
+      if (sharedSettings.loaded && this.auth() && typeof veraShare !== "undefined" && typeof veraShare.syncBackground === "function") {
+        veraShare.syncBackground();
+      }
     },
 
     start() {

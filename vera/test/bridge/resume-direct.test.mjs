@@ -23,7 +23,10 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 const request = { link: "#/player/saved", type: "series", id: "tt1", videoId: "tt1:2:3", nextToken: 42, viewer: "B" };
 
 // vera/sync/share.js as the plugin runs it: with the credential manifest, the account session and the Worker transport
-const runShare = (src, ctx) => vm.runInNewContext(`${src}\nveraShare`, withAccountGlobals(ctx));
+const runShare = (src, ctx) => vm.runInNewContext(`${src}\nveraShare`, withAccountGlobals({
+  crypto: globalThis.crypto, TextEncoder, TextDecoder, Uint8Array, URL, atob, btoa,
+  ...ctx,
+}));
 
 function between(source, start, end) {
   const from = source.indexOf(start);
@@ -864,8 +867,8 @@ test("Share your setup never shares veraAiStreamCheck, and copySettings ignores 
     env.collection = async () => [{ transportUrl: "https://a.test/manifest.json", manifest: { id: "a" }, flags: {} }];
     env.setOptions({ settings: true, home: false, keep: true });
     const built = await env.build(env.session(), true);
-    assert.equal("veraAiStreamCheck" in built.settings, false, `veraAiStreamCheck ${on} is never offered`);
-    assert.equal(built.settings.forYou, true, "other settings still offered");
+    assert.equal("veraAiStreamCheck" in built.payload.settings, false, `veraAiStreamCheck ${on} is never offered`);
+    assert.equal(built.payload.settings.forYou, true, "other settings still offered");
   }
 
   // A member applying an older share that still carries the opt-in leaves their own choice alone.
@@ -891,94 +894,65 @@ test("Share your setup never shares veraAiStreamCheck, and copySettings ignores 
   assert.equal(saved, null, "an offer of only veraAiStreamCheck changes nothing");
 });
 
-test("Share your setup retries only the Worker's setup refusal, without its newest settings, and doesn't resend it", async () => {
+test("Share your setup v2 builds E2EE payloads excluding personal AI-billing and credential settings, and deduplicates pushes", async () => {
   const shareSrc = readFileSync(new URL("../../sync/share.js", import.meta.url), "utf8");
-  const offered = [];
+  const pushed = [];
   const storage = new Map();
-  let refuse = (s) => s && "veraUpNextCard" in s ? "That setup can't be shared." : "";
-  const settings = { forYou: true, veraUpNextCard: true, veraSkipCredits: true, veraAiStreamCheck: true };
-  let now = Date.now();
+  const settings = {
+    forYou: true,
+    veraUpNextCard: true,
+    veraSkipCredits: true,
+    veraAiStreamCheck: true,
+    veraAiModel: "openai/o1-pro",
+    veraAiBillboard: true,
+    veraAiPosterCheck: true,
+    tmdbKey: "secret-tmdb",
+  };
   const make = (fetchImpl) => {
     const env = runShare(shareSrc, {
       SYNC_ENDPOINT: "https://sync.test/sync",
-      Date: { now: () => now },
+      Date,
       localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
       settings,
       sharedSettings: { generation: 1, loaded: true, keys: () => Object.keys(settings) },
       store: { get: () => false },
       homeLayout: { data: () => ({ order: [], hidden: [], names: {} }) },
       viewers: { current: () => ({ id: "main", name: "Alex" }) },
-      cloudSync: {
-        auth: () => ({ id: "u1", self: "u1", key: "k1" }), claim() {}, droppedSettingFields: () => [],
-        newSettingTiers: [["veraAiStreamCheck"], ["veraSkipCredits"], ["veraUpNextCard"], ["tvdbKey"]],
-      },
+      cloudSync: { auth: () => ({ id: "u1", self: "u1", key: "k1" }), claim() {}, droppedSettingFields: () => [] },
+      crypto: globalThis.crypto,
+      TextEncoder, TextDecoder, Uint8Array, URL, atob, btoa,
       AbortSignal,
       fetch: fetchImpl,
     });
     env.requireManage = () => {};
     env.withAddonLock = async (_s, _p, fn) => fn({ added: [] });
     env.checkAddonLock = () => {};
-    env.collection = async () => [{ transportUrl: "https://a.test/manifest.json", manifest: { id: "a" }, flags: {} }];
+    env.collection = async () => [{ transportUrl: "https://a.example.com/manifest.json", manifest: { id: "a", name: "A", types: ["movie"] }, flags: {} }];
     env.setOptions({ settings: true, home: false, keep: true });
     return env;
   };
-  const worker = async (_url, init) => {
+  const env = make(async (_url, init) => {
     const body = JSON.parse(init.body);
-    if (body.op === "offer") {
-      offered.push(body.offer.settings);
-      const error = refuse(body.offer.settings);
-      if (error) return { ok: false, status: 400, json: async () => ({ error }) };
-      return { ok: true, status: 200, json: async () => ({ rev: 1, shareKeys: false }) };
-    }
-    return { ok: true, status: 200, json: async () => ({ shareKeys: false, links: [] }) };
-  };
-  const env = make(worker);
-  await env.publish(false, env.session());
-  assert.equal(offered.length, 3, "full, then without veraSkipCredits, then without veraUpNextCard");
-  assert.equal("veraAiStreamCheck" in offered[0], false, "never offered");
-  assert.equal(offered[0].veraUpNextCard, true);
-  assert.equal("veraSkipCredits" in offered[1], false);
-  assert.equal(offered[1].veraUpNextCard, true);
-  assert.deepEqual(plain(offered[2]), { forYou: true }, "other settings still shared");
+    if (body.op === "push") pushed.push(body);
+    return { ok: true, status: 200, json: async () => ({ ok: true, rev: body.rev }) };
+  });
+  const built = await env.build(env.session(), false);
+  assert.deepEqual(plain(built.payload.settings), { forYou: true, veraUpNextCard: true, veraSkipCredits: true }, "only safe settings included");
+  assert.equal("veraAiStreamCheck" in built.payload.settings, false);
+  assert.equal("veraAiModel" in built.payload.settings, false);
+  assert.equal("tmdbKey" in built.payload.settings, false);
 
-  // The same setup isn't sent again (no 400 storm), on this run or the next.
-  await env.publish(false, env.session());
-  assert.equal((await make(worker).publish(false, env.session())).same, true);
-  assert.equal(offered.length, 3);
-
-  // A changed setting is sent once, already without what the older Worker refuses.
+  // Encrypted push deduplicates identical payloads per link and respects immutable allowHome / allowSettings
+  const linkKey = Buffer.alloc(32, 7).toString("base64url");
+  env._saveLinkKey("out", "m1", 100, { key: linkKey, allowHome: false, allowSettings: true, keep: true });
+  await env.pushUpdates([{ id: "m1", since: 100, rev: 1, keep: true, allowHome: false, allowSettings: true }], env.session());
+  assert.equal(pushed.length, 1);
+  assert.equal(JSON.stringify(pushed[0]).includes("veraUpNextCard"), false, "pushed payload is ciphertext only");
+  await env.pushUpdates([{ id: "m1", since: 100, rev: 2, keep: true, allowHome: false, allowSettings: true }], env.session());
+  assert.equal(pushed.length, 1, "unchanged setup is not re-pushed");
   settings.forYou = false;
-  await env.publish(false, env.session());
-  assert.equal(offered.length, 4);
-  assert.deepEqual(plain(offered[3]), { forYou: false });
-
-  // A day later (the Worker may be newer), the full setup is tried again.
-  refuse = () => "";
-  now += 86400000 + 1000;
-  const later = make(worker);
-  await later.publish(false, later.session());
-  assert.equal(offered.length, 5);
-  assert.deepEqual(plain(offered[4]), { forYou: false, veraUpNextCard: true, veraSkipCredits: true });
-  await later.publish(false, later.session());
-  assert.equal(offered.length, 5, "the full setup is now sent and saved");
-
-  // Any other 400 (or a network error) isn't retried without settings.
-  const other = [];
-  storage.clear();
-  const keys = make(async (_url, init) => {
-    const body = JSON.parse(init.body);
-    if (body.op === "offer") { other.push(body.offer.settings); return { ok: false, status: 400, json: async () => ({ error: "Those API keys can't be shared." }) }; }
-    return { ok: true, status: 200, json: async () => ({ shareKeys: false, links: [] }) };
-  });
-  await assert.rejects(() => keys.publish(false, keys.session()), /API keys/);
-  assert.equal(other.length, 1, "a different 400 isn't a setting refusal");
-  const net = make(async (_url, init) => {
-    if (JSON.parse(init.body).op === "offer") { other.push(null); throw new Error("network down"); }
-    return { ok: true, status: 200, json: async () => ({ shareKeys: false, links: [] }) };
-  });
-  await assert.rejects(() => net.publish(false, net.session()), /network down/);
-  assert.equal(other.length, 2, "network error did not strip settings and retry");
-  assert.equal(storage.get("vera.shareSent:u1"), undefined, "nothing saved as sent");
+  await env.pushUpdates([{ id: "m1", since: 100, rev: 2, keep: true, allowHome: false, allowSettings: true }], env.session());
+  assert.equal(pushed.length, 2, "changed setup pushes rev 3");
 });
 
 test("veraLinkHidden with no title page loaded keeps junk words of the title's own name, and still rejects other episodes and ranges", async () => {
@@ -1969,56 +1943,24 @@ test("the title page's direct resume uses Home's 90% rule, and the page's fallba
   assert.match(kt("PhoneApp.kt"), /stremio\.veraResumeFailed\.collect \{\s+stremio\.veraResumeFallbackTaken\(it\)/);
 });
 
-test("Share your setup strips setting tiers only for an unknown setting, or an older Worker's refusal with no reason (L11)", async () => {
+test("Share your setup v2 filters unknown, personal AI-billing, and credential settings client-side without plaintext offer retries (L11)", async () => {
   const shareSrc = readFileSync(new URL("../../sync/share.js", import.meta.url), "utf8");
-  const settings = { forYou: true, veraUpNextCard: true, veraSkipCredits: true };
-  const run = async (reason) => {
-    const offered = [];
-    const storage = new Map();
-    const env = runShare(shareSrc, {
-      SYNC_ENDPOINT: "https://sync.test/sync",
-      Date,
-      localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
-      settings,
-      sharedSettings: { generation: 1, loaded: true, keys: () => Object.keys(settings) },
-      store: { get: () => false },
-      homeLayout: { data: () => ({ order: [], hidden: [], names: {} }) },
-      viewers: { current: () => ({ id: "main", name: "Alex" }) },
-      cloudSync: {
-        auth: () => ({ id: "u1", self: "u1", key: "k1" }), claim() {}, droppedSettingFields: () => [],
-        newSettingTiers: [["veraAiStreamCheck"], ["veraSkipCredits"], ["veraUpNextCard"], ["tvdbKey"]],
-      },
-      AbortSignal,
-      fetch: async (_url, init) => {
-        const body = JSON.parse(init.body);
-        if (body.op === "offer") {
-          offered.push(body.offer.settings);
-          if ("veraUpNextCard" in body.offer.settings) {
-            return { ok: false, status: 400, json: async () => ({ error: "That setup can't be shared.", ...(reason ? { reason } : {}) }) };
-          }
-          return { ok: true, status: 200, json: async () => ({ rev: 1, shareKeys: false }) };
-        }
-        return { ok: true, status: 200, json: async () => ({ shareKeys: false, links: [] }) };
-      },
-    });
-    env.requireManage = () => {};
-    env.withAddonLock = async (_s, _p, fn) => fn({ added: [] });
-    env.checkAddonLock = () => {};
-    env.collection = async () => [{ transportUrl: "https://a.test/manifest.json", manifest: { id: "a" }, flags: {} }];
-    env.setOptions({ settings: true, home: false, keep: true });
-    let error = null;
-    try { await env.publish(false, env.session()); } catch (e) { error = e; }
-    return { offered, error };
-  };
-  for (const reason of ["", "unknown-setting"]) {
-    const { offered, error } = await run(reason);
-    assert.equal(error, null, `${reason || "an older Worker"}: recovered`);
-    assert.equal(offered.length, 3, `${reason || "an older Worker"}: newest tiers left out one by one`);
-    assert.deepEqual(plain(offered[2]), { forYou: true });
-  }
-  const { offered, error } = await run("invalid-offer");
-  assert.equal(error && error.reason, "invalid-offer", "a refusal that isn't about a setting is the answer");
-  assert.equal(offered.length, 1, "no retries without settings for it");
+  const settings = { forYou: true, veraUpNextCard: true, veraSkipCredits: true, veraAiStreamCheck: true, veraAiModel: "openai/o1", tmdbKey: "secret", unknownExtra: "nope" };
+  const env = runShare(shareSrc, {
+    SYNC_ENDPOINT: "https://sync.test/sync",
+    Date,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    settings,
+    sharedSettings: { generation: 1, loaded: true, keys: () => ["forYou", "veraUpNextCard", "veraSkipCredits", "veraAiStreamCheck", "veraAiModel", "tmdbKey"] },
+    store: { get: () => false },
+    homeLayout: { data: () => ({ order: [], hidden: [], names: {} }) },
+    viewers: { current: () => ({ id: "main", name: "Alex" }) },
+    cloudSync: { auth: () => ({ id: "u1", self: "u1", key: "k1" }), claim() {}, droppedSettingFields: () => [] },
+    AbortSignal,
+  });
+  const cleaned = env.sanitizeSettings(settings);
+  assert.deepEqual(plain(cleaned), { forYou: true, veraUpNextCard: true, veraSkipCredits: true });
+  assert.equal("publish" in env, false, "Share v2 never sends plaintext offers");
 });
 
 // ---- Track A review round 3: M3, L10 ----

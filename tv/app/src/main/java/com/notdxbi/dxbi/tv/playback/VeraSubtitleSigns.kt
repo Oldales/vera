@@ -136,6 +136,78 @@ class VeraSubtitleSigns private constructor(
         return line.substring(0, at) + (if (spot == null) "" else write(look.copy(wraps = wraps(words)), spot, own.align)) + shown + lineEnd
     }
 
+    /**
+     * [line] (one of a video file, untouched) the way libass takes it, when it's one for libass: a sign, or a shape the file
+     * draws. Null for what people say, which is drawn in the viewer's own look.
+     */
+    fun drawn(line: String): ByteArray? {
+        val at = words(line) ?: return null
+        // (its times come from the video file, and libass gets them apart)
+        val rest = line.indexOf(',', line.indexOf(',') + 1) + 1
+        val style = field(line, events.style)
+        val words = line.substring(at).trimEnd('\n', '\r')
+        return if (isDrawn(words)) (line.substring(rest, at) + tidy(style, words)).toByteArray() else null
+    }
+
+    /** How long a line of a video file shows, in ms */
+    fun length(line: String): Long = (time(field(line, events.end)) ?: 0) - (time(field(line, events.start)) ?: 0)
+
+    /** A whole [file] with only the lines for libass ([drawn]); null when it has none */
+    fun drawnOnly(file: String): ByteArray? {
+        var any = false
+        val out = StringBuilder(file.length / 2)
+        for (line in file.lineSequence()) {
+            if (line.startsWith(DIALOGUE, ignoreCase = true)) {
+                val at = words(line) ?: continue
+                val words = line.substring(at).trimEnd('\r')
+                if (!isDrawn(words)) continue
+                any = true
+                out.append(line, 0, at).append(tidy(field(line, events.style), words))
+            } else out.append(line)
+            out.append('\n')
+        }
+        return if (any) out.toString().toByteArray() else null
+    }
+
+    // (words beside a shape, without a spot, are something people say: [mark] leaves those to the viewer's look)
+    private fun isDrawn(words: String) = playRes != null && (spot(words, 0, 0) != null ||
+        SHAPE.containsMatchIn(words) && visible(VeraSubtitleClean.stripAssDrawings(words)).isEmpty())
+
+    /** Where the words of a line start; null when it isn't one */
+    private fun words(line: String): Int? {
+        if (!line.startsWith(DIALOGUE, ignoreCase = true) || events.text < 0 || events.text != events.count - 1) return null
+        var at = DIALOGUE.length
+        repeat(events.text) { at = line.indexOf(',', at).also { if (it < 0) return null } + 1 }
+        return at
+    }
+
+    private fun field(line: String, column: Int): String {
+        if (column < 0) return ""
+        var at = DIALOGUE.length
+        repeat(column) { at = line.indexOf(',', at).also { if (it < 0) return "" } + 1 }
+        return line.substring(at, line.indexOf(',', at).let { if (it < 0) line.length else it })
+    }
+
+    /**
+     * [words] with a plain outline no thicker than [MOST] of the text, and a little soft (`tidy` in
+     * `vera/proofs/SubtitleStageSpec.lean`). Official subtitles leave their style's outline on text half that size, and the
+     * words sit in white blobs. A file that softens its edges itself (`\blur`, `\be`) knows what it's doing, and stays.
+     */
+    private fun tidy(style: String, words: String): String {
+        if (OVERRIDES.findAll(words).any { SHAPE.containsMatchIn(it.value) || SOFT.containsMatchIn(it.value) }) return words
+        val look = lookOf(styles[key(style)] ?: styles[key("Default")] ?: Style(), words, true)?.first ?: return words
+        if (look.box || look.border <= MOST * look.size) return words
+        val high = look.size * (playRes?.second ?: return words)
+        val most = MOST * high
+        fun tag(width: Float) = "\\bord" + decimal(width)
+        val soft = "\\blur" + decimal(SOFTEN * high)
+        return "{${tag(most)}$soft}" + OVERRIDES.replace(words) { tags ->
+            val thin = BORDER.replace(tags.value) { m -> tag(minOf(most, number(m.groupValues[1]) ?: most)) }
+            // (`\r` goes back to the style's)
+            RESET.replace(thin) { it.value + tag(most) + soft }
+        }
+    }
+
     /** What the last `\q` says; one that says nothing means the file's own */
     private fun wraps(words: String): Boolean =
         OVERRIDES.findAll(words).flatMap { WRAPS.findAll(it.value) }.lastOrNull()?.let { m ->
@@ -279,7 +351,14 @@ class VeraSubtitleSigns private constructor(
         private const val COLOR_BITS = 0x00FFFFFFL
         private const val ALPHA_BITS = 0xFF000000L
         private const val SEEN = 2
+        /** The thickest a plain outline gets, and how far it fades, as parts of the text's height */
+        internal const val MOST = .1f
+        private const val SOFTEN = .03f
 
+        private val SHAPE = Regex("""\\p[1-9]""")
+        private val SOFT = Regex("""\\(?:blur|be)\s*\d*\.?\d*[1-9]""")
+        private val BORDER = Regex("""\\bord\s*([\d.]*)""")
+        private val RESET = Regex("""\\r[^\\}]*""")
         private val PLACED = Regex("""\\(pos|move)\s*\(([^()}\\]*)""")
         private val WRAPS = Regex("""\\q\s*([0-3]?)(?=\s*[\\}])""")
         private val CHANGES = Regex("""\\t\s*\(((?:[^()]|\([^()]*\))*)\)?""")
@@ -304,6 +383,8 @@ class VeraSubtitleSigns private constructor(
             return ((long(h) ?: return null) * 3600 + (long(m) ?: return null) * 60 + (long(sec) ?: return null)) * 1000 +
                 (long(part) ?: return null) * 10
         }
+        // (never a comma, whatever the phone's language)
+        private fun decimal(n: Float) = String.format(java.util.Locale.ROOT, "%.2f", n)
         private fun key(style: String) = style.trim().trimStart('*').lowercase()
 
         /** ASS counts &HAABBGGRR, and its alpha the other way round: 00 is solid */

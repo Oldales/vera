@@ -445,18 +445,23 @@
         }
         return { ok: true, allowed: restrict.toggleAllowed(type, id) };
       },
-      // Vera (REV 123): Share your setup (vera/share.js; the screens are VeraShare.kt). Each answers { error, reason }
+      // Vera (REV 123 / Share v2): Share your setup (vera/sync/share.js; the screens are VeraShare.kt). Each answers { error, reason }
       // when it can't
       veraShareState() { return veraShare.state(); },
       veraShareOptions(next) { return veraShare.updateOptions(next); },
-      veraShareCode(expectedKeys) { return veraShare.makeCode(expectedKeys === true); },
-      veraShareCodeState(code) { return veraShare.ask("codeState", { code: String(code || "") }).catch((e) => veraShare.failed(e)); },
-      veraShareCancel(code) { return veraShare.ask("cancel", { code: String(code || "") }).catch((e) => veraShare.failed(e)); },
-      veraShareKeep(member, keep) { return veraShare.ask("keep", { member: String(member || ""), keep: !!keep }).catch((e) => veraShare.failed(e)); },
-      veraShareStop(member) { return veraShare.ask("stop", { member: String(member || "") }).catch((e) => veraShare.failed(e)); },
-      veraShareLeave(owner) { return veraShare.leave(String(owner || "")); },
+      veraShareCode() { return veraShare.makeCode(); },
+      veraShareCodeState(code) { return veraShare.codeState(code); },
+      veraShareApprove(code, memberPub) { return veraShare.approve(code, memberPub); },
+      veraShareDeny(code) { return veraShare.deny(code); },
+      veraShareCancel(code) { return veraShare.cancel(code); },
+      veraShareKeep(member, keep) { return keep ? Promise.resolve({ error: "To turn updates back on, share a new code so they can approve it.", reason: "keepEscalation" }) : veraShare.turnOffKeep(member); },
+      veraShareStop(member) { return veraShare.stop(member); },
+      veraShareLeave(owner) { return veraShare.disconnect(owner, true); },
       veraSharePeek(code) { return veraShare.peek(String(code || "")); },
-      veraShareTake(code) { return veraShare.take(String(code || "")); },
+      veraShareClaim(code) { return veraShare.claim(String(code || "")); },
+      veraShareClaimState(code) { return veraShare.claimState(String(code || "")); },
+      veraShareDisconnect(owner, removeAddons) { return veraShare.disconnect(owner, removeAddons !== false); },
+      veraShareIncomingKeepOff(owner) { return veraShare.turnOffIncomingKeep(owner); },
       veraShareStep(owner, step) { return veraShare.step(String(owner || ""), String(step || "")); },
       veraShareSync() { return veraShare.sync(); },
       // Settings and Addons on a kids profile: closed until the parental PIN is given (it then stays open,

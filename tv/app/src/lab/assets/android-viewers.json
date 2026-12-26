@@ -1,0 +1,64 @@
+{
+  "from": "android.json",
+  "dx": {
+    "phone.viewers": {
+      "list": [
+        {"id": "main", "name": "Sam", "kids": false, "colour": "#3f7a68"},
+        {"id": "two", "name": "Alexandria", "kids": false, "colour": "#7a4a3f"},
+        {"id": "three", "name": "Robin", "kids": true, "colour": "#41679a"}
+      ]
+    },
+    "phone.veraWho": {"show": true},
+    "phone.veraChooseViewer two": {"ok": false, "needPin": true},
+    "phone.veraProfiles": {
+      "show": true,
+      "mustChoose": true,
+      "instantHomeSafe": false,
+      "pinSet": true,
+      "list": [
+        {
+          "id": "main",
+          "name": "Sam",
+          "colour": "#3f7a68",
+          "icon": null,
+          "image": null,
+          "kids": 0,
+          "accent": "",
+          "pinToOpen": false,
+          "autoplay": true,
+          "admin": true,
+          "stremioPin": false,
+          "manageAddons": true
+        },
+        {
+          "id": "two",
+          "name": "Alexandria",
+          "colour": "#7a4a3f",
+          "icon": null,
+          "image": null,
+          "kids": 0,
+          "accent": "",
+          "pinToOpen": true,
+          "autoplay": true,
+          "admin": false,
+          "stremioPin": false,
+          "manageAddons": true
+        },
+        {
+          "id": "three",
+          "name": "Robin",
+          "colour": "#41679a",
+          "icon": null,
+          "image": null,
+          "kids": 10,
+          "accent": "",
+          "pinToOpen": false,
+          "autoplay": true,
+          "admin": false,
+          "stremioPin": false,
+          "manageAddons": true
+        }
+      ]
+    }
+  }
+}

@@ -21,12 +21,11 @@ def activeFor : Nat := 1800
 def knownFor : Nat := 30 * 86400
 def day : Nat := 86400
 
-/-- `ago`: how long ago another device's change was made. none: never heard. `shared`: a setup is shared with this
-    account or by it, so changes come from another account too. -/
-def others (ago : Option Nat) (shared : Bool) : Others :=
+/-- `ago`: how long ago another device's change was made. none: never heard. -/
+def others (ago : Option Nat) : Others :=
   match ago with
-  | some a => if a ≤ activeFor then .active else if a ≤ knownFor || shared then .known else .alone
-  | none => if shared then .known else .alone
+  | some a => if a ≤ activeFor then .active else if a ≤ knownFor then .known else .alone
+  | none => .alone
 
 /-- How long after the last exchange it asks again -/
 def every (o : Others) (m : Moment) (playing : Bool) : Nat :=
@@ -55,21 +54,14 @@ theorem closer_asks_sooner (m : Moment) (p : Bool) :
   cases m <;> cases p <;> decide
 
 /-- Once another device was heard, coming back to the app asks within five minutes for the 30 days after. -/
-theorem heard_then_quick (a since : Nat) (shared p : Bool) (h : a ≤ knownFor) (s : 300 ≤ since) :
-    due (others (some a) shared) .back p since = true := by
+theorem heard_then_quick (a since : Nat) (p : Bool) (h : a ≤ knownFor) (s : 300 ≤ since) :
+    due (others (some a)) .back p since = true := by
   unfold others
   by_cases h1 : a ≤ activeFor
   · simp only [h1, ite_true]
     cases p <;> exact decide_eq_true (Nat.le_trans (by decide) s)
-  · simp only [h1, ite_false, h, decide_true, Bool.true_or, ite_true]
+  · simp only [h1, ite_false, h, ite_true]
     cases p <;> exact decide_eq_true s
-
-/-- An account with a shared setup is never treated as alone (a stopped share's keys go at the next opening). -/
-theorem shared_not_alone (ago : Option Nat) : others ago true ≠ .alone := by
-  unfold others
-  cases ago with
-  | none => simp
-  | some a => by_cases h : a ≤ activeFor <;> simp [h]
 
 /-- Left open for a whole day, a device on its own asks once. -/
 theorem alone_once_a_day (p : Bool) (since : Nat) (h : since < day) : due .alone .open_ p since = false := by
@@ -258,54 +250,31 @@ theorem older_service_still_answers (believed readsBody valid : Bool) :
     (send believed readsBody valid).1 = service readsBody false valid ∧ (send believed readsBody valid).2 ≤ 2 := by
   cases believed <;> cases readsBody <;> cases valid <;> decide
 
-/-! ## What is shared with the account
+/-! ## Whether anything is shared with the account
 
-    The sync answer says whether the account has anything shared, with its keys; `/share` pulls say it too. -/
+    The sync answer says whether the account shares its setup or has one from someone. With neither, the app asks nothing
+    of /share. -/
 
 /-- `nothing`: the last answer said nothing is shared. `turn` moves on with everything asked of /share. -/
 structure Share where
   nothing : Bool
   turn : Nat
 
-/-- Whether something may be shared with this account (`others`): what the last sync answer said, and yes while nothing
-    was said. -/
-def mayBeShared (told : Option Bool) : Bool := told.getD true
-
-/-- `some false` is said only with no shared key left here (veraShare.heard). -/
-def saysNothing (said : Bool) (hasKey : Bool) : Option Bool := if said then some true else if hasKey then none else some false
-
-/-- A device with a shared key never falls back to asking once a day, whatever the last answer said or left out: a key
-    taken off goes at the pace of an account with others. -/
-theorem key_never_alone (said : Bool) (ago : Option Nat) :
-    others ago (mayBeShared (saysNothing said true)) ≠ .alone ∧ others ago (mayBeShared none) ≠ .alone := by
-  cases said <;> exact ⟨shared_not_alone ago, shared_not_alone ago⟩
-
 /-- Something is asked of /share. A change (not a look) forgets what was said. -/
 def Share.ask (s : Share) (change : Bool) : Share := ⟨s.nothing && !change, s.turn + 1⟩
 
-/-- A sync answer, asked for at `turn`. One from before something was asked of /share since says nothing. -/
-def Share.heard (s : Share) (turn : Nat) (nothing : Bool) : Share := if turn = s.turn then ⟨nothing, s.turn⟩ else s
+/-- A sync answer, asked for at `turn`. One from before something was asked of /share since says nothing. An answer that
+    leaves it out counts as "something is". -/
+def Share.heard (s : Share) (turn : Nat) (said : Option Bool) : Share :=
+  if turn = s.turn then ⟨said.getD false, s.turn⟩ else s
 
 /-- After a setup is shared or taken here, no sync answer already on its way stops Vera from asking about it. -/
-theorem change_asks_again (s : Share) (turn : Nat) (nothing : Bool) (h : turn ≤ s.turn) :
-    ((s.ask true).heard turn nothing).nothing = false := by
+theorem change_asks_again (s : Share) (turn : Nat) (said : Option Bool) (h : turn ≤ s.turn) :
+    ((s.ask true).heard turn said).nothing = false := by
   have : turn ≠ s.turn + 1 := by omega
   simp [Share.ask, Share.heard, this]
 
-/-- A request for the shared keys: sent, read by the service, and its answer saved here. -/
-structure Asked where
-  sent : Nat
-  read : Nat
-  saved : Nat
-  sent_read : sent ≤ read
-  read_saved : read ≤ saved
-
-/-- A sync asks for the keys only with no pull on its way, and its keys are saved only if no pull was sent since. So of a
-    sync and a pull the one saved last is the one read last: keys taken off never come back from an older answer. -/
-theorem saved_in_order (sync pull : Asked) (none_on_its_way : pull.saved ≤ sync.sent ∨ sync.sent ≤ pull.sent)
-    (none_since : ¬ (sync.sent ≤ pull.sent ∧ pull.sent ≤ sync.saved)) :
-    (pull.saved ≤ sync.saved ∧ pull.read ≤ sync.read) ∨ (sync.saved ≤ pull.saved ∧ sync.read ≤ pull.read) := by
-  have := sync.sent_read; have := sync.read_saved; have := pull.sent_read; have := pull.read_saved
-  omega
+/-- Vera asks about sharing unless an answer said that nothing is shared. -/
+theorem left_out_asks (s : Share) : (s.heard s.turn none).nothing = false := by simp [Share.heard]
 
 end SyncPace

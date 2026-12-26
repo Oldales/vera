@@ -1,0 +1,656 @@
+package com.notdxbi.dxbi.tv.lab
+
+import android.content.ComponentName
+import android.content.Intent
+import android.os.SystemClock
+import com.notdxbi.dxbi.tv.PlayerActivity
+import com.notdxbi.dxbi.tv.Updates
+import com.notdxbi.dxbi.tv.castlab.LabFrames
+import com.notdxbi.dxbi.tv.phone.ui.settings.SECTIONS
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
+import com.notdxbi.dxbi.tv.playback.VeraGestures
+import org.json.JSONObject
+import org.junit.Test
+
+/**
+ * Every screen of the phone app. Each step says what has to be on it, so an empty screen fails, and keeps a picture: what
+ * it looks like is for people to check. A new screen gets its step here (AGENTS.md), and what it asks for goes in
+ * src/lab/assets/android.json. Names that the iPhone's tests have too (ios/Tests/UI) are the same screen.
+ */
+class ScreenTests : ScreenCase() {
+
+    @Test
+    fun home() {
+        open()
+        waitFor("Continue Watching")
+        pages("home")
+    }
+
+    @Test
+    fun homeMenus() {
+        open()
+        waitFor("Continue Watching")
+        drag(0.3f)
+        tap("More for North Station")
+        waitFor("Remove")
+        shot("home-continue-menu")
+        back()
+        gone("Remove")
+        scrollTo("Row options, New")
+        tap("Row options, New")
+        waitFor("Hide")
+        shot("home-row-menu")
+        back()
+        gone("Hide")
+        hold("Glasshouse")
+        waitFor("My List")
+        shot("home-hold-menu")
+    }
+
+    @Test
+    fun homeSeries() {
+        open()
+        waitFor("Continue Watching")
+        tap("Series")
+        gone("Films")
+        shot("home-series")
+    }
+
+    @Test
+    fun editHome() {
+        open()
+        waitFor("Continue Watching")
+        scrollTo("Edit Home")
+        tap("Edit Home")
+        waitFor("Drag to reorder")
+        pages("edit-home")
+    }
+
+    @Test
+    fun film() {
+        openFilm()
+        pages("film")
+    }
+
+    @Test
+    fun filmMenus() {
+        openFilm()
+        tap("More")
+        waitFor("Hide from lists")
+        shot("film-more")
+        tap("Reviews")
+        waitFor("nightshift")
+        shot("reviews")
+        back()
+        waitFor("Two engineers")
+        scrollTo("All cast and info")
+        tap("All cast and info")
+        waitFor("Cast & Info")
+        shot("film-info")
+        back()
+        gone("Cast & Info")
+        scrollTo("Ada Moreau")
+        tap("Ada Moreau")
+        waitFor("Born")
+        shot("person")
+    }
+
+    @Test
+    fun studio() {
+        openFilm()
+        scrollTo("NIGHT FERRY PICTURES")
+        tap("NIGHT FERRY PICTURES")
+        waitFor("Red Line")
+        shot("studio")
+    }
+
+    @Test
+    fun streams() {
+        openFilm()
+        tap("Streams")
+        waitFor("Play the best stream")
+        shot("streams")
+        tap("Best match")
+        waitFor("Most seeds")
+        shot("streams-sort")
+        back()
+        tap("Any quality")
+        waitFor("4K")
+        shot("streams-quality")
+        back()
+        tap("More ways to play")
+        shot("streams-ways")
+    }
+
+    @Test
+    fun series() {
+        openSeries()
+        pages("series")
+    }
+
+    @Test
+    fun season() {
+        openSeries()
+        scrollTo("Season 2")
+        tap("Season 2")
+        waitFor("Signal Failure")
+        shot("season")
+        tap("Switch season")
+        waitFor("Season 3")
+        shot("season-picker")
+        back()
+        tap("Filter and sort episodes")
+        waitFor("Not watched")
+        shot("episode-filter")
+        back()
+        scrollTo("Episode actions for Signal Failure")
+        tap("Episode actions for Signal Failure")
+        waitFor("Mark as watched")
+        shot("episode-menu")
+    }
+
+    @Test
+    fun seasonExtras() {
+        openSeries()
+        scrollTo("Season 2")
+        tap("Season 2")
+        waitFor("Signal Failure")
+        tap("Cast, Extras & More")
+        waitFor("Trailers & Extras")
+        shot("season-extras")
+    }
+
+    @Test
+    fun search() {
+        openTab("Search", "Feel-good")
+        pages("search")
+    }
+
+    @Test
+    fun moodsAndGenres() {
+        openTab("Search", "Feel-good")
+        tap("Feel-good")
+        waitFor("Harbour Lights")
+        shot("mood")
+        back()
+        tap("All moods")
+        waitFor("Adrenaline")
+        pages("moods")
+    }
+
+    @Test
+    fun allGenres() {
+        openTab("Search", "Feel-good")
+        scrollTo("All genres")
+        tap("All genres")
+        waitFor("Fantasy")
+        shot("genres")
+    }
+
+    @Test
+    fun createMood() {
+        openTab("Search", "Create a mood")
+        tap("Create a mood")
+        waitFor("What mood are you in?")
+        shot("mood-create")
+    }
+
+    @Test
+    fun browse() {
+        openTab("Search", "Feel-good")
+        tap("Open in Browse")
+        waitFor("The Long Orbit")
+        shot("browse")
+        tap("Filter and sort")
+        waitFor("Minimum rating")
+        shot("browse-filter")
+        tap("Sort")
+        shot("browse-sort")
+    }
+
+    @Test
+    fun results() {
+        openTab("Search", "Feel-good")
+        tap("Films, series, people")
+        type("orbit")
+        waitFor("The Long Orbit")
+        shot("search-found")
+    }
+
+    @Test
+    fun resultsPerson() {
+        openTab("Search", "Feel-good")
+        tap("Films, series, people")
+        type("ada")
+        waitFor("Ada Moreau")
+        shot("search-person")
+    }
+
+    @Test
+    fun resultsNone() {
+        openTab("Search", "Feel-good")
+        tap("Films, series, people")
+        type("zzgh")
+        waitFor("zzgh")
+        SystemClock.sleep(3_000)
+        shot("search-none")
+    }
+
+    @Test
+    fun library() {
+        openTab("Library", "The Long Orbit")
+        shot("library")
+        tap("Filter and sort")
+        waitFor("Not started")
+        shot("library-filter")
+        back()
+        tap("Search your library")
+        type("pa")
+        waitFor("Paper Tigers")
+        shot("library-search")
+    }
+
+    @Test
+    fun librarySelect() {
+        openTab("Library", "The Long Orbit")
+        hold("The Long Orbit")
+        shot("library-hold")
+    }
+
+    @Test
+    fun profile() {
+        openTab("Profile, Sam", "Your stats")
+        pages("profile")
+        tap("Report a problem")
+        waitFor("What went wrong")
+        shot("report")
+    }
+
+    @Test
+    fun editProfile() {
+        openTab("Profile, Sam", "Edit profile")
+        tap("Edit profile")
+        waitFor("Kids profile")
+        shot("profile-edit")
+        tap("Change picture")
+        waitFor("Nora Vane")
+        shot("profile-picture")
+        tap("Illustrated")
+        gone("Nora Vane")
+        shot("profile-picture-drawn")
+    }
+
+    @Test
+    fun stats() {
+        openTab("Profile, Sam", "Your stats")
+        tap("Your stats")
+        waitFor("Last 30 days")
+        pages("stats")
+    }
+
+    @Test
+    fun downloads() {
+        openTab("Profile, Sam", "Downloads")
+        tap("Downloads")
+        gone("Your stats")
+        shot("downloads")
+    }
+
+    @Test
+    fun addons() {
+        openTab("Profile, Sam", "Your stats")
+        scrollTo("Addons")
+        tap("Addons")
+        waitFor("First Addon")
+        shot("addons")
+    }
+
+    @Test
+    fun share() {
+        openTab("Profile, Sam", "Your stats")
+        tap("Share your setup")
+        waitFor("Make a code")
+        pages("share")
+        tap("Alexandria")
+        waitFor("Stop sharing")
+        shot("share-person")
+    }
+
+    @Test
+    fun shareCode() {
+        openTab("Profile, Sam", "Your stats")
+        tap("Share your setup")
+        scrollTo("Make a code")
+        tap("Make a code")
+        waitFor("Waiting for them")
+        shot("share-code")
+    }
+
+    @Test
+    fun shareEnter() {
+        openTab("Profile, Sam", "Your stats")
+        tap("Share your setup")
+        waitFor("Make a code")
+        scrollTo("Use a code")
+        tap("Use a code")
+        gone("Make a code")
+        keyboard()
+        shot("share-enter")
+        type("K7P4QX9M")
+        tap("Continue")
+        waitFor("From Alexandria")
+        pages("share-setup")
+        tap("Request setup")
+        waitFor("Waiting for Alexandria")
+        waitFor("482 913")
+        shot("share-setup-waiting")
+    }
+
+    /** Someone used your code */
+    @Test
+    fun shareCodeUsed() {
+        openTab("Profile, Sam", "Your stats", "android-sharing")
+        tap("Share your setup")
+        waitFor("Waiting for your approval")
+        shot("share-request")
+        scrollTo("Make a code")
+        tap("Make a code")
+        waitFor("Request from")
+        shot("share-code-used")
+    }
+
+    /** You have someone's setup, and another person says yes */
+    @Test
+    fun shareFrom() {
+        openTab("Profile, Sam", "Your stats", "android-sharing")
+        tap("Share your setup")
+        waitFor("Waiting for your approval")
+        scrollTo("Use a code")
+        shot("share-from")
+        tap("Alexandria")
+        waitFor("Turn off automatic updates")
+        shot("share-from-person")
+        tap("Close")
+        gone("Turn off automatic updates")
+        tap("Use a code")
+        gone("Make a code")
+        type("K7P4QX9M")
+        tap("Continue")
+        waitFor("From Alexandria")
+        tap("Request setup")
+        waitFor("You're set")
+        shot("share-setup-done")
+    }
+
+    /** Every page the app's own list has (VeraSettingsCatalog.kt): a new one is in the pictures by itself */
+    @Test
+    fun settings() {
+        openSettings()
+        pages("settings")
+    }
+
+    @Test
+    fun settingsPages() {
+        openSettings()
+        for (section in SECTIONS.map { it.name }) {
+            scrollTo(section)
+            tap(section)
+            gone("Search settings")
+            pages("settings-" + section.lowercase().replace(Regex("[^a-z]+"), "-"))
+            back()
+            waitFor("Search settings")
+        }
+    }
+
+    @Test
+    fun libraryCategories() {
+        openSettings()
+        scrollTo("Library")
+        tap("Library")
+        gone("Search settings")
+        tap("Edit categories")
+        waitFor("Rainy days")
+        shot("library-categories")
+    }
+
+    @Test
+    fun settingsSheets() {
+        openSettings()
+        tap("Look & sound")
+        gone("Search settings")
+        for ((row, name) in listOf("Accent colour" to "accent", "Poster colour" to "poster-colour", "Tab bar opacity" to "tab-bar", "Video loading screen" to "loading-screen", "App logo" to "app-logo", "Customise Lumi" to "lumi")) {
+            scrollTo(row)
+            tap(row)
+            SystemClock.sleep(700)
+            shot("settings-sheet-$name")
+            back()
+            SystemClock.sleep(700)
+        }
+    }
+
+    @Test
+    fun whoIsWatching() {
+        open("android-viewers")
+        waitFor("Alexandria")
+        shot("who")
+        tap("Alexandria")
+        waitFor("PIN")
+        shot("who-pin")
+    }
+
+    @Test
+    fun signedOut() {
+        open("android-signed-out")
+        waitFor("Sign in")
+        shot("welcome")
+    }
+
+    @Test
+    fun starting() {
+        open("android-starting")
+        waitFor("Watch your downloads")
+        shot("starting")
+    }
+
+    @Test
+    fun nothingYet() {
+        open("android-empty")
+        waitFor("Welcome")
+        // (at once: Home gives up after 15 s, and a slow phone may already be there)
+        keep("home-loading")
+        if (shows("Couldn't reach your addons", 0)) throw AssertionError("too slow for a picture of Home while it loads")
+        waitFor("Couldn't reach your addons")
+        shot("home-failed")
+        tap("Library")
+        waitFor("Make it yours")
+        shot("library-empty")
+    }
+
+    @Test
+    fun kids() {
+        open("android-kids")
+        waitFor("Continue Watching")
+        shot("home-kids")
+    }
+
+    @Test
+    fun party() {
+        open()
+        waitFor("Continue Watching")
+        tap("Watch party")
+        waitFor("Watch in sync")
+        shot("party-lobby")
+    }
+
+    @Test
+    fun partyRunning() {
+        open("android-party")
+        waitFor("Continue Watching")
+        tap("Watch party")
+        waitFor("LAMP-42")
+        pages("party")
+    }
+
+    @Test
+    fun update() {
+        open()
+        waitFor("Continue Watching")
+        instrumentation.runOnMainSync {
+            VeraUpdatePrompt.show("2.38.600", "2.39.0", 48_000_000, NOTES)
+        }
+        waitFor("2.39.0")
+        shot("update")
+        instrumentation.runOnMainSync { VeraUpdatePrompt.updatePhase(Updates.Phase.Available) }
+    }
+
+    @Test
+    fun whatsNew() {
+        open()
+        waitFor("Continue Watching")
+        instrumentation.runOnMainSync { VeraUpdatePrompt.showWhatsNew(VeraUpdatePrompt.WhatsNew("2.39.0", NOTES) {}) }
+        waitFor("What's new in Vera")
+        shot("whats-new")
+    }
+
+    /** Upright and sideways, on a drawn video (src/lab/assets/video.mp4) */
+    @Test
+    fun player() {
+        play(startMs = 600_000, guideSeen = false)
+        waitFor("Gestures in the player")
+        shot("player-gestures")
+        tap("Got it")
+        gone("Gestures in the player")
+        controls()
+        tap("Subtitles on")
+        waitFor("Subtitles off")
+        SystemClock.sleep(6_000)
+        keep("player-watching")
+        moment("player")
+        controls()
+        tap("Sideways")
+        // (by how the screen is, not by its button: the buttons hide themselves after 5 s)
+        if (!until { device.displayWidth > device.displayHeight }) throw AssertionError("the player never turned sideways")
+        moment("player-sideways")
+        lock()
+        SystemClock.sleep(400)
+        keep("player-locked")
+    }
+
+    @Test
+    fun playerSheets() {
+        play(startMs = 600_000)
+        controls()
+        tap("Settings")
+        waitFor("Stream info")
+        shot("player-settings")
+        for (page in listOf("Subtitles", "Audio", "Speed", "Quality", "Picture", "Stream info")) {
+            tap(page)
+            gone("Play in another app")
+            shot("player-" + page.lowercase().replace(' ', '-'))
+            back()
+            waitFor("Play in another app")
+        }
+    }
+
+    @Test
+    fun playerIntro() {
+        play(startMs = 65_000)
+        waitFor("Skip intro")
+        shot("player-skip")
+    }
+
+    @Test
+    fun playerNext() {
+        play(startMs = 1_372_000)
+        waitFor("Watch credits")
+        shot("player-next")
+    }
+
+    /** The cast screens are the ones the cast lab has (src/castLab, LabFrames.kt), with a TV that isn't there */
+    @Test
+    fun cast() {
+        LabFrames.pkg = app.packageName
+        for (frame in LabFrames.all().filter { it.id != "app" && !it.id.startsWith("motion") }) {
+            app.startActivity(Intent().setComponent(ComponentName(app.packageName, "com.notdxbi.dxbi.tv.castlab.CastLabActivity")).putExtra("frame", frame.id).putExtra("notch", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            // (the first one starts the app)
+            if (!until { runCatching { words().isNotEmpty() }.getOrDefault(false) }) throw AssertionError("cast screen ${frame.id} stayed empty")
+            SystemClock.sleep(900)
+            // (a frame has the size it was drawn for, and pink beside it: CastLabActivity.Lab)
+            val shown = settled() ?: throw AssertionError("no picture of cast screen ${frame.id}")
+            val scale = minOf(shown.width / frame.wide.toFloat(), shown.height / frame.tall.toFloat())
+            keepCorner("cast-${frame.id}", (frame.wide * scale).toInt(), (frame.tall * scale).toInt())
+        }
+    }
+
+    private fun play(startMs: Long, guideSeen: Boolean = true) {
+        open()
+        waitFor("Continue Watching")
+        if (guideSeen) VeraGestures.guideDone(app)
+        val stream = app.assets.open("android-player.json").use { JSONObject(it.reader().readText()) }.put("startMs", startMs)
+        instrumentation.runOnMainSync { PlayerActivity.start(app, stream.toString()) }
+    }
+
+    /** The player's buttons, which go away by themselves: a tap on the picture has them back */
+    private fun controls() {
+        repeat(10) {
+            if (shows("Lock the screen", 1_500)) return
+            device.click(device.displayWidth / 2, device.displayHeight / 4)
+        }
+        waitFor("Lock the screen")
+    }
+
+    /** Locked, with the button that unlocks it. Again when the button was gone before the tap reached it */
+    private fun lock() {
+        repeat(5) {
+            controls()
+            runCatching { find("Lock the screen")?.click() }
+            SystemClock.sleep(2_500)
+            repeat(3) {
+                device.click(device.displayWidth / 2, device.displayHeight / 3)
+                if (shows("Unlock the screen", 1_500)) return
+            }
+        }
+        waitFor("Unlock the screen")
+    }
+
+    /** With the player's buttons, once they've come in: they're gone again before [shot] is sure nothing moves */
+    private fun moment(name: String) {
+        SystemClock.sleep(2_000)
+        controls()
+        SystemClock.sleep(500)
+        keep(name)
+    }
+
+    private fun openFilm() {
+        open()
+        waitFor("Continue Watching")
+        tap("More Info")
+        waitFor("Two engineers")
+        waitFor("Streams")
+    }
+
+    private fun openSeries() {
+        open()
+        waitFor("Continue Watching")
+        drag(0.3f)
+        tap("Details: North Station")
+        waitFor("The night shift")
+    }
+
+    private fun openTab(tab: String, has: String, fixture: String = "android") {
+        open(fixture)
+        waitFor("Continue Watching")
+        tap(tab)
+        waitFor(has)
+    }
+
+    private fun openSettings() {
+        openTab("Profile, Sam", "Your stats")
+        tap("Settings")
+        waitFor("Search settings")
+    }
+
+    private companion object {
+        const val NOTES = "## What's new\n### All devices\n- **Watch together**: start a party from any title.\n- **Quieter loading**: Lumi waits with you."
+    }
+}

@@ -50,14 +50,25 @@ comes from or is endorsed by dx.bi, without permission. Give your fork its own n
   [Inter](https://github.com/rsms/inter) (`ofl_inter.txt`). The desktop and TV pages load Bebas Neue and
   Inter from Google Fonts (OFL); they aren't bundled. Country flags: Twemoji (CC-BY 4.0) via
   Twemoji Country Flags by TalkJS (MIT).
-- dx.bi for iPhone plays video with [mpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org) (both used
-  under the GPL) through [MPVKit](https://github.com/mpvkit/MPVKit) (LGPL/GPL), in
-  [Streamyfin's build](https://github.com/streamyfin/MPVKit) with its AVFoundation video output (GPL-3.0).
+- dx.bi for iPhone plays video with [mpv](https://mpv.io) and [FFmpeg](https://ffmpeg.org) through
+  [MPVKit](https://github.com/mpvkit/MPVKit), in
+  [Streamyfin's build](https://github.com/streamyfin/MPVKit) with its AVFoundation video output
+  (LGPL-3.0-or-later; third-party notices and licence texts ship inside the framework release zip).
+  TLS certificates for mpv on iOS are verified against Mozilla's CA root bundle
+  (`ios/Dxbi/Resources/cacert.pem`, extracted from Mozilla's `certdata.txt` via
+  [curl.se/ca/cacert.pem](https://curl.se/docs/caextract.html), MPL-2.0, dated `2026-12-03`).
   Its picture-in-picture and lock screen controls follow the approach of
   [Seanime Tenji](https://github.com/5rahim/seanime-tenji) (MPL-2.0); no code was copied from it.
 - dx.bi for Android uses [Haze](https://github.com/chrisbanes/haze) by Chris Banes and
   [Coil](https://github.com/coil-kt/coil) (both Apache 2.0), and casts with Google's Cast SDK (Google's
   terms; it's only started when something is cast).
+- Vera for Android draws the signs in anime subtitles with [libass](https://github.com/libass/libass) (ISC licence), in
+  peerless2012's build and Kotlin wrapper [libass-android](https://github.com/peerless2012/libass-android) (MIT licence).
+  That build holds [FreeType](https://freetype.org) (FreeType licence: portions of this software are copyright © The
+  FreeType Project, all rights reserved), [HarfBuzz](https://github.com/harfbuzz/harfbuzz) (MIT),
+  [FriBidi](https://github.com/fribidi/fribidi) (LGPL-2.1-or-later),
+  [Fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) (MIT-style),
+  [Expat](https://github.com/libexpat/libexpat) (MIT) and [libunibreak](https://github.com/adah1972/libunibreak) (zlib).
 - Cast photos in the phone apps come from [TMDB](https://www.themoviedb.org) (with a TMDB key) or from
   Wikipedia and [Wikimedia Commons](https://commons.wikimedia.org), each under its own licence; they're
   shown, never bundled.
@@ -75,8 +86,12 @@ release. Binaries built by others and shipped with Vera come from these pinned s
   (`mpv-x86_64-20261021-git-e471496c56.7z`), built from mpv commit
   [`e471496c56`](https://github.com/mpv-player/mpv/commit/e471496c56) (GPLv2+). The build scripts that
   make it are in that repository at the same tag.
-- **iOS mpv and FFmpeg** (`ios/project.yml`): the `MPVKit-GPL` product of
-  [streamyfin/MPVKit `0.41.0-av5`](https://github.com/streamyfin/MPVKit/tree/0.41.0-av5).
+- **iOS mpv and FFmpeg** (`ios/Packages/MPVKit/Package.swift`, referenced by `ios/project.yml`):
+  the combined `MPVKit.xcframework.zip` (`sha256:6a377a3dfa45986febf3e1b3032bf735158a036938a9952c1d88a7eb9aecda1d`,
+  mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later) from
+  [streamyfin/MPVKit `1.1.1-av1`](https://github.com/streamyfin/MPVKit/releases/tag/1.1.1-av1).
+  Mozilla CA root bundle (`ios/Dxbi/Resources/cacert.pem`, `2026-12-03`, MPL-2.0,
+  `sha256:e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12`).
 - **Android FFmpeg audio decoder** (`tv/app/build.gradle.kts`):
   `org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1`, source at
   [jellyfin/jellyfin-androidx-media](https://github.com/jellyfin/jellyfin-androidx-media).

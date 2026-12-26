@@ -357,7 +357,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ios/build/SourcePackages
-          key: spm-${{ hashFiles('ios/project.yml') }}
+          key: spm-${{ hashFiles('ios/project.yml', 'ios/Packages/MPVKit/Package.swift') }}
 
       - name: Build mobile JS bundles
         env:
@@ -386,6 +386,7 @@ jobs:
             | xcbeautify --renderer github-actions
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/Dxbi.app Payload/
+          test -s Payload/Dxbi.app/cacert.pem
           zip -qry ../Vera-iOS-unsigned.ipa Payload
           ls -lh ../Vera-iOS-unsigned.ipa
 

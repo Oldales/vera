@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The lab build: the phone app on made-up data, for the pictures of every screen (LabStart.kt). Never released. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- (a provider starts before the app's own code does) -->
+        <provider
+            android:name="com.notdxbi.dxbi.tv.lab.LabStart"
+            android:authorities="${applicationId}.lab"
+            android:exported="false"
+            android:initOrder="1000" />
+        <activity
+            android:name="com.notdxbi.dxbi.tv.lab.LabDoor"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar" />
+    </application>
+</manifest>

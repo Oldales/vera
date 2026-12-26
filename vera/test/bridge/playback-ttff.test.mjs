@@ -358,7 +358,7 @@ describe("REV 101 playback TTFF improvements", () => {
     assert.match(playerActivityKt, /"subtitles" ->/);
     assert.match(playerActivityKt, /controls\.skipsUpdated\(valid\)/);
     assert.match(playerActivityKt, /controls\.lateSubtitlesUpdated\(lateSubtitles\)/);
-    assert.match(playerActivityKt, /if \(skipNextTextSeek\) skipNextTextSeek = false\s+else if \(initialAutoTextPending \|\| !veraRendered\) initialAutoTextPending = false\s+else exo\.seekTo\(exo\.currentPosition\)/);
+    assert.match(playerActivityKt, /if \(skipNextTextSeek\) skipNextTextSeek = false\s+else if \(initialAutoTextPending \|\| !veraRendered\) initialAutoTextPending = false\s+else if \(!ready\) exo\.seekTo\(exo\.currentPosition\)/);
     assert.match(veraPlaybackKt, /host\.consumeResolvedHint\(url\) != null/);
     assert.match(phoneControlsKt, /override fun lateSubtitlesUpdated\(/);
     const trackControllerKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/playback/PlayerTrackController.kt");

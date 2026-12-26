@@ -751,7 +751,7 @@ object Cast : CastActions {
 
     /** The viewer's languages, most wanted first, as in the phone's player (PlayerTrackController.preferredLanguages) */
     private fun languagesOf(stream: JSONObject, saved: String?): List<String> = listOfNotNull(
-        SavedSubtitles.parse(saved)?.takeIf { !it.off }?.lang,
+        SavedSubtitles.parse(saved)?.lang,
         stream.optString("subtitleLanguage"),
         stream.optString("subtitleMenuLanguage").takeIf { stream.optBoolean("subtitlesForeign") },
         stream.optString("subtitleLanguage2"),
@@ -1119,8 +1119,9 @@ object Cast : CastActions {
     /** What the viewer chose for this title is what its next episode starts with, on the TV and in the phone's player */
     private fun keepSubtitle(stream: JSONObject, url: String?) {
         val app = app ?: return
-        prefsOf(app, stream).subtitles =
-            if (url == null) "off" else CastSubtitleEntry.fromStream(stream).firstOrNull { it.url == url }?.let(SavedSubtitles::on) ?: return
+        val prefs = prefsOf(app, stream)
+        prefs.subtitles =
+            if (url == null) SavedSubtitles.off(null, prefs.subtitles) else CastSubtitleEntry.fromStream(stream).firstOrNull { it.url == url }?.let(SavedSubtitles::on) ?: return
     }
     /** Later ([byMs] above 0) or earlier, by one tap. The TV gets the subtitles again a moment after the last one. */
     override fun shiftSubtitles(byMs: Long) { onTv?.shiftSubtitles(byMs) }

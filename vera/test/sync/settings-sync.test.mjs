@@ -141,27 +141,23 @@ describe("Settings follow the account (patch section 17)", { skip }, () => {
     }
   }));
 
-  test("an account reset clears a borrowed write already in flight", () => accounts(async (service, db, log) => {
-    const pc = device("pc", { settings: { profileSync: false } }, service, log);
+  test("legacy borrowed keys clear cleanly and account switch wipes Share v2 local storage", () => accounts(async (service, db, log) => {
+    const borrowed = JSON.stringify({ account: "u1", tmdbKey: { v: "borrowed-tmdb", from: "Alex", owner: "alex" } });
+    const pc = device("pc", { settings: { profileSync: false, veraBorrowedKey: borrowed } }, service, log);
     pc.sharedSettings.start();
-    let started, release;
-    const writing = new Promise(resolve => { started = resolve; });
-    const held = new Promise(resolve => { release = resolve; });
-    pc.hooks.beforeSave = async key => {
-      if (key === "veraBorrowedKey") {
-        started();
-        await held;
-      }
-    };
-    const old = pc.veraShare.saveKeys([{ since: 1, owner: "alex", keys: { tmdbKey: "borrowed-tmdb" } }], pc.veraShare.session());
-    await writing;
-    pc.signIn("u2");
-    pc.cloudSync.reconcileAccount();
-    release();
-    await assert.rejects(old, { reason: "accountChanged" });
-    await pc.settle();
+    pc.local.set("vera.shareKeys:u1", '{"out":{"sam:1":"secret"}}');
+    pc.local.set("vera.shareOptions:u1", '{"home":true}');
+    pc.local.set("vera.sharePending:u1", '{"code":"ABCD2345"}');
+    await pc.veraShare.clearLegacyBorrowedKeys();
+    assert.equal(pc.settings.veraBorrowedKey, "");
     assert.equal(pc.file.veraBorrowedKey, "");
     assert.equal(pc.apiKey("tmdbKey"), "");
+    pc.signIn("u2");
+    pc.cloudSync.reconcileAccount();
+    await pc.settle();
+    assert.equal(pc.local.has("vera.shareKeys:u1"), false, "account switch wipes Share v2 link keys");
+    assert.equal(pc.local.has("vera.shareOptions:u1"), false, "account switch wipes Share v2 options");
+    assert.equal(pc.local.has("vera.sharePending:u1"), false, "account switch wipes Share v2 pending invites");
   }));
 
   test("a settings edit during an in-flight sync keeps its fast follow-up schedule", () => accounts(async (service, db, log) => {

@@ -1,5 +1,5 @@
 // When a device talks to the sync service, and how (vera/proofs/SyncPaceSpec.lean): one-device accounts ask once a day,
-// what playing makes waits for the pause, packed values, the session in the body, shared setups inside the sync's answer.
+// what playing makes waits for the pause, packed values, the session in the body, whether anything is shared in the sync's answer.
 // Whole devices from the built plugin on the real Worker, on one clock the test moves.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -110,7 +110,7 @@ async function world(run, { older = false, env: extra = {} } = {}) {
       if (first.t.every) first.t.at = now + first.t.every; else first.d.timers.delete(first.id);
       first.t.fn();
       await turns(1);
-      while (devices.some((d) => d.cloudSync.busy || d.veraShare.keyPull)) await turns(1);
+      while (devices.some((d) => d.cloudSync.busy || d.veraShare.syncing)) await turns(1);
       await turns(2);
     }
     now = end;
@@ -130,13 +130,11 @@ test("the pace's numbers are the proof's", () => {
   assert.deepEqual(table("active"), [15, 15, 15, 15, 180, 900]);
   assert.deepEqual(table("known"), [300, 300, 300, 300, 900, 1800]);
   assert.deepEqual(table("alone"), [900, 900, 86400, 86400, 86400, 86400]);
-  assert.equal(syncPace.others(null, false), "alone");
-  assert.equal(syncPace.others(null, true), "known", "a shared setup changes too");
-  assert.equal(syncPace.others(1800, false), "active");
-  assert.equal(syncPace.others(1801, false), "known");
-  assert.equal(syncPace.others(30 * 86400, false), "known");
-  assert.equal(syncPace.others(30 * 86400 + 1, false), "alone");
-  assert.equal(syncPace.others(30 * 86400 + 1, true), "known");
+  assert.equal(syncPace.others(null), "alone");
+  assert.equal(syncPace.others(1800), "active");
+  assert.equal(syncPace.others(1801), "known");
+  assert.equal(syncPace.others(30 * 86400), "known");
+  assert.equal(syncPace.others(30 * 86400 + 1), "alone");
   const wait = (kind) => ["active", "known", "alone"].flatMap((o) => [syncPace.wait(kind, o, false), syncPace.wait(kind, o, true)]);
   assert.deepEqual(wait("settings"), [2, 2, 2, 2, 60, 60]);
   assert.deepEqual(wait("edit"), [20, 20, 20, 20, 60, 60]);
@@ -299,7 +297,7 @@ test("big values go up packed, come back as they were, and an app that can't unp
   }
 }));
 
-test("an older service: the header, plain values, and shared keys asked for on their own", () => world(async ({ device, pass, row, service }) => {
+test("an older service: the header, plain values, and /share asked as before", () => world(async ({ device, pass, row, service }) => {
   const a = device();
   a.cloudSync.start();
   await pass(MINUTE);
@@ -326,53 +324,70 @@ test("an older service: the header, plain values, and shared keys asked for on t
   assert.equal(a.cloudSync.rejectedKey, "", "never taken for a signed-out session");
 }, { older: true }));
 
-test("an account that shares nothing asks nothing of /share; one that takes a setup gets its keys with the sync", () => world(async ({ device, pass, db, now }) => {
+test("an account that shares nothing asks nothing of /share; it asks again as soon as a sync says something is", () => world(async ({ device, pass, db, now }) => {
   const a = device({ account: "u2" });
   a.cloudSync.start();
   await pass(HOUR);
   const asked = () => a.requests.filter((r) => r.path === "/share").length;
-  assert.equal(a.veraShare.told(), "0");
+  assert.equal(a.veraShare.nothingShared(), true);
   const before = asked();
   assert.deepEqual(plain(await a.veraShare.sync()), { changed: false });
   await pass(3 * DAY);
   assert.equal(asked(), before, "nothing asked");
-  // u1 shares its setup with u2, key included
   const run = (sql, ...args) => db.prepare(sql).bind(...args).run();
-  await run("INSERT INTO share_offers(owner,name,v,rev,at) VALUES ('u1','Alex',?,1,?)", JSON.stringify({ v: 1, addons: [], shareKeys: true, keys: { tmdbKey: "k-1" } }), now());
-  await run("INSERT INTO share_links(owner,member,name,email,keep,since,pulled_rev,added) VALUES ('u1','u2','B','b',1,5,1,'[]')");
-  await run("INSERT INTO share_key_grants(owner,member,since) VALUES ('u1','u2',5)");
+  await run("INSERT INTO share_links(owner,member,name,email,owner_name,keep,since) VALUES ('u1','u2','B','b','Alex',1,5)");
   a.store.set("hidden:main", ["movie:tt1"]);
-  await pass(2 * MINUTE);
-  assert.equal(JSON.parse(a.settings.veraBorrowedKey).tmdbKey.v, "k-1");
-  assert.equal(a.veraShare.told(), "1");
-  assert.equal(a.cloudSync.others(), "known", "a shared setup is looked at as it opens");
-  assert.equal(asked(), before, "it came with the sync");
-  // the owner stops
-  await run("UPDATE share_links SET stopped = ? WHERE member = 'u2'", now());
-  a.hide(); await pass(6 * MINUTE); a.show(); await pass(1000);
-  assert.equal(a.settings.veraBorrowedKey, "", "the key goes at the next opening");
+  await pass(HOUR);
+  assert.equal(a.veraShare.nothingShared(), false);
+  assert.ok(asked() > before, "looked at from then on");
+  // a stopped one still has its addons here: looked at until its row is gone
+  await run("UPDATE share_links SET stopped = ?, added = '[]' WHERE member = 'u2'", now());
+  a.store.set("hidden:main", ["movie:tt2"]);
+  await pass(5 * MINUTE);
+  assert.equal(a.veraShare.nothingShared(), false);
+  await run("DELETE FROM share_links");
+  a.store.set("hidden:main", ["movie:tt3"]);
+  await pass(5 * MINUTE);
+  assert.equal(a.veraShare.nothingShared(), true);
+  // a code used here and still on its way, or a link's key left here, is looked at all the same
+  for (const [key, value] of [["vera.shareClaim:u2", { code: "ABCDEFGH" }], ["vera.shareKeys:u2", { in: { "u1:5": { key: "k" } }, out: {} }]]) {
+    const n = asked();
+    a.localStorage.setItem(key, JSON.stringify(value));
+    await a.veraShare.sync();
+    assert.ok(asked() > n, key);
+    a.localStorage.removeItem(key);
+  }
 }));
 
-test("the sync's shared setups are exactly what /share answers, and an answer from before a change here says nothing", () => world(async ({ device, db, post, now }) => {
+test("the sync says whether a setup is shared by or with the account, and an answer from before a change here says nothing", () => world(async ({ device, db, post, now }) => {
   const run = (sql, ...args) => db.prepare(sql).bind(...args).run();
-  await run("INSERT INTO share_offers(owner,name,v,rev,at) VALUES ('u1','Alex',?,3,?)", JSON.stringify({ v: 1, addons: [{ transportUrl: "https://a.example/manifest.json", manifest: { name: "A" } }], shareKeys: true, keys: { tmdbKey: "k-1" } }), now());
-  await run("INSERT INTO share_links(owner,member,name,email,keep,since,pulled_rev,added) VALUES ('u1','u2','B','b',1,5,1,'[\"https://a.example/manifest.json\"]')");
-  await run("INSERT INTO share_key_grants(owner,member,since) VALUES ('u1','u2',5)");
-  const ask = async (path, who, body) => (await post("https://sync.example.test" + path, { headers: { Authorization: "Stremio key-" + who, "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
-  const pull = await ask("/share", "u2", { op: "pull", summary: true, borrowedKeys: true });
-  for (const entries of [[], [{ k: "hidden:main", t: now(), v: ["movie:tt1"] }]]) {
-    const sync = await ask("/sync", "u2", { protocol: 2, since: 0, entries, share: 1 });
-    assert.deepEqual(sync.share, { owner: false, from: pull.from });
-  }
-  assert.deepEqual((await ask("/sync", "u1", { protocol: 2, since: 0, entries: [], share: 1 })).share, { owner: true, from: [] });
-  assert.equal("share" in await ask("/sync", "u2", { protocol: 2, since: 0, entries: [] }), false, "only when asked");
-  const a = device({ account: "u2" });
+  await run("INSERT INTO share_links(owner,member,name,email,owner_name,keep,since) VALUES ('u1','u2','B','b','Alex',1,5)");
+  const sync = async (who, extra = {}) => (await post(ENDPOINT, { headers: { Authorization: "Stremio key-" + who, "Content-Type": "application/json" }, body: JSON.stringify({ protocol: 2, since: 0, share: 1, entries: [], ...extra }) })).json();
+  for (const entries of [[], [{ k: "hidden:main", t: now(), v: ["movie:tt1"] }]]) assert.deepEqual((await sync("u2", { entries })).share, { owner: false, member: true });
+  assert.deepEqual((await sync("u1")).share, { owner: true, member: false });
+  assert.deepEqual((await sync("u3")).share, { owner: false, member: false });
+  assert.equal("share" in await sync("u2", { share: undefined }), false, "only when asked");
+  await run("UPDATE share_links SET stopped = ?", now());
+  assert.deepEqual((await sync("u1")).share, { owner: false, member: false }, "ended: nothing left to send");
+  assert.deepEqual((await sync("u2")).share, { owner: false, member: true }, "ended: its addons may still be here");
+  const a = device({ account: "u2" }), none = { owner: false, member: false };
+  a.localStorage.setItem("vera.syncService", JSON.stringify({ at: a.cloudSync.activeEndpoint(), api: 3, log: false }));
+  a.veraShare.heard(none, a.veraShare.turn);
+  assert.equal(a.veraShare.nothingShared(), true);
   const turn = a.veraShare.turn;
-  a.veraShare.turn++;
-  a.veraShare.heard({ owner: false, from: pull.from }, turn);
-  await turns();
-  assert.equal(a.veraShare.told(), null);
-  assert.equal(a.settings.veraBorrowedKey, "");
+  await a.veraShare.ask("codeState", { codeId: "0".repeat(32) }).catch(() => {});
+  a.veraShare.heard(none, turn);
+  assert.equal(a.veraShare.nothingShared(), false);
+  // what a service leaves out, or says otherwise, isn't "nothing"
+  for (const said of [undefined, null, {}, { owner: false }, { owner: false, from: [] }]) {
+    a.veraShare.heard(none, a.veraShare.turn);
+    a.veraShare.heard(said, a.veraShare.turn);
+    assert.equal(a.veraShare.nothingShared(), false, JSON.stringify(said));
+  }
+  // with syncing off nothing would say when it changes
+  a.veraShare.heard(none, a.veraShare.turn);
+  a.settings.profileSync = false;
+  assert.equal(a.veraShare.nothingShared(), false);
 }));
 
 test("the Worker: a session in the body is taken for every request, and only as the first thing in it", () => world(async ({ worker, env, now }) => {
@@ -502,64 +517,6 @@ test("a run that can't get anywhere doesn't start another at once", () => world(
   assert.ok(runs >= 1 && runs <= 16, "runs in five minutes: " + runs);
 }));
 
-test("shared keys: neither a pull nor a sync read before the owner stopped brings the key back", () => world(async ({ device, pass, db, now }) => {
-  const run = (sql, ...args) => db.prepare(sql).bind(...args).run();
-  const a = device({ account: "u2" });
-  a.cloudSync.start();
-  await pass(HOUR);
-  await run("INSERT INTO share_offers(owner,name,v,rev,at) VALUES ('u1','Alex',?,1,?)", JSON.stringify({ v: 1, addons: [], shareKeys: true, keys: { tmdbKey: "k-1" } }), now());
-  await run("INSERT INTO share_links(owner,member,name,email,keep,since,pulled_rev,added) VALUES ('u1','u2','B','b',1,5,1,'[]')");
-  await run("INSERT INTO share_key_grants(owner,member,since) VALUES ('u1','u2',5)");
-  const has = () => !!a.settings.veraBorrowedKey;
-  const real = a.fetch;
-  const settle = async () => { for (let i = 0; i < 60; i++) await new Promise((r) => setImmediate(r)); };
-  for (const slow of ["/share", "/sync"]) {
-    await run("UPDATE share_links SET stopped = NULL WHERE member = 'u2'");
-    a.store.set("hidden:main", ["movie:" + slow]);
-    await pass(2 * MINUTE);
-    a.hide(); await pass(20 * MINUTE); a.show(); await pass(1000);
-    assert.ok(has(), "shared again");
-    // the slow one goes out first: a pull waits on its way there, a sync on its way back
-    let open; const gate = new Promise((r) => { open = r; });
-    a.fetch = async (url, init) => {
-      const held = String(url).endsWith(slow);
-      if (held && slow === "/share") await gate;
-      const r = await real(url, init);
-      if (held && slow === "/sync") await gate;
-      return r;
-    };
-    const pull = () => a.veraShare.pullKeys(true, a.veraShare.session()), sync = () => { a.store.set("hidden:main", ["movie:x" + slow]); return a.cloudSync.run(); };
-    const first = slow === "/share" ? pull() : sync();
-    await settle();
-    if (slow === "/share") { await sync(); await settle(); }
-    await run("UPDATE share_links SET stopped = ? WHERE member = 'u2'", now());
-    if (slow === "/sync") { await pull(); await settle(); assert.ok(!has(), "the pull took it off"); }
-    open(); await first; await settle();
-    a.fetch = real;
-    assert.ok(!has(), "gone, and it stays gone: slow " + slow);
-  }
-}));
-
-test("the Worker: shared setups that can't be read don't fail the sync, and are asked for on their own", () => world(async ({ device, pass, db, row, now }) => {
-  const run = (sql, ...args) => db.prepare(sql).bind(...args).run();
-  await run("INSERT INTO share_offers(owner,name,v,rev,at) VALUES ('u1','Alex','{broken',1,?)", now());
-  await run("INSERT INTO share_links(owner,member,name,email,keep,since,pulled_rev,added) VALUES ('u1','u2','B','b',1,5,1,'[]')");
-  const a = device({ account: "u2" });
-  a.cloudSync.start();
-  await pass(MINUTE);
-  const error = console.error; let said = 0; console.error = () => { said++; };
-  try {
-    a.store.set("hidden:main", ["movie:tt1"]);
-    await pass(2 * MINUTE);
-  } finally { console.error = error; }
-  assert.deepEqual(plain(a.store.data["hidden:main"].v), ["movie:tt1"]);
-  assert.ok(row("hidden:main", "u2") !== undefined, "saved");
-  assert.equal(a.cloudSync.failures, 0);
-  assert.ok(said >= 1, "the server's own log has it");
-  assert.equal(a.veraShare.told(), null, "not taken for nothing shared");
-  assert.ok(a.requests.some((r) => r.path === "/share"), "asked for on its own");
-}));
-
 test("the Worker: a body without a session is refused after its first piece, not read whole", () => world(async ({ worker, env }) => {
   let pieces = 0;
   const body = (first) => new ReadableStream({
@@ -624,50 +581,6 @@ test("merging Home rows part by part: random copies agree on both devices, and l
   }
 }));
 
-test("a shared key here is looked at as before while the sync doesn't say whether it still is shared", () => world(async ({ device, pass, db, now }) => {
-  const run = (sql, ...args) => db.prepare(sql).bind(...args).run();
-  await run("INSERT INTO share_offers(owner,name,v,rev,at) VALUES ('u1','Alex',?,1,?)", JSON.stringify({ v: 1, addons: [], shareKeys: true, keys: { tmdbKey: "k-1" } }), now());
-  await run("INSERT INTO share_links(owner,member,name,email,keep,since,pulled_rev,added) VALUES ('u1','u2','B','b',1,5,1,'[]')");
-  await run("INSERT INTO share_key_grants(owner,member,since) VALUES ('u1','u2',5)");
-  const a = device({ account: "u2" });
-  a.cloudSync.start();
-  await pass(HOUR);
-  assert.ok(a.settings.veraBorrowedKey);
-  // one answer comes without it
-  const real = a.fetch;
-  a.fetch = async (url, init) => {
-    const r = await real(url, init);
-    if (!String(url).endsWith("/sync")) return r;
-    a.fetch = real;
-    const { share, ...rest } = await r.json();
-    return Response.json(rest);
-  };
-  a.store.set("hidden:main", ["movie:tt1"]);
-  await pass(2 * MINUTE);
-  assert.equal(a.fetch, real);
-  assert.equal(a.cloudSync.others(), "known");
-  await run("UPDATE share_links SET stopped = ? WHERE member = 'u2'", now());
-  await pass(20 * MINUTE);
-  assert.equal(a.settings.veraBorrowedKey, "", "gone while the app stayed open");
-  assert.equal(a.veraShare.told(), "1", "(a stopped link is kept until its addons are off)");
-}));
-
-test("nothing shared is said only once the shared key is off this device", () => world(async ({ device, pass }) => {
-  const a = device({ account: "u2" });
-  a.settings.veraBorrowedKey = JSON.stringify({ account: "u2", tmdbKey: { v: "k", from: "Alex", owner: "u1" } });
-  const save = a.veraShare.saveKeys;
-  a.veraShare.saveKeys = async () => { throw new Error("storage"); };
-  a.cloudSync.start();
-  await pass(10000);
-  assert.equal(a.veraShare.told(), null);
-  assert.equal(a.cloudSync.others(), "known");
-  a.veraShare.saveKeys = save;
-  await pass(20 * MINUTE);
-  assert.equal(a.settings.veraBorrowedKey, "");
-  await pass(20 * MINUTE);
-  assert.equal(a.veraShare.told(), "0");
-}));
-
 test("a start asks at once while the profiles haven't been given their places here", () => world(async ({ device, pass }) => {
   const local = new Map([["dxbi.progressSeeded", "1"]]);
   const first = device({ local, data: { viewers: people() } });
@@ -712,20 +625,20 @@ test("nothing shared, said by one service, isn't believed of another nor of an o
   const a = device({ account: "u2" });
   a.cloudSync.start();
   await pass(MINUTE);
-  assert.equal(a.veraShare.told(), "0");
+  assert.equal(a.veraShare.nothingShared(), true);
   const kept = a.localStorage.getItem("vera.shareTold:u2");
   a.localStorage.setItem("vera.syncEndpoint", "https://other.example/sync");
   assert.notEqual(a.cloudSync.activeEndpoint(), "https://sync.example/sync", "another service in use");
   a.localStorage.setItem("vera.shareTold:u2", kept);
   a.localStorage.setItem("vera.syncService", JSON.stringify({ at: a.cloudSync.activeEndpoint(), api: 3, log: false }));
-  assert.equal(a.veraShare.told(), null);
+  assert.equal(a.veraShare.nothingShared(), false);
   a.localStorage.removeItem("vera.syncEndpoint");
-  assert.equal(a.veraShare.told(), null, "(the service's own word is kept for one address)");
+  assert.equal(a.veraShare.nothingShared(), false, "(the service's own word is kept for one address)");
   // the same service, put back to an older version
   service.older = true;
   await pass(DAY + HOUR);
   a.store.set("hidden:main", ["movie:tt1"]);
   await pass(5 * MINUTE);
-  assert.equal(a.veraShare.told(), null);
+  assert.equal(a.veraShare.nothingShared(), false);
   assert.ok(a.requests.some((r) => r.path === "/share"), "asked as before");
 }));

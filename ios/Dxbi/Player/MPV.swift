@@ -39,6 +39,8 @@ final class MPV {
     private(set) var speed: Double = 1
     private(set) var tracks: [Track] = []
     private(set) var started = false
+    /// Non-empty only if mpv rejected a startup option or failed to initialize (checked by unit tests).
+    private(set) var initOptionErrors: [String] = []
     private var pendingSeek: (target: Double, requested: Date)?
     var pendingSeekTarget: Double? {
         guard let pendingSeek, Date().timeIntervalSince(pendingSeek.requested) < 5 else { return nil }
@@ -58,6 +60,10 @@ final class MPV {
     }
     private let queue = DispatchQueue(label: "dxbi.mpv", qos: .userInitiated)
 
+    static var caBundlePath: String? {
+        Bundle.main.path(forResource: "cacert", ofType: "pem")
+    }
+
     init() {
         layer.videoGravity = .resizeAspect
         layer.preventsDisplaySleepDuringVideoPlayback = true
@@ -67,7 +73,10 @@ final class MPV {
             CMTimebaseSetRate(timebase, rate: 0)
             layer.controlTimebase = timebase
         }
-        guard let mpv = mpv_create() else { return }
+        guard let mpv = mpv_create() else {
+            initOptionErrors.append("mpv_create failed")
+            return
+        }
         opened = mpv
         option("wid", layer)
         set("vo", "avfoundation")
@@ -86,8 +95,19 @@ final class MPV {
         set("network-timeout", "30")
         set("user-agent", "Mozilla/5.0 dx.bi")
         set("sub-ass-override", "scale")
+        // GnuTLS in MPVKit has no access to iOS's system trust store; verify HTTPS against the bundled Mozilla CA roots.
+        // Fail closed (keep tls-verify=yes) if the CA file is ever missing from the app bundle.
+        set("tls-verify", "yes")
+        if let caPath = Self.caBundlePath {
+            set("tls-ca-file", caPath)
+        } else {
+            initOptionErrors.append("tls-ca-file: missing bundled cacert.pem")
+        }
         mpv_request_log_messages(mpv, "no")
-        mpv_initialize(mpv)
+        let initStatus = mpv_initialize(mpv)
+        if initStatus < 0 {
+            initOptionErrors.append("mpv_initialize: \(String(cString: mpv_error_string(initStatus)))")
+        }
         for (name, format) in [("time-pos", MPV_FORMAT_DOUBLE), ("duration", MPV_FORMAT_DOUBLE), ("pause", MPV_FORMAT_FLAG),
                                ("paused-for-cache", MPV_FORMAT_FLAG), ("speed", MPV_FORMAT_DOUBLE), ("track-list", MPV_FORMAT_NONE),
                                ("seeking", MPV_FORMAT_FLAG), ("core-idle", MPV_FORMAT_FLAG)] {
@@ -126,14 +146,126 @@ final class MPV {
 
     private func set(_ name: String, _ value: String) {
         guard let handle else { return }
-        mpv_set_option_string(handle, name, value)
+        let status = mpv_set_option_string(handle, name, value)
+        if status < 0 {
+            initOptionErrors.append("\(name)=\(value): \(String(cString: mpv_error_string(status)))")
+        }
     }
 
     private func option(_ name: String, _ layer: CALayer) {
         guard let handle else { return }
         var pointer = Int64(Int(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
-        mpv_set_option(handle, name, MPV_FORMAT_INT64, &pointer)
+        let status = mpv_set_option(handle, name, MPV_FORMAT_INT64, &pointer)
+        if status < 0 {
+            initOptionErrors.append("\(name): \(String(cString: mpv_error_string(status)))")
+        }
     }
+
+    func optionValue(_ name: String) -> String? {
+        string(name)
+    }
+
+    #if DEBUG
+    struct HTTPSProbeResult {
+        let loaded: Bool
+        let reachedEOF: Bool
+        let error: String?
+        let logs: [String]
+    }
+
+    /// Minimal synchronous TLS probe used by `DxbiTests` to prove GnuTLS + `tls-ca-file` works end to end
+    /// for both progressive HTTPS files and multi-segment HTTPS HLS playlists.
+    static func probeHTTPS(
+        url: String,
+        caFile: String,
+        waitForEOF: Bool = false,
+        timeout: TimeInterval = 25
+    ) -> HTTPSProbeResult {
+        guard let mpv = mpv_create() else {
+            return HTTPSProbeResult(loaded: false, reachedEOF: false, error: "mpv_create failed", logs: [])
+        }
+        defer { mpv_terminate_destroy(mpv) }
+        var options: [(String, String)] = [
+            ("config", "no"),
+            ("vo", "null"),
+            ("ao", "null"),
+            ("tls-verify", "yes"),
+            ("tls-ca-file", caFile),
+            ("network-timeout", String(Int(max(5, timeout)))),
+        ]
+        if waitForEOF {
+            options.append(("speed", "100"))
+        }
+        for (name, value) in options {
+            let status = mpv_set_option_string(mpv, name, value)
+            if status < 0 {
+                return HTTPSProbeResult(
+                    loaded: false,
+                    reachedEOF: false,
+                    error: "option \(name): \(String(cString: mpv_error_string(status)))",
+                    logs: []
+                )
+            }
+        }
+        mpv_request_log_messages(mpv, "warn")
+        let initStatus = mpv_initialize(mpv)
+        if initStatus < 0 {
+            return HTTPSProbeResult(
+                loaded: false,
+                reachedEOF: false,
+                error: "mpv_initialize: \(String(cString: mpv_error_string(initStatus)))",
+                logs: []
+            )
+        }
+        let cmdStatus = withCArgs(["loadfile", url]) { cargs in
+            mpv_command(mpv, &cargs)
+        }
+        if cmdStatus < 0 {
+            return HTTPSProbeResult(
+                loaded: false,
+                reachedEOF: false,
+                error: "loadfile: \(String(cString: mpv_error_string(cmdStatus)))",
+                logs: []
+            )
+        }
+        var loaded = false
+        var logs: [String] = []
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            guard let event = mpv_wait_event(mpv, 0.5) else { continue }
+            switch event.pointee.event_id {
+            case MPV_EVENT_LOG_MESSAGE:
+                if let msg = event.pointee.data?.assumingMemoryBound(to: mpv_event_log_message.self).pointee,
+                   let prefix = msg.prefix, let text = msg.text {
+                    logs.append("[\(String(cString: prefix))] \(String(cString: text))")
+                }
+            case MPV_EVENT_FILE_LOADED:
+                loaded = true
+                if !waitForEOF {
+                    return HTTPSProbeResult(loaded: true, reachedEOF: false, error: nil, logs: logs)
+                }
+            case MPV_EVENT_END_FILE:
+                guard let data = event.pointee.data?.assumingMemoryBound(to: mpv_event_end_file.self).pointee else {
+                    return HTTPSProbeResult(loaded: loaded, reachedEOF: false, error: "end_file", logs: logs)
+                }
+                if data.reason == MPV_END_FILE_REASON_EOF {
+                    return HTTPSProbeResult(loaded: true, reachedEOF: true, error: nil, logs: logs)
+                }
+                return HTTPSProbeResult(
+                    loaded: loaded,
+                    reachedEOF: false,
+                    error: String(cString: mpv_error_string(data.error)),
+                    logs: logs
+                )
+            case MPV_EVENT_SHUTDOWN:
+                return HTTPSProbeResult(loaded: loaded, reachedEOF: false, error: "shutdown", logs: logs)
+            default:
+                break
+            }
+        }
+        return HTTPSProbeResult(loaded: loaded, reachedEOF: false, error: "timed out", logs: logs)
+    }
+    #endif
 
     // Everything asked of mpv goes through its own queue: mpv can take a moment to answer (opening a
     // stream, fetching a subtitle file), and waiting on the main thread held up the whole screen
@@ -146,14 +278,20 @@ final class MPV {
         }
     }
 
+    private static func withCArgs(_ args: [String], _ body: (inout [UnsafePointer<CChar>?]) -> Int32) -> Int32 {
+        var cargs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
+        cargs.append(nil)
+        defer { for p in cargs where p != nil { free(UnsafeMutablePointer(mutating: p)) } }
+        return body(&cargs)
+    }
+
     /** [wait]: false runs it in mpv's background (subtitle downloads), so nothing queues behind it */
     func command(_ args: [String], wait: Bool = true) {
         control.async { [weak self] in
             guard let handle = self?.handle else { return }
-            var cargs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
-            cargs.append(nil)
-            defer { for p in cargs where p != nil { free(UnsafeMutablePointer(mutating: p)) } }
-            if wait { mpv_command(handle, &cargs) } else { mpv_command_async(handle, 0, &cargs) }
+            _ = Self.withCArgs(args) { cargs in
+                wait ? mpv_command(handle, &cargs) : mpv_command_async(handle, 0, &cargs)
+            }
         }
     }
 

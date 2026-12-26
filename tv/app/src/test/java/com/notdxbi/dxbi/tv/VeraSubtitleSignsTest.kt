@@ -8,6 +8,7 @@ import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.SubtitleParser
 import com.notdxbi.dxbi.tv.playback.SignLook
 import com.notdxbi.dxbi.tv.playback.SignMove
+import com.notdxbi.dxbi.tv.playback.VeraSignLines
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleClean
 import com.notdxbi.dxbi.tv.playback.VeraSubtitleSigns
 import org.junit.Assert.assertEquals
@@ -417,5 +418,93 @@ class VeraSubtitleSignsTest {
             assertEquals(VeraSubtitleSigns.of(file).mark(file), parsed(true, format, file))
             assertEquals(file, parsed(false, format, file))
         }
+    }
+
+    // ---- what goes to libass ----
+
+    private fun drawn(style: String, words: String) = inVideo.drawn(line(style, words))?.let { String(it) }
+
+    @Test
+    fun signsAndShapesGoToLibassAndSpeechDoesnt() {
+        assertNull(drawn("Main", "{\\i1}Hello{\\i0}, there"))
+        assertNull(drawn("Main", "{\\an8}Up there"))
+        // (words beside a shape stay the viewer's)
+        assertNull(drawn("Main", "{\\p1}m 0 0 l 1 1{\\p0}Hello"))
+        assertEquals("12,0,Main,,0,0,0,,{\\pos(1,2)}Shop, open", drawn("Main", "{\\pos(1,2)}Shop, open"))
+        assertEquals("12,0,Main,,0,0,0,,{\\p1}m 0 0 l 1 1", drawn("Main", "{\\p1}m 0 0 l 1 1"))
+        assertEquals(4000, inVideo.length(line("Main", "")))
+    }
+
+    @Test
+    fun aThickOutlineGetsThinAndALittleSoft() {
+        // 3 around text of 12: a blob. A tenth of the text is 1.2.
+        assertEquals("12,0,Onscreen1,,0,0,0,,{\\bord1.20\\blur0.36}{\\pos(1,2)\\fs12}Shop", drawn("Onscreen1", "{\\pos(1,2)\\fs12}Shop"))
+        assertEquals(
+            "12,0,Onscreen1,,0,0,0,,{\\bord1.60\\blur0.48}{\\pos(1,2)\\bord1.60}A{\\bord1.00}B{\\r\\bord1.60\\blur0.48}C",
+            drawn("Onscreen1", "{\\pos(1,2)\\bord5}A{\\bord1}B{\\r}C"),
+        )
+    }
+
+    @Test
+    fun aFileThatSoftensOrThinsItsOwnOutlineIsLeftAlone() {
+        for (words in listOf("{\\pos(1,2)\\blur0.6}Shop", "{\\pos(1,2)\\be1}Shop", "{\\pos(1,2)\\bord1}Shop", "{\\pos(1,2)\\p1}m 0 0 l 1 1"))
+            assertEquals("12,0,Onscreen1,,0,0,0,,$words", drawn("Onscreen1", words))
+    }
+
+    @Test
+    fun ofAWholeFileOnlyTheSignsGo() {
+        val speech = "Dialogue: 0,0:00:01.00,0:00:02.00,Main,,0,0,0,,Hello\n"
+        val sign = "Dialogue: 0,0:00:01.00,0:00:02.00,Main,,0,0,0,,{\\pos(1,2)}Shop\n"
+        val signs = VeraSubtitleSigns.of(header + speech + sign)
+        assertEquals((header + sign).trimEnd(), String(signs.drawnOnly(header + speech + sign)!!).trimEnd())
+        assertNull(signs.drawnOnly(header + speech))
+    }
+
+    /** As Media3's own does it: a subtitle for each line, without its tags */
+    private val reader = object : SubtitleParser.Factory {
+        override fun supportsFormat(format: Format) = true
+        override fun getCueReplacementBehavior(format: Format) = Format.CUE_REPLACEMENT_BEHAVIOR_MERGE
+        override fun create(format: Format) = object : SubtitleParser {
+            override fun getCueReplacementBehavior() = Format.CUE_REPLACEMENT_BEHAVIOR_MERGE
+            override fun parse(data: ByteArray, offset: Int, length: Int, o: SubtitleParser.OutputOptions, output: Consumer<CuesWithTiming>) {
+                for (line in String(data, offset, length).lines().filter { it.startsWith("Dialogue:") }) {
+                    val text = line.split(',', limit = if (format.initializationData.isEmpty()) 10 else 11).last().replace(Regex("""\{[^}]*\}"""), "")
+                    output.accept(CuesWithTiming(listOf(Cue.Builder().setText(text).build()), 0, 4_000_000))
+                }
+            }
+        }
+    }
+
+    /** What the player gets, and what libass gets from that */
+    private fun played(format: Format, text: String): Pair<List<String>, List<String>> {
+        val lines = VeraSignLines()
+        val sink = VeraSignLinesTest.Sink()
+        val words = ArrayList<String>()
+        val bytes = text.toByteArray()
+        VeraSubtitleClean.parserFactory(reader, signs = true, lines = lines).create(format)
+            .parse(bytes, 0, bytes.size, SubtitleParser.OutputOptions.allCues()) { cwt ->
+                for (cue in cwt.cues) {
+                    val taken = VeraSignLines.take(cue.text!!, maxOf(0, cwt.startTimeUs / 1000), cwt.durationUs / 1000, sink)
+                    words += VeraSubtitleSigns.read(cue.buildUpon().setText(taken ?: cue.text!!).build()).first.text.toString()
+                }
+            }
+        return words to sink.told.map { if (it.startsWith("line")) "$it ${String(sink.last)}" else it.substringBefore(' ') }
+    }
+
+    @Test
+    fun aVideosSignsTravelBehindTheirWords() {
+        val inVideo = Format.Builder().setSampleMimeType(MimeTypes.TEXT_SSA)
+            .setInitializationData(listOf(columns.toByteArray(), header.toByteArray())).build()
+        assertEquals(listOf("Hello") to emptyList<String>(), played(inVideo, line("Main", "Hello")))
+        assertEquals(listOf("Shop") to listOf("line 0 4000 12,0,Main,,0,0,0,,{\\pos(1,2)}Shop"), played(inVideo, line("Main", "{\\pos(1,2)}Shop")))
+        val shape = "{\\pos(1,2)\\p1}m 0 0 l 1 1"
+        assertEquals(listOf("") to listOf("line 0 4000 12,0,Main,,0,0,0,,$shape"), played(inVideo, line("Main", shape)))
+    }
+
+    @Test
+    fun aFilesSignsGoAsOne() {
+        val file = header + "Dialogue: 0,0:00:01.00,0:00:02.00,Main,,0,0,0,,Hello\nDialogue: 0,0:00:03.00,0:00:04.00,Main,,0,0,0,,{\\pos(1,2)}Shop\n"
+        for (mime in listOf(MimeTypes.TEXT_SSA, VeraSubtitleClean.MIME_AUTO))
+            assertEquals(listOf("Hello", "Shop") to listOf("file", "file"), played(Format.Builder().setSampleMimeType(mime).build(), file))
     }
 }

@@ -14,7 +14,7 @@ import kotlin.math.abs
  * Frames come in on the player's thread, a little before they show.
  */
 @OptIn(UnstableApi::class)
-class VeraFrameClock(private val nanos: () -> Long = System::nanoTime, private val onFrame: () -> Unit = {}) : VideoFrameMetadataListener {
+class VeraFrameClock(private val nanos: () -> Long = System::nanoTime, private val onFrame: (timeMs: Long, shownNs: Long) -> Unit = { _, _ -> }) : VideoFrameMetadataListener {
     private class Frame(val timeMs: Long, val shownNs: Long)
 
     private val frames = ArrayDeque<Frame>()
@@ -24,16 +24,19 @@ class VeraFrameClock(private val nanos: () -> Long = System::nanoTime, private v
             frames += Frame(presentationTimeUs / 1000, releaseTimeNs)
             if (frames.size > KEPT) frames.removeFirst()
         }
-        onFrame()
+        onFrame(presentationTimeUs / 1000, releaseTimeNs)
     }
 
     /** The time of the frame on screen when something drawn now shows, or [positionMs] when that isn't known */
     fun at(positionMs: Long): Long {
-        val soon = nanos() + DRAWN_NS
+        val soon = soon()
         val frame = synchronized(frames) { frames.lastOrNull { it.shownNs <= soon } } ?: return positionMs
         // (after a jump the last frame is still the one from before)
         return if (abs(frame.timeMs - positionMs) <= NEAR_MS) frame.timeMs else positionMs
     }
+
+    /** When something drawn now shows */
+    fun soon() = nanos() + DRAWN_NS
 
     private companion object {
         /** More than are ever waiting to show */

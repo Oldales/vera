@@ -12,10 +12,10 @@ const SYNC_HOLD_MAX = 1800, SYNC_HOLD_ALONE = 3 * 3600;
 
 export const syncPace = {
   // "active", "known" or "alone": what this device knows of the account's others. ago: how long ago another one changed
-  // something (null: never heard). shared: a setup is shared with this account or by it, so changes come from others too.
-  others(ago, shared) {
+  // something (null: never heard).
+  others(ago) {
     if (ago !== null && ago <= SYNC_ACTIVE_FOR) return "active";
-    return (ago !== null && ago <= SYNC_KNOWN_FOR) || shared ? "known" : "alone";
+    return ago !== null && ago <= SYNC_KNOWN_FOR ? "known" : "alone";
   },
 
   // How long after the last exchange it asks again. moment: "start" (the app starts), "back" (in front again), "open"

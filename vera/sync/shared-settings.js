@@ -94,7 +94,6 @@
         for (const k of secretClears) this.pendingClears.delete(k);
         this.seen(seen);
         settingsSaved({ ...settings });
-        this.refreshShareKeys(changes);
         return;
       }
       this.applying = true;
@@ -135,19 +134,12 @@
         }
         this.applying = false;
         settingsSaved(now);
-        if (saved && generation === this.generation) this.refreshShareKeys(changes);
         if (this.again) {
           this.again = false;
           this.apply();
         }
       }, 1000);
       return saved && generation === this.generation;
-    },
-
-    refreshShareKeys(changes) {
-      if (typeof veraShare !== "undefined" && changes.some(k => veraShare.KEYS.includes(k))) {
-        veraShare.refreshOfferedKeys();
-      }
     },
 
     // what this device has now matches the account (and a switch of account is done)

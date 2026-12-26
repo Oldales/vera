@@ -13,13 +13,16 @@ settings:
     # where the app looks for its updates: the repository it was built from (the build sets it)
     DXBI_UPDATE_REPO: Oldales/vera
     CURRENT_PROJECT_VERSION: "1"
+    # Vera Beta (beta.yml) sets these three, to be an app of its own beside Vera
+    VERA_APP_ID: com.oldales.vera
+    VERA_NAME: Vera
+    VERA_BETA: "NO"
     DEVELOPMENT_TEAM: ""
     TARGETED_DEVICE_FAMILY: "1,2"
 packages:
-  # Streamyfin's build of MPVKit: mpv with an AVFoundation video output, which picture in picture needs
+  # Streamyfin's build of MPVKit (1.1.1-av1: mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later, vo=avfoundation)
   MPVKit:
-    url: https://github.com/streamyfin/MPVKit.git
-    exactVersion: 0.41.0-av5
+    path: Packages/MPVKit
 targets:
   Dxbi:
     type: application
@@ -48,11 +51,12 @@ targets:
         buildPhase: resources
     dependencies:
       - package: MPVKit
-        product: MPVKit-GPL
+        product: MPVKitAV
     info:
       path: Dxbi/Info.plist
       properties:
-        CFBundleDisplayName: "Vera"
+        CFBundleDisplayName: $(VERA_NAME)
+        VeraBeta: $(VERA_BETA)
         DxbiUpdateRepo: $(DXBI_UPDATE_REPO)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -97,7 +101,7 @@ targets:
               - stremio
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.oldales.vera
+        PRODUCT_BUNDLE_IDENTIFIER: $(VERA_APP_ID)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGN_IDENTITY: ""

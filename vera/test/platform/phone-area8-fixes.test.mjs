@@ -16,33 +16,31 @@ function extractBridgeMethod(src, startMarker, endMarker) {
   return src.slice(start, end);
 }
 
-test("Finding 1: veraShareCode forwards expectedKeys and defaults omitted/null callers to false (never keys on)", () => {
+test("Finding 1: Share v2 permanently removes API-key sharing from veraShareCode, PhoneApp, and VeraShare", () => {
   const bridge = read("vera/phone/controls-bridge.js");
   const slice = extractBridgeMethod(bridge, "veraShareCode(", "veraShareCodeState(");
-  const seen = [];
+  let called = 0;
   const api = vm.runInNewContext(`({ ${slice} })`, {
     veraShare: {
-      makeCode(expectedKeys) {
-        seen.push(expectedKeys);
-        return { code: "ABC234", expectedKeys };
+      makeCode(...args) {
+        called++;
+        assert.equal(args.length, 0, "Share v2 makeCode takes no API-key flag");
+        return { code: "ABCD2345" };
       },
     },
   });
 
-  api.veraShareCode(true);
-  api.veraShareCode(false);
   api.veraShareCode();
-  api.veraShareCode(null);
-  assert.deepEqual(seen, [true, false, false, false]);
+  api.veraShareCode(true);
+  assert.equal(called, 2);
 
   const app = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/PhoneApp.kt");
-  assert.match(app, /onCode = \{ keys -> nav\.push\("share\/code\?keys=\$keys"\) \}/);
-  assert.match(app, /composable\(\s*"share\/code\?keys=\{keys\}"[\s\S]*?expectedKeys = e\.arguments\?\.getBoolean\("keys"\) == true/);
+  assert.match(app, /onCode = \{ nav\.push\("share\/code"\) \}/);
+  assert.doesNotMatch(app, /expectedKeys/);
 
   const share = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraShare.kt");
-  assert.match(share, /onClick = \{ onCode\(keysAllowed && option\("keys"\)\) \}/);
-  assert.match(share, /stremio\.veraShare\("Code", expectedKeys\)/);
-  assert.match(share, /r\?\.optString\("reason"\) in setOf\("staleKeys", "noKeys"\)/);
+  assert.match(share, /stremio\.veraShare\("Code"\)/);
+  assert.match(share, /API keys are never shared/);
 });
 
 test("Finding 2: off-screen Lumi does not report shows=true and pauses its frame loop cleanly", () => {

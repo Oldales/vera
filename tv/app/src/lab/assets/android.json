@@ -1,0 +1,307 @@
+{
+  "from": "plugin.json",
+  "titles": {"tt99999902": {"meta": {"runtime": "148 min"}}, "tt99999911": {"meta": {"runtime": "52 min"}}},
+  "tmdb": {
+    "tt99999902": {
+      "roles": ["Captain Ines Vale", "Tomas Reyes", "Mission Control", "The Pilot"],
+      "production_companies": [{"id": 501, "name": "Night Ferry Pictures", "logo_path": null, "origin_country": "GB"}],
+      "reviews": [
+        {
+          "author": "nightshift",
+          "content": "The last half hour earns every minute before it.",
+          "author_details": {"rating": 9},
+          "created_at": "2025-03-20T10:00:00.000Z"
+        }
+      ]
+    },
+    "tt99999911": {
+      "roles": ["Inspector Hale", "Duty Manager Osei", "Mika"],
+      "networks": [{"id": 601, "name": "Channel North", "logo_path": null, "origin_country": "GB"}],
+      "created_by": [{"id": 7099, "name": "Marta Lind", "profile_path": null}]
+    },
+    "Ada Moreau": {
+      "birthday": "1987-04-02",
+      "place_of_birth": "Lyon, France",
+      "biography": "Ada Moreau began on the stage in Lyon and has since played pilots, thieves and one very patient lighthouse keeper."
+    }
+  },
+  "web": {
+    "https://query.wikidata.org/": 404,
+    "https://vera-catalog.vera-sync.workers.dev/v1/title/": 404,
+    "https://api.tvmaze.com/lookup/shows": 404,
+    "https://arm.haglund.dev/": 404,
+    "https://api.tvmaze.com/lookup/shows?imdb=tt99999911": {"id": 11},
+    "https://api.tvmaze.com/lookup/shows?imdb=tt99999913": {"id": 13},
+    "https://api.tvmaze.com/shows/11/cast": [{"character": {"id": 1, "name": "Nora Vane", "image": {"original": "https://static.tvmaze.com/Nora-Vane.png"}}}, {"character": {"id": 2, "name": "Idris Cole", "image": {"original": "https://static.tvmaze.com/Idris-Cole.png"}}}, {"character": {"id": 3, "name": "Marta Lund", "image": {"original": "https://static.tvmaze.com/Marta-Lund.png"}}}, {"character": {"id": 4, "name": "Tomas Reyes", "image": {"original": "https://static.tvmaze.com/Tomas-Reyes.png"}}}],
+    "https://api.tvmaze.com/shows/13/seasons": 404,
+    "https://api.tvmaze.com/shows/11/seasons": 404,
+    "https://api.tvmaze.com/shows/13/cast": [{"character": {"id": 1, "name": "Pip", "image": {"original": "https://static.tvmaze.com/Pip.png"}}}, {"character": {"id": 2, "name": "Bolt", "image": {"original": "https://static.tvmaze.com/Bolt.png"}}}, {"character": {"id": 3, "name": "Doctor Wren", "image": {"original": "https://static.tvmaze.com/Doctor-Wren.png"}}}, {"character": {"id": 4, "name": "Hazel", "image": {"original": "https://static.tvmaze.com/Hazel.png"}}}],
+    "https://static.tvmaze.com/Nora-Vane.png": "drawn:face:Nora Vane",
+    "https://static.tvmaze.com/Idris-Cole.png": "drawn:face:Idris Cole",
+    "https://static.tvmaze.com/Marta-Lund.png": "drawn:face:Marta Lund",
+    "https://static.tvmaze.com/Tomas-Reyes.png": "drawn:face:Tomas Reyes",
+    "https://static.tvmaze.com/Pip.png": "drawn:face:Pip",
+    "https://static.tvmaze.com/Bolt.png": "drawn:face:Bolt",
+    "https://static.tvmaze.com/Doctor-Wren.png": "drawn:face:Doctor Wren",
+    "https://static.tvmaze.com/Hazel.png": "drawn:face:Hazel",
+    "https://api.dicebear.com/9.x/lorelei/png?seed=Ada": "drawn:face:lorelei Ada",
+    "https://api.dicebear.com/9.x/lorelei/png?seed=Kit": "drawn:face:lorelei Kit",
+    "https://api.dicebear.com/9.x/lorelei/png?seed=Sol": "drawn:face:lorelei Sol",
+    "https://api.dicebear.com/9.x/notionists/png?seed=Ada": "drawn:face:notionists Ada",
+    "https://api.dicebear.com/9.x/notionists/png?seed=Kit": "drawn:face:notionists Kit",
+    "https://api.dicebear.com/9.x/notionists/png?seed=Sol": "drawn:face:notionists Sol",
+    "https://api.dicebear.com/9.x/open-peeps/png?seed=Ada": "drawn:face:open-peeps Ada",
+    "https://api.dicebear.com/9.x/open-peeps/png?seed=Kit": "drawn:face:open-peeps Kit",
+    "https://api.dicebear.com/9.x/open-peeps/png?seed=Sol": "drawn:face:open-peeps Sol",
+    "https://vera-catalog.vera-sync.workers.dev/v1/franchise/": 404,
+    "https://vera-catalog.vera-sync.workers.dev/v1/neighbors/": 404,
+    "https://images.metahub.space/": 404,
+    "https://v3.sg.media-imdb.com/suggestion/": 404,
+    "https://vera-catalog.vera-sync.workers.dev/v1/vibe": 404,
+    "https://api.themoviedb.org/3/company/501": {"id": 501, "name": "Night Ferry Pictures", "headquarters": "Bristol, England", "origin_country": "GB", "logo_path": null},
+    "https://img.youtube.com/vi/madeUpKey01/": "drawn:wide:Official Trailer",
+    "https://img.youtube.com/vi/madeUpKey02/": "drawn:wide:Building the Ship",
+    "https://img.youtube.com/vi/madeUpKey03/": "drawn:wide:Season 2 Trailer",
+    "https://api.themoviedb.org/3/tv/99999911/videos": {"results": []},
+    "https://api.themoviedb.org/3/movie/99999902/videos": {
+      "results": [
+        {"key": "madeUpKey01", "site": "YouTube", "name": "Official Trailer", "type": "Trailer", "official": true, "iso_639_1": "en"},
+        {"key": "madeUpKey02", "site": "YouTube", "name": "Building the Ship", "type": "Featurette", "official": true, "iso_639_1": "en"}
+      ]
+    }
+  },
+  "dx": {
+    "phone.veraIllustrated": ["https://api.dicebear.com/9.x/lorelei/png?seed=Ada&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/lorelei/png?seed=Kit&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/lorelei/png?seed=Sol&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/notionists/png?seed=Ada&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/notionists/png?seed=Kit&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/notionists/png?seed=Sol&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/open-peeps/png?seed=Ada&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/open-peeps/png?seed=Kit&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/open-peeps/png?seed=Sol&size=512&backgroundColor=3f7a68"],
+    "phone.veraAvatarShows": [{"key": "tt99999911", "name": "North Station", "poster": ""}, {"key": "tt99999913", "name": "Little Robots", "poster": ""}],
+    "phone.veraProfiles": {
+      "current": "main",
+      "show": false,
+      "mustChoose": false,
+      "instantHomeSafe": true,
+      "backdrop": "",
+      "stremio": false,
+      "canManage": true,
+      "avatars": [],
+      "pinSet": false,
+      "canAdd": true,
+      "editNeedsPin": false,
+      "colours": ["#3f7a68", "#7a4a3f", "#41679a", "#8a6a2f", "#6b4a86", "#8c3f55"],
+      "pictures": [],
+      "accents": [
+        {"key": "amber", "hex": "#E5A93C", "label": "Amber"},
+        {"key": "coral", "hex": "#E8735A", "label": "Coral"},
+        {"key": "sage", "hex": "#8FB58A", "label": "Sage"},
+        {"key": "sky", "hex": "#7FB2DE", "label": "Sky"}
+      ],
+      "ages": [{"age": 7, "label": "Little kids"}, {"age": 10, "label": "Older kids"}, {"age": 13, "label": "Teens"}],
+      "list": [
+        {
+          "id": "main",
+          "name": "Sam",
+          "colour": "#3f7a68",
+          "icon": null,
+          "image": null,
+          "kids": 0,
+          "accent": "",
+          "pinToOpen": false,
+          "autoplay": true,
+          "admin": true,
+          "stremioPin": false,
+          "manageAddons": true
+        }
+      ]
+    },
+    "phone.veraBillboardEnabled": true,
+    "phone.veraBillboardLater": {"done": true},
+    "phone.veraUpgradeBillboard": [],
+    "phone.billboard": [
+      {
+        "id": "tt99999902",
+        "type": "movie",
+        "name": "The Long Orbit",
+        "poster": "drawn:art:The Long Orbit",
+        "background": "drawn:wide:The Long Orbit",
+        "logo": "drawn:logo:The Long Orbit",
+        "year": "2025",
+        "genres": ["Science Fiction", "Adventure"],
+        "description": "Two engineers have nine days to turn a cargo ship around, and only one of them wants to go home."
+      },
+      {
+        "id": "tt99999913",
+        "type": "series",
+        "name": "The Cartographers",
+        "poster": "drawn:art:The Cartographers",
+        "background": "drawn:wide:The Cartographers",
+        "logo": "drawn:logo:The Cartographers",
+        "year": "2019",
+        "genres": ["Adventure"],
+        "description": "They draw the maps. Someone keeps changing the land."
+      },
+      {
+        "id": "tt99999901",
+        "type": "movie",
+        "name": "Harbour Lights",
+        "poster": "drawn:art:Harbour Lights",
+        "background": "drawn:wide:Harbour Lights",
+        "logo": "drawn:logo:Harbour Lights",
+        "year": "2024",
+        "genres": ["Drama", "Mystery"],
+        "description": "A lighthouse goes dark for one hour every night."
+      }
+    ],
+    "phone.veraNewForYou": {"name": "New for you", "items": []},
+    "phone.veraSearchGenres": {"viewer": "main", "genres": [], "loading": false},
+    "phone.veraKnownAges": [],
+    "phone.veraForYouSignal": {"ok": true, "rating": null},
+    "phone.veraSyncVault": {"key": ""},
+    "phone.veraSyncServer": {"stored": "", "builtIn": "https://sync.example", "active": "https://sync.example", "full": ""},
+    "phone.veraFreshen": {"ok": true},
+    "phone.veraShareSync": {"changed": false},
+    "phone.veraLibraryCategories": {
+      "viewer": "main",
+      "list": [{"id": "rainy", "name": "Rainy days", "ids": ["tt99999901", "tt99999905"]}, {"id": "kids", "name": "With the kids", "ids": ["tt99999912"]}]
+    },
+    "phone.veraMore movie": {
+      "tmdb": true,
+      "complete": true,
+      "like": [
+        {"id": "tt99999906", "type": "movie", "name": "Red Line", "poster": "drawn:poster:Red Line", "year": "2025"},
+        {"id": "tt99999904", "type": "movie", "name": "Saltwater", "poster": "drawn:poster:Saltwater", "year": "2022"},
+        {"id": "tt99999908", "type": "movie", "name": "Glasshouse", "poster": "drawn:poster:Glasshouse", "year": "2024"},
+        {"id": "tt99999903", "type": "movie", "name": "Paper Tigers", "poster": "drawn:poster:Paper Tigers", "year": "2023"},
+        {"id": "tt99999907", "type": "movie", "name": "A Quiet Harvest", "poster": "drawn:poster:A Quiet Harvest", "year": "2020"},
+        {
+          "id": "tt99999905",
+          "type": "movie",
+          "name": "Midnight at the Museum of Clocks",
+          "poster": "drawn:poster:Midnight at the Museum of Clocks",
+          "year": "2021"
+        }
+      ],
+      "videos": [
+        {"key": "madeUpKey01", "name": "Official Trailer", "type": "Trailer"},
+        {"key": "madeUpKey02", "name": "Building the Ship", "type": "Featurette"}
+      ],
+      "collection": {
+        "name": "The Orbit Collection",
+        "items": [
+          {
+            "id": "tt99999907",
+            "type": "movie",
+            "name": "A Quiet Harvest",
+            "poster": "drawn:poster:A Quiet Harvest",
+            "year": "2020",
+            "releaseDate": "2020-05-01"
+          },
+          {
+            "id": "tt99999902",
+            "type": "movie",
+            "name": "The Long Orbit",
+            "poster": "drawn:poster:The Long Orbit",
+            "year": "2025",
+            "releaseDate": "2025-03-14",
+            "current": true
+          },
+          {"id": "tt99999998", "type": "movie", "name": "The Short Way Down", "releaseDate": "2027-06-01", "upcoming": true}
+        ]
+      }
+    },
+    "phone.veraMore series": {
+      "tmdb": true,
+      "complete": true,
+      "like": [
+        {"id": "tt99999915", "type": "series", "name": "Cold Water Bay", "poster": "drawn:poster:Cold Water Bay", "year": "2021"},
+        {"id": "tt99999913", "type": "series", "name": "The Cartographers", "poster": "drawn:poster:The Cartographers", "year": "2021"},
+        {"id": "tt99999914", "type": "series", "name": "Second Kitchen", "poster": "drawn:poster:Second Kitchen", "year": "2021"},
+        {"id": "tt99999912", "type": "series", "name": "Little Robots", "poster": "drawn:poster:Little Robots", "year": "2021"}
+      ],
+      "videos": [{"key": "madeUpKey03", "name": "Season 2 Trailer", "type": "Trailer"}]
+    },
+    "phone.stats": {
+      "year": "2026",
+      "since": 1767225600000,
+      "total": 612000,
+      "tiles": [
+        {"label": "Today", "sec": 4300},
+        {"label": "This week", "sec": 26800},
+        {"label": "This month", "sec": 98400},
+        {"label": "This year", "sec": 612000}
+      ],
+      "watched": {"movies": 41, "series": 9},
+      "streak": {"current": 5, "best": 12},
+      "days": [
+        {"day": "today-29", "sec": 0},
+        {"day": "today-28", "sec": 2400},
+        {"day": "today-27", "sec": 5400},
+        {"day": "today-26", "sec": 0},
+        {"day": "today-25", "sec": 3600},
+        {"day": "today-24", "sec": 7200},
+        {"day": "today-23", "sec": 1800},
+        {"day": "today-22", "sec": 0},
+        {"day": "today-21", "sec": 0},
+        {"day": "today-20", "sec": 5200},
+        {"day": "today-19", "sec": 6100},
+        {"day": "today-18", "sec": 2700},
+        {"day": "today-17", "sec": 0},
+        {"day": "today-16", "sec": 3300},
+        {"day": "today-15", "sec": 8400},
+        {"day": "today-14", "sec": 9100},
+        {"day": "today-13", "sec": 0},
+        {"day": "today-12", "sec": 1500},
+        {"day": "today-11", "sec": 3000},
+        {"day": "today-10", "sec": 0},
+        {"day": "today-9", "sec": 4200},
+        {"day": "today-8", "sec": 5600},
+        {"day": "today-7", "sec": 2500},
+        {"day": "today-6", "sec": 7800},
+        {"day": "today-5", "sec": 0},
+        {"day": "today-4", "sec": 3100},
+        {"day": "today-3", "sec": 2200},
+        {"day": "today-2", "sec": 6400},
+        {"day": "today-1", "sec": 10800},
+        {"day": "today-0", "sec": 4300}
+      ],
+      "top": [
+        {"id": "tt99999911", "name": "North Station", "type": "series", "poster": "drawn:poster:North Station", "sec": 93600},
+        {"id": "tt99999913", "name": "The Cartographers", "type": "series", "poster": "drawn:poster:The Cartographers", "sec": 61200},
+        {"id": "tt99999902", "name": "The Long Orbit", "type": "movie", "poster": "drawn:poster:The Long Orbit", "sec": 17800},
+        {"id": "tt99999901", "name": "Harbour Lights", "type": "movie", "poster": "drawn:poster:Harbour Lights", "sec": 14100}
+      ],
+      "genres": [{"name": "Drama", "sec": 201000}, {"name": "Crime", "sec": 142000}, {"name": "Adventure", "sec": 98000}, {"name": "Comedy", "sec": 51000}],
+      "hour": 21,
+      "day": "Saturday",
+      "movies": 41,
+      "series": 9
+    },
+    "phone.party.state": {"active": false, "name": "Sam"},
+    "report.preview": {"note": "The sound went quiet halfway through.", "context": "Vera for Android, 1 addon, no errors.", "draftId": "made-up"},
+    "phone.veraLocked": false,
+    "phone.veraSoftRefresh": {"ok": true},
+    "phone.veraShareState": {
+      "signedIn": true,
+      "options": {"home": true, "settings": true, "keep": true},
+      "hasHome": true,
+      "links": [
+        {"id": "alex", "name": "Alexandria", "email": "alexandria@example.com", "keep": true, "since": 1771000000000, "pulled": 1790000000000, "latest": true, "canPushHere": true},
+        {"id": "robin", "name": "Robin", "email": "robin@example.com", "keep": false, "since": 1781000000000, "canPushHere": true}
+      ],
+      "from": [],
+      "addons": 1
+    },
+    "phone.veraShareCode": {"code": "K7P4QX9M", "now": 0, "expires": 900000},
+    "phone.veraShareCodeState": {"state": "waiting"},
+    "phone.veraShareClaim": {"status": "claimed", "sas": "482 913"},
+    "phone.veraShareClaimState": {"status": "claimed", "sas": "482 913"},
+    "phone.veraSharePeek": {
+      "name": "Alexandria",
+      "keep": true,
+      "home": true,
+      "settings": true,
+      "addons": [
+        {"id": "fixture", "name": "First Addon", "host": "lab.invalid", "types": ["movie", "series"]},
+        {"id": "second", "name": "Second Addon", "host": "lab.invalid", "types": ["series"]}
+      ],
+      "mine": [{"id": "own", "name": "Subtitles for All", "host": "lab.invalid", "types": ["movie"]}]
+    }
+  }
+}
