@@ -28,11 +28,12 @@ Every screen takes its look from here, and writes out no colour, text style or a
 Each part of the app keeps to its own files, so work on two of them never meets. What a part asks of the page, and what it
 keeps, goes in its own `Engine/Stremio+….swift`; its `…Lane` class there is told to `forget()` when another viewer opens Vera.
 
-Still to do in lane 2 (`Stremio+Title.swift`, `TitleView.swift`): send the viewer who tapped as `viewer` with `watched`
-and `videoWatched` (`WatchProgress.wireViewer`), and pass `manual: true` to `Stremio.play(_:manual:)` for a stream
-tapped in the list unless it's the one Play would take, then `false`. (`Stremio+Play.swift` already sends `viewer` with
-its `videoWatched` call, forwards `manual` on `play`, handles `{ veraDenied: "deny" | "unavailable", message }`, and
-copies `veraManual`, `startMs`, and `veraFromZero` into `pendingClose`.)
+Playback ownership and manual picks match Android: `watched` and `videoWatched` (`Stremio+Title.swift`, `Stremio+Play.swift`)
+send the tapping viewer as `viewer` (`WatchProgress.wireViewer`); `TitleView.swift` passes `manual: true` to
+`Stremio.play(_:in:manual:fromStart:)` for a stream tapped in the list unless it's the one Play would take (`false`), and calls
+`cancelPendingPlay(_:)` when leaving while Play is still looking; `Stremio+Play.swift` forwards `manual` and `fromStart` on
+`play`, handles `{ veraDenied: "deny" | "unavailable", message }`, copies `veraManual`, `startMs`, and `veraFromZero` into
+`pendingClose`, and dispatches `VeraPickFailed` to `Stremio.veraPickFailed(_:)`.
 
 | Part | Screens | Engine |
 |---|---|---|

@@ -12,16 +12,6 @@ protocol LaneState: AnyObject {
     func forget()
 }
 
-/** Default hook for `VeraPickFailed` until `Stremio+Title.swift` supplies its concrete implementation. */
-@MainActor
-protocol VeraPickFailedReceiver {
-    func veraPickFailed(_ videoId: String)
-}
-
-extension VeraPickFailedReceiver {
-    func veraPickFailed(_ videoId: String) {}
-}
-
 /**
  * Stremio as the app's screens see it: what to show (kept current, and remembered between launches
  * so the app opens on the last Home it showed) and what they can do. All of it through [Page].
@@ -31,7 +21,7 @@ extension VeraPickFailedReceiver {
  */
 @MainActor
 @Observable
-final class Stremio: VeraPickFailedReceiver {
+final class Stremio {
 
     /** Where the app's next stream goes: dx.bi's player, another app (Infuse, VLC…), or Downloads */
     enum Target { case player, otherApp, download }

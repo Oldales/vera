@@ -1094,15 +1094,22 @@ final class StreamRetryTests: XCTestCase {
         XCTAssertEqual(tempEvents, ["UserAuthenticated"])
         XCTAssertNil(stremio.page.onEvent)
 
-        // Later page events must still reach Stremio's permanent listener and forward VeraPickFailed(videoId).
+        // Later page events must still reach Stremio's permanent listener and forward VeraPickFailed(videoId) to TitleLane.
         stremio.page.dispatchEvent("VeraPickFailed", args: ["videoId": "tt99999911:1:3"])
         XCTAssertEqual(receivedPickFailed, ["tt99999911:1:3"])
+        XCTAssertEqual(stremio.titleLane.pickFailed, PickFailed(videoId: "tt99999911:1:3", count: 1))
         XCTAssertEqual(tempEvents, ["UserAuthenticated"], "cleared temporary listener must not receive later events")
+
+        // Repeated failure on the same episode bumps count so TitleView's onChange fires again.
+        stremio.page.dispatchEvent("VeraPickFailed", args: ["videoId": "tt99999911:1:3"])
+        XCTAssertEqual(receivedPickFailed, ["tt99999911:1:3", "tt99999911:1:3"])
+        XCTAssertEqual(stremio.titleLane.pickFailed, PickFailed(videoId: "tt99999911:1:3", count: 2))
 
         // Empty or missing videoId is ignored.
         stremio.page.dispatchEvent("VeraPickFailed", args: ["videoId": ""])
         stremio.page.dispatchEvent("VeraPickFailed", args: nil)
-        XCTAssertEqual(receivedPickFailed, ["tt99999911:1:3"])
+        XCTAssertEqual(receivedPickFailed, ["tt99999911:1:3", "tt99999911:1:3"])
+        XCTAssertEqual(stremio.titleLane.pickFailed, PickFailed(videoId: "tt99999911:1:3", count: 2))
     }
 
     // MARK: - End-to-end ProductionBridge tests (real shipped dxbi-tv.js + dxbi-engine.js)
