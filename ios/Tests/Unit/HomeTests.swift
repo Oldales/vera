@@ -641,11 +641,15 @@ final class HomeTests: XCTestCase {
         XCTAssertFalse(lane.effectiveTitle(t).watched)
     }
 
-    func testHomeRowMergeOrderPreservesOffFilterKeys() {
+    func testHomeRowMergeOrderMatchesAndroidAnchorRule() {
         let existing = ["vera:forYou:movie", "vera:forYou:series", "vera:mood:cozy", "popular-movie", "popular-series"]
-        // Reordering while filtered to Films (only movie rows visible) keeps Series rows in place
+        // Matches Android's veraMergeHomeOrder (VeraHomeRows.kt): each unshown block stays anchored after its previous visible neighbor
         let merged = HomeRowOrder.mergeOrder(existingOrder: existing, visibleKeys: ["popular-movie", "vera:forYou:movie"])
-        XCTAssertEqual(merged, ["popular-movie", "vera:forYou:series", "vera:mood:cozy", "vera:forYou:movie", "popular-series"])
+        XCTAssertEqual(merged, ["popular-movie", "popular-series", "vera:forYou:movie", "vera:forYou:series", "vera:mood:cozy"])
+
+        // Leading unshown block with no previous visible neighbor stays anchored ahead of its next visible neighbor
+        let leading = HomeRowOrder.mergeOrder(existingOrder: ["hidden-top", "a", "b"], visibleKeys: ["b", "a"])
+        XCTAssertEqual(leading, ["b", "hidden-top", "a"])
     }
 
     func testCustomiseHomePinLockoutAndWrongPinMessages() {
