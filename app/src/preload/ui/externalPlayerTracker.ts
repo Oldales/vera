@@ -31,11 +31,11 @@ let session: Session | null = null;
 
 // Whose video it is: the viewer it was opened for, on the Stremio profile of that moment. A switch lets go of it for good,
 // so no place or watched mark lands on the next viewer (ExternalPlayerSpec.lean). Asked in the same step as each write.
-// The same viewer is one nobody switched from since, also when a sync gave them another id (their Stremio profile tells).
-const MINE = `const viewerNow = () => { const dx = window.__dxbi; return (dx && dx.veraWatching && dx.veraWatching()) || { id: "", profile: "", turn: 0 }; };
+// The same viewer is one nobody switched from since, also when a sync gave them another id (was, or their Stremio profile, tells).
+const MINE = `const viewerNow = () => { const dx = window.__dxbi; return (dx && dx.veraWatching && dx.veraWatching()) || { id: "", profile: "", turn: 0, was: {} }; };
     const theirs = (ext) => {
-        const now = viewerNow(), then = ext.viewer;
-        if (now.turn !== then.turn || (now.id !== then.id && !(then.profile && now.profile === then.profile))) { ext.active = false; ext.gone = true; }
+        const now = viewerNow(), then = ext.viewer, id = (now.was && now.was[then.id]) || then.id;
+        if (now.turn !== then.turn || (now.id !== id && !(then.profile && now.profile === then.profile))) { ext.active = false; ext.gone = true; }
         return !ext.gone;
     };
     const mine = (ext) => !!ext && ext.active && theirs(ext);

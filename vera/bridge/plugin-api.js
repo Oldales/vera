@@ -38,6 +38,9 @@
     diaryStart: (session) => veraStats.diaryStart(session),
     diaryProgress: (tick) => veraStats.diaryProgress(tick),
     diaryClose: (end) => veraStats.diaryClose(end),
+    // Vera: who's watching, for an external player on Windows (so outside the phone's and TV's own part below). It outlasts
+    // a switch: turn counts the switches made here, profile and was tell a viewer whose id a sync replaced from another one
+    veraWatching: () => { const v = viewers.current(); return { id: v.id, profile: v.stremioId || "", turn: viewers.veraTurn || 0, was: viewers.veraWas || {} }; },
     ...(typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "desktop" ? { // (phone and TV: dxbi-tv.js calls these)
     // Vera: how the phone's player closed (dxbi-tv.js): kept for next time, or forgotten (section 24)
     veraPlayed: (played, failed, opts) => { try { stats.flush(); } catch (_) { /* no stats here */ } return veraLast.closed(!!played, !!failed, opts); }, // (and the stats it counted go to the profile's other devices now: section 17b)
@@ -70,9 +73,6 @@
     veraUpNext: () => (viewers.current().veraAutoplay === "off" ? "off" : settings.upNext),
     // Vera: who's watching (the phone player remembers its choices per profile)
     veraViewer: () => viewers.current().id,
-    // Vera: the same for an external player on Windows, which outlasts a switch: turn counts the switches made here, and
-    // profile tells a viewer whose id a sync replaced from another one
-    veraWatching: () => { const v = viewers.current(); return { id: v.id, profile: v.stremioId || "", turn: viewers.veraTurn || 0 }; },
     // Vera: the Stremio profile that viewer is ("": Stremio's profiles off, or a viewer of Vera's own)
     veraViewerProfile: () => (typeof veraStremio !== "undefined" && veraStremio.on() ? viewers.current().stremioId || "" : ""),
     // Vera: records when coreHub.resumeSync dispatched SyncLibraryWithAPI so an empty library stays in loading state

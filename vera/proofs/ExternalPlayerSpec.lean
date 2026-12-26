@@ -8,7 +8,7 @@ namespace Vera.ExternalPlayer
 /-- What can happen from the moment its place is looked up. `core`: Stremio's core is on another profile or account;
 `chosen v`: `v` was chosen on Vera's own screen (counted, so there and back is seen too); `viewer v`: Vera's viewer is `v`
 by any other way; `write`: the player tells its place, or closes. A viewer is a person here, not an id: a sync may give
-them another id (`theirs`, by their Stremio profile). -/
+them another id (`theirs`, by the ids it replaced or their Stremio profile). -/
 inductive Event where
   | core
   | chosen (v : Nat)

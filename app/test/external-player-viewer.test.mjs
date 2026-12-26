@@ -9,7 +9,7 @@ const HOUR = 3600;
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
 function world({ events = true, type = "series" } = {}) {
-    const w = { viewer: "v1", stremio: "", turn: 0, profile: "p1", asks: async () => {}, writes: [], saved: [], listeners: new Set() };
+    const w = { viewer: "v1", stremio: "", turn: 0, was: {}, profile: "p1", asks: async () => {}, writes: [], saved: [], listeners: new Set() };
     const video = { id: "tt99999901:1:1", season: 1, episode: 1 };
     const found = {
         selected: { stream: { url: URL }, streamRequest: { path: { id: type === "series" ? video.id : "tt99999901" } } },
@@ -26,7 +26,7 @@ function world({ events = true, type = "series" } = {}) {
             w.writes.push([w.profile, name]);
         },
     };
-    const window = w.window = { __dxbi: { veraWatching: () => ({ id: w.viewer, profile: w.stremio, turn: w.turn }) } };
+    const window = w.window = { __dxbi: { veraWatching: () => ({ id: w.viewer, profile: w.stremio, turn: w.turn, was: w.was }) } };
     if (events) window.__veraOnCoreEvent = (fn) => { w.listeners.add(fn); return () => w.listeners.delete(fn); };
     const evaluate = async (js) => new Function("window", "core", `return ${js}`)(window, core);
     const { externalPlayerTracker: tracker } = loadTsModule("src/preload/ui/externalPlayerTracker.ts", {
@@ -128,6 +128,18 @@ test("the same viewer under the id a sync gave them keeps the place", async () =
     await w.open();
     await w.at(600);
     w.viewer = "v9";
+    await w.at(601);
+    await w.close();
+    assert.equal(w.of("p1").at(-1), "Unload");
+    assert.equal(w.saved.length, 1);
+});
+
+test("two viewers of one name that a sync made one: the place is still theirs", async () => {
+    const w = world();
+    await w.open();
+    await w.at(600);
+    w.was = { v1: "v0" };
+    w.viewer = "v0";
     await w.at(601);
     await w.close();
     assert.equal(w.of("p1").at(-1), "Unload");
