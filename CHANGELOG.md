@@ -26,6 +26,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   wiring complete in the integrator follow-up; `ios/Dxbi/Player/StreamRetry.swift`, `ios/Dxbi/Player/PlayAnswer.swift`, `ios/Dxbi/Player/MPV.swift`,
   `ios/Dxbi/Player/Playback.swift`, `ios/Dxbi/Player/PlayerHost.swift`, `ios/Dxbi/Engine/Stremio+Play.swift`,
   `vera/proofs/StreamRetrySpec.lean`, `ios/Tests/Unit/StreamRetryTests.swift`, `ios/Tests/UI/ScreenTests+Player.swift`).
+- **18+ titles known only by their genre (all platforms):** With 18+ off, a title whose only mark is its genre (Adult,
+  Hentai, Porn, XXX) could still play. Stremio's core hands an addon's `genres` on as `links`, and the check read only
+  `genres`. It reads both now, and Vera's own lists use the same rule (`vera/core/adult-safety.js`,
+  `AdultSafetySpec.lean`).
+- **Home's welcome after a profile switch (Android phone):** Switching from the Profile tab or the tab bar could leave
+  Home saying "Welcome" to the profile before, when that screen closed before the switch was through.
 - **Leaner sync cron and bounded per-device keys (all platforms & sync Worker):** Stopped the sync Worker's hourly cron
   from scanning the entire `entries` table every hour (backfilling `account_activity` once in `0008_cron_and_prune.sql`
   and guarding the fallback on empty `account_activity`), gated multi-day retention (logs, share links/envelopes/codes,
