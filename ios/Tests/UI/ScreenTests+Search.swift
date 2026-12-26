@@ -251,7 +251,7 @@ extension ScreenTests {
             shot("search-typed-failed")
             if size == .normal {
                 tapScrolled(app.buttons["Downloads"].firstMatch)
-                waitFor("No Downloads")
+                waitFor("Nothing downloaded yet.")
                 app.navigationBars.buttons.firstMatch.tap()
                 waitFor("Couldn't reach your addons")
             }
