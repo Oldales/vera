@@ -1,0 +1,468 @@
+import XCTest
+@testable import Dxbi
+
+/** Typed search state, filters, recents isolation, offline retry, and shared engine wiring (lane 3) */
+@MainActor
+final class SearchTests: XCTestCase {
+    private final class FakeSearchEngine: SharedEngine, @unchecked Sendable {
+        let isHere: Bool
+        private let lock = NSLock()
+        private var responses: [String: [String]]
+        private var seen: [(name: String, args: JSON)] = []
+
+        init(isHere: Bool = true, responses: [String: [String]] = [:]) {
+            self.isHere = isHere
+            self.responses = responses
+        }
+
+        var asked: [(name: String, args: JSON)] { lock.withLock { seen } }
+
+        func setResponses(_ next: [String: [String]]) {
+            lock.withLock { responses = next }
+        }
+
+        func ask(_ name: String, _ args: String) async -> String? {
+            let parsed = Json.decode(args) as? JSON ?? [:]
+            return lock.withLock {
+                seen.append((name, parsed))
+                return responses[name]?.first
+            }
+        }
+
+        func listen(_ name: String, _ args: String) -> AsyncStream<String> {
+            let parsed = Json.decode(args) as? JSON ?? [:]
+            let steps: [String] = lock.withLock {
+                seen.append((name, parsed))
+                return responses[name] ?? []
+            }
+            return AsyncStream { stream in
+                steps.forEach { stream.yield($0) }
+                stream.finish()
+            }
+        }
+
+        func tell(_ name: String, _ args: String) {
+            let parsed = Json.decode(args) as? JSON ?? [:]
+            lock.withLock { seen.append((name, parsed)) }
+        }
+    }
+
+    private func freshDefaults() -> UserDefaults {
+        let suite = "com.oldales.vera.tests.search.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async {
+        for _ in 0..<200 {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testDecadeSliderRules() {
+        XCTAssertTrue(SearchDecades.set(from: 0, to: SearchDecades.all.count - 1).isEmpty)
+        XCTAssertEqual(SearchDecades.sliderLabel(lo: 0, hi: SearchDecades.all.count - 1), "Any")
+        XCTAssertNil(SearchDecades.chipLabel(for: []))
+
+        let nineties = SearchDecades.set(from: 7, to: 7)
+        XCTAssertEqual(nineties, [1990])
+        XCTAssertEqual(SearchDecades.chipLabel(for: nineties), "1990s")
+        XCTAssertEqual(SearchDecades.sliderLabel(lo: 7, hi: 7), "1990s")
+
+        let span = SearchDecades.set(from: 0, to: 4)
+        XCTAssertEqual(SearchDecades.chipLabel(for: span), "Older–1960s")
+        XCTAssertEqual(SearchDecades.sliderLabel(lo: 0, hi: 4), "Older – 1960s")
+        XCTAssertEqual(SearchDecades.range(of: [1915, 1960]).lo, 0)
+        XCTAssertEqual(SearchDecades.range(of: [1915, 1960]).hi, 4)
+    }
+
+    func testCoincidentDecadeHandlesCanMoveApartAtEdges() {
+        let last = SearchDecades.all.count - 1
+        // Stuck-at-2020s regression: both thumbs at last step must pick .lo and move left
+        let atRight = SearchDecades.pickDragEnd(lo: last, hi: last, startStep: last, dragDeltaX: -12)
+        XCTAssertEqual(atRight, .lo)
+        let movedLeft = SearchDecades.applyDrag(end: atRight, lo: last, hi: last, step: last - 2)
+        XCTAssertEqual(movedLeft.lo, last - 2)
+        XCTAssertEqual(movedLeft.hi, last)
+
+        // Both thumbs at Older (0, 0) must pick .hi and move right
+        let atLeft = SearchDecades.pickDragEnd(lo: 0, hi: 0, startStep: 0, dragDeltaX: 12)
+        XCTAssertEqual(atLeft, .hi)
+        let movedRight = SearchDecades.applyDrag(end: atLeft, lo: 0, hi: 0, step: 3)
+        XCTAssertEqual(movedRight.lo, 0)
+        XCTAssertEqual(movedRight.hi, 3)
+
+        // Coincident in the middle follows drag direction
+        XCTAssertEqual(SearchDecades.pickDragEnd(lo: 5, hi: 5, startStep: 5, dragDeltaX: -6), .lo)
+        XCTAssertEqual(SearchDecades.pickDragEnd(lo: 5, hi: 5, startStep: 5, dragDeltaX: 6), .hi)
+    }
+
+    func testSearchChoicesRules() {
+        var choices = SearchChoices()
+        XCTAssertEqual(SearchChoices.orders(tmdb: true), [.best, .rated, .newest, .oldest, .az])
+        XCTAssertEqual(SearchChoices.orders(tmdb: false), [.best, .newest, .oldest, .az])
+        XCTAssertFalse(choices.hasSheetChanges)
+
+        choices.selectOrder(.rated)
+        XCTAssertEqual(choices.order, .rated)
+        XCTAssertFalse(choices.reverse)
+        XCTAssertEqual(choices.sortLabel, "Highest rated")
+        XCTAssertEqual(choices.ratedDirectionLabel, "Highest first")
+
+        choices.selectOrder(.rated)
+        XCTAssertTrue(choices.reverse)
+        XCTAssertEqual(choices.sortLabel, "Lowest rated")
+        XCTAssertEqual(choices.ratedDirectionLabel, "Lowest first")
+
+        choices.selectOrder(.newest)
+        XCTAssertEqual(choices.order, .newest)
+        XCTAssertFalse(choices.reverse)
+
+        choices.toggleGenre("Drama")
+        XCTAssertEqual(choices.genres["Drama"], .only)
+        choices.toggleGenre("Drama")
+        XCTAssertEqual(choices.genres["Drama"], .hidden)
+        choices.toggleGenre("Drama")
+        XCTAssertNil(choices.genres["Drama"])
+
+        choices.type = "series"
+        choices.rating = 7
+        choices.hideWatched = true
+        choices.decades = [2010, 2020]
+        choices.genres = ["Drama": .only]
+
+        let clearedFilters = choices.withoutFilters
+        XCTAssertEqual(clearedFilters.type, "series")
+        XCTAssertEqual(clearedFilters.order, .newest)
+        XCTAssertEqual(clearedFilters.count, 0)
+
+        var fresh = choices
+        fresh.resetForNewQuery()
+        XCTAssertEqual(fresh.type, "all")
+        XCTAssertEqual(fresh.order, .newest)
+        XCTAssertTrue(fresh.hideWatched)
+        XCTAssertEqual(fresh.rating, 0)
+        XCTAssertTrue(fresh.decades.isEmpty)
+        XCTAssertTrue(fresh.genres.isEmpty)
+    }
+
+    func testTypedSearchLifecycleFiltersAndRefresh() async {
+        let engine = FakeSearchEngine(responses: [
+            "search": [
+                #"{"words":"orbit","state":"loading","waiting":true,"titles":[]}"#,
+                #"{"words":"orbit","state":"results","waiting":false,"facts":"done","titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit","year":"2025"},{"id":"tt99999911","type":"series","name":"North Station","year":"2021-","label":"Season 2"}]}"#,
+            ],
+            "searchPage": [
+                #"{"top":{"id":"tt99999902","type":"movie","name":"The Long Orbit","year":"2025","tmdbGenres":["Science Fiction"]},"titles":[{"id":"tt99999911","type":"series","name":"North Station","year":"2021-","label":"Season 2"}],"hiddenWatched":1,"genres":[{"name":"Science Fiction","count":2},{"name":"Drama","count":1}]}"#,
+            ],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.runTypedSearch("orbit", stremio: nil)
+
+        await waitUntil { lane.page != nil }
+        XCTAssertTrue(lane.usingShared)
+        XCTAssertEqual(lane.found?.state, .results)
+        XCTAssertEqual(lane.page?.top?.title.name, "The Long Orbit")
+        XCTAssertEqual(lane.page?.titles.first?.label, "Season 2")
+        XCTAssertEqual(lane.page?.hiddenWatched, 1)
+        XCTAssertEqual(lane.visibleTypes.map(\.id), ["all", "movie", "series"])
+
+        var updated = lane.choices
+        updated.rating = 8
+        updated.genres = ["Drama": .hidden]
+        updated.hideWatched = true
+        lane.updateChoices(updated)
+        XCTAssertEqual(lane.activeChips.map(\.label), ["Not Drama", "8+", "Hiding watched"])
+        XCTAssertEqual(lane.genresSummary, "Not Drama")
+
+        await waitUntil { engine.asked.filter { $0.name == "searchPage" }.count >= 2 }
+        let lastChoices = engine.asked.last(where: { $0.name == "searchPage" })?.args.object("choices")
+        XCTAssertEqual(lastChoices?.int("rating"), 8)
+        XCTAssertEqual(lastChoices?.bool("hideWatched"), true)
+        XCTAssertEqual(lastChoices?.object("genres")?.int("Drama"), -1)
+
+        // Returning from a title page re-reads `searchPage` so hidden/watched/kids rules stay fresh
+        lane.refreshPageIfNeeded()
+        await waitUntil { engine.asked.filter { $0.name == "searchPage" }.count >= 3 }
+        XCTAssertGreaterThanOrEqual(engine.asked.filter { $0.name == "searchPage" }.count, 3)
+    }
+
+    func testEmptySearchLoadsCloseTo() async {
+        let engine = FakeSearchEngine(responses: [
+            "search": [#"{"words":"orbt","state":"empty","waiting":false,"titles":[]}"#],
+            "closeTo": [#"[{"id":"tt99999902","type":"movie","name":"The Long Orbit","year":"2025"},{"id":"tt99999901","type":"movie","name":"Harbour Lights","year":"2024"},{"id":"tt99999903","type":"movie","name":"Paper Tigers","year":"2023"},{"id":"tt99999904","type":"movie","name":"Saltwater","year":"2022"}]"#],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.runTypedSearch("orbt", stremio: nil)
+
+        await waitUntil { !lane.closeTo.isEmpty }
+        XCTAssertEqual(lane.found?.state, .empty)
+        XCTAssertEqual(lane.closeTo.count, 3)
+        XCTAssertEqual(lane.closeTo.first?.name, "The Long Orbit")
+    }
+
+    func testFailedSearchRetriesAutomaticallyWhenBackOnline() async {
+        let engine = FakeSearchEngine(responses: [
+            "search": [#"{"words":"orbit","state":"failed","waiting":false,"titles":[]}"#],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.handleConnectivity(offline: true)
+        lane.runTypedSearch("orbit", stremio: nil)
+
+        await waitUntil { lane.found?.state == .failed }
+        XCTAssertTrue(lane.isOffline)
+
+        engine.setResponses([
+            "search": [#"{"words":"orbit","state":"results","waiting":false,"titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit"}]}"#],
+            "searchPage": [#"{"top":null,"titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit"}],"hiddenWatched":0,"genres":[]}"#],
+        ])
+        lane.handleConnectivity(offline: false)
+
+        await waitUntil { lane.found?.state == .results && lane.page != nil }
+        let searchCalls = engine.asked.filter { $0.name == "search" }
+        XCTAssertEqual(searchCalls.count, 2)
+        XCTAssertEqual(searchCalls.last?.args.bool("again"), true)
+    }
+
+    /** If connectivity returns while a search is still loading and fails afterward, auto-retry still fires once */
+    func testReconnectWhileLoadingTriggersAutoRetryWhenFailureArrives() async {
+        final class SequencedEngine: SharedEngine, @unchecked Sendable {
+            let isHere = true
+            private let lock = NSLock()
+            private var callCount = 0
+            private var finishLoading: (() -> Void)?
+            var askedAgain: [Bool] = []
+
+            func ask(_ name: String, _ args: String) async -> String? {
+                if name == "searchPage" {
+                    return #"{"top":null,"titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit"}],"hiddenWatched":0,"genres":[]}"#
+                }
+                return nil
+            }
+
+            func listen(_ name: String, _ args: String) -> AsyncStream<String> {
+                let parsed = Json.decode(args) as? JSON ?? [:]
+                let count: Int = lock.withLock {
+                    callCount += 1
+                    askedAgain.append(parsed.bool("again"))
+                    return callCount
+                }
+                if count == 1 {
+                    return AsyncStream { stream in
+                        stream.yield(#"{"words":"orbit","state":"loading","waiting":true,"titles":[]}"#)
+                        self.lock.withLock {
+                            self.finishLoading = {
+                                stream.yield(#"{"words":"orbit","state":"failed","waiting":false,"titles":[]}"#)
+                                stream.finish()
+                            }
+                        }
+                    }
+                }
+                return AsyncStream { stream in
+                    stream.yield(#"{"words":"orbit","state":"results","waiting":false,"titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit"}]}"#)
+                    stream.finish()
+                }
+            }
+
+            func emitFailureNow() {
+                let block = lock.withLock { finishLoading }
+                block?()
+            }
+
+            func tell(_ name: String, _ args: String) {}
+        }
+
+        let engine = SequencedEngine()
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.handleConnectivity(offline: true)
+        lane.runTypedSearch("orbit", stremio: nil)
+
+        await waitUntil { lane.found?.state == .loading }
+        // Connectivity returns BEFORE the failed result arrives
+        lane.handleConnectivity(offline: false)
+        engine.emitFailureNow()
+
+        await waitUntil { lane.found?.state == .results && lane.page != nil }
+        XCTAssertEqual(engine.askedAgain, [false, true])
+    }
+
+    /** Filtered-empty suggestions come strictly from `searchPage` so hidden/kids/18+ titles in `found.titles` never leak */
+    func testFilteredEmptySuggestionsComeFromSearchPage() async {
+        final class SafetySearchEngine: SharedEngine, @unchecked Sendable {
+            let isHere = true
+            private let lock = NSLock()
+            var pageCalls: [JSON] = []
+
+            func ask(_ name: String, _ args: String) async -> String? {
+                guard name == "searchPage" else { return nil }
+                let parsed = Json.decode(args) as? JSON ?? [:]
+                let choices = parsed.object("choices") ?? [:]
+                lock.withLock { pageCalls.append(choices) }
+                // With rating filter active, nothing matches; relaxed call still drops hidden title tt99999999
+                if choices.int("rating") > 0 {
+                    return #"{"top":null,"titles":[],"hiddenWatched":0,"genres":[]}"#
+                }
+                return #"{"top":null,"titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit","year":"2025"}],"hiddenWatched":0,"genres":[]}"#
+            }
+
+            func listen(_ name: String, _ args: String) -> AsyncStream<String> {
+                AsyncStream { stream in
+                    stream.yield(#"{"words":"orbit","state":"results","waiting":false,"titles":[{"id":"tt99999999","type":"movie","name":"Hidden Adult Title"},{"id":"tt99999902","type":"movie","name":"The Long Orbit","year":"2025"}]}"#)
+                    stream.finish()
+                }
+            }
+
+            func tell(_ name: String, _ args: String) {}
+        }
+
+        let engine = SafetySearchEngine()
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "kids", tag: "kids:1", stremio: nil)
+        lane.runTypedSearch("orbit", stremio: nil)
+        await waitUntil { lane.found?.state == .results }
+
+        // User switches to Films and sets 8+ rating filter after searching
+        var filtered = lane.choices
+        filtered.type = "movie"
+        filtered.rating = 8
+        lane.updateChoices(filtered)
+
+        await waitUntil { lane.page?.count == 0 && !lane.fallbackSuggestions.isEmpty }
+        XCTAssertEqual(lane.page?.count, 0)
+        XCTAssertEqual(lane.fallbackSuggestions.map(\.title.id), ["tt99999902"])
+        XCTAssertFalse(lane.fallbackSuggestions.contains(where: { $0.title.id == "tt99999999" }))
+        // Relaxed call kept the active Films tab while clearing the rating filter
+        XCTAssertEqual(engine.pageCalls.last?.string("type"), "movie")
+        XCTAssertEqual(engine.pageCalls.last?.int("rating"), 0)
+    }
+
+    func testRecentsIsolationAndUndoAcrossViewers() {
+        let defaults = freshDefaults()
+        let lane = SearchLane(shared: VeraShared(NoEngineYet()), defaults: defaults)
+
+        lane.syncViewer(id: "adult", tag: "adult:0", stremio: nil)
+        lane.recordRecent("a") // too short, ignored
+        XCTAssertTrue(lane.recents.isEmpty)
+
+        lane.recordRecent("the long orbit", opened: Title(id: "tt99999902", type: "movie", name: "The Long Orbit"))
+        lane.recordRecent("north station")
+        lane.recordRecent("THE LONG ORBIT") // deduplicated case-insensitively and moved to top
+        XCTAssertEqual(lane.recents.map(\.query), ["THE LONG ORBIT", "north station"])
+
+        for i in 1...12 { lane.recordRecent("query \(i)") }
+        XCTAssertEqual(lane.recents.count, SearchLane.maxRecents)
+
+        let cleared = lane.clearRecents()
+        XCTAssertTrue(lane.recents.isEmpty)
+        lane.restoreRecents(cleared.previous, for: cleared.viewerId)
+        XCTAssertEqual(lane.recents.count, SearchLane.maxRecents)
+
+        // Switching to a kids viewer never leaks adult recents or state
+        lane.syncViewer(id: "kids", tag: "kids:1", stremio: nil)
+        XCTAssertTrue(lane.recents.isEmpty)
+
+        // Undo from the previous viewer cannot write into the new viewer's recents
+        lane.restoreRecents(cleared.previous, for: cleared.viewerId)
+        XCTAssertTrue(lane.recents.isEmpty)
+
+        // Switching back loads adult's own recents again
+        lane.syncViewer(id: "adult", tag: "adult:0", stremio: nil)
+        XCTAssertEqual(lane.recents.count, SearchLane.maxRecents)
+    }
+
+    func testLegacyNewlineRecentsMigration() {
+        let defaults = freshDefaults()
+        defaults.set("Harbour Lights\nNorth Station\nx", forKey: "recentSearches.main")
+        let lane = SearchLane(shared: VeraShared(NoEngineYet()), defaults: defaults)
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        XCTAssertEqual(lane.recents.map(\.query), ["Harbour Lights", "North Station"])
+    }
+
+    func testFallbackWhenSharedEngineIsNotHere() {
+        let lane = SearchLane(shared: VeraShared(NoEngineYet()), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.runTypedSearch("orbit", stremio: nil)
+        XCTAssertFalse(lane.usingShared)
+        XCTAssertFalse(lane.sharedPending)
+        XCTAssertNil(lane.found)
+    }
+
+    func testConfigWithoutTmdbClearsHighestRatedOrder() {
+        let lane = SearchLane(shared: VeraShared(NoEngineYet()), defaults: freshDefaults())
+        var choices = SearchChoices()
+        choices.selectOrder(.rated)
+        lane.updateChoices(choices)
+        XCTAssertEqual(lane.choices.order, .rated)
+
+        lane.applyConfig(["tmdb": false, "keyed": false, "genres": []])
+        XCTAssertFalse(lane.hasTmdb)
+        XCTAssertEqual(lane.choices.order, .best)
+        XCTAssertFalse(lane.choices.reverse)
+    }
+
+    /** A person or genre shortcut with 0 titles settles to `.empty` ("0 titles", not "Searching…") and loads Close to */
+    func testPersonShortcutWithEmptyTitlesIsNotSearchingAndLoadsCloseTo() async {
+        let engine = FakeSearchEngine(responses: [
+            "search": [#"{"words":"marta","state":"empty","waiting":false,"titles":[]}"#],
+            "closeTo": [#"[{"id":"tt99999911","type":"series","name":"North Station","year":"2021-"}]"#],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.runTypedSearch("marta", stremio: nil)
+
+        await waitUntil { lane.found?.state == .empty && !lane.closeTo.isEmpty }
+        lane.applyShortcuts(["people": [["id": 102, "name": "Marta Lind", "role": "Acting"]]], for: "marta")
+        XCTAssertNil(lane.page)
+        XCTAssertFalse(lane.isSearchingTitles)
+        XCTAssertEqual(lane.visiblePeople.map(\.name), ["Marta Lind"])
+        XCTAssertEqual(lane.closeTo.map(\.name), ["North Station"])
+    }
+
+    /** Once the search box already holds a person's full name, the person shortcut row hides itself */
+    func testVisiblePeopleHidesExactNameMatch() async {
+        let engine = FakeSearchEngine(responses: [
+            "search": [#"{"words":"ada","state":"results","waiting":false,"titles":[]}"#],
+            "searchPage": [#"{"top":null,"titles":[],"hiddenWatched":0,"genres":[]}"#],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.runTypedSearch("ada", stremio: nil)
+        lane.applyShortcuts(["people": [["id": 101, "name": "Ada Moreau", "role": "Acting"]]], for: "ada")
+        XCTAssertEqual(lane.visiblePeople.map(\.name), ["Ada Moreau"])
+
+        lane.runTypedSearch("Ada Moreau", stremio: nil)
+        lane.applyShortcuts(["people": [["id": 101, "name": "Ada Moreau", "role": "Acting"]]], for: "Ada Moreau")
+        XCTAssertTrue(lane.visiblePeople.isEmpty)
+    }
+
+    /** Genre shortcut Discover link preserves the requested type and prevents `discoverStart()` from overwriting it */
+    func testDiscoverGenreLinkAndAutoStartGuard() {
+        let movieRow = Row(["index": 0, "key": "popular", "name": "Popular", "type": "movie", "addon": "Fixture", "discover": "#/discover/fixture/movie/popular?genre=Drama", "state": "Ready"])
+        let seriesRow = Row(["index": 1, "key": "popular-s", "name": "Popular", "type": "series", "addon": "Fixture", "discover": "#/discover/fixture/series/popular", "state": "Ready"])
+
+        XCTAssertEqual(
+            SearchLane.genreDiscoverLink(from: [movieRow, seriesRow], type: "movie", genre: "Science Fiction"),
+            "#/discover/fixture/movie/popular?genre=Science%20Fiction"
+        )
+        XCTAssertEqual(
+            SearchLane.genreDiscoverLink(from: [movieRow, seriesRow], type: "series", genre: "Mystery"),
+            "#/discover/fixture/series/popular?genre=Mystery"
+        )
+        // Never falls back to another type's catalog
+        XCTAssertNil(SearchLane.genreDiscoverLink(from: [movieRow], type: "series", genre: "Mystery"))
+
+        let lane = SearchLane(shared: VeraShared(NoEngineYet()), defaults: freshDefaults())
+        XCTAssertTrue(lane.shouldAutoStartDiscover(hasRequest: false))
+        lane.discoverRequested = true
+        XCTAssertFalse(lane.shouldAutoStartDiscover(hasRequest: false))
+        lane.forget()
+        XCTAssertTrue(lane.shouldAutoStartDiscover(hasRequest: false))
+    }
+}

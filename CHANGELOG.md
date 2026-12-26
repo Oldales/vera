@@ -18,6 +18,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   (`vera/sync/pace.js`, `vera/sync/pack.js`, `SyncPaceSpec.lean`). Two devices that change the same Home or the same Library
   categories now keep both changes. Older apps keep working. A sync server you run yourself
   needs `npm run deploy` for all of it; with an older one the app still asks less often and sends values as before.
+- **Typed search (iPhone and iPad):** Search now uses the shared search contract (`VeraShared`) with a Top Result card,
+  people and genre shortcuts, typo help ("Close to"), live Filter & Sort sheet (minimum rating, decades range slider,
+  hide watched, tri-state genres, and Highest/Lowest rated sort), per-viewer recents with Clear/Undo, and offline
+  recovery via `ReachFailure`, while keeping legacy addon-row search when the shared engine is not yet bundled
+  (`ios/Dxbi/UI/Search`, `ios/Dxbi/Engine/Stremio+Search.swift`).
 - **Watch progress tagged with the starting viewer (iPhone and iPad):** Playback now captures the starting profile id
   and `playbackId` once at launch, tags play requests with explicit `viewer` and monotonic `nextToken` (requiring an
   outstanding matching request so out-of-order or timed-out handoffs cannot open or take another request's destination),

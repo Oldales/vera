@@ -1,0 +1,338 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.veraSearchConfig": {
+      "tmdb": true,
+      "keyed": true,
+      "genres": [
+        {"id": "878", "name": "Science Fiction"},
+        {"id": "18", "name": "Drama"},
+        {"id": "9648", "name": "Mystery"}
+      ]
+    },
+    "phone.veraSearchShortcuts": {
+      "people": [
+        {
+          "id": 101,
+          "name": "Ada Moreau",
+          "role": "Acting",
+          "photo": "drawn:poster:Ada Moreau"
+        },
+        {
+          "id": 102,
+          "name": "Marta Lind",
+          "role": "Acting",
+          "photo": "drawn:poster:Marta Lind"
+        }
+      ]
+    }
+  },
+  "shared": {
+    "search": {
+      "orbit": [
+        {
+          "words": "orbit",
+          "state": "results",
+          "waiting": false,
+          "facts": "done",
+          "titles": [
+            {
+              "id": "tt99999902",
+              "type": "movie",
+              "name": "The Long Orbit",
+              "poster": "drawn:poster:The Long Orbit",
+              "background": "drawn:wide:The Long Orbit",
+              "logo": "drawn:logo:The Long Orbit",
+              "year": "2025",
+              "rating": 8.4,
+              "tmdbGenres": ["Science Fiction", "Adventure"]
+            },
+            {
+              "id": "tt99999906",
+              "type": "movie",
+              "name": "Red Line",
+              "poster": "drawn:poster:Red Line",
+              "background": "drawn:wide:Red Line",
+              "logo": "drawn:logo:Red Line",
+              "year": "2025",
+              "rating": 7.6,
+              "tmdbGenres": ["Drama", "Mystery"]
+            },
+            {
+              "id": "tt99999901",
+              "type": "movie",
+              "name": "Harbour Lights",
+              "poster": "drawn:poster:Harbour Lights",
+              "background": "drawn:wide:Harbour Lights",
+              "logo": "drawn:logo:Harbour Lights",
+              "year": "2024",
+              "watched": true,
+              "rating": 7.9,
+              "tmdbGenres": ["Drama"]
+            },
+            {
+              "id": "tt99999911",
+              "type": "series",
+              "name": "North Station",
+              "poster": "drawn:poster:North Station",
+              "background": "drawn:wide:North Station",
+              "logo": "drawn:logo:North Station",
+              "year": "2021-",
+              "label": "Season 2",
+              "openVideoId": "tt99999911:2:1",
+              "rating": 8.1,
+              "tmdbGenres": ["Drama", "Mystery"]
+            },
+            {
+              "id": "tt99999903",
+              "type": "movie",
+              "name": "Paper Tigers",
+              "poster": "drawn:poster:Paper Tigers",
+              "background": "drawn:wide:Paper Tigers",
+              "logo": "drawn:logo:Paper Tigers",
+              "year": "2023",
+              "rating": 7.2,
+              "tmdbGenres": ["Science Fiction"]
+            },
+            {
+              "id": "tt99999908",
+              "type": "movie",
+              "name": "Glasshouse",
+              "poster": "drawn:poster:Glasshouse",
+              "background": "drawn:wide:Glasshouse",
+              "logo": "drawn:logo:Glasshouse",
+              "year": "2024",
+              "rating": 6.8,
+              "tmdbGenres": ["Science Fiction"]
+            }
+          ]
+        }
+      ],
+      "ada": [
+        {
+          "words": "ada",
+          "state": "results",
+          "waiting": false,
+          "facts": "done",
+          "titles": [
+            {
+              "id": "tt99999902",
+              "type": "movie",
+              "name": "The Long Orbit",
+              "poster": "drawn:poster:The Long Orbit",
+              "background": "drawn:wide:The Long Orbit",
+              "logo": "drawn:logo:The Long Orbit",
+              "year": "2025",
+              "rating": 8.4,
+              "tmdbGenres": ["Science Fiction", "Adventure"]
+            }
+          ]
+        }
+      ],
+      "Ada Moreau": [
+        {
+          "words": "Ada Moreau",
+          "state": "results",
+          "waiting": false,
+          "facts": "done",
+          "titles": [
+            {
+              "id": "tt99999902",
+              "type": "movie",
+              "name": "The Long Orbit",
+              "poster": "drawn:poster:The Long Orbit",
+              "background": "drawn:wide:The Long Orbit",
+              "logo": "drawn:logo:The Long Orbit",
+              "year": "2025",
+              "rating": 8.4,
+              "tmdbGenres": ["Science Fiction", "Adventure"]
+            }
+          ]
+        }
+      ],
+      "marta": [
+        {
+          "words": "marta",
+          "state": "empty",
+          "waiting": false,
+          "facts": "none",
+          "titles": []
+        }
+      ],
+      "mystery": [
+        {
+          "words": "mystery",
+          "state": "results",
+          "waiting": false,
+          "facts": "done",
+          "titles": [
+            {
+              "id": "tt99999906",
+              "type": "movie",
+              "name": "Red Line",
+              "poster": "drawn:poster:Red Line",
+              "background": "drawn:wide:Red Line",
+              "logo": "drawn:logo:Red Line",
+              "year": "2025",
+              "rating": 7.6,
+              "tmdbGenres": ["Drama", "Mystery"]
+            }
+          ]
+        }
+      ],
+      "orbt": [
+        {
+          "words": "orbt",
+          "state": "empty",
+          "waiting": false,
+          "facts": "none",
+          "notice": "1 addon couldn't search",
+          "missed": "IMDb suggestions didn't load.",
+          "titles": []
+        }
+      ],
+      "zzgh": [
+        {
+          "words": "zzgh",
+          "state": "empty",
+          "waiting": false,
+          "facts": "none",
+          "titles": []
+        }
+      ],
+      "loading": [
+        {
+          "words": "loading",
+          "state": "loading",
+          "waiting": true,
+          "facts": "none",
+          "titles": []
+        }
+      ],
+      "offline": [
+        {
+          "words": "offline",
+          "state": "failed",
+          "waiting": false,
+          "facts": "none",
+          "titles": []
+        }
+      ]
+    },
+    "searchPage": {
+      "": {
+        "top": {
+          "id": "tt99999902",
+          "type": "movie",
+          "name": "The Long Orbit",
+          "poster": "drawn:poster:The Long Orbit",
+          "background": "drawn:wide:The Long Orbit",
+          "logo": "drawn:logo:The Long Orbit",
+          "year": "2025",
+          "rating": 8.4,
+          "tmdbGenres": ["Science Fiction", "Adventure"]
+        },
+        "titles": [
+          {
+            "id": "tt99999906",
+            "type": "movie",
+            "name": "Red Line",
+            "poster": "drawn:poster:Red Line",
+            "background": "drawn:wide:Red Line",
+            "logo": "drawn:logo:Red Line",
+            "year": "2025",
+            "rating": 7.6,
+            "tmdbGenres": ["Drama", "Mystery"]
+          },
+          {
+            "id": "tt99999901",
+            "type": "movie",
+            "name": "Harbour Lights",
+            "poster": "drawn:poster:Harbour Lights",
+            "background": "drawn:wide:Harbour Lights",
+            "logo": "drawn:logo:Harbour Lights",
+            "year": "2024",
+            "watched": true,
+            "rating": 7.9,
+            "tmdbGenres": ["Drama"]
+          },
+          {
+            "id": "tt99999911",
+            "type": "series",
+            "name": "North Station",
+            "poster": "drawn:poster:North Station",
+            "background": "drawn:wide:North Station",
+            "logo": "drawn:logo:North Station",
+            "year": "2021-",
+            "label": "Season 2",
+            "openVideoId": "tt99999911:2:1",
+            "rating": 8.1,
+            "tmdbGenres": ["Drama", "Mystery"]
+          },
+          {
+            "id": "tt99999903",
+            "type": "movie",
+            "name": "Paper Tigers",
+            "poster": "drawn:poster:Paper Tigers",
+            "background": "drawn:wide:Paper Tigers",
+            "logo": "drawn:logo:Paper Tigers",
+            "year": "2023",
+            "rating": 7.2,
+            "tmdbGenres": ["Science Fiction"]
+          },
+          {
+            "id": "tt99999908",
+            "type": "movie",
+            "name": "Glasshouse",
+            "poster": "drawn:poster:Glasshouse",
+            "background": "drawn:wide:Glasshouse",
+            "logo": "drawn:logo:Glasshouse",
+            "year": "2024",
+            "rating": 6.8,
+            "tmdbGenres": ["Science Fiction"]
+          }
+        ],
+        "hiddenWatched": 2,
+        "genres": [
+          {"name": "Science Fiction", "count": 3},
+          {"name": "Drama", "count": 3},
+          {"name": "Mystery", "count": 2}
+        ]
+      }
+    },
+    "closeTo": {
+      "orbt": [
+        {
+          "id": "tt99999902",
+          "type": "movie",
+          "name": "The Long Orbit",
+          "poster": "drawn:poster:The Long Orbit",
+          "background": "drawn:wide:The Long Orbit",
+          "logo": "drawn:logo:The Long Orbit",
+          "year": "2025"
+        },
+        {
+          "id": "tt99999901",
+          "type": "movie",
+          "name": "Harbour Lights",
+          "poster": "drawn:poster:Harbour Lights",
+          "background": "drawn:wide:Harbour Lights",
+          "logo": "drawn:logo:Harbour Lights",
+          "year": "2024"
+        }
+      ],
+      "marta": [
+        {
+          "id": "tt99999911",
+          "type": "series",
+          "name": "North Station",
+          "poster": "drawn:poster:North Station",
+          "background": "drawn:wide:North Station",
+          "logo": "drawn:logo:North Station",
+          "year": "2021-"
+        }
+      ],
+      "zzgh": []
+    }
+  }
+}
