@@ -591,8 +591,13 @@ test("REV 90 (Bundle C): iOS/iPad switch cleanup, Kids gates, sign-out/sign-in h
     playback.includes('if stremio.viewer?.kids == false {\n                Section {\n                    Picker("Play videos in"'),
     "Profile hides adult-only Profile items, Sign Out (without falling into Sign In), and Playback external player/server on Kids profiles (fail-closed)"
   );
-  const playerScreen = readFileSync(join(iosRoot, "ios/Dxbi/Player/PlayerScreen.swift"), "utf8");
-  assert.ok(playerScreen.includes("if stremio.viewer?.kids == false {\n                    Button { stremio.playExternally(playback) }"), "PlayerScreen hides external player button on Kids (fail-closed)");
+  const player = ["PlayerScreen", "PlayerSheets"].map((f) => readFileSync(join(iosRoot, `ios/Dxbi/Player/${f}.swift`), "utf8")).join("\n");
+  assert.match(
+    player,
+    /if stremio\.viewer\?\.kids == false \{\n\s*sheetRow\(icon: "[^"]+", label: "Play in another app"[^\n]*\{\n\s*dismissSheet\(\)\n\s*stremio\.playExternally\(playback\)/,
+    "The player's settings hide Play in another app on Kids (fail-closed)"
+  );
+  assert.equal(player.split("playExternally(").length - 1, 1, "the player has no other way to another app than the guarded row");
   const titleView = readFileSync(join(iosRoot, "ios/Dxbi/UI/Title/TitleView.swift"), "utf8");
   assert.ok(titleView.includes("if stremio.viewer?.kids == false, let pick = current?.picked"), "TitleView hides external player & download on Kids (fail-closed)");
   const streamsSheet = readFileSync(join(iosRoot, "ios/Dxbi/UI/Streams/StreamsSheet.swift"), "utf8");

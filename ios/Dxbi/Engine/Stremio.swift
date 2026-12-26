@@ -515,6 +515,8 @@ final class Stremio: VeraPickFailedReceiver {
         for k in cache.dictionaryRepresentation().keys where k.hasPrefix("recentSearches.") {
             cache.removeObject(forKey: k)
         }
+        // (the player's sound, speed and subtitles too; its gestures are this phone's and stay)
+        PlayerControlsModel.Prefs.clearViewerPrefs(defaults: cache)
         veraSignOutSeq += 1
         if signingOut {
             veraLastAccount = ""

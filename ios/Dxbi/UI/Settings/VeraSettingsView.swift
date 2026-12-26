@@ -16,7 +16,7 @@ struct DxbiSettingsView: View {
         "liteMode", "builtInTheme", "previews", "ratings", "animeTitles", "wideContinue", "librarySort", "trailers",
         "addonTools", "posterAccent", "crispPosters", "streamTools", "streamRows", "splash", "introSound",
         "uiSounds", "focusColour", "videoRowsOnly", "newEpisodes", "accent", "tvTorrents", "veraUpNextCard",
-        "trailerDelay", "watchedTitles", "myList", "playerClock",
+        "trailerDelay", "watchedTitles", "myList",
         "veraVectorMoods", "veraVectorMoreLike", "veraSkipCredits",
     ]
 

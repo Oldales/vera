@@ -118,6 +118,11 @@ final class SettingsTests: XCTestCase {
         XCTAssertNil(SettingsCatalog.whyBlocked("veraAiBillboard", in: withOpenRouter))
     }
 
+    /** The player shows when a video ends, or doesn't, as this says (`Playback.showClock`) */
+    func testThePlayersClockCanBeSwitched() {
+        XCTAssertFalse(DxbiSettingsView.leaveOut.contains("playerClock"))
+    }
+
     func testNamesShortLabelsAndSummaries() {
         XCTAssertEqual(SettingsCatalog.shortLabel("Watch party: follow the host"), "Follow the host")
         XCTAssertEqual(SettingsCatalog.shortLabel("Reviews: critics"), "Critics")

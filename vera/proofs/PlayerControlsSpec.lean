@@ -221,6 +221,22 @@ def showSkipPill (hasSegment locked sheetOpen guideOpen upNextVisible : Bool) : 
 def showUpNextCard (upNextDue dismissed controlsVisible locked sheetOpen guideOpen : Bool) : Bool :=
   upNextDue && !dismissed && !controlsVisible && !locked && !sheetOpen && !guideOpen
 
+/-- What is on the screen as the Up Next card comes: the controls and an open sheet both make way for it, as in Android's
+    `showUpNext` (`controls.hide()`). Only a finger on the seek bar keeps things as they are. -/
+def upNextArrives (scrubbing controlsVisible sheetOpen : Bool) : Bool × Bool :=
+  if scrubbing then (controlsVisible, sheetOpen) else (false, false)
+
+/-- So a card that comes is seen, whatever was open (unless locked, or under the gestures guide). -/
+theorem up_next_is_seen_as_it_comes (controlsVisible sheetOpen : Bool) :
+    let after := upNextArrives false controlsVisible sheetOpen
+    showUpNextCard true false after.1 false after.2 false = true := by
+  rfl
+
+/-- Nothing moves under a finger on the seek bar. -/
+theorem up_next_leaves_scrubbing_alone (controlsVisible sheetOpen : Bool) :
+    upNextArrives true controlsVisible sheetOpen = (controlsVisible, sheetOpen) := by
+  rfl
+
 /-- Skip pill and Up Next card can NEVER both show at the same time. -/
 theorem skip_and_up_next_never_overlap
     (hasSegment upNextDue dismissed controlsVisible locked sheetOpen guideOpen : Bool) :

@@ -218,6 +218,18 @@ final class PlayerControlsTests: XCTestCase {
         )
         XCTAssertEqual(cuts, [0.0, 0.1, 0.2, 1.0])
 
+        // The card comes: an open sheet and the controls make way, but nothing moves under a finger on the bar.
+        for (controls, sheet) in [(true, false), (true, true), (false, true), (false, false)] {
+            let after = PlayerControlsModel.upNextArrives(scrubbing: false, controlsVisible: controls, sheetOpen: sheet)
+            XCTAssertTrue(PlayerControlsModel.showUpNextCard(
+                upNextDue: true, dismissed: false, controlsVisible: after.controlsVisible, locked: false,
+                sheetOpen: after.sheetOpen, guideOpen: false
+            ))
+            let held = PlayerControlsModel.upNextArrives(scrubbing: true, controlsVisible: controls, sheetOpen: sheet)
+            XCTAssertEqual(held.controlsVisible, controls)
+            XCTAssertEqual(held.sheetOpen, sheet)
+        }
+
         // Overlay mutual exclusion (`PlayerControlsSpec` Section 4).
         let upNext = PlayerControlsModel.showUpNextCard(
             upNextDue: true, dismissed: false, controlsVisible: false, locked: false, sheetOpen: false, guideOpen: false

@@ -308,9 +308,22 @@ final class ProfileSwitchFlushTests: XCTestCase {
         let seqBefore = stremio.veraSignOutSeq
         let genBefore = stremio.profilesLane.generation
 
+        // (what they picked in the player goes with them; the phone's gestures stay)
+        let picked = PlayerControlsModel.Prefs(viewer: "vera-test-viewer", title: "tt99999911")
+        picked.speed = 1.5
+        picked.subtitleChoice = "off"
+        let priorSeek = PlayerControlsModel.Prefs.gestureOn("seek")
+        PlayerControlsModel.Prefs.setGesture("seek", on: !priorSeek)
+        defer {
+            PlayerControlsModel.Prefs.setGesture("seek", on: priorSeek)
+            picked.speed = nil
+            picked.subtitleChoice = nil
+        }
+
         // veraChooseViewer balances veraSwitchDepth back to 0 even when fixture returns nil
         _ = await stremio.veraChooseViewer("v2", pin: nil)
         XCTAssertEqual(stremio.veraSwitchDepth, 0)
+        XCTAssertEqual(picked.speed, 1.5, "another viewer of the same account takes nothing away")
 
         // signOut() flushes, tears down active playback via PlayLane.forget(), clears viewer, and increments counters
         stremio.signOut()
@@ -318,5 +331,8 @@ final class ProfileSwitchFlushTests: XCTestCase {
         XCTAssertNil(stremio.viewer)
         XCTAssertGreaterThan(stremio.veraSignOutSeq, seqBefore)
         XCTAssertGreaterThan(stremio.profilesLane.generation, genBefore)
+        XCTAssertNil(picked.speed)
+        XCTAssertNil(picked.subtitleChoice)
+        XCTAssertEqual(PlayerControlsModel.Prefs.gestureOn("seek"), !priorSeek)
     }
 }

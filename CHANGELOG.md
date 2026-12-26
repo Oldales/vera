@@ -13,8 +13,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   CC toggle with accent underline, and Upright/Sideways orientation toggle (kept, with the player's screen, when
   another stream or episode takes over), unified dark bottom Settings sheet
   (`Subtitles` with `Best match`, S/M/L/XL size, ±0.25 s timing stepper + Reset, and `All subtitles` grouped by
-  language; `Audio` with channel/codec labels and `Dialogue boost`, from the filters MPVKit's FFmpeg has (it has no
-  compressor, so no `Night mode`); `Speed` locked to
+  language; `Audio` with channel/codec labels and `Dialogue boost`; `Speed` locked to
   Normal in Watch Party; `Quality`; `Picture` fit & zoom; `Episodes`; `Sleep timer` with minute countdowns and End of
   episode; `Watch party`; `Stream info`; and `Play in another app` for non-kids profiles), Skip intro/recap/outro
   capsule, Up Next countdown card with `Play next` and `Watch credits`, both by Android's rules (when the card comes, how
@@ -25,7 +24,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   player preferences (`ios/Dxbi/Player/PlayerControlsModel.swift`, `ios/Dxbi/Player/PlayerSheets.swift`,
   `ios/Dxbi/Player/PlayerScreen.swift`, `ios/Dxbi/Player/PlayerHost.swift`, `ios/Dxbi/Player/Playback.swift`,
   `ios/Dxbi/Player/MPV.swift`, `vera/proofs/PlayerControlsSpec.lean`, `ios/Tests/Unit/PlayerControlsTests.swift`,
-  `ios/Tests/UI/ScreenTests+Player.swift`).
+  `ios/Tests/UI/ScreenTests+Player.swift`). The iPhone has no `Night mode`: it needs a compressor, and the FFmpeg in
+  MPVKit is built without one. `Dialogue boost` is therefore the tone part only (speech up, deep bass down). *Show the
+  time in the player* is in the iPhone's Settings now, and signing out forgets what each viewer picked in the player.
 - **Automatic stream replacement, reconnect, and `veraAdultVerdict` checks (iPhone and iPad):** The built-in player now
   classifies mpv startup, HTTP, container/manifest, and decoder failures into Android's `VERA_TRY_NEXT` /
   `VERA_OFFER_ELSEWHERE` codes (keeping video-output init and software-decode fallbacks separate from codec penalties),

@@ -125,11 +125,17 @@ struct PlayerScreen: View {
             .onAppear { playback.upNextCardVisible = upNextVisible }
             .onChange(of: upNextVisible) { _, shown in playback.upNextCardVisible = shown }
         }
-        // (the card takes the controls' place as it comes: under them nobody would see it until they went)
+        // (the card takes the controls' place as it comes, and an open sheet's: under them nobody would see it)
         .onChange(of: playback.upNext.isOpen) { _, isOpen in
-            guard isOpen, visible, activeSheet == nil, scrubbing == nil else { return }
-            hideTask?.cancel()
-            visible = false
+            guard isOpen else { return }
+            let after = PlayerControlsModel.upNextArrives(
+                scrubbing: scrubbing != nil, controlsVisible: visible, sheetOpen: activeSheet != nil
+            )
+            if !after.sheetOpen { activeSheet = nil }
+            if visible, !after.controlsVisible {
+                hideTask?.cancel()
+                visible = false
+            }
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)

@@ -632,6 +632,16 @@ enum PlayerControlsModel {
     }
 
     /**
+     * As the card comes (`PlayerControlsSpec.upNextArrives`): the controls and an open sheet make way for it, as on
+     * Android. Not under a finger on the seek bar. (Nothing in the sheets is typed in: a page that is must stay open)
+     */
+    static func upNextArrives(
+        scrubbing: Bool, controlsVisible: Bool, sheetOpen: Bool
+    ) -> (controlsVisible: Bool, sheetOpen: Bool) {
+        scrubbing ? (controlsVisible, sheetOpen) : (false, false)
+    }
+
+    /**
      * What a title remembers about subtitles, written as Android's `SavedSubtitles` writes it: `"off"`, or `"on:<lang>"`
      * with where the viewer picked one (`file`, `stream`, `addon`) and whether it was signs only: `"on:eng|addon"`,
      * `"on:eng|file|signs"`. Off keeps what showed before, for when they're turned on again: `"off|on:fre|file"`
