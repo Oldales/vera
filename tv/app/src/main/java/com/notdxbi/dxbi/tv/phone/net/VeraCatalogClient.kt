@@ -399,7 +399,7 @@ class VeraCatalogClient(
         } catch (ce: CancellationException) {
             currentCoroutineContext().ensureActive()
             null
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             null
         }
     }
@@ -441,10 +441,10 @@ class VeraCatalogClient(
         val shard = fetchStaticShard("/s/v1/t/${shardOf(cleanId, 12)}.json", timeoutMs) ?: return null
         if (!shard.has(cleanId) || shard.isNull(cleanId)) return TitleIntelResult(null, failed = false)
         val raw = shard.optJSONObject(cleanId) ?: return TitleIntelResult(null, failed = false)
-        if (!episodes || raw.optStr("media") != "tv") return TitleIntelResult(raw, failed = false)
-        val catalogId = raw.optNonBlank("catalogId") ?: raw.optNonBlank("id") ?: return TitleIntelResult(raw, failed = false)
-        val epShard = fetchStaticShard("/s/v1/ep/${shardOf(catalogId, 10)}.json", timeoutMs) ?: return null
         val copy = JSONObject(raw.toString())
+        if (!episodes || copy.optStr("media") != "tv") return TitleIntelResult(copy, failed = false)
+        val catalogId = copy.optNonBlank("catalogId") ?: copy.optNonBlank("id") ?: return TitleIntelResult(copy, failed = false)
+        val epShard = fetchStaticShard("/s/v1/ep/${shardOf(catalogId, 10)}.json", timeoutMs) ?: return null
         val curve = if (epShard.has(catalogId) && !epShard.isNull(catalogId)) epShard.opt(catalogId) else JSONObject.NULL
         copy.put("episodeCurve", curve)
         return TitleIntelResult(copy, failed = false)
@@ -472,17 +472,23 @@ class VeraCatalogClient(
     private suspend fun fetchFranchiseStatic(clean: String, timeoutMs: Long): FranchiseResult? {
         val isTitleLookup = VALID_TITLE_ID_RE.matches(clean)
         var targetCid = clean
+        var mappedByFrt = false
         if (isTitleLookup || clean.startsWith("tmdb_col:")) {
             val frt = fetchStaticShard("/s/v1/frt/${shardOf(clean, 10)}.json", timeoutMs) ?: return null
             val mapped = frt.optNonBlank(clean)
             if (mapped != null) {
                 targetCid = mapped
+                mappedByFrt = true
             } else if (isTitleLookup) {
                 return FranchiseResult(null, null, emptyList(), failed = false)
             }
         }
         val fr = fetchStaticShard("/s/v1/fr/${shardOf(targetCid, 10)}.json", timeoutMs) ?: return null
-        val body = fr.optJSONObject(targetCid) ?: return FranchiseResult(null, null, emptyList(), failed = false)
+        val body = fr.optJSONObject(targetCid)
+        if (body == null) {
+            // Build-boundary skew between cached frt and newer fr: fail open to Worker instead of returning empty.
+            return if (mappedByFrt) null else FranchiseResult(null, null, emptyList(), failed = false)
+        }
         return parseFranchiseBody(body)
     }
 
@@ -643,7 +649,7 @@ class VeraCatalogClient(
         private const val TITLE_RAM_MAX_ENTRIES = 128
         private const val TITLE_RAM_TTL_MS = 30L * 60L * 1000L
         private const val TITLE_DISK_TTL_MS = 6L * 3600L * 1000L
-        private const val SHARD_RAM_MAX_ENTRIES = 64
+        private const val SHARD_RAM_MAX_ENTRIES = 16
         private const val SHARD_RAM_TTL_MS = 6L * 3600L * 1000L
         private const val STATIC_HTTP_MAX_AGE_SEC = 6 * 3600
         private const val TITLE_DISK_PREFIX = "veraCatalogTitle:v1:"

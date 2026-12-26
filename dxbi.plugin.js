@@ -60084,7 +60084,7 @@ function createCatalog(deps = {}) {
   const BATCH_TIMEOUT_MS = 3500;
   const MAX_CATALOG_PAGE = 50;
   const STATIC_SHARD_TTL_MS = 6 * 3600 * 1000;
-  const STATIC_SHARD_KEEP = 64;
+  const STATIC_SHARD_KEEP = 24;
   const STATIC_TV_NOISE = "10767,10763,10766";
   const STATIC_BROWSE_SORTS = new Set(["score", "popular", "newest", "gem"]);
   const STATIC_BROWSE_BASE_KEYS = new Set(["media", "sort", "dir", "page", "limit", "hasImdb", "releasedBefore", "isAnime", "excludeTvGenres"]);
@@ -61337,6 +61337,7 @@ function createCatalog(deps = {}) {
       if (isDefaultAudience({ kidsAge, isKids, includeAdult: includeAdult === true }) && this.staticEnabled()) {
         const isTitleLookup = /^(?:tt\d{5,12}|(?:movie|tv):\d+)$/.test(cid);
         let targetCid = cid;
+        let mappedByFrt = false;
         let staticFailed = false;
         if (isTitleLookup || cid.startsWith("tmdb_col:")) {
           const frt = await fetchStaticJson(`/s/v1/frt/${shardOf(cid, 10)}.json`, { timeoutMs });
@@ -61346,6 +61347,7 @@ function createCatalog(deps = {}) {
             const mapped = Object.prototype.hasOwnProperty.call(frt.data, cid) ? frt.data[cid] : null;
             if (typeof mapped === "string" && mapped.trim()) {
               targetCid = mapped.trim();
+              mappedByFrt = true;
             } else if (isTitleLookup) {
               return null;
             }
@@ -61355,7 +61357,10 @@ function createCatalog(deps = {}) {
           const fr = await fetchStaticJson(`/s/v1/fr/${shardOf(targetCid, 10)}.json`, { timeoutMs });
           if (fr.ok) {
             const data = Object.prototype.hasOwnProperty.call(fr.data, targetCid) ? fr.data[targetCid] : null;
-            return data && Array.isArray(data.items) ? data : null;
+            if (data && Array.isArray(data.items)) return data;
+            // If `frt` mapped this title to a canonical cid that isn't in `fr`, a build boundary skewed
+            // the two cached shards — fail open to the dynamic Worker instead of returning "no franchise".
+            if (!mappedByFrt) return null;
           }
         }
       }

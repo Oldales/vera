@@ -225,12 +225,35 @@ test("buildStaticCatalogAssets matches dynamic Worker handlers 1:1 and never lea
       assert.ok(dkStatic.relations.every((r) => r.catalogId !== "movie:6666"));
       assert.ok(dkStatic.namesakes.every((n) => n.catalogId !== "movie:6666"));
 
-      // 3. Neighbors + semantic parity (and NO adult movie:6666 in either list)
+      // 3. Neighbors + semantic parity (slim rows carry every field read by JS neighborRow & Kotlin parseNeighborRow, and NO adult movie:6666)
       const wNb = (await handleNeighbors(env, "movie:155", new URLSearchParams({ semantic: "1", limit: "24" }))).body;
       const stNbShard = JSON.parse(readFileSync(join(outDir, "s", "v1", "nb", `${shardOf("movie:155", NEIGHBOR_SHARD_BITS)}.json`), "utf8"));
       const stNb = stNbShard["movie:155"];
-      assert.deepEqual(stNb.neighbors, wNb.neighbors);
-      assert.deepEqual(stNb.semantic, wNb.semantic);
+      const projectNb = (n) => ({
+        id: n.id,
+        catalogId: n.catalogId,
+        media: n.media,
+        tmdbId: n.tmdbId,
+        imdbId: n.imdbId,
+        title: n.title,
+        releaseDate: n.releaseDate,
+        posterPath: n.posterPath,
+        genreIds: n.genreIds,
+        score: n.score,
+        pop: n.pop,
+        lang: n.lang,
+        isAdult: n.isAdult,
+        scores: {
+          imdb: { v: n.scores.imdb.v },
+          tmdb: { r: n.scores.tmdb.r, v: n.scores.tmdb.v },
+          al: { v: n.scores.al.v },
+        },
+        sim: n.sim,
+        ...(n.rel ? { rel: n.rel } : {}),
+        ...(Array.isArray(n.why) ? { why: n.why } : {}),
+      });
+      assert.deepEqual(stNb.neighbors, wNb.neighbors.map(projectNb));
+      assert.deepEqual(stNb.semantic, wNb.semantic.map(projectNb));
       assert.equal(stNb.semanticGeneration, wNb.semanticGeneration);
       assert.ok(stNb.neighbors.every((n) => n.id !== "movie:6666" && !n.isAdult));
       assert.ok(stNb.semantic.every((n) => n.id !== "movie:6666" && !n.isAdult));
@@ -273,7 +296,7 @@ test("buildStaticCatalogAssets matches dynamic Worker handlers 1:1 and never lea
       d1.close();
     }
 
-    // Fail-closed check: building without R2 shards omits ep/nb/fr/frt instead of emitting empty arrays
+    // Fail-closed check: building without R2 shards omits ep/nb/fr/frt, and requireR2 throws loudly
     const dbOnlyOut = join(dir, "db-only-out");
     const dbOnly = buildStaticCatalogAssets({ dbPath, outDir: dbOnlyOut, nowMs: builtAt });
     assert.equal(dbOnly.groups.t.shards, 4096);
@@ -281,6 +304,10 @@ test("buildStaticCatalogAssets matches dynamic Worker handlers 1:1 and never lea
     assert.equal(dbOnly.groups.nb.shards, 0);
     assert.equal(dbOnly.groups.fr.shards, 0);
     assert.equal(dbOnly.groups.frt.shards, 0);
+    assert.throws(
+      () => buildStaticCatalogAssets({ dbPath, outDir: dbOnlyOut, requireR2: true, nowMs: builtAt }),
+      /--require-r2/,
+    );
   } finally {
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* transient Windows Defender scan lock on 11k test files */ }
   }

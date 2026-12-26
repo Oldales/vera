@@ -196,10 +196,15 @@ jobs:
           fetch_opt_r2 "vectors/active.json" ".vectors/active.json"
           fetch_opt_r2 "cache/r2-blobs.tar.gz" ".vectors/r2-blobs.tar.gz"
           if [ -f .vectors/catalog.sqlite ] && [ -f .vectors/r2-blobs.tar.gz ] && [ -f .vectors/active.json ]; then
+            NOW_LIVE=$(curl -fsS --max-time 30 "$CATALOG_URL/v1/health" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).catalogVersion || ""')
+            if [ -n "$NOW_LIVE" ] && [ "$NOW_LIVE" != "$LIVE_VERSION" ]; then
+              echo "::warning::Catalog advanced from $LIVE_VERSION to $NOW_LIVE during vector publish; skipping static deploy so newer sync is not overwritten."
+              exit 0
+            fi
             mkdir -p .vectors/r2-blobs
             tar -xzf .vectors/r2-blobs.tar.gz -C .vectors/r2-blobs
             SLOT=$(node -e 'const m=JSON.parse(require("fs").readFileSync(".vectors/active.json","utf8")); console.log((m.neighbors&&m.neighbors.slot)||m.slot||"");')
-            ARGS=("--db=.vectors/catalog.sqlite" "--r2=.vectors/r2-blobs" "--active=.vectors/active.json" "--out=.catalog-static-out")
+            ARGS=("--db=.vectors/catalog.sqlite" "--r2=.vectors/r2-blobs" "--active=.vectors/active.json" "--require-r2" "--out=.catalog-static-out")
             if [ -n "$SLOT" ] && [ -d ".vectors/out/semantic/$SLOT" ]; then
               ARGS+=("--semantic=.vectors/out/semantic/$SLOT")
             fi

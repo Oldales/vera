@@ -185,3 +185,20 @@ test("fetchFilmYear and small enrichBatch use static shards; large enrichBatch u
   assert.equal(calls.length, 1);
   assert.ok(calls[0].url.startsWith("https://worker.test/v1/titles?ids="));
 });
+
+test("cross-build skew where frt maps to a cid absent from fr fails open to Worker", async () => {
+  const frtShard = shardOf("tt0468569", SHARD_BITS);
+  const frShard = shardOf("tvdb:999", SHARD_BITS);
+  const { catalog, calls } = makeHarness({
+    [`https://static.test/s/v1/frt/${frtShard}.json`]: { "tt0468569": "tvdb:999" },
+    [`https://static.test/s/v1/fr/${frShard}.json`]: {},
+    "https://worker.test/v1/franchise/tt0468569": {
+      collectionId: "tvdb:999",
+      name: "Recovered From Worker",
+      items: [{ id: "tt0468569", media: "movie", tmdbId: 155, title: "TDK" }],
+    },
+  });
+  const fr = await catalog.fetchFranchise("tt0468569");
+  assert.equal(fr.name, "Recovered From Worker");
+  assert.ok(calls.some((c) => c.url === "https://worker.test/v1/franchise/tt0468569"));
+});

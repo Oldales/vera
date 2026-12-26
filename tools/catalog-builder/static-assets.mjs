@@ -56,6 +56,41 @@ function asciiLower(s) {
   return String(s || "").replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
+function safeJsonArr(raw) {
+  if (!raw || typeof raw !== "string") return [];
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+// Slim neighbor row carrying only the fields read by JS `neighborRow` and Kotlin `parseNeighborRow`
+// (~65% smaller than full `formatTitleRow`, keeping static neighbor shards and client RAM tight).
+export function formatStaticNeighborRow(r) {
+  return {
+    id: r.imdb_id || r.id,
+    catalogId: r.id,
+    media: r.media,
+    tmdbId: r.tmdb_id,
+    imdbId: r.imdb_id || null,
+    title: r.title,
+    releaseDate: r.release_date || null,
+    posterPath: r.poster_path || null,
+    genreIds: safeJsonArr(r.genre_ids),
+    score: Number(r.score) || 0,
+    pop: Number(r.pop) || 0,
+    lang: r.lang || null,
+    isAdult: false,
+    scores: {
+      imdb: { v: Number(r.imdb_v) || 0 },
+      tmdb: { r: r.tmdb_r ? r.tmdb_r / 100 : 0, v: Number(r.tmdb_v) || 0 },
+      al: { v: Number(r.al_v) || 0 },
+    },
+  };
+}
+
 function isoUtcDate(nowMs) {
   const dt = new Date(nowMs);
   const y = dt.getUTCFullYear();
@@ -132,6 +167,7 @@ export function buildStaticCatalogAssets({
   semanticDir = "",
   activePath = "",
   semanticGeneration = null,
+  requireR2 = false,
   outDir,
   nowMs = null,
 } = {}) {
@@ -179,7 +215,7 @@ export function buildStaticCatalogAssets({
       byPk.set(r.pk, r);
       if (r.imdb_id && !byImdb.has(r.imdb_id)) byImdb.set(r.imdb_id, r);
       if (Number(r.is_adult) === 0) {
-        nonAdultFormattedByPk.set(r.pk, formatTitleRow(r));
+        nonAdultFormattedByPk.set(r.pk, formatStaticNeighborRow(r));
         if ((Number(r.pop) || 0) >= 250) {
           const nk = `${r.media}\0${asciiLower(r.title)}`;
           let list = namesakesByKey.get(nk);
@@ -338,6 +374,12 @@ export function buildStaticCatalogAssets({
     const franchisesMap = loadShardedDir(r2Dir ? join(r2Dir, "franchises") : "");
     const frByTitleRaw = loadShardedDir(r2Dir ? join(r2Dir, "franchise-by-title") : "");
     const hasFranchises = franchisesMap.size > 0 && frByTitleRaw.size > 0;
+
+    if (requireR2 && (!hasEpisodes || !hasNeighbors || !hasFranchises)) {
+      throw new Error(
+        `--require-r2 set but R2 inputs incomplete (episodes=${hasEpisodes}, neighbors=${hasNeighbors}, franchises=${hasFranchises})`
+      );
+    }
 
     const frBuckets = new Map();
     const frtBuckets = new Map();
@@ -603,7 +645,7 @@ export function buildStaticCatalogAssets({
 }
 
 function parseArgs(argv) {
-  const opts = { dbPath: "", r2Dir: "", semanticDir: "", activePath: "", semanticGeneration: null, outDir: "" };
+  const opts = { dbPath: "", r2Dir: "", semanticDir: "", activePath: "", semanticGeneration: null, requireR2: false, outDir: "" };
   for (const arg of argv) {
     if (!arg.startsWith("--")) continue;
     const eq = arg.indexOf("=");
@@ -614,6 +656,7 @@ function parseArgs(argv) {
     else if (k === "semantic") opts.semanticDir = resolve(v);
     else if (k === "active") opts.activePath = resolve(v);
     else if (k === "semantic-gen") opts.semanticGeneration = v;
+    else if (k === "require-r2") opts.requireR2 = v !== "false";
     else if (k === "out") opts.outDir = resolve(v);
   }
   return opts;

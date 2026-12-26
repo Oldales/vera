@@ -30,8 +30,8 @@ To keep default-audience catalog reads off the dynamic Worker (0 Worker invocati
 
 - `s/v1/t/<000..fff>.json` (4,096 shards, 12-bit `shardOf`) — full `/v1/title/:id` payloads keyed by both `catalogId` and `imdbId`.
 - `s/v1/ep/<000..3ff>.json` (1,024 shards, 10-bit) — TV `episodeCurve` blobs for `episodes=1`.
-- `s/v1/nb/<000..fff>.json` (4,096 shards, 12-bit) — pre-hydrated default-audience (`is_adult = 0`) Layer 2 neighbors plus active Layer 3 semantic neighbors.
-- `s/v1/fr/<000..3ff>.json` & `s/v1/frt/<000..3ff>.json` (1,024 shards each, 10-bit) — pre-hydrated default-audience franchises and title/`tmdb_col:` lookup maps.
+- `s/v1/nb/<000..fff>.json` (4,096 shards, 12-bit) — pre-hydrated default-audience (`is_adult = 0`) Layer 2 neighbors plus active Layer 3 semantic neighbors using slim neighbor rows (`formatStaticNeighborRow`, ~173 KB raw / ~40 KB gzipped avg at 54k titles).
+- `s/v1/fr/<000..3ff>.json` & `s/v1/frt/<000..3ff>.json` (1,024 shards each, 10-bit) — pre-hydrated default-audience franchises and title/`tmdb_col:` lookup maps (if `frt` maps to a canonical id absent from a skewed cached `fr` shard, clients fail open to `vera-catalog`).
 - `s/v1/browse/<media>-<sort>-p<1..3>.json` (48 files) — default unfiltered Browse presets (`all`/`movie`/`tv`/`anime` × `score`/`popular`/`newest`/`gem`, `limit=24`, default TV noise exclusion).
 - `s/v1/meta.json` and `_headers` (`Access-Control-Allow-Origin: *`, `Cache-Control: public, max-age=3600, s-maxage=86400`, `X-Content-Type-Options: nosniff`).
 
@@ -39,7 +39,7 @@ To keep default-audience catalog reads off the dynamic Worker (0 Worker invocati
 - Restricted (`kidsSafe`, `maxAge`) and 18+ (`includeAdult=1`) requests for neighbors, franchises, and Browse never read static files — they always hit live D1 on `vera-catalog`.
 - Every shard exists (empty buckets write `{}`), so HTTP `200 {}` with an absent key is a terminal miss with 0 Worker fallback calls; any non-200, network error, corrupt JSON, or active static cooldown fails open to `vera-catalog`.
 - Static and Worker cooldowns are independent so a blip on either host never blocks the other.
-- `catalog-sync.yml` rebuilds and deploys `vera-catalog-static` daily after D1 updates (using `cache/r2-blobs.tar.gz` + `cache/semantic-neighbors.tar.gz`); `catalog-vectors.yml` refreshes it whenever semantic neighbors rebuild. Keeping static assets in `wrangler.static.toml` ensures code deploys to `vera-catalog` / `vera-catalog-beta` never overwrite static shards.
+- `catalog-sync.yml` rebuilds and deploys `vera-catalog-static` daily after D1 updates (using `cache/r2-blobs.tar.gz` + `cache/semantic-neighbors.tar.gz` with `--require-r2`, skipping deploy if `r2-blobs.tar.gz` is absent so the previous good deploy stays live); `catalog-vectors.yml` verifies `/v1/health` `catalogVersion` still matches before refreshing it. Keeping static assets in `wrangler.static.toml` ensures code deploys to `vera-catalog` / `vera-catalog-beta` never overwrite static shards.
 
 ## D1 writes and Layer 2 enrichment
 

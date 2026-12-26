@@ -289,16 +289,19 @@ jobs:
           if ! node -e 'const s = JSON.parse(require("fs").readFileSync(".catalog-out/summary.json","utf8")); process.exit(s.r2Updated ? 0 : 1);'; then
             mkdir -p .catalog-cache/r2-blobs
             fetch_opt_r2 "cache/r2-blobs.tar.gz" ".catalog-cache/r2-blobs.tar.gz"
-            if [ -f .catalog-cache/r2-blobs.tar.gz ]; then
-              tar -xzf .catalog-cache/r2-blobs.tar.gz -C .catalog-cache/r2-blobs
-              R2_DIR=".catalog-cache/r2-blobs"
+            if [ ! -f .catalog-cache/r2-blobs.tar.gz ]; then
+              echo "::warning::cache/r2-blobs.tar.gz not present; keeping existing vera-catalog-static deploy intact instead of shipping a partial build."
+              exit 0
             fi
+            tar -xzf .catalog-cache/r2-blobs.tar.gz -C .catalog-cache/r2-blobs
+            R2_DIR=".catalog-cache/r2-blobs"
           fi
           fetch_opt_r2 "vectors/active.json" ".catalog-cache/active.json"
           fetch_opt_r2 "cache/semantic-neighbors.tar.gz" ".catalog-cache/semantic-neighbors.tar.gz"
           ARGS=(
             "--db=.catalog-out/catalog.sqlite"
             "--r2=$R2_DIR"
+            "--require-r2"
             "--out=.catalog-static-out"
           )
           if [ -f .catalog-cache/active.json ]; then

@@ -846,7 +846,7 @@ class VeraCatalogClientTest {
     }
 
     @Test
-    fun `static-first routing serves default title, neighbors, franchise with 0 worker calls and bypasses static for restricted or adult`() = runBlocking {
+    fun `static-first routing serves default title neighbors franchise with 0 worker calls and bypasses static for restricted or adult`() = runBlocking {
         val now = AtomicLong(1_760_000_000_000L)
         val tShard = VeraCatalogClient.shardOf("tv:1399", 12)
         val epShard = VeraCatalogClient.shardOf("tv:1399", 10)
@@ -913,7 +913,11 @@ class VeraCatalogClientTest {
                     clock = { now.get() },
                 )
 
-                // 1. Default title + episodes hit static only (no Origin header, 0 worker calls)
+                // 1. Default title + episodes hit static only (no Origin header, 0 worker calls) and return defensive copies
+                val plainTitle = client.fetchTitleIntelStatus("tv:1399", episodes = false)
+                assertFalse(plainTitle.failed)
+                assertEquals("Game of Thrones", plainTitle.title?.optString("title"))
+                plainTitle.title?.put("title", "MUTATED")
                 val title = client.fetchTitleIntelStatus("tv:1399", episodes = true)
                 assertFalse(title.failed)
                 assertEquals("Game of Thrones", title.title?.optString("title"))
@@ -954,6 +958,44 @@ class VeraCatalogClientTest {
                 assertEquals("From Worker", fallback.title?.optString("title"))
                 assertFalse(client.staticEnabled())
                 assertTrue(client.enabled())
+            }
+        }
+    }
+
+    @Test
+    fun `static franchise skew where frt maps to missing fr entry fails open to Worker`() = runBlocking {
+        val frtShard = VeraCatalogClient.shardOf("tt0468569", 10)
+        val frShard = VeraCatalogClient.shardOf("tvdb:999", 10)
+        val staticSrv = LocalHttpServer { _, path, _, _ ->
+            when (path) {
+                "/s/v1/frt/$frtShard.json" -> Triple(200, mapOf("Content-Type" to "application/json"), """{"tt0468569":"tvdb:999"}""".toByteArray())
+                "/s/v1/fr/$frShard.json" -> Triple(200, mapOf("Content-Type" to "application/json"), "{}".toByteArray())
+                else -> Triple(404, mapOf("Content-Type" to "application/json"), "{}".toByteArray())
+            }
+        }
+        val workerSrv = LocalHttpServer { _, path, _, _ ->
+            if (path.startsWith("/v1/franchise/")) {
+                Triple(
+                    200,
+                    mapOf("Content-Type" to "application/json"),
+                    """{"collectionId":"tvdb:999","name":"Recovered From Worker","items":[{"imdbId":"tt0468569","media":"movie","tmdbId":155,"title":"The Dark Knight","year":2008}]}""".toByteArray(),
+                )
+            } else {
+                Triple(404, mapOf("Content-Type" to "application/json"), "{}".toByteArray())
+            }
+        }
+        staticSrv.use { s ->
+            workerSrv.use { w ->
+                val client = VeraCatalogClient(
+                    diskCache = null,
+                    baseUrl = "http://127.0.0.1:${w.port}",
+                    staticBaseUrl = "http://127.0.0.1:${s.port}",
+                    clientOverride = OkHttpClient(),
+                )
+                val fr = client.fetchFranchise("tt0468569")
+                assertFalse(fr.failed)
+                assertEquals("Recovered From Worker", fr.name)
+                assertEquals(1, w.recorded.size)
             }
         }
     }
