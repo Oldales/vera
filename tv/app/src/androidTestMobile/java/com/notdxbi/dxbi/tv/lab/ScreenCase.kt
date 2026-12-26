@@ -139,8 +139,9 @@ abstract class ScreenCase {
 
     protected fun hold(text: String) = middle(text).let { device.swipe(it.x, it.y, it.x, it.y, 160) }
 
-    /** In the field that's open */
+    /** In the field that's open, once the keyboard is there: it would come up under the next tap */
     protected fun type(text: String) {
+        keyboard()
         val end = SystemClock.uptimeMillis() + WAIT
         while (true) {
             val field = device.findObjects(By.clazz("android.widget.EditText")).firstOrNull { it.isFocused }
@@ -152,11 +153,15 @@ abstract class ScreenCase {
 
     protected fun back() = device.pressBack()
 
-    /** Down the page until [text] is on it, clear of the tab bar */
+    /** Down the page until [text] is on it, clear of the tab bar, or as far up as the page's end lets it come */
     protected fun scrollTo(text: String) {
+        var before: Point? = null
+        var still = 0
         repeat(24) {
             val at = if (shows(text, 300)) runCatching { find(text)?.visibleCenter }.getOrNull() else null
-            if (at != null && at.y < device.displayHeight * 0.85f) return
+            still = if (at != null && at == before) still + 1 else 0
+            if (at != null && (at.y < device.displayHeight * 0.85f || still == 2)) return
+            before = at
             drag(if (at != null) 0.2f else 0.4f)
         }
         waitFor(text)

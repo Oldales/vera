@@ -105,7 +105,7 @@ internal object MoreSheetRows {
  * (the about call and the reviews call), or after [WAIT_MS], whichever comes first. Once shown they stay shown.
  */
 internal object RatingsReveal {
-    const val WAIT_MS = com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion.Dur.RatingsWait.toLong()
+    const val WAIT_MS = 800L
 
     fun revealed(aboutAnswered: Boolean, scoresAnswered: Boolean, elapsedMs: Long): Boolean =
         (aboutAnswered && scoresAnswered) || elapsedMs >= WAIT_MS

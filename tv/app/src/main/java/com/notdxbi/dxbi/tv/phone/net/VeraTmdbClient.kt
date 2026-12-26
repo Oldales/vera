@@ -853,7 +853,7 @@ class VeraTmdbClient(
         private const val IMDB_CACHE_TTL_MS = 30L * 86_400_000L
         private const val LOGOS_CACHE_TTL_MS = 7L * 86_400_000L
 
-        private val WORD_TOKENS_RE = Regex("[\\p{L}\\p{N}]+")
+        private val WORD_TOKENS_RE = Regex("[\\p{L}\\p{Nd}\\p{Nl}\\p{No}]+")
         private val TMDB_ID_RE = Regex("^tmdb:(\\d+)$")
 
         private val SPLIT_GENRES = mapOf(

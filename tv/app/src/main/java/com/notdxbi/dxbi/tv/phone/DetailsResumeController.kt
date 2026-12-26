@@ -494,9 +494,9 @@ internal class VeraResumeRoutes {
     private val attempted = LinkedHashMap<Pair<String, String>, String>()
     private val failedResumeRoutes = LinkedHashSet<Pair<String, String>>()
 
-    @Synchronized
-    fun choose(viewer: String, savedLink: String?, playerLink: String?): String? =
+    fun choose(viewer: String, savedLink: String?, playerLink: String?): String? = synchronized(this) {
         (savedLink ?: playerLink)?.takeUnless { (viewer to it) in failedResumeRoutes }
+    }
 
     /**
      * Home's Continue Watching: Stremio's own [playerLink] only when Vera answered it has no record, never when it
@@ -505,16 +505,14 @@ internal class VeraResumeRoutes {
     fun choose(viewer: String, saved: VeraSavedRoute, playerLink: String?): String? =
         choose(viewer, saved.link, playerLink.takeUnless { saved.withheld || !saved.answered })
 
-    @Synchronized
-    fun remember(viewer: String, videoId: String, route: String) {
+    fun remember(viewer: String, videoId: String, route: String): Unit = synchronized(this) {
         val key = viewer to videoId
         attempted.remove(key)
         attempted[key] = route
         if (attempted.size > 64) attempted.remove(attempted.keys.first())
     }
 
-    @Synchronized
-    fun fail(viewer: String, videoId: String, link: String? = null) {
+    fun fail(viewer: String, videoId: String, link: String? = null): Unit = synchronized(this) {
         val attemptedLink = attempted.remove(viewer to videoId)
         // The page's route may have been normalized. Keep the address used for the original lookup.
         val route = attemptedLink ?: link ?: return
@@ -524,13 +522,11 @@ internal class VeraResumeRoutes {
         if (failedResumeRoutes.size > 64) failedResumeRoutes.remove(failedResumeRoutes.first())
     }
 
-    @Synchronized
-    fun forget(viewer: String, videoId: String) {
+    fun forget(viewer: String, videoId: String): Unit = synchronized(this) {
         attempted.remove(viewer to videoId)
     }
 
-    @Synchronized
-    fun clear() {
+    fun clear(): Unit = synchronized(this) {
         attempted.clear()
         failedResumeRoutes.clear()
     }
