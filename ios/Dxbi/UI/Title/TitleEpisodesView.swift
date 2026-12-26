@@ -209,20 +209,17 @@ struct TitleEpisodesList: View {
             }
             Spacer(minLength: 0)
             Menu {
+                // (toggles: with a Picker in it, a menu's section doesn't show its name)
                 Section("Show") {
-                    Picker("Show", selection: $filter) {
-                        // (a kids profile has no downloads)
-                        ForEach(EpisodeFilter.allCases.filter { $0 != .downloaded || !stremio.kidsNow }, id: \.self) { Text($0.rawValue).tag($0) }
+                    // (a kids profile has no downloads)
+                    ForEach(EpisodeFilter.allCases.filter { $0 != .downloaded || !stremio.kidsNow }, id: \.self) { choice in
+                        Toggle(choice.rawValue, isOn: Binding(get: { filter == choice }, set: { _ in filter = choice }))
                     }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
                 }
                 Section("Order") {
-                    Picker("Order", selection: $order) {
-                        ForEach(EpisodeOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(EpisodeOrder.allCases, id: \.self) { choice in
+                        Toggle(choice.rawValue, isOn: Binding(get: { order == choice }, set: { _ in order = choice }))
                     }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
                 }
             } label: {
                 Image(systemName: "line.3.horizontal.decrease")

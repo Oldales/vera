@@ -766,9 +766,11 @@ struct TitleView: View {
                         .foregroundStyle(Dx.muted)
                 }
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: VeraSpace.md) { notForButtons(block, wide: false) }.fixedSize()
+                    // (side by side they share the width: at just its words' own, a label can lose its last letters)
+                    HStack(spacing: VeraSpace.md) { notForButtons(block, wide: block != "pending") }
                     VStack(spacing: VeraSpace.sm) { notForButtons(block, wide: true) }
                 }
+                .frame(maxWidth: 400)
                 .padding(.top, VeraSpace.sm)
             }
             .multilineTextAlignment(.center)
