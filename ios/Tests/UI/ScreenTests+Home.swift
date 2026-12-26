@@ -177,14 +177,49 @@ extension ScreenTests {
         waitFor("North Station marked as watched")
         XCTAssertTrue(app.buttons["Undo"].firstMatch.waitForExistence(timeout: 5))
 
-        // Locked Kids profile Customise Home hits the parental PIN gate
-        try open("home-edit-locked", text: .normal)
-        waitFor("Welcome, Robin")
-        let editFooter = app.buttons["Edit Home"].firstMatch
-        for _ in 0..<5 where !(editFooter.exists && editFooter.isHittable) { app.swipeUp() }
-        XCTAssertTrue(editFooter.waitForExistence(timeout: 5))
-        editFooter.tap()
-        waitFor("Settings need the parental PIN.")
-        shot("edit-home-locked")
+        // Locked Kids profile Customise Home hits the parental PIN gate (including largest text)
+        for size in sizes {
+            try open("home-edit-locked", text: size)
+            waitFor("Welcome, Robin")
+            let editFooter = app.buttons["Edit Home"].firstMatch
+            for _ in 0..<6 where !(editFooter.exists && editFooter.isHittable) { app.swipeUp() }
+            XCTAssertTrue(editFooter.waitForExistence(timeout: 5))
+            editFooter.tap()
+            waitFor("Settings need the parental PIN.")
+            if size == .normal {
+                let unlock = app.buttons["Unlock"].firstMatch
+                XCTAssertTrue(unlock.waitForExistence(timeout: 5))
+                unlock.tap()
+                waitFor("That isn't the parental PIN.")
+            }
+            shot("edit-home-locked")
+        }
+    }
+
+    /** Long titles, missing pictures, and no API key / For you off in Customise Home (PLAN.md section 7) */
+    func testHomeLongNoPictureAndNoApiKey() throws {
+        for size in sizes {
+            try open("home-edge-states", text: size)
+            waitFor("Welcome, Sam")
+
+            let longMood = element("Late-Night Quiet Rainy Weekend Mysteries")
+            for _ in 0..<5 where !(longMood.exists && longMood.isHittable) { app.swipeUp() }
+            waitFor("Late-Night Quiet Rainy Weekend Mysteries")
+            shot("home-long-no-art")
+
+            longMood.tap()
+            waitFor("The Extremely Long Title About an Architect")
+            shot("home-see-all-long")
+            app.navigationBars.buttons.firstMatch.tap()
+            waitFor("Late-Night Quiet Rainy Weekend Mysteries")
+
+            let editFooter = app.buttons["Edit Home"].firstMatch
+            for _ in 0..<6 where !(editFooter.exists && editFooter.isHittable) { app.swipeUp() }
+            XCTAssertTrue(editFooter.waitForExistence(timeout: 5))
+            editFooter.tap()
+            waitFor("Customise Home")
+            waitFor("Off in Settings")
+            shot("edit-home-no-key")
+        }
     }
 }

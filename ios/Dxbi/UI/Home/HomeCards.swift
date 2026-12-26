@@ -279,6 +279,7 @@ struct HomeContinueTile: View {
  * 16:9 art with NEW EPISODE badge and show name at the foot, then episode info and timing below the card.
  */
 struct HomeAiringCard: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var item: Airing
     var width: CGFloat = 240
 
@@ -309,7 +310,7 @@ struct HomeAiringCard: View {
                     Text(item.name)
                         .veraFont(.card)
                         .foregroundStyle(Dx.ivory)
-                        .lineLimit(1)
+                        .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
                         .padding(VeraSpace.sm)
                 }
                 .background(Dx.placeholder)
@@ -319,13 +320,13 @@ struct HomeAiringCard: View {
             Text(episodeLine)
                 .veraFont(.meta)
                 .foregroundStyle(Dx.text)
-                .lineLimit(1)
+                .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
 
             if !timingLine.isEmpty {
                 Text(timingLine)
                     .veraFont(.meta)
                     .foregroundStyle(Dx.muted)
-                    .lineLimit(1)
+                    .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
             }
         }
         .frame(width: width, alignment: .leading)

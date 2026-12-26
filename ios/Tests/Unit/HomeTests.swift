@@ -708,4 +708,63 @@ final class HomeTests: XCTestCase {
         // Before shared engine answers (browseState == nil), mood.items stays visible
         XCTAssertEqual(HomeSeeAllRules.rawTitles(browseState: nil, moodItems: mood.items).map(\.id), ["tt99999901", "tt99999913"])
     }
+
+    @MainActor
+    func testRefreshMoodRowsRetriesNilMergesPartialSavesFinalAndDropsStaleViewerOrLimits() async {
+        let lane = HomeLane()
+        let existing = HomeMoodRow(id: "old", name: "Old Mood", items: [title("tt99999901")])
+        lane.moodRows = ("u1", [existing])
+
+        func moodJSON(_ id: String, _ name: String, itemId: String) -> JSON {
+            [
+                "id": id,
+                "name": name,
+                "items": [["id": itemId, "type": "movie", "name": name]],
+            ]
+        }
+
+        // 1. Transient nil on pass 0 retries, partial on pass 1 preserves existing rows, final on pass 2 replaces and persists
+        var answers: [JSON?] = [
+            nil,
+            ["partial": true, "rows": [moodJSON("cozy", "Cozy Mystery", itemId: "tt99999902")]],
+            ["partial": false, "rows": [moodJSON("cozy", "Cozy Mystery", itemId: "tt99999902"), moodJSON("late", "Late Night", itemId: "tt99999903")]],
+        ]
+        var slept: [UInt64] = []
+        var savedFinalIds: [String] = []
+        await lane.refreshMoodRows(
+            who: "u1",
+            ask: { answers.isEmpty ? nil : answers.removeFirst() },
+            sleepMs: { slept.append($0) },
+            onFinalRows: { rows in savedFinalIds = rows.map { $0.string("id") } }
+        )?.value
+        XCTAssertEqual(slept, [2000, 2500])
+        XCTAssertEqual(lane.moodRows?.who, "u1")
+        XCTAssertEqual(lane.moodRows?.rows.map(\.id), ["cozy", "late"])
+        XCTAssertEqual(savedFinalIds, ["cozy", "late"])
+
+        // 2. Switching viewer clears prior viewer's moodRows immediately and drops a late reply when viewer changes mid-flight
+        var active = "u2"
+        await lane.refreshMoodRows(
+            who: "u2",
+            isCurrent: { active == "u2" },
+            ask: {
+                active = "u3"
+                return ["partial": false, "rows": [moodJSON("stale", "Stale", itemId: "tt99999904")]]
+            },
+            sleepMs: { _ in }
+        )?.value
+        XCTAssertNil(lane.moodRows)
+
+        // 3. Changing viewer limits mid-flight drops the answer from before the limit change
+        lane.limits.seen(who: "u3", kidsAge: 12, adultContent: false)
+        await lane.refreshMoodRows(
+            who: "u3",
+            ask: {
+                lane.limits.seen(who: "u3", kidsAge: 7, adultContent: false)
+                return ["partial": false, "rows": [moodJSON("grownup", "Grownup", itemId: "tt99999905")]]
+            },
+            sleepMs: { _ in }
+        )?.value
+        XCTAssertNil(lane.moodRows)
+    }
 }

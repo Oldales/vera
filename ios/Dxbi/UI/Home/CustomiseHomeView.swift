@@ -9,6 +9,7 @@ import SwiftUI
 struct CustomiseHomeView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private struct RowItem: Identifiable, Hashable {
         var key: String
@@ -98,6 +99,7 @@ struct CustomiseHomeView: View {
                         stremio.saveHomeLayoutQuiet(fresh)
                     }
                     .foregroundStyle(Dx.muted)
+                    .accessibilityHint("Resets Home rows to the default order")
                 }
             }
         }
@@ -158,11 +160,11 @@ struct CustomiseHomeView: View {
                             Text(item.name)
                                 .veraFont(.card)
                                 .foregroundStyle(isHidden ? Dx.quiet : Dx.text)
-                                .lineLimit(1)
+                                .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
                             Text(item.subtitle)
                                 .veraFont(.meta)
                                 .foregroundStyle(Dx.muted)
-                                .lineLimit(1)
+                                .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -233,27 +235,16 @@ struct CustomiseHomeView: View {
                 SecureField("Parental PIN", text: $pinText)
                     .keyboardType(.numberPad)
                     .veraField()
+                    .accessibilityLabel("Parental PIN")
                 if let pinError {
                     Text(pinError)
                         .veraFont(.small)
                         .foregroundStyle(Dx.danger)
+                        .multilineTextAlignment(.center)
                 }
-                HStack(spacing: VeraSpace.md) {
-                    VeraButton(label: "Cancel", wide: true) { dismiss() }
-                    VeraButton(label: "Unlock", kind: .primary, wide: true) {
-                        guard !pinBusy else { return }
-                        pinBusy = true
-                        pinError = nil
-                        Task {
-                            defer { pinBusy = false }
-                            let res = await stremio.homeUnlock(pin: pinText)
-                            if res?.bool("ok") == true {
-                                lockState = false
-                            } else {
-                                pinError = CustomiseHomePin.errorMessage(for: res)
-                            }
-                        }
-                    }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: VeraSpace.md) { pinGateButtons }
+                    VStack(spacing: VeraSpace.sm) { pinGateButtons }
                 }
             }
             .frame(maxWidth: 360)
@@ -262,6 +253,25 @@ struct CustomiseHomeView: View {
             .frame(maxWidth: .infinity)
         }
         .screenBackground()
+    }
+
+    @ViewBuilder
+    private var pinGateButtons: some View {
+        VeraButton(label: "Cancel", wide: true) { dismiss() }
+        VeraButton(label: "Unlock", kind: .primary, wide: true) {
+            guard !pinBusy else { return }
+            pinBusy = true
+            pinError = nil
+            Task {
+                defer { pinBusy = false }
+                let res = await stremio.homeUnlock(pin: pinText)
+                if res?.bool("ok") == true {
+                    lockState = false
+                } else {
+                    pinError = CustomiseHomePin.errorMessage(for: res)
+                }
+            }
+        }
     }
 
     private func moveRow(from: Int, to: Int) {

@@ -886,6 +886,7 @@ final class HomeLane: LaneState {
     @ObservationIgnored var billboardLaterTask: Task<Void, Never>?
     @ObservationIgnored var billboardUpgradeTask: Task<Void, Never>?
     @ObservationIgnored var moodRowsTask: Task<Void, Never>?
+    @ObservationIgnored var moodRowsTaskGen = 0
     @ObservationIgnored var allowedTask: Task<Void, Never>?
     @ObservationIgnored var allowedTaskGen = 0
     @ObservationIgnored var layoutSaveGen = 0
@@ -1022,6 +1023,56 @@ final class HomeLane: LaneState {
         return task
     }
 
+    /** Reloads pinned Mood rows for `who`, merging partial builds and retrying transient nil replies like Android's `Stremio.refreshMoodRows` */
+    @discardableResult
+    func refreshMoodRows(
+        who: String,
+        isCurrent: @escaping @MainActor () -> Bool = { true },
+        ask: @escaping @MainActor () async -> JSON?,
+        sleepMs: @escaping @MainActor (UInt64) async -> Void = { ms in
+            if ms > 0 { try? await Task.sleep(for: .milliseconds(ms)) }
+        },
+        onRawRows: @escaping @MainActor ([JSON]) -> Void = { _ in },
+        onFinalRows: @escaping @MainActor ([JSON]) -> Void = { _ in }
+    ) -> Task<Void, Never>? {
+        guard !who.isEmpty else { return nil }
+        moodRowsTaskGen += 1
+        let taskGen = moodRowsTaskGen
+        moodRowsTask?.cancel()
+        let askedLimits = limits.now(who: who)
+        if moodRows?.who != who { moodRows = nil }
+        let task = Task { @MainActor [weak self] in
+            for pass in 0..<6 {
+                guard let self, !Task.isCancelled, self.moodRowsTaskGen == taskGen, isCurrent() else { return }
+                let answer = await ask()
+                guard !Task.isCancelled, self.moodRowsTaskGen == taskGen, isCurrent() else { return }
+                guard self.limits.holds(who: who, asked: askedLimits) else { return }
+                guard let answer else {
+                    if pass < 2 {
+                        await sleepMs(2000)
+                        continue
+                    }
+                    return
+                }
+                let rawRows = answer.objects("rows")
+                onRawRows(rawRows)
+                let list = rawRows.compactMap(HomeMoodRow.init)
+                let partial = answer.bool("partial")
+                let merged = (partial && pass < 5)
+                    ? HomeRowOrder.mergeMoodRowsSoFar(shown: self.moodRows?.rows ?? [], built: list)
+                    : list
+                self.moodRows = (who, merged)
+                if !partial {
+                    onFinalRows(rawRows)
+                    return
+                }
+                if pass < 5 { await sleepMs(2500) }
+            }
+        }
+        moodRowsTask = task
+        return task
+    }
+
     func forget() {
         rules = nil
         fresh = nil
@@ -1062,6 +1113,7 @@ final class HomeLane: LaneState {
         billboardLaterTask = nil
         billboardUpgradeTask?.cancel()
         billboardUpgradeTask = nil
+        moodRowsTaskGen += 1
         moodRowsTask?.cancel()
         moodRowsTask = nil
         allowedTask?.cancel()
@@ -1335,35 +1387,42 @@ extension Stremio {
         }
     }
 
+    /** Reloads only Home's pinned Mood rows for the active viewer (called by Search after pinning, editing, deleting, or restoring a mood) */
+    func refreshMoodRows() async {
+        let gen = veraRefreshGen
+        let whoTag = veraTag(viewer)
+        let task = startMoodRowsRefresh(gen: gen, whoTag: whoTag)
+        await task?.value
+    }
+
     /** Pinned Mood rows on Home (`phone.veraMoodRows`, polling while partial builds finish) */
     func refreshMoodRows(gen: Int, whoTag: String?) {
+        _ = startMoodRowsRefresh(gen: gen, whoTag: whoTag)
+    }
+
+    @discardableResult
+    private func startMoodRowsRefresh(gen: Int, whoTag: String?) -> Task<Void, Never>? {
         let who = viewer?.id ?? ""
-        guard !who.isEmpty else { return }
-        homeLane.moodRowsTask?.cancel()
-        homeLane.moodRowsTask = Task {
-            let askedLimits = homeLane.limits.now(who: who)
-            if homeLane.moodRows?.who != who { homeLane.moodRows = nil }
-            for pass in 0..<6 {
-                guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
-                let answer = await dxForViewer(who, "phone.veraMoodRows") as? JSON
-                guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
-                guard homeLane.limits.holds(who: who, asked: askedLimits) else { return }
-                guard let answer else { return }
-                let rawRows = answer.objects("rows")
-                for r in rawRows { recordAdultMarkers(from: r.objects("items")) }
-                let list = rawRows.compactMap(HomeMoodRow.init)
-                let partial = answer.bool("partial")
-                let merged = (partial && pass < 5)
-                    ? HomeRowOrder.mergeMoodRowsSoFar(shown: homeLane.moodRows?.rows ?? [], built: list)
-                    : list
-                homeLane.moodRows = (who, merged)
-                if !partial {
-                    saveHomeRow(key: "x.moods", who: who, row: rawRows.isEmpty ? nil : rawRows)
-                    return
-                }
-                if pass < 5 { try? await Task.sleep(for: .milliseconds(2500)) }
+        guard !who.isEmpty else { return nil }
+        return homeLane.refreshMoodRows(
+            who: who,
+            isCurrent: { [weak self] in
+                guard let self else { return false }
+                return self.veraRefreshGen == gen && self.veraTag(self.viewer) == whoTag && self.viewer?.id == who
+            },
+            ask: { [weak self] in
+                guard let self else { return nil }
+                return await self.dxForViewer(who, "phone.veraMoodRows") as? JSON
+            },
+            onRawRows: { [weak self] rawRows in
+                guard let self else { return }
+                for r in rawRows { self.recordAdultMarkers(from: r.objects("items")) }
+            },
+            onFinalRows: { [weak self] rawRows in
+                guard let self else { return }
+                self.saveHomeRow(key: "x.moods", who: who, row: rawRows.isEmpty ? nil : rawRows)
             }
-        }
+        )
     }
 
     func refreshMyList(gen: Int, whoTag: String?) async {
