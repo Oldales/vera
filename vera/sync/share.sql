@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS share_links (
   PRIMARY KEY (owner, member)
 );
 CREATE INDEX IF NOT EXISTS share_links_member ON share_links(member);
+CREATE INDEX IF NOT EXISTS share_links_stopped ON share_links(stopped) WHERE stopped IS NOT NULL;
 
 -- Opaque client-encrypted AES-GCM setup envelopes (deleted as soon as the member applies them, or after 14 days).
 CREATE TABLE IF NOT EXISTS share_envelopes (
@@ -83,6 +84,7 @@ CREATE TABLE IF NOT EXISTS share_addon_locks (
   token TEXT NOT NULL,
   until INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS share_addon_locks_until ON share_addon_locks(until);
 
 -- Failed code attempts per scope (`acct:<id>` or `ip:<addr>`) and UTC hour.
 CREATE TABLE IF NOT EXISTS share_tries (
@@ -91,3 +93,4 @@ CREATE TABLE IF NOT EXISTS share_tries (
   n INTEGER NOT NULL,
   PRIMARY KEY (scope, hour)
 );
+CREATE INDEX IF NOT EXISTS share_tries_hour ON share_tries(hour);
