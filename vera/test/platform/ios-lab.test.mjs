@@ -139,7 +139,7 @@ lab=. name=${name} full=${how === "units" ? "" : how} units=${how === "units" ? 
 step() { :; }
 xcrun() { : > motion.mp4; echo clip > motion.mp4; }
 kill() { :; }
-run() { echo "ran $1"; mkdir -p "$name"; case $1 in screens) : > "$name/home.png";; esac; case " ${fails} " in *" $1 "*) failed=1;; esac; return 0; }
+run() { echo "ran $1"; mkdir -p "$name"; case $1 in units) : > "$name/unit.png";; screens) case " ${fails} " in *" nothing "*) ;; *) : > "$name/home.png";; esac;; esac; case " ${fails} " in *" $1 "*) failed=1;; esac; return 0; }
 ${end}`;
     const ran = spawnSync("bash", ["-s"], { cwd: folder, input: made, encoding: "utf8" });
     const said = { ran: [...ran.stdout.matchAll(/^ran (\w+)/gm)].map((m) => m[1]).join(" "), ok: ran.status === 0, kept: readdirSync(folder).filter((f) => f.endsWith("-passed")).sort().join(" ") };
@@ -152,6 +152,9 @@ ${end}`;
   assert.deepEqual(lab(["iphone", "full"], "motion"), { ran: "units screens motion", ok: false, kept: "units-passed" });
   assert.deepEqual(lab(["iphone", "units"], ""), { ran: "units", ok: true, kept: "units-passed" });
   assert.deepEqual(lab(["iphone", "units"], "units"), { ran: "units", ok: false, kept: "" });
+  // (tests that passed and took nothing. A unit test's own picture isn't one of theirs)
+  assert.deepEqual(lab(["iphone"], "nothing"), { ran: "units screens", ok: false, kept: "units-passed" });
+  assert.deepEqual(lab(["ipad"], "nothing"), { ran: "screens", ok: false, kept: "" });
   assert.deepEqual(lab(["ipad", "full"], ""), { ran: "screens", ok: true, kept: "pictures-passed" });
   assert.deepEqual(lab(["ipad", "full"], "screens"), { ran: "screens", ok: false, kept: "" });
 });

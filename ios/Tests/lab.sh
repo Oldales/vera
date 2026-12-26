@@ -210,6 +210,9 @@ if [ "$name" = iphone ]; then
 fi
 units_failed=$failed
 failed=0
+# (a unit test leaves pictures of its own)
+pictures() { find "$lab/$name" -name '*.png' | wc -l; }
+before=$(pictures)
 
 run screens DxbiUITests/ScreenTests
 if [ "$name" = iphone ] && [ -n "$full" ]; then
@@ -223,7 +226,7 @@ fi
 step finished
 ls "$lab/$name"
 # (tests can pass and leave nothing to look at)
-if ! ls "$lab/$name"/*.png >/dev/null 2>&1; then echo "::error::No pictures"; failed=1; fi
+if [ "$(pictures)" -le "$before" ]; then echo "::error::No pictures"; failed=1; fi
 if [ "$name" = iphone ] && [ -n "$full" ] && [ ! -s "$lab/motion.mp4" ]; then echo "::error::No clip"; failed=1; fi
 if [ "$failed" -eq 0 ]; then touch "$lab/pictures-passed"; fi
 exit $((failed || units_failed))

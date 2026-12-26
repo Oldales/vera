@@ -79,8 +79,8 @@ if got.returncode and run["conclusion"] == "success":
         sys.exit()
 if got.returncode:
     sys.exit(f"{run['conclusion']}, and no pictures: {got.stderr.strip()}")
-# (one folder per device's Mac: joined)
-for part in (folder / "got").iterdir():
+# (one folder per device's Mac: joined, over the ones kept from before)
+for part in sorted((folder / "got").iterdir(), key=lambda part: part.name != "iphone-lab-kept"):
     shutil.copytree(part, shots, dirs_exist_ok=True)
 shutil.rmtree(folder / "got")
 
