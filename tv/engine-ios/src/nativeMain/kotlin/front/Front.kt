@@ -177,8 +177,13 @@ class Front internal constructor(
         before?.cancel()
         // (hidden or shown again: the grids kept for coming back to follow, as after Android's Hide)
         if (new != null && old?.viewerId == new.viewerId) {
-            for (key in new.hidden - old.hidden) SearchGridKept.onTitleHidden(new.viewerId, key.substringBefore(':'), key.substringAfter(':'), true)
-            for (key in old.hidden - new.hidden) SearchGridKept.onTitleHidden(new.viewerId, key.substringBefore(':'), key.substringAfter(':'), false)
+            if (old.adultContent != new.adultContent || old.kidsAge != new.kidsAge) {
+                SearchGridKept.clear()
+                browsing.clearLeft(new.viewerId)
+            } else {
+                for (key in new.hidden - old.hidden) SearchGridKept.onTitleHidden(new.viewerId, key.substringBefore(':'), key.substringAfter(':'), true)
+                for (key in old.hidden - new.hidden) SearchGridKept.onTitleHidden(new.viewerId, key.substringBefore(':'), key.substringAfter(':'), false)
+            }
         }
         if (new != null && !agesAsked) {
             agesAsked = true
@@ -205,10 +210,24 @@ class Front internal constructor(
         val print = VeraPluginSettings.fingerprint(key)
         val file = File(folder, "vera-account")
         val saved = if (file.exists()) file.readText() else null
-        if (saved != print) {
-            if (saved != null) net.clearAccountCaches()
-            folder.mkdirs()
-            file.writeText(print)
+        val changed = saved != print
+        if (changed || key.isEmpty()) {
+            if (saved != null || key.isEmpty()) {
+                net.clearAccountCaches()
+                browsing.clear()
+                SearchGridKept.clear()
+                agesAsked = false
+                val before = locked(lock) {
+                    rules.value = null
+                    bundle.value = null
+                    viewing.also { viewing = newViewing() }
+                }
+                before.cancel()
+            }
+            if (changed) {
+                folder.mkdirs()
+                file.writeText(print)
+            }
         }
         if (account != share) { account = share; readSettings() }
     }

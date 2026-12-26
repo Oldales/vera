@@ -487,6 +487,10 @@ final class Stremio {
 
     // Vera (REV 90): clear all account- and viewer-scoped state on sign-out or account change
     func veraClearAccountState(signingOut: Bool) {
+        veraClearAccountState(signingOut: signingOut, shared: .shared)
+    }
+
+    func veraClearAccountState(signingOut: Bool, shared: VeraShared) {
         veraOnViewerSwitch(to: nil)
         viewers = []
         viewer = nil
@@ -509,6 +513,8 @@ final class Stremio {
             veraLastAccountHasId = false
             account = nil
             cache.removeObject(forKey: "state.ctx")
+            // Offline sign-out gets no ctx push from the page: clear the shared Kotlin engine right away
+            shared.account(["signedIn": false])
         }
     }
 

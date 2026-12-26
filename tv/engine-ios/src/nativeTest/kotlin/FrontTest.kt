@@ -684,4 +684,108 @@ class FrontTest {
         assertNull(f.answer("categoryProblem", json("name" to "Comfort", "others" to emptyList<String>())))
         assertEquals(emptyList(), logs.toList())
     }
+
+    @Test
+    fun anotherAccountWithSameViewerClearsSearchAndBrowse() = test {
+        search(metas(film("tt0000001", "Lighthouse"), film("tt0000002", "The Lighthouse Road")))
+        browse(pages = 1)
+        val f = front()
+        f.tell("account", """{"key":"one@example.com","share":""}""")
+        f.watching("main")
+
+        // Populate typed search cache/marks and Browse left/genres/SearchGridKept under Account A ("main")
+        val foundA = f.all("search", json("words" to "lighthouse")).last() as JSONObject
+        assertTrue(foundA.optJSONArray("titles").objects().any { it.optString("id") == "tt0000002" && it.optBoolean("watched") })
+        val bA = Browse(f, id = "acctA")
+        bA.loaded(1)
+        val cozy = (f.answer("moods") as JSONArray).objects().first { it.optString("id") == "cozy" }.optJSONObject("grid")!!
+        bA.act("show", "grid" to cozy)
+        bA.until { it.optJSONObject("heading")?.optString("title") == "Cozy" && !it.optBoolean("loading") }
+        bA.job.cancel()
+        bA.over.await()
+
+        // Switch to Account B whose viewer id is also "main", with empty catalog & no watched marks
+        sites["https://addon.example/catalog/movie/top/search="] = { metas(film("tt0000002", "The Lighthouse Road")) }
+        page["phone.veraSearchMarks"] = { json("marks" to JSONObject()) }
+        pageAsked.clear()
+        f.tell("account", """{"key":"two@example.com","share":""}""")
+        f.watching("main")
+
+        // Browse must not restore Account A's "Cozy" grid or cached SearchGridKept rows
+        val bB = Browse(f, id = "acctB")
+        bB.loaded(1)
+        assertNotEquals("Cozy", bB.now.optJSONObject("heading")?.optString("title"))
+        assertTrue(pageAsked.any { it.contains("veraSearchBrowse") })
+        bB.job.cancel()
+        bB.over.await()
+
+        // Typed search for a prefix must not leak Account A's cached results or watched marks
+        val foundB = f.all("search", json("words" to "lighthouse r")).last() as JSONObject
+        val titlesB = foundB.optJSONArray("titles").objects()
+        assertEquals(listOf("tt0000002"), titlesB.map { it.optString("id") })
+        assertTrue(titlesB.none { it.optBoolean("watched") })
+    }
+
+    @Test
+    fun adultAndKidsAgeChangesClearKeptAndReloadOpenBrowse() = test {
+        var adultOn = true
+        var ageCap = 12
+        browse(pages = 1)
+        page["phone.veraSearchBrowse"] = { _ ->
+            val id = when {
+                ageCap in 1..7 -> "age7-1"
+                ageCap > 0 -> "age12-1"
+                adultOn -> "adult-1"
+                else -> "clean-1"
+            }
+            json("items" to listOf(film(id, id)), "more" to false, "total" to 1, "hidden" to 0, "pending" to false)
+        }
+
+        val f = front()
+        // 1. Adult viewer toggles 18+ OFF while Browse is open -> open grid drops 18+ title and reloads
+        ageCap = 0
+        f.addons("main")
+        f.ready()
+        f.tell("page", json("type" to "rules", "data" to json(
+            "viewerId" to "main", "viewerName" to "main", "kidsAge" to 0, "adultContent" to true,
+            "hidden" to emptyList<String>(), "allowed" to emptyList<String>(),
+        )).toString())
+        val adultBrowse = Browse(f, id = "adult-open")
+        adultBrowse.until { it.optJSONArray("titles").objects().map { t -> t.optString("id") } == listOf("adult-1") && !it.optBoolean("loading") }
+
+        adultOn = false
+        f.tell("page", json("type" to "rules", "data" to json(
+            "viewerId" to "main", "viewerName" to "main", "kidsAge" to 0, "adultContent" to false,
+            "hidden" to emptyList<String>(), "allowed" to emptyList<String>(),
+        )).toString())
+        adultBrowse.until { it.optJSONArray("titles").objects().map { t -> t.optString("id") } == listOf("clean-1") && !it.optBoolean("loading") }
+        adultBrowse.job.cancel()
+        adultBrowse.over.await()
+
+        // 2. Kids viewer lowers kidsAge 12 -> 7 while Browse is open -> open grid drops 12+ title and reloads,
+        // and a closed kept grid also drops its stale 12+ titles when reopened.
+        ageCap = 12
+        f.addons("kid")
+        f.kid(12)
+        val kidBrowse = Browse(f, id = "kid-open")
+        kidBrowse.until { it.optJSONArray("titles").objects().map { t -> t.optString("id") } == listOf("age12-1") && !it.optBoolean("loading") }
+
+        ageCap = 7
+        f.kid(7)
+        kidBrowse.until { it.optJSONArray("titles").objects().map { t -> t.optString("id") } == listOf("age7-1") && !it.optBoolean("loading") }
+        kidBrowse.job.cancel()
+        kidBrowse.over.await()
+
+        // Reopen Browse after lowering age cap to 5 while closed: must not show stale kept age7-1
+        ageCap = 5
+        page["phone.veraSearchBrowse"] = { _ ->
+            json("items" to listOf(film("age5-1", "age5-1")), "more" to false, "total" to 1, "hidden" to 0, "pending" to false)
+        }
+        f.kid(5)
+        val reopened = Browse(f, id = "kid-reopened")
+        reopened.until { it.optJSONArray("titles").objects().map { t -> t.optString("id") } == listOf("age5-1") && !it.optBoolean("loading") }
+        assertTrue(reopened.states.none { it.optJSONArray("titles").objects().any { t -> t.optString("id") == "age7-1" } })
+        reopened.job.cancel()
+        reopened.over.await()
+    }
 }
