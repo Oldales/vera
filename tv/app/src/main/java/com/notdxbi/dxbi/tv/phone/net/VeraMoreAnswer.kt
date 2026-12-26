@@ -67,8 +67,6 @@ internal class VeraMoreAnswer(
         val afterKids = viewerKids() || (afterRules?.kidsAge ?: 0) > 0
         val afterAllowAdult = !afterKids && (afterRules?.kidsAge ?: 0) <= 0 && afterRules?.adultContent == true
         if (viewerId() != who || afterKids != startKids || afterAllowAdult != startAllowAdult) return null
-        // (a kids profile without a rating of its own: only the profile itself can stop being one below)
-        val kidsProfile = viewerKids()
         val videos = JSONArray().apply {
             raw.videos.forEach { v -> put(JSONObject().put("key", v.key).put("name", v.name).put("type", v.type)) }
         }
@@ -83,12 +81,12 @@ internal class VeraMoreAnswer(
             val keptCol = pipeline.filterCandidates(col.items, now, who, { it.type }, { it.id })
             VeraCollectionRules.filterCollectionForViewer(col, keptCol.mapTo(HashSet()) { "${it.type}:${it.id}" })
         }
-        if (viewerId() != who || viewerKids() != kidsProfile) return null
+        if (viewerId() != who || viewerKids() != startKids) return null
         val like = VeraCollectionRules.excludeFromMoreLike(collection, id, kept) { it.id }
         val marks = if (like.isNotEmpty() && pageReady()) {
             (withTimeoutOrNull(3_000) { page(who, "phone.veraSearchMarks", arrayOf(JSONArray(like.map { it.id }))) } as? JSONObject)?.optJSONObject("marks")
         } else null
-        if (viewerId() != who || viewerKids() != kidsProfile) return null
+        if (viewerId() != who || viewerKids() != startKids) return null
         val out = JSONObject().put("tmdb", raw.tmdb).put("like", likeJson(inOrder(like) { marks?.optJSONObject(it)?.optBoolean("watched") == true })).put("videos", videos)
         if (collection != null) out.put("collection", collectionJson(collection))
         return out

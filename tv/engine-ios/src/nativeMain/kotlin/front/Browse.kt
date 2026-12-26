@@ -91,7 +91,7 @@ internal fun Front.searchAsks(): Map<String, suspend (JSONObject) -> Any?> = map
 internal fun Front.searchListens(): Map<String, suspend (JSONObject, (Any) -> Unit) -> Unit> = mapOf(
     "search" to { o, each ->
         val who = viewer()
-        if (o.optString("words").trim().length >= 2) TypedSearch(this, who, o.optString("words"), o.optBoolean("again"), browsing.typedOf(who), each).run()
+        if (o.optString("words").trim().length >= 2) TypedSearch(this, who, o.optString("words"), o.optBoolean("again"), o.optBoolean("aiLists"), browsing.typedOf(who), each).run()
     },
     "browse" to { o, each -> browsing.run(o.optString("session"), o.optJSONObject("grid"), each) },
 )

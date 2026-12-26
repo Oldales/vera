@@ -9,6 +9,7 @@ import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okio.utf8Size
 
 /**
  * What the shared files ask of the web, with the rules of Android's VeraHttp.kt: headers go to the exact site they're for,
@@ -47,9 +48,12 @@ object VeraHttp {
         val staleOk = (!forceNetwork || staleOnForcedError) && staleSeconds > 0
         val walk = Walk(origin, headers, maxRedirects, REDIRECTS)
         fun older() = if (staleOk) kept?.stale(listOf(walk.at, origin).filter { mayKeep(it, emptyMap()) }, staleSeconds, maxBytes) else null
+        // (what an address with settings or a key in it leads to is as private as itself)
+        var open = true
         while (true) {
             val at = walk.at
-            if (!forceNetwork && mayKeep(at, headers)) kept?.fresh(at, maxBytes)?.let { return it }
+            open = open && mayKeep(at, headers)
+            if (!forceNetwork && open) kept?.fresh(at, maxBytes)?.let { return it }
             val ask = WireAsk(at.toString(), walk.headers(), null, timeoutMs.coerceIn(500, 60_000), maxBytes, false, policy)
             val answer = send(clientOverride, ask, onCall, isCallerCancelled) ?: return none(null)
             if (answer.failed != null) {
@@ -63,7 +67,7 @@ object VeraHttp {
             }
             if (answer.code in 500..599 && staleOk) return older() ?: VeraHttpResponse(answer.code, "", false, at.toString())
             limit(answer.body, maxBytes)
-            if (answer.code == 200 && policy.maxAgeSeconds > 0 && mayKeep(at, headers) && !forbidsKeeping(answer.cacheControl)) kept?.put(at, answer.body, policy)
+            if (answer.code == 200 && policy.maxAgeSeconds > 0 && open && !forbidsKeeping(answer.cacheControl)) kept?.put(at, answer.body, policy)
             return VeraHttpResponse(answer.code, answer.body, false, at.toString())
         }
     }
@@ -135,7 +139,7 @@ object VeraHttp {
 
     /** (the wire stops an answer that's too long as it comes in; this holds whatever the wire does) */
     private fun limit(body: String, maxBytes: Long) {
-        if (body.length > maxBytes) throw IOException(OVER_LIMIT)
+        if (body.utf8Size() > maxBytes) throw IOException(OVER_LIMIT)
     }
 
     /** Waits for the answer on this thread, as Android's does. Null: called off before it was waited for */

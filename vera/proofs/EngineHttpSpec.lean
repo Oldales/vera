@@ -4,7 +4,7 @@
    1. headers (they can hold an API key) go to the exact site they were given for, and to no other
    2. nothing goes on to an address without https once one with it was asked
    3. no more requests than the redirects allowed, plus the first
-   4. an answer that could hold a key, or that the site says not to keep, isn't written down -/
+   4. an answer that could hold a key, that such an address led to, or that the site says not to keep, isn't written down -/
 namespace EngineHttp
 
 /-- `site` is the host and port. Two addresses are the same place when both parts are. -/
@@ -113,6 +113,18 @@ theorem no_key_is_kept (a : Answer) (h : mayWrite a = true) :
 theorem no_key_is_read (a : Answer) (h : a.addonSettings = true ∨ a.secretQuery = true ∨ a.authorization = true) :
     mayRead a = false := by
   rcases h with h | h | h <;> simp [mayRead, h]
+
+/-- Over redirects: `hops` is every address asked, the first one first. An answer is read or written only when all of them
+    may be, so what an addon's private address led to isn't kept under the plain address it came from. -/
+def chainMayRead (hops : List Answer) : Bool := hops.all mayRead
+def chainMayWrite (hops : List Answer) (last : Answer) : Bool := chainMayRead hops && mayWrite last
+
+theorem a_private_start_is_never_kept (hops : List Answer) (last a : Answer) (ha : a ∈ hops) (h : mayRead a = false) :
+    chainMayRead hops = false ∧ chainMayWrite hops last = false := by
+  have : chainMayRead hops = false := by
+    simp only [chainMayRead, List.all_eq_false]
+    exact ⟨a, ha, by simp [h]⟩
+  simp [chainMayWrite, this]
 
 /-- A copy is new for `fresh` ms after `at_`, and none is younger than now: a clock set back makes it old, not new for ever. -/
 def isFresh (now at_ fresh : Int) : Bool := decide (0 ≤ now - at_) && decide (now - at_ < fresh)

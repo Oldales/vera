@@ -18,7 +18,7 @@ out="ios/build/VeraEngine/$sdk"
 made_from() {
   {
     xcodebuild -version
-    cat ios/engine.sh
+    cat ios/engine.sh tv/gradle/wrapper/gradle-wrapper.properties
     find tv/engine-ios \( -name build -o -name .gradle -o -name .kotlin \) -prune -o -type f -print | sort | while read -r file; do shasum "$file"; done
     grep -v '^#' tv/engine-ios/files.txt | grep . | while read -r file; do shasum "tv/app/src/main/java/com/notdxbi/dxbi/tv/$file"; done
   } | shasum | cut -d ' ' -f 1

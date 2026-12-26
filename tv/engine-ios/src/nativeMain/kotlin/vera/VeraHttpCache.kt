@@ -3,6 +3,7 @@ package com.notdxbi.dxbi.tv.diagnostics
 import com.notdxbi.dxbi.tv.phone.net.VeraDiskCache
 import java.io.File
 import okhttp3.HttpUrl
+import okio.utf8Size
 import org.json.JSONObject
 import standin.JSystem
 import standin.locked
@@ -18,7 +19,7 @@ internal class VeraHttpCache(private val dir: File, private val maxBytes: Long, 
     private var held = -1L
 
     fun put(url: HttpUrl, body: String, policy: VeraHttp.VeraCachePolicy) {
-        val size = body.length + OVERHEAD
+        val size = body.utf8Size() + OVERHEAD
         if (size > maxBytes / 4) return
         val full = locked(lock) {
             if (held < 0) held = dir.listFiles()?.sumOf { it.length() } ?: 0L
@@ -42,7 +43,7 @@ internal class VeraHttpCache(private val dir: File, private val maxBytes: Long, 
         // (younger than new: the clock was set back)
         if (age < 0 || age >= (o.optLong("fresh") + past) * 1000) return null
         val body = o.optString("body")
-        if (body.length > maxBytes) return null
+        if (body.utf8Size() > maxBytes) return null
         return VeraHttp.VeraHttpResponse(200, body, fromCache = true, finalUrl = url.toString(), stale = stale)
     }
 

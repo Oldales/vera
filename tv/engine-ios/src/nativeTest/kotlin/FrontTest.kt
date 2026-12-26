@@ -228,6 +228,31 @@ class FrontTest {
     }
 
     @Test
+    fun whatWasFoundBeforeFollowsTheRulesOfNow() = test {
+        search(metas(film("tt0000001", "Lighthouse"), film("tt0000002", "Lighthouse Two"), film("tt0000003", "Lighthouse Three")))
+        page["phone.veraKnownAges"] = { JSONArray("""[["movie:tt0000001",6],["movie:tt0000002",17]]""") }
+        val f = front()
+        f.watching()
+        until { f.net.ageLookup.known("movie", "tt0000002") != com.notdxbi.dxbi.tv.phone.net.AgeState.Unknown }
+        val found = f.all("search", json("words" to "lighthouse")).last() as JSONObject
+        suspend fun shown() = (f.answer("searchPage", json("found" to found, "choices" to json("type" to "all", "sort" to "best"))) as JSONObject?)
+            ?.let { o -> (listOfNotNull(o.optJSONObject("top")) + o.optJSONArray("titles").objects()).map { it.optString("id") }.toSet() }
+        assertEquals(setOf("tt0000001", "tt0000002", "tt0000003"), shown())
+        // (hidden since: not there, nor while the next letter's answers are still coming)
+        f.rules("ann", 0, "movie:tt0000003")
+        assertEquals(setOf("tt0000001", "tt0000002"), shown())
+        sites["https://addon.example/catalog/movie/top/search="] = { delay(1_000); metas() }
+        val typing = f.all("search", json("words" to "lighthouse t")).map { it as JSONObject }
+        assertTrue(typing.any { it.optJSONArray("titles").objects().isNotEmpty() })
+        assertTrue(typing.all { o -> o.optJSONArray("titles").objects().none { it.optString("id") == "tt0000003" } })
+        // (a Kids profile by now: too old, and one nobody knows the age of)
+        f.rules("ann", 8)
+        assertEquals(setOf("tt0000001"), shown())
+        f.rules("ben")
+        assertNull(shown())
+    }
+
+    @Test
     fun nothingFoundAndNobodyAnswering() = test {
         search(metas())
         val f = front()

@@ -119,6 +119,9 @@ class HttpRulesTest {
         assertFalse(e.message.orEmpty().contains("example"))
         sites["https://a.example/"] = WireAnswer(200, "a".repeat(1000))
         assertEquals(1000, get("https://a.example/")?.body?.length)
+        // (in bytes, not letters)
+        sites["https://a.example/"] = WireAnswer(200, "é".repeat(501))
+        assertFailsWith<IOException> { get("https://a.example/") }
     }
 
     @Test
@@ -145,6 +148,18 @@ class HttpRulesTest {
         assertFalse(keeps("https://addon.example/k/meta/movie/tt2.json"))
         repeat(2) { get("https://addon.example/meta/movie/tt2.json", keep = 3600) }
         assertEquals(6, asked.size)
+        // (nor under the plain address one with settings led to; and a copy that's there isn't its answer)
+        val made = "https://made.example/lists/1.json"
+        leads("https://addon.example/k/catalog/movie/mine.json", made)
+        asked.clear()
+        VeraHttp.evictApiCache()
+        sites[made] = WireAnswer(200, "{}")
+        repeat(2) { get("https://addon.example/k/catalog/movie/mine.json", keep = 3600) }
+        assertEquals(4, asked.size)
+        get(made, keep = 3600)
+        assertEquals(5, asked.size)
+        get("https://addon.example/k/catalog/movie/mine.json", keep = 3600)
+        assertEquals(7, asked.size)
         assertTrue(folder.listFiles().orEmpty().filter { it.isFile }.none { f -> f.readText().let { "settings-with-a-key" in it || "example" in it } })
     }
 
@@ -157,6 +172,10 @@ class HttpRulesTest {
         cache.put(url, "{}", VeraHttp.VeraCachePolicy(60, 60))
         assertEquals("{}", cache.fresh(url, 100)?.body)
         assertNull(cache.fresh(url, 1))
+        val letters = "https://site.example/e".toHttpUrl()
+        cache.put(letters, "é".repeat(60), VeraHttp.VeraCachePolicy(60))
+        assertNull(cache.fresh(letters, 100))
+        assertEquals(60, cache.fresh(letters, 120)?.body?.length)
         now += 61_000
         assertNull(cache.fresh(url, 100))
         assertEquals(true, cache.stale(listOf(url), 60, 100)?.stale)
