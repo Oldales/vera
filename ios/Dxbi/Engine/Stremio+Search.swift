@@ -238,6 +238,8 @@ final class SearchLane: LaneState {
     private(set) var recovering = false
     private(set) var isOffline = false
     private(set) var recents: [SearchRecent] = []
+    /** True once a Discover request (such as a genre shortcut) is in flight so `discoverStart()` won't overwrite it */
+    var discoverRequested = false
 
     @ObservationIgnored private let shared: VeraShared
     @ObservationIgnored private let defaults: UserDefaults
@@ -288,6 +290,7 @@ final class SearchLane: LaneState {
         recovering = false
         sawReconnectWhileLoading = false
         recents = []
+        discoverRequested = false
         viewerId = nil
         viewerTag = nil
     }
@@ -545,18 +548,44 @@ final class SearchLane: LaneState {
             guard let self, !Task.isCancelled, gen == self.searchGeneration, self.viewerTag == whoTag else { return }
             guard let raw = await stremio.dx("phone.veraSearchShortcuts", words) as? JSON else { return }
             guard !Task.isCancelled, gen == self.searchGeneration, self.viewerTag == whoTag, self.found?.state != .failed else { return }
-            let tokens = words.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-            self.people = raw.objects("people")
-                .compactMap(SearchPersonShortcut.init)
-                .filter { person in
-                    guard !tokens.isEmpty else { return false }
-                    let nameWords = person.name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-                    return tokens.allSatisfy { token in nameWords.contains { $0.hasPrefix(token) } }
-                }
+            self.applyShortcuts(raw, for: words)
         }
     }
 
+    func applyShortcuts(_ raw: JSON, for words: String) {
+        let tokens = words.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        people = raw.objects("people")
+            .compactMap(SearchPersonShortcut.init)
+            .filter { person in
+                guard !tokens.isEmpty else { return false }
+                let nameWords = person.name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+                return tokens.allSatisfy { token in nameWords.contains { $0.hasPrefix(token) } }
+            }
+    }
+
     // MARK: - Derived UI helpers (no second ranking or filtering)
+
+    /** Whether the count line should still say "Searching…" (never true once `found.state == .empty`) */
+    var isSearchingTitles: Bool {
+        let count = page?.count ?? 0
+        guard count == 0 else { return false }
+        if sharedPending { return true }
+        guard let found else { return true }
+        return found.state == .loading || found.waiting || (found.state == .results && page == nil)
+    }
+
+    /** Whether `discoverStart()` may load the default catalog without overwriting an explicit Discover request */
+    func shouldAutoStartDiscover(hasRequest: Bool) -> Bool {
+        !hasRequest && !discoverRequested
+    }
+
+    /** Builds a Discover genre link from a matching-type catalog row (never falls back to another type) */
+    static func genreDiscoverLink(from rows: [Row], type: String, genre: String) -> String? {
+        guard let link = rows.first(where: { $0.type == type && $0.discover != nil })?.discover else { return nil }
+        let clean = link.split(separator: "?", maxSplits: 1).first.map(String.init) ?? link
+        let encoded = genre.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? genre
+        return "\(clean)?genre=\(encoded)"
+    }
 
     var visibleTypes: [(id: String, label: String)] {
         let movies = found?.titles.filter { $0.title.type == "movie" }.count ?? 0
@@ -571,6 +600,12 @@ final class SearchLane: LaneState {
         let q = activeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard q.count >= 2 else { return [] }
         return configGenres.filter { $0.name.localizedCaseInsensitiveContains(q) }
+    }
+
+    /** People shortcuts still useful to tap: hidden once the search box already holds their full name */
+    var visiblePeople: [SearchPersonShortcut] {
+        let q = activeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return people.filter { $0.name.caseInsensitiveCompare(q) != .orderedSame }
     }
 
     struct ActiveChip: Identifiable {
@@ -725,6 +760,7 @@ extension Stremio {
     }
 
     func discover(base: String, type: String, catalog: String, extra: [[String]] = []) {
+        searchLane.discoverRequested = true
         let request: JSON = ["base": base, "path": ["resource": "catalog", "type": type, "id": catalog, "extra": extra] as JSON]
         Task { await ask("load", ["field": "discover", "model": "CatalogWithFilters", "args": ["request": request]]) }
     }
@@ -743,17 +779,19 @@ extension Stremio {
 
     /** Discover opened for the first time: Stremio's first catalog (Popular movies) */
     func discoverStart() {
-        guard discover?.request == nil else { return }
+        guard searchLane.shouldAutoStartDiscover(hasRequest: discover?.request != nil) else { return }
         if let link = allRows.first(where: { $0.type == "movie" })?.discover ?? allRows.first?.discover { discover(link: link) }
+    }
+
+    func hasDiscoverCatalog(for type: String) -> Bool {
+        allRows.contains { $0.type == type && $0.discover != nil }
     }
 
     /** Opens a genre in Discover (from a typed search genre shortcut); returns false if no matching-type catalog exists */
     @discardableResult
     func discoverForGenre(type: String, genre: String) -> Bool {
-        guard let link = allRows.first(where: { $0.type == type && $0.discover != nil })?.discover else { return false }
-        let clean = link.split(separator: "?", maxSplits: 1).first.map(String.init) ?? link
-        let encoded = genre.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? genre
-        discover(link: "\(clean)?genre=\(encoded)")
+        guard let link = SearchLane.genreDiscoverLink(from: allRows, type: type, genre: genre) else { return false }
+        discover(link: link)
         return true
     }
 
