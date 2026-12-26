@@ -1,7 +1,43 @@
 import XCTest
 
-/** Search and Browse */
+/** Search and Browse (lane 3) */
 extension ScreenTests {
+    private func searchField() -> XCUIElement {
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15), "Search field never showed")
+        return field
+    }
+
+    /** Focuses the search field, clears any current text, and submits [words] */
+    private func typeSearch(_ words: String) {
+        let field = searchField()
+        field.tap()
+        let clear = field.buttons["Clear text"].firstMatch
+        if clear.waitForExistence(timeout: 2), clear.isHittable { clear.tap() }
+        field.typeText("\(words)\n")
+    }
+
+    /** Clears the search field and dismisses the keyboard back to Search Home */
+    private func clearSearchToHome() {
+        let field = searchField()
+        field.tap()
+        let clear = field.buttons["Clear text"].firstMatch
+        if clear.waitForExistence(timeout: 2), clear.isHittable { clear.tap() }
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.waitForExistence(timeout: 2), cancel.isHittable { cancel.tap() }
+    }
+
+    /** Scrolls until [button] is hittable, then taps it */
+    private func tapScrolled(_ button: XCUIElement) {
+        for _ in 0..<6 where !(button.exists && button.isHittable) { app.swipeUp() }
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "Button \(button) not found")
+        button.tap()
+    }
+
+    private func filterButton() -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Filter and sort")).firstMatch
+    }
+
     /** Every catalog the addons have, from Search */
     func testBrowse() throws {
         for size in sizes {
@@ -33,5 +69,155 @@ extension ScreenTests {
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         XCTAssertEqual(field.value as? String, "Ada Moreau")
         shot("search-name")
+    }
+
+    /**
+     * Typed search end-to-end on one launch: Top Result, results grid, Filter & Sort sheet, Genres tri-state,
+     * active chips, Recents with Clear + Undo, person shortcut, typo help ("Close to"), no results, loading,
+     * and ReachFailure inside a scroll view.
+     */
+    func testTypedSearchFlows() throws {
+        for size in sizes {
+            try open("search-typed", text: size)
+            waitFor("Continue Watching")
+            tab("Search")
+
+            // 1. Results + Top Result + hidden watched banner + grid
+            typeSearch("orbit")
+            waitFor("TOP RESULT")
+            waitFor("6 titles")
+            shot("search-typed-results")
+
+            // 2. Filter & Sort sheet + Genres sub-page + Sort reversal
+            tapScrolled(filterButton())
+            waitFor("Minimum rating")
+            shot("search-typed-filter")
+
+            tapScrolled(app.buttons["7+"].firstMatch)
+            tapScrolled(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Genres")).firstMatch)
+            waitFor("Science Fiction")
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Science Fiction")).firstMatch.tap()
+            waitFor("Only · 3")
+            shot("search-typed-genres")
+
+            // Back to Filter & Sort, switch to Sort, tap Highest rated twice -> Lowest first
+            app.navigationBars["Genres"].buttons.firstMatch.tap()
+            waitFor("Filter & Sort")
+            app.buttons["Sort"].firstMatch.tap()
+            waitFor("Highest rated")
+            let rated = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Highest rated")).firstMatch
+            rated.tap()
+            waitFor("Highest first")
+            rated.tap()
+            waitFor("Lowest first")
+            shot("search-typed-sort")
+
+            app.buttons["Done"].firstMatch.tap()
+            waitFor("Lowest rated")
+            waitFor("Clear all")
+            shot("search-typed-chips")
+
+            // 3. Recents + Clear with Undo
+            clearSearchToHome()
+            waitFor("Recent")
+            waitFor("orbit")
+            shot("search-typed-recents")
+            if size == .normal {
+                app.buttons["Clear"].firstMatch.tap()
+                waitFor("Recent searches cleared")
+                app.buttons["Undo"].firstMatch.tap()
+                waitFor("orbit")
+            }
+
+            // 4. Person shortcut
+            typeSearch("ada")
+            waitFor("Ada Moreau")
+            waitFor("Acting · Browse titles")
+            shot("search-typed-person")
+
+            // 5. Typo help ("Close to") + notice + missed banner
+            typeSearch("orbt")
+            waitFor("Nothing called “orbt”.")
+            waitFor("Close to “orbt”")
+            waitFor("IMDb suggestions didn't load.")
+            shot("search-typed-typo")
+
+            // 6. Plain no results & loading
+            if size == .normal {
+                typeSearch("zzgh")
+                waitFor("Nothing called “zzgh”.")
+                shot("search-typed-none")
+
+                typeSearch("loading")
+                waitFor("Searching…")
+                shot("search-typed-loading")
+            }
+
+            // 7. ReachFailure ("Couldn't reach your addons") inside scroll view
+            typeSearch("offline")
+            waitFor("Couldn't reach your addons")
+            waitFor("Try again")
+            waitFor("Downloads")
+            shot("search-typed-failed")
+        }
+    }
+
+    /** Kids profile: kids-safe results only, and ReachFailure never offers Downloads */
+    func testTypedSearchKids() throws {
+        for size in sizes {
+            try open("search-kids", text: size)
+            waitFor("Continue Watching")
+            tab("Search")
+
+            typeSearch("robots")
+            waitFor("Little Robots")
+            shot("search-typed-kids")
+
+            typeSearch("offline")
+            waitFor("Couldn't reach your addons")
+            XCTAssertFalse(app.buttons["Downloads"].exists)
+            shot("search-typed-kids-failed")
+        }
+    }
+
+    /** Long titles, missing artwork, and no TMDB API key notice in Filter sheet */
+    func testTypedSearchLongAndNoKey() throws {
+        for size in sizes {
+            try open("search-edge", text: size)
+            waitFor("Continue Watching")
+            tab("Search")
+
+            typeSearch("umbrella")
+            waitFor("TOP RESULT")
+            waitFor("Bartholomew")
+            shot("search-typed-long")
+
+            tapScrolled(filterButton())
+            waitFor("Add a TMDB key in Vera settings")
+            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Genres")).firstMatch.exists)
+            shot("search-typed-nokey")
+        }
+    }
+
+    /** Filtered-out empty state: matches exist without the active filters or in other types */
+    func testTypedSearchFilteredEmpty() throws {
+        try open("search-filtered", text: .normal)
+        waitFor("Continue Watching")
+        tab("Search")
+
+        typeSearch("orbit")
+        waitFor("Films")
+        app.buttons["Films"].firstMatch.tap()
+        waitFor("Nothing called “orbit” in films.")
+        waitFor("In other types")
+        shot("search-typed-filtered-type")
+
+        tapScrolled(filterButton())
+        waitFor("Minimum rating")
+        app.buttons["7+"].firstMatch.tap()
+        app.buttons["Done"].firstMatch.tap()
+        waitFor("Nothing called “orbit” with these filters.")
+        waitFor("Without these filters")
+        shot("search-typed-filtered-empty")
     }
 }
