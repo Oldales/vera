@@ -92,6 +92,7 @@ final class Playback: Identifiable, PlayLaneActive {
     @ObservationIgnored var suppressProgressOnClose = false
     @ObservationIgnored private var hasEverRendered = false
     @ObservationIgnored private var awaitingReopenFrame = false
+    @ObservationIgnored private var savedOfflineSeekTarget: Double?
     @ObservationIgnored private var lastLoadedAddress: String?
     @ObservationIgnored private var lastLoadedHeaders: [String: String] = [:]
     @ObservationIgnored private var pendingSwitch: (link: String, label: String)?
@@ -223,8 +224,15 @@ final class Playback: Identifiable, PlayLaneActive {
         UIApplication.shared.isIdleTimerDisabled = true
         UIApplication.shared.beginReceivingRemoteControlEvents()
         mpv.onChange = { [weak self] in self?.update() }
+        mpv.onSeekRequested = { [weak self] target in
+            guard let self, !self.closing else { return }
+            if !self.online || self.waitingForNetwork {
+                self.savedOfflineSeekTarget = target
+            }
+        }
         mpv.onSeekSettled = { [weak self] position in
             guard let self, !closing, mpv.started, stremio?.ownsActive(self) == true else { return }
+            self.savedOfflineSeekTarget = nil
             lastReport = Date()
             stremio?.progress(position: position, duration: mpv.duration, paused: mpv.paused, seek: true)
         }
@@ -255,18 +263,27 @@ final class Playback: Identifiable, PlayLaneActive {
         monitor.start(queue: DispatchQueue(label: "dxbi.playback.net", qos: .utility))
     }
 
+    private func snapshotOfflineSeekTarget() {
+        if let pending = mpv.pendingSeekTarget, pending.isFinite {
+            savedOfflineSeekTarget = max(0, pending)
+        }
+    }
+
     private func handleNetwork(available: Bool) {
         guard !closing, available != online else { return }
         online = available
         if !available {
-            offlineSince = Date()
+            if offlineSince == nil { offlineSince = Date() }
+            snapshotOfflineSeekTarget()
             startupTask?.cancel()
             startupTask = nil
             reopenWatchdogTask?.cancel()
             reopenWatchdogTask = nil
             if !hasEverRendered || awaitingReopenFrame || buffering || waitingForNetwork {
                 let offlineFailure = pendingOfflineFailure ?? StreamRetry.classify(kind: .networkConnectionFailed, online: false, hasSpare: false)
-                beginOfflineWait(failure: offlineFailure)
+                let elapsed = offlineSince.map { max(0, Int(Date().timeIntervalSince($0) * 1000)) } ?? 0
+                let remaining = max(1, StreamRetry.offlineWaitLimitMs - elapsed)
+                beginOfflineWait(failure: offlineFailure, remainingMs: remaining)
             }
         } else {
             offlineSince = nil
@@ -275,6 +292,8 @@ final class Playback: Identifiable, PlayLaneActive {
             if waitingForNetwork {
                 waitingForNetwork = false
                 pendingOfflineFailure = nil
+                reopened = true
+                scheduleReopenCooldown()
                 reopenCurrentStream()
             } else {
                 connectionBanner = nil
@@ -363,17 +382,36 @@ final class Playback: Identifiable, PlayLaneActive {
         reopenWatchdogTask?.cancel()
         reopenWatchdogTask = nil
         awaitingReopenFrame = false
-        if ended {
-            finish(ended: true, next: nextTitle != nil && upNextSeconds > 0)
-            return
-        }
         if isOfflineDownload {
-            finish(ended: false, error: error ?? "it couldn't be opened")
+            if ended { finish(ended: true, next: nextTitle != nil && upNextSeconds > 0) }
+            else { finish(ended: false, error: error ?? "it couldn't be opened") }
             return
         }
         let hasSpare = StreamRetry.hasVeraSpare(in: payload)
-        let kind = StreamRetry.inferFailureKind(mpvErrorCode: code, mpvErrorString: error, logs: logs)
-        let classified = StreamRetry.classify(kind: kind, online: online, hasSpare: hasSpare, rawMessage: error)
+        let kind: StreamRetry.FailureKind
+        let effectiveError: String?
+        if ended {
+            let inferredFromLogs = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: logs)
+            let premature = StreamRetry.isPrematureEof(
+                streaming: isStreamingOnline,
+                offlineDownload: isOfflineDownload,
+                online: online,
+                rendered: hasEverRendered || mpv.rendered,
+                hasErrorLog: inferredFromLogs != .unknown,
+                positionMs: Int(max(0, position) * 1000),
+                durationMs: Int(max(0, duration) * 1000)
+            )
+            if !premature {
+                finish(ended: true, next: nextTitle != nil && upNextSeconds > 0)
+                return
+            }
+            kind = inferredFromLogs != .unknown ? inferredFromLogs : .networkConnectionFailed
+            effectiveError = "connection interrupted"
+        } else {
+            kind = StreamRetry.inferFailureKind(mpvErrorCode: code, mpvErrorString: error, logs: logs)
+            effectiveError = error
+        }
+        let classified = StreamRetry.classify(kind: kind, online: online, hasSpare: hasSpare, rawMessage: effectiveError)
         let offlineElapsedMs = offlineSince.map { max(0, Int(Date().timeIntervalSince($0) * 1000)) } ?? 0
         switch StreamRetry.decideRecovery(
             streaming: isStreamingOnline,
@@ -388,8 +426,6 @@ final class Playback: Identifiable, PlayLaneActive {
             scheduleReopenCooldown()
             reopenCurrentStream()
         case .waitOffline(let remainingMs):
-            reopened = true
-            scheduleReopenCooldown()
             beginOfflineWait(failure: classified, remainingMs: remainingMs)
         case .giveUp:
             failOrOffer(classified)
@@ -413,8 +449,10 @@ final class Playback: Identifiable, PlayLaneActive {
             started: hasEverRendered || mpv.started,
             position: position,
             pendingSeekTarget: mpv.pendingSeekTarget,
+            savedOfflineSeekTarget: savedOfflineSeekTarget,
             initialStartMs: payload.double("startMs")
         )
+        savedOfflineSeekTarget = nil
         mpv.load(
             address,
             start: resumeAt,
@@ -426,6 +464,8 @@ final class Playback: Identifiable, PlayLaneActive {
     }
 
     private func beginOfflineWait(failure: StreamRetry.ClassifiedFailure, remainingMs: Int = StreamRetry.offlineWaitLimitMs) {
+        if offlineSince == nil { offlineSince = Date() }
+        snapshotOfflineSeekTarget()
         waitingForNetwork = true
         pendingOfflineFailure = failure
         connectionBanner = "Waiting for the connection…"
@@ -603,12 +643,14 @@ final class Playback: Identifiable, PlayLaneActive {
                 startupTask?.cancel()
                 startupTask = nil
                 connectionBanner = nil
+                savedOfflineSeekTarget = nil
             }
             if awaitingReopenFrame {
                 awaitingReopenFrame = false
                 reopenWatchdogTask?.cancel()
                 reopenWatchdogTask = nil
                 connectionBanner = nil
+                savedOfflineSeekTarget = nil
             }
         }
         if position != mpv.position { position = mpv.position }

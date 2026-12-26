@@ -30,6 +30,7 @@ final class MPV {
     /** Detailed end callback with mpv's numeric error code and recent sanitized warn/error logs. */
     var onEndDetail: ((Bool, Int32, String?, [String]) -> Void)?
     var onLoaded: (() -> Void)?
+    var onSeekRequested: ((Double) -> Void)?
     var onSeekSettled: ((Double) -> Void)?
     /** About to play again, whoever asked (the screen, the lock screen, picture in picture, a watch party) */
     var beforePlay: (() -> Void)?
@@ -43,6 +44,10 @@ final class MPV {
     private(set) var started = false
     private(set) var rendered = false
     private var voConfigured = false
+    private var coreIdle = true
+    private var fileLoaded = false
+    private var hasFreshTimePos = false
+    private var pendingLoads = 0
     /// Non-empty only if mpv rejected a startup option or failed to initialize (checked by unit tests).
     private(set) var initOptionErrors: [String] = []
     private var pendingSeek: (target: Double, requested: Date)?
@@ -337,6 +342,10 @@ final class MPV {
         it opens for the video. They're sanitized here again, whoever calls this */
     func load(_ url: String, start: Double, headers: [String: String], audioLanguage: String?, subtitleLanguage: String? = nil) {
         clearRecentLogs()
+        pendingLoads += 1
+        fileLoaded = false
+        hasFreshTimePos = false
+        coreIdle = true
         started = false
         rendered = false
         voConfigured = false
@@ -355,7 +364,20 @@ final class MPV {
         if let audioLanguage, !audioLanguage.isEmpty { property("alang", "\(audioLanguage),eng,en") }
         // (a subtitle in the video itself, in Stremio's subtitle language, starts on)
         property("slang", subtitleLanguage ?? "")
-        command(["loadfile", url, "replace"])
+        let args = ["loadfile", url, "replace"]
+        control.async { [weak self] in
+            guard let self, let handle = self.handle else { return }
+            let status = Self.withCArgs(args) { cargs in mpv_command(handle, &cargs) }
+            if status < 0 {
+                let message = String(cString: mpv_error_string(status))
+                let logs = self.recentErrorLogs()
+                DispatchQueue.main.async {
+                    if self.pendingLoads > 0 { self.pendingLoads -= 1 }
+                    if let onEndDetail = self.onEndDetail { onEndDetail(false, status, message, logs) }
+                    else { self.onEnd?(false, message) }
+                }
+            }
+        }
     }
 
     /** A subtitle file on the phone (never an address: mpv would send it the stream's headers, set in load; Playback
@@ -373,6 +395,7 @@ final class MPV {
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
         guard target != position || pendingSeekTarget != nil else { return }
         pendingSeek = (target, Date())
+        onSeekRequested?(target)
         command(["seek", String(format: "%.3f", target), "absolute+exact"])
     }
     func seek(by seconds: Double) {
@@ -422,6 +445,16 @@ final class MPV {
                     guard let msg = event.data?.assumingMemoryBound(to: mpv_event_log_message.self).pointee,
                           let prefix = msg.prefix, let text = msg.text else { break }
                     self.recordLog(String(cString: prefix), String(cString: text))
+                case MPV_EVENT_START_FILE:
+                    DispatchQueue.main.async {
+                        if self.pendingLoads > 0 { self.pendingLoads -= 1 }
+                        self.fileLoaded = false
+                        self.hasFreshTimePos = false
+                        self.coreIdle = true
+                        self.rendered = false
+                        self.buffering = true
+                        self.onChange?()
+                    }
                 case MPV_EVENT_PROPERTY_CHANGE:
                     guard let property = UnsafePointer<mpv_event_property>(OpaquePointer(event.data))?.pointee else { break }
                     let name = String(cString: property.name)
@@ -429,13 +462,22 @@ final class MPV {
                     let flag = property.format == MPV_FORMAT_FLAG ? (property.data?.assumingMemoryBound(to: Int32.self).pointee ?? 0) != 0 : nil
                     let tracks = name == "track-list" ? self.readTracks() : nil
                     DispatchQueue.main.async {
+                        if self.pendingLoads > 0 {
+                            switch name {
+                            case "pause": if let flag { self.paused = flag }
+                            case "speed": if let double { self.speed = double }
+                            default: break
+                            }
+                            self.onChange?()
+                            return
+                        }
                         switch name {
                         case "time-pos":
                             if let double {
                                 self.position = double
-                                if double > 0 {
-                                    self.started = true
-                                    self.rendered = true
+                                if self.fileLoaded && double >= 0 {
+                                    self.hasFreshTimePos = true
+                                    if double > 0 { self.started = true }
                                 }
                             }
                         case "duration": if let double { self.duration = double }
@@ -443,25 +485,46 @@ final class MPV {
                         case "paused-for-cache": if let flag { self.buffering = flag }
                         case "seeking": if let flag, flag { self.buffering = true }
                         case "core-idle":
-                            if let flag, !flag {
-                                self.buffering = false
-                                if self.voConfigured { self.rendered = true }
+                            if let flag {
+                                self.coreIdle = flag
+                                if !flag { self.buffering = false }
                             }
                         case "vo-configured":
-                            if let flag {
-                                self.voConfigured = flag
-                                if flag && (!self.buffering || self.position > 0) { self.rendered = true }
-                            }
+                            if let flag { self.voConfigured = flag }
                         case "speed": if let double { self.speed = double }
                         case "track-list": if let tracks { self.tracks = tracks }
                         default: break
+                        }
+                        if !self.rendered && StreamRetry.hasRenderedCurrentLoad(
+                            pendingLoads: self.pendingLoads,
+                            fileLoaded: self.fileLoaded,
+                            voConfigured: self.voConfigured,
+                            coreIdle: self.coreIdle,
+                            buffering: self.buffering,
+                            hasFreshTimePos: self.hasFreshTimePos
+                        ) {
+                            self.rendered = true
+                            self.started = true
                         }
                         self.clock()
                         self.onChange?()
                     }
                 case MPV_EVENT_FILE_LOADED:
                     DispatchQueue.main.async {
+                        guard self.pendingLoads == 0 else { return }
+                        self.fileLoaded = true
                         self.buffering = false
+                        if !self.rendered && StreamRetry.hasRenderedCurrentLoad(
+                            pendingLoads: self.pendingLoads,
+                            fileLoaded: self.fileLoaded,
+                            voConfigured: self.voConfigured,
+                            coreIdle: self.coreIdle,
+                            buffering: self.buffering,
+                            hasFreshTimePos: self.hasFreshTimePos
+                        ) {
+                            self.rendered = true
+                            self.started = true
+                        }
                         self.onLoaded?()
                         self.onChange?()
                     }
@@ -470,6 +533,7 @@ final class MPV {
                     guard mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &time) >= 0 else { break }
                     let settled = time
                     DispatchQueue.main.async {
+                        guard self.pendingLoads == 0 else { return }
                         guard let target = self.pendingSeekTarget, abs(target - settled) < 1 else { return }
                         self.pendingSeek = nil
                         self.position = settled
@@ -484,6 +548,7 @@ final class MPV {
                     let error = code < 0 ? String(cString: mpv_error_string(code)) : nil
                     let logs = self.recentErrorLogs()
                     DispatchQueue.main.async {
+                        guard self.pendingLoads == 0 else { return }
                         if reason == MPV_END_FILE_REASON_EOF {
                             if let onEndDetail = self.onEndDetail { onEndDetail(true, 0, nil, logs) }
                             else { self.onEnd?(true, nil) }

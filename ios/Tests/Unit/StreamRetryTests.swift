@@ -449,13 +449,18 @@ final class StreamRetryTests: XCTestCase {
             StreamRetry.decideRecovery(streaming: true, rendered: true, online: true, reopened: true, isTransient: true, offlineElapsedMs: 0),
             .giveUp
         )
-        // Offline waits within 120 s and gives up past 120 s.
+        // Offline waits within 120 s and gives up past 120 s — EVEN when an inline reopen already ran earlier.
         XCTAssertEqual(
             StreamRetry.decideRecovery(streaming: true, rendered: true, online: false, reopened: false, isTransient: true, offlineElapsedMs: 30_000),
             .waitOffline(remainingMs: 90_000)
         )
         XCTAssertEqual(
-            StreamRetry.decideRecovery(streaming: true, rendered: true, online: false, reopened: false, isTransient: true, offlineElapsedMs: 120_000),
+            StreamRetry.decideRecovery(streaming: true, rendered: true, online: false, reopened: true, isTransient: true, offlineElapsedMs: 30_000),
+            .waitOffline(remainingMs: 90_000),
+            "in-flight load error after inline reopen + network drop must stay in the 120 s offline wait"
+        )
+        XCTAssertEqual(
+            StreamRetry.decideRecovery(streaming: true, rendered: true, online: false, reopened: true, isTransient: true, offlineElapsedMs: 120_000),
             .giveUp
         )
 
@@ -528,6 +533,13 @@ final class StreamRetryTests: XCTestCase {
             StreamRetry.reconnectStartSeconds(started: true, position: 600, pendingSeekTarget: 95, initialStartMs: 600_000),
             95
         )
+        // Saved offline seek target survives after live 5 s pendingSeek expires during a long offline wait.
+        XCTAssertEqual(
+            StreamRetry.reconnectStartSeconds(
+                started: true, position: 600, pendingSeekTarget: nil, savedOfflineSeekTarget: 120, initialStartMs: 600_000
+            ),
+            120
+        )
         // Rewound all the way to 0:00 after starting -> preserves 0:00.
         XCTAssertEqual(
             StreamRetry.reconnectStartSeconds(started: true, position: 0, pendingSeekTarget: nil, initialStartMs: 600_000),
@@ -538,6 +550,83 @@ final class StreamRetryTests: XCTestCase {
             StreamRetry.reconnectStartSeconds(started: false, position: 0, pendingSeekTarget: nil, initialStartMs: 600_000),
             600
         )
+    }
+
+    func testReopenRenderGateAndPrematureEofRules() {
+        // Stale vo-configured before FILE_LOADED or while a newer loadfile hasn't emitted START_FILE never disarms watchdogs.
+        XCTAssertFalse(StreamRetry.hasRenderedCurrentLoad(
+            pendingLoads: 1, fileLoaded: true, voConfigured: true, coreIdle: false, buffering: false, hasFreshTimePos: true
+        ))
+        XCTAssertFalse(StreamRetry.hasRenderedCurrentLoad(
+            pendingLoads: 0, fileLoaded: false, voConfigured: true, coreIdle: false, buffering: false, hasFreshTimePos: true
+        ))
+        // Even after FILE_LOADED, vo-configured while core-idle/buffering stays stalled must NOT mark rendered.
+        XCTAssertFalse(StreamRetry.hasRenderedCurrentLoad(
+            pendingLoads: 0, fileLoaded: true, voConfigured: true, coreIdle: true, buffering: true, hasFreshTimePos: false
+        ))
+        XCTAssertFalse(StreamRetry.hasRenderedCurrentLoad(
+            pendingLoads: 0, fileLoaded: true, voConfigured: true, coreIdle: true, buffering: false, hasFreshTimePos: false
+        ))
+        // Genuine active frame delivery after FILE_LOADED disarms the watchdog.
+        XCTAssertTrue(StreamRetry.hasRenderedCurrentLoad(
+            pendingLoads: 0, fileLoaded: true, voConfigured: true, coreIdle: false, buffering: false, hasFreshTimePos: false
+        ))
+        XCTAssertTrue(StreamRetry.hasRenderedCurrentLoad(
+            pendingLoads: 0, fileLoaded: true, voConfigured: false, coreIdle: false, buffering: true, hasFreshTimePos: true
+        ))
+
+        // Premature EOF: offline drop, unrendered startup EOF, error logs, or mid-episode truncation NEVER mark completed.
+        XCTAssertTrue(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: false, rendered: true, hasErrorLog: false,
+            positionMs: 2_690_000, durationMs: 2_700_000
+        ))
+        XCTAssertTrue(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: true, rendered: false, hasErrorLog: false,
+            positionMs: 0, durationMs: 0
+        ))
+        XCTAssertTrue(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: true, rendered: true, hasErrorLog: true,
+            positionMs: 2_690_000, durationMs: 2_700_000
+        ))
+        XCTAssertTrue(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: true, rendered: true, hasErrorLog: false,
+            positionMs: 600_000, durationMs: 2_700_000
+        ))
+        // Genuine completion: near end of episode, past 90%, short clip, or offline local download.
+        XCTAssertFalse(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: true, rendered: true, hasErrorLog: false,
+            positionMs: 2_680_000, durationMs: 2_700_000
+        ))
+        XCTAssertFalse(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: true, rendered: true, hasErrorLog: false,
+            positionMs: 2_500_000, durationMs: 2_700_000
+        ))
+        XCTAssertFalse(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: true, rendered: true, hasErrorLog: false,
+            positionMs: 25_000, durationMs: 30_000
+        ))
+        XCTAssertFalse(StreamRetry.isPrematureEof(
+            streaming: false, offlineDownload: true, online: false, rendered: true, hasErrorLog: false,
+            positionMs: 100_000, durationMs: 2_700_000
+        ))
+    }
+
+    func testMidProbeAdultToggleForcesCalledOffAndRecheck() {
+        // 18+ turned off while probe was pending -> must trigger recheck.
+        let staleLink = PlayAnswer.read("#/player/adult-title", playerLinksOnly: true)
+        XCTAssertTrue(PlayAnswer.needsAdultRecheck(adultBefore: true, adultAfter: false, answer: staleLink))
+        // Unchanged 18+ setting or already-denied answer skips recheck.
+        XCTAssertFalse(PlayAnswer.needsAdultRecheck(adultBefore: false, adultAfter: false, answer: staleLink))
+        XCTAssertFalse(PlayAnswer.needsAdultRecheck(adultBefore: true, adultAfter: true, answer: staleLink))
+        XCTAssertFalse(PlayAnswer.needsAdultRecheck(
+            adultBefore: true,
+            adultAfter: false,
+            answer: PlayAnswer.read(["veraDenied": "deny"], playerLinksOnly: true)
+        ))
+        // After recheck with 18+ off returns deny, nativeLink refuses to play and reports denial message.
+        let rechecked = PlayAnswer.read(["veraDenied": "deny"], playerLinksOnly: true)
+        XCTAssertNil(PlayAnswer.nativeLink(adultOn: false, optionPlay: "#/player/adult-title", answer: rechecked))
+        XCTAssertEqual(PlayAnswer.messageOf(rechecked), PlayAnswer.deniedMessage)
     }
 
     @MainActor

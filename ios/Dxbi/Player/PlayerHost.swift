@@ -113,6 +113,7 @@ final class PlayerHost: UIHostingController<AnyView> {
         shown = nil
         AppDelegate.orientations = .portrait
         let presenter = host.presentingViewController
+        presenter?.setNeedsUpdateOfSupportedInterfaceOrientations()
         host.dismiss(animated: true) {
             // the page back under the app's screens, unless another player has it already
             if let page, page.superview === host.view { PageBox.bringBack(page) }

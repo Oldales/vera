@@ -31,9 +31,9 @@ extension ScreenTests {
             waitFor("Trying another stream")
             shot("player-retry-cover")
             app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Cancel")).firstMatch.tap()
+            XCUIDevice.shared.orientation = .portrait
             waitFor("The Long Orbit")
             shot("player-retry-cancelled")
-            XCUIDevice.shared.orientation = .portrait
         }
     }
 }

@@ -407,18 +407,57 @@ enum StreamRetry {
         return ClassifiedFailure(kind: kind, retryCode: code, message: message, isTransient: isTransient)
     }
 
-    // MARK: - Inline reconnect, seek preservation, offline wait & host visibility (`StreamRetrySpec.lean`)
+    // MARK: - Inline reconnect, seek preservation, render gating, EOF & offline wait (`StreamRetrySpec.lean`)
 
-    /** Position in seconds to reopen from (`StreamRetrySpec.reconnectStartMs`): pending seek target first,
+    /** Whether the current `MPV.load` has actually rendered a frame (`StreamRetrySpec.hasRenderedCurrentLoad`).
+        Stale `vo-configured` or old `position > 0` before `MPV_EVENT_FILE_LOADED` and active decoding never disarms watchdogs. */
+    static func hasRenderedCurrentLoad(
+        pendingLoads: Int,
+        fileLoaded: Bool,
+        voConfigured: Bool,
+        coreIdle: Bool,
+        buffering: Bool,
+        hasFreshTimePos: Bool
+    ) -> Bool {
+        if pendingLoads > 0 || !fileLoaded { return false }
+        if hasFreshTimePos && !coreIdle { return true }
+        return voConfigured && !coreIdle && !buffering
+    }
+
+    /** Whether `MPV_END_FILE_REASON_EOF` on a stream is a premature connection/truncation drop rather than
+        genuine episode completion (`StreamRetrySpec.isPrematureEof`). */
+    static func isPrematureEof(
+        streaming: Bool,
+        offlineDownload: Bool,
+        online: Bool,
+        rendered: Bool,
+        hasErrorLog: Bool,
+        positionMs: Int,
+        durationMs: Int
+    ) -> Bool {
+        if !streaming || offlineDownload { return false }
+        if !online || !rendered || hasErrorLog { return true }
+        if durationMs >= 60_000 && positionMs + 30_000 < durationMs && positionMs * 10 < durationMs * 9 {
+            return true
+        }
+        return false
+    }
+
+    /** Position in seconds to reopen from (`StreamRetrySpec.reconnectStartMs`): live pending seek target first,
+        then saved offline seek target (survives 5 s pending-seek expiry across offline wait),
         then settled position (preserving backward seeks below `initialStartMs`), else initial `startMs`. */
     static func reconnectStartSeconds(
         started: Bool,
         position: Double,
         pendingSeekTarget: Double?,
+        savedOfflineSeekTarget: Double? = nil,
         initialStartMs: Double
     ) -> Double {
         if let target = pendingSeekTarget, target.isFinite {
             return max(0, target)
+        }
+        if let saved = savedOfflineSeekTarget, saved.isFinite {
+            return max(0, saved)
         }
         if started, position.isFinite {
             return max(0, position)
@@ -457,13 +496,14 @@ enum StreamRetry {
         isTransient: Bool,
         offlineElapsedMs: Int
     ) -> RecoveryAction {
-        if !streaming || !isTransient || reopened { return .giveUp }
+        if !streaming || !isTransient { return .giveUp }
         if !online {
             if offlineElapsedMs < offlineWaitLimitMs {
                 return .waitOffline(remainingMs: offlineWaitLimitMs - offlineElapsedMs)
             }
             return .giveUp
         }
+        if reopened { return .giveUp }
         return rendered ? .reopenNow : .giveUp
     }
 

@@ -207,30 +207,89 @@ Recovery decision on a failure while playing an online HTTP stream (mirrors `Pla
 def decideRecovery
     (streaming rendered online reopened isTransient : Bool)
     (offlineElapsedMs : Nat) : RecoveryAction :=
-  if !streaming || !isTransient || reopened then .giveUp
+  if !streaming || !isTransient then .giveUp
   else if !online then
     if offlineElapsedMs < offlineWaitLimitMs then .waitOffline (offlineWaitLimitMs - offlineElapsedMs)
     else .giveUp
+  else if reopened then .giveUp
   else if rendered then .reopenNow
   else .giveUp
 
-/-- Position used when reopening a dropped stream: pending seek target first, then settled position (preserving backward seeks), else initial `startMs`. -/
-def reconnectStartMs (started : Bool) (positionMs : Nat) (pendingSeekMs : Option Nat) (initialStartMs : Nat) : Nat :=
+/-- Whether the current `MPV.load` has actually rendered a frame (stale `vo-configured` or old `position > 0`
+    before `MPV_EVENT_FILE_LOADED` and active decoding must NEVER disarm the startup or reopen watchdog). -/
+def hasRenderedCurrentLoad
+    (pendingLoads : Nat) (fileLoaded voConfigured coreIdle buffering hasFreshTimePos : Bool) : Bool :=
+  if pendingLoads > 0 || !fileLoaded then false
+  else if hasFreshTimePos && !coreIdle then true
+  else voConfigured && !coreIdle && !buffering
+
+/-- Whether `MPV_END_FILE_REASON_EOF` on a stream is a premature connection/truncation drop rather than
+    genuine episode completion. -/
+def isPrematureEof
+    (streaming offlineDownload online rendered hasErrorLog : Bool)
+    (positionMs durationMs : Nat) : Bool :=
+  if !streaming || offlineDownload then false
+  else if !online || !rendered || hasErrorLog then true
+  else if durationMs >= 60000 && positionMs + 30000 < durationMs && positionMs * 10 < durationMs * 9 then true
+  else false
+
+/-- Effective seek target on reopen: live pending seek wins, then snapshot saved on offline wait (survives 5 s expiry),
+    then settled position once started, else initial `startMs`. -/
+def reconnectStartMs
+    (started : Bool) (positionMs : Nat) (pendingSeekMs savedOfflineSeekMs : Option Nat) (initialStartMs : Nat) : Nat :=
   match pendingSeekMs with
   | some target => target
-  | none => if started then positionMs else initialStartMs
+  | none =>
+    match savedOfflineSeekMs with
+    | some saved => saved
+    | none => if started then positionMs else initialStartMs
 
 /-- A pending seek target always wins on reconnect. -/
-theorem reconnect_preserves_pending_seek (started : Bool) (pos target init : Nat) :
-    reconnectStartMs started pos (some target) init = target := rfl
+theorem reconnect_preserves_pending_seek (started : Bool) (pos target init : Nat) (saved : Option Nat) :
+    reconnectStartMs started pos (some target) saved init = target := rfl
+
+/-- A seek snapshotted when entering offline wait survives after the live 5 s pendingSeek expires. -/
+theorem reconnect_preserves_saved_offline_seek (started : Bool) (pos saved init : Nat) :
+    reconnectStartMs started pos none (some saved) init = saved := rfl
 
 /-- Once playback started, reconnect keeps the current position even after seeking backward before `initialStartMs`. -/
 theorem reconnect_preserves_backward_seek (pos init : Nat) :
-    reconnectStartMs true pos none init = pos := rfl
+    reconnectStartMs true pos none none init = pos := rfl
 
 /-- Before playback starts, reconnect keeps the initial resume offset. -/
 theorem reconnect_before_start_keeps_initial (pos init : Nat) :
-    reconnectStartMs false pos none init = init := rfl
+    reconnectStartMs false pos none none init = init := rfl
+
+/-- Stale `vo-configured` or stale position before the new load's `FILE_LOADED` never counts as rendered. -/
+theorem stale_vo_never_disarms_watchdog
+    (pendingLoads : Nat) (voConfigured coreIdle buffering hasFreshTimePos : Bool) :
+    hasRenderedCurrentLoad pendingLoads false voConfigured coreIdle buffering hasFreshTimePos = false := by
+  cases pendingLoads <;> simp [hasRenderedCurrentLoad]
+
+/-- While a newer `loadfile` has not yet emitted `START_FILE` (`pendingLoads > 0`), nothing marks it rendered. -/
+theorem pending_load_never_disarms_watchdog
+    (n : Nat) (fileLoaded voConfigured coreIdle buffering hasFreshTimePos : Bool) :
+    hasRenderedCurrentLoad (n + 1) fileLoaded voConfigured coreIdle buffering hasFreshTimePos = false := by
+  simp [hasRenderedCurrentLoad]
+
+/-- Even after `FILE_LOADED`, `vo-configured` while `core-idle` stays true (buffering/stalled) never marks rendered. -/
+theorem stalled_vo_never_disarms_watchdog
+    (voConfigured buffering hasFreshTimePos : Bool) :
+    hasRenderedCurrentLoad 0 true voConfigured true buffering hasFreshTimePos = false := by
+  cases voConfigured <;> cases buffering <;> cases hasFreshTimePos <;> simp [hasRenderedCurrentLoad]
+
+/-- An online EOF while offline, unrendered, or accompanied by error logs is never treated as a completed episode. -/
+theorem offline_or_unrendered_eof_is_premature
+    (online rendered hasErrorLog : Bool) (pos dur : Nat)
+    (h : online = false ∨ rendered = false ∨ hasErrorLog = true) :
+    isPrematureEof true false online rendered hasErrorLog pos dur = true := by
+  rcases h with rfl | rfl | rfl <;> simp [isPrematureEof]
+
+/-- Local offline downloads treat EOF as genuine completion. -/
+theorem offline_download_eof_is_genuine
+    (streaming online rendered hasErrorLog : Bool) (pos dur : Nat) :
+    isPrematureEof streaming true online rendered hasErrorLog pos dur = false := by
+  cases streaming <;> simp [isPrematureEof]
 
 /-- Online failures before the first frame give up immediately so `dxbi-tv.js` tries the next stream. -/
 theorem startup_online_failure_gives_up
@@ -238,23 +297,23 @@ theorem startup_online_failure_gives_up
     decideRecovery streaming false true reopened isTransient elapsed = .giveUp := by
   cases streaming <;> cases isTransient <;> cases reopened <;> simp [decideRecovery]
 
-/-- Once a reopen has already been consumed in the current cooldown window, another failure gives up (no loop). -/
-theorem second_failure_in_cooldown_gives_up
-    (streaming rendered online isTransient : Bool) (elapsed : Nat) :
-    decideRecovery streaming rendered online true isTransient elapsed = .giveUp := by
+/-- Once a reopen has already been consumed in the current cooldown window, another ONLINE failure gives up (no loop). -/
+theorem second_online_failure_in_cooldown_gives_up
+    (streaming rendered isTransient : Bool) (elapsed : Nat) :
+    decideRecovery streaming rendered true true isTransient elapsed = .giveUp := by
   cases streaming <;> cases isTransient <;> simp [decideRecovery]
 
-/-- Offline transient failures within 120 s wait for the connection rather than giving up. -/
-theorem offline_within_limit_waits
-    (rendered : Bool) (elapsed : Nat) (h : elapsed < offlineWaitLimitMs) :
-    decideRecovery true rendered false false true elapsed = .waitOffline (offlineWaitLimitMs - elapsed) := by
-  simp [decideRecovery, h]
+/-- Offline transient failures within 120 s wait for the connection EVEN if an inline reopen already ran earlier. -/
+theorem offline_within_limit_waits_even_after_reopen
+    (rendered reopened : Bool) (elapsed : Nat) (h : elapsed < offlineWaitLimitMs) :
+    decideRecovery true rendered false reopened true elapsed = .waitOffline (offlineWaitLimitMs - elapsed) := by
+  cases reopened <;> simp [decideRecovery, h]
 
 /-- Offline waits stop once the 120 s budget is exhausted. -/
 theorem offline_past_limit_gives_up
-    (rendered : Bool) (elapsed : Nat) (h : ¬ elapsed < offlineWaitLimitMs) :
-    decideRecovery true rendered false false true elapsed = .giveUp := by
-  simp [decideRecovery, h]
+    (rendered reopened : Bool) (elapsed : Nat) (h : ¬ elapsed < offlineWaitLimitMs) :
+    decideRecovery true rendered false reopened true elapsed = .giveUp := by
+  cases reopened <;> simp [decideRecovery, h]
 
 /-- Non-transient errors never loop in inline reopen. -/
 theorem non_transient_always_gives_up
@@ -439,5 +498,18 @@ theorem direct_link_denial_distinct_from_unavailable (link : String) :
   refine ⟨by simp [readLinkCheck], ?_⟩
   intro adultOn
   cases adultOn <;> simp [resolveDirectLink, readLinkCheck]
+
+/-- If 18+ was on when `phone.play` started and turned off before its probe resolved with a link,
+    the native caller MUST call off the stale result and re-check under 18+ off. -/
+def needsAdultRecheck (adultBefore adultAfter gotLink : Bool) : Bool :=
+  gotLink && adultBefore && !adultAfter
+
+theorem mid_probe_adult_off_forces_recheck :
+    needsAdultRecheck true false true = true := rfl
+
+theorem already_off_or_still_on_skips_recheck (gotLink : Bool) :
+    needsAdultRecheck false false gotLink = false ∧
+    needsAdultRecheck true true gotLink = false := by
+  cases gotLink <;> simp [needsAdultRecheck]
 
 end StreamRetry

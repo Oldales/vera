@@ -167,6 +167,12 @@ enum PlayAnswer: Equatable {
         return nativeLink(adultOn: adultOn, optionPlay: link.hasPrefix("#/player/") ? link : "", answer: answer)
     }
 
+    /** Whether a resolved `phone.play` link must be called off and re-checked because 18+ turned off mid-probe (`StreamRetrySpec.needsAdultRecheck`). */
+    static func needsAdultRecheck(adultBefore: Bool, adultAfter: Bool, answer: PlayAnswer) -> Bool {
+        guard case .link = answer else { return false }
+        return adultBefore && !adultAfter
+    }
+
     /** User-facing message when `nativeLink` returns `nil`, keeping denial distinct from unavailable. */
     static func messageOf(_ answer: PlayAnswer) -> String {
         if case .denied(_, let message) = answer { return message }

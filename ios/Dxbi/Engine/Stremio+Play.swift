@@ -177,6 +177,11 @@ extension Stremio {
             "filename": option.filename,
         ]
         Task {
+            let adultBefore = await adultOn(for: requestViewer)
+            guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
+                playLane.clearPending(ifSeq: seq)
+                return
+            }
             let dxArgs: JSON = [
                 "method": "phone.play",
                 "args": [option.index, manual, want, seq, false, destination] as [Any],
@@ -184,13 +189,43 @@ extension Stremio {
             ]
             // (P0-A: a denial or a failed check never plays; the listed link stands in only on a plain missing answer with 18+ on)
             let rawAnswer = await ask("dx", dxArgs)
-            let parsed = PlayAnswer.read(rawAnswer, playerLinksOnly: true)
+            var parsed = PlayAnswer.read(rawAnswer, playerLinksOnly: true)
             guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
                 playLane.clearPending(ifSeq: seq)
                 let linkForCancel: String?
                 if case .link(let l) = parsed { linkForCancel = l } else { linkForCancel = option.play }
                 notifyCalledOff(link: linkForCancel, token: seq, wireViewer: wireViewer)
                 return
+            }
+            // (StreamRetrySpec.needsAdultRecheck: if 18+ was turned off while phone.play was probing, call off the stale
+            //  result and its spares, then re-evaluate phone.play under 18+ off before handing over to the player)
+            if adultBefore, case .link(let candidateLink) = parsed {
+                let adultAfter = await adultOn(for: requestViewer)
+                guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
+                    playLane.clearPending(ifSeq: seq)
+                    notifyCalledOff(link: candidateLink, token: seq, wireViewer: wireViewer)
+                    return
+                }
+                if PlayAnswer.needsAdultRecheck(adultBefore: adultBefore, adultAfter: adultAfter, answer: parsed) {
+                    _ = await ask("dx", [
+                        "method": "phone.veraCalledOff",
+                        "args": [candidateLink, seq] as [Any],
+                        "viewer": wireViewer,
+                    ])
+                    guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
+                        playLane.clearPending(ifSeq: seq)
+                        return
+                    }
+                    let recheckRaw = await ask("dx", dxArgs)
+                    parsed = PlayAnswer.read(recheckRaw, playerLinksOnly: true)
+                    guard isCurrentPlayRequest(viewer: requestViewer, seq: seq) else {
+                        playLane.clearPending(ifSeq: seq)
+                        let linkForCancel: String?
+                        if case .link(let l) = parsed { linkForCancel = l } else { linkForCancel = option.play }
+                        notifyCalledOff(link: linkForCancel, token: seq, wireViewer: wireViewer)
+                        return
+                    }
+                }
             }
             let isAdult: Bool
             if parsed == .missing {
