@@ -52,7 +52,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ios/build/SourcePackages
-          key: spm-${{ hashFiles('ios/project.yml') }}
+          key: spm-${{ hashFiles('ios/project.yml', 'ios/Packages/MPVKit/Package.swift') }}
           restore-keys: spm-
 
       # A simulator that has already set iOS up (ios-simulator.yml keeps an iPhone). Without one the run only takes longer
