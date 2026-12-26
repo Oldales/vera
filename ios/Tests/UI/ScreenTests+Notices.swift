@@ -89,16 +89,15 @@ extension ScreenTests {
             XCTAssertTrue(app.buttons["Join"].exists)
             waitFor("The newest message")
             shot("party-guest")
+            // (the made-up page finds no stream. Once is enough: it takes as long as someone would wait. Not on the iPad,
+            // whose run is the longest)
+            guard size == .normal, UIDevice.current.userInterfaceIdiom == .phone else { continue }
+            app.buttons["Join"].firstMatch.tap()
+            waitFor("Opening…")
+            waitFor("It didn't open here")
+            XCTAssertTrue(app.buttons["Join"].isEnabled)
+            shot("party-not-opened")
         }
-        // (the made-up page finds no stream. Once is enough: it takes as long as someone would wait. Not on the iPad,
-        // whose run is the longest)
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
-        try openParty("party-guest", "Reconnecting", text: .normal)
-        app.buttons["Join"].firstMatch.tap()
-        waitFor("Opening…")
-        waitFor("It didn't open here")
-        XCTAssertTrue(app.buttons["Join"].isEnabled)
-        shot("party-not-opened")
     }
 
     func testPartyWaiting() throws {

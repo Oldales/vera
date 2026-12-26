@@ -11,13 +11,13 @@ import com.notdxbi.dxbi.tv.phone.ui.settings.VeraShareParts
 class VeraSharePartsTest {
     @Test
     fun codesComeFromAnythingTypedPastedOrScanned() {
-        assertEquals("K7P4QX", VeraShareParts.code("k7p 4qx"))
-        assertEquals("K7P4QX", VeraShareParts.code("vera-share:K7P4QX"))
+        assertEquals("K7P4QX9M", VeraShareParts.code("k7p4 qx9m"))
+        assertEquals("K7P4QX9M", VeraShareParts.code("vera-share:K7P4QX9M"))
         // (no I, O, 0 or 1 in a code: they can't be told apart from 1, 0, O and I)
-        assertEquals("K7P4QX", VeraShareParts.code("K7P-4QX-I0O1"))
-        assertEquals("ABCDEF", VeraShareParts.code("abcdefgh"))
-        assertEquals("K7P 4QX", VeraShareParts.shown("K7P4QX"))
-        assertEquals("K7", VeraShareParts.shown("K7"))
+        assertEquals("K7P4QX9M", VeraShareParts.code("K7P4-QX9M-I0O1"))
+        assertEquals("ABCDEFGH", VeraShareParts.code("abcdefghjk"))
+        assertEquals("K7P4 QX9M", VeraShareParts.shown("K7P4QX9M"))
+        assertEquals("K7P", VeraShareParts.shown("K7P"))
     }
 
     @Test

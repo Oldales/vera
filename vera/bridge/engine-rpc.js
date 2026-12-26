@@ -188,15 +188,19 @@ export function createEngineRpc({
     try { window.__dxbi?.veraEnsureCore?.(); } catch (_) { /* keep going */ }
   });
 
-  // (P3-5: if a prior AddonCollectionGet/PullAddonsFromAPI failed, Core latches profile.addonsLocked = true
-  // and silently ignores InstallAddon/UninstallAddon. Retry PullAddonsFromAPI once before mutating, guarding
-  // against account/profile switches during the async retry.)
+  // (P3-5 + Track B F-3: if a prior AddonCollectionGet/PullAddonsFromAPI failed, Core latches
+  // profile.addonsLocked = true; if a ProfileSwitched pull is in flight, Core holds
+  // profile.addonsLoading = true. Core rejects InstallAddon/UpgradeAddon/UninstallAddon while either
+  // flag is set. Wait for the active pull (dispatching PullAddonsFromAPI only when addonsLocked is
+  // set), guarding against account/profile switches during the async wait.)
+  const addonsMutBlocked = (c) => !!(c && c.profile && (c.profile.addonsLocked || c.profile.addonsLoading));
   async function ensureAddonsUnlocked(expectedOwner = null) {
     await veraCoreBarrier;
     let ctx = await core().getState("ctx");
     const owner = expectedOwner != null ? expectedOwner : profileOwnerOf(ctx);
     if (profileOwnerOf(ctx) !== owner) throw new Error("Profile changed");
-    if (!(ctx && ctx.profile && ctx.profile.addonsLocked)) return ctx;
+    if (!addonsMutBlocked(ctx)) return ctx;
+    const shouldDispatchPull = !!(ctx && ctx.profile && ctx.profile.addonsLocked);
     let off = null;
     let timer = null;
     try {
@@ -223,7 +227,7 @@ export function createEngineRpc({
                   }
                 } else if (ev.name === "NewState" && (!Array.isArray(ev.args) || ev.args.includes("ctx"))) {
                   core().getState("ctx").then((c) => {
-                    if (profileOwnerOf(c) !== owner || (c && c.profile && !c.profile.addonsLocked)) finish();
+                    if (profileOwnerOf(c) !== owner || !addonsMutBlocked(c)) finish();
                   }).catch(() => {});
                 }
               });
@@ -233,7 +237,9 @@ export function createEngineRpc({
             if (!done && typeof setTimeout === "function") timer = setTimeout(finish, 5000);
           })
         : Promise.resolve();
-      await core().dispatch({ action: "Ctx", args: { action: "PullAddonsFromAPI" } });
+      if (shouldDispatchPull) {
+        await core().dispatch({ action: "Ctx", args: { action: "PullAddonsFromAPI" } });
+      }
       await wait;
     } finally {
       if (timer && typeof clearTimeout === "function") clearTimeout(timer);
@@ -241,7 +247,7 @@ export function createEngineRpc({
     }
     ctx = await core().getState("ctx");
     if (profileOwnerOf(ctx) !== owner) throw new Error("Profile changed");
-    if (ctx && ctx.profile && ctx.profile.addonsLocked) throw new Error("Stremio didn't answer");
+    if (addonsMutBlocked(ctx)) throw new Error("Stremio didn't answer");
     return ctx;
   }
 

@@ -243,7 +243,8 @@ function shareEnv({ reply }) {
 test("share: a session from before an account switch is refused, even back on the same account and key", async () => {
   const { box, ctx, share } = shareEnv({ reply: () => ({ ok: true, status: 200, json: async () => ({}) }) });
   assert.equal(share.endpoint, "https://vera.example/share");
-  assert.deepEqual([...share.KEYS], SHAREABLE_CREDENTIAL_KEYS);
+  assert.equal("KEYS" in share, false, "Share v2 never shares API keys");
+  assert.deepEqual([...share.PERSONAL], ["veraAiStreamCheck", "veraAiModel", "veraAiBillboard", "veraAiPosterCheck"]);
   const before = share.session();
   assert.equal(before.epoch, 0);
   share.check(before);
@@ -347,7 +348,7 @@ test("plugin: every part registers its own reset once, in the phase it needs", (
     "storage:cloudSync", "state:hero", "state:veraLast", "settings:sharedSettings", "persist:store",
     "state:veraStremio", "state:viewerProgress", "views:viewerLibrary", "views:restrict", "state:diary", "state:stats", "state:desktopCatalog", "state:playback", "state:episodes",
     "state:airing", "state:calendarFill", "state:myList", "state:forYou", "state:forYouSignals", "state:homeLayout",
-    "state:veraWatch", "state:veraMoodSearch", "state:veraSearch", "state:veraAi", "state:veraAboutTvdb", "state:phoneBillboard", "views:desktopDownloads",
+    "state:veraWatch", "state:veraMoodSearch", "state:veraSearch", "state:veraAi", "state:veraShare", "state:veraAboutTvdb", "state:phoneBillboard", "views:desktopDownloads",
   ]);
   assert.equal(new Set(regs.map((r) => r.name)).size, regs.length, "names are unique");
   for (const r of regs) assert.ok(ACCOUNT_PHASES.includes(r.phase), r.name);

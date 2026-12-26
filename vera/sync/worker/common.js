@@ -229,6 +229,7 @@ async function userOf(key) {
   const answer = await r.json(), user = answer?.result;
   if (!user || typeof user._id !== "string" || !user._id) return null;
   const account = typeof user.parent_id === "string" && user.parent_id ? user.parent_id : user._id;
+  const main = account === user._id;
   // (main: the account itself, not a Stremio profile of it)
-  return { account, main: account === user._id, email: typeof user.email === "string" ? user.email : "" };
+  return { account, main, self: user._id, isSubProfile: !main, email: typeof user.email === "string" ? user.email : "" };
 }
