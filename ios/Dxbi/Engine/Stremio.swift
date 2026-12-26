@@ -386,6 +386,7 @@ final class Stremio {
     static let signOutPending = "Stremio hasn't finished signing out on this iPhone yet. Try again in a moment."
 
     func signOut() {
+        flushPlaybackForSwitch()
         // (saved before anything else: closing the app right after the tap can't lose it)
         cache.set(true, forKey: "signingOut")
         veraSigningOut = true

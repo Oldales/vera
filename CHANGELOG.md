@@ -22,6 +22,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   (`vera/sync/pace.js`, `vera/sync/pack.js`, `SyncPaceSpec.lean`). Two devices that change the same Home or the same Library
   categories now keep both changes. Older apps keep working. A sync server you run yourself
   needs `npm run deploy` for all of it; with an older one the app still asks less often and sends values as before.
+- **Profile tab and Settings pages (iPhone and iPad):** Rebuilt the Profile tab and Settings to match the Android phone app's sections, order, names, search, and sheets — reading every setting from what the page sends rather than a separate Swift list. Adds the centered profile header with an expandable inline profile switcher, *Check for updates* (with update badge), sentence-case *Report a problem*, *Support Vera*, searchable language pickers, a live subtitle preview, dependency-aware toggles, and a fail-closed parental PIN gate for Settings and Addons on Kids profiles (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/UI/Settings/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Watch progress tagged with the starting viewer (iPhone and iPad):** Playback now captures the starting profile id
   and `playbackId` once at launch, tags play requests with explicit `viewer` and monotonic `nextToken` (requiring an
   outstanding matching request so out-of-order or timed-out handoffs cannot open or take another request's destination),

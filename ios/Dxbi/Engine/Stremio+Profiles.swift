@@ -5,7 +5,127 @@ import Observation
 @MainActor
 @Observable
 final class ProfilesLane: LaneState {
-    func forget() {}
+    /** Increments on every viewer/account switch (forget()); guards async replies against stale sessions */
+    private(set) var generation = 0
+    /** Plugin settings as last read for the current viewer; nil until loaded */
+    var settings: [Setting]?
+    /** True when the page failed to answer a settings request */
+    var settingsLoadFailed = false
+    /** Current viewer's accent choice ("", "amber", "red", …), from phone.viewers */
+    var accentKey = ""
+    /** Current viewer's 18+ opt-in; nil while unknown or on kids profiles */
+    var adultOn: Bool?
+    /** Parental PIN unlocked for the current kids viewer session (cleared on switch) */
+    private(set) var kidsUnlocked = false
+    /** Whether encrypted API-key sync is configured (for AI & API keys summary; never holds the key) */
+    var vaultConfigured = false
+    /** Sync server status summary (for Privacy & sync) */
+    var syncServerStored = ""
+    var syncServerBuiltIn = ""
+    var syncServerActive = ""
+    var syncServerFull = ""
+
+    /** Optimistic Stremio core setting overrides until Stremio confirms (or reverts after 5 s) */
+    var stremioChosen: [String: Any] = [:]
+    @ObservationIgnored private var stremioAsked = 0
+    @ObservationIgnored private var stremioAskedFor: [String: Int] = [:]
+    @ObservationIgnored private var stremioPendingWrites: JSON = [:]
+    @ObservationIgnored var stremioWriteTask: Task<Void, Never>?
+    @ObservationIgnored private var pluginSaveSeq = 0
+    @ObservationIgnored private var pluginSaveFor: [String: Int] = [:]
+    @ObservationIgnored var adultSaving = false
+
+    /** True only when an edit or sheet action still belongs to the active viewer session */
+    func shouldAcceptEdit(for sessionGeneration: Int) -> Bool {
+        sessionGeneration == generation
+    }
+
+    /** Unlocks Settings/Addons for a kids viewer only if the session hasn't changed since the PIN check started */
+    @discardableResult
+    func unlockKids(for sessionGeneration: Int) -> Bool {
+        guard shouldAcceptEdit(for: sessionGeneration) else { return false }
+        kidsUnlocked = true
+        return true
+    }
+
+    func recordStremioChoice(_ key: String, value: Any?) -> Int {
+        stremioAsked += 1
+        stremioAskedFor[key] = stremioAsked
+        stremioChosen[key] = value ?? NSNull()
+        return stremioAsked
+    }
+
+    func clearStremioChoiceIfCurrent(_ key: String, token: Int, sessionGeneration: Int? = nil) {
+        if let sessionGeneration, sessionGeneration != generation { return }
+        if stremioAskedFor[key] == token {
+            stremioChosen.removeValue(forKey: key)
+        }
+    }
+
+    /** Queues a Stremio core setting write so rapid edits merge and never race in engine-rpc's UpdateSettings */
+    func enqueueStremioWrite(_ key: String, value: Any?) {
+        stremioPendingWrites[key] = value ?? NSNull()
+    }
+
+    /** Takes all queued Stremio core setting writes for the next sequential RPC, or nil if none remain */
+    func drainStremioWrites() -> JSON? {
+        guard !stremioPendingWrites.isEmpty else { return nil }
+        let batch = stremioPendingWrites
+        stremioPendingWrites = [:]
+        return batch
+    }
+
+    func beginPluginSave(_ key: String) -> Int {
+        pluginSaveSeq += 1
+        pluginSaveFor[key] = pluginSaveSeq
+        return pluginSaveSeq
+    }
+
+    func isCurrentPluginSave(_ key: String, token: Int) -> Bool {
+        pluginSaveFor[key] == token
+    }
+
+    /** Clears confirmed overrides once Stremio's own settings match */
+    func reconcileStremio(_ now: JSON) {
+        for (key, pending) in stremioChosen {
+            let current = now[key]
+            if Self.sameStremioValue(current, pending) {
+                stremioChosen.removeValue(forKey: key)
+            }
+        }
+    }
+
+    private static func sameStremioValue(_ a: Any?, _ b: Any) -> Bool {
+        let aNull = a == nil || a is NSNull
+        let bNull = b is NSNull
+        if aNull || bNull { return aNull && bNull }
+        if let sa = a as? String, let sb = b as? String { return sa == sb }
+        if let na = a as? NSNumber, let nb = b as? NSNumber { return na == nb }
+        return false
+    }
+
+    func forget() {
+        generation += 1
+        settings = nil
+        settingsLoadFailed = false
+        accentKey = ""
+        adultOn = nil
+        kidsUnlocked = false
+        vaultConfigured = false
+        syncServerStored = ""
+        syncServerBuiltIn = ""
+        syncServerActive = ""
+        syncServerFull = ""
+        stremioChosen = [:]
+        stremioAsked += 1
+        stremioAskedFor = [:]
+        stremioPendingWrites = [:]
+        stremioWriteTask?.cancel()
+        stremioWriteTask = nil
+        pluginSaveSeq += 1
+        pluginSaveFor = [:]
+        adultSaving = false
+    }
 }
 
 /** Who is watching, signing in, addons and settings (lane 4). Signing out stays in Stremio.swift */
@@ -82,15 +202,224 @@ extension Stremio {
         }
     }
 
-    func updateSettings(_ changes: JSON) { Task { await ask("updateSettings", ["changes": changes]) } }
+    /** True only while the same viewer, kids flag and lane generation remain active */
+    func sameProfileSession(_ generation: Int, viewerTag: String?) -> Bool {
+        profilesLane.generation == generation && veraTag(viewer) == viewerTag
+    }
+
+    func updateSettings(_ changes: JSON) {
+        let gen = profilesLane.generation
+        for (key, value) in changes {
+            profilesLane.enqueueStremioWrite(key, value: value is NSNull ? nil : value)
+        }
+        flushStremioWrites(for: gen)
+    }
 
     func settings() async -> [Setting] {
         ((await ask("settings")) as? [Any] ?? []).compactMap { $0 as? JSON }.map(Setting.init)
     }
 
     func saveSetting(_ key: String, json: String) async {
-        await ask("saveSetting", ["key": key, "value": Json.decode(json) ?? NSNull()])
+        _ = await saveSettingChecked(key, json: json)
+    }
+
+    /** Saves a plugin setting; rejects stale sessions at dispatch and reverts optimistic cache on failure */
+    func saveSettingChecked(
+        _ key: String,
+        json: String,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> Bool {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return false }
+        let saveToken = profilesLane.beginPluginSave(key)
+        let previousValue = profilesLane.settings?.first { $0.key == key }?.value
+        if let i = profilesLane.settings?.firstIndex(where: { $0.key == key }) {
+            profilesLane.settings?[i].value = json
+        }
+        do {
+            _ = try await page.call("saveSetting", ["key": key, "value": Json.decode(json) ?? NSNull()])
+        } catch {
+            print("[dx.bi] saveSetting failed: \(error.localizedDescription)")
+            if sameProfileSession(gen, viewerTag: whoTag),
+               profilesLane.isCurrentPluginSave(key, token: saveToken),
+               let previousValue,
+               let i = profilesLane.settings?.firstIndex(where: { $0.key == key }) {
+                profilesLane.settings?[i].value = previousValue
+            }
+            return false
+        }
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return false }
         refreshExtras()
+        return true
+    }
+
+    /** Loads all settings state for the current viewer (plugin settings, accent, sync status, 18+ opt-in) */
+    func refreshSettings(leaveOut: Set<String>) async {
+        let gen = profilesLane.generation
+        guard let whoTag = veraTag(viewer) else { return }
+        let isKids = viewer?.kids == true
+        profilesLane.settingsLoadFailed = false
+
+        let raw = await ask("settings") as? [Any]
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return }
+        if let raw {
+            let fresh = raw.compactMap { $0 as? JSON }.map(Setting.init).filter { !leaveOut.contains($0.key) }
+            profilesLane.settings = fresh
+            profilesLane.settingsLoadFailed = false
+        } else if profilesLane.settings == nil {
+            profilesLane.settingsLoadFailed = true
+            return
+        }
+
+        if let v = await dx("phone.viewers") as? JSON, sameProfileSession(gen, viewerTag: whoTag) {
+            profilesLane.accentKey = v.string("accentKey")
+            VeraAccent.shared.set(v.text("accent"))
+        }
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return }
+
+        if let vault = await veraSyncVault("show"), sameProfileSession(gen, viewerTag: whoTag) {
+            // Only remember whether a recovery key is set — never keep the key itself in lane state
+            profilesLane.vaultConfigured = !vault.string("key").isEmpty
+        }
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return }
+
+        if let sync = await veraSyncServer("show"), sameProfileSession(gen, viewerTag: whoTag) {
+            profilesLane.syncServerStored = sync.string("stored")
+            profilesLane.syncServerBuiltIn = sync.string("builtIn")
+            profilesLane.syncServerActive = sync.string("active")
+            profilesLane.syncServerFull = sync.string("full")
+        }
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return }
+
+        if !isKids, let moods = await dx("phone.veraMoodsState") as? JSON, sameProfileSession(gen, viewerTag: whoTag) {
+            profilesLane.adultOn = Self.adultOptIn(from: moods)
+        } else if sameProfileSession(gen, viewerTag: whoTag) {
+            profilesLane.adultOn = nil
+        }
+    }
+
+    private static func adultOptIn(from state: JSON?) -> Bool? {
+        guard let adult = state?.object("adultContent"), adult.bool("available") else { return nil }
+        return adult.bool("on")
+    }
+
+    /** Reads a Stremio core setting with optimistic local changes applied */
+    func stremioSettingValue(_ key: String) -> Any? {
+        if let chosen = profilesLane.stremioChosen[key] {
+            return chosen is NSNull ? nil : chosen
+        }
+        let val = profileSettings[key]
+        return (val == nil || val is NSNull) ? nil : val
+    }
+
+    /** Saves a Stremio core setting optimistically through a serialized write queue; reverts after 5 s if unconfirmed */
+    func setStremioSetting(
+        _ key: String,
+        value: Any?,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return }
+        let token = profilesLane.recordStremioChoice(key, value: value)
+        profilesLane.enqueueStremioWrite(key, value: value)
+        flushStremioWrites(for: gen, viewerTag: whoTag)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            self?.profilesLane.clearStremioChoiceIfCurrent(key, token: token, sessionGeneration: gen)
+        }
+    }
+
+    private func flushStremioWrites(for generation: Int, viewerTag: String? = nil) {
+        guard profilesLane.stremioWriteTask == nil else { return }
+        let expectedTag = viewerTag ?? veraTag(viewer)
+        profilesLane.stremioWriteTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, self.sameProfileSession(generation, viewerTag: expectedTag),
+                  let batch = self.profilesLane.drainStremioWrites() {
+                await self.ask("updateSettings", ["changes": batch])
+            }
+            if let self, self.profilesLane.generation == generation {
+                self.profilesLane.stremioWriteTask = nil
+            }
+        }
+    }
+
+    /** Re-probes the configured streaming server when Core left it in Err */
+    func reloadStreamingServer() {
+        let url = (stremioSettingValue("streamingServerUrl") as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !url.isEmpty, streamingServer?.string("state") == "Err" else { return }
+        Task {
+            await ask("dispatch", ["action": ["action": "StreamingServer", "args": ["action": "Reload"]] as JSON])
+        }
+    }
+
+    /** Saves the viewer's accent choice ("", "amber", "red", …) immediately and syncs to the plugin */
+    func veraSetAccent(
+        _ key: String,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag), let id = viewer?.id else { return }
+        let prevKey = profilesLane.accentKey
+        profilesLane.accentKey = key
+        let hex = SettingsCatalog.accentHex[key] ?? SettingsCatalog.defaultAccentHex
+        VeraAccent.shared.set(hex)
+        let saved = await dx("phone.veraSaveProfile", id, ["accent": key] as JSON, NSNull())
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return }
+        if let v = await dx("phone.viewers") as? JSON {
+            guard sameProfileSession(gen, viewerTag: whoTag) else { return }
+            profilesLane.accentKey = v.string("accentKey")
+            VeraAccent.shared.set(v.text("accent"))
+        } else if saved == nil {
+            profilesLane.accentKey = prevKey
+            VeraAccent.shared.set(SettingsCatalog.accentHex[prevKey] ?? SettingsCatalog.defaultAccentHex)
+        }
+    }
+
+    /** Saves this adult viewer's 18+ opt-in; returns true if confirmed */
+    func saveAdultContent(
+        _ on: Bool,
+        expectedGeneration: Int? = nil,
+        expectedViewerTag: String? = nil
+    ) async -> Bool {
+        let gen = expectedGeneration ?? profilesLane.generation
+        let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
+        guard sameProfileSession(gen, viewerTag: whoTag), viewer?.kids == false, !profilesLane.adultSaving, profilesLane.adultOn != nil else { return false }
+        profilesLane.adultSaving = true
+        let was = profilesLane.adultOn
+        profilesLane.adultOn = on
+        // Cached Home rows were built with the old 18+ choice: clear them right away
+        for key in ["x.forYou", "x.billboard", "x.billboardViewer"] { cache.removeObject(forKey: key) }
+        let state = await dx("phone.veraAdultContent", on) as? JSON
+        guard sameProfileSession(gen, viewerTag: whoTag) else { return false }
+        profilesLane.adultSaving = false
+        let now = Self.adultOptIn(from: state)
+        if now != on {
+            profilesLane.adultOn = state?.object("adultContent") == nil ? was : now
+            return false
+        }
+        refreshExtras()
+        return true
+    }
+
+    /** Whether Settings and Addons need the parental PIN; nil when Vera didn't answer (fail-closed) */
+    func veraLocked() async -> Bool? {
+        await dx("phone.veraLocked") as? Bool
+    }
+
+    /** Verifies the parental PIN (or checks if none is set when nil) */
+    func veraUnlock(_ pin: String?) async -> JSON? {
+        await dx("phone.veraUnlock", pin ?? NSNull()) as? JSON
+    }
+
+    /** Clears remembered stream decode failures so Play will try those kinds again */
+    func veraForgetPlayFails() async -> JSON? {
+        await dx("phone.veraForgetPlayFails") as? JSON
     }
 
     // Vera: "Who's watching?" (UI/Profiles/WhoIsWatchingView.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
@@ -114,6 +443,8 @@ extension Stremio {
 
     func veraChooseViewer(_ id: String, pin: String?) async -> JSON? {
         let arg: Any = pin.map { $0 as Any } ?? NSNull()
+        // Flush active playback progress before veraSwitchDepth suppresses emissions (PlaybackProgressSpec.lean)
+        flushPlaybackForSwitch()
         // (a switch waits up to 30 s for Stremio's answer: vera/profiles.js, switchTo)
         veraSwitchDepth += 1
         let r = await ask("dx", ["method": "phone.veraChooseViewer", "args": [id, arg]], timeout: 40) as? JSON
