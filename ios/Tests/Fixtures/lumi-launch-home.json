@@ -1,0 +1,6 @@
+{
+  "from": "home.json",
+  "dx": {
+    "vera.playLaunchIntro": true
+  }
+}
