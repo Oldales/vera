@@ -23,9 +23,92 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which devices need a Mac. One that passed on exactly the same files before (ios/Tests/made-from.mjs) doesn't: a push that
+  # only brings in main, say. Its pictures are handed on. There are five Macs for every pull request together
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      devices: ${{ steps.plan.outputs.devices }}
+      kind: ${{ steps.made.outputs.kind }}
+      from: ${{ steps.made.outputs.from }}
+      shared: ${{ steps.made.outputs.shared }}
+      tests: ${{ steps.made.outputs.tests }}
+      engine: ${{ steps.engine.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - id: made
+        env:
+          KIND: ${{ github.event.pull_request.draft && 'short' || 'full' }}
+        run: |
+          npm ci
+          node vera/build-bundles.mjs --target mobile --out vera/dist/mobile
+          echo "kind=$KIND" | tee -a "$GITHUB_OUTPUT"
+          echo "shared=$(node ios/Tests/made-from.mjs engine)" | tee -a "$GITHUB_OUTPUT"
+          echo "tests=$(node ios/Tests/made-from.mjs tests)" | tee -a "$GITHUB_OUTPUT"
+          echo "from=$(node ios/Tests/made-from.mjs lab)" | tee -a "$GITHUB_OUTPUT"
+
+      # (shared-engine-iphone's mark)
+      - id: engine
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: engine-passed
+          key: engine-passed-${{ steps.made.outputs.tests }}
+          lookup-only: true
+
+      - id: iphone
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/lab
+          key: iphone-lab-iphone-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.from }}
+
+      - id: small
+        if: ${{ !github.event.pull_request.draft }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/lab
+          key: iphone-lab-small-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.from }}
+
+      - id: ipad
+        if: ${{ !github.event.pull_request.draft }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/lab
+          key: iphone-lab-ipad-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.from }}
+
+      - id: plan
+        env:
+          KIND: ${{ steps.made.outputs.kind }}
+          iphone: ${{ steps.iphone.outputs.cache-hit }}
+          small: ${{ steps.small.outputs.cache-hit }}
+          ipad: ${{ steps.ipad.outputs.cache-hit }}
+        run: |
+          devices=()
+          for device in iphone $([ "$KIND" = full ] && echo small ipad); do
+            if [ "${!device}" = true ]; then echo "::notice::$device passed on these same files before"; else devices+=("\"$device\""); fi
+          done
+          echo "devices=[$(IFS=,; echo "${devices[*]}")]" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: iphone-lab-kept
+          path: ios/build/lab
+          if-no-files-found: ignore
+          retention-days: 14
+
   # Android's tests of the shared Kotlin, on an iPhone's system (ci.yml runs them on Linux for every change). Once for each
   # state of it: a mark is kept when they pass
   shared-engine-iphone:
+    needs: plan
+    if: needs.plan.outputs.engine != 'true'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -37,7 +120,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: engine-passed
-          key: engine-passed-${{ hashFiles('tv/engine-ios/**', 'tv/app/src/main/java/**', 'tv/app/src/test/java/**', 'vera/test/fixtures/**') }}
+          key: engine-passed-${{ needs.plan.outputs.tests }}
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: steps.passed.outputs.cache-hit != 'true'
@@ -48,7 +131,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         if: steps.passed.outputs.cache-hit != 'true'
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      # (main keeps these: ios-engine.yml)
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.passed.outputs.cache-hit != 'true'
         with:
           path: ~/.konan
@@ -65,13 +149,15 @@ jobs:
           touch ../engine-passed
 
   iphone:
+    needs: plan
+    if: needs.plan.outputs.devices != '[]'
     # the same Mac as the release build (build.yml)
     runs-on: macos-26
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        device: ${{ fromJSON(github.event.pull_request.draft && '["iphone"]' || '["iphone", "small", "ipad"]') }}
+        device: ${{ fromJSON(needs.plan.outputs.devices) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -111,6 +197,7 @@ jobs:
           key: ${{ steps.simulator.outputs.key }}
 
       # The shared engine (Android's Kotlin, tv/engine-ios), linked into the app. Kept until something it's made of changes
+      # (main keeps its own: ios-engine.yml)
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -120,12 +207,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ios/build/VeraEngine
-          key: engine-simulator-${{ hashFiles('tv/engine-ios/**', 'tv/app/src/main/java/**', 'ios/engine.sh') }}
+          key: engine-simulator-${{ needs.plan.outputs.shared }}
 
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         if: steps.engine.outputs.cache-hit != 'true'
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.engine.outputs.cache-hit != 'true'
         with:
           path: ~/.konan
@@ -162,3 +249,10 @@ jobs:
           path: ios/build/lab/*.xcresult
           if-no-files-found: ignore
           retention-days: 3
+
+      # (it passed: `plan` finds it for the next push. Without the results, which are large)
+      - run: rm -rf ios/build/lab/*.xcresult
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/lab
+          key: iphone-lab-${{ matrix.device }}-${{ needs.plan.outputs.kind }}-${{ needs.plan.outputs.from }}

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { sources } from "../../../ios/Tests/made-from.mjs";
 import { repoRoot } from "../repo.mjs";
 
 const read = (path) => readFileSync(join(repoRoot, path), "utf8").replace(/\r\n/g, "\n");
@@ -38,6 +39,25 @@ test("made-up accounts hold no web address, no real title and no picture that is
       if (title.id.startsWith("tt")) for (const key of ["poster", "background", "logo"]) assert.ok(title[key], `${file}: ${title.id} has no ${key}`);
     }
   }
+});
+
+// A passed run is handed on to a commit made from the same files (.github/workflows/ios.yml): one left out here would let a
+// change to it go unseen
+test("a run is only the same again when everything the app is built from is", () => {
+  const within = (path, set) => set.filter((s) => !s.startsWith(":!")).some((s) => path === s || path.startsWith(`${s}/`));
+  const lab = sources("lab");
+  for (const what of ["lab", "engine", "tests"]) {
+    for (const path of sources(what)) assert.ok(existsSync(join(repoRoot, path.replace(/^:!/, ""))), `${what}: no ${path}`);
+  }
+  // (from outside ios/. The bundles aren't in git: their contents are added)
+  const outside = [...read("ios/project.yml").matchAll(/path: \.\.\/(\S+)/g)].map((found) => found[1]);
+  assert.ok(outside.length > 4);
+  for (const path of outside) assert.ok(path.startsWith("vera/dist/mobile/") || within(path, lab), `project.yml: ${path}`);
+  for (const [, path] of read("ios/engine.sh").replace(/^\s*#.*/gm, "").matchAll(/\b((?:ios|tv)\/[\w./-]+)/g)) {
+    if (/^ios\/build|\/dxbi\/tv\/$|engine-ios\/framework\/build/.test(path)) continue;
+    assert.ok(within(path, sources("engine")), `engine.sh: ${path}`);
+  }
+  assert.deepEqual(lab.filter((path) => path.startsWith(":!")), [":!ios/README.md"], "only what no build reads is left out");
 });
 
 test("only a debug build for the simulator can open on a made-up account", () => {
