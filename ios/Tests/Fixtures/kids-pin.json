@@ -1,0 +1,7 @@
+{
+  "from": "kids.json",
+  "dx": {
+    "phone.veraLocked": true,
+    "phone.veraUnlock": {"ok": false}
+  }
+}

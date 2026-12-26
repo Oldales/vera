@@ -74,7 +74,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Casting that keeps going` — the next episode, a replacement for a stream that fails, or another sound starts on the TV by itself. Move a video from the phone to the TV and back without losing your place.
 - `Choose your Android home screen icon` — on phones and tablets, open *Settings → Look & sound → App logo* to preview the default Amber / Charcoal paper ticket, Luminous Lumi, Lumi, or five single-ticket and connected-roll colour pairs. Stays on this device; select *Default (Ticket · Amber / Charcoal)* to switch back.
 - `Customise Lumi` — on Android phones and tablets (*Settings → Look & sound → Customise Lumi*), pick a size, colours, eyes, and smile, and mix headwear, ears or wings, and glasses. Your look appears in the launch animation, on Little Lumi, and on all three Lumi loading screens.
-- `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app.
+- `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app with Vera's SwiftUI Lumi companion on empty states, Watch party, update sheets and offline notices.
 
 <p align="center">
   <img src="./.github/readme-images/personalization.png" alt="Customise Lumi and Android app logo picker" width="58%" />
@@ -122,7 +122,7 @@ Vera can sync profiles, settings, moods, and watch stats between your devices. I
   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Oldales/vera/tree/main/tools/profile-sync)
 
   Manual steps are in [tools/profile-sync/README.md](tools/profile-sync/README.md).
-- **Delete my data:** deletes what the sync server keeps for your Stremio account and turns Cloud sync off on that device. On Android it's in *Settings → Privacy & sync*, on Windows on *Who's watching?*, on TV in *Who's watching? → Manage profiles*, and on iPhone and iPad in *Profile*. With Stremio profiles, only the account's main one can use it.
+- **Delete my data:** deletes what the sync server keeps for your Stremio account and turns Cloud sync off on that device. On Android, iPhone and iPad it's in *Settings → Privacy & sync*, on Windows on *Who's watching?*, and on TV in *Who's watching? → Manage profiles*. With Stremio profiles, only the account's main one can use it.
 - **Encrypted API keys:** API keys never sync unless you turn on **Encrypted API-key sync**, which encrypts them on your device first.
 
 </details>
@@ -178,7 +178,7 @@ Yes, Vera is a fork of dx.bi. On Android and iPhone / iPad it installs next to d
 
 ## Support Vera
 
-Vera is free and has no ads. If you like it and want to help keep it going, you can leave a tip on [Ko-fi](https://ko-fi.com/oldales). The Android app has the same link at the bottom of **Profile → Support Vera**.
+Vera is free and has no ads. If you like it and want to help keep it going, you can leave a tip on [Ko-fi](https://ko-fi.com/oldales). The Android and iPhone / iPad apps have the same link at the bottom of **Profile → Support Vera**.
 
 <a href="https://ko-fi.com/oldales"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Vera on Ko-fi" height="36" /></a>
 

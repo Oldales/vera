@@ -1,0 +1,16 @@
+{
+  "from": "update.json",
+  "dx": {
+    "phone.viewers": {
+      "list": [
+        {"id": "main", "name": "Alexandria Bartholomew-Kensington the Third", "kids": false, "colour": "#3f7a68"},
+        {"id": "two", "name": "Sam", "kids": false, "colour": "#7a4a3f"},
+        {"id": "three", "name": "Robin", "kids": true, "colour": "#41679a"}
+      ],
+      "current": "main",
+      "accent": "#E5A93C",
+      "accentKey": ""
+    },
+    "phone.veraChooseViewer": {"ok": true}
+  }
+}
