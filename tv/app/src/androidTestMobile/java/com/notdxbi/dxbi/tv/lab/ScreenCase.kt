@@ -12,6 +12,7 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
+import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcome
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLaunchIntro
 import java.io.File
 import java.util.regex.Pattern
@@ -48,6 +49,7 @@ abstract class ScreenCase {
                 "settings put global window_animation_scale 0",
                 "settings put global transition_animation_scale 0",
                 "settings put global sysui_demo_allowed 1",
+                "settings put secure icon_blacklist wifi,mobile",
             )
             devicePrepared = true
         }
@@ -118,6 +120,17 @@ abstract class ScreenCase {
         if (shows(text, WAIT)) return
         keep("failed-${test.methodName}")
         throw AssertionError("\"$text\" never showed. On screen: ${words()}")
+    }
+
+    /** Home with its rows, and its header done with the welcome: that waits for the profile, then a moment, and only then goes small */
+    protected fun waitForHome() {
+        waitFor("Continue Watching")
+        if (!until { VeraWelcome.progress.floatValue >= 1f }) {
+            keep("failed-${test.methodName}")
+            throw AssertionError("Home's welcome never ended")
+        }
+        // (its line slides in a little longer)
+        SystemClock.sleep(500)
     }
 
     protected fun gone(text: String) {

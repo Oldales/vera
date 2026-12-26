@@ -199,6 +199,8 @@ def prepare(phone):
         "settings put global window_animation_scale 0",
         "settings put global transition_animation_scale 0",
         "settings put global sysui_demo_allowed 1",
+        # (Wi-Fi's symbol is there once, twice or not at all, another way at each start)
+        "settings put secure icon_blacklist wifi,mobile",
         "echo PREPARED_OK",
     ]), check=False)
     phone.prepared = "PREPARED_OK" in out
@@ -255,16 +257,24 @@ def start(phone, emulator):
 def fresh_status_bar(phone):
     """Android measures its status bar as it starts, at times before it knows of the camera's cutout: the bar is then cut off
     on every picture, or the clock is elsewhere. Started again it always knows"""
-    pid = lambda: phone("shell", "pidof com.android.systemui", check=False).strip()
-    end = time.time() + 60
-    while not (old := pid()) and time.time() < end:
-        time.sleep(1)
-    phone("shell", f"su 0 kill {old}", check=False)
+    def said(command):
+        try:
+            return phone("shell", command, check=False, timeout=30).strip()
+        except subprocess.TimeoutExpired:
+            return ""
+    end = time.time() + 120
+    old = ""
     while time.time() < end:
-        if pid() not in ("", old) and "StatusBar}" in phone("shell", "dumpsys window windows", check=False):
+        now = said("pidof com.android.systemui")
+        if now.isdigit() and not old:
+            old = now
+        if now.isdigit() and now == old:
+            said(f"su 0 kill {old}")
+        elif now.isdigit() and "StatusBar}" in said("dumpsys window windows"):
             return
         time.sleep(1)
-    print("Android's status bar wasn't started again: it may be cut off on the pictures", flush=True)
+    # (no pictures rather than a set of wrong ones: they're what the app should look like)
+    sys.exit("Android's status bar couldn't be started again")
 
 
 def stop(process):

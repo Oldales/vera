@@ -23,14 +23,14 @@ class ScreenTests : ScreenCase() {
     @Test
     fun home() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         pages("home")
     }
 
     @Test
     fun homeMenus() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         drag(0.3f)
         tap("More for North Station")
         waitFor("Remove")
@@ -51,7 +51,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun homeSeries() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         tap("Series")
         gone("Films")
         shot("home-series")
@@ -60,7 +60,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun editHome() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         scrollTo("Edit Home")
         tap("Edit Home")
         waitFor("Drag to reorder")
@@ -116,6 +116,8 @@ class ScreenTests : ScreenCase() {
         shot("streams-sort")
         back()
         tap("Any quality")
+        // (the streams under the menu say 4K too, but an open menu is all there is to find)
+        gone("Best match")
         waitFor("4K")
         shot("streams-quality")
         back()
@@ -475,23 +477,23 @@ class ScreenTests : ScreenCase() {
     @Test
     fun kids() {
         open("android-kids")
-        waitFor("Continue Watching")
+        waitForHome()
         shot("home-kids")
     }
 
     @Test
     fun party() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         tap("Watch party")
-        waitFor("Watch in sync")
+        waitFor("Start a party")
         shot("party-lobby")
     }
 
     @Test
     fun partyRunning() {
         open("android-party")
-        waitFor("Continue Watching")
+        waitForHome()
         tap("Watch party")
         waitFor("LAMP-42")
         pages("party")
@@ -500,7 +502,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun update() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         instrumentation.runOnMainSync {
             VeraUpdatePrompt.show("2.38.600", "2.39.0", 48_000_000, NOTES)
         }
@@ -512,7 +514,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun whatsNew() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         instrumentation.runOnMainSync { VeraUpdatePrompt.showWhatsNew(VeraUpdatePrompt.WhatsNew("2.39.0", NOTES) {}) }
         waitFor("What's new in Vera")
         shot("whats-new")
@@ -618,7 +620,7 @@ class ScreenTests : ScreenCase() {
 
     private fun play(startMs: Long, guideSeen: Boolean = true) {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         if (guideSeen) VeraGestures.guideDone(app)
         val stream = app.assets.open("android-player.json").use { JSONObject(it.reader().readText()) }.put("startMs", startMs)
         instrumentation.runOnMainSync { PlayerActivity.start(app, stream.toString()) }
@@ -668,7 +670,7 @@ class ScreenTests : ScreenCase() {
 
     private fun openFilm() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         tap("More Info")
         waitFor("Two engineers")
         waitFor("Streams")
@@ -676,7 +678,7 @@ class ScreenTests : ScreenCase() {
 
     private fun openSeries() {
         open()
-        waitFor("Continue Watching")
+        waitForHome()
         drag(0.3f)
         tap("Details: North Station")
         waitFor("The night shift")
@@ -684,7 +686,7 @@ class ScreenTests : ScreenCase() {
 
     private fun openTab(tab: String, has: String, fixture: String = "android") {
         open(fixture)
-        waitFor("Continue Watching")
+        waitForHome()
         tap(tab)
         waitFor(has)
     }
