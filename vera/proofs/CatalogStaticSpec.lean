@@ -1,0 +1,232 @@
+/-
+  CatalogStaticSpec.lean — Formal specification for daily static catalog files (`vera-catalog-static`).
+
+  Proves the core routing, audience-safety, miss-vs-error, semantic-completeness, and independent-cooldown
+  invariants shared by `tools/catalog-builder/static-assets.mjs`, `vera/reco/catalog.js`, and
+  `VeraCatalogClient.kt`:
+
+  1. Audience safety: restricted (`kidsSafe` or `maxAge`) and 18+ (`includeAdult`) requests for
+     neighbors, franchises, and browse NEVER route to static files — they always hit live D1 on the Worker.
+     Title intelligence (`/v1/title/:id`) is audience-independent on the Worker, so static matches it 1:1.
+  2. Miss vs failure: a valid 200 static shard that omits a key is a terminal NotFound (0 Worker fallback
+     calls, eliminating missing-title and non-franchise Worker traffic). Any HTTP 404/5xx, network error,
+     corrupt JSON, or active static cooldown fails open to the dynamic Worker.
+  3. Semantic completeness: when semantic neighbors are requested (`wantSemantic = true`), static is used
+     only when the static entry carries a semantic list; otherwise the caller fails open to the Worker.
+  4. Independent cooldowns: a static error never cools down the dynamic Worker, and a Worker error never
+     cools down static files.
+  5. Default-audience neighbor parity: filtering a static entry's hydrated `is_adult = 0` neighbor rows by
+     optional media and slicing to `limit` matches the Worker's `handleNeighbors` for default audience.
+-/
+
+namespace CatalogStaticSpec
+
+inductive RouteKind where
+  | title
+  | neighbors
+  | franchise
+  | browse
+  deriving DecidableEq, Repr
+
+structure Audience where
+  kidsSafe : Bool
+  maxAge : Option Nat
+  includeAdult : Bool
+  deriving DecidableEq, Repr
+
+def Audience.isDefault (a : Audience) : Bool :=
+  !a.kidsSafe && a.maxAge.isNone && !a.includeAdult
+
+/-- Whether a route may read from prebuilt default-audience static files.
+    `title` is audience-independent on the Worker (`/v1/title/:id` has no audience filter);
+    every other route requires strictly default audience (`!kidsSafe && maxAge = none && !includeAdult`). -/
+def staticAllowed (kind : RouteKind) (a : Audience) : Bool :=
+  match kind with
+  | .title => true
+  | .neighbors => a.isDefault
+  | .franchise => a.isDefault
+  | .browse => a.isDefault
+
+theorem restricted_never_static_neighbors (a : Audience)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    staticAllowed .neighbors a = false := by
+  cases a with
+  | mk k m i =>
+    simp [staticAllowed, Audience.isDefault] at h ⊢
+    rcases h with hk | hm | hi
+    · simp [hk]
+    · cases m <;> simp at hm ⊢
+    · simp [hi]
+
+theorem restricted_never_static_franchise (a : Audience)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    staticAllowed .franchise a = false := by
+  cases a with
+  | mk k m i =>
+    simp [staticAllowed, Audience.isDefault] at h ⊢
+    rcases h with hk | hm | hi
+    · simp [hk]
+    · cases m <;> simp at hm ⊢
+    · simp [hi]
+
+theorem restricted_never_static_browse (a : Audience)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    staticAllowed .browse a = false := by
+  cases a with
+  | mk k m i =>
+    simp [staticAllowed, Audience.isDefault] at h ⊢
+    rcases h with hk | hm | hi
+    · simp [hk]
+    · cases m <;> simp at hm ⊢
+    · simp [hi]
+
+theorem default_audience_allows_all_static (kind : RouteKind) (a : Audience)
+    (h : a.isDefault = true) :
+    staticAllowed kind a = true := by
+  cases kind <;> simp [staticAllowed, h]
+
+/-- Outcome of probing a static shard. -/
+inductive StaticFetch (α : Type) where
+  | hit (v : α)
+  | miss               -- HTTP 200 valid JSON shard, key absent -> definitely not in catalog
+  | unavailable        -- HTTP 404/5xx, network/timeout, corrupt JSON, or static cooldown
+  deriving DecidableEq, Repr
+
+/-- Final client routing decision after an optional static lookup. -/
+inductive ClientAction (α : Type) where
+  | returnHit (v : α)
+  | returnNotFound
+  | callWorker
+  deriving DecidableEq, Repr
+
+/-- Decides whether to return directly from static or fall back to the dynamic Worker.
+    `semanticOk` must be true whenever semantic neighbors are requested (or irrelevant for other routes). -/
+def resolveStatic {α : Type}
+    (allowed : Bool)
+    (staticEnabled : Bool)
+    (fetched : StaticFetch α)
+    (semanticOk : α → Bool) : ClientAction α :=
+  if !allowed || !staticEnabled then
+    .callWorker
+  else
+    match fetched with
+    | .hit v => if semanticOk v then .returnHit v else .callWorker
+    | .miss => .returnNotFound
+    | .unavailable => .callWorker
+
+theorem miss_never_calls_worker {α : Type} (semanticOk : α → Bool) :
+    resolveStatic true true (.miss : StaticFetch α) semanticOk = .returnNotFound := by
+  rfl
+
+theorem unavailable_fails_open_to_worker {α : Type} (allowed enabled : Bool) (semanticOk : α → Bool) :
+    resolveStatic allowed enabled (.unavailable : StaticFetch α) semanticOk = .callWorker := by
+  cases allowed <;> cases enabled <;> rfl
+
+theorem disallowed_always_calls_worker {α : Type} (enabled : Bool) (f : StaticFetch α) (semanticOk : α → Bool) :
+    resolveStatic false enabled f semanticOk = .callWorker := by
+  cases enabled <;> rfl
+
+theorem missing_semantic_fails_open {α : Type} (v : α) (semanticOk : α → Bool)
+    (h : semanticOk v = false) :
+    resolveStatic true true (.hit v) semanticOk = .callWorker := by
+  simp [resolveStatic, h]
+
+/-- Independent cooldown state for static asset host vs dynamic Worker. -/
+structure Cooldowns where
+  staticUntil : Nat
+  workerUntil : Nat
+  deriving DecidableEq, Repr
+
+def staticReady (c : Cooldowns) (now : Nat) : Bool := decide (now ≥ c.staticUntil)
+def workerReady (c : Cooldowns) (now : Nat) : Bool := decide (now ≥ c.workerUntil)
+
+def tripStatic (c : Cooldowns) (deadline : Nat) : Cooldowns := { c with staticUntil := deadline }
+def tripWorker (c : Cooldowns) (deadline : Nat) : Cooldowns := { c with workerUntil := deadline }
+
+theorem static_cooldown_preserves_worker (c : Cooldowns) (deadline now : Nat) :
+    workerReady (tripStatic c deadline) now = workerReady c now := by
+  rfl
+
+theorem worker_cooldown_preserves_static (c : Cooldowns) (deadline now : Nat) :
+    staticReady (tripWorker c deadline) now = staticReady c now := by
+  rfl
+
+/-- Default Browse preset eligibility: only unfiltered default-audience pages 1..3 with limit=24. -/
+structure BrowseQuery where
+  audience : Audience
+  media : String
+  sort : String
+  dir : String
+  page : Nat
+  limit : Nat
+  hasImdb : Bool
+  hasExtraFilters : Bool
+  isAnime : Bool
+  defaultTvNoise : Bool
+  defaultReleasedBefore : Bool
+  deriving DecidableEq, Repr
+
+def validBrowseMedia (m : String) (isAnime : Bool) : Bool :=
+  if isAnime then m == "tv"
+  else m == "all" || m == "movie" || m == "tv"
+
+def validBrowseSort (s : String) : Bool :=
+  s == "score" || s == "popular" || s == "newest" || s == "gem"
+
+def browseStaticEligible (q : BrowseQuery) : Bool :=
+  staticAllowed .browse q.audience
+    && validBrowseMedia q.media q.isAnime
+    && validBrowseSort q.sort
+    && q.dir == "desc"
+    && q.page ≥ 1 && q.page ≤ 3
+    && q.limit == 24
+    && q.hasImdb
+    && !q.hasExtraFilters
+    && q.defaultTvNoise
+    && q.defaultReleasedBefore
+
+theorem browse_extra_filters_never_static (q : BrowseQuery) (h : q.hasExtraFilters = true) :
+    browseStaticEligible q = false := by
+  simp [browseStaticEligible, h]
+
+theorem browse_page_beyond_3_never_static (q : BrowseQuery) (h : q.page > 3) :
+    browseStaticEligible q = false := by
+  have hle : ¬ (q.page ≤ 3) := Nat.not_le_of_gt h
+  simp [browseStaticEligible, hle]
+
+theorem browse_restricted_never_static (q : BrowseQuery)
+    (h : q.audience.kidsSafe = true ∨ q.audience.maxAge.isSome = true ∨ q.audience.includeAdult = true) :
+    browseStaticEligible q = false := by
+  have hna := restricted_never_static_browse q.audience h
+  simp [browseStaticEligible, hna]
+
+/-- Neighbor row model for parity proof: static stores all hydrated non-adult rows from the top-24 pointers;
+    client filters optional media and takes `limit`, matching Worker `handleNeighbors` for default audience. -/
+structure NbRow where
+  pk : Nat
+  media : String
+  isAdult : Bool
+  deriving DecidableEq, Repr
+
+def workerDefaultNeighbors (top24 : List NbRow) (wantMedia : Option String) (limit : Nat) : List NbRow :=
+  let nonAdult := top24.filter (fun r => !r.isAdult)
+  let byMedia := match wantMedia with
+    | none => nonAdult
+    | some m => nonAdult.filter (fun r => r.media == m)
+  byMedia.take limit
+
+def staticPrehydratedNeighbors (top24 : List NbRow) : List NbRow :=
+  top24.filter (fun r => !r.isAdult)
+
+def clientSelectNeighbors (prehydrated : List NbRow) (wantMedia : Option String) (limit : Nat) : List NbRow :=
+  let byMedia := match wantMedia with
+    | none => prehydrated
+    | some m => prehydrated.filter (fun r => r.media == m)
+  byMedia.take limit
+
+theorem static_neighbors_match_worker_default (top24 : List NbRow) (wantMedia : Option String) (limit : Nat) :
+    clientSelectNeighbors (staticPrehydratedNeighbors top24) wantMedia limit
+      = workerDefaultNeighbors top24 wantMedia limit := by
+  rfl
+
+end CatalogStaticSpec

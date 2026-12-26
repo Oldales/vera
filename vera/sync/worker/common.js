@@ -38,6 +38,24 @@ const envBool = (value, fallback) => {
 };
 const IDLE_ACCOUNT_DAYS_DEFAULT = 120;
 const IDLE_SEEN_THROTTLE = 86400000;
+// Cron gating & per-device key pruning (proved in vera/proofs/SyncPruneSpec.lean).
+const HOURLY_CRON = "0 * * * *";
+const DAILY_CRON_UTC_HOUR = 3;
+const SIGNAL_PRUNE_AGE = 65 * 86400000; // 60d client SIGNAL_TTL + 5d margin
+const MAX_SIGNAL_DEVICES = 10;
+const DEVICE_TOMBSTONE_AGE = 90 * 86400000;
+const runDailyCron = (event, now) => !event?.cron || event.cron !== HOURLY_CRON || new Date(now).getUTCHours() === DAILY_CRON_UTC_HOUR;
+// Parse `<kind>:<viewer>_<device>` where `<device>` has no `_` (last `_` separates viewer from device).
+// Returns exact PK range bounds `[prefix, end)` using ASCII `'_'` (95) -> ``'`'`` (96).
+function devicePrefixOf(k) {
+  const m = /^(forYouSignals|statsShare|watchMarks):(.+)$/.exec(k);
+  if (!m) return null;
+  const rest = m[2], u = rest.lastIndexOf("_");
+  if (u <= 0 || u >= rest.length - 1) return null;
+  const viewer = rest.slice(0, u);
+  const prefix = `${m[1]}:${viewer}_`;
+  return { kind: m[1], viewer, prefix, end: `${m[1]}:${viewer}\``, deviceOffset: prefix.length + 1 };
+}
 const activityStatement = (db, account, now) => db.prepare(
   "INSERT INTO account_activity(account, last_seen) VALUES (?, ?) " +
   "ON CONFLICT(account) DO UPDATE SET last_seen = excluded.last_seen " +
@@ -192,6 +210,7 @@ async function readMore(from) {
   else { from.chunks.push(value); from.size += value.byteLength; }
 }
 function bytesOf({ chunks, size }) {
+  if (chunks.length === 1) return chunks[0];
   const raw = new Uint8Array(size); let at = 0;
   for (const chunk of chunks) { raw.set(chunk, at); at += chunk.byteLength; }
   return raw;

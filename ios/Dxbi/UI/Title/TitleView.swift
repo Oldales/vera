@@ -78,14 +78,16 @@ struct TitleView: View {
     @State private var streamsFailed = false
     /** The episode being asked for under its season's own series */
     @State private var splitAsking: String?
-    /** Play was pressed for this video: dx.bi's pick plays as soon as it's sure */
-    @State private var waitingFor: String?
-    @State private var waitingFromStart = false
+    /** Play was pressed: dx.bi's pick plays as soon as it's sure */
+    @State private var pressed = PlayWait()
     /** The streams were read for a Play from the beginning, or not: a Play of the other kind doesn't go by them */
     @State private var choicesFromStart = false
     /** The last stream played was a Restart's: one picked in its place starts from the beginning too */
     @State private var playedFromStart = false
-    @State private var waitingResuming = false
+    /** The Play that may still be looking for its stream: called off when they leave */
+    @State private var playRequest = 0
+    /** A stream they picked didn't play: the list opens again once the player is gone */
+    @State private var reopening: PickFailed?
     @State private var downloading = false
     @State private var autoPlayed = false
     /** The episode the page was opened at was picked: once, what they pick later stays */
@@ -102,6 +104,8 @@ struct TitleView: View {
     /** About came after the page: what it fills keeps its place, also when there turns out to be nothing for it */
     @State private var aboutLate = false
     @State private var tint = Dx.raised
+    /** Pictures for the top that didn't load */
+    @State private var lostArt: Set<URL> = []
     @State private var pastTop = false
     /** The page the scores were waited for long enough on */
     @State private var ratingsWaited = ""
@@ -240,10 +244,9 @@ struct TitleView: View {
         }
         .sheet(item: $sheet) { sheetView($0) }
         .onChange(of: sheet) { old, new in
-            if old == .streams, new != .streams {
-                waitingFor = nil
-                waitingFromStart = false
-                waitingResuming = false
+            // (closed because who's watching isn't confirmed yet: Play goes on after that, see blockChanged)
+            if old == .streams, new != .streams, block != "pending" {
+                pressed.end()
                 downloading = false
             }
             if old == .pin { pinError = nil }
@@ -267,6 +270,8 @@ struct TitleView: View {
                     tall = opensTall
                     aboutLate = !aboutKnown
                 }
+                // (none of them loaded: the phone was offline, most likely)
+                if heroPicture == nil { lostArt = [] }
                 dwellMs = 0
                 if scenePhase == .active { openedAt = Date() }
                 readEpisodePrefs()
@@ -277,6 +282,9 @@ struct TitleView: View {
             .onDisappear {
                 stremio.titleLane.pages.leave(mark)
                 notSaved()
+                // (one that found its stream isn't touched: the player over the page comes by here too)
+                if playRequest > 0 { stremio.cancelPendingPlay(playRequest) }
+                playRequest = 0
                 network?.stop()
                 network = nil
                 stopDwell()
@@ -323,12 +331,12 @@ struct TitleView: View {
             }
             .onChange(of: current?.videoId) { _, resolved in promoteWaiting(resolved) }
             // dx.bi's reading of the streams, again as more addons answer
-            .task(id: "\(details?.streamsKey ?? "")-\(ref.play || waitingFor != nil)-\(waitingFromStart)-\(blocked)-\(streamsAsk)") {
+            .task(id: "\(details?.streamsKey ?? "")-\(ref.play || pressed.target != nil)-\(pressed.fromStart)-\(blocked)-\(streamsAsk)") {
                 guard !blocked, let key = details?.streamsKey, details?.videoId != nil else { return }
-                let direct = ref.play || waitingFor != nil
+                let direct = ref.play || pressed.target != nil
                 if key == lastStreamsKey && !direct { return }
-                let fromStart = waitingFromStart
-                let answer = await stremio.streams(immediate: direct, fromStart: fromStart, resuming: waitingResuming)
+                let fromStart = pressed.fromStart
+                let answer = await stremio.streams(immediate: direct, fromStart: fromStart, resuming: pressed.resuming)
                 guard !Task.isCancelled else { return }
                 streamsFailed = answer == nil
                 guard let answer else {
@@ -344,11 +352,21 @@ struct TitleView: View {
             }
             .onChange(of: stremio.titleLane.pickFailed) { _, failed in
                 guard let failed, !blocked, failed.videoId == details?.videoId else { return }
-                waitingFor = nil
-                waitingResuming = false
-                waitingFromStart = playedFromStart
                 downloading = false
                 askStreamsAgain()
+                reopening = failed
+            }
+            // (iOS won't open a sheet while the player is still going, and says nothing about it)
+            .task(id: reopening) {
+                guard reopening != nil else { return }
+                for _ in 0..<40 {
+                    if stremio.playback == nil, let front = PlayerHost.front(), !(front is PlayerHost) { break }
+                    try? await Task.sleep(for: .milliseconds(150))
+                    if Task.isCancelled { return }
+                }
+                reopening = nil
+                guard !blocked, sheet == nil else { return }
+                pressed = PlayWait(fromStart: playedFromStart)
                 sheet = .streams
             }
             // Every addon answered and none has it: some only have it under its season's own series
@@ -363,10 +381,13 @@ struct TitleView: View {
                 }
                 if splitAsking == video { splitAsking = nil }
             }
-            .task(id: blocked ? nil : waitingFor) {
-                guard waitingFor != nil, !blocked else { return }
-                try? await Task.sleep(for: .seconds(6))
-                if !Task.isCancelled, let c = current, c.justPlay, waitingMatches(c), choicesFromStart == waitingFromStart, let pick = c.picked { play(pick) }
+            .task(id: blocked ? nil : pressed.target) {
+                guard pressed.target != nil, !blocked else { return }
+                try? await Task.sleep(for: .seconds(PlayWait.lateSeconds))
+                guard !Task.isCancelled else { return }
+                // (it stays late: a first stream that comes after this plays at once)
+                pressed.late = true
+                justPlayIfSure()
             }
     }
 
@@ -456,7 +477,12 @@ struct TitleView: View {
                 if !Task.isCancelled { clips = Kept(page: page, value: answer ?? []) }
             }
             .task(id: "\(pageKey)-\(canRate)") {
-                guard canRate, mine(thumbs) == nil else { return }
+                guard canRate else { return }
+                if let known = mine(thumbs) {
+                    // (what they said before didn't come the last time: asked again as they're back)
+                    if known.saved == nil { await known.read() }
+                    return
+                }
                 let type = ref.type, title = id, name = self.title.name
                 let visit = ThumbVisit { [stremio] kind in
                     // (asked before the page has its details: the name they give is the better one later)
@@ -472,15 +498,16 @@ struct TitleView: View {
                 try? await Task.sleep(for: .milliseconds(350))
                 if !Task.isCancelled { visit.offer(finished: finished) }
             }
-            .onDisappear { mine(thumbs)?.close() }
+            .onAppear { mine(thumbs)?.back() }
+            // (the player over the page isn't leaving it: how it was is asked when the video is over)
+            .onDisappear { if stremio.playback == nil { mine(thumbs)?.leave() } }
+            .onChange(of: mine(thumbs)?.failed) { _, failed in
+                if failed == true, mine(thumbs)?.saved != nil { stremio.show("Couldn't save rating. Try again.") }
+            }
             .onChange(of: "\(pageKey)-\(rowsReady)", initial: true) {
                 if rowsReady, mine(ratedInTime) == nil { ratedInTime = Kept(page: pageKey, value: rated) }
             }
-            .task(id: heroPicture) {
-                if let c = await ArtColour.of(heroPicture), !Task.isCancelled {
-                    withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.slow))) { tint = c }
-                }
-            }
+            .task(id: heroPicture) { await readHero() }
     }
 
     // MARK: - Opening it
@@ -511,7 +538,7 @@ struct TitleView: View {
         }
         guard mayBeSeason, known == .unknown, case .season(let season) = await VeraShared.shared.split(ref.id) else { return }
         // (not under someone who went on, or who is about to watch: the next time it opens there at once)
-        if !Task.isCancelled, waitingFor == nil, sheet == nil, stremio.playback == nil { open(season) }
+        if !Task.isCancelled, pressed.target == nil, sheet == nil, stremio.playback == nil { open(season) }
     }
 
     private func open(_ split: SplitSeries) {
@@ -614,6 +641,7 @@ struct TitleView: View {
         withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.accelerate(VeraMotion.exit))) { failHidden = true }
         retrying = true
         retryFresh = false
+        lostArt = []
         asks += 1
         stremio.open(ref.type, id, videoId: details?.videoId, again: true)
     }
@@ -673,13 +701,32 @@ struct TitleView: View {
         }
     }
 
-    /** A picture without words at the top; before that's known nothing (it would change under them), then the backdrop */
+    /**
+     * A picture without words at the top; before that's known nothing (it would change under them), then the backdrop. One that
+     * didn't load makes room for the next, and after the last for the title's own
+     */
     private var heroPicture: URL? {
+        var own: [URL] = [title.backdrop, title.art].compactMap { $0 }
         if opensTall, !failed {
-            if let poster = about?.heroPosters.first { return URL(string: poster.url) }
+            let posters: [URL] = (about?.heroPosters ?? []).compactMap { URL(string: $0.url) }
+            if let poster = posters.first(where: { !lostArt.contains($0) }) { return poster }
             if !aboutKnown { return nil }
+            if !posters.isEmpty { own.reverse() }
         }
-        return title.backdrop ?? title.art
+        return own.first { !lostArt.contains($0) }
+    }
+
+    /** The page takes its picture's colour. A picture without one may not be there at all */
+    private func readHero() async {
+        guard let picture = heroPicture else { return }
+        let colour = await ArtColour.of(picture)
+        if Task.isCancelled { return }
+        if let colour {
+            withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.slow))) { tint = colour }
+            return
+        }
+        let image = await VeraImageCache.shared.load(picture, maxPixelSize: 1024)
+        if !Task.isCancelled, image == nil { lostArt.insert(picture) }
     }
 
     private var ratings: [TitleRating] {
@@ -1049,11 +1096,11 @@ struct TitleView: View {
             // (the PIN is asked for on a blocked page)
             if sheet != .pin { sheet = nil }
             forgetStreams()
-            if block != "pending" { waitingFor = nil }
+            if block != "pending" { pressed.end() }
             return
         }
         guard details != nil else { return }
-        if waitingFor != nil {
+        if pressed.target != nil {
             sheet = .streams
         } else {
             whenReady()
@@ -1113,12 +1160,12 @@ struct TitleView: View {
     // MARK: - My List
 
     private func toggleInList() {
-        let add = !title.inLibrary, opened = id
+        let add = !title.inLibrary, opened = id, who = stremio.viewer?.id
         stremio.setInLibrary(add)
         VeraHaptics.confirm()
         stremio.show(add ? "Added to your Library" : "Removed from your Library") {
             // (Stremio changes the title that's open)
-            guard stremio.details?.metaId == opened else { return stremio.show("Open it again to change that") }
+            guard stremio.details?.metaId == opened, stremio.viewer?.id == who else { return stremio.show("Open it again to change that") }
             stremio.setInLibrary(!add)
         }
     }
@@ -1188,9 +1235,11 @@ struct TitleView: View {
     private func openStreams(_ videoId: String?, download: Bool = false) {
         guard !blocked else { return }
         pick(videoId)
-        if streamsFailed { askStreamsAgain() }
+        // (read for a Restart: this list is for going on where they were)
+        if streamsFailed || choicesFromStart { askStreamsAgain() }
         downloading = download
-        waitingFor = nil
+        // (a list opened by hand isn't Restart's, also when a Play was still waiting)
+        pressed.end()
         sheet = .streams
     }
 
@@ -1198,33 +1247,33 @@ struct TitleView: View {
         guard !blocked else { return }
         let target = videoId ?? details?.videoId ?? id
         if !fromStart, let item = saved(target), item.state == .done { return stremio.play(download: item) }
-        // (read before another episode is picked: it's about the one they were on)
-        waitingResuming = !fromStart && resuming && (!episodic || target == playable?.resumeVideoId)
-        waitingFromStart = fromStart
+        // (read before another episode is picked: it's about the one they were on. With Just press Play the pick is its own)
+        let justPlays = current.map { $0.videoId == target && $0.justPlay } ?? false
+        let leftOff = !fromStart && !justPlays && resuming && (!episodic || target == playable?.resumeVideoId)
         pick(videoId)
         if streamsFailed { askStreamsAgain() }
         downloading = false
-        waitingFor = target
+        pressed = PlayWait(target: target, fromStart: fromStart, resuming: leftOff)
         sheet = .streams
         justPlayIfSure()
     }
 
     /** A film opened before its streams' own id was known: Play waits for that one now */
     private func promoteWaiting(_ resolved: String?) {
-        guard !episodic, waitingFor == id, let resolved, !resolved.isEmpty, resolved != id else { return }
-        waitingFor = resolved
+        guard !episodic, pressed.target == id, let resolved, !resolved.isEmpty, resolved != id else { return }
+        pressed.target = resolved
         justPlayIfSure()
     }
 
     private func waitingMatches(_ c: StreamChoices) -> Bool {
-        if waitingFor == c.videoId { return true }
-        return !episodic && waitingFor == id && !(c.videoId ?? "").isEmpty && (details?.videoId == nil || details?.videoId == c.videoId)
+        if pressed.target == c.videoId { return true }
+        return !episodic && pressed.target == id && !(c.videoId ?? "").isEmpty && (details?.videoId == nil || details?.videoId == c.videoId)
     }
 
-    /** Just press Play: the stream chosen last time plays at once, anything else once every addon has answered */
+    /** Just press Play: the stream chosen last time plays at once, anything else once it's sure (PlayWait.sure) */
     private func justPlayIfSure() {
-        guard !blocked, let c = current, c.justPlay, waitingMatches(c), choicesFromStart == waitingFromStart, let pick = c.picked else { return }
-        if c.sameAsLastTime || c.settled { play(pick) }
+        guard !blocked, let c = current, c.justPlay, waitingMatches(c), choicesFromStart == pressed.fromStart, let pick = c.picked else { return }
+        if pressed.sure(sameAsLastTime: c.sameAsLastTime, settled: c.settled) { play(pick) }
     }
 
     /**
@@ -1233,10 +1282,12 @@ struct TitleView: View {
      */
     private func play(_ option: StreamOption, in target: Stremio.Target = .player, picked: Bool = false) {
         guard !blocked else { return }
-        let fromStart = waitingFromStart
+        let fromStart = pressed.fromStart
         playedFromStart = fromStart && target != .download
         sheet = nil
-        waitingFor = nil
-        stremio.play(option, in: target, manual: picked && option.index != current?.pick, fromStart: fromStart)
+        pressed.end()
+        let request = stremio.play(option, in: target, manual: picked && option.index != current?.pick, fromStart: fromStart)
+        // (a download that was asked for goes on after they leave)
+        playRequest = target == .download ? 0 : request
     }
 }

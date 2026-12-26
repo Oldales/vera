@@ -1,7 +1,9 @@
 // The pictures of every Android screen (tools/android-screens.py): each page of the app is in them, they're taken again
 // whenever the app changes, and the made-up account they show stays out of the app people install.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { repoRoot } from "../repo.mjs";
@@ -48,14 +50,104 @@ test("a picture's name is used once", () => {
   assert.deepEqual(names.filter((name, i) => names.indexOf(name) !== i), []);
 });
 
-test("the pictures are taken again at every change of the app, and called old by the same list", () => {
-  const paths = workflow.match(/paths:\n((?: {6}- .*\n)+)/)[1].split("\n").filter(Boolean).map((line) => line.slice(8).replaceAll('"', "").replace(/\/\*\*$/, ""));
-  const app = JSON.parse(tool.match(/^APP = (\[.*\])$/m)[1]).map((path) => path.replace(/^:(!|\(exclude,glob\))/, "!"));
+const parsePyList = (name) => JSON.parse(tool.match(new RegExp(`^${name} = (\\[[\\s\\S]*?\\])`, "m"))[1]);
+
+function findPython3() {
+  for (const cmd of process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]) {
+    try {
+      const major = execFileSync(cmd, ["-B", "-c", "import sys; print(sys.version_info[0])"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      if (major === "3") return cmd;
+    } catch {}
+  }
+  throw new Error("Python 3 is required to run tools/android-screens.py tests");
+}
+
+test("the pictures are taken again at every change of the phone app, and called old by the same list", () => {
+  const rawPaths = workflow.match(/paths:\n((?: {6}- .*\n)+)/)[1].split("\n").filter(Boolean).map((line) => line.slice(8).replaceAll('"', ""));
+  const paths = rawPaths.map((path) => path.replace(/\/\*\*$/, ""));
+  const app = parsePyList("APP").map((path) => path.replace(/^:(!|\(exclude,glob\))/, "!"));
+  const labData = parsePyList("LAB_DATA");
   // (a change of how they're taken takes them again, but doesn't make them old)
-  const how = JSON.parse(tool.match(/^HOW = (\[.*\])$/m)[1]);
+  const how = parsePyList("HOW");
   assert.ok(how.every((path) => paths.includes(path)));
-  assert.deepEqual(paths.filter((path) => !how.includes(path)).sort(), app.sort());
+  assert.deepEqual(paths.filter((path) => !how.includes(path)).sort(), [...app, ...labData].sort());
+  // Every entry in APP and LAB_DATA must exist, and directories use `/**` in the workflow while files don't
+  for (const entry of [...app, ...labData]) {
+    const neg = entry.startsWith("!");
+    const rel = neg ? entry.slice(1) : entry;
+    const full = join(repoRoot, rel);
+    assert.ok(existsSync(full), `missing path in APP/LAB_DATA: ${rel}`);
+    const expected = (neg ? "!" : "") + (statSync(full).isDirectory() ? `${rel}/**` : rel);
+    assert.ok(rawPaths.includes(expected), `workflow path mismatch for ${entry} (expected ${expected})`);
+  }
+  // LAB_DATA must match Gradle's `write*Data` task inputs so Settings/Moods never drift
+  const gradle = read("tv/app/build.gradle.kts");
+  const dataBlock = gradle.match(/write\$\{capName\}Data[\s\S]*?sourceInputs\.from\(([\s\S]*?)\n\s+\)/);
+  assert.ok(dataBlock, "could not find write${capName}Data task in tv/app/build.gradle.kts");
+  const gradleScript = gradle.match(/write\$\{capName\}Data[\s\S]*?scriptFile\.set\(repoDir\.file\("([^"]+)"\)\)/)[1];
+  const gradleInputs = [gradleScript, ...[...dataBlock[1].matchAll(/repoDir\.(?:file|dir)\("([^"]+)"\)/g)].map((m) => m[1])];
+  assert.deepEqual([...labData].sort(), gradleInputs.sort());
+  // Non-phone-lab areas must stay out of APP so sync, TV, iOS-engine, and unit-test PRs skip screenshots
+  assert.ok(app.includes("!tv/app/src/main/assets"), "synced WebView assets must be excluded");
+  for (const nonPhone of ["tv", "vera", "tv/engine-ios", "tv/app/src/tv", "tv/app/src/test", "tv/app/src/testMobile", "tv/app/src/testTv", "vera/sync", "vera/picker", "vera/party", "vera/tv2", "vera/desktop"]) {
+    assert.ok(!app.includes(nonPhone), `non-phone path should not be in APP: ${nonPhone}`);
+  }
   assert.match(workflow, /branches: \[main\]/);
+});
+
+test("touched() skips non-UI and no-op plugin changes, and triggers on Settings or Moods changes", () => {
+  const py = findPython3();
+  const labData = parsePyList("LAB_DATA");
+  const tmp = mkdtempSync(join(tmpdir(), "vera-android-screens-"));
+  try {
+    const git = (...args) => execFileSync("git", ["-c", "core.autocrlf=false", ...args], { cwd: tmp, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const archive = execFileSync("git", ["archive", "HEAD", "--", ...labData], { cwd: repoRoot, maxBuffer: 32 * 1024 * 1024 });
+    execFileSync(py, ["-B", "-c", "import io, sys, tarfile; tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read())).extractall(sys.argv[1], filter='data')", tmp], { input: archive });
+    // Copy the working-tree tools/android-screens.py so uncommitted edits are tested directly
+    writeFileSync(join(tmp, "tools/android-screens.py"), readFileSync(join(repoRoot, "tools/android-screens.py")));
+    git("init", "-q");
+    git("config", "user.email", "test@example.com");
+    git("config", "user.name", "Test");
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    const base = git("rev-parse", "HEAD");
+    const touched = (since) => execFileSync(py, ["-B", join(tmp, "tools/android-screens.py"), "--touched", since], { cwd: tmp, encoding: "utf8" }).trim();
+
+    // 1. Touching dxbi.plugin.js outside SCHEMA, vera/reco/catalog.js comment, synced assets, TV, iOS engine, and sync skips
+    writeFileSync(join(tmp, "dxbi.plugin.js"), readFileSync(join(tmp, "dxbi.plugin.js"), "utf8") + "\n// non-schema sync edit\n");
+    writeFileSync(join(tmp, "vera/reco/catalog.js"), readFileSync(join(tmp, "vera/reco/catalog.js"), "utf8") + "\n// static catalog edit\n");
+    for (const rel of ["tv/app/src/main/assets/dxbi-tv.js", "tv/app/src/tv/TvOnly.kt", "tv/engine-ios/Engine.kt", "tv/app/src/test/UnitTest.kt", "vera/sync/pace.js"]) {
+      mkdirSync(join(tmp, rel, ".."), { recursive: true });
+      writeFileSync(join(tmp, rel), "// non-phone-UI change\n");
+    }
+    git("add", "-A");
+    git("commit", "-q", "-m", "non-ui");
+    assert.equal(touched(base), "no", "non-UI and non-SCHEMA edits must not retake screenshots");
+    const nonUi = git("rev-parse", "HEAD");
+
+    // 2. Editing a Settings description inside SCHEMA changes plugin.json -> must retake
+    const pluginPath = join(tmp, "dxbi.plugin.js");
+    const plugin = readFileSync(pluginPath, "utf8");
+    const marker = plugin.indexOf("const DEFAULTS = {");
+    const labelAt = plugin.indexOf("label: \"", marker);
+    assert.ok(labelAt > marker, "expected a setting label inside SCHEMA");
+    writeFileSync(pluginPath, plugin.slice(0, labelAt + 8) + "Changed " + plugin.slice(labelAt + 8));
+    git("add", "dxbi.plugin.js");
+    git("commit", "-q", "-m", "settings-change");
+    assert.equal(touched(nonUi), "yes", "Settings SCHEMA edit must retake screenshots");
+    const afterSettings = git("rev-parse", "HEAD");
+
+    // 3. Editing a built-in Mood title in vera/reco/moods/catalog.js changes plugin.json -> must retake
+    const moodPath = join(tmp, "vera/reco/moods/catalog.js");
+    const moodSrc = readFileSync(moodPath, "utf8");
+    assert.ok(moodSrc.includes("Feel-good"), "expected built-in Feel-good mood");
+    writeFileSync(moodPath, moodSrc.replace("Feel-good", "Feel-great"));
+    git("add", "vera/reco/moods/catalog.js");
+    git("commit", "-q", "-m", "mood-change");
+    assert.equal(touched(afterSettings), "yes", "built-in Mood edit must retake screenshots");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("of the iPhone's made-up accounts, just the ones Android shows take the pictures again", () => {
@@ -78,7 +170,7 @@ test("of the iPhone's made-up accounts, just the ones Android shows take the pic
   }
   const theirs = [...used].filter((file) => file !== "plugin.json" && !existsSync(join(repoRoot, lab, file)));
   assert.ok(theirs.includes("home.json"));
-  const listed = JSON.parse(tool.match(/^APP = (\[.*\])$/m)[1]).filter((path) => path.startsWith(shared));
+  const listed = parsePyList("APP").filter((path) => path.startsWith(shared));
   assert.deepEqual(listed.sort(), theirs.map((file) => `${shared}/${file}`).sort());
 });
 

@@ -190,7 +190,7 @@ struct TitleEpisodesList: View {
                     .padding(.vertical, VeraSpace.xl)
             }
             LazyVStack(spacing: 0) {
-                ForEach(shown) { episodeRow($0) }
+                ForEach(TitleWords.lines(shown)) { episodeRow($0.value) }
             }
         }
     }
