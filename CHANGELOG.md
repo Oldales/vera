@@ -6,6 +6,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **A refused download leaves nothing behind (Windows):** When the app turned down a download of the streaming server
+  or FFmpeg (a wrong address, or an error from the site), its empty file could still appear a moment later, after the
+  clean-up. It now waits until the file is closed (`app/src/utils/StreamingServer.ts`).
 - **Leaner sync cron and bounded per-device keys (all platforms & sync Worker):** Stopped the sync Worker's hourly cron
   from scanning the entire `entries` table every hour (backfilling `account_activity` once in `0008_cron_and_prune.sql`
   and guarding the fallback on empty `account_activity`), gated multi-day retention (logs, share links/envelopes/codes,
