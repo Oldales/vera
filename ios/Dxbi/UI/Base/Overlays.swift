@@ -4,16 +4,48 @@ import UIKit
 // What comes over a screen: sheets, hold menus, the message at the foot, and what stands in for a page with nothing on it.
 
 /**
+ * iPad sheet sizing: standard form width (~540 pt), with height taken from the measured content up to a page sheet's
+ * height (so short sheets hug their content and tall ones like a full Watch party use the screen's room before scrolling).
+ * Before content measures, returns .form so a sheet never collapses to its navigation bar.
+ */
+private struct VeraSheetSizing: PresentationSizing, Equatable {
+    var height: CGFloat?
+
+    func proposedSize(for root: PresentationSizingRoot, context: PresentationSizingContext) -> ProposedViewSize {
+        let form = FormPresentationSizing.form.proposedSize(for: root, context: context)
+        guard let height, height > 0 else { return form }
+        let page = PagePresentationSizing.page.proposedSize(for: root, context: context)
+        let cap = page.height ?? form.height
+        let fitted = cap.map { min(height, $0) } ?? height
+        return ProposedViewSize(width: form.width ?? 540, height: fitted)
+    }
+}
+
+/**
  * A sheet: its title and a short line under it in the bar, on Vera's surface, with Apple's handle. It closes with a swipe,
  * and with Done unless it has its own way out ([done] false).
  */
 struct VeraSheet<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var title: String
     var meta: String?
     var detents: Set<PresentationDetent> = [.medium, .large]
     var done = true
+    /** Content's measured height when the caller scrolls its own ScrollView; VeraList reports its own automatically */
+    var contentHeight: CGFloat?
     @ViewBuilder var content: Content
+
+    @State private var measured: CGFloat = 0
+
+    // (a form sheet on iPad has compact horizontalSizeClass inside its environment, so check the idiom)
+    private var pad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    /** Measured height on iPad (bar + content), with room for a toast and capped past any screen so long lists don't jitter */
+    private var fitHeight: CGFloat? {
+        let raw = contentHeight ?? measured
+        guard raw > 0 else { return nil }
+        return max(min(ceil(raw), 1600) + VeraSize.bar + VeraSpace.xl, 340)
+    }
 
     var body: some View {
         NavigationStack {
@@ -35,10 +67,17 @@ struct VeraSheet<Content: View>: View {
         }
         // (the screen's own message is behind the sheet)
         .toasts()
-        .presentationDetents(detents)
+        .presentationSizing(VeraSheetSizing(height: pad ? fitHeight : nil))
+        .presentationDetents(pad ? (fitHeight.map { [.height($0)] } ?? [.large]) : detents)
         .presentationDragIndicator(.visible)
         .presentationBackground(Dx.surface)
+        .animation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui)), value: pad ? fitHeight : nil)
         .environment(\.inSheet, true)
+        .environment(\.veraSheetMeasure, { height in
+            guard height > 0 else { return }
+            let rounded = ceil(height)
+            if abs(rounded - measured) >= 2 { measured = rounded }
+        })
     }
 }
 
