@@ -1,6 +1,6 @@
 {
   "from": "whats-new.json",
   "dx": {
-    "vera.noticeWait": 12
+    "vera.noticeWait": 15
   }
 }

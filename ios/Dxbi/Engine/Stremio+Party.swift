@@ -73,7 +73,7 @@ final class PartyLane: LaneState {
     }
 
     /** What the party watches now: once that is open here, or something else, the title asked for is done with */
-    func watches(_ now: JSON) {
+    private func watches(_ now: JSON) {
         guard let title = opening ?? notOpened else { return }
         if let media = now.object("media"), !media.bool("here"), media.string("title") == title { return }
         opened()
@@ -166,10 +166,8 @@ extension Stremio {
         await dx("phone.party.rejoin")
         while partyLane.isOpening(asked), playback == nil, Date() < end { try? await Task.sleep(for: .seconds(0.5)) }
         guard partyLane.isOpening(asked) else { return }
-        if playback != nil { return partyLane.opened() }
-        // (with the sheet closed nobody asked what they watch by now)
-        if let now = await party(), partyLane.isOpening(asked) { partyLane.watches(now) }
-        partyLane.gaveUp(asked)
+        // (with the sheet closed nobody heard what they watch by now: the next one hears it at once, and clears this)
+        if playback != nil { partyLane.opened() } else { partyLane.gaveUp(asked) }
     }
     func sayInParty(_ text: String) async { await dx("phone.party.say", text) }
 

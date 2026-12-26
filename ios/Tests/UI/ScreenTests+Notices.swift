@@ -164,7 +164,7 @@ extension ScreenTests {
         waitFor("Continue Watching")
         app.buttons["Watch party"].firstMatch.tap()
         waitFor("Watch party didn't load")
-        XCTAssertFalse(app.buttons["Got it"].waitForExistence(timeout: 14))
+        XCTAssertFalse(app.buttons["Got it"].waitForExistence(timeout: 17))
         XCTAssertTrue(element("Watch party didn't load").exists)
         app.buttons["Done"].firstMatch.tap()
         waitFor("What's new in Vera 2.39.0")
