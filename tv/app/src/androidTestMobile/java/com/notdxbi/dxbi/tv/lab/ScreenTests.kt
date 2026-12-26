@@ -2,12 +2,14 @@ package com.notdxbi.dxbi.tv.lab
 
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Color
 import android.os.SystemClock
 import com.notdxbi.dxbi.tv.PlayerActivity
 import com.notdxbi.dxbi.tv.Updates
 import com.notdxbi.dxbi.tv.castlab.CastLabActivity
 import com.notdxbi.dxbi.tv.castlab.LabFrames
 import com.notdxbi.dxbi.tv.phone.ui.settings.SECTIONS
+import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcome
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
 import com.notdxbi.dxbi.tv.playback.VeraGestures
 import org.json.JSONObject
@@ -464,7 +466,9 @@ class ScreenTests : ScreenCase() {
     fun nothingYet() {
         open("android-empty")
         waitFor("Welcome")
-        // (at once: Home gives up after 15 s, and a slow phone may already be there)
+        // (once Home knows there's nothing for its big card: the page is dark where that was, with a row of cards under it.
+        // No longer than it takes: Home gives up after 15 s)
+        until(12_000) { VeraWelcome.progress.floatValue >= 1f && Color.red(colour(0.5f, 0.428f)) < 16 && Color.red(colour(0.5f, 0.5f)) > 16 }
         keep("home-loading")
         if (shows("Couldn't reach your addons", 0)) throw AssertionError("too slow for a picture of Home while it loads")
         waitFor("Couldn't reach your addons")
@@ -530,6 +534,7 @@ class ScreenTests : ScreenCase() {
         gone("Gestures in the player")
         press("Subtitles on") { shows("Subtitles off", 0) }
         SystemClock.sleep(6_000)
+        waitForVideo()
         keep("player-watching")
         moment("player")
         // (by how the screen is, not by its button: the buttons hide themselves after 5 s)
@@ -543,6 +548,7 @@ class ScreenTests : ScreenCase() {
     @Test
     fun playerSheets() {
         play(startMs = 600_000)
+        waitForVideo()
         press("Settings") { shows("Stream info", 0) }
         shot("player-settings")
         for (page in listOf("Subtitles", "Audio", "Speed", "Quality", "Picture", "Stream info")) {
@@ -558,6 +564,7 @@ class ScreenTests : ScreenCase() {
     fun playerIntro() {
         play(startMs = 65_000)
         waitFor("Skip intro")
+        waitForVideo()
         shot("player-skip")
     }
 
@@ -565,6 +572,7 @@ class ScreenTests : ScreenCase() {
     fun playerNext() {
         play(startMs = 1_372_000)
         waitFor("Watch credits")
+        waitForVideo()
         shot("player-next")
     }
 
@@ -626,6 +634,13 @@ class ScreenTests : ScreenCase() {
         instrumentation.runOnMainSync { PlayerActivity.start(app, stream.toString()) }
     }
 
+    /** The drawn video is blue here, upright and sideways: on a slow phone its words are there before its picture */
+    private fun waitForVideo() {
+        if (until { colour(0.85f, 0.4f).let { Color.blue(it) - Color.red(it) > 20 } }) return
+        keep("failed-${test.methodName}")
+        throw AssertionError("the video never had a picture")
+    }
+
     /** The player's buttons, which go away by themselves: a tap on the picture has them back */
     private fun controls() {
         repeat(10) {
@@ -663,6 +678,7 @@ class ScreenTests : ScreenCase() {
     /** With the player's buttons, once they've come in: they're gone again before [shot] is sure nothing moves */
     private fun moment(name: String) {
         SystemClock.sleep(2_000)
+        waitForVideo()
         controls()
         SystemClock.sleep(500)
         keep(name)

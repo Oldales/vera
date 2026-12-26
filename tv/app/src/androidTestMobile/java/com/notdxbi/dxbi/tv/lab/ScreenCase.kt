@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Point
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
@@ -288,6 +289,12 @@ abstract class ScreenCase {
         val files = shotDir.listFiles { f -> f.extension == "png" } ?: return
         if (files.isEmpty()) return
         runShell("cp ${shotDir.path}/*.png $FOLDER/", "rm -f ${shotDir.path}/*.png")
+    }
+
+    /** The colour on the screen now, [x] and [y] from 0 to 1: for what has no words to wait for */
+    protected fun colour(x: Float, y: Float): Int {
+        val shown = capture() ?: return Color.BLACK
+        return shown.getPixel((shown.width * x).toInt(), (shown.height * y).toInt()).also { shown.recycle() }
     }
 
     /** The screen as it is this moment */
