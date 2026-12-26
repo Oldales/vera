@@ -1377,7 +1377,7 @@ final class SearchLane: LaneState {
             let whoTag = viewerTag
             Task { await stremio.refreshLayout(gen: gen, whoTag: whoTag) }
         }
-        stremio.refreshMoodRows()
+        Task { await stremio.refreshMoodRows() }
     }
 
     func toggleFavoriteMood(_ mood: SearchMood, stremio: Stremio) async -> Bool {
