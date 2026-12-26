@@ -5,24 +5,26 @@ import SwiftUI
  * Shown underneath `VeraLaunchIntroOverlay` (and after it finishes if startup is still resolving).
  */
 struct LaunchCover: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /** `WhoIsWatchingView` is over this one: no Lumi, so no frames. (Under the launch it leaves by itself, for `LumiCoversScreen`.) */
+    var covered: Bool = false
 
     var body: some View {
         VStack(spacing: VeraSpace.xl) {
-            LumiMark(
-                size: 96,
-                mood: .loading,
-                interactive: false,
-                still: reduceMotion,
-                depth: .curtain,
-                managed: false
-            )
+            if !covered {
+                LumiCompanion(
+                    mood: .loading,
+                    size: 96,
+                    interactive: false,
+                    depth: .page
+                )
+            } else {
+                Color.clear.frame(width: 96, height: 96)
+            }
             Wordmark(size: 56)
             ProgressView().tint(Dx.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .screenBackground()
-        .background(LumiCoversScreen())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Starting")
     }

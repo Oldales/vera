@@ -243,6 +243,39 @@ final class LumiLaunchTests: XCTestCase {
             XCTAssertFalse(decision.showTabs)
             XCTAssertTrue(decision.presentWhoPicker)
         }
+
+        // VeraLaunchIntro notification & PiP triggers flip observable flags and skip immediately.
+        let notifIntro = VeraLaunchIntro()
+        XCTAssertTrue(notifIntro.claim())
+        notifIntro.markOpenedFromNotification()
+        XCTAssertTrue(notifIntro.openedFromNotification)
+        XCTAssertFalse(notifIntro.active)
+
+        let pipIntro = VeraLaunchIntro()
+        XCTAssertTrue(pipIntro.claim())
+        pipIntro.setInPictureInPicture(true)
+        XCTAssertTrue(pipIntro.inPictureInPicture)
+        XCTAssertFalse(pipIntro.active)
+        pipIntro.setInPictureInPicture(false)
+        XCTAssertFalse(pipIntro.inPictureInPicture)
+    }
+
+    func testWhatAnAnswerToWhoIsWatchingDoes() {
+        func closes(_ answered: Bool, show: Bool = false, mustChoose: Bool = false, open: Bool = false, same: Bool = true) -> Bool? {
+            StartupWhoGate.closes(answered: answered, show: show, mustChoose: mustChoose, alreadyOpen: open, sameViewer: same)
+        }
+        // Not open yet: without an answer it stays closed, and only "nobody has to choose" opens it (a late one too).
+        XCTAssertEqual(closes(false), true)
+        XCTAssertEqual(closes(true, show: true), true)
+        XCTAssertEqual(closes(true, mustChoose: true), true)
+        XCTAssertEqual(closes(true), false)
+        // Open offline after 15 s: the asking that ends without an answer a minute later leaves it open.
+        XCTAssertNil(closes(false, open: true))
+        XCTAssertNil(closes(true, open: true))
+        XCTAssertNil(closes(true, show: true, open: true))
+        // But a viewer that turns out to be locked closes it, unless someone else was opened meanwhile.
+        XCTAssertEqual(closes(true, mustChoose: true, open: true), true)
+        XCTAssertNil(closes(true, mustChoose: true, open: true, same: false))
     }
 
     // MARK: - Visual keyframe strip (side-by-side against Android launch-frames.png)

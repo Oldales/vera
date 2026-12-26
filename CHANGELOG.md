@@ -6,6 +6,50 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Android-parity player controls, gestures, sheets, and skip overlays (iPhone and iPad):** Rebuilt the in-player
+  controls and overlays to match Android (`PhoneControls.kt` / `PlayerGestures.kt`): segmented seek bar split at intro /
+  recap / credits cuts with haptic segment crossings, top bar with Back, formatted `S1 · E3` episode subtitle, Settings,
+  Lock, and active Sleep timer / Watch party badges, bottom bar with segment label, end-time clock, Next pill, one-tap
+  CC toggle with accent underline, and Upright/Sideways orientation toggle (kept, with the player's screen, when
+  another stream or episode takes over), unified dark bottom Settings sheet
+  (`Subtitles` with `Best match`, S/M/L/XL size, ±0.25 s timing stepper + Reset, and `All subtitles` grouped by
+  language; `Audio` with channel/codec labels and `Dialogue boost`; `Speed` locked to
+  Normal in Watch Party; `Quality`; `Picture` fit & zoom; `Episodes`; `Sleep timer` with minute countdowns and End of
+  episode; `Watch party`; `Stream info`; and `Play in another app` for non-kids profiles), Skip intro/recap/outro
+  capsule, Up Next countdown card with `Play next` and `Watch credits`, both by Android's rules (when the card comes, how
+  long it counts, the *When credit times aren't known* and *Skip credits button* settings, credits skipped on their own only after the
+  episode, a next episode that's known late), a watch party followed as it changes (a guest's player waits at the end for
+  the host), the same sound and subtitles after a reconnect, a title's subtitles remembered as on Android, first-time Gestures guide, Android's six gesture
+  switches and *Show the gestures guide* in Settings → Player (`ios/Dxbi/Player/GestureSettings.swift`), and per-profile
+  player preferences (`ios/Dxbi/Player/PlayerControlsModel.swift`, `ios/Dxbi/Player/PlayerSheets.swift`,
+  `ios/Dxbi/Player/PlayerScreen.swift`, `ios/Dxbi/Player/PlayerHost.swift`, `ios/Dxbi/Player/Playback.swift`,
+  `ios/Dxbi/Player/MPV.swift`, `vera/proofs/PlayerControlsSpec.lean`, `ios/Tests/Unit/PlayerControlsTests.swift`,
+  `ios/Tests/UI/ScreenTests+Player.swift`). The iPhone has no `Night mode` (it needs a compressor, and the FFmpeg in
+  MPVKit is built without one; `Dialogue boost` is therefore the tone part only) and no `Remove black bars` picture mode
+  (`AVSampleBufferDisplayLayer` does not expose decoded frame pixels to measure letterbox bars, matching Android's
+  `zoom.canMeasure` gate). *Show the time in the player*, *When credit times aren't known* and *Skip credits button* are
+  in the iPhone's Settings now, with Android's words and defaults, and signing out forgets what each viewer picked in the
+  player.
+- **Automatic stream replacement, reconnect, and `veraAdultVerdict` checks (iPhone and iPad):** The built-in player now
+  classifies mpv startup, HTTP, container/manifest, and decoder failures into Android's `VERA_TRY_NEXT` /
+  `VERA_OFFER_ELSEWHERE` codes (keeping video-output init and software-decode fallbacks separate from codec penalties),
+  forwards `veraFailed`, `veraRendered`, `creditsAt`, `veraSwitch`, `nextToken`, `veraManual`, `startMs`, `veraFromZero`, and carry-over fields on `pendingClose`,
+  holds a seamless transition cover (`Trying another stream…`, `Switching to …`, `Starting …` with Cancel) across
+  replacements, enforces a 15 s online startup/reopen deadline gated on current-load frame delivery, treats premature
+  connection-drop EOFs (using current-load render/timing and terminal logs) as recoverable instead of completed episodes,
+  reopens once mid-playback preserving backward and offline-waited seeks across repeated drops until render confirms,
+  waits up to 120 s offline without burning spares (preserving active waits across prior reopens and in-flight segment
+  errors), offers an external player after spares run out on unplayable formats, exposes `cancelPendingPlay(_:)` (with
+  `@discardableResult play(...) -> Int`) so leaving a title page calls off an in-flight Play silently without touching
+  active playback or transition covers, forwards `manual` on `play` RPCs and shows `PlayAnswer.launch` refusal messages
+  when `play` is refused while still current, passes `durationMs` to `Downloads.shared.leftAt` so leaving a download
+  during its credits counts as watched, and routes `play(_ option:)` (with
+  unconditional launch-boundary `veraLinkVerdict` validation) and `play(link:)` through `PlayAnswer` so denials stay
+  distinct from failed checks and 18+ off never falls back (`Page.swift` `veraNextEnd` / `veraNextRefused` /
+  `veraOfferOtherApp` callbacks and `TitleView` / `Stremio+Title` `manual` + `watched` viewer pass-through complete in
+  lane 2 / integrator follow-up; `ios/Dxbi/Player/StreamRetry.swift`, `ios/Dxbi/Player/PlayAnswer.swift`, `ios/Dxbi/Player/MPV.swift`,
+  `ios/Dxbi/Player/Playback.swift`, `ios/Dxbi/Player/PlayerHost.swift`, `ios/Dxbi/Engine/Stremio+Play.swift`,
+  `vera/proofs/StreamRetrySpec.lean`, `ios/Tests/Unit/StreamRetryTests.swift`, `ios/Tests/UI/ScreenTests+Player.swift`).
 - **Downloads (iPhone and iPad):** Upgraded Downloads to match Android: pause and resume (with in-memory resume data,
   never persisted to disk), whole-season downloads, waiting/Wi-Fi-only/failed states with retry, quality and auto-delete
   watched settings, iPhone storage breakdown sheet (*By title*, *Delete watched*, *Delete all downloads*), and
@@ -108,6 +152,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   bundle (`ios/Dxbi/Resources/cacert.pem`). Self-signed or incomplete-chain HTTPS servers will no longer play; plain
   `http://` LAN servers (including a local Stremio streaming server on port 11470) are unaffected
   (`ios/Packages/MPVKit/Package.swift`, `ios/Dxbi/Player/MPV.swift`, `ios/Tests/Unit/MPVTests.swift`).
+- **mpv and VLC keep the place of whoever opened them (Windows):** When someone switched profile while a video was open in
+  another player, its place and watched mark went to the next profile. Vera stops keeping it at a switch now. 18+ and Kids
+  are also checked once more right before the other player opens (`app/src/preload/ui/externalPlayerTracker.ts`,
+  `ExternalPlayerSpec.lean`).
 - **Filtered streams stay hidden (Windows, TV web):** Picking a filter in the grouped stream list now hides rows that don't
   match instead of letting clean-row styling keep them visible (`dxbi.theme.css`, upstream `dx.bi` `#135`).
 - **Android player & image loader updates (Android phone and tablet, TV):** Updated Media3 to `1.9.5` (fixing audio

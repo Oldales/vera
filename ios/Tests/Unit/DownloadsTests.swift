@@ -409,4 +409,228 @@ final class DownloadsTests: XCTestCase {
         XCTAssertNil(lane.downloadOnChoose)
         XCTAssertNil(lane.downloadAsk)
     }
+
+    // MARK: - Review fixes: leftAt 90%, preparing abort, 4xx/5xx & cleanup, Kids silence, wifiOnly resumeData, fetching
+
+    @MainActor
+    func testLeftAtMarksWatchedAndResetsPositionAt90PercentAndAutoDeletes() {
+        let downloads = Downloads.shared
+        let prevSettings = downloads.settings
+        defer { downloads.applySettings(prevSettings) }
+
+        downloads.setAccount("acct-left-at")
+        downloads.applySettings(DownloadSettings(quality: "1080", autoDelete: "off", wifiOnly: false))
+
+        let id = "dl-left-\(UUID().uuidString)"
+        let item = Downloads.Item(
+            id: id,
+            payload: ["title": "Harbour Lights", "metaType": "movie", "veraTitle": "tt99999901", "videoId": "tt99999901"],
+            state: .done,
+            written: 1_000_000,
+            expected: 1_000_000,
+            file: "video.mkv",
+            account: "acct-left-at"
+        )
+        downloads.seedForTesting(item)
+        defer { downloads.clearForTesting(id) }
+
+        // Mid-film (50%): saves position, stays unwatched
+        downloads.leftAt(id, ms: 300_000, durationMs: 600_000, ended: false)
+        XCTAssertEqual(UserDefaults.standard.double(forKey: "download.at.\(id)"), 300_000, accuracy: 0.1)
+        XCTAssertEqual(downloads.items.first(where: { $0.id == id })?.watched, false)
+
+        // Short clip <= 60s at 95%: does NOT mark watched
+        downloads.leftAt(id, ms: 57_000, durationMs: 60_000, ended: false)
+        XCTAssertEqual(UserDefaults.standard.double(forKey: "download.at.\(id)"), 57_000, accuracy: 0.1)
+        XCTAssertEqual(downloads.items.first(where: { $0.id == id })?.watched, false)
+
+        // Past 90% on a video > 60s (credits, ended=false): resets resume position to 0 and marks watched
+        downloads.leftAt(id, ms: 545_000, durationMs: 600_000, ended: false)
+        XCTAssertEqual(UserDefaults.standard.double(forKey: "download.at.\(id)"), 0, accuracy: 0.1)
+        XCTAssertEqual(downloads.items.first(where: { $0.id == id })?.watched, true)
+
+        // With autoDelete == "finished", reaching 90% deletes the download
+        let id2 = "dl-left-auto-\(UUID().uuidString)"
+        let item2 = Downloads.Item(
+            id: id2,
+            payload: ["title": "Paper Tigers", "metaType": "movie", "veraTitle": "tt99999903", "videoId": "tt99999903"],
+            state: .done,
+            written: 1_000_000,
+            expected: 1_000_000,
+            file: "video.mkv",
+            account: "acct-left-at"
+        )
+        downloads.seedForTesting(item2)
+        defer { downloads.clearForTesting(id2) }
+        downloads.applySettings(DownloadSettings(quality: "1080", autoDelete: "finished", wifiOnly: false))
+
+        downloads.leftAt(id2, ms: 550_000, durationMs: 600_000, ended: false)
+        XCTAssertNil(downloads.items.first(where: { $0.id == id2 }), "Finishing past 90% must trigger finished auto-delete")
+    }
+
+    @MainActor
+    func testViewerSwitchWhilePreparingTransitionsDownloadingToPausedAndFreesSlot() {
+        let downloads = Downloads.shared
+        downloads.setAccount("acct-prep")
+        let id = "dl-prep-\(UUID().uuidString)"
+        let item = Downloads.Item(
+            id: id,
+            payload: ["title": "The Long Orbit", "metaType": "movie", "veraTitle": "tt99999902", "videoId": "tt99999902"],
+            state: .downloading,
+            written: 0,
+            expected: 1_000_000,
+            file: nil,
+            account: "acct-prep"
+        )
+        let pending = Task { try? await Task.sleep(for: .seconds(60)) }
+        downloads.seedForTesting(item, preparingTask: pending, queuedPayload: ["url": "https://cdn.example/v.mkv"])
+        defer { downloads.clearForTesting(id) }
+
+        XCTAssertTrue(downloads.isPreparingForTesting(id))
+        downloads.onViewerChanged(kids: true)
+
+        XCTAssertFalse(downloads.isPreparingForTesting(id), "Preparing task must be cancelled and cleared")
+        XCTAssertTrue(pending.isCancelled)
+        XCTAssertEqual(downloads.items.first(where: { $0.id == id })?.state, .paused, "Interrupted preparing download must not stay stuck in .downloading")
+        XCTAssertFalse(downloads.hasQueuedPayloadForTesting(id), "Kids switch clears queued payloads")
+    }
+
+    func testCommitDownloadedFileRejectsHttpErrorsAndDowngradesWithoutLeavingFiles() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("vera-dl-commit-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? fm.removeItem(at: dir) }
+
+        func makeTemp(_ text: String) throws -> URL {
+            let url = fm.temporaryDirectory.appendingPathComponent("vera-dl-tmp-\(UUID().uuidString)")
+            try Data(text.utf8).write(to: url)
+            addTeardownBlock { try? fm.removeItem(at: url) }
+            return url
+        }
+
+        // HTTP 403 error page must NOT be moved to video.mkv
+        let err403 = try makeTemp("<html>403 Forbidden</html>")
+        XCTAssertFalse(Downloads.commitDownloadedFile(from: err403, to: dir, name: "video.mkv", safe: true, statusCode: 403))
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("video.mkv").path))
+
+        // HTTP 500 error page must NOT be moved
+        let err500 = try makeTemp("<html>500 Error</html>")
+        XCTAssertFalse(Downloads.commitDownloadedFile(from: err500, to: dir, name: "video.mkv", safe: true, statusCode: 500))
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("video.mkv").path))
+
+        // HTTPS -> HTTP downgrade must NOT be moved
+        let downgraded = try makeTemp("tampered")
+        XCTAssertFalse(Downloads.commitDownloadedFile(from: downgraded, to: dir, name: "video.mkv", safe: false, statusCode: 200))
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("video.mkv").path))
+
+        // HTTP 200 safe response moves cleanly
+        let okFile = try makeTemp("video-bytes")
+        XCTAssertTrue(Downloads.commitDownloadedFile(from: okFile, to: dir, name: "video.mkv", safe: true, statusCode: 200))
+        XCTAssertTrue(fm.fileExists(atPath: dir.appendingPathComponent("video.mkv").path))
+
+        // removeMediaFiles cleans video.* and sub* while keeping item.json intact
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("item.json"))
+        try Data("WEBVTT".utf8).write(to: dir.appendingPathComponent("sub0.vtt"))
+        try Data("1\n00:00".utf8).write(to: dir.appendingPathComponent("sub1.srt"))
+        Downloads.removeMediaFiles(in: dir)
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("video.mkv").path))
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("sub0.vtt").path))
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("sub1.srt").path))
+        XCTAssertTrue(fm.fileExists(atPath: dir.appendingPathComponent("item.json").path))
+    }
+
+    @MainActor
+    func testResumeRetryDeleteWifiToggleAndKidsAnnouncementRules() {
+        let downloads = Downloads.shared
+        let prevSettings = downloads.settings
+        let prevOnline = downloads.isOnline
+        let prevExpensive = downloads.isExpensive
+        defer {
+            downloads.applySettings(prevSettings)
+            downloads.isOnline = prevOnline
+            downloads.isExpensive = prevExpensive
+        }
+
+        // Kids profiles never receive download completion/failure toasts naming titles
+        XCTAssertFalse(Downloads.mayAnnounce(kidsNow: true))
+        XCTAssertTrue(Downloads.mayAnnounce(kidsNow: false))
+
+        // Toggling wifiOnly discards stale in-memory resumeData
+        downloads.setAccount("acct-wifi-toggle")
+        downloads.applySettings(DownloadSettings(quality: "1080", autoDelete: "off", wifiOnly: false))
+        let id = "dl-wifi-\(UUID().uuidString)"
+        let paused = Downloads.Item(
+            id: id,
+            payload: ["title": "Paper Tigers", "metaType": "movie", "veraTitle": "tt99999903", "videoId": "tt99999903"],
+            state: .paused,
+            written: 400_000,
+            expected: 1_000_000,
+            file: nil,
+            account: "acct-wifi-toggle"
+        )
+        downloads.seedForTesting(paused, resumeBlob: Data([0x01, 0x02]))
+        defer { downloads.clearForTesting(id) }
+
+        XCTAssertTrue(downloads.hasResumeDataForTesting(id))
+        downloads.applySettings(DownloadSettings(quality: "1080", autoDelete: "off", wifiOnly: true))
+        XCTAssertFalse(downloads.hasResumeDataForTesting(id), "Changing wifiOnly must discard stale resumeData")
+
+        // Resume and Retry on cellular with wifiOnly=true transition into .waiting
+        downloads.isOnline = true
+        downloads.isExpensive = true
+        downloads.resume(paused)
+        XCTAssertEqual(downloads.items.first(where: { $0.id == id })?.state, .waiting)
+
+        let failedId = "dl-retry-\(UUID().uuidString)"
+        let failed = Downloads.Item(
+            id: failedId,
+            payload: ["title": "Saltwater", "metaType": "movie", "veraTitle": "tt99999904", "videoId": "tt99999904"],
+            state: .failed,
+            written: 0,
+            expected: 1_000_000,
+            file: nil,
+            account: "acct-wifi-toggle"
+        )
+        downloads.seedForTesting(failed)
+        defer { downloads.clearForTesting(failedId) }
+        downloads.retry(failed)
+        XCTAssertEqual(downloads.items.first(where: { $0.id == failedId })?.state, .waiting)
+
+        // Delete removes the owned item cleanly
+        if let liveFailed = downloads.items.first(where: { $0.id == failedId }) {
+            downloads.remove(liveFailed)
+        }
+        XCTAssertNil(downloads.items.first(where: { $0.id == failedId }))
+
+        // Status text shows "Finding a fresh stream…" while redownloading
+        XCTAssertEqual(
+            DownloadRules.statusText(for: paused, waitingForNetwork: false, wifiOnly: false, fetching: true),
+            "Finding a fresh stream…"
+        )
+
+        // Torrent-only stream error wording surfaces cleanly through batchMessage
+        XCTAssertEqual(
+            DownloadRules.batchMessage(added: 0, total: 1, firstProblem: Downloads.torrentOnlyError),
+            "Only debrid and direct streams can be downloaded"
+        )
+    }
+
+    @MainActor
+    func testStartDownloadSetsDownloadBusySynchronouslyAndViewerSwitchDoesNotClearNewBatch() {
+        let stremio = Stremio()
+        stremio.viewer = Viewer(id: "main", name: "Sam", kids: false)
+        let askA = DownloadAsk(type: "series", metaId: "tt99999911", videoIds: ["tt99999911:1:1", "tt99999911:1:2"], title: "North Station", detail: "Season 1")
+        stremio.startDownload(askA, quality: "1080")
+        XCTAssertEqual(stremio.libraryLane.downloadBusy, "Finding streams… 1 of 2", "downloadBusy must be set synchronously on startDownload")
+
+        // Switch to another viewer and start a new download batch; the old batch's cancellation must not wipe the new busy text
+        stremio.viewer = Viewer(id: "alex", name: "Alex", kids: false)
+        stremio.libraryLane.forget()
+        XCTAssertNil(stremio.libraryLane.downloadBusy)
+
+        let askB = DownloadAsk(type: "movie", metaId: "tt99999901", videoIds: ["tt99999901"], title: "Harbour Lights", detail: "Film")
+        stremio.startDownload(askB, quality: "1080")
+        XCTAssertEqual(stremio.libraryLane.downloadBusy, "Finding the stream…")
+        stremio.libraryLane.forget()
+    }
 }

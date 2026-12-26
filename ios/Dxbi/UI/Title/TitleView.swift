@@ -89,6 +89,12 @@ struct TitleView: View {
     @State private var splitAsking: String?
     /** Play was pressed: dx.bi's pick plays as soon as it's sure */
     @State private var pressed = PlayWait()
+    /** The last stream played was a Restart's: one picked in its place starts from the beginning too */
+    @State private var playedFromStart = false
+    /** The Play that may still be looking for its stream: called off when they leave */
+    @State private var playRequest = 0
+    /** A stream they picked didn't play: the list opens again once the player is gone */
+    @State private var reopening: PickFailed?
     @State private var downloading = false
     /** What the question about its quality is for */
     @State private var asking: DownloadAsk?
@@ -344,6 +350,9 @@ struct TitleView: View {
             .onDisappear {
                 stremio.titleLane.pages.leave(mark)
                 notSaved()
+                // (one that found its stream isn't touched: the player over the page comes by here too)
+                if playRequest > 0 { stremio.cancelPendingPlay(playRequest) }
+                playRequest = 0
                 network?.stop()
                 network = nil
                 stopDwell()
@@ -413,6 +422,25 @@ struct TitleView: View {
                 read = StreamsRead(key: key, fromStart: fromStart)
                 choices = answer
                 justPlayIfSure()
+            }
+            .onChange(of: stremio.titleLane.pickFailed) { _, failed in
+                guard let failed, !blocked, failed.videoId == details?.videoId else { return }
+                downloading = false
+                askStreamsAgain()
+                reopening = failed
+            }
+            // (iOS won't open a sheet while the player is still going, and says nothing about it)
+            .task(id: reopening) {
+                guard reopening != nil else { return }
+                for _ in 0..<40 {
+                    if stremio.playback == nil, let front = PlayerHost.front(), !(front is PlayerHost) { break }
+                    try? await Task.sleep(for: .milliseconds(150))
+                    if Task.isCancelled { return }
+                }
+                reopening = nil
+                guard !blocked, sheet == nil else { return }
+                pressed = PlayWait(fromStart: playedFromStart)
+                sheet = .streams
             }
             // Every addon answered and none has it: some only have it under its season's own series
             // (not by `current`: that's nothing while this asks, which would end the asking)
@@ -824,7 +852,6 @@ struct TitleView: View {
             label: playLabel,
             ready: ready || saved?.state == .done,
             progress: resuming ? resumeProgress : nil,
-            canRestart: Stremio.canPlayFromStart,
             thumbs: mine(thumbs),
             onPlay: { start(next?.id) },
             onRestart: { start(next?.id, fromStart: true) }
@@ -1068,7 +1095,7 @@ struct TitleView: View {
                     if saved == .done, page == pageKey { askStreamsAgain() }
                     return saved
                 }
-            ) { option, target in play(option, in: target) }
+            ) { option, target in play(option, in: target, picked: true) }
         case .quality:
             if let asking {
                 DownloadQualitySheet(ask: asking) { quality in
@@ -1425,11 +1452,18 @@ struct TitleView: View {
         if pressed.sure(sameAsLastTime: c.sameAsLastTime, settled: c.settled) { play(pick) }
     }
 
-    /** Only through Stremio+Play.swift: the last 18+ check is there */
-    private func play(_ option: StreamOption, in target: Stremio.Target = .player) {
+    /**
+     * Only through Stremio+Play.swift: the last 18+ check is there. [picked]: tapped in the list. That's the viewer's own
+     * choice unless it's the one Play would take: then the next best stands in when it won't play
+     */
+    private func play(_ option: StreamOption, in target: Stremio.Target = .player, picked: Bool = false) {
         guard !blocked else { return }
+        let fromStart = pressed.fromStart
+        playedFromStart = fromStart && target != .download
         sheet = nil
         pressed.end()
-        stremio.play(option, in: target)
+        let request = stremio.play(option, in: target, manual: picked && option.index != current?.pick, fromStart: fromStart)
+        // (a download that was asked for goes on after they leave)
+        playRequest = target == .download ? 0 : request
     }
 }

@@ -58,7 +58,7 @@ async function launchExternal(player: ExternalPlayer): Promise<void> {
         // Navigate back before launching to prevent the built-in player from loading
         history.back();
 
-        const result = await openAllowedStream(player, streamUrl);
+        const result = await openAllowedStream(player, streamUrl, hash);
         
         if (result.success) {
             Helpers.createToast("extPlayerLaunch", "External Player", `Opening stream in ${player.toUpperCase()}...`, "success");

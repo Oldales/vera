@@ -136,7 +136,7 @@ struct SearchView: View {
 
     private func run() {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
+        guard q.count >= 2 else { return }
         searched = q
         lane.recordRecent(q)
         lane.runTypedSearch(q, stremio: stremio)

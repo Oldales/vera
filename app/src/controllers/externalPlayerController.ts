@@ -301,6 +301,12 @@ export const externalPlayerController = {
             // spawn, not execFile: execFile buffers the player's output and kills it past 1 MB
             const child = spawn(playerPath, args, { stdio: 'ignore' });
             child.on('error', (err) => logger.error(`Failed to launch ${player}: ${err.message}`));
+            // (it never started, so it won't tell of an exit either)
+            if (child.pid === undefined) {
+                activeChild = null;
+                trackedWindow = null;
+                return { success: false, error: `${player} couldn't be started. Check its path in settings.` };
+            }
 
             activeChild = child;
             trackedWindow = options.track && win ? win : null;

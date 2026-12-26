@@ -1,0 +1,10 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.play": "#/player/fixture-retry",
+    "veraLinkVerdict": "allow",
+    "phone.veraFixtureRetry": {
+      "label": "Trying another stream…"
+    }
+  }
+}

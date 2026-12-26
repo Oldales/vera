@@ -115,8 +115,8 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(LibraryCategory.addedWords(count: 1, names: []), "1 title taken out of every category")
         XCTAssertEqual(LibraryCategory.addedWords(count: 3, names: ["Comfort"]), "3 titles added to Comfort")
         XCTAssertEqual(LibraryCategory.addedWords(count: 2, names: ["Comfort", "Night"]), "2 titles added to 2 categories")
-        XCTAssertEqual(LibraryCategory.pickWords(name: "Dune", names: ["Comfort"], joinedList: true), "Dune added to My List and Comfort")
-        XCTAssertEqual(LibraryCategory.pickWords(name: "Dune", names: ["Comfort", "Night"], joinedList: false), "Dune added to 2 categories")
+        XCTAssertEqual(LibraryCategory.pickWords(name: "Harbour Lights", names: ["Comfort"], joinedList: true), "Harbour Lights added to My List and Comfort")
+        XCTAssertEqual(LibraryCategory.pickWords(name: "Harbour Lights", names: ["Comfort", "Night"], joinedList: false), "Harbour Lights added to 2 categories")
         XCTAssertTrue(LibraryCategory.canCategorise(Title(id: "tt99999901", type: "movie", name: "One"), viewerId: "main"))
         XCTAssertFalse(LibraryCategory.canCategorise(Title(id: "tt99999901", type: "channel", name: "One"), viewerId: "main"))
         XCTAssertFalse(LibraryCategory.canCategorise(Title(id: "tt99999901", type: "movie", name: "One"), viewerId: nil))
@@ -229,6 +229,7 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(LibrarySafety.isAdult(["isAdult": true]))
         XCTAssertTrue(LibrarySafety.isAdult(["behaviorHints": ["adult": true]]))
         XCTAssertTrue(LibrarySafety.isAdult(["genres": ["Drama", "Hentai"]]))
+        XCTAssertTrue(LibrarySafety.isAdult(["genre": ["Adult"]]))
         XCTAssertTrue(LibrarySafety.isAdult(["certification": "XXX"]))
         XCTAssertTrue(LibrarySafety.isAdult(["rated": "Rx"]))
         XCTAssertFalse(LibrarySafety.isAdult(["genres": ["Sci-Fi"], "certification": "PG-13"]))
@@ -406,5 +407,88 @@ final class LibraryTests: XCTestCase {
             currentViewerId: "main", currentViewerTag: "main:0",
             kidsNow: false, ownsDownload: true
         ))
+    }
+
+    // MARK: - Review fixes: offline hanging engine timeout & category save failure guards
+
+    private final class HangingSharedEngine: SharedEngine, @unchecked Sendable {
+        let isHere = true
+        private let lock = NSLock()
+        private var pending: [CheckedContinuation<String?, Never>] = []
+
+        deinit {
+            let list = lock.withLock { () -> [CheckedContinuation<String?, Never>] in
+                let copy = pending
+                pending.removeAll()
+                return copy
+            }
+            for c in list { c.resume(returning: nil) }
+        }
+
+        func ask(_ name: String, _ args: String) async -> String? {
+            // Simulates Kotlin Front.viewer() suspending indefinitely while offline waiting for rules
+            await withCheckedContinuation { cont in
+                lock.withLock { pending.append(cont) }
+            }
+        }
+
+        func listen(_ name: String, _ args: String) -> AsyncStream<String> {
+            AsyncStream { $0.finish() }
+        }
+
+        func tell(_ name: String, _ args: String) {}
+    }
+
+    func testOfflineCachedReadTimesOutCleanlyWhenEngineNeverAnswers() async {
+        let cached = [
+            LibraryItem(id: "tt99999901", type: "movie", name: "Harbour Lights"),
+            LibraryItem(id: "tt99999902", type: "movie", name: "The Long Orbit"),
+        ]
+        let hanging = VeraShared(HangingSharedEngine())
+        let start = Date()
+
+        let adultOutcome = await LibrarySafety.filterReadOutcome(
+            cached,
+            allowAdult: false,
+            kids: false,
+            fromCache: true,
+            timeout: .milliseconds(150),
+            shared: hanging
+        )
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(adultOutcome, .unverified(fallback: nil), "Cached read must never show unchecked titles when engine hangs")
+        XCTAssertLessThan(elapsed, 2.0, "Offline cached read must time out promptly instead of hanging forever")
+
+        let kidsOutcome = await LibrarySafety.filterReadOutcome(
+            cached,
+            allowAdult: false,
+            kids: true,
+            fromCache: false,
+            timeout: .milliseconds(150),
+            shared: hanging
+        )
+        XCTAssertEqual(kidsOutcome, .unverified(fallback: nil), "Kids live read must fail closed when engine hangs")
+    }
+
+    @MainActor
+    func testSaveLibraryCategoriesFailsClosedWhenUnloadedOrOffline() async {
+        let stremio = Stremio()
+        stremio.viewer = Viewer(id: "main", name: "Sam", kids: false)
+        let existing = [LibraryCategory(id: "c1", name: "Rainy days", ids: ["tt99999901"])]
+        stremio.libraryLane.categories = existing
+
+        // When categoriesLoaded is false, saving must fail and never overwrite synced categories
+        stremio.libraryLane.categoriesLoaded = false
+        stremio.ready = true
+        let savedUnloaded = await stremio.saveLibraryCategories([LibraryCategory(id: "c2", name: "New", ids: [])])
+        XCTAssertFalse(savedUnloaded)
+        XCTAssertEqual(stremio.libraryLane.categories, existing)
+
+        // When offline (ready == false), saving must fail immediately and leave categories unchanged
+        stremio.libraryLane.categoriesLoaded = true
+        stremio.ready = false
+        let savedOffline = await stremio.saveLibraryCategories([])
+        XCTAssertFalse(savedOffline)
+        XCTAssertEqual(stremio.libraryLane.categories, existing)
     }
 }

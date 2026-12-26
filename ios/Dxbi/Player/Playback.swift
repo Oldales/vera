@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import Network
 import Observation
 import UIKit
 
@@ -12,11 +13,19 @@ import UIKit
 @Observable
 final class Playback: Identifiable, PlayLaneActive {
 
-    struct Segment {
+    struct Segment: Equatable {
         var type: String
         var start: Double
         var end: Double
-        var label: String { type == "intro" ? "Skip Intro" : type == "recap" ? "Skip Recap" : "Skip Credits" }
+        func label(hasNext: Bool, duration: Double) -> String {
+            switch type {
+            case "intro": return "Skip intro"
+            case "recap": return "Skip recap"
+            case "credits":
+                return PlayerControlsModel.runsToEnd(self, duration: duration) && hasNext ? "Next episode" : "Skip outro"
+            default: return "Skip"
+            }
+        }
     }
 
     struct Subtitle {
@@ -30,9 +39,24 @@ final class Playback: Identifiable, PlayLaneActive {
     }
 
     /** How the picture fits the screen */
-    enum Fit: String, CaseIterable {
+    enum Fit: String, CaseIterable, Identifiable {
         case fit = "Fit", fill = "Fill", stretch = "Stretch"
+        var id: String { rawValue }
+        var about: String {
+            switch self {
+            case .fit: return "The whole picture"
+            case .fill: return "Fill the screen"
+            case .stretch: return "Stretch to the screen"
+            }
+        }
         var gravity: AVLayerVideoGravity { self == .fit ? .resizeAspect : self == .fill ? .resizeAspectFill : .resize }
+    }
+
+    /** Offer shown when this player can't decode/parse the stream and no untried spares remain. */
+    struct OtherAppOffer: Equatable {
+        let app: OtherApp
+        let reason: String
+        let retryCode: String?
     }
 
     let id = UUID()
@@ -44,13 +68,30 @@ final class Playback: Identifiable, PlayLaneActive {
 
     let title: String
     let subtitle: String
+    let formattedSubtitle: String
+    let episodic: Bool
+    let veraTitleId: String
+    let currentVideoId: String
+    let showClock: Bool
+    let qualities: [PlayerControlsModel.QualityOption]
+    let currentQualityLabel: String
+    let currentProvider: String
     let accent: UIColor
     var segments: [Segment]
     let autoSkip: String
-    let nextTitle: String?
-    let nextArt: URL?
-    let upNextSeconds: Int
+    /** A Skip button for the credits too (Settings; the intro always has one) */
+    let skipCredits: Bool
+    /** How long before the end the Up Next card comes when nobody knows where the credits are (0: no card then) */
+    let nextCardSeconds: Double
+    /** The next episode; "" when it has no name, nil when there is none. The page may only know after the start */
+    private(set) var nextTitle: String?
+    private(set) var nextArt: URL?
+    private(set) var upNextSeconds: Int
     var subtitles: [Subtitle]
+    var availableEpisodes: [Video]
+    @ObservationIgnored private let prefs: PlayerControlsModel.Prefs
+    @ObservationIgnored private var speedLock: PlayerControlsModel.SpeedLock
+    @ObservationIgnored private var lastTurnedOffSubtitleId: Int?
     @ObservationIgnored private var fileLoaded = false
     // subtitles from the web: fetched here (SubtitleFetch.swift), a few at a time, into a folder that goes when this closes
     @ObservationIgnored private var subtitleFolder: URL?
@@ -71,14 +112,86 @@ final class Playback: Identifiable, PlayLaneActive {
     var speed: Double = 1
     var tracks: [MPV.Track] = []
     var fit = Fit.fit {
-        didSet { mpv.gravity(fit.gravity) }
+        didSet {
+            mpv.gravity(fit.gravity)
+            prefs.fitRaw = fit.rawValue
+        }
     }
+    var zoom: PlayerControlsModel.PictureZoom = .off {
+        didSet { prefs.zoom = zoom }
+    }
+    var soundMode: PlayerControlsModel.SoundMode = .normal {
+        didSet {
+            prefs.soundMode = soundMode
+            mpv.audioFilter(soundMode.mpvAudioFilter)
+        }
+    }
+    var subtitleSizeFactor: Double = 1.0 {
+        didSet {
+            prefs.subtitleSizeFactor = subtitleSizeFactor
+            applySubtitleScale()
+        }
+    }
+    var subtitleDelayMs: Int = 0
+    var autoSubtitles: Bool = true
+    var sleepTimer: PlayerControlsModel.SleepTimerMode = .off
+    private(set) var upNext = PlayerControlsModel.UpNextState()
+    @ObservationIgnored var upNextCardVisible: Bool = false
+    var streamStats = PlayerControlsModel.StreamStats()
     var party: (code: String, people: [String])?
+    /** In a watch party, and whether this viewer hosts it: as the page last said, not as it was when the video started */
+    private(set) var inWatchParty = false
+    private(set) var hostsParty = false
+    /** A guest's video ended: the player waits here until the host moves on, or the guest leaves */
+    private(set) var waitsForHost = false
     var flash: String?
+    #if DEBUG && targetEnvironment(simulator)
+    let isFixturePlayback: Bool
+    let fixtureSampleSubtitle: String?
+    let fixtureInitialSheet: PlayerControlsModel.SheetPage?
+    let fixtureInitialLocked: Bool
+    let fixtureInitialGuide: Bool
+    let fixtureInitialControlsVisible: Bool
+    #endif
+    /** Connection recovery status shown while reconnecting or waiting offline ("Waiting for the connection…", "Reconnecting…"). */
+    var connectionBanner: String?
+    /** Non-nil when a decode/format error exhausted all untried spares and an external player is available. */
+    var otherAppOffer: OtherAppOffer?
+
+    @ObservationIgnored var closeContext = StreamRetry.CloseContext()
+    @ObservationIgnored var suppressProgressOnClose = false
+    @ObservationIgnored private var hasEverRendered = false
+    @ObservationIgnored private var awaitingReopenFrame = false
+    @ObservationIgnored private var savedOfflineSeekTarget: Double?
+    @ObservationIgnored private var lastLoadedAddress: String?
+    @ObservationIgnored private var lastLoadedHeaders: [String: String] = [:]
+    @ObservationIgnored private var pendingSwitch: (link: String, label: String)?
+    @ObservationIgnored private var pendingFailureCode: String?
+    @ObservationIgnored private var online = true
+    @ObservationIgnored private var offlineSince: Date?
+    @ObservationIgnored private var reopened = false
+    @ObservationIgnored private var waitingForNetwork = false
+    @ObservationIgnored private var pendingOfflineFailure: StreamRetry.ClassifiedFailure?
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var startupTask: Task<Void, Never>?
+    @ObservationIgnored private var reopenWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var offlineGiveUpTask: Task<Void, Never>?
+    @ObservationIgnored private var reopenCooldownTask: Task<Void, Never>?
 
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var lastReport: Date = .distantPast
     @ObservationIgnored private var skipped: Set<String> = []
+    /** The parts whose times are Stremio's own guess: any others take their place */
+    @ObservationIgnored private var gapTypes: Set<String> = []
+    /** It played before the credits: only then are they skipped on their own */
+    @ObservationIgnored private var creditsArmed = false
+    @ObservationIgnored private var settling: [MPV.Track] = []
+    /** The list as it last was with the video open: mpv's own is empty once the video has gone */
+    @ObservationIgnored private var lastTracks: [MPV.Track] = []
+    /** What was on when the stream was opened again, until it's on again */
+    @ObservationIgnored private var keptAudio: PlayerControlsModel.KeptTrack?
+    @ObservationIgnored private var keptSubtitle: KeptSubtitle?
+    @ObservationIgnored private var subtitleWait: Task<Void, Never>?
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
@@ -94,20 +207,47 @@ final class Playback: Identifiable, PlayLaneActive {
         self.stremio = stremio
         title = payload.string("title")
         subtitle = payload.string("subtitle")
-        accent = UIColor(hex: payload.string("accent")) ?? UIColor(red: 0.9, green: 0.04, blue: 0.08, alpha: 1)
+        formattedSubtitle = PlayerControlsModel.formatEpisodeLine(subtitle)
+        episodic = !subtitle.isEmpty || payload.string("metaType") == "series"
+        veraTitleId = payload.string("veraTitle").isEmpty ? payload.string("metaId") : payload.string("veraTitle")
+        currentVideoId = payload.string("videoId")
+        showClock = (payload["clock"] as? Bool) ?? true
+        qualities = PlayerControlsModel.parseQualities(from: payload)
+        currentQualityLabel = qualities.first(where: \.current)?.label ?? payload.string("quality")
+        currentProvider = payload.string("provider")
+        accent = UIColor(hex: payload.string("accent")) ?? UIColor(red: 0.9, green: 0.66, blue: 0.24, alpha: 1)
         segments = payload.objects("skips").compactMap { o in
             let type = o.string("type")
             guard ["intro", "recap", "credits"].contains(type) else { return nil }
             return Segment(type: type, start: o.double("start"), end: o.isNull("end") ? -1 : o.double("end", -1))
-        }
+        }.sorted { $0.start < $1.start }
         autoSkip = payload.text("autoSkip") ?? "off"
+        skipCredits = payload.bool("skipCredits")
+        nextCardSeconds = payload.double("nextCardMs", 50_000) / 1000
         let next = payload.object("next")
-        nextTitle = next?.text("title")
+        nextTitle = next?.string("title")
         nextArt = next?.text("thumbnail").flatMap(URL.init(string:))
-        upNextSeconds = next == nil ? 0 : Int(payload.text("upNext") ?? "10") ?? 0
+        upNextSeconds = next == nil ? 0 : Self.countdown(payload)
         subtitles = payload.objects("subtitles").compactMap { s in
             guard let url = s.text("url") else { return nil }
             return Subtitle(url: url, label: s.text("label") ?? s.string("lang"), lang: s.string("lang"), source: s.text("source") ?? "addon", start: s.bool("start"))
+        }
+        let fixtureEps = payload.objects("episodes").map(Video.init)
+        if !fixtureEps.isEmpty {
+            availableEpisodes = fixtureEps
+        } else if let det = stremio.details, !veraTitleId.isEmpty, det.metaId == veraTitleId, !det.videos.isEmpty {
+            availableEpisodes = det.videos
+        } else {
+            availableEpisodes = []
+        }
+        let prefsStore = PlayerControlsModel.Prefs(viewer: owner.viewerId, title: veraTitleId)
+        prefs = prefsStore
+        let inParty = payload.bool("party")
+        speedLock = PlayerControlsModel.SpeedLock(inParty: inParty, savedSpeed: prefsStore.speed)
+        inWatchParty = inParty
+        hostsParty = inParty && payload.bool("partyHost")
+        if inParty {
+            party = (payload.string("partyCode"), payload.strings("partyPeople"))
         }
         subtitleStart = SubtitleStart(
             off: payload.bool("subtitlesStartOff"),
@@ -116,6 +256,27 @@ final class Playback: Identifiable, PlayLaneActive {
             second: payload.string("subtitleLanguage2"),
             original: payload.string("originalLanguage")
         )
+        #if DEBUG && targetEnvironment(simulator)
+        isFixturePlayback = payload.bool("_veraFixture")
+        fixtureSampleSubtitle = payload.text("_veraSampleSubtitle")
+        fixtureInitialLocked = payload.bool("_veraLocked")
+        fixtureInitialGuide = payload.bool("_veraGuide")
+        fixtureInitialControlsVisible = (payload["_veraControls"] as? Bool) ?? true
+        switch payload.string("_veraSheet") {
+        case "main": fixtureInitialSheet = .main
+        case "subtitles": fixtureInitialSheet = .subtitles
+        case "subtitlesAll": fixtureInitialSheet = .subtitlesAll
+        case "audio": fixtureInitialSheet = .audio
+        case "speed": fixtureInitialSheet = .speed
+        case "quality": fixtureInitialSheet = .quality
+        case "picture": fixtureInitialSheet = .picture
+        case "episodes": fixtureInitialSheet = .episodes
+        case "sleepTimer": fixtureInitialSheet = .sleepTimer
+        case "party": fixtureInitialSheet = .party
+        case "info": fixtureInitialSheet = .info
+        default: fixtureInitialSheet = nil
+        }
+        #endif
         let player = MPV()
         mpv = player
         pip = PictureInPicture(mpv: player)
@@ -179,25 +340,108 @@ final class Playback: Identifiable, PlayLaneActive {
         if !mpv.paused { mpv.pause() }
     }
 
+    private var isOfflineDownload: Bool { payload.text("offline") != nil }
+    private var isTorrent: Bool { payload.bool("torrent") }
+    private var isStreamingOnline: Bool { !isOfflineDownload && !isTorrent }
+    var isGuestInParty: Bool { inWatchParty && !hostsParty }
+    /** Seconds the Up Next card counts down (Settings; 0: never) */
+    private static func countdown(_ payload: JSON) -> Int { Int(payload.text("upNext") ?? "10") ?? 0 }
+
+    private func applySubtitleScale() {
+        let base = payload.object("subtitleStyle")?.double("size")
+        mpv.subtitleScale(PlayerControlsModel.effectiveSubtitleScale(styleSizePercent: base, factor: subtitleSizeFactor))
+    }
+
+    /** Lifts live mpv captions above the transport bar while controls are showing (`PhoneControls.kt:383`). */
+    func setControlsBarVisible(_ barVisible: Bool, sideways: Bool) {
+        #if DEBUG && targetEnvironment(simulator)
+        if isFixturePlayback { return }
+        #endif
+        mpv.subtitleMarginY(PlayerControlsModel.subtitleMarginY(controlsVisible: barVisible, sideways: sideways))
+    }
+
     private func start() {
+        // Restore per-viewer and per-title preferences (Android VeraPlayerPrefs parity)
+        if let rawFit = prefs.fitRaw, let savedFit = Fit(rawValue: rawFit) { fit = savedFit }
+        zoom = prefs.zoom
+        soundMode = prefs.soundMode
+        subtitleSizeFactor = prefs.subtitleSizeFactor
+        speed = speedLock.activeSpeed
+
+        #if DEBUG && targetEnvironment(simulator)
+        if isFixturePlayback {
+            position = payload.double("_veraPosition", 1101)
+            duration = payload.double("_veraDuration", 2880)
+            paused = payload.bool("_veraPaused")
+            buffering = false
+            hasEverRendered = true
+            lookAtUpNext()
+            if let left = payload["_veraUpNextLeft"] as? Int { upNext.left = left }
+            tracks = payload.objects("_veraTracks").enumerated().map { idx, t in
+                MPV.Track(
+                    id: t.int("id") > 0 ? t.int("id") : idx + 1,
+                    type: t.string("type"),
+                    title: t.string("title"),
+                    lang: t.string("lang"),
+                    codec: t.string("codec"),
+                    channels: t.int("channels"),
+                    external: t.bool("external"),
+                    forced: t.bool("forced"),
+                    file: t.string("file"),
+                    selected: t.bool("selected")
+                )
+            }
+            for t in payload.objects("_veraTracks") {
+                if let src = t.text("source"), let file = t.text("file"), !file.isEmpty {
+                    subtitleSources[file] = src
+                }
+            }
+            if let st = payload.object("_veraStats") {
+                streamStats = PlayerControlsModel.StreamStats(
+                    quality: st.text("quality") ?? currentQualityLabel,
+                    provider: st.text("provider") ?? currentProvider,
+                    videoWidth: st.int("width"),
+                    videoHeight: st.int("height"),
+                    videoCodec: st.string("videoCodec"),
+                    fps: st.double("fps"),
+                    videoBitrateBps: st.double("bitrateBps"),
+                    hdrFormat: st.string("hdr"),
+                    audioCodec: st.string("audioCodec"),
+                    audioChannels: st.int("audioChannels"),
+                    bufferedSeconds: st.double("bufferedSeconds")
+                )
+            }
+            return
+        }
+        #endif
+
         claimSound()
         try? AVAudioSession.sharedInstance().setActive(true)
         watchSound()
+        if isStreamingOnline { watchNetwork() }
         UIApplication.shared.isIdleTimerDisabled = true
         UIApplication.shared.beginReceivingRemoteControlEvents()
         mpv.onChange = { [weak self] in self?.update() }
+        mpv.onSeekRequested = { [weak self] target in
+            guard let self, !self.closing else { return }
+            if !self.online || self.waitingForNetwork {
+                self.savedOfflineSeekTarget = target
+            }
+        }
         mpv.onSeekSettled = { [weak self] position in
             guard let self, !closing, mpv.started, stremio?.ownsActive(self) == true else { return }
+            self.savedOfflineSeekTarget = nil
             lastReport = Date()
             stremio?.progress(position: position, duration: mpv.duration, paused: mpv.paused, seek: true)
         }
         mpv.onLoaded = { [weak self] in self?.loaded() }
-        mpv.onEnd = { [weak self] ended, error in
-            guard let self else { return }
-            if ended { self.finish(ended: true, next: self.nextTitle != nil && self.upNextSeconds > 0) }
-            else { self.finish(ended: false, error: error) }
+        mpv.onEndDetail = { [weak self] ended, code, error, logs in
+            self?.handleEnd(ended: ended, code: code, error: error, logs: logs)
         }
-        if let size = payload.object("subtitleStyle")?.double("size"), size > 0 { mpv.subtitleScale(size / 100) }
+        if let style = payload.object("subtitleStyle") { mpv.applySubtitleStyle(style) }
+        applySubtitleScale()
+        mpv.audioFilter(soundMode.mpvAudioFilter)
+        mpv.setSpeed(speedLock.activeSpeed)
         mpv.gravity(fit.gravity)
         open()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -206,6 +450,313 @@ final class Playback: Identifiable, PlayLaneActive {
         remoteCommands()
         nowPlaying()
         loadArtwork()
+    }
+
+    private func watchNetwork() {
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                self?.handleNetwork(available: available)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "dxbi.playback.net", qos: .utility))
+    }
+
+    private func snapshotOfflineSeekTarget() {
+        if let pending = mpv.pendingSeekTarget, pending.isFinite {
+            savedOfflineSeekTarget = max(0, pending)
+        }
+    }
+
+    private func handleNetwork(available: Bool) {
+        guard !closing, available != online else { return }
+        online = available
+        // (the video is over: there's nothing to reconnect)
+        if waitsForHost {
+            offlineSince = available ? nil : Date()
+            return
+        }
+        if !available {
+            if offlineSince == nil { offlineSince = Date() }
+            snapshotOfflineSeekTarget()
+            startupTask?.cancel()
+            startupTask = nil
+            reopenWatchdogTask?.cancel()
+            reopenWatchdogTask = nil
+            if !hasEverRendered || awaitingReopenFrame || buffering || waitingForNetwork {
+                let offlineFailure = pendingOfflineFailure ?? StreamRetry.classify(kind: .networkConnectionFailed, online: false, hasSpare: false)
+                let elapsed = offlineSince.map { max(0, Int(Date().timeIntervalSince($0) * 1000)) } ?? 0
+                let remaining = max(1, StreamRetry.offlineWaitLimitMs - elapsed)
+                beginOfflineWait(failure: offlineFailure, remainingMs: remaining)
+            }
+        } else {
+            offlineSince = nil
+            offlineGiveUpTask?.cancel()
+            offlineGiveUpTask = nil
+            if waitingForNetwork {
+                waitingForNetwork = false
+                pendingOfflineFailure = nil
+                reopened = true
+                scheduleReopenCooldown()
+                reopenCurrentStream()
+            } else {
+                connectionBanner = nil
+                if awaitingReopenFrame {
+                    armReopenWatchdog()
+                } else if !hasEverRendered && lastLoadedAddress != nil {
+                    armStartupTimeout()
+                }
+            }
+        }
+    }
+
+    private func armStartupTimeout() {
+        startupTask?.cancel()
+        startupTask = nil
+        guard !closing, isStreamingOnline, !hasEverRendered, online else { return }
+        startupTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(StreamRetry.startupTimeoutSeconds))
+            guard let self, !Task.isCancelled, !self.closing else { return }
+            self.handleStartupTimeout()
+        }
+    }
+
+    private func armReopenWatchdog() {
+        reopenWatchdogTask?.cancel()
+        reopenWatchdogTask = nil
+        guard !closing, isStreamingOnline, awaitingReopenFrame, online else { return }
+        reopenWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(StreamRetry.startupTimeoutSeconds))
+            guard let self, !Task.isCancelled, !self.closing else { return }
+            self.handleReopenTimeout()
+        }
+    }
+
+    private func handleStartupTimeout() {
+        startupTask = nil
+        guard !closing, !hasEverRendered, !mpv.rendered, !mpv.paused else { return }
+        if !online {
+            let offlineFailure = StreamRetry.classify(kind: .startupTimeout, online: false, hasSpare: false)
+            beginOfflineWait(failure: offlineFailure)
+            return
+        }
+        let logs = mpv.recentErrorLogs()
+        let kind = StreamRetry.inferFailureKind(
+            mpvErrorCode: 0,
+            mpvErrorString: "timed out",
+            logs: logs,
+            startupTimedOut: true
+        )
+        let classified = StreamRetry.classify(
+            kind: kind,
+            online: true,
+            hasSpare: StreamRetry.hasVeraSpare(in: payload)
+        )
+        failOrOffer(classified)
+    }
+
+    private func handleReopenTimeout() {
+        reopenWatchdogTask = nil
+        guard !closing, awaitingReopenFrame, !mpv.rendered, !mpv.paused else { return }
+        awaitingReopenFrame = false
+        if !online {
+            let offlineFailure = StreamRetry.classify(kind: .startupTimeout, online: false, hasSpare: false)
+            beginOfflineWait(failure: offlineFailure)
+            return
+        }
+        let logs = mpv.recentErrorLogs()
+        let kind = StreamRetry.inferFailureKind(
+            mpvErrorCode: 0,
+            mpvErrorString: "timed out",
+            logs: logs,
+            startupTimedOut: true
+        )
+        let classified = StreamRetry.classify(
+            kind: kind,
+            online: true,
+            hasSpare: StreamRetry.hasVeraSpare(in: payload)
+        )
+        failOrOffer(classified)
+    }
+
+    private func handleEnd(ended: Bool, code: Int32, error: String?, logs: [String]) {
+        guard !closing else { return }
+        startupTask?.cancel()
+        startupTask = nil
+        reopenWatchdogTask?.cancel()
+        reopenWatchdogTask = nil
+        awaitingReopenFrame = false
+        if isOfflineDownload {
+            if ended { finish(ended: true, next: goesOn) }
+            else { finish(ended: false, error: error ?? "it couldn't be opened") }
+            return
+        }
+        let hasSpare = StreamRetry.hasVeraSpare(in: payload)
+        let kind: StreamRetry.FailureKind
+        let effectiveError: String?
+        if ended {
+            let inferredFromLogs = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: logs)
+            let premature = StreamRetry.isPrematureEof(
+                streaming: isStreamingOnline,
+                offlineDownload: isOfflineDownload,
+                online: online,
+                rendered: mpv.rendered,
+                hasErrorLog: inferredFromLogs != .unknown,
+                positionMs: Int(max(0, mpv.currentLoadPosition) * 1000),
+                durationMs: Int(max(0, mpv.currentLoadDuration) * 1000)
+            )
+            if !premature {
+                let advance = goesOn
+                sleepTimer = PlayerControlsModel.sleepOnEndOfEpisode(sleepTimer).next
+                if isGuestInParty { return waitForHost() }
+                finish(ended: true, next: advance)
+                return
+            }
+            kind = inferredFromLogs != .unknown ? inferredFromLogs : .networkConnectionFailed
+            effectiveError = "connection interrupted"
+        } else {
+            kind = StreamRetry.inferFailureKind(mpvErrorCode: code, mpvErrorString: error, logs: logs)
+            effectiveError = error
+        }
+        let classified = StreamRetry.classify(kind: kind, online: online, hasSpare: hasSpare, rawMessage: effectiveError)
+        let offlineElapsedMs = offlineSince.map { max(0, Int(Date().timeIntervalSince($0) * 1000)) } ?? 0
+        switch StreamRetry.decideRecovery(
+            streaming: isStreamingOnline,
+            rendered: hasEverRendered,
+            online: online,
+            reopened: reopened,
+            waitingForNetwork: waitingForNetwork,
+            isTransient: classified.isTransient,
+            offlineElapsedMs: offlineElapsedMs
+        ) {
+        case .reopenNow:
+            reopened = true
+            scheduleReopenCooldown()
+            reopenCurrentStream()
+        case .waitOffline(let remainingMs):
+            beginOfflineWait(failure: classified, remainingMs: remainingMs)
+        case .giveUp:
+            failOrOffer(classified)
+        }
+    }
+
+    private func scheduleReopenCooldown() {
+        reopenCooldownTask?.cancel()
+        reopenCooldownTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(StreamRetry.reopenCooldownSeconds))
+            guard let self, !Task.isCancelled, !self.closing else { return }
+            self.reopened = false
+        }
+    }
+
+    /** A guest's video is over: Android's player stays open too, until the host changes the episode or they leave */
+    private func waitForHost() {
+        waitsForHost = true
+        buffering = false
+        connectionBanner = "It's over. Waiting for the host…"
+        if stremio?.ownsActive(self) == true {
+            lastReport = Date()
+            stremio?.progress(position: position, duration: duration, paused: paused, seek: false)
+        }
+    }
+
+    /** Back into a video that was over: mpv has let go of it, so it's opened again there without unpausing a paused player. */
+    private func playAgain(from seconds: Double, preservePause: Bool = true) {
+        guard waitsForHost else { return }
+        // (the host's own end, or the last moment before it: still over)
+        guard duration <= 0 || seconds < duration - 2 else { return }
+        waitsForHost = false
+        let keepPaused = preservePause && mpv.paused
+        if !keepPaused && mpv.paused { mpv.play() }
+        reopenCurrentStream(at: max(0, seconds))
+        if keepPaused { mpv.pause() }
+    }
+
+    /** [at]: from there; nil: where it was */
+    private func reopenCurrentStream(at: Double? = nil) {
+        guard !closing, let address = lastLoadedAddress else { return }
+        connectionBanner = "Reconnecting…"
+        awaitingReopenFrame = true
+        keepTracks()
+        let resumeAt = at ?? StreamRetry.reconnectStartSeconds(
+            started: hasEverRendered || mpv.started,
+            position: position,
+            pendingSeekTarget: mpv.pendingSeekTarget,
+            savedOfflineSeekTarget: savedOfflineSeekTarget,
+            initialStartMs: payload.double("startMs")
+        )
+        // Keep the saved seek target until the reopened load confirms frame delivery or settles the seek,
+        // so a second network drop mid-reopen never falls back to the stale position.
+        savedOfflineSeekTarget = StreamRetry.savedSeekAfterReopenStart(
+            pendingSeekTarget: mpv.pendingSeekTarget,
+            savedOfflineSeekTarget: savedOfflineSeekTarget
+        )
+        mpv.load(
+            address,
+            start: resumeAt,
+            headers: lastLoadedHeaders,
+            audioLanguage: keptAudio.flatMap { $0.lang.isEmpty ? nil : $0.lang } ?? startAudioLanguage,
+            subtitleLanguage: startSubtitleLanguage
+        )
+        if isStreamingOnline { armReopenWatchdog() }
+    }
+
+    private func beginOfflineWait(failure: StreamRetry.ClassifiedFailure, remainingMs: Int = StreamRetry.offlineWaitLimitMs) {
+        if offlineSince == nil { offlineSince = Date() }
+        snapshotOfflineSeekTarget()
+        waitingForNetwork = true
+        pendingOfflineFailure = failure
+        connectionBanner = "Waiting for the connection…"
+        offlineGiveUpTask?.cancel()
+        offlineGiveUpTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(max(1, remainingMs)))
+            guard let self, !Task.isCancelled, !self.closing, self.waitingForNetwork else { return }
+            self.waitingForNetwork = false
+            let f = self.pendingOfflineFailure ?? failure
+            self.pendingOfflineFailure = nil
+            self.pendingFailureCode = nil
+            self.finish(ended: false, error: f.message)
+        }
+    }
+
+    private func failOrOffer(_ classified: StreamRetry.ClassifiedFailure) {
+        let kids = stremio?.viewer?.kids != false
+        let app = (!kids && !isOfflineDownload && !isTorrent) ? OtherApp.find(stremio?.otherApp) : nil
+        if let app, StreamRetry.shouldOfferOtherApp(
+            veraFailed: classified.retryCode?.rawValue,
+            offline: isOfflineDownload,
+            torrent: isTorrent,
+            hasSpare: StreamRetry.hasVeraSpare(in: payload),
+            kids: kids,
+            hasExternalApp: true
+        ) {
+            otherAppOffer = OtherAppOffer(app: app, reason: classified.message, retryCode: classified.retryCode?.rawValue)
+            return
+        }
+        pendingFailureCode = classified.retryCode?.rawValue
+        finish(ended: false, error: classified.message)
+    }
+
+    func acceptOtherAppOffer() {
+        guard !closing, let offer = otherAppOffer, let stremio else { return }
+        otherAppOffer = nil
+        stremio.handOffFailedStreamToOtherApp(self, app: offer.app)
+    }
+
+    func declineOtherAppOffer() {
+        guard !closing, let offer = otherAppOffer else { return }
+        otherAppOffer = nil
+        pendingFailureCode = offer.retryCode
+        finish(ended: false, error: offer.reason)
+    }
+
+    /** Switches to another quality's `#/player/...` link from the same position. */
+    func switchQuality(to link: String, label: String) {
+        guard !closing, link.hasPrefix("#/player/") else { return }
+        pendingSwitch = (link, label)
+        finish(ended: false)
     }
 
     /**
@@ -243,15 +794,30 @@ final class Playback: Identifiable, PlayLaneActive {
         let plain = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let broken = !plain.hasPrefix("/") && plain.utf8.contains { $0 <= 32 || $0 == 127 }
         guard let address = broken ? NetGuard.webURL(plain)?.absoluteString : plain else { return cantOpen() }
+        lastLoadedAddress = address
+        lastLoadedHeaders = headers
         mpv.load(address, start: payload.double("startMs") / 1000, headers: headers,
-                 audioLanguage: payload.text("audioLanguage"), subtitleLanguage: payload.text("subtitleLanguage"))
+                 audioLanguage: startAudioLanguage, subtitleLanguage: startSubtitleLanguage)
+        if isStreamingOnline { armStartupTimeout() }
+    }
+
+    /** The languages mpv starts in: the title's own remembered ones, else the settings' */
+    private var startAudioLanguage: String? { prefs.audioLanguage ?? payload.text("audioLanguage") }
+    private var startSubtitleLanguage: String? {
+        guard let saved = PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice) else { return payload.text("subtitleLanguage") }
+        if saved.off { return nil }
+        return saved.lang.isEmpty ? payload.text("subtitleLanguage") : saved.lang
     }
 
     /** (a moment later: this is still being made, and nothing shows it yet) */
     private func cantOpen() {
         opening = Task { [weak self] in
             await Task.yield()
-            self?.finish(ended: false, error: "its address can't be opened")
+            guard let self, !self.closing else { return }
+            if !self.isOfflineDownload && self.online {
+                self.pendingFailureCode = StreamRetry.RetryCode.ioFileNotFound.rawValue
+            }
+            self.finish(ended: false, error: "its address can't be opened")
         }
     }
 
@@ -260,11 +826,76 @@ final class Playback: Identifiable, PlayLaneActive {
         addSubtitles(subtitles)
         startSubtitles()
         // (subtitle files keep coming for a while: only then the second language counts)
-        Task { [weak self] in
+        subtitleWait?.cancel()
+        subtitleWait = Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))
-            guard let self, !closing else { return }
+            guard let self, !Task.isCancelled, !closing else { return }
             subtitlesWaited = true
             startSubtitles()
+        }
+    }
+
+    /** What was on, to be on again once the same stream is opened anew */
+    private enum KeptSubtitle {
+        case off
+        case on(PlayerControlsModel.KeptTrack)
+    }
+
+    private func kept(_ track: MPV.Track) -> PlayerControlsModel.KeptTrack {
+        PlayerControlsModel.KeptTrack(
+            id: track.id, lang: track.lang, title: track.title,
+            address: track.external ? subtitleSources[track.file] ?? track.file : nil
+        )
+    }
+
+    /**
+     * Before the stream is opened again: mpv forgets the subtitle files it was given and numbers them anew, so what's
+     * on is kept by what it is. Files on their way are called off: `loaded` adds the whole list again
+     */
+    private func keepTracks() {
+        // (a second drop before the first came back: what was on before that still counts)
+        if !lastTracks.isEmpty, keptAudio == nil, keptSubtitle == nil {
+            keptAudio = lastTracks.first { $0.type == "audio" && $0.selected }.map { kept($0) }
+            if let shown = lastTracks.first(where: { $0.type == "sub" && $0.selected }) {
+                keptSubtitle = .on(kept(shown))
+            } else {
+                keptSubtitle = .off
+            }
+        }
+        fileLoaded = false
+        subtitlesWaited = false
+        lastTurnedOffSubtitleId = nil
+        subtitleQueue = []
+        for task in subtitleFetches.values { task.cancel() }
+        subtitleFetches = [:]
+    }
+
+    /** The same sound and subtitles as before the stream was opened again. True while that decides the subtitles */
+    private func putBackTracks(_ now: [MPV.Track]) -> Bool {
+        if let sound = keptAudio {
+            let options = now.filter { $0.type == "audio" }
+            if let id = PlayerControlsModel.sameTrack(as: sound, in: options.map { kept($0) }) {
+                if options.first(where: { $0.id == id })?.selected != true { mpv.select("audio", id) }
+            }
+            if !options.isEmpty { keptAudio = nil }
+        }
+        guard let subtitle = keptSubtitle, !now.isEmpty else { return keptSubtitle != nil }
+        let options = now.filter { $0.type == "sub" }
+        switch subtitle {
+        case .off:
+            if options.contains(where: \.selected) { mpv.select("sub", nil) }
+            // (off when nothing had been picked: one that comes later may still be the one to start with)
+            keptSubtitle = nil
+            return subtitlesPicked
+        case .on(let track):
+            if let id = PlayerControlsModel.sameTrack(as: track, in: options.map { kept($0) }) {
+                if options.first(where: { $0.id == id })?.selected != true { mpv.select("sub", id) }
+                keptSubtitle = nil
+                return true
+            }
+            // (an added file comes back a moment later; one that never does leaves it to the usual rules)
+            if subtitlesWaited { keptSubtitle = nil }
+            return !subtitlesWaited
         }
     }
 
@@ -272,11 +903,23 @@ final class Playback: Identifiable, PlayLaneActive {
         guard !closing else { return }
         // a download's own files are on the phone already (Downloads.playback); a path from anywhere else isn't opened
         let saved = payload.text("offline") != nil ? list.filter { $0.url.hasPrefix("/") } : []
-        for s in saved { mpv.addSubtitle(s.url, title: s.label, lang: s.lang, start: s.start) }
-        let web = list.filter { !$0.url.hasPrefix("/") }
+        for s in saved { mpv.addSubtitle(s.url, title: s.label, lang: s.lang, start: startsItself(s)) }
+        // (fetched before the stream was opened again: still on the phone)
+        let fetched = Dictionary(subtitleSources.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
+        for s in list {
+            if let file = fetched[s.url], FileManager.default.fileExists(atPath: file) {
+                mpv.addSubtitle(file, title: s.label, lang: s.lang, start: startsItself(s))
+            }
+        }
+        let web = list.filter { !$0.url.hasPrefix("/") && fetched[$0.url] == nil }
         // (the one to switch on first)
         subtitleQueue += web.filter(\.start) + web.filter { !$0.start }
         fetchSubtitles()
+    }
+
+    /** The one the page wants on as the video starts, unless the viewer has picked, the title remembers, or it's a reopened stream */
+    private func startsItself(_ s: Subtitle) -> Bool {
+        s.start && !subtitlesPicked && keptSubtitle == nil && prefs.subtitleChoice == nil
     }
 
     private func fetchSubtitles() {
@@ -292,8 +935,8 @@ final class Playback: Identifiable, PlayLaneActive {
             subtitleFetches[id] = Task { [weak self] in
                 var problem: Error?
                 do { try await SubtitleFetch.save(url, to: file, sameOriginAs: streamOrigin) } catch { problem = error }
-                guard let self, !self.closing else {
-                    // (closed while the last of it was being saved: the folder has gone, and this goes too)
+                guard let self, !self.closing, !Task.isCancelled else {
+                    // (closed, or called off, while the last of it was being saved: the folder has gone, and this goes too)
                     try? FileManager.default.removeItem(at: file)
                     return
                 }
@@ -302,7 +945,7 @@ final class Playback: Identifiable, PlayLaneActive {
                     print("[dx.bi] a subtitle couldn't be fetched: \(problem.localizedDescription)")
                 } else {
                     self.subtitleSources[file.path] = s.url
-                    self.mpv.addSubtitle(file.path, title: s.label, lang: s.lang, start: s.start)
+                    self.mpv.addSubtitle(file.path, title: s.label, lang: s.lang, start: self.startsItself(s))
                 }
                 self.fetchSubtitles()
             }
@@ -319,20 +962,70 @@ final class Playback: Identifiable, PlayLaneActive {
 
     private func update() {
         // (only what changed: each change redraws what shows it, open menus included)
+        if mpv.rendered {
+            if !hasEverRendered {
+                hasEverRendered = true
+                startupTask?.cancel()
+                startupTask = nil
+                connectionBanner = nil
+                savedOfflineSeekTarget = nil
+            }
+            if awaitingReopenFrame {
+                awaitingReopenFrame = false
+                reopenWatchdogTask?.cancel()
+                reopenWatchdogTask = nil
+                connectionBanner = nil
+                savedOfflineSeekTarget = nil
+            }
+        }
         if position != mpv.position { position = mpv.position }
         if duration != mpv.duration { duration = mpv.duration }
-        if paused != mpv.paused { paused = mpv.paused; nowPlaying() }
-        if buffering != mpv.buffering { buffering = mpv.buffering }
+        if paused != mpv.paused {
+            paused = mpv.paused
+            nowPlaying()
+            if !paused {
+                if awaitingReopenFrame && reopenWatchdogTask == nil {
+                    armReopenWatchdog()
+                } else if !hasEverRendered && startupTask == nil && lastLoadedAddress != nil {
+                    armStartupTimeout()
+                }
+            }
+        }
+        if buffering != mpv.buffering {
+            buffering = mpv.buffering
+            if !buffering && connectionBanner == "Reconnecting…" { connectionBanner = nil }
+        }
         if speed != mpv.speed { speed = mpv.speed; nowPlaying() }
         if startedWith != mpv.tracks { startSubtitles() }
-        if tracks != mpv.tracks { settleTracks() }
+        // (once for each change: a wait started anew at every frame would never be over while it plays)
+        if !mpv.tracks.isEmpty, tracks != mpv.tracks, settling != mpv.tracks || tracks.isEmpty { settleTracks() }
         pip.refresh()
         autoSkipIfDue()
+        if !closing { lookAtUpNext() }
     }
 
     private func tick() {
         guard !closing, stremio?.ownsActive(self) == true else { return }
         if !paused { claimSound() }
+        let sleepOutcome = PlayerControlsModel.tickSleepTimer(sleepTimer, playing: !paused && !buffering, elapsedSeconds: 1)
+        if sleepOutcome.next != sleepTimer { sleepTimer = sleepOutcome.next }
+        if sleepOutcome.shouldPause {
+            mpv.pause()
+            show("Sleep timer paused playback")
+        }
+        if upNext.isOpen {
+            let step = PlayerControlsModel.tickUpNext(
+                cardVisible: upNextCardVisible,
+                playing: !paused && !buffering,
+                dismissed: upNext.dismissed,
+                remainingSeconds: upNext.left
+            )
+            if step.nextRemaining != upNext.left { upNext.left = step.nextRemaining }
+            if step.shouldAdvance {
+                playNext(ended: true)
+                return
+            }
+        }
         stremio?.partyTick(position: position, duration: duration, paused: paused, buffering: buffering, rate: speed)
         // Stremio's watch progress, every few seconds (defer while an async seek target is still settling)
         if mpv.pendingSeekTarget == nil, Date().timeIntervalSince(lastReport) > 5, mpv.started {
@@ -352,30 +1045,211 @@ final class Playback: Identifiable, PlayLaneActive {
 
     // MARK: - Skip intro, up next
 
+    /** The parts with times that can be right for this video */
+    var parts: [Segment] { segments.filter { PlayerControlsModel.validPart($0, duration: duration) } }
+
+    var hasNext: Bool { nextTitle != nil && !isGuestInParty }
+
+    /** The end goes on to the next episode */
+    private var goesOn: Bool {
+        PlayerControlsModel.goesOn(
+            hasNext: nextTitle != nil, guest: isGuestInParty, dismissed: upNext.dismissed, countdown: upNextSeconds, timer: sleepTimer
+        )
+    }
+
     /** The intro, recap or credits playing now */
+    private var partNow: Segment? {
+        PlayerControlsModel.partNow(
+            segments, position: position, duration: duration, guest: isGuestInParty,
+            upNextOpen: upNext.isOpen, creditsWatched: upNextSeconds > 0 && upNext.dismissed
+        )
+    }
+
+    /** The one with a Skip button (for credits only when that's on in Settings) */
     var segment: Segment? {
-        segments.first { s in position >= s.start && position < (s.end > 0 ? s.end : duration) - 1 && !(s.type == "credits" && nextTitle != nil) }
+        guard let part = partNow, part.type != "credits" || skipCredits else { return nil }
+        return part
     }
 
     func skip() {
-        guard let s = segment else { return }
-        skipped.insert("\(s.type)\(s.start)")
-        if s.end > 0 { mpv.seek(to: s.end) } else { finish(ended: true, next: nextTitle != nil) }
+        guard let part = segment else { return }
+        skip(part, goesOn: hasNext)
+    }
+
+    private func skip(_ part: Segment, goesOn: Bool) {
+        skipped.insert("\(part.type)\(part.start)")
+        if PlayerControlsModel.runsToEnd(part, duration: duration) { finish(ended: true, next: goesOn) } else { seekTo(part.end) }
+    }
+
+    func togglePlayPause() {
+        #if DEBUG && targetEnvironment(simulator)
+        if isFixturePlayback {
+            paused.toggle()
+            return
+        }
+        #endif
+        mpv.toggle()
+    }
+
+    func seekTo(_ seconds: Double) {
+        let clamped = max(0, duration > 0 ? min(duration, seconds) : seconds)
+        if waitsForHost { return playAgain(from: clamped) }
+        #if DEBUG && targetEnvironment(simulator)
+        if isFixturePlayback {
+            position = clamped
+            return
+        }
+        #endif
+        mpv.seek(to: clamped)
+    }
+
+    func seekBy(_ delta: Double) {
+        if waitsForHost { return playAgain(from: position + delta) }
+        #if DEBUG && targetEnvironment(simulator)
+        if isFixturePlayback {
+            seekTo(position + delta)
+            return
+        }
+        #endif
+        mpv.seek(by: delta)
     }
 
     private func autoSkipIfDue() {
-        guard autoSkip != "off", let s = segment, !skipped.contains("\(s.type)\(s.start)") else { return }
-        if autoSkip == "all" || (autoSkip == "intro" && s.type != "credits") { skip() }
+        // (in the small window nothing leaves on its own, as on Android)
+        guard !closing, !pip.active, duration > 0 else { return }
+        if let credits = creditsStart, position < credits - 5 { creditsArmed = true }
+        guard let part = partNow, !skipped.contains("\(part.type)\(part.start)"),
+              PlayerControlsModel.skipsItself(
+                  mode: autoSkip, guest: isGuestInParty, isCredits: part.type == "credits",
+                  runsToEnd: PlayerControlsModel.runsToEnd(part, duration: duration), armed: creditsArmed
+              ) else { return }
+        skip(part, goesOn: goesOn)
     }
 
-    /** The end credits of an episode with another after it: Up Next shows (from the credits, or the last seconds) */
-    var upNextDue: Bool {
-        guard nextTitle != nil, upNextSeconds > 0, duration > 60 else { return false }
-        if let credits = segments.first(where: { $0.type == "credits" }) { return position >= credits.start }
-        return duration - position <= Double(upNextSeconds) + 20
+    private var creditsStart: Double? { parts.filter { $0.type == "credits" }.map(\.start).min() }
+
+    /** Brings the Up Next card when it's time, and forgets "Watch credits" once the video is well before them again */
+    private func lookAtUpNext() {
+        guard PlayerControlsModel.upNextEligible(hasNext: nextTitle != nil, guest: isGuestInParty, countdown: upNextSeconds, timer: sleepTimer) else {
+            // (the sleep timer only puts the card away: "Watch credits" stays pressed)
+            if isGuestInParty || nextTitle == nil {
+                if upNext != .init() { upNext = .init() }
+            } else if upNext.isOpen {
+                upNext.isOpen = false
+            }
+            return
+        }
+        guard !pip.active, let at = PlayerControlsModel.upNextAt(
+            credits: creditsStart, duration: duration, countdown: upNextSeconds, card: nextCardSeconds, speed: speed
+        ) else { return }
+        var look = upNext
+        _ = look.sync(position: position, at: at, duration: duration, countdown: upNextSeconds, speed: speed)
+        if look != upNext { upNext = look }
+    }
+
+    func dismissUpNext() {
+        upNext.dismiss()
     }
 
     func playNext(ended: Bool = false) { finish(ended: ended, next: true) }
+
+    // MARK: - Speed, sleep timer, episodes, party, stream info
+
+    func pickSpeed(_ rate: Double) {
+        guard speedLock.pick(rate) else { return }
+        prefs.speed = rate
+        speed = rate
+        mpv.setSpeed(rate)
+    }
+
+    func beginHoldSpeed(_ rate: Double) -> Bool {
+        guard speedLock.hold(rate) else { return false }
+        speed = rate
+        mpv.setSpeed(rate)
+        return true
+    }
+
+    func endHoldSpeed(before: Double) {
+        if let restored = speedLock.releaseHold(before: before) {
+            speed = restored
+            mpv.setSpeed(restored)
+        }
+    }
+
+    func setSleepTimer(_ mode: PlayerControlsModel.SleepTimerMode) {
+        sleepTimer = mode
+        switch mode {
+        case .off: show("Sleep timer off")
+        case .endOfEpisode: show("Pausing at end of episode")
+        case .countdown(let sec): show("Sleep timer: \(sec / 60) min")
+        }
+    }
+
+    func adjustSubtitleDelay(by deltaMs: Int) {
+        subtitleDelayMs = PlayerControlsModel.stepSubtitleDelayMs(currentMs: subtitleDelayMs, deltaMs: deltaMs)
+        mpv.subtitleDelay(Double(subtitleDelayMs) / 1000.0)
+    }
+
+    func resetSubtitleDelay() {
+        subtitleDelayMs = 0
+        mpv.subtitleDelay(0)
+    }
+
+    func refreshStreamStats() {
+        #if DEBUG && targetEnvironment(simulator)
+        if isFixturePlayback { return }
+        #endif
+        mpv.readStreamStats(quality: currentQualityLabel, provider: currentProvider) { [weak self] stats in
+            self?.streamStats = stats
+        }
+    }
+
+    func leaveParty() {
+        party = nil
+        stremio?.page.js("window.__dxbi && window.__dxbi.partyLeave && window.__dxbi.partyLeave()")
+        partyChanged(on: false, host: false)
+    }
+
+    /** In a party or not, hosting it or not: the page says so a second or so after it changes */
+    private func partyChanged(on: Bool, host: Bool) {
+        let wasGuest = isGuestInParty
+        if inWatchParty != on { inWatchParty = on }
+        if hostsParty != (on && host) { hostsParty = on && host }
+        if let newSpeed = speedLock.setParty(on) {
+            speed = newSpeed
+            mpv.setSpeed(newSpeed)
+        }
+        nextChanged()
+        // (it waited at the end for a host there isn't any more)
+        if PlayerControlsModel.closesOnPartyChange(wasGuest: wasGuest, isGuest: isGuestInParty, waiting: waitsForHost) {
+            finish(ended: true)
+        }
+    }
+
+    private func nextChanged() {
+        MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = hasNext
+        lookAtUpNext()
+    }
+
+    func switchEpisode(_ episode: Video) {
+        guard PlayerControlsModel.canSwitchEpisode(
+            closing: closing,
+            isGuest: isGuestInParty,
+            upcoming: episode.upcoming,
+            isCurrent: episode.id == currentVideoId
+        ) else { return }
+        let titleId = veraTitleId
+        let metaType = payload.string("metaType").isEmpty ? "series" : payload.string("metaType")
+        let showName = title
+        let epCode: String = {
+            if let s = episode.season, let e = episode.episode {
+                return PlayerControlsModel.formatEpisodeLine(episode.title.isEmpty ? "S\(s) E\(e)" : "S\(s) E\(e) · \(episode.title)")
+            }
+            return episode.title.isEmpty ? showName : episode.title
+        }()
+        guard let stremio, !titleId.isEmpty else { return finish(ended: false) }
+        stremio.playEpisode(type: metaType, id: titleId, title: showName, videoId: episode.id, label: epCode, replacing: self)
+    }
 
     // MARK: - Subtitles and sound
 
@@ -384,19 +1258,44 @@ final class Playback: Identifiable, PlayLaneActive {
      * by one for a while after the start, and each change redrew an open subtitle menu, jumping it about
      */
     private func settleTracks() {
+        settling = mpv.tracks
         guard !tracks.isEmpty else { tracks = mpv.tracks; return }
         tracksTask?.cancel()
         tracksTask = Task {
             try? await Task.sleep(for: .seconds(1.5))
-            if !Task.isCancelled { tracks = mpv.tracks }
+            // (none while the stream is being opened again: the menus keep what they had)
+            if !Task.isCancelled, !mpv.tracks.isEmpty { tracks = mpv.tracks }
         }
     }
 
     /** The subtitles the video starts with, worked out again when the sound or the list changes, until the viewer picks */
     private func startSubtitles() {
-        guard fileLoaded, !subtitlesPicked, !closing else { return }
+        guard fileLoaded, !closing else { return }
         let now = mpv.tracks
         startedWith = now
+        let settled = putBackTracks(now)
+        // (what was on before a drop is still what counts until it's on again)
+        if !now.isEmpty, keptAudio == nil, keptSubtitle == nil { lastTracks = now }
+        if settled || subtitlesPicked { return }
+        switch PlayerControlsModel.resolveSavedSubtitleChoice(
+            savedChoice: prefs.subtitleChoice,
+            tracks: ranked(now),
+            waited: subtitlesWaited,
+            settingsLanguage: payload.text("subtitleLanguage") ?? ""
+        ) {
+        case .turnOff:
+            autoSubtitles = false
+            mpv.select("sub", nil)
+            return
+        case .select(let id):
+            autoSubtitles = false
+            mpv.select("sub", id)
+            return
+        case .leave:
+            return
+        case .fallThrough:
+            break
+        }
         let order = ["video": 0, "stream": 1]
         let choices = now.filter { $0.type == "sub" }.map { t in
             SubtitleStart.Choice(id: t.id, lang: t.lang, label: t.title, forced: t.forced, source: order[source(of: t)] ?? 2)
@@ -415,17 +1314,136 @@ final class Playback: Identifiable, PlayLaneActive {
     }
 
     /** The viewer's own choice (nil: off), which stays whatever the sound is changed to */
-    func pickSubtitle(_ id: Int?) {
+    func pickSubtitle(_ id: Int?, isAuto: Bool = false) {
         subtitlesPicked = true
-        mpv.select("sub", id)
+        if id != nil { autoSubtitles = isAuto }
+        let all = rankedSubtitles
+        let reloading = awaitingReopenFrame || !fileLoaded
+        if let id {
+            if let picked = all.first(where: { $0.trackId == id }) {
+                prefs.subtitleChoice = PlayerControlsModel.SavedSubtitles.on(picked)
+            }
+            if reloading, let track = tracks.first(where: { $0.type == "sub" && $0.id == id }) {
+                keptSubtitle = .on(kept(track))
+            } else {
+                keptSubtitle = nil
+            }
+        } else {
+            let shown = all.first(where: \.selected)
+            if let shown { lastTurnedOffSubtitleId = shown.trackId }
+            prefs.subtitleChoice = PlayerControlsModel.SavedSubtitles.off(shown: shown, before: prefs.subtitleChoice)
+            keptSubtitle = reloading ? .off : nil
+        }
+        choose("sub", id, sendToMpv: !reloading)
+    }
+
+    func pickAudio(_ id: Int, lang: String?) {
+        prefs.audioLanguage = lang
+        let reloading = awaitingReopenFrame || !fileLoaded
+        if reloading, let track = tracks.first(where: { $0.type == "audio" && $0.id == id }) {
+            keptAudio = kept(track)
+        } else {
+            keptAudio = nil
+        }
+        choose("audio", id, sendToMpv: !reloading)
+    }
+
+    /** Ticked at once: mpv says so a moment later, and a list that's still filling later still */
+    private func choose(_ type: String, _ id: Int?, sendToMpv: Bool = true) {
+        func ticked(_ list: [MPV.Track]) -> [MPV.Track] {
+            list.map { track in
+                guard track.type == type else { return track }
+                var copy = track
+                copy.selected = track.id == id
+                return copy
+            }
+        }
+        tracks = ticked(tracks)
+        lastTracks = ticked(lastTracks)
+        #if DEBUG && targetEnvironment(simulator)
+        if isFixturePlayback { return }
+        #endif
+        guard sendToMpv else { return }
+        mpv.select(type, id)
+        // (what mpv ends up with counts, also when it couldn't)
+        settleTracks()
+    }
+
+    /** Phone one-tap CC toggle matching Android `PhoneControls.toggleSubtitles()`. */
+    func toggleSubtitles() {
+        if subtitlesOn {
+            pickSubtitle(nil)
+            show("Subtitles off")
+            return
+        }
+        let all = rankedSubtitles
+        let same = lastTurnedOffSubtitleId.flatMap { id in all.first { $0.trackId == id } }
+        guard let pick = same ?? PlayerControlsModel.ccPick(
+            all,
+            saved: PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice),
+            settingsLanguage: payload.text("subtitleLanguage") ?? payload.string("subtitleMenuLanguage"),
+            langs: preferredSubtitleLanguages
+        ) else {
+            show("No subtitles found")
+            return
+        }
+        pickSubtitle(pick.trackId, isAuto: autoSubtitles)
+        show("Subtitles on")
     }
 
     var audioTracks: [MPV.Track] { tracks.filter { $0.type == "audio" } }
     var subtitleTracks: [MPV.Track] { tracks.filter { $0.type == "sub" } }
+    var subtitlesOn: Bool { subtitleTracks.contains(where: \.selected) }
+
+    var preferredSubtitleLanguages: [String] {
+        PlayerControlsModel.preferredLanguages([
+            PlayerControlsModel.SavedSubtitles.parse(prefs.subtitleChoice)?.lang,
+            payload.text("subtitleLanguage"),
+            payload.text("subtitleMenuLanguage"),
+            payload.text("subtitleLanguage2"),
+            payload.text("audioLanguage"),
+            Locale.current.language.languageCode?.identifier,
+        ])
+    }
+
+    var rankedSubtitles: [PlayerControlsModel.RankedSubtitle] { ranked(tracks) }
+
+    private func ranked(_ list: [MPV.Track]) -> [PlayerControlsModel.RankedSubtitle] {
+        list.filter { $0.type == "sub" }.map { t in
+            PlayerControlsModel.RankedSubtitle(
+                trackId: t.id,
+                lang: t.lang,
+                title: t.title,
+                forced: t.forced,
+                source: PlayerControlsModel.SubtitleSource(sourceString: source(of: t)),
+                selected: t.selected
+            )
+        }
+    }
+
+    var subtitleSummary: String {
+        guard let selected = rankedSubtitles.first(where: \.selected) else { return "Off" }
+        let name = PlayerControlsModel.languageDisplayName(selected.lang, fallback: selected.title)
+        return (autoSubtitles ? "Auto · " : "") + name
+    }
+
+    var audioSummary: String {
+        var parts: [String] = []
+        if let sel = audioTracks.first(where: \.selected) {
+            let name = PlayerControlsModel.languageDisplayName(sel.lang, fallback: sel.title.isEmpty ? "Audio" : sel.title)
+            parts.append(name)
+            if let ch = PlayerControlsModel.channelName(sel.channels) { parts.append(ch) }
+        }
+        if soundMode != .normal { parts.append(soundMode.label) }
+        return parts.joined(separator: " · ")
+    }
 
     /** Where a subtitle comes from: in the video, with this stream, or a subtitle addon's guess */
     func source(of track: MPV.Track) -> String {
         guard track.external else { return "video" }
+        if let direct = subtitleSources[track.file], ["video", "stream", "addon"].contains(direct) {
+            return direct
+        }
         let url = subtitleSources[track.file] ?? track.file
         return subtitles.first { $0.url == url }?.source ?? "addon"
     }
@@ -438,18 +1456,29 @@ final class Playback: Identifiable, PlayLaneActive {
         switch c.string("cmd") {
         case "play": mpv.play()
         case "pause": mpv.pause()
-        case "seek": mpv.seek(to: c.double("ms") / 1000)
+        case "seek": if waitsForHost { playAgain(from: c.double("ms") / 1000) } else { mpv.seek(to: c.double("ms") / 1000) }
         case "rate": mpv.setSpeed(c.double("rate", 1))
         case "close": finish(ended: false)
-        case "party": party = c.bool("on") ? (c.string("code"), c.strings("people")) : nil
+        case "party":
+            let on = c.bool("on")
+            party = on ? (c.string("code"), c.strings("people")) : nil
+            partyChanged(on: on, host: c.bool("host"))
+        // the next episode, known after the player opened (null: there is none)
+        case "next":
+            let next = c.object("next")
+            nextTitle = next?.string("title")
+            nextArt = next?.text("thumbnail").flatMap(URL.init(string:))
+            if next == nil { upNextSeconds = 0 } else if upNextSeconds <= 0 { upNextSeconds = Self.countdown(payload) }
+            nextChanged()
         case "skips":
-            var have = Set(segments.map(\.type))
-            let more: [Segment] = c.objects("list").compactMap { o in
-                let type = o.string("type")
-                guard ["intro", "recap", "credits"].contains(type), have.insert(type).inserted else { return nil }
-                return Segment(type: type, start: o.double("start"), end: o.isNull("end") ? -1 : o.double("end", -1))
+            let more: [Segment] = c.objects("list").map { o in
+                Segment(type: o.string("type"), start: o.double("start"), end: o.isNull("end") ? -1 : o.double("end", -1))
             }
-            if !more.isEmpty { segments = (segments + more).sorted { $0.start < $1.start } }
+            let fromGaps = c.string("source") == "stremio"
+            if let merged = PlayerControlsModel.mergeSkips(have: segments, gapTypes: gapTypes, incoming: more, fromGaps: fromGaps) {
+                segments = merged.parts
+                if fromGaps { gapTypes.formUnion(merged.types) } else { gapTypes.subtract(merged.types) }
+            }
         case "subtitles":
             var seen = Set(subtitles.map(\.url))
             let more: [Subtitle] = c.objects("list").compactMap { s in
@@ -566,16 +1595,18 @@ final class Playback: Identifiable, PlayLaneActive {
         center.togglePlayPauseCommand.addTarget { [weak self] _ in self?.mpv.toggle(); return .success }
         center.skipForwardCommand.preferredIntervals = [10]
         center.skipBackwardCommand.preferredIntervals = [10]
-        center.skipForwardCommand.addTarget { [weak self] e in self?.mpv.seek(by: (e as? MPSkipIntervalCommandEvent)?.interval ?? 10); return .success }
-        center.skipBackwardCommand.addTarget { [weak self] e in self?.mpv.seek(by: -((e as? MPSkipIntervalCommandEvent)?.interval ?? 10)); return .success }
+        center.skipForwardCommand.addTarget { [weak self] e in self?.seekBy((e as? MPSkipIntervalCommandEvent)?.interval ?? 10); return .success }
+        center.skipBackwardCommand.addTarget { [weak self] e in self?.seekBy(-((e as? MPSkipIntervalCommandEvent)?.interval ?? 10)); return .success }
         center.changePlaybackPositionCommand.addTarget { [weak self] e in
-            if let e = e as? MPChangePlaybackPositionCommandEvent { self?.mpv.seek(to: e.positionTime) }
+            if let e = e as? MPChangePlaybackPositionCommandEvent { self?.seekTo(e.positionTime) }
             return .success
         }
-        if nextTitle != nil {
-            center.nextTrackCommand.isEnabled = true
-            center.nextTrackCommand.addTarget { [weak self] _ in self?.playNext(); return .success }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            guard let self, self.hasNext else { return .noSuchContent }
+            self.playNext()
+            return .success
         }
+        center.nextTrackCommand.isEnabled = hasNext
     }
 
     private func clearRemoteCommands() {
@@ -600,6 +1631,21 @@ final class Playback: Identifiable, PlayLaneActive {
         stremio?.playLane.untrack(self)
         timer?.invalidate()
         opening?.cancel()
+        startupTask?.cancel()
+        startupTask = nil
+        reopenWatchdogTask?.cancel()
+        reopenWatchdogTask = nil
+        awaitingReopenFrame = false
+        offlineGiveUpTask?.cancel()
+        offlineGiveUpTask = nil
+        reopenCooldownTask?.cancel()
+        reopenCooldownTask = nil
+        subtitleWait?.cancel()
+        subtitleWait = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        otherAppOffer = nil
+        connectionBanner = nil
         artworkTask?.cancel()
         for watch in soundWatch { NotificationCenter.default.removeObserver(watch) }
         soundWatch = []
@@ -607,7 +1653,24 @@ final class Playback: Identifiable, PlayLaneActive {
         let at = (!ended && error == nil && mpv.started) ? (seekTarget ?? position) : position
         let length = duration
         let atZero = !ended && error == nil && mpv.started && at <= 0
-        if seekTarget != nil && mpv.started && error == nil && !ended, stremio?.ownsActive(self) == true {
+        let creditsAt = StreamRetry.creditsStart(
+            in: parts.map { ($0.type, $0.start) },
+            duration: length,
+            hasError: error != nil
+        )
+        closeContext = StreamRetry.CloseContext(
+            veraFailed: error != nil ? pendingFailureCode : nil,
+            veraRendered: hasEverRendered || mpv.rendered,
+            veraLogCode: nil,
+            creditsAt: creditsAt,
+            veraSwitch: (error == nil && !ended) ? pendingSwitch?.link : nil,
+            veraSwitchLabel: (error == nil && !ended) ? pendingSwitch?.label : nil,
+            online: online,
+            guestInParty: isGuestInParty,
+            nextTitle: nextTitle,
+            suppressProgress: suppressProgressOnClose
+        )
+        if seekTarget != nil && mpv.started && error == nil && !ended && !suppressProgressOnClose, stremio?.ownsActive(self) == true {
             stremio?.progress(position: at, duration: length, paused: true, seek: true)
         }
         pip.end()
@@ -619,7 +1682,7 @@ final class Playback: Identifiable, PlayLaneActive {
         if stremio?.playback === self {
             stremio?.closed(position: at, duration: length, ended: ended, error: error, next: next, atZero: atZero)
         } else {
-            stremio?.closed(position: at, duration: length, ended: ended, error: error, next: next, payload: payload, atZero: atZero, owner: owner)
+            stremio?.closed(position: at, duration: length, ended: ended, error: error, next: next, payload: payload, atZero: atZero, owner: owner, closeContext: closeContext)
         }
     }
 }

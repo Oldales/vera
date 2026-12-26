@@ -56,6 +56,19 @@ enum LaunchVisibility {
     }
 }
 
+/** What an answer to "Who's watching?" does at the start (tested in `LumiLaunchTests`). */
+enum StartupWhoGate {
+    /**
+     * True: the picker shows and the tabs stay closed. False: the tabs open. Nil: nothing changes.
+     * Without an answer the app stays closed. Once it's open (15 s without an answer, and the last viewer may open
+     * offline), only a real answer that this viewer is locked closes it again: not a missing one, nor "ask each time".
+     */
+    static func closes(answered: Bool, show: Bool, mustChoose: Bool, alreadyOpen: Bool, sameViewer: Bool) -> Bool? {
+        if alreadyOpen { return answered && mustChoose && sameViewer ? true : nil }
+        return !answered || show || mustChoose
+    }
+}
+
 /**
  * Cold-start launch intro coordinator matching `VeraLaunchIntro` (`VeraLaunchIntro.kt`).
  * Claimed once per process in `DxbiApp.init()` and mounted over `RootView`.
@@ -75,6 +88,8 @@ final class VeraLaunchIntro {
     private(set) var lastCompletedDraws: UInt64 = 0
     private(set) var holdsHome = false
     private(set) var holdsPicker = false
+    private(set) var openedFromNotification = false
+    private(set) var inPictureInPicture = false
 
     static var fixtureFreezeMs: Double? {
         #if DEBUG && targetEnvironment(simulator)
@@ -128,6 +143,16 @@ final class VeraLaunchIntro {
         active = false
         holdsHome = false
         holdsPicker = false
+    }
+
+    func markOpenedFromNotification() {
+        openedFromNotification = true
+        skip()
+    }
+
+    func setInPictureInPicture(_ isActive: Bool) {
+        inPictureInPicture = isActive
+        if isActive { skip() }
     }
 
     func takePlay() -> Bool {
@@ -854,6 +879,7 @@ struct LaunchIntroView: View {
     var onFinished: ((UInt64) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var driver = LaunchIntroDriver()
 
     private var look: LumiAppearance { appearance ?? VeraLumiLook.shared.appearance }
@@ -868,24 +894,31 @@ struct LaunchIntroView: View {
         )
         .ignoresSafeArea()
         .background { if coversScreen && fixedTimeMs == nil { LumiCoversScreen() } }
-        .onAppear {
-            guard fixedTimeMs == nil else { return }
-            driver.start(
-                look: look,
-                calm: reduceMotion,
-                lively: lively,
-                fadeOutOnEnd: fadeOutOnEnd,
-                onCovered: onCovered,
-                onFinished: onFinished
-            )
-        }
+        .onAppear { start(scenePhase) }
         .onChange(of: reduceMotion) { _, next in
             guard fixedTimeMs == nil else { return }
             driver.setCalm(next)
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { driver.stop() } else { start(phase) }
+        }
         .onDisappear {
             driver.stop()
         }
+    }
+
+    /** Started by iOS in the background (a finished download), it waits for the app to come to the front.
+        (A normal start can say "background" for its first moment too, so that never skips the launch.) */
+    private func start(_ phase: ScenePhase) {
+        guard fixedTimeMs == nil, phase != .background else { return }
+        driver.start(
+            look: look,
+            calm: reduceMotion,
+            lively: lively,
+            fadeOutOnEnd: fadeOutOnEnd,
+            onCovered: onCovered,
+            onFinished: onFinished
+        )
     }
 }
 
@@ -938,6 +971,8 @@ struct VeraLaunchIntroOverlay: View {
                     onCovered: { launch.releaseHome() },
                     onFinished: { draws in launch.finished(draws: draws) }
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
                 .contentShape(.rect)
                 .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { _ in }.onEnded { _ in })
                 .allowsHitTesting(true)
@@ -972,11 +1007,18 @@ private struct LaunchIntroOverlayAccessibility: ViewModifier {
                 .accessibilityElement(children: .ignore)
                 .accessibilityIdentifier("LaunchIntroOverlay")
                 .accessibilityLabel("Launch intro")
+                .accessibilityAddTraits(.isModal)
         } else {
-            content.accessibilityHidden(true)
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Starting")
+                .accessibilityAddTraits(.isModal)
         }
         #else
-        content.accessibilityHidden(true)
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Starting")
+            .accessibilityAddTraits(.isModal)
         #endif
     }
 }

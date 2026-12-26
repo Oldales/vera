@@ -582,6 +582,7 @@ test("REV 90 (Bundle C): iOS/iPad switch cleanup, Kids gates, sign-out/sign-in h
     "Search and Library: isolates recent searches without anonymous bucket, gates Library Downloads on Kids/lock, and reloads Library on switch"
   );
   const app = readFileSync(join(iosRoot, "ios/Dxbi/App.swift"), "utf8");
+  const gate = readFileSync(join(iosRoot, "ios/Dxbi/UI/Lumi/LaunchIntro.swift"), "utf8");
   assert.ok(
     app.includes(".onChange(of: stremio.veraSignOutSeq)") &&
     app.includes("stremio.veraSignOutSeq == seq, stremio.account?.signedIn == true") &&
@@ -597,8 +598,13 @@ test("REV 90 (Bundle C): iOS/iPad switch cleanup, Kids gates, sign-out/sign-in h
     playback.includes('if stremio.viewer?.kids == false {\n                Section {\n                    Picker("Play videos in"'),
     "Profile hides adult-only Profile items, Sign Out (without falling into Sign In), and Playback external player/server on Kids profiles (fail-closed)"
   );
-  const playerScreen = readFileSync(join(iosRoot, "ios/Dxbi/Player/PlayerScreen.swift"), "utf8");
-  assert.ok(playerScreen.includes("if stremio.viewer?.kids == false {\n                    Button { stremio.playExternally(playback) }"), "PlayerScreen hides external player button on Kids (fail-closed)");
+  const player = ["PlayerScreen", "PlayerSheets"].map((f) => readFileSync(join(iosRoot, `ios/Dxbi/Player/${f}.swift`), "utf8")).join("\n");
+  assert.match(
+    player,
+    /if stremio\.viewer\?\.kids == false \{\n\s*sheetRow\(icon: "[^"]+", label: "Play in another app"[^\n]*\{\n\s*dismissSheet\(\)\n\s*stremio\.playExternally\(playback\)/,
+    "The player's settings hide Play in another app on Kids (fail-closed)"
+  );
+  assert.equal(player.split("playExternally(").length - 1, 1, "the player has no other way to another app than the guarded row");
   const titleView = readFileSync(join(iosRoot, "ios/Dxbi/UI/Title/TitleView.swift"), "utf8");
   assert.ok(titleView.includes("if stremio.viewer?.kids == false, let pick = current?.picked"), "TitleView hides external player & download on Kids (fail-closed)");
   const streamsSheet = readFileSync(join(iosRoot, "ios/Dxbi/UI/Streams/StreamsSheet.swift"), "utf8");
@@ -615,7 +621,11 @@ test("REV 90 (Bundle C): iOS/iPad switch cleanup, Kids gates, sign-out/sign-in h
     "VeraWho keeps a locked viewer's picker open until loaded and chosen, with Try Again and Sign Out"
   );
   assert.ok(
-    app.includes('let wanted = who == nil || who?.bool("show") == true || who?.bool("mustChoose") == true') && app.includes("while who == nil, tries < 3"),
+    app.includes("while who == nil, tries < 3") &&
+    app.includes('answered: who != nil,') && app.includes('show: who?.bool("show") == true,') && app.includes('mustChoose: who?.bool("mustChoose") == true,') &&
+    app.includes("alreadyOpen: veraWhoClear,") && app.includes("veraWhoClear = !closes") &&
+    // (the rule itself, tested in LumiLaunchTests.swift: once open, only a viewer who turns out to be locked closes the app)
+    gate.includes("return !answered || show || mustChoose") && gate.includes("if alreadyOpen { return answered && mustChoose && sameViewer ? true : nil }"),
     "App.swift retries the startup check and shows the picker when it has no answer or the viewer in use is locked"
   );
   const models = readFileSync(join(iosRoot, "ios/Dxbi/Engine/Models.swift"), "utf8");

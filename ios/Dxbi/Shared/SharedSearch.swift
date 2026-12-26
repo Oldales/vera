@@ -116,6 +116,10 @@ struct SearchFound {
     var missed: String?
     /** "2 addons couldn't search" */
     var notice: String?
+    /** None of this profile's addons can search */
+    var noAddons: Bool
+    /** None of the returned titles match the words typed */
+    var noneMatch: Bool
     /** How far the ratings and genres are */
     var facts: Facts
     /** As the engine gave it, to hand back */
@@ -129,6 +133,8 @@ struct SearchFound {
         waiting = o.bool("waiting")
         missed = o.text("missed")
         notice = o.text("notice")
+        noAddons = o.bool("noAddons")
+        noneMatch = o.bool("noneMatch")
         facts = Facts(rawValue: o.string("facts")) ?? .none
     }
 }
@@ -373,6 +379,9 @@ struct SearchMood: Identifiable, Hashable {
     var favorite: Bool
     /** It has a row on Home */
     var pinned: Bool
+    /** Whether this mood has films and/or series (Pin sheet disables unsupported types) */
+    var supportsMovies: Bool
+    var supportsSeries: Bool
     var grid: BrowseGrid
 
     init(_ o: JSON) {
@@ -385,6 +394,8 @@ struct SearchMood: Identifiable, Hashable {
         custom = o.bool("custom")
         favorite = o.bool("favorite")
         pinned = o.bool("pinned")
+        supportsMovies = o.isNull("supportsMovies") ? true : o.bool("supportsMovies")
+        supportsSeries = o.isNull("supportsSeries") ? true : o.bool("supportsSeries")
         grid = BrowseGrid(o.object("grid") ?? [:])
     }
 }
@@ -397,11 +408,14 @@ struct SearchSpotlight: Identifiable, Hashable {
     var dark: UInt32
     var light: UInt32
     var grid: BrowseGrid
+    /** What the page is asked with for the card's posters, without a type */
+    var filter: BrowseGrid
 
     init(_ o: JSON) {
         id = o.string("id")
         name = o.string("name")
         line = o.string("line")
+        filter = BrowseGrid(o.object("filter") ?? [:])
         dark = o.colour("dark")
         light = o.colour("light")
         grid = BrowseGrid(o.object("grid") ?? [:])
