@@ -264,6 +264,8 @@ struct SearchTypedView: View {
                 if choices.count > 0 {
                     Text("\(choices.count)")
                         .veraFont(.micro)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .lineLimit(1)
                         .foregroundStyle(Dx.onAccent)
                         .frame(minWidth: 18, minHeight: 18)
                         .background(Dx.accent, in: .circle)
@@ -462,6 +464,8 @@ private struct SearchTopResultCard: View {
         VStack(alignment: .leading, spacing: VeraSpace.sm) {
             Text("TOP RESULT")
                 .veraFont(.micro)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .lineLimit(1)
                 .foregroundStyle(Dx.ivory)
                 .padding(.horizontal, VeraSpace.sm)
                 .padding(.vertical, VeraSpace.xs)
@@ -523,6 +527,7 @@ private struct SearchTypedPosterCell: View {
     var item: FoundTitle
     var showTypeBadge: Bool
     var onOpen: () -> Void
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private var captionSub: String? {
         [item.label, item.shortYear].compactMap { $0 }.joined(separator: " · ").nilIfEmpty
@@ -536,6 +541,8 @@ private struct SearchTypedPosterCell: View {
                         if showTypeBadge, let badge = item.allTabBadge {
                             Text(badge)
                                 .veraFont(.micro)
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .lineLimit(1)
                                 .foregroundStyle(Dx.ivory)
                                 .padding(.horizontal, VeraSpace.xs + VeraSpace.hair)
                                 .padding(.vertical, VeraSpace.hair)
@@ -549,7 +556,7 @@ private struct SearchTypedPosterCell: View {
                 Text(item.title.name)
                     .veraFont(.label)
                     .foregroundStyle(Dx.text)
-                    .lineLimit(1)
+                    .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
 
                 if let sub = captionSub {
                     Text(sub)
@@ -608,6 +615,8 @@ private struct SearchShortcutRowContent: View {
                 .overlay {
                     Text(person.initials)
                         .veraFont(.card)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .lineLimit(1)
                         .foregroundStyle(Dx.muted)
                 }
                 .overlay {
