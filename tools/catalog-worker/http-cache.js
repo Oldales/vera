@@ -11,7 +11,8 @@ export const ALLOWED_ORIGINS = new Set([
 ]);
 
 const EDGE_CACHE_TTL_SEC = 6 * 3600;
-const BROWSER_CACHE_TTL_SEC = 300;
+// The catalog updates once a day; 1 hour keeps older apps off the Worker on repeat visits without going stale.
+const BROWSER_CACHE_TTL_SEC = 3600;
 // "Not in the catalog": the catalog changes once a day, and apps asked about the same missing titles on every visit.
 const MISSING_CACHE_TTL_SEC = 6 * 3600;
 export const META_LRU_TTL_MS = 60 * 1000;
