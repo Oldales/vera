@@ -15,7 +15,7 @@ import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.phone.net.CoalescedCache
 import com.notdxbi.dxbi.tv.phone.net.CoalescingMode
 import com.notdxbi.dxbi.tv.phone.net.VeraDiskCache
-import com.notdxbi.dxbi.tv.phone.net.VeraPluginSettings
+import com.notdxbi.dxbi.tv.phone.net.veraPluginSettings
 import com.notdxbi.dxbi.tv.phone.ui.veraGridPoster
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -232,7 +232,7 @@ internal object VeraHeroFrame {
     }
 
     private suspend fun ask(context: Context, url: String): Result<VeraHeroFace?>? {
-        val key = withContext(Dispatchers.IO) { VeraPluginSettings.read(context).veraOpenRouterKey }.trim()
+        val key = withContext(Dispatchers.IO) { veraPluginSettings(context).veraOpenRouterKey }.trim()
         if (key.isEmpty()) return null
         val image = jpeg(context, url) ?: return null
         val body = JSONObject()

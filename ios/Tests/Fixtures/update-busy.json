@@ -1,0 +1,9 @@
+{
+  "from": "update.json",
+  "dx": {
+    "vera.release": {
+      "$after": "phone.party.state",
+      "$delay": 1
+    }
+  }
+}

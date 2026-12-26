@@ -59,8 +59,7 @@ internal object VeraAvatarRetry {
 internal class VeraAvatarPacer(private val spacingMs: Long = 125L) {
     private var last = Long.MIN_VALUE
 
-    @Synchronized
-    fun reserve(now: Long, earliest: Long): Long {
+    fun reserve(now: Long, earliest: Long): Long = synchronized(this) {
         val afterLast = if (last == Long.MIN_VALUE) Long.MIN_VALUE else last + spacingMs
         val at = maxOf(now, earliest, afterLast)
         last = at

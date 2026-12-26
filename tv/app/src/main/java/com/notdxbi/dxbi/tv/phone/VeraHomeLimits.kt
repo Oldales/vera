@@ -11,7 +11,7 @@ internal class VeraHomeLimits {
     private var of: Pair<String, String>? = null
 
     /** The limits [who]'s rows are made under now; null while they aren't known */
-    @Synchronized fun now(who: String): String? = of?.takeIf { it.first == who }?.second
+    fun now(who: String): String? = synchronized(this) { of?.takeIf { it.first == who }?.second }
 
     /** An answer asked for under [asked] may still be shown to [who]: one from before they were known may not */
     fun holds(who: String, asked: String?): Boolean = now(who) == asked
@@ -34,19 +34,19 @@ internal class VeraHomeLimits {
     }
 
     /** [who]'s rows saved under [limits] may be shown: nothing else is known yet, or it says the same */
-    @Synchronized fun take(who: String, limits: String): Boolean {
+    fun take(who: String, limits: String): Boolean = synchronized(this) {
         if (of == null) of = who to limits
         return of == who to limits
     }
 
     /** [who]'s limits are [limits]. True when the rows in place were made under others: they go */
-    @Synchronized fun seen(who: String, limits: String): Boolean {
+    fun seen(who: String, limits: String): Boolean = synchronized(this) {
         val was = of
         of = who to limits
         return was != null && was.first == who && was.second != limits
     }
 
-    @Synchronized fun clear() { of = null }
+    fun clear(): Unit = synchronized(this) { of = null }
 
     companion object {
         const val KIDS = "kids"

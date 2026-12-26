@@ -1,0 +1,6 @@
+{
+  "from": "report.json",
+  "dx": {
+    "report.send": null
+  }
+}

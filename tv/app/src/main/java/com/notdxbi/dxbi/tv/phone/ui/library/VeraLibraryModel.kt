@@ -41,9 +41,6 @@ internal val LIBRARY_STATUS_TABS = listOf(
 /** The catch-all categories tab: titles in no category. Always present and last; it can't be renamed, moved or deleted */
 internal const val LIBRARY_DEFAULT_TAB = "default"
 
-/** A category of the viewer's (synced as libraryCategories:<viewer>): its id, its name, the titles' ids in it */
-internal data class LibraryCategory(val id: String, val name: String, val ids: List<String>)
-
 /** Library's tab row under [group]: (key, label) */
 internal fun libraryTabs(group: String, cats: List<LibraryCategory>): List<Pair<String, String>> = when (group) {
     "status" -> LIBRARY_STATUS_TABS

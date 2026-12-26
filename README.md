@@ -65,7 +65,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Calm with Remove animations` — with that Android setting on, phone screens fade into each other in 0.12 s and nothing moves.
 - `Titles you can read` — on the phone and tablet, a title page swaps a dark logo for a white one, so it stands out from the artwork.
 - `Search, Moods & For you` — typo-tolerant search, built-in and custom Moods, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
-- `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device.
+- `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device. On iPhone and iPad, the player now tags watch progress, play starts, handoffs, and close records with the starting profile id (full Core-profile-lag isolation completes with the bridge follow-up).
 - `Watch party` — watch in sync with friends on any Vera device.
 - `Cast with sound` — on phones and tablets, a video whose sound your TV can't play (Dolby, DTS), or that the TV would start in another language than yours, is cast through the phone, which leaves the picture as it is and turns the sound into stereo. Keep the phone on the same Wi-Fi as the TV.
 - `Cast controls that belong to Vera` — change subtitles, sound, stream, speed and volume on the TV from the phone or tablet. Go back and the cast folds into a small bar over the tabs while the TV plays on.

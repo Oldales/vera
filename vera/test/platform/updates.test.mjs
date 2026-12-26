@@ -51,15 +51,35 @@ test("the phone and TV look for a release once a day, and write the clock only a
     assert.match(updatesKt, /val live = try \{ fromApi\(\) \}[^\n]*\n\s*if \(live != null\) prefs\.edit\(\)\.putLong\("veraLastCheck", System\.currentTimeMillis\(\)\)\.apply\(\)/);
 });
 
-test("the iPad looks once a day too, and its popup says it in the same words", () => {
+test("the iPhone and iPad look once a day too, and offer it on a sheet that opens GitHub's page", () => {
     assert.match(iosUpdates, /return last == 0 \|\| age < 0 \|\| age >= 24 \* 60 \* 60/);
     assert.doesNotMatch(iosUpdates, /age >= 7 \* 24 \* 60 \* 60/);
     assert.match(iosUpdates, /private static let asset = "Vera-iOS\.ipa"/);
-    assert.match(iosOffer, /\.alert\("Update available", isPresented:/);
-    assert.match(iosOffer, /Text\("\\\(Page\.version\) → \\\(update\?\.version \?\? ""\)"\)/);
-    assert.match(iosOffer, /Button\("Open the Release"\) \{ UIApplication\.shared\.open\(release\.page\) \}/);
-    assert.match(iosOffer, /Button\("Skip This Version"\) \{ Updates\.skip\(release\) \}/);
-    assert.match(iosOffer, /Button\("Not Now", role: \.cancel\)/);
+    assert.match(iosOffer, /title: "Vera \\\(release\.version\) is ready"/);
+    assert.match(iosOffer, /Text\("\\\(Page\.version\) → \\\(release\.version\)"\)/);
+    assert.match(iosOffer, /UIApplication\.shared\.open\(release\.page\)/);
+    assert.match(iosOffer, /label: "Not now", wide: true\) \{ dismiss\(\) \}/);
+    assert.match(iosOffer, /Updates\.skip\(release\)\n\s*dismiss\(\)/);
+});
+
+test("the iPhone's offer waits until nothing else is on screen, and the day's look counts only once it's offered", () => {
+    const check = sliceBetween(iosUpdates, "static func check(", "static func ask(");
+    assert.match(check, /if wanted \{ await untilClear\(\) \}\n\s*defaults\.set\(Date\(\)\.timeIntervalSince1970, forKey: "vera\.lastCheck"\)/);
+    assert.match(iosUpdates, /while !\(\(desk\.clear && bare\) \|\| \(desk\.overCover && coverBare\)\) \{/);
+    assert.match(iosUpdates, /static var bare: Bool \{ PlayerHost\.front\(\)\.map \{ \$0\.presentingViewController == nil \} \?\? false \}/);
+    assert.match(iosUpdates, /static var coverBare: Bool \{/);
+    const news = readFileSync(join(iosRoot, "ios/Dxbi/UI/Notices/WhatsNewView.swift"), "utf8").replace(/\r\n/g, "\n");
+    // (What's new waits for an open sheet too, and stays queued until then)
+    assert.match(news, /while !Task\.isCancelled, !Updates\.bare \{[^\n]*\n\s*guard !Task\.isCancelled else \{ return \}\n\s*news = waiting/);
+    // (the welcome screen of a Stremio that never starts may offer it too, after a while)
+    assert.match(news, /welcome: Bool \{ \(stremio\.ready \|\| late\) && stremio\.account\?\.signedIn != true && !stremio\.guest \}/);
+    assert.match(news, /news == nil && \(welcome \|\| \(quiet && waiting == nil\)\), initial: true\) \{ _, clear in Updates\.desk\.clear = clear \}/);
+});
+
+test("Check for updates says the same on the iPhone as on Android", () => {
+    for (const words of ["Looking for an update…", "Couldn't check for updates right now. Try again in a moment.", "You have the latest: Vera "]) {
+        assert.ok(updatesKt.includes(words) && iosUpdates.includes(words), words);
+    }
 });
 
 test("Step 0.1 transition: iOS and Android updaters fall back cleanly when private token is revoked", () => {

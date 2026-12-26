@@ -369,7 +369,7 @@ internal fun LibraryAddToSheet(
     if (naming)
         LibraryNameDialog("New category", "Add", "", cats, onDismiss = { naming = false }) { name ->
             naming = false
-            val c = LibraryCategory(VeraLibraryCategories.newId(), name, emptyList())
+            val c = LibraryCategory(libraryCategoryNewId(), name, emptyList())
             ticked = ticked + c.id
             scope.launch { VeraLibraryCategories.save(stremio, viewer, VeraLibraryCategories.of(viewer) + c) }
         }
@@ -585,7 +585,7 @@ fun VeraLibraryCategoriesScreen(stremio: Stremio, onBack: () -> Unit) {
     if (naming)
         LibraryNameDialog("New category", "Add", "", cats, onDismiss = { naming = false }) { name ->
             naming = false
-            persist(cats + LibraryCategory(VeraLibraryCategories.newId(), name, emptyList()))
+            persist(cats + LibraryCategory(libraryCategoryNewId(), name, emptyList()))
         }
     renaming?.let { c ->
         LibraryNameDialog("Rename category", "Rename", c.name, cats, renaming = c.id, onDismiss = { renaming = null }) { name ->

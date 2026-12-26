@@ -54,7 +54,10 @@ const HOST_METHODS = Object.freeze({
   isPhone: Object.freeze({ android: true, ios: true }),
   version: Object.freeze({ android: true, ios: true }),
   veraProbeStream: Object.freeze({ android: true, ios: true }),
-  // Android-only host capabilities (optional on iOS; host adapter degrades gracefully)
+  veraCheckUpdates: Object.freeze({ android: true, ios: true }),
+  // Android-only host capabilities (optional on iOS; host adapter degrades gracefully).
+  // The four veraProblem* methods bridge Android's native VeraCrashLog queue; iOS has no native crash queue
+  // (live iOS errors log directly to window.veraLog?.add and user reports use report.preview / report.send).
   torrentUrl: Object.freeze({ android: true, ios: false }),
   askTorrent: Object.freeze({ android: true, ios: false }),
   dismissTorrent: Object.freeze({ android: true, ios: false }),
@@ -62,7 +65,6 @@ const HOST_METHODS = Object.freeze({
   veraProblemQueued: Object.freeze({ android: true, ios: false }),
   veraProblemsQueued: Object.freeze({ android: true, ios: false }),
   veraProblemAccount: Object.freeze({ android: true, ios: false }),
-  veraCheckUpdates: Object.freeze({ android: true, ios: false }),
   veraVoiceSearch: Object.freeze({ android: true, ios: false }),
   rankSearch: Object.freeze({ android: true, ios: false }),
   veraOfferOtherApp: Object.freeze({ android: true, ios: false }),
@@ -1600,6 +1602,8 @@ function createEngineRpc({
     async dx({ method, args, viewer }) {
       const path = String(method || "").split(".");
       const veraUntil = Date.now() + 15000;
+      const signedIn = () => { try { return JSON.parse(localStorage.getItem("profile")).auth.user._id || ""; } catch (_) { return ""; } };
+      const asker = viewer != null && !window.__dxbi ? signedIn() : "";
       if (!window.__dxbi) {
         // Guard typeof so legacy sliced VM tests that eval `dx` alone still fall back to polling.
         if (typeof veraDxbiReady !== "undefined") {
@@ -1622,8 +1626,12 @@ function createEngineRpc({
         if (viewer != null && window.__dxbi?.veraViewer?.() !== viewer) throw new Error("Profile changed");
       };
       checkViewer();
+      // (two accounts can both have a viewer "main")
+      if (asker && signedIn() !== asker) throw new Error("Profile changed");
+      const account = window.__dxbi.veraResumeGeneration?.();
       if (viewer != null && !(await veraProfileSettled())) throw new Error("Profile changed");
       checkViewer();
+      if (viewer != null && account !== window.__dxbi.veraResumeGeneration?.()) throw new Error("Profile changed");
       const result = await fn.apply(owner, args || []);
       checkViewer();
       veraRulesChanged();

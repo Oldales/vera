@@ -32,7 +32,7 @@ data class RankRow(
 
 private val MARKS_RE = Regex("\\p{M}+")
 private val APOSTROPHE_RE = Regex("['’‘`´]")
-private val NON_WORD_RE = Regex("[^\\p{L}\\p{N}]+")
+private val NON_WORD_RE = Regex("[^\\p{L}\\p{Nd}\\p{Nl}\\p{No}]+")
 private val ADDON_NOTICE_PREFIXES = arrayOf("⚠", "❌", "⛔", "🚫", "❗")
 
 private class DlScratch {

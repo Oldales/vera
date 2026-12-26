@@ -1,0 +1,20 @@
+{
+  "from": "starting.json",
+  "ready": false,
+  "dx": {
+    "phone.viewers": {
+      "$error": "The page didn't answer"
+    },
+    "vera.release": {
+      "tag_name": "v2.39.0",
+      "body": "## What's new\n\n### All devices\n- **Watch together** — Start a party from any title.\n- **Quieter loading** — Lumi waits with you while a stream is found.\n\n### iPhone and iPad\n- **A new look** — Every screen has Vera's own colours, type and buttons, and they grow with your text size.",
+      "assets": [
+        {
+          "name": "Vera-iOS.ipa",
+          "state": "uploaded",
+          "size": 48024781
+        }
+      ]
+    }
+  }
+}

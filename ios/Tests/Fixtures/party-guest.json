@@ -1,0 +1,81 @@
+{
+  "from": "home.json",
+  "dx": {
+    "vera.partyPatience": 6,
+    "phone.party.state": {
+      "active": true,
+      "connecting": false,
+      "connected": false,
+      "code": "WICK-7777-GLOW",
+      "name": "Sam",
+      "isHost": false,
+      "media": {
+        "videoId": "tt99999902",
+        "title": "Midnight at the Museum of Clocks: The Very Long Extended Edition",
+        "playing": false,
+        "here": false
+      },
+      "members": [
+        {
+          "name": "Alexandria Montgomery-Hu",
+          "self": false,
+          "host": true,
+          "line": "Watching · in sync"
+        },
+        {
+          "name": "Sam",
+          "self": true,
+          "host": false,
+          "line": "Browsing"
+        }
+      ],
+      "chat": [
+        {
+          "name": "Sam",
+          "text": "Here",
+          "mine": true
+        },
+        {
+          "name": "Alexandria Montgomery-Hu",
+          "text": "Hello",
+          "mine": false
+        },
+        {
+          "name": "Alexandria Montgomery-Hu",
+          "text": "Is everyone in?",
+          "mine": false
+        },
+        {
+          "name": "Sam",
+          "text": "Two minutes",
+          "mine": true
+        },
+        {
+          "name": "Alexandria Montgomery-Hu",
+          "text": "I'm getting tea, start without me and I'll catch up when the clocks strike",
+          "mine": false
+        },
+        {
+          "name": "Alexandria Montgomery-Hu",
+          "text": "Ready",
+          "mine": false
+        },
+        {
+          "name": "Sam",
+          "text": "Starting now",
+          "mine": true
+        },
+        {
+          "name": "Alexandria Montgomery-Hu",
+          "text": "Did it stop for you too?",
+          "mine": false
+        },
+        {
+          "name": "Alexandria Montgomery-Hu",
+          "text": "The newest message",
+          "mine": false
+        }
+      ]
+    }
+  }
+}
