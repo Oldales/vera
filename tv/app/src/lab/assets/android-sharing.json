@@ -1,0 +1,16 @@
+{
+  "from": "android.json",
+  "dx": {
+    "phone.veraShareState": {
+      "pending": {"code": "K7P4QX9M", "member": {"name": "Robin", "email": "robin@example.com", "pub": "made-up"}, "sas": "482 913"},
+      "links": [],
+      "from": [
+        {"owner": "alex", "name": "Alexandria", "keep": true, "since": 1771000000000, "canUpdateHere": true},
+        {"owner": "jun", "name": "Jun", "keep": false, "since": 1781000000000, "canUpdateHere": true}
+      ]
+    },
+    "phone.veraShareCodeState": {"state": "claimed", "member": {"name": "Robin", "email": "robin@example.com", "pub": "made-up"}, "sas": "482 913"},
+    "phone.veraShareClaimState": {"status": "approved", "owner": "alex", "sas": "482 913"},
+    "phone.veraShareStep": {"ok": true}
+  }
+}

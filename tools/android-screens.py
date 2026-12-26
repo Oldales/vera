@@ -77,7 +77,7 @@ def all_tests():
 
 
 # (minutes on GitHub, for the ones that take over two; only so its parts end together)
-LONG = {"settingsPages": 10, "cast": 7, "shareEnter": 5, "home": 3, "film": 3, "filmMenus": 3, "homeMenus": 3, "series": 2.5, "editHome": 2.5}
+LONG = {"settingsPages": 10, "cast": 7, "shareEnter": 5, "shareFrom": 4, "home": 3, "film": 3, "filmMenus": 3, "homeMenus": 3, "series": 2.5, "editHome": 2.5}
 
 
 def shared_out(tests, parts):

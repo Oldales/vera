@@ -336,10 +336,50 @@ class ScreenTests : ScreenCase() {
         gone("Make a code")
         keyboard()
         shot("share-enter")
-        type("K7P4QX")
+        type("K7P4QX9M")
         tap("Continue")
         waitFor("From Alexandria")
         pages("share-setup")
+        tap("Request setup")
+        waitFor("Waiting for Alexandria")
+        waitFor("482 913")
+        shot("share-setup-waiting")
+    }
+
+    /** Someone used your code */
+    @Test
+    fun shareCodeUsed() {
+        openTab("Profile, Sam", "Your stats", "android-sharing")
+        tap("Share your setup")
+        waitFor("Waiting for your approval")
+        shot("share-request")
+        scrollTo("Make a code")
+        tap("Make a code")
+        waitFor("Request from")
+        shot("share-code-used")
+    }
+
+    /** You have someone's setup, and another person says yes */
+    @Test
+    fun shareFrom() {
+        openTab("Profile, Sam", "Your stats", "android-sharing")
+        tap("Share your setup")
+        waitFor("Waiting for your approval")
+        scrollTo("Use a code")
+        shot("share-from")
+        tap("Alexandria")
+        waitFor("Turn off automatic updates")
+        shot("share-from-person")
+        tap("Close")
+        gone("Turn off automatic updates")
+        tap("Use a code")
+        gone("Make a code")
+        type("K7P4QX9M")
+        tap("Continue")
+        waitFor("From Alexandria")
+        tap("Request setup")
+        waitFor("You're set")
+        shot("share-setup-done")
     }
 
     /** Every page the app's own list has (VeraSettingsCatalog.kt): a new one is in the pictures by itself */
@@ -597,8 +637,8 @@ class ScreenTests : ScreenCase() {
         waitFor("The night shift")
     }
 
-    private fun openTab(tab: String, has: String) {
-        open()
+    private fun openTab(tab: String, has: String, fixture: String = "android") {
+        open(fixture)
         waitFor("Continue Watching")
         tap(tab)
         waitFor(has)
