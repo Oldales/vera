@@ -456,11 +456,9 @@ final class MPV {
                     self.logTracker.onLog(prefix: String(cString: prefix), text: String(cString: text), now: now)
                     self.logLock.unlock()
                 case MPV_EVENT_START_FILE:
-                    let now = Date().timeIntervalSinceReferenceDate
                     self.logLock.lock()
-                    let flushedEnd = self.logTracker.onStartFile(now: now)
+                    self.logTracker.onStartFile()
                     self.logLock.unlock()
-                    if let flushedEnd { self.dispatchDrainedEnd(flushedEnd) }
                     DispatchQueue.main.async {
                         if self.pendingLoads > 0 { self.pendingLoads -= 1 }
                         self.fileLoaded = false

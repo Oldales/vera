@@ -624,7 +624,7 @@ final class StreamRetryTests: XCTestCase {
         //
         // Case 1: Truncated near-end stream where libmpv delivers END_FILE(EOF) BEFORE time-pos and LOG_MESSAGE(HTTP 403).
         var truncatedTracker = StreamRetry.MpvLogTracker()
-        _ = truncatedTracker.onStartFile(now: 10.0)
+        truncatedTracker.onStartFile()
         truncatedTracker.onFileLoaded()
         truncatedTracker.onCoreIdle(false)
         truncatedTracker.onTimePos(2680.0)
@@ -649,7 +649,7 @@ final class StreamRetryTests: XCTestCase {
         // Case 2: Recovered HLS warning where libmpv delivers time-pos BEFORE the buffered HLS warning in the same drain,
         // followed by a subsequent warning-free progress drain, then genuine EOF within 4 s.
         var recoveredTracker = StreamRetry.MpvLogTracker()
-        _ = recoveredTracker.onStartFile(now: 100.0)
+        recoveredTracker.onStartFile()
         recoveredTracker.onFileLoaded()
         recoveredTracker.onCoreIdle(false)
         recoveredTracker.onTimePos(2690.0)
@@ -676,7 +676,7 @@ final class StreamRetryTests: XCTestCase {
         // Case 3: Same-drain time-pos BEFORE buffered HLS warning with NO subsequent clean drain before EOF
         // MUST NOT falsely clear the warning.
         var unrecoveredTracker = StreamRetry.MpvLogTracker()
-        _ = unrecoveredTracker.onStartFile(now: 200.0)
+        unrecoveredTracker.onStartFile()
         unrecoveredTracker.onFileLoaded()
         unrecoveredTracker.onCoreIdle(false)
         unrecoveredTracker.onTimePos(2690.0)
@@ -692,6 +692,52 @@ final class StreamRetryTests: XCTestCase {
             streaming: true, offlineDownload: false, online: true, rendered: true,
             hasErrorLog: unrecoveredInferred != .unknown,
             positionMs: 2_692_000, durationMs: 2_700_000
+        ))
+
+        // Case 4: Playlist advancement order [END_FILE(EOF), START_FILE, LOG_MESSAGE(HTTP 403), NONE]
+        // MUST still attach the trailing 403 to the finalized EOF rather than flushing early on START_FILE.
+        var playlistTracker = StreamRetry.MpvLogTracker()
+        playlistTracker.onStartFile()
+        playlistTracker.onFileLoaded()
+        playlistTracker.onCoreIdle(false)
+        playlistTracker.onTimePos(2680.0)
+        XCTAssertNil(playlistTracker.finishDrain(now: 300.0))
+        playlistTracker.onTimePos(2685.0)
+        XCTAssertNil(playlistTracker.finishDrain(now: 305.0))
+        playlistTracker.onEnd(ended: true, code: 0, error: nil)
+        playlistTracker.onStartFile()
+        playlistTracker.onLog(prefix: "ffmpeg", text: "HTTP error 403 Forbidden", now: 305.5)
+        let playlistEnd = playlistTracker.finishDrain(now: 305.5)
+        XCTAssertEqual(playlistEnd?.ended, true)
+        XCTAssertEqual(playlistEnd?.logs, ["[ffmpeg] HTTP error 403 Forbidden"])
+        XCTAssertTrue(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: true, rendered: true,
+            hasErrorLog: StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: playlistEnd?.logs ?? []) != .unknown,
+            positionMs: 2_685_000, durationMs: 2_700_000
+        ))
+
+        // Case 5: Burst of 40 unrelated warnings after a recognized HTTP 403 in the same drain
+        // MUST NOT evict the terminal 403 from EOF classification.
+        var burstTracker = StreamRetry.MpvLogTracker()
+        burstTracker.onStartFile()
+        burstTracker.onFileLoaded()
+        burstTracker.onCoreIdle(false)
+        burstTracker.onTimePos(2680.0)
+        XCTAssertNil(burstTracker.finishDrain(now: 400.0))
+        burstTracker.onTimePos(2685.0)
+        XCTAssertNil(burstTracker.finishDrain(now: 405.0))
+        burstTracker.onEnd(ended: true, code: 0, error: nil)
+        burstTracker.onLog(prefix: "ffmpeg", text: "HTTP error 403 Forbidden", now: 405.2)
+        for i in 0..<40 {
+            burstTracker.onLog(prefix: "ao", text: "benign audio drift notice \(i)", now: 405.3)
+        }
+        let burstEnd = burstTracker.finishDrain(now: 405.4)
+        let burstInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: burstEnd?.logs ?? [])
+        XCTAssertEqual(burstInferred, .httpStatus(403))
+        XCTAssertTrue(StreamRetry.isPrematureEof(
+            streaming: true, offlineDownload: false, online: true, rendered: true,
+            hasErrorLog: burstInferred != .unknown,
+            positionMs: 2_685_000, durationMs: 2_700_000
         ))
 
         // Genuine completion: near end of episode, past 90%, short clip, or offline local download (with no terminal error log).

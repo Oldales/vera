@@ -452,6 +452,8 @@ enum StreamRetry {
         static let maxRecentLogs = 32
 
         private(set) var entries: [TimedLog] = []
+        /** Dedicated retained slot so bursts of unrelated warnings cannot evict the last recognized error from the 32-line ring. */
+        private var lastRecognizedLog: TimedLog?
         private(set) var drainCycle: UInt64 = 1
         private(set) var lastCleanProgressCycle: UInt64 = 0
         private var fileLoaded = false
@@ -459,10 +461,12 @@ enum StreamRetry {
         private var lastTimePos: Double = -1
         private var sawAdvanceInDrain = false
         private var sawRecognizedLogInDrain = false
-        private var pendingEnd: (ended: Bool, code: Int32, error: String?)?
+        private var sawStartAfterEnd = false
+        private var pendingEnd: (ended: Bool, code: Int32, error: String?, progressCycle: UInt64)?
 
         mutating func resetAll() {
             entries.removeAll(keepingCapacity: true)
+            lastRecognizedLog = nil
             drainCycle &+= 1
             lastCleanProgressCycle = 0
             fileLoaded = false
@@ -470,19 +474,23 @@ enum StreamRetry {
             lastTimePos = -1
             sawAdvanceInDrain = false
             sawRecognizedLogInDrain = false
+            sawStartAfterEnd = false
             pendingEnd = nil
         }
 
-        mutating func onStartFile(now: Double, windowSeconds: Double = 4.0) -> DrainedEnd? {
-            let flushed = finalizePendingEnd(now: now, windowSeconds: windowSeconds)
-            drainCycle &+= 1
-            lastCleanProgressCycle = 0
+        /** Resets per-file progress for a new `START_FILE` without flushing a prior `pendingEnd`, so trailing
+            buffered logs in `[END_FILE, START_FILE, LOG_MESSAGE, NONE]` still attach at `finishDrain`. */
+        mutating func onStartFile() {
             fileLoaded = false
             coreIdle = true
             lastTimePos = -1
             sawAdvanceInDrain = false
-            sawRecognizedLogInDrain = false
-            return flushed
+            if pendingEnd == nil {
+                lastCleanProgressCycle = 0
+                lastRecognizedLog = nil
+            } else {
+                sawStartAfterEnd = true
+            }
         }
 
         mutating func onFileLoaded() {
@@ -512,17 +520,19 @@ enum StreamRetry {
             let clean = StreamRetry.sanitizeLogLine(text)
             guard !clean.isEmpty else { return }
             let formatted = "[\(prefix)] \(clean)"
-            entries.append(TimedLog(cycle: drainCycle, at: now, line: formatted))
+            let entry = TimedLog(cycle: drainCycle, at: now, line: formatted)
+            entries.append(entry)
             if entries.count > Self.maxRecentLogs {
                 entries.removeFirst(entries.count - Self.maxRecentLogs)
             }
             if StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: [formatted]) != .unknown {
                 sawRecognizedLogInDrain = true
+                lastRecognizedLog = entry
             }
         }
 
         mutating func onEnd(ended: Bool, code: Int32, error: String?) {
-            pendingEnd = (ended: ended, code: code, error: error)
+            pendingEnd = (ended: ended, code: code, error: error, progressCycle: lastCleanProgressCycle)
         }
 
         /** Called strictly at `MPV_EVENT_NONE` after queued events, property changes, and buffered logs have drained. */
@@ -532,6 +542,11 @@ enum StreamRetry {
                 lastCleanProgressCycle = drainCycle
             }
             let emitted = finalizePendingEnd(now: now, windowSeconds: windowSeconds)
+            if sawStartAfterEnd {
+                sawStartAfterEnd = false
+                lastCleanProgressCycle = 0
+                lastRecognizedLog = nil
+            }
             sawAdvanceInDrain = false
             sawRecognizedLogInDrain = false
             drainCycle &+= 1
@@ -539,20 +554,39 @@ enum StreamRetry {
         }
 
         func allLogs() -> [String] {
-            entries.map(\.line)
+            var out = entries.map(\.line)
+            if let retained = lastRecognizedLog, !out.contains(retained.line) {
+                out.append(retained.line)
+            }
+            return out
         }
 
         private mutating func finalizePendingEnd(now: Double, windowSeconds: Double) -> DrainedEnd? {
             guard let end = pendingEnd else { return nil }
             pendingEnd = nil
-            let logs = end.ended
-                ? StreamRetry.terminalEofLogs(
+            let logs: [String]
+            if end.ended {
+                var terminal = StreamRetry.terminalEofLogs(
                     entries,
-                    lastCleanProgressCycle: lastCleanProgressCycle,
+                    lastCleanProgressCycle: end.progressCycle,
                     now: now,
                     windowSeconds: windowSeconds
                 )
-                : entries.map(\.line)
+                if let retained = lastRecognizedLog {
+                    let retainedEligible = StreamRetry.terminalEofLogs(
+                        [retained],
+                        lastCleanProgressCycle: end.progressCycle,
+                        now: now,
+                        windowSeconds: windowSeconds
+                    )
+                    if let line = retainedEligible.first, !terminal.contains(line) {
+                        terminal.append(line)
+                    }
+                }
+                logs = terminal
+            } else {
+                logs = allLogs()
+            }
             return DrainedEnd(ended: end.ended, code: end.code, error: end.error, logs: logs)
         }
     }

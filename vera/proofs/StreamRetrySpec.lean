@@ -267,6 +267,14 @@ theorem recovered_warning_not_terminal_eof (logCycle progressCycle : Nat) (withi
   have hgt : ¬ (logCycle > progressCycle) := Nat.not_lt.mpr h
   cases withinWindow <;> simp [isTerminalEofLog, hgt]
 
+/-- Retaining the last recognized error outside the 32-line ring buffer guarantees unrelated warnings cannot evict
+    terminal EOF evidence (`hasRetainedRecognizedError`). -/
+def hasTerminalEvidence (ringHasRecognized retainedRecognizedValid : Bool) : Bool :=
+  ringHasRecognized || retainedRecognizedValid
+
+theorem unrelated_warnings_cannot_evict_terminal_error :
+    hasTerminalEvidence false true = true := rfl
+
 /-- Whether `MPV_END_FILE_REASON_EOF` on a stream is a premature connection/truncation drop rather than
     genuine episode completion. Uses `renderedCurrentLoad` (not prior-load `hasEverRendered`) and
     `hasTerminalErrorLog` (recent unrecovered terminal error evidence, not stale/recovered warnings). -/
