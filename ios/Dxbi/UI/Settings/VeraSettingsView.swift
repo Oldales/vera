@@ -181,6 +181,7 @@ enum SettingsActions {
         let gen = generation ?? stremio.profilesLane.generation
         let whoTag = generation != nil ? viewerTag : stremio.veraTag(stremio.viewer)
         guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+        if GestureSettings.shared.save(s.key, on: json == "true") { return }
         let decoded = Json.decode(json)
         switch s.key {
         case "playIn":
@@ -229,6 +230,7 @@ enum SettingsActions {
 
     /** Handles direct action rows that don't open a sheet or push a route. Returns true if handled. */
     static func handleDirectLink(_ s: Setting, stremio: Stremio) -> Bool {
+        if GestureSettings.shared.open(s.key) { return true }
         guard s.key == "go.forgetFails" else { return false }
         let gen = stremio.profilesLane.generation
         let whoTag = stremio.veraTag(stremio.viewer)

@@ -73,9 +73,10 @@ enum SettingsCatalog {
         SettingsSectionSpec(
             name: "Player",
             symbol: "play.circle",
-            summary: "Where videos play",
+            summary: "Where videos play, gestures",
             groups: [
                 SettingsGroupSpec(name: nil, keys: ["playIn", "playerClock"]),
+                SettingsGroupSpec(name: "Gestures", keys: ["gesture.brightness", "gesture.volume", "gesture.doubleTap", "gesture.seek", "gesture.hold", "gesture.pinch", "go.gestureGuide"]),
             ]
         ),
         SettingsSectionSpec(
@@ -580,7 +581,7 @@ enum SettingsCatalog {
             if key.hasPrefix("st.") {
                 return stremioSetting(key) { stremio.stremioSettingValue($0) }
             }
-            return nil
+            return GestureSettings.shared.setting(key)
         }
     }
 

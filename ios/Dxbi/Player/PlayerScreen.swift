@@ -210,7 +210,7 @@ struct PlayerScreen: View {
     private func dismissGuide() {
         guideTask?.cancel()
         guideTask = nil
-        PlayerControlsModel.Prefs.markGuideSeen()
+        GestureSettings.shared.guideDone()
         guideShown = false
         if guideResumes {
             guideResumes = false

@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import Dxbi
 
@@ -232,6 +233,65 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertEqual(MPV.mpvColor("#FFFFFF"), "#FFFFFF")
         XCTAssertEqual(MPV.mpvColor("#11223380"), "#80112233")
         XCTAssertNil(MPV.mpvColor("not-a-color"))
+    }
+
+    // MARK: - Settings → Player → Gestures
+
+    /** Android's rows, order, words and defaults (VeraSettingsCatalog.kt, VeraGestures.kt, VeraSettings.kt) */
+    @MainActor
+    func testGestureSettingsRowsSaveWhatThePlayerReads() throws {
+        let suiteName = "vera.test.gestures.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let gestures = GestureSettings(defaults: defaults)
+
+        let player = try XCTUnwrap(SettingsCatalog.sections.first { $0.name == "Player" })
+        let group = try XCTUnwrap(player.groups.first { $0.name == "Gestures" })
+        XCTAssertEqual(group.keys, GestureSettings.keys)
+        XCTAssertEqual(group.keys.compactMap { gestures.setting($0)?.label }, [
+            "Brightness", "Volume", "Double tap to skip", "Slide to seek", "Hold for 2x", "Pinch to fill", "Show the gestures guide",
+        ])
+        XCTAssertEqual(group.keys.filter { gestures.setting($0)?.isOn == true }, ["gesture.brightness", "gesture.doubleTap", "gesture.hold"])
+
+        // A switch changes what the player asks, and nothing else
+        XCTAssertTrue(gestures.save("gesture.volume", on: true))
+        XCTAssertTrue(gestures.save("gesture.hold", on: false))
+        XCTAssertTrue(PlayerControlsModel.Prefs.gestureOn("volume", defaults: defaults))
+        XCTAssertFalse(PlayerControlsModel.Prefs.gestureOn("hold", defaults: defaults))
+        XCTAssertFalse(PlayerControlsModel.Prefs.gestureOn("seek", defaults: defaults))
+        XCTAssertEqual(gestures.setting("gesture.volume")?.isOn, true)
+
+        // The guide: shown once, then again after its row is tapped
+        XCTAssertEqual(gestures.setting("go.gestureGuide")?.description, "It shows with the next video")
+        gestures.guideDone()
+        XCTAssertTrue(PlayerControlsModel.Prefs.guideSeen(defaults: defaults))
+        XCTAssertEqual(gestures.setting("go.gestureGuide")?.description, "Seen on this phone: tap to see it with the next video")
+        XCTAssertTrue(gestures.open("go.gestureGuide"))
+        XCTAssertFalse(PlayerControlsModel.Prefs.guideSeen(defaults: defaults))
+
+        // Every other row stays with the page
+        XCTAssertNil(gestures.setting("quickPlay"))
+        XCTAssertNil(gestures.setting("gesture.resumeSame"))
+        XCTAssertFalse(gestures.save("quickPlay", on: true))
+        XCTAssertFalse(gestures.open("go.forgetFails"))
+    }
+
+    /** A row redraws when its switch changes, and when the player has shown the guide */
+    @MainActor
+    func testGestureSettingsTellTheirRowsToRedraw() throws {
+        let suiteName = "vera.test.gestures.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let gestures = GestureSettings(defaults: defaults)
+
+        let switched = expectation(description: "the switch's row redraws")
+        withObservationTracking { _ = gestures.setting("gesture.seek") } onChange: { switched.fulfill() }
+        XCTAssertTrue(gestures.save("gesture.seek", on: true))
+
+        let seen = expectation(description: "the guide's row redraws")
+        withObservationTracking { _ = gestures.setting("go.gestureGuide") } onChange: { seen.fulfill() }
+        gestures.guideDone()
+        wait(for: [switched, seen], timeout: 1)
     }
 
     // MARK: - Per-viewer preferences & gesture preservation

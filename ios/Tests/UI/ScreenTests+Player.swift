@@ -37,6 +37,39 @@ extension ScreenTests {
         }
     }
 
+    /** Settings → Player: Android's gesture switches and the guide's row. A switch that is tapped stays switched */
+    func testPlayerGestureSettings() throws {
+        func tapButton(_ text: String) {
+            let button = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 10), "\"\(text)\" never showed")
+            for _ in 0..<12 where !button.isHittable { app.swipeUp() }
+            button.tap()
+        }
+        for size in sizes {
+            try open("settings", text: size)
+            waitFor("Continue Watching")
+            tab("Profile")
+            waitFor("Stremio account")
+            tapButton("Look, Home, streams")
+            waitFor("Look & sound")
+            tapButton("Where videos play")
+            waitFor("Play videos in")
+            shot("settings-player")
+
+            let volume = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Volume.")).firstMatch
+            for _ in 0..<6 where !(volume.exists && volume.isHittable) { app.swipeUp() }
+            XCTAssertEqual(volume.value as? String, "0", "Volume starts off, as on Android")
+            volume.tap()
+            let on = expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: volume)
+            wait(for: [on], timeout: 5)
+
+            let guide = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Show the gestures guide")).firstMatch
+            for _ in 0..<6 where !(guide.exists && guide.isHittable) { app.swipeUp() }
+            XCTAssertTrue(guide.isHittable, "the guide's row can't be reached")
+            shot("settings-player-gestures")
+        }
+    }
+
     func testPlayerControlsSheetsAndOverlays() throws {
         func openFixturePlayer(_ fixture: String, text: TextSize) throws {
             XCUIDevice.shared.orientation = .portrait
