@@ -89,6 +89,11 @@ extension ScreenTests {
                 waitFor("Undo")
                 shot("library-added-toast")
 
+                // Tap Undo to verify rollback toast action executes cleanly
+                let undoBtn = app.buttons["Undo"].firstMatch
+                XCTAssertTrue(undoBtn.waitForExistence(timeout: 5))
+                undoBtn.tap()
+
                 // In-library search
                 app.buttons["Search your library"].firstMatch.tap()
                 let field = app.textFields["Search your library"].firstMatch
