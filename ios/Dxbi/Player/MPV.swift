@@ -327,17 +327,27 @@ final class MPV {
         logLock.unlock()
     }
 
-    private func dispatchDrainedEnd(_ drained: StreamRetry.DrainedEnd) {
-        DispatchQueue.main.async {
-            guard self.pendingLoads == 0 else { return }
-            if drained.ended {
-                if let onEndDetail = self.onEndDetail { onEndDetail(true, 0, nil, drained.logs) }
-                else { self.onEnd?(true, nil) }
-            } else {
-                let message = drained.error ?? "it couldn't be opened"
-                if let onEndDetail = self.onEndDetail { onEndDetail(false, drained.code, message, drained.logs) }
-                else { self.onEnd?(false, message) }
-            }
+    private func applyStartFileResetOnMain() {
+        if self.pendingLoads > 0 { self.pendingLoads -= 1 }
+        self.fileLoaded = false
+        self.hasFreshTimePos = false
+        self.currentLoadPosition = 0
+        self.currentLoadDuration = 0
+        self.coreIdle = true
+        self.rendered = false
+        self.buffering = true
+        self.onChange?()
+    }
+
+    private func deliverDrainedEndOnMain(_ drained: StreamRetry.DrainedEnd) {
+        guard self.pendingLoads == 0 else { return }
+        if drained.ended {
+            if let onEndDetail = self.onEndDetail { onEndDetail(true, 0, nil, drained.logs) }
+            else { self.onEnd?(true, nil) }
+        } else {
+            let message = drained.error ?? "it couldn't be opened"
+            if let onEndDetail = self.onEndDetail { onEndDetail(false, drained.code, message, drained.logs) }
+            else { self.onEnd?(false, message) }
         }
     }
 
@@ -445,6 +455,14 @@ final class MPV {
     private func readEvents() {
         queue.async { [weak self] in
             guard let self else { return }
+            // When START_FILE for a successor arrives after END_FILE in the same drain, defer all subsequent
+            // main-thread state mutations until strictly AFTER onEndDetail has read the ended file's state.
+            var deferToPostEnd = false
+            var deferredMainUpdates: [() -> Void] = []
+            let onMain: (@escaping () -> Void) -> Void = { block in
+                if deferToPostEnd { deferredMainUpdates.append(block) }
+                else { DispatchQueue.main.async(execute: block) }
+            }
             while let handle = self.handle {
                 guard let event = mpv_wait_event(handle, 0)?.pointee, event.event_id != MPV_EVENT_NONE else { break }
                 switch event.event_id {
@@ -457,18 +475,11 @@ final class MPV {
                     self.logLock.unlock()
                 case MPV_EVENT_START_FILE:
                     self.logLock.lock()
-                    self.logTracker.onStartFile()
+                    let deferReset = self.logTracker.onStartFile()
                     self.logLock.unlock()
-                    DispatchQueue.main.async {
-                        if self.pendingLoads > 0 { self.pendingLoads -= 1 }
-                        self.fileLoaded = false
-                        self.hasFreshTimePos = false
-                        self.currentLoadPosition = 0
-                        self.currentLoadDuration = 0
-                        self.coreIdle = true
-                        self.rendered = false
-                        self.buffering = true
-                        self.onChange?()
+                    if deferReset { deferToPostEnd = true }
+                    onMain {
+                        self.applyStartFileResetOnMain()
                     }
                 case MPV_EVENT_PROPERTY_CHANGE:
                     guard let property = UnsafePointer<mpv_event_property>(OpaquePointer(event.data))?.pointee else { break }
@@ -485,7 +496,7 @@ final class MPV {
                         self.logTracker.onTimePos(double)
                         self.logLock.unlock()
                     }
-                    DispatchQueue.main.async {
+                    onMain {
                         if self.pendingLoads > 0 {
                             switch name {
                             case "pause": if let flag { self.paused = flag }
@@ -544,7 +555,7 @@ final class MPV {
                     self.logLock.unlock()
                     var loadedDuration: Double = 0
                     let gotDuration = mpv_get_property(handle, "duration", MPV_FORMAT_DOUBLE, &loadedDuration) >= 0 && loadedDuration > 0
-                    DispatchQueue.main.async {
+                    onMain {
                         guard self.pendingLoads == 0 else { return }
                         self.fileLoaded = true
                         self.buffering = false
@@ -573,7 +584,7 @@ final class MPV {
                     self.logLock.lock()
                     self.logTracker.onSeekSettled(settled)
                     self.logLock.unlock()
-                    DispatchQueue.main.async {
+                    onMain {
                         guard self.pendingLoads == 0 else { return }
                         guard let target = self.pendingSeekTarget, abs(target - settled) < 1 else { return }
                         self.pendingSeek = nil
@@ -608,7 +619,13 @@ final class MPV {
             self.logLock.lock()
             let drainedEnd = self.logTracker.finishDrain(now: now)
             self.logLock.unlock()
-            if let drainedEnd { self.dispatchDrainedEnd(drainedEnd) }
+            let postEnd = deferredMainUpdates
+            if drainedEnd != nil || !postEnd.isEmpty {
+                DispatchQueue.main.async {
+                    if let drainedEnd { self.deliverDrainedEndOnMain(drainedEnd) }
+                    for update in postEnd { update() }
+                }
+            }
         }
     }
 }

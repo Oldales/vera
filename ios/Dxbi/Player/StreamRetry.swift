@@ -441,6 +441,9 @@ enum StreamRetry {
         let code: Int32
         let error: String?
         let logs: [String]
+        /** True when `MPV_EVENT_START_FILE` for a successor arrived in the same drain after `END_FILE`,
+            so the caller must dispatch `onEndDetail` BEFORE resetting main-thread state for the new file. */
+        let resetAfterEnd: Bool
     }
 
     /**
@@ -479,17 +482,22 @@ enum StreamRetry {
         }
 
         /** Resets per-file progress for a new `START_FILE` without flushing a prior `pendingEnd`, so trailing
-            buffered logs in `[END_FILE, START_FILE, LOG_MESSAGE, NONE]` still attach at `finishDrain`. */
-        mutating func onStartFile() {
+            buffered logs in `[END_FILE, START_FILE, LOG_MESSAGE, NONE]` still attach at `finishDrain`.
+            Returns `true` when `pendingEnd != nil` so `MPV` defers its main-thread reset until after `onEndDetail`. */
+        @discardableResult
+        mutating func onStartFile() -> Bool {
             fileLoaded = false
             coreIdle = true
             lastTimePos = -1
             sawAdvanceInDrain = false
             if pendingEnd == nil {
+                entries.removeAll(keepingCapacity: true)
                 lastCleanProgressCycle = 0
                 lastRecognizedLog = nil
+                return false
             } else {
                 sawStartAfterEnd = true
+                return true
             }
         }
 
@@ -541,9 +549,11 @@ enum StreamRetry {
             if sawAdvanceInDrain && !sawRecognizedLogInDrain && !sawEnd {
                 lastCleanProgressCycle = drainCycle
             }
-            let emitted = finalizePendingEnd(now: now, windowSeconds: windowSeconds)
-            if sawStartAfterEnd {
+            let resetAfter = sawStartAfterEnd
+            let emitted = finalizePendingEnd(now: now, windowSeconds: windowSeconds, resetAfterEnd: resetAfter)
+            if resetAfter {
                 sawStartAfterEnd = false
+                entries.removeAll(keepingCapacity: true)
                 lastCleanProgressCycle = 0
                 lastRecognizedLog = nil
             }
@@ -561,7 +571,7 @@ enum StreamRetry {
             return out
         }
 
-        private mutating func finalizePendingEnd(now: Double, windowSeconds: Double) -> DrainedEnd? {
+        private mutating func finalizePendingEnd(now: Double, windowSeconds: Double, resetAfterEnd: Bool) -> DrainedEnd? {
             guard let end = pendingEnd else { return nil }
             pendingEnd = nil
             let logs: [String]
@@ -587,7 +597,7 @@ enum StreamRetry {
             } else {
                 logs = allLogs()
             }
-            return DrainedEnd(ended: end.ended, code: end.code, error: end.error, logs: logs)
+            return DrainedEnd(ended: end.ended, code: end.code, error: end.error, logs: logs, resetAfterEnd: resetAfterEnd)
         }
     }
 
