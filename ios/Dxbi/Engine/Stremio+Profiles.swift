@@ -450,17 +450,22 @@ extension Stremio {
         let gen = expectedGeneration ?? profilesLane.generation
         let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
         guard sameProfileSession(gen, viewerTag: whoTag), viewer?.kids == false, !profilesLane.adultSaving, profilesLane.adultOn != nil else { return false }
+        let stamp = titleViewerStamp()
         profilesLane.adultSaving = true
-        let was = profilesLane.adultOn
-        profilesLane.adultOn = on
-        // Cached Home rows were built with the old 18+ choice: clear them right away
-        for key in ["x.forYou", "x.billboard", "x.billboardViewer"] { cache.removeObject(forKey: key) }
+        let undoChange = noteAdultContentChanged(on, for: viewer?.id, stamp: stamp)
         let state = await dx("phone.veraAdultContent", on) as? JSON
-        guard sameProfileSession(gen, viewerTag: whoTag) else { return false }
+        guard sameProfileSession(gen, viewerTag: whoTag), sameTitleViewer(stamp) else { return false }
         profilesLane.adultSaving = false
         let now = Self.adultOptIn(from: state)
         if now != on {
-            profilesLane.adultOn = state?.object("adultContent") == nil ? was : now
+            undoChange?.undo()
+            if state?.object("adultContent") != nil {
+                profilesLane.adultOn = now
+                if var rules = homeLane.rules, let now {
+                    rules.adultContent = now
+                    homeLane.rules = rules
+                }
+            }
             return false
         }
         refreshExtras()

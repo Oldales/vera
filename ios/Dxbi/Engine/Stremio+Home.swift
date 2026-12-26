@@ -1637,29 +1637,27 @@ extension Stremio {
     }
 
     func homeMarkWatched(who: String?, title: Title, watched: Bool, undo: Bool = false) async -> HomeWatchedOutcome {
+        let stamp = titleViewerStamp()
         guard who == nil || viewer?.id == who else { return .failed }
-        let key = HomeTitleFilter.key(title)
-        let previous = homeLane.watchedOverrides[key]
-        homeLane.watchedOverrides[key] = watched
+        let undoChange = noteTitleWatched(title, watched: watched, for: who ?? viewer?.id, stamp: stamp)
         let item: JSON = ["id": title.id, "type": title.type, "name": title.name, "poster": title.poster ?? ""]
         let reply = await dx("phone.veraSearchWatched", item, watched, who ?? "", undo) as? JSON
-        guard who == nil || viewer?.id == who else { return .failed }
+        guard sameTitleViewer(stamp), who == nil || viewer?.id == who else { return .failed }
         if let reply {
             if reply.bool("direct") { return .done }
             if let direct = reply["direct"] as? Bool, !direct {
-                if let previous { homeLane.watchedOverrides[key] = previous } else { homeLane.watchedOverrides.removeValue(forKey: key) }
+                undoChange?.undo()
                 return .openTitle
             }
         }
-        if let previous { homeLane.watchedOverrides[key] = previous } else { homeLane.watchedOverrides.removeValue(forKey: key) }
+        undoChange?.undo()
         return .failed
     }
 
     func homeKeepInList(who: String?, title: Title, add: Bool) async -> Bool {
+        let stamp = titleViewerStamp()
         guard who == nil || viewer?.id == who else { return false }
-        let key = HomeTitleFilter.key(title)
-        let previous = homeLane.libraryOverrides[key]
-        homeLane.libraryOverrides[key] = add
+        let undoChange = noteTitleInList(title, inList: add, for: who ?? viewer?.id, stamp: stamp)
         let item: JSON = [
             "id": title.id,
             "type": title.type,
@@ -1668,26 +1666,21 @@ extension Stremio {
             "background": title.background ?? "",
         ]
         let reply = await dx("phone.veraSearchList", item, add, who ?? "") as? JSON
-        guard who == nil || viewer?.id == who else { return false }
+        guard sameTitleViewer(stamp), who == nil || viewer?.id == who else { return false }
         if let reply, reply.bool("ok") { return true }
-        if let previous { homeLane.libraryOverrides[key] = previous } else { homeLane.libraryOverrides.removeValue(forKey: key) }
+        undoChange?.undo()
         return false
     }
 
     func homeHideTitle(who: String?, title: Title, hidden: Bool) async -> Bool {
+        let stamp = titleViewerStamp()
         guard who == nil || viewer?.id == who else { return false }
-        let key = HomeTitleFilter.key(title)
-        let wasGone = homeLane.gone.contains(key)
-        if hidden { homeLane.gone.insert(key) } else { homeLane.gone.remove(key) }
+        let undoChange = noteTitleHidden(title, hidden: hidden, for: who ?? viewer?.id, stamp: stamp)
         let reply = await dxForViewer(who, "phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden) as? JSON
-        guard who == nil || viewer?.id == who else { return false }
+        guard sameTitleViewer(stamp), who == nil || viewer?.id == who else { return false }
         guard let reply, let settled = reply["hidden"] as? Bool, settled == hidden else {
-            if wasGone { homeLane.gone.insert(key) } else { homeLane.gone.remove(key) }
+            undoChange?.undo()
             return false
-        }
-        if var rules = homeLane.rules {
-            if hidden { rules.hidden.insert(key) } else { rules.hidden.remove(key) }
-            homeLane.rules = rules
         }
         return true
     }
