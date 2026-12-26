@@ -1,6 +1,6 @@
 name: Vera Beta
 
-# The Android phone app as "Vera Beta" and the TV app as "Vera TV Beta", built natively in Gradle (-PveraBetaBuild) directly from any branch
+# The Android phone app as "Vera Beta" and the TV app as "Vera TV Beta" (and the iPhone app: publish-ios), built natively in Gradle (-PveraBetaBuild) directly from any branch
 # and published as a GitHub pre-release that the installed beta updates itself from: work can be tried on the
 # owner's phone without merging it to main. Released apps read only "latest", never a pre-release.
 #   - push to a branch named beta/<anything>: builds that branch
@@ -173,6 +173,74 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  ios:
+    needs: [check]
+    # the same Mac as the release build (build.yml)
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Tools
+        run: |
+          brew install xcodegen
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode"; fi
+          xcodebuild -version
+
+      # MPVKit (the player) is a large download: kept between runs
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/SourcePackages
+          key: spm-${{ hashFiles('ios/project.yml') }}
+
+      - name: Build mobile JS bundles
+        env:
+          VERA_SYNC_ENDPOINT: ${{ vars.VERA_SYNC_ENDPOINT }}
+        run: |
+          npm ci
+          node vera/build-bundles.mjs --target mobile --out vera/dist/mobile
+
+      # Not signed: SideStore, AltStore or Sideloadly sign it with your own Apple ID when they install it
+      - name: Build
+        working-directory: ios
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          BETA_NUMBER: ${{ needs.check.outputs.beta_number }}
+          UPDATE_REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild build \
+            -project Dxbi.xcodeproj -scheme Dxbi -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            MARKETING_VERSION="$VERSION.$BETA_NUMBER" CURRENT_PROJECT_VERSION="$BETA_NUMBER" \
+            DXBI_UPDATE_REPO="$UPDATE_REPO" \
+            VERA_APP_ID=com.oldales.vera.beta VERA_NAME="Vera Beta" VERA_BETA=YES \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | xcbeautify --renderer github-actions
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Dxbi.app Payload/
+          zip -qry ../Vera-iOS-Beta.ipa Payload
+          ls -lh ../Vera-iOS-Beta.ipa
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vera-beta-ios
+          path: Vera-iOS-Beta.ipa
+          if-no-files-found: error
+          retention-days: 3
+
   publish:
     needs: [check, js-tests, android-tests, android-mobile, android-tv]
     runs-on: ubuntu-latest
@@ -235,3 +303,48 @@ jobs:
           gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName,isPrerelease \
             --jq '[.[] | select(.isPrerelease and (.tagName | test("^beta-[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$")))] | sort_by(.tagName | split(".") | last | tonumber) | reverse | .[5:][] | .tagName' |
             while read -r old; do gh release delete "$old" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag; done
+
+  # Added to the same pre-release afterwards, so an iPhone problem never holds up the Android betas. Unsigned: SideStore
+  # or AltStore signs it on the phone
+  publish-ios:
+    needs: [check, publish, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # (one at a time, over all branches: each reads the file the one before published)
+    concurrency:
+      group: vera-beta-ios-source
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: |
+            ios/source.mjs
+            ios/project.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vera-beta-ios
+          path: out
+      - name: Publish the iPhone beta and the file SideStore reads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}.${{ needs.check.outputs.beta_number }}
+          # A pre-release of its own that never changes name, so the file keeps one address
+          SOURCE_TAG: vera-beta-ios
+        run: |
+          gh release upload "beta-$VERSION" out/Vera-iOS-Beta.ipa -R "$GITHUB_REPOSITORY" --clobber
+          if gh release view "$SOURCE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$SOURCE_TAG" -R "$GITHUB_REPOSITORY" --pattern vera-beta.json --output was.json
+          else
+            gh release create "$SOURCE_TAG" -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" --title "Vera Beta for iPhone: SideStore source" \
+              --notes "Add https://github.com/$GITHUB_REPOSITORY/releases/download/$SOURCE_TAG/vera-beta.json as a source in SideStore or AltStore to get Vera's iPhone test builds."
+            echo '{}' > was.json
+          fi
+          node ios/source.mjs --version "$VERSION" --repo "$GITHUB_REPOSITORY" --ipa out/Vera-iOS-Beta.ipa --was was.json --out vera-beta.json
+          gh release upload "$SOURCE_TAG" vera-beta.json -R "$GITHUB_REPOSITORY" --clobber

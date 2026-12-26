@@ -13,6 +13,10 @@ settings:
     # where the app looks for its updates: the repository it was built from (the build sets it)
     DXBI_UPDATE_REPO: Oldales/vera
     CURRENT_PROJECT_VERSION: "1"
+    # Vera Beta (beta.yml) sets these three, to be an app of its own beside Vera
+    VERA_APP_ID: com.oldales.vera
+    VERA_NAME: Vera
+    VERA_BETA: "NO"
     DEVELOPMENT_TEAM: ""
     TARGETED_DEVICE_FAMILY: "1,2"
 packages:
@@ -51,7 +55,8 @@ targets:
     info:
       path: Dxbi/Info.plist
       properties:
-        CFBundleDisplayName: "Vera"
+        CFBundleDisplayName: $(VERA_NAME)
+        VeraBeta: $(VERA_BETA)
         DxbiUpdateRepo: $(DXBI_UPDATE_REPO)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -96,7 +101,7 @@ targets:
               - stremio
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.oldales.vera
+        PRODUCT_BUNDLE_IDENTIFIER: $(VERA_APP_ID)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGN_IDENTITY: ""
