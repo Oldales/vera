@@ -35,10 +35,15 @@ final class ProfilesLane: LaneState {
     @ObservationIgnored private var pluginSaveFor: [String: Int] = [:]
     @ObservationIgnored var adultSaving = false
 
+    /** True only when an edit or sheet action still belongs to the active viewer session */
+    func shouldAcceptEdit(for sessionGeneration: Int) -> Bool {
+        sessionGeneration == generation
+    }
+
     /** Unlocks Settings/Addons for a kids viewer only if the session hasn't changed since the PIN check started */
     @discardableResult
     func unlockKids(for sessionGeneration: Int) -> Bool {
-        guard sessionGeneration == generation else { return false }
+        guard shouldAcceptEdit(for: sessionGeneration) else { return false }
         kidsUnlocked = true
         return true
     }

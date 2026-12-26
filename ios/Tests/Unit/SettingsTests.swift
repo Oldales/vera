@@ -200,6 +200,8 @@ final class SettingsTests: XCTestCase {
         lane.forget()
 
         XCTAssertGreaterThan(lane.generation, firstGen)
+        XCTAssertFalse(lane.shouldAcceptEdit(for: firstGen))
+        XCTAssertTrue(lane.shouldAcceptEdit(for: lane.generation))
         XCTAssertFalse(lane.unlockKids(for: firstGen))
         XCTAssertFalse(lane.kidsUnlocked)
         XCTAssertNil(lane.drainStremioWrites())
@@ -212,6 +214,20 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(lane.syncServerActive, "")
         XCTAssertTrue(lane.stremioChosen.isEmpty)
         XCTAssertGreaterThan(token, 0)
+    }
+
+    /** A sheet opened under one viewer session cannot remain valid or save after a viewer/account/kids switch */
+    func testSettingsSheetTargetInvalidatesOnGenerationOrViewerTagChange() {
+        let lane = ProfilesLane()
+        let gen = lane.generation
+        let target = SettingSheetTarget(key: "tmdbKey", generation: gen, viewerTag: "main:0")
+
+        XCTAssertTrue(target.isCurrent(generation: lane.generation, viewerTag: "main:0"))
+        // Changing kids flag on the same viewer ID immediately invalidates the sheet
+        XCTAssertFalse(target.isCurrent(generation: lane.generation, viewerTag: "main:1"))
+        // Switching viewer or account (even back to "main:0") increments generation and invalidates the sheet
+        lane.forget()
+        XCTAssertFalse(target.isCurrent(generation: lane.generation, viewerTag: "main:0"))
     }
 
     func testPinWaitFormatting() {

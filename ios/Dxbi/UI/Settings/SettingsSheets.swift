@@ -4,7 +4,18 @@ import SwiftUI
 
 struct SettingSheetTarget: Identifiable, Hashable {
     var key: String
-    var id: String { key }
+    var generation: Int
+    var viewerTag: String?
+    var id: String { "\(generation):\(viewerTag ?? ""):\(key)" }
+
+    func isCurrent(generation currentGeneration: Int, viewerTag currentTag: String?) -> Bool {
+        generation == currentGeneration && viewerTag == currentTag
+    }
+
+    @MainActor
+    func isCurrent(in stremio: Stremio) -> Bool {
+        isCurrent(generation: stremio.profilesLane.generation, viewerTag: stremio.veraTag(stremio.viewer))
+    }
 }
 
 /** Choice picker sheet (Accent colour, Quality, Billboard rotation, Subtitle colour, Play videos in, …) */
@@ -417,6 +428,8 @@ struct StreamingServerSheet: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dismiss) private var dismiss
 
+    var generation: Int
+    var viewerTag: String?
     @State private var url = ""
 
     private var savedUrl: String {
@@ -452,6 +465,10 @@ struct StreamingServerSheet: View {
 
                     VStack(spacing: VeraSpace.sm) {
                         VeraButton(label: "Save", kind: .primary, wide: true) {
+                            guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else {
+                                dismiss()
+                                return
+                            }
                             stremio.setStremioSetting("streamingServerUrl", value: url.trimmingCharacters(in: .whitespacesAndNewlines))
                             dismiss()
                         }
@@ -459,6 +476,10 @@ struct StreamingServerSheet: View {
 
                         if !savedUrl.isEmpty && serverState == "Err" {
                             VeraButton(label: "Retry", wide: true) {
+                                guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else {
+                                    dismiss()
+                                    return
+                                }
                                 stremio.reloadStreamingServer()
                             }
                         }
@@ -474,5 +495,6 @@ struct StreamingServerSheet: View {
             url = savedUrl
             stremio.reloadStreamingServer()
         }
+        .onChange(of: stremio.profilesLane.generation) { _, _ in dismiss() }
     }
 }

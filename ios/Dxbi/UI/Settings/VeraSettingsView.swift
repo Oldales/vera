@@ -73,9 +73,12 @@ struct DxbiSettingsView: View {
         .onChange(of: Json.encode(stremio.profileSettings)) { _, _ in
             stremio.profilesLane.reconcileStremio(stremio.profileSettings)
         }
+        .onChange(of: stremio.profilesLane.generation) { _, _ in sheetTarget = nil }
+        .onChange(of: stremio.veraTag(stremio.viewer)) { _, _ in sheetTarget = nil }
+        .onChange(of: needsGate) { _, gated in if gated { sheetTarget = nil } }
         .sheet(item: $sheetTarget) { target in
-            if let s = setting(for: target.key) {
-                sheet(for: s)
+            if !needsGate, target.isCurrent(in: stremio), let s = setting(for: target.key) {
+                sheet(for: s, target: target)
             }
         }
     }
@@ -123,7 +126,7 @@ struct DxbiSettingsView: View {
                                 note: SettingsCatalog.aiStatusLine(of: s),
                                 onToggle: { pick(s, $0 ? "true" : "false") },
                                 onOpen: { open(s) },
-                                onInfo: { sheetTarget = SettingSheetTarget(key: s.key) }
+                                onInfo: { openSheet(for: s.key) }
                             )
                         }
                     }
@@ -147,12 +150,21 @@ struct DxbiSettingsView: View {
 
     private func open(_ s: Setting) {
         if SettingsActions.handleDirectLink(s, stremio: stremio) { return }
-        sheetTarget = SettingSheetTarget(key: s.key)
+        openSheet(for: s.key)
+    }
+
+    private func openSheet(for key: String) {
+        guard !needsGate else { return }
+        sheetTarget = SettingSheetTarget(
+            key: key,
+            generation: stremio.profilesLane.generation,
+            viewerTag: stremio.veraTag(stremio.viewer)
+        )
     }
 
     @ViewBuilder
-    private func sheet(for s: Setting) -> some View {
-        SettingsActions.sheet(for: s, blocked: SettingsCatalog.whyBlocked(s.key, in: byKey), stremio: stremio)
+    private func sheet(for s: Setting, target: SettingSheetTarget) -> some View {
+        SettingsActions.sheet(for: s, target: target, blocked: SettingsCatalog.whyBlocked(s.key, in: byKey), stremio: stremio)
     }
 }
 
@@ -207,18 +219,28 @@ enum SettingsActions {
     }
 
     @ViewBuilder
-    static func sheet(for s: Setting, blocked: String?, stremio: Stremio) -> some View {
+    static func sheet(for s: Setting, target: SettingSheetTarget, blocked: String?, stremio: Stremio) -> some View {
         if s.key == "go.server" {
-            StreamingServerSheet()
+            StreamingServerSheet(generation: target.generation, viewerTag: target.viewerTag)
         } else if s.type == "select" && s.options.count > 12 {
-            SettingLanguageSheet(setting: s) { json in pick(s, json: json, stremio: stremio) }
+            SettingLanguageSheet(setting: s) { json in
+                guard target.isCurrent(in: stremio) else { return }
+                pick(s, json: json, stremio: stremio)
+            }
         } else if s.type == "select" {
-            SettingChoiceSheet(setting: s) { json in pick(s, json: json, stremio: stremio) }
+            SettingChoiceSheet(setting: s) { json in
+                guard target.isCurrent(in: stremio) else { return }
+                pick(s, json: json, stremio: stremio)
+            }
         } else if s.type == "toggle" {
-            SettingInfoSheet(setting: s, blocked: blocked) { on in pick(s, json: on ? "true" : "false", stremio: stremio) }
+            SettingInfoSheet(setting: s, blocked: blocked) { on in
+                guard target.isCurrent(in: stremio) else { return }
+                pick(s, json: on ? "true" : "false", stremio: stremio)
+            }
         } else {
             SettingTextSheet(setting: s) { text in
-                await stremio.saveSettingChecked(s.key, json: Json.encode(text))
+                guard target.isCurrent(in: stremio) else { return false }
+                return await stremio.saveSettingChecked(s.key, json: Json.encode(text))
             }
         }
     }

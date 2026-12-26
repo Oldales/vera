@@ -110,6 +110,10 @@ struct ProfileView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: stremio.viewer?.id) { _, _ in switcherOpen = false }
+        .onChange(of: stremio.profilesLane.generation) { _, _ in
+            switcherOpen = false
+            askSignOut = false
+        }
         .fullScreenCover(isPresented: $veraWho) { WhoIsWatchingView { veraWho = false }.environment(stremio) }
         .alert("Sign out?", isPresented: $askSignOut) {
             Button("Sign out", role: .destructive) { stremio.signOut() }

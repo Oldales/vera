@@ -81,9 +81,12 @@ struct SettingsPageView: View {
         .onChange(of: Json.encode(stremio.profileSettings)) { _, _ in
             stremio.profilesLane.reconcileStremio(stremio.profileSettings)
         }
+        .onChange(of: stremio.profilesLane.generation) { _, _ in sheetTarget = nil }
+        .onChange(of: stremio.veraTag(stremio.viewer)) { _, _ in sheetTarget = nil }
+        .onChange(of: needsGate) { _, gated in if gated { sheetTarget = nil } }
         .sheet(item: $sheetTarget) { target in
-            if let s = setting(for: target.key) {
-                SettingsActions.sheet(for: s, blocked: SettingsCatalog.whyBlocked(s.key, in: byKey), stremio: stremio)
+            if !needsGate, target.isCurrent(in: stremio), let s = setting(for: target.key) {
+                SettingsActions.sheet(for: s, target: target, blocked: SettingsCatalog.whyBlocked(s.key, in: byKey), stremio: stremio)
             }
         }
     }
@@ -122,10 +125,10 @@ struct SettingsPageView: View {
                                 onToggle: { SettingsActions.pick(s, json: $0 ? "true" : "false", stremio: stremio) },
                                 onOpen: {
                                     if !SettingsActions.handleDirectLink(s, stremio: stremio) {
-                                        sheetTarget = SettingSheetTarget(key: s.key)
+                                        openSheet(for: s.key)
                                     }
                                 },
-                                onInfo: { sheetTarget = SettingSheetTarget(key: s.key) }
+                                onInfo: { openSheet(for: s.key) }
                             )
                         }
                     }
@@ -140,5 +143,14 @@ struct SettingsPageView: View {
 
     private func setting(for key: String) -> Setting? {
         SettingsCatalog.nativeSetting(key, stremio: stremio) ?? byKey[key]
+    }
+
+    private func openSheet(for key: String) {
+        guard !needsGate else { return }
+        sheetTarget = SettingSheetTarget(
+            key: key,
+            generation: stremio.profilesLane.generation,
+            viewerTag: stremio.veraTag(stremio.viewer)
+        )
     }
 }
