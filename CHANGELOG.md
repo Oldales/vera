@@ -6,6 +6,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Leaner sync cron and bounded per-device keys (all platforms & sync Worker):** Stopped the sync Worker's hourly cron
+  from scanning the entire `entries` table every hour (backfilling `account_activity` once in `0008_cron_and_prune.sql`
+  and guarding the fallback on empty `account_activity`), gated multi-day retention (logs, share links/envelopes/codes,
+  idle accounts) to once per UTC day (`03:00Z`) while keeping short-TTL lock/try cleanup hourly, and added cleanup
+  indexes without adding any secondary index on `entries`. On save, the Worker now prunes expired (`>65d`) and surplus
+  (`>10` per viewer, active-first) `forYouSignals:*` rows and expired (`>90d`) `'null'` tombstones for `statsShare:*` and
+  `watchMarks:*` using only the `(account, k)` primary-key range scan before `vera_sync_limit` (never deleting live watch
+  stats or marks). Clients also skip creating empty 0-second `statsShare:*` rows and losslessly fold `>60d` other-device
+  `watchMarks:*` in two phases (`vera/sync/worker/`, `vera/reco/watch.js`, `vera/stats/legacy.js`,
+  `tools/profile-sync/migrations/0008_cron_and_prune.sql`, `vera/proofs/SyncPruneSpec.lean`).
 - **Daily static catalog files (all platforms):** Default-audience title details, More Like This neighbors (including
   semantic neighbors), franchise rosters, and top unfiltered Browse pages now read from daily prebuilt static JSON
   shards on Cloudflare Workers Static Assets (`vera-catalog-static`, `tools/catalog-builder/static-assets.mjs`,
