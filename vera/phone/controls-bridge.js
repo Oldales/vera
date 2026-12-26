@@ -185,7 +185,7 @@
       // it isn't allowed, "unavailable" when its title couldn't be looked up with 18+ off. Never a link for either.
       // Whenever the title was found, every answer also carries veraAdult ("clean" | "adult", AdultSafetySpec
       // foundStored: a link becomes { link, veraAdult }, null becomes { veraAdult }) for the app to reclassify a
-      // download saved before P0 (Lean reclassify: only legacy ever moves). Never from a title that wasn't found.
+      // download online (Lean reclassify: legacy -> clean|adult, clean -> adult; adult stays adult). Never from a title that wasn't found.
       async veraSavedLink(saved, next) {
         if (!saved || !saved.url || !saved.type || !saved.metaId) return null;
         let metaBase = null;
