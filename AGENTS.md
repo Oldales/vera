@@ -97,7 +97,8 @@ R8 optimization; pass `-PveraR8Optimize=true` to check that locally.
 A pull request that touches `ios/` is built and tested on GitHub's Mac (`.github/workflows/ios.yml` runs
 `ios/Tests/lab.sh`). A draft gets a short run: every screen on one iPhone. Marking it ready adds a small iPhone, an iPad,
 the largest text and a clip. So keep a pull request a draft while working on it. A device that passed on exactly the same
-files before isn't run again. The Macs are few and shared: push when there's something to look at, not after every edit.
+files before isn't run again, and a change to the page or the shared engine alone runs the unit tests without pictures
+(`ios/Tests/plan.mjs`). The Macs are few and shared: push when there's something to look at, not after every edit.
 
 - `python tools/ios-check.py` waits for this branch's run and lays the pictures side by side. Look at them: a green run
   only says the words are there.
@@ -160,6 +161,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - Every last playback decision goes through `vera/core/adult-safety.js` (`veraAdultVerdict`: allow / deny /
   unavailable, proved in `AdultSafetySpec.lean`). A failed lookup never plays with 18+ off, and the native apps keep a
   denial apart from a failed check (`VeraPlayAnswer.kt`). The 18+ opt-in applies only to titles marked adult.
+- Stremio's core turns an addon's `genres` into `links` of the category "Genres" and drops most of its own flags: read
+  genres through `veraAdultGenres(meta)`, never `meta.genres` alone.
 - Test with `node --test vera/test/picker/adult-safety-flows.test.mjs vera/test/picker/adult-safety-p0.test.mjs
   vera/test/picker/adult-off-title.test.mjs` and `lean vera/proofs/PickerSpec.lean`. Use fixtures for **Wrong video**,
   since the phone saves a synced `file=` rule.
