@@ -69,7 +69,8 @@ struct SearchView: View {
         }
         .onChange(of: Who(id: stremio.viewer?.id, tag: stremio.veraCacheViewer), initial: true) { old, new in
             // (another viewer, or theirs made a kids profile; the one kept here from last time is known before the page says who)
-            if old.tag != nil && old.tag != new.tag { query = ""; searched = ""; sheetTab = nil }
+            if old.tag != nil && old.tag != new.tag { query = ""; searched = "" }
+            if old.tag != nil && old.tag != new.tag { sheetTab = nil }
             lane.syncViewer(id: new.id, tag: new.tag, stremio: stremio)
             if stremio.ready, new.id != nil { lane.loadHome(stremio: stremio) }
             if VeraShared.shared.isHere {
