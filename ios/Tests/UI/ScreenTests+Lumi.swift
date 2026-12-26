@@ -22,7 +22,7 @@ extension ScreenTests {
 
             // At largest text on iPhone, PartyLobby scrolls: scrolling Party's mark above the sheet viewport
             // must remove it from the lineup so a clipped mark never blocks another Lumi.
-            if size == .largest && XCUIScreen.main.screenshot().image.size.width < 500 {
+            if size == .largest && app.frame.width < 500 {
                 app.swipeUp()
                 app.swipeUp()
                 XCTAssertTrue(lumiMarks(matching: "depth=3,visible=1").firstMatch.waitForNonExistence(timeout: 5))

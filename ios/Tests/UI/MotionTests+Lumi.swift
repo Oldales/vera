@@ -16,7 +16,7 @@ extension MotionTests {
         }
 
         // Wait for an autonomous glance + blink
-        Thread.sleep(forTimeInterval: 2.0)
+        Thread.sleep(forTimeInterval: 1.8)
 
         // Single tap hop, then wait well past the 1.4 s combo window so the triple tap starts fresh
         lumi.tap()
@@ -27,11 +27,17 @@ extension MotionTests {
         // Triple-tap star-eye cheer in one event burst (separate tap() calls exceed the 1.4 s window in XCUITest)
         lumi.tap(withNumberOfTaps: 3, numberOfTouches: 1)
         waitValue("combos=1")
-        Thread.sleep(forTimeInterval: 1.3)
+        Thread.sleep(forTimeInterval: 1.2)
 
         // Hold to pet (>= 0.40 s) and release for reward
         lumi.press(forDuration: 0.9)
         waitValue("pets=1")
-        Thread.sleep(forTimeInterval: 1.0)
+        let finalValue = value()
+        let draws = finalValue
+            .split(separator: ",")
+            .first { $0.hasPrefix("draws=") }
+            .flatMap { Int($0.dropFirst("draws=".count)) } ?? 0
+        XCTAssertGreaterThan(draws, 15, "Lumi Canvas must redraw live animation frames: \(finalValue)")
+        Thread.sleep(forTimeInterval: 0.9)
     }
 }

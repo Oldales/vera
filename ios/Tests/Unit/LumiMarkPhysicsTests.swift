@@ -405,7 +405,10 @@ final class LumiMarkPhysicsTests: XCTestCase {
                     let now = self.drawn(p)
                     if let b = last {
                         for i in [0, 1, 2, 3, 4, 5, 9, 10] {
-                            XCTAssertTrue(abs(now[i] - b[i]) < 4, "\(mood), gap \(gap), part \(i) at \(t)")
+                            if !(abs(now[i] - b[i]) < 4) {
+                                XCTFail("\(mood), gap \(gap), part \(i) at \(t)")
+                                return
+                            }
                         }
                     }
                     last = now
@@ -448,12 +451,21 @@ final class LumiMarkPhysicsTests: XCTestCase {
                             run(p, mood: mood, seconds: 9, at: taps, frame: seed < 3 ? nil : uneven(seed)) { t in
                                 let a = p.pose
                                 let tip = (-81 + a.wickDy - look.accessory.liftAt(a.sy)) * a.sy
-                                let name = "lively \(lively) \(size) \(hat) \(mood) \(seed) at \(t)"
-                                XCTAssertTrue(a.starSize > 0.45, "\(name): \(a.starSize)")
-                                if hat == "none" { XCTAssertTrue(-(tip + a.bodyDy) <= 106, name) }
-                                XCTAssertTrue(a.starY + 37 * a.starSize < tip, name)
-                                XCTAssertTrue(67.5 + a.bodyDy + a.starY - 37 * a.starSize >= -look.artworkWidth / 2, name)
-                                XCTAssertTrue(abs(p.eyeDx) <= 3.8 && abs(p.eyeDy) <= 3, name)
+                                if !(a.starSize > 0.45) {
+                                    XCTFail("lively \(lively) \(size) \(hat) \(mood) \(seed) at \(t): \(a.starSize)")
+                                }
+                                if hat == "none" && !(-(tip + a.bodyDy) <= 106) {
+                                    XCTFail("lively \(lively) \(size) \(hat) \(mood) \(seed) at \(t): tuft height")
+                                }
+                                if !(a.starY + 37 * a.starSize < tip) {
+                                    XCTFail("lively \(lively) \(size) \(hat) \(mood) \(seed) at \(t): star overlaps tuft")
+                                }
+                                if !(67.5 + a.bodyDy + a.starY - 37 * a.starSize >= -look.artworkWidth / 2) {
+                                    XCTFail("lively \(lively) \(size) \(hat) \(mood) \(seed) at \(t): star clips top")
+                                }
+                                if !(abs(p.eyeDx) <= 3.8 && abs(p.eyeDy) <= 3) {
+                                    XCTFail("lively \(lively) \(size) \(hat) \(mood) \(seed) at \(t): eye offset")
+                                }
                             }
                         }
                     }

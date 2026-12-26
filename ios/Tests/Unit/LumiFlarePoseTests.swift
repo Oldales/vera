@@ -352,7 +352,7 @@ final class LumiFlarePoseTests: XCTestCase {
             .background(Dx.ground)
             .environment(\.colorScheme, .dark)
         let renderer = ImageRenderer(content: wrapped)
-        renderer.scale = 3
+        renderer.scale = 2
         let png = try XCTUnwrap(renderer.uiImage?.pngData())
         XCTAssertGreaterThan(png.count, 4000, "\(name) rendered empty")
         guard let folder = ProcessInfo.processInfo.environment["VERA_SHOTS"] else { return }

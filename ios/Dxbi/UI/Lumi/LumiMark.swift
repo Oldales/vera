@@ -167,7 +167,7 @@ struct LumiMark: View {
 
         let screenBounds = LumiWindowBounds.current
 
-        LumiMarkCanvas(
+        LumiMarkAlphaHost(
             driver: driver,
             look: currentLook,
             tint: tint,
@@ -211,7 +211,8 @@ struct LumiMark: View {
             visible: alpha > 0.5,
             taps: driver.tapCount,
             combos: driver.comboCount,
-            pets: driver.petCount
+            pets: driver.petCount,
+            draws: driver.drawCount
         ))
         .onAppear {
             lastGreet = greet
@@ -308,9 +309,9 @@ struct LumiMark: View {
     }
 }
 
-/** Drawing subview so `frameTick` invalidates only the vector `Canvas`, never the surrounding view hierarchy.
- * Conforms to `Animatable` so `presenceAlpha` fades smoothly over 150/200 ms (`OneLumiSpec`). */
-private struct LumiMarkCanvas: View, Animatable {
+/** Animates OneLumi presence fades (`there`, `starThere`) separately from `@Observable` frame-tick redraws
+ * so `Animatable` never suppresses `LumiMarkCanvas`'s per-frame `CADisplayLink` invalidation. */
+private struct LumiMarkAlphaHost: View, Animatable {
     var driver: LumiMarkDriver
     var look: LumiAppearance
     var tint: LumiARGB
@@ -331,8 +332,39 @@ private struct LumiMarkCanvas: View, Animatable {
     }
 
     var body: some View {
-        let _ = driver.frameTick
+        LumiMarkCanvas(
+            driver: driver,
+            look: look,
+            tint: tint,
+            glintTint: glintTint,
+            eyeCutout: eyeCutout,
+            mood: mood,
+            calm: calm,
+            lively: lively,
+            there: there,
+            starThere: starThere
+        )
+    }
+}
+
+/** Drawing subview so `frameTick` invalidates only the vector `Canvas`, never the surrounding view hierarchy. */
+private struct LumiMarkCanvas: View {
+    var driver: LumiMarkDriver
+    var look: LumiAppearance
+    var tint: LumiARGB
+    var glintTint: LumiARGB
+    var eyeCutout: LumiARGB
+    var mood: LumiMood
+    var calm: Bool
+    var lively: Bool
+    var there: Float
+    var starThere: Float
+
+    var body: some View {
+        let tick = driver.frameTick
         Canvas(opaque: false, rendersAsynchronously: false) { context, canvasSize in
+            let liveTick = driver.frameTick
+            driver.noteCanvasDraw(tick: tick &+ liveTick)
             let w = Float(canvasSize.width)
             let h = Float(canvasSize.height)
             let unit = min(w, h) / look.artworkWidth
@@ -512,6 +544,8 @@ final class LumiMarkDriver {
     private(set) var comboCount = 0
     private(set) var petCount = 0
 
+    @ObservationIgnored private(set) var drawCount: UInt64 = 0
+    @ObservationIgnored private var lastDrawnTick: UInt64 = 0
     @ObservationIgnored private var physics: LumiMarkPhysics?
     @ObservationIgnored private var configKey: ConfigKey?
     @ObservationIgnored private var cachedPortrait: (PortraitKey, LumiPortrait)?
@@ -558,6 +592,11 @@ final class LumiMarkDriver {
             frameTick &+= 1
         }
         updateSchedule()
+    }
+
+    func noteCanvasDraw(tick: UInt64) {
+        lastDrawnTick = tick
+        drawCount &+= 1
     }
 
     func physicsForDraw(mood: LumiMood, look: LumiAppearance, calm: Bool, lively: Bool) -> LumiMarkPhysics {
@@ -909,6 +948,7 @@ private struct LumiFixtureAccessibility: ViewModifier {
     var taps: Int
     var combos: Int
     var pets: Int
+    var draws: UInt64
 
     func body(content: Content) -> some View {
         #if DEBUG && targetEnvironment(simulator)
@@ -916,7 +956,7 @@ private struct LumiFixtureAccessibility: ViewModifier {
             content
                 .accessibilityElement(children: .ignore)
                 .accessibilityIdentifier("lumi-mark")
-                .accessibilityValue("depth=\(depth),visible=\(visible ? 1 : 0),taps=\(taps),combos=\(combos),pets=\(pets)")
+                .accessibilityValue("depth=\(depth),visible=\(visible ? 1 : 0),taps=\(taps),combos=\(combos),pets=\(pets),draws=\(draws)")
         } else {
             content.accessibilityHidden(true)
         }
