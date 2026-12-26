@@ -157,10 +157,12 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
             // (a full disk, or a folder that can't be written: with nobody listening, the error stopped the whole app)
             file.on("error", reject);
 
+            // (the file opens by itself, later: only once it's closed can the caller delete it, or what was refused stays behind)
+            const fail = (err: unknown) => { file.close(() => reject(err)); };
+
             const request = (downloadUrl: string, hop: number) => {
                 if (hop > MAX_REDIRECTS) {
-                    file.close();
-                    reject(new Error(`Too many redirects downloading ${url}`));
+                    fail(new Error(`Too many redirects downloading ${url}`));
                     return;
                 }
                 https.get(downloadUrl, { headers: { "User-Agent": "dxbi" } }, (res) => {
@@ -170,13 +172,11 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
                         const resolved = new URL(res.headers.location, downloadUrl).toString();
                         const safeRedirect = sanitizeHttpsUrl(resolved);
                         if (!safeRedirect) {
-                            file.close();
-                            reject(new Error(`Refusing non-HTTPS redirect: ${resolved}`));
+                            fail(new Error(`Refusing non-HTTPS redirect: ${resolved}`));
                             return;
                         }
                         if (!allowed(safeRedirect)) {
-                            file.close();
-                            reject(new Error(`Refusing redirect to ${new URL(safeRedirect).host}`));
+                            fail(new Error(`Refusing redirect to ${new URL(safeRedirect).host}`));
                             return;
                         }
                         // (GitHub signs these links: the host says enough)
@@ -187,8 +187,7 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
 
                     if (res.statusCode !== 200) {
                         res.resume();
-                        file.close();
-                        reject(new Error(`Failed to download ${url}: HTTP ${res.statusCode}`));
+                        fail(new Error(`Failed to download ${url}: HTTP ${res.statusCode}`));
                         return;
                     }
 
@@ -198,12 +197,10 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync", "exec", "e
                         file.close(() => resolve());
                     });
                     res.on("error", (err) => {
-                        file.close();
-                        reject(err);
+                        fail(err);
                     });
                 }).on("error", (err) => {
-                    file.close();
-                    reject(err);
+                    fail(err);
                 });
             };
 

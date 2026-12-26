@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, win32 } from "node:path";
 import { EventEmitter } from "node:events";
@@ -651,9 +651,9 @@ describe("Paths and archives", () => {
 });
 
 describe("Streaming server downloads", () => {
-    function server(dir, { platform = "linux", https = {}, child = { execFileSync, fork() {} } } = {}) {
+    function server(dir, { platform = "linux", https = {}, child = { execFileSync, fork() {} }, files = fs } = {}) {
         const mocks = {
-            child_process: child, https: { default: https }, electron: { shell: {} },
+            child_process: child, fs: files, https: { default: https }, electron: { shell: {} },
             "../core/Properties": { default: { enhancedPath: dir } },
             "./logger": { getLogger: () => silentLogger },
         };
@@ -753,6 +753,20 @@ describe("Streaming server downloads", () => {
         await assert.rejects(() => s.downloadFile("https://a.example/plain", dest, ["a.example", "b.example"]), /non-HTTPS/);
         await assert.rejects(() => s.downloadFile("https://evil.example/file", dest, ["a.example"]), /Refusing download from evil\.example/);
         assert.equal(asked.includes("https://evil.example/file"), false);
+    }));
+
+    test("a refused download is over when it says so: nothing is written after it", () => inTemp(async (dir) => {
+        // A busy disk: the file only opens after the site has answered
+        const open = (...args) => { setTimeout(() => fs.open(...args), 40); };
+        const slow = { ...fs, createWriteStream: (dest) => fs.createWriteStream(dest, { fs: { ...fs, open } }) };
+        const s = server(dir, { files: slow, https: web({ "https://a.example/off": { to: "https://evil.example/file" } }, []) });
+        for (const [page, why] of [["off", /Refusing redirect/], ["none", /HTTP 404/]]) {
+            const dest = join(dir, page);
+            await assert.rejects(() => s.downloadFile(`https://a.example/${page}`, dest, ["a.example"]), why);
+            rmSync(dest, { force: true });
+            await settle(120);
+            assert.equal(existsSync(dest), false, page);
+        }
     }));
 
     test("a download that can't be written fails by itself, and the app goes on", () => inTemp(async (dir) => {
