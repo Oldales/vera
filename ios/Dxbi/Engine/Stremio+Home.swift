@@ -458,24 +458,21 @@ enum HomeRowOrder {
         let visible = unique(visibleKeys)
         let visibleSet = Set(visible)
         let existing = unique(existingOrder)
-        var out = visible
-        var i = 0
-        while i < existing.count {
-            if visibleSet.contains(existing[i]) { i += 1; continue }
-            let start = i
-            while i < existing.count && !visibleSet.contains(existing[i]) { i += 1 }
-            let block = Array(existing[start..<i])
-            let prevVis = (0..<start).reversed().first { visibleSet.contains(existing[$0]) }.map { existing[$0] }
-            let insertAt: Int
-            if let prevVis, let idx = out.firstIndex(of: prevVis) {
-                insertAt = idx + 1
-            } else if let nextVis = (i..<existing.count).first(where: { visibleSet.contains(existing[$0]) }).map({ existing[$0] }),
-                      let idx = out.firstIndex(of: nextVis) {
-                insertAt = max(idx, 0)
+        var out: [String] = []
+        var visIdx = 0
+        for key in existing {
+            if visibleSet.contains(key) {
+                if visIdx < visible.count {
+                    out.append(visible[visIdx])
+                    visIdx += 1
+                }
             } else {
-                insertAt = prevVis != nil ? out.count : 0
+                out.append(key)
             }
-            out.insert(contentsOf: block, at: insertAt)
+        }
+        while visIdx < visible.count {
+            out.append(visible[visIdx])
+            visIdx += 1
         }
         return out
     }
@@ -507,6 +504,7 @@ enum HomeRowOrder {
             }
         }
         for row in catalogs {
+            guard fits(row.type) else { continue }
             if row.state != .ready || !row.items.isEmpty {
                 entries.append(.catalog(row))
             }
@@ -1404,6 +1402,11 @@ extension Stremio {
     private func startMoodRowsRefresh(gen: Int, whoTag: String?) -> Task<Void, Never>? {
         let who = viewer?.id ?? ""
         guard !who.isEmpty else { return nil }
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = VeraFixture.current, !fixture.has("dx", method: "phone.veraMoodRows") {
+            return nil
+        }
+        #endif
         return homeLane.refreshMoodRows(
             who: who,
             isCurrent: { [weak self] in
@@ -1569,6 +1572,9 @@ extension Stremio {
                 saveHomeRow(key: "x.forYou", who: who, row: kept != nil ? answer : nil)
                 break
             }
+            #if DEBUG && targetEnvironment(simulator)
+            if VeraFixture.current != nil { break }
+            #endif
             try? await Task.sleep(for: .seconds(1.5))
         }
         guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }

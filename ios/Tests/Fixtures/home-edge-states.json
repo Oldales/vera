@@ -6,7 +6,7 @@
   "dx": {
     "phone.veraLocked": false,
     "phone.veraSaveLayout": {"ok": true},
-    "phone.forYou": {"$value": null},
+    "phone.forYou": {"name": "For you", "items": []},
     "phone.veraMoodsState": {
       "pinnedHome": ["mood-long"],
       "custom": [
