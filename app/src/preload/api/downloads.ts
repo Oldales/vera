@@ -19,7 +19,7 @@ export const downloadsAPI = {
          *  link: { streamTransportUrl, metaTransportUrl }, size, account, veraAdult: "clean" | "adult" } → { ok, id, error }
          *  (account: the signed-in account's id, "" signed out; refused when it isn't setAccount()'s) */
         add: (spec: unknown): Promise<{ ok: boolean; id?: string; error?: string }> => ipcRenderer.invoke(IPC_CHANNELS.DL_ADD, spec),
-        /** pause, resume, retry, remove, finished, unwatched, openFolder, removeWatched */
+        /** pause, resume, retry, remove, finished, unwatched, openFolder, removeWatched, markAdult, markClean */
         action: (action: string, id?: string): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.DL_ACTION, action, id || ""),
         /** The account signed in now ("" signed out), once the page knows: the list then holds only its downloads,
          *  and the links kept for any other account's are forgotten. Files stay. */

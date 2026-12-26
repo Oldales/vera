@@ -466,7 +466,8 @@ export function createTvShell({
     }
     const route = (window.location.hash || "#/").replace(/^#\/?/, "").split(/[/?]/)[0];
     if (!route || route === "board") return false;
-    window.history.back();
+    if (tv.goBack) tv.goBack();
+    else window.history.back();
     return true;
   });
 

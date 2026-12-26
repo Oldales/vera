@@ -242,6 +242,10 @@ object PlaybackBus {
             .put("playbackId", closedPid)
             .put("viewer", stream.optString("viewer"))
             .put("videoId", stream.optString("videoId"))
+            // (Vera: for a page restarted after the close: a stream the viewer tapped, and where this one was to start)
+            .put("veraManual", stream.opt("veraManual"))
+            .put("startMs", stream.opt("startMs"))
+            .put("veraFromZero", stream.opt("veraFromZero"))
             // (Vera, M6: a direct resume's route, title, viewer and account, so a page restarted after the close still
             // fails a dead route and falls back; the page takes it back only for the same viewer and account)
             .apply { stream.optJSONObject("veraResume")?.let { put("veraResume", it) } }

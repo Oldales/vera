@@ -8,6 +8,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 - **Profile editing, Who's watching?, and Sign in (iPhone and iPad):** Added full *Edit profile* support (name, Stremio, Shows character catalog via `VeraShared`, illustrated with paced retries, colour/emoji, and device photo picture chooser, Kids age levels, parental & Stremio PINs, addon management permission, autoplay, and delete), upgraded *Who's watching?* with Edit mode, hold-to-edit, Kids age/Admin/lock badges, Add profile, and locked-profile recovery, plus Android-parity *Sign in* with password visibility toggle and *Forgot password?* (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **API keys, sync, encrypted key sync, Share your setup, and Delete my data (iPhone and iPad):** Added the dedicated *AI & API keys* screen, Vera-styled *Sync server* (with HTTPS validation and custom-server session-token warning), *Encrypted API-key sync* (with masked/privacy-sensitive recovery key and local-only expiring copy), *Delete my data* (with post-delete sync refresh), and *Share your setup* v2 (end-to-end encrypted 8-character code and QR code, 6-digit security code verification, explicit owner approval, monotonic update controls, member Disconnect, and zero API-key sharing), all behind fail-closed parental PIN and viewer-session guards (`ios/Dxbi/UI/Settings/`, `ios/Dxbi/UI/Profiles/ProfileView.swift`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
+- **Saved downloads reclassified when found adult online (all platforms):** Downloads saved as `"clean"` before genre
+  `links` were read are now re-checked online with 18+ off and reclassified to `"adult"` (never back to `"clean"`), so
+  they stay refused offline afterward too. On desktop, clean downloads play immediately when offline and cap the online
+  re-check at ~4 seconds so slow addons never stall Play (`AdultSafetySpec.lean`, `VeraPlayAnswer.kt`, `Downloads.kt`,
+  `dxbi.plugin.js`, `app/src/core/Downloads.ts`, `ios/Dxbi/Player/Downloads.swift`).
 - **Share your setup keeps to what the switch says (all platforms):** When a change under "What they get" couldn't be
   sent, the switch went back but the change stayed saved, so the next code could share Home or settings that looked off.
   The switch now stays where you put it, and people you share with get the change at a later sync. Something switched off
@@ -61,6 +66,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   `pendingClose` for WebView-restart recovery (full Core-profile-lag and WebView-termination persistence complete in the
   integrator bridge/Page follow-up; `ios/Dxbi/Player/WatchProgress.swift`, `ios/Dxbi/Engine/Stremio+Play.swift`,
   `ios/Dxbi/Player/Playback.swift`, `vera/proofs/PlaybackProgressSpec.lean`, `ios/Tests/Unit/WatchProgressTests.swift`).
+- **Your place stays yours when someone switches profile** — A video's place and watched marks no longer land on the next
+  profile while Vera changes over. Marking a season watched stops at a switch.
+- **A video that keeps playing keeps its place** — When the next video can't start, the one still playing stays in charge.
+  Back on a TV no longer starts an older video.
+- **18+ counts when a video starts** — With 18+ off, Vera checks again right before a video, a YouTube trailer or another
+  app opens, and says so when it doesn't start one.
+- **A stream you picked yourself stays selected** — On Android phone and tablet, Vera opens the stream list again if a stream
+  you tapped fails, instead of playing another one.
+- **A replacement stream keeps your place** — It goes on where the first one stopped, and at 0:00 after a Restart or when you
+  went back to the start. Vera doesn't try another stream while offline.
 - **Newer video player on iPhone and iPad:** Upgraded the built-in iOS player (`streamyfin/MPVKit` `1.1.1-av1`) to
   mpv 0.42.0 and FFmpeg 9.1 (LGPL-3.0-or-later), reusing connections across HLS segments, falling back to stereo on
   audio routes whose channel layout mpv cannot use, and verifying HTTPS stream certificates against Mozilla's CA root
