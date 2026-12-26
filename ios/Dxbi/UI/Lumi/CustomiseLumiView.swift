@@ -428,7 +428,7 @@ private struct LumiPreviewAccessibility: ViewModifier {
                 .accessibilityLabel("Lumi preview")
                 .accessibilityHint("Make Lumi react")
                 .accessibilityAddTraits(.isButton)
-                .accessibilityAction(onReact)
+                .accessibilityAction(.default, onReact)
         }
     }
 }
