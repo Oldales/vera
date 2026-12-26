@@ -106,7 +106,7 @@ jobs:
       - id: units
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: units-passed
+          path: ios/build/lab/units-passed
           key: iphone-units-${{ steps.made.outputs.from }}
           lookup-only: true
 
@@ -281,15 +281,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
-      # (it passed: `plan` finds it for the next push. Without the results, which are large)
-      - run: rm -rf ios/build/lab/*.xcresult && touch units-passed
+      # (what passed: `plan` finds it for the next push, also when the other part failed. Without the results, which are large)
+      - run: rm -rf ios/build/lab/*.xcresult
+        if: ${{ !cancelled() }}
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: ${{ !matrix.run.only }}
+        if: ${{ !cancelled() && hashFiles('ios/build/lab/pictures-passed') != '' }}
         with:
           path: ios/build/lab
           key: iphone-lab-${{ matrix.run.device }}-${{ needs.plan.outputs.kind }}-${{ needs.plan.outputs.screens }}
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: matrix.run.device == 'iphone'
+        if: ${{ !cancelled() && hashFiles('ios/build/lab/units-passed') != '' }}
         with:
-          path: units-passed
+          path: ios/build/lab/units-passed
           key: iphone-units-${{ needs.plan.outputs.from }}

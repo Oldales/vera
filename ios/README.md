@@ -109,7 +109,7 @@ GitHub gives five Macs for every pull request together, so a run takes one only 
   A device that passed on exactly the same ones before isn't run again: its pictures are handed on. A pull request that leaves
   them as they are on `main` takes none.
 - **Unit tests** depend on the page's bundles and the shared engine too. When only those changed, they run by themselves, on one
-  Mac.
+  Mac. When they fail, the pictures of that run still count, and the other way round.
 
 `Tests/made-from.mjs` knows what each is made from; `vera/test/platform/ios-lab.test.mjs` fails when a screen gets at the page
 or the engine past the made-up account. The shared engine and Kotlin's compilers are kept by `main` (`.github/workflows/ios-engine.yml`). The

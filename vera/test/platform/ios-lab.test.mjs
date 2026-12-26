@@ -2,7 +2,8 @@
 // nothing of them in the app people install.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { sources } from "../../../ios/Tests/made-from.mjs";
@@ -123,6 +124,36 @@ test("a Mac only for what's new, and never fewer when something isn't known", ()
   assert.deepEqual(JSON.parse(cli({ ...words, MAIN_SCREENS: "", MAIN_LAB: "" }).stdout), everything);
   assert.deepEqual(JSON.parse(cli({ ...words, MAIN_SCREENS: "a", MAIN_LAB: "b" }).stdout), []);
   assert.notEqual(cli({ ...words, SCREENS: "", MAIN_SCREENS: "" }).status, 0, "no word is not the same word");
+});
+
+// (.github/workflows/ios.yml keeps what these say passed, under what each is made from)
+test("the unit tests and the pictures each pass by themselves, and only when they do", () => {
+  const script = read("ios/Tests/lab.sh");
+  const end = script.slice(script.indexOf('if [ "$name" = iphone ]; then\n  run units'));
+  // (the script's own last part, with its tests made up)
+  const lab = (args, fails) => {
+    const folder = mkdtempSync(join(tmpdir(), "vera-lab-"));
+    const [name, how = ""] = args;
+    const made = `set -uo pipefail
+lab=. name=${name} full=${how === "units" ? "" : how} units=${how === "units" ? "yes" : ""} failed=0 device=x
+step() { :; }
+xcrun() { : > motion.mp4; echo clip > motion.mp4; }
+kill() { :; }
+run() { echo "ran $1"; mkdir -p "$name"; case $1 in screens) : > "$name/home.png";; esac; case " ${fails} " in *" $1 "*) failed=1;; esac; return 0; }
+${end}`;
+    const ran = spawnSync("bash", ["-s"], { cwd: folder, input: made, encoding: "utf8" });
+    const said = { ran: [...ran.stdout.matchAll(/^ran (\w+)/gm)].map((m) => m[1]).join(" "), ok: ran.status === 0, kept: readdirSync(folder).filter((f) => f.endsWith("-passed")).sort().join(" ") };
+    rmSync(folder, { recursive: true, force: true });
+    return said;
+  };
+  assert.deepEqual(lab(["iphone"], ""), { ran: "units screens", ok: true, kept: "pictures-passed units-passed" });
+  assert.deepEqual(lab(["iphone"], "units"), { ran: "units screens", ok: false, kept: "pictures-passed" });
+  assert.deepEqual(lab(["iphone"], "screens"), { ran: "units screens", ok: false, kept: "units-passed" });
+  assert.deepEqual(lab(["iphone", "full"], "motion"), { ran: "units screens motion", ok: false, kept: "units-passed" });
+  assert.deepEqual(lab(["iphone", "units"], ""), { ran: "units", ok: true, kept: "units-passed" });
+  assert.deepEqual(lab(["iphone", "units"], "units"), { ran: "units", ok: false, kept: "" });
+  assert.deepEqual(lab(["ipad", "full"], ""), { ran: "screens", ok: true, kept: "pictures-passed" });
+  assert.deepEqual(lab(["ipad", "full"], "screens"), { ran: "screens", ok: false, kept: "" });
 });
 
 test("only a debug build for the simulator can open on a made-up account", () => {
