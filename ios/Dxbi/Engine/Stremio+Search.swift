@@ -62,6 +62,8 @@ struct SearchRecent: Identifiable, Hashable {
 
 /** Decade steps for Search's filter slider, matching Android (`SearchSessionReducer.kt`) */
 enum SearchDecades {
+    enum DragEnd: Equatable { case lo, hi }
+
     static let all = [1900, 1930, 1940, 1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020]
 
     static func name(_ decade: Int) -> String { decade <= 1920 ? "Older" : "\(decade)s" }
@@ -77,6 +79,24 @@ enum SearchDecades {
         let lo = all.firstIndex(of: low < 1930 ? 1900 : low) ?? 0
         let hi = all.firstIndex(of: high < 1930 ? 1900 : high) ?? (all.count - 1)
         return (min(lo, hi), max(lo, hi))
+    }
+
+    /** Picks which thumb a drag should move, even when both thumbs coincide at an edge (e.g. 2020s) */
+    static func pickDragEnd(lo: Int, hi: Int, startStep: Int, dragDeltaX: CGFloat) -> DragEnd {
+        if lo == hi {
+            if lo >= all.count - 1 { return .lo }
+            if hi <= 0 { return .hi }
+            return dragDeltaX < 0 ? .lo : .hi
+        }
+        return abs(startStep - lo) <= abs(startStep - hi) ? .lo : .hi
+    }
+
+    static func applyDrag(end: DragEnd, lo: Int, hi: Int, step: Int) -> (lo: Int, hi: Int) {
+        let clamped = max(0, min(all.count - 1, step))
+        switch end {
+        case .lo: return (min(clamped, hi), hi)
+        case .hi: return (lo, max(clamped, lo))
+        }
     }
 
     /** Chip text: "1990s", "1990s–2010s", "Older–1960s"; nil when any */
@@ -206,6 +226,8 @@ final class SearchLane: LaneState {
     private(set) var activeQuery = ""
     private(set) var found: SearchFound?
     private(set) var page: SearchPage?
+    /** Relaxed suggestions from `searchPage` when current filters/type leave 0 matches (viewer safety always applied) */
+    private(set) var fallbackSuggestions: [FoundTitle] = []
     private(set) var choices = SearchChoices()
     private(set) var closeTo: [Title] = []
     private(set) var people: [SearchPersonShortcut] = []
@@ -231,6 +253,7 @@ final class SearchLane: LaneState {
     @ObservationIgnored private var configTask: Task<Void, Never>?
     @ObservationIgnored private var pathWatcher: SearchPathWatcher?
     @ObservationIgnored private weak var retryHost: Stremio?
+    @ObservationIgnored private var sawReconnectWhileLoading = false
 
     init(shared: VeraShared = .shared, defaults: UserDefaults = .standard) {
         self.shared = shared
@@ -254,6 +277,7 @@ final class SearchLane: LaneState {
         lastWords = ""
         found = nil
         page = nil
+        fallbackSuggestions = []
         choices = SearchChoices()
         closeTo = []
         people = []
@@ -262,6 +286,7 @@ final class SearchLane: LaneState {
         usingShared = false
         sharedPending = false
         recovering = false
+        sawReconnectWhileLoading = false
         recents = []
         viewerId = nil
         viewerTag = nil
@@ -320,8 +345,12 @@ final class SearchLane: LaneState {
     func handleConnectivity(offline: Bool, stremio: Stremio? = nil) {
         let wasOffline = isOffline
         isOffline = offline
-        if wasOffline && !offline && found?.state == .failed && !activeQuery.isEmpty {
+        guard wasOffline && !offline && !activeQuery.isEmpty else { return }
+        if found?.state == .failed {
+            sawReconnectWhileLoading = false
             retry(stremio: stremio ?? retryHost)
+        } else if (sharedPending || found?.state == .loading) && !recovering {
+            sawReconnectWhileLoading = true
         }
     }
 
@@ -338,11 +367,13 @@ final class SearchLane: LaneState {
         lastWords = ""
         found = nil
         page = nil
+        fallbackSuggestions = []
         closeTo = []
         people = []
         usingShared = false
         sharedPending = false
         recovering = false
+        sawReconnectWhileLoading = false
     }
 
     func runTypedSearch(_ rawQuery: String, stremio: Stremio?, again: Bool = false, aiLists: Bool = false) {
@@ -368,10 +399,12 @@ final class SearchLane: LaneState {
         let gen = searchGeneration
         let whoTag = viewerTag
         recovering = again
+        sawReconnectWhileLoading = false
 
         if !again {
             closeTo = []
             people = []
+            fallbackSuggestions = []
         }
 
         if let stremio, trimmed.count >= 2 {
@@ -408,14 +441,22 @@ final class SearchLane: LaneState {
                     self.requestPage(for: next, generation: gen, viewerTag: whoTag)
                 case .empty:
                     self.page = nil
+                    self.fallbackSuggestions = []
                     self.loadCloseTo(trimmed, generation: gen, viewerTag: whoTag)
                 case .failed:
                     self.page = nil
+                    self.fallbackSuggestions = []
                     self.closeTo = []
                     self.shortcutsTask?.cancel()
                     self.people = []
+                    if self.sawReconnectWhileLoading && !self.isOffline && !again {
+                        self.sawReconnectWhileLoading = false
+                        self.retry(stremio: stremio ?? self.retryHost)
+                        return
+                    }
                 case .loading:
                     self.page = nil
+                    self.fallbackSuggestions = []
                 }
             }
             guard !Task.isCancelled, gen == self.searchGeneration, self.viewerTag == whoTag else { return }
@@ -457,7 +498,33 @@ final class SearchLane: LaneState {
             guard let self else { return }
             let nextPage = await self.shared.searchPage(current, activeChoices)
             guard !Task.isCancelled, gen == self.searchGeneration, pGen == self.pageGeneration, self.viewerTag == whoTag else { return }
+
+            var relaxedItems: [FoundTitle] = []
+            if nextPage.count == 0 && !current.titles.isEmpty && !current.waiting {
+                let relaxedChoices: SearchChoices? = if activeChoices.count > 0 {
+                    activeChoices.withoutFilters
+                } else if activeChoices.type != "all" {
+                    {
+                        var allTypes = activeChoices
+                        allTypes.type = "all"
+                        return allTypes
+                    }()
+                } else {
+                    nil
+                }
+                if let relaxedChoices {
+                    let relaxedPage = await self.shared.searchPage(current, relaxedChoices)
+                    guard !Task.isCancelled, gen == self.searchGeneration, pGen == self.pageGeneration, self.viewerTag == whoTag else { return }
+                    let combined = [relaxedPage.top].compactMap { $0 } + relaxedPage.titles
+                    let filtered = activeChoices.count == 0 && activeChoices.type != "all"
+                        ? combined.filter { ($0.title.type == "movie" ? "movie" : "series") != activeChoices.type }
+                        : combined
+                    relaxedItems = Array(filtered.prefix(3))
+                }
+            }
+
             self.page = nextPage
+            self.fallbackSuggestions = relaxedItems
         }
     }
 
@@ -680,13 +747,14 @@ extension Stremio {
         if let link = allRows.first(where: { $0.type == "movie" })?.discover ?? allRows.first?.discover { discover(link: link) }
     }
 
-    /** Opens a genre in Discover (from a typed search genre shortcut) */
-    func discoverForGenre(type: String, genre: String) {
-        if let link = allRows.first(where: { $0.type == type })?.discover ?? allRows.first?.discover {
-            let clean = link.split(separator: "?", maxSplits: 1).first.map(String.init) ?? link
-            let encoded = genre.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? genre
-            discover(link: "\(clean)?genre=\(encoded)")
-        }
+    /** Opens a genre in Discover (from a typed search genre shortcut); returns false if no matching-type catalog exists */
+    @discardableResult
+    func discoverForGenre(type: String, genre: String) -> Bool {
+        guard let link = allRows.first(where: { $0.type == type && $0.discover != nil })?.discover else { return false }
+        let clean = link.split(separator: "?", maxSplits: 1).first.map(String.init) ?? link
+        let encoded = genre.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? genre
+        discover(link: "\(clean)?genre=\(encoded)")
+        return true
     }
 
     func searchFor(_ text: String) {
