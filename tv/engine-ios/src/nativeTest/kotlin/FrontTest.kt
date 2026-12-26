@@ -252,6 +252,55 @@ class FrontTest {
         assertNull(shown())
     }
 
+    private fun Front.kid(age: Int, vararg allowed: String) = tell("page", json("type" to "rules", "data" to json(
+        "viewerId" to "kid", "viewerName" to "kid", "kidsAge" to age, "hidden" to emptyList<String>(), "allowed" to allowed.toList(),
+    )).toString())
+
+    @Test
+    fun whatWasAllowedAndNoLongerIsGoes() = test {
+        search(metas(film("tt0000001", "Lighthouse"), film("tt0000003", "Lighthouse Three")))
+        val f = front()
+        f.kid(8, "movie:tt0000003"); f.addons("kid"); f.ready()
+        val found = f.all("search", json("words" to "lighthouse")).last() as JSONObject
+        assertEquals(listOf("tt0000003"), found.optJSONArray("titles").objects().map { it.optString("id") })
+        // (the same age limit, and nobody knows this one's age)
+        f.kid(8)
+        val page = f.answer("searchPage", json("found" to found)) as JSONObject
+        assertNull(page.optJSONObject("top"))
+        assertEquals(0, page.optJSONArray("titles").objects().size)
+        assertTrue(f.all("search", json("words" to "lighthouse t")).all { (it as JSONObject).optJSONArray("titles").objects().isEmpty() })
+    }
+
+    @Test
+    fun aHiddenShowDoesntComeBackInItsSeasonsPlace() = test {
+        sites["https://addon.example/catalog/movie/top/search="] = { metas(json("id" to "tt0000007", "type" to "series", "name" to "Lighthouse Seven")) }
+        val f = front()
+        f.watching()
+        f.net.diskCache?.put("seriesMerge:v1:split:tt0000007", json("split" to "tt0000007", "parent" to "tt0000001", "season" to 7, "video" to "tt0000001:7:1"), 60_000)
+        suspend fun ids(words: String) = f.all("search", json("words" to words)).map { o -> (o as JSONObject).optJSONArray("titles").objects().map { it.optString("id") } }
+        assertEquals(listOf("tt0000001"), ids("lighthouse").last())
+        f.rules("ann", 0, "series:tt0000001")
+        assertTrue(ids("lighthouse s").none { "tt0000001" in it })
+    }
+
+    @Test
+    fun moreLikeThisFollowsALimitSetMeanwhile() = test {
+        page["phone.veraKnownAges"] = { JSONArray("""[["movie:tt0000002",12],["movie:tt0000003",6]]""") }
+        val f = front("""{"veraOpenRouterKey":"k"}""")
+        page["phone.veraMore"] = {
+            f.kid(8)
+            json(
+                "like" to listOf(film("tt0000003", "Three")),
+                "collection" to json("name" to "Set", "items" to listOf(film("tt0000001", "One", "current" to true), film("tt0000002", "Two"))),
+            )
+        }
+        f.kid(13); f.addons("kid"); f.ready()
+        until { f.net.ageLookup.known("movie", "tt0000002") != com.notdxbi.dxbi.tv.phone.net.AgeState.Unknown }
+        val more = f.answer("more", json("type" to "movie", "id" to "tt0000001")) as JSONObject
+        assertEquals(listOf("tt0000003"), more.optJSONArray("like").objects().map { it.optString("id") })
+        assertNull(more.optJSONObject("collection"))
+    }
+
     @Test
     fun nothingFoundAndNobodyAnswering() = test {
         search(metas())

@@ -47,9 +47,9 @@ object VeraHttp {
         val staleSeconds = if (isPrivateAddonUrl(origin)) 0 else policy.staleOnErrorSeconds
         val staleOk = (!forceNetwork || staleOnForcedError) && staleSeconds > 0
         val walk = Walk(origin, headers, maxRedirects, REDIRECTS)
-        fun older() = if (staleOk) kept?.stale(listOf(walk.at, origin).filter { mayKeep(it, emptyMap()) }, staleSeconds, maxBytes) else null
         // (what an address with settings or a key in it leads to is as private as itself)
         var open = true
+        fun older() = if (staleOk && open) kept?.stale(listOf(walk.at, origin).filter { mayKeep(it, emptyMap()) }, staleSeconds, maxBytes) else null
         while (true) {
             val at = walk.at
             open = open && mayKeep(at, headers)

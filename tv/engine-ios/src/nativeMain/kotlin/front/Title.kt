@@ -38,7 +38,11 @@ import org.json.JSONObject
 
 internal fun Front.titleAsks(): Map<String, suspend (JSONObject) -> Any?> = mapOf(
     "about" to { o -> net.about.about(o.optString("type"), o.optString("id"))?.let(VeraAbout::from)?.let { aboutJson(it, o.optString("type")) } },
-    "more" to { o -> moreAnswer.more(viewer(), o.optString("type"), o.optString("id"))?.let { moreJson(VeraMore.from(it)) } },
+    "more" to { o ->
+        val who = viewer()
+        val limits = limits()
+        moreAnswer.more(who, o.optString("type"), o.optString("id"))?.let { moreJson(stillShown(VeraMore.from(it), limits)) }
+    },
     "trailers" to { o -> net.moreLike.videosRaw(o.optString("type"), o.optString("id"))?.map { json("key" to it.key, "name" to it.name, "type" to it.type) } },
     "filled" to { o -> filled(o.optString("id"), o.optJSONArray("videos").objects().map(Video::from)) },
     "split" to { o -> split(o.optString("id"), o.optBoolean("wait", true)) },
@@ -132,6 +136,12 @@ internal fun titleJson(t: Title): JSONObject = json(
     "shape" to if (t.wide) "landscape" else null, "year" to t.year, "runtime" to t.runtime, "imdb" to t.imdb,
     "genres" to t.genres.takeIf { it.isNotEmpty() }, "description" to t.description,
     "inLibrary" to t.inLibrary.takeIf { it }, "watched" to t.watched.takeIf { it }, "trailer" to t.trailer,
+)
+
+/** (it takes seconds to make, and what the viewer may see can change meanwhile) */
+private fun Front.stillShown(m: VeraMore, limits: String) = m.copy(
+    like = m.like.filter { stillShown(it, limits) },
+    collection = m.collection?.let { c -> c.copy(items = c.items.filter { it.current || stillShown(it.title, limits) }) }?.takeIf { c -> c.items.any { !it.current } },
 )
 
 private fun moreJson(m: VeraMore): JSONObject {

@@ -160,6 +160,15 @@ class HttpRulesTest {
         assertEquals(5, asked.size)
         get("https://addon.example/k/catalog/movie/mine.json", keep = 3600)
         assertEquals(7, asked.size)
+        // (not when it fails either, and not with the private one in the middle)
+        leads("https://site.example/start", "https://addon.example/k/catalog/movie/mine.json")
+        val old = VeraHttp.VeraCachePolicy(0, 3600)
+        VeraHttp.evictApiCache()
+        sites[made] = WireAnswer(200, "{}")
+        VeraHttp.getCached(made, VeraHttp.VeraCachePolicy(1, 3600), clientOverride = web)
+        sites[made] = WireAnswer(503, "")
+        assertEquals(true, VeraHttp.getCached(made, old, clientOverride = web, forceNetwork = true, staleOnForcedError = true)?.stale)
+        assertEquals(503, VeraHttp.getCached("https://site.example/start", old, clientOverride = web, forceNetwork = true, staleOnForcedError = true)?.code)
         assertTrue(folder.listFiles().orEmpty().filter { it.isFile }.none { f -> f.readText().let { "settings-with-a-key" in it || "example" in it } })
     }
 
