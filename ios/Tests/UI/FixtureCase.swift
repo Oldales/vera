@@ -83,6 +83,12 @@ class FixtureCase: XCTestCase {
     /** Along the bottom on an iPhone, along the top on an iPad */
     func tab(_ name: String) {
         let bar = app.tabBars.buttons[name].firstMatch
+        // (scrolled down, an iPhone's bar is one round button, the tab that's open: a tap brings the others back)
+        let small = app.tabBars.buttons.matching(NSPredicate(format: "value == %@", "Collapsed")).firstMatch
+        if !bar.exists, small.exists {
+            small.tap()
+            _ = bar.waitForExistence(timeout: 5)
+        }
         (bar.exists ? bar : app.buttons[name].firstMatch).tap()
     }
 

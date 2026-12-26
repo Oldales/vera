@@ -308,7 +308,10 @@ struct RootView: View {
     private var tabs: some View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house.fill", value: AppTab.home) {
-                Stack(opened: Binding(get: { stremio.pendingTitle }, set: { stremio.pendingTitle = $0 })) { HomeView() }
+                Stack(opened: Binding(get: { stremio.pendingTitle }, set: { stremio.pendingTitle = $0 })) {
+                    // (its own screen says so too: the line below only reaches what UIKit draws around it)
+                    HomeView().accessibilityHidden(launch.active)
+                }
                     .lumiPage(host: "tab", page: "home")
                     .background { TabsSilenced(on: launch.active) }
             }
