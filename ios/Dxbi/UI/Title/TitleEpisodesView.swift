@@ -209,15 +209,21 @@ struct TitleEpisodesList: View {
             }
             Spacer(minLength: 0)
             Menu {
-                Picker("Show", selection: $filter) {
-                    // (a kids profile has no downloads)
-                    ForEach(EpisodeFilter.allCases.filter { $0 != .downloaded || !stremio.kidsNow }, id: \.self) { Text($0.rawValue).tag($0) }
+                Section("Show") {
+                    Picker("Show", selection: $filter) {
+                        // (a kids profile has no downloads)
+                        ForEach(EpisodeFilter.allCases.filter { $0 != .downloaded || !stremio.kidsNow }, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
-                .pickerStyle(.inline)
-                Picker("Order", selection: $order) {
-                    ForEach(EpisodeOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                Section("Order") {
+                    Picker("Order", selection: $order) {
+                        ForEach(EpisodeOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
-                .pickerStyle(.inline)
             } label: {
                 Image(systemName: "line.3.horizontal.decrease")
                     .font(.system(size: 18, weight: .semibold))

@@ -112,7 +112,7 @@ struct TitleActionRow: View {
             }
         }
         if downloads { downloadSlot }
-        slot("Streams", enabled: ready) { button("Streams", icon: "line.3.horizontal", enabled: ready, action: onStreams) }
+        slot("Streams", enabled: ready) { button("Streams", icon: "text.alignleft", enabled: ready, action: onStreams) }
         slot("More", enabled: true) { button("More", icon: "ellipsis", action: onMore) }
     }
 
@@ -150,7 +150,7 @@ struct TitleActionRow: View {
                 .accessibilityLabel(download.state == .downloading ? "Downloading, \(label)" : "Download: \(label)")
             }
         } else {
-            slot("Download", enabled: canDownload) { button("Download", icon: "arrow.down", enabled: canDownload, action: onDownload) }
+            slot("Download", enabled: canDownload) { button("Download", icon: "arrow.down.to.line", enabled: canDownload, action: onDownload) }
         }
     }
 

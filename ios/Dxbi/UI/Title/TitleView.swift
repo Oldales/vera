@@ -159,13 +159,13 @@ struct TitleView: View {
             if let block {
                 notFor(block, height: g.size.height)
             } else {
-                page(width: g.size.width, height: g.size.height + g.safeAreaInsets.top + g.safeAreaInsets.bottom)
+                page(width: g.size.width, height: g.size.height + g.safeAreaInsets.top + g.safeAreaInsets.bottom, bar: g.safeAreaInsets.top)
             }
         }
         .background { ambient.ignoresSafeArea() }
         .navigationTitle(pastTop && !blocked ? title.name : "")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(pastTop && !blocked ? .visible : .hidden, for: .navigationBar)
+        .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if !blocked, let link = shareLink {
@@ -445,7 +445,7 @@ struct TitleView: View {
 
     // MARK: - The page
 
-    private func page(width: CGFloat, height: CGFloat) -> some View {
+    private func page(width: CGFloat, height: CGFloat, bar: CGFloat) -> some View {
         let wide = width >= 600
         let isTall = opensTall && !wide && !failed
         let top: CGFloat = isTall ? min(max(height * 0.54, 390), 490) : wide ? min(max(width * 0.42, 326), height * 0.55) : 326
@@ -476,8 +476,20 @@ struct TitleView: View {
             }
         }
         .scrollIndicators(.hidden)
+        .dxScrollEdgeEffectHidden(true)
         .ignoresSafeArea(edges: .top)
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > top - 160 } action: { _, past in
+        // (once the logo reaches the bar, the page goes under it: Apple's own blur leaves the buttons there readable)
+        .overlay(alignment: .top) {
+            Dx.ground
+                .frame(height: bar)
+                .overlay(alignment: .bottom) { Dx.hairline.frame(height: 1) }
+                .frame(maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea(edges: .top)
+                .opacity(pastTop ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > top - bar - 90 } action: { _, past in
             withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.standard(VeraMotion.ui))) { pastTop = past }
         }
     }
@@ -754,7 +766,7 @@ struct TitleView: View {
                         .foregroundStyle(Dx.muted)
                 }
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: VeraSpace.md) { notForButtons(block, wide: false) }
+                    HStack(spacing: VeraSpace.md) { notForButtons(block, wide: false) }.fixedSize()
                     VStack(spacing: VeraSpace.sm) { notForButtons(block, wide: true) }
                 }
                 .padding(.top, VeraSpace.sm)

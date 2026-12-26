@@ -92,7 +92,9 @@ extension ScreenTests {
         for size in sizes {
             try open("title-split", title: "series/tt99999912", text: size)
             waitFor("North Station")
-            waitFor("Episodes")
+            waitFor("Play S2, E1")
+            // (its season is open already; the list draws what's near the screen)
+            app.swipeUp()
             waitFor("Signal Failure")
             shot("series-split")
         }

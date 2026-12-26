@@ -48,7 +48,7 @@ struct StreamsSheet: View {
     }
 
     var body: some View {
-        VeraSheet(title: heading, meta: subheading, done: false) {
+        VeraSheet(title: heading, meta: subheading, detents: [.fraction(0.86), .large], done: false) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: VeraSpace.sm) {
                     if let badge { releaseNotice(badge) }

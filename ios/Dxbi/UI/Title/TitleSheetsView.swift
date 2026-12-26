@@ -127,7 +127,7 @@ struct TitleInfoSheet: View {
                                 .veraFont(.header)
                                 .foregroundStyle(Dx.text)
                                 .accessibilityAddTraits(.isHeader)
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: VeraSpace.md)], spacing: VeraSpace.lg) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: VeraSpace.md)], spacing: VeraSpace.lg) {
                                 ForEach(cast) { person in
                                     Button {
                                         onPerson(person.name)
