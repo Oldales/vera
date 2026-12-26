@@ -1,0 +1,923 @@
+{
+  "from": "home.json",
+  "states": {
+    "ctx": {
+      "signedIn": true,
+      "user": {
+        "email": "sam@example.com"
+      },
+      "veraShareAccount": "fixture-account",
+      "settings": {
+        "audioLanguage": "eng",
+        "subtitlesLanguage": null,
+        "secondaryAudioLanguage": null,
+        "secondarySubtitlesLanguage": null,
+        "subtitlesSize": 100,
+        "subtitlesBold": false,
+        "subtitlesTextColor": "#FFFFFFFF",
+        "subtitlesBackgroundColor": "#00000000",
+        "subtitlesOutlineColor": "#000000FF"
+      }
+    }
+  },
+  "settings": [
+    {
+      "key": "accent",
+      "type": "select",
+      "label": "Accent colour",
+      "description": "Colour used for the logo, progress bars, seek bar and highlights.",
+      "defaultValue": "amber",
+      "options": [
+        {
+          "label": "Cinema Amber",
+          "value": "amber"
+        },
+        {
+          "label": "Warm Vermilion",
+          "value": "red"
+        },
+        {
+          "label": "Cobalt",
+          "value": "blue"
+        },
+        {
+          "label": "Iris",
+          "value": "purple"
+        },
+        {
+          "label": "Sage Emerald",
+          "value": "green"
+        },
+        {
+          "label": "Dusty Rose",
+          "value": "pink"
+        },
+        {
+          "label": "Projector Copper",
+          "value": "copper"
+        },
+        {
+          "label": "Silver Bone",
+          "value": "white"
+        }
+      ],
+      "group": "Look",
+      "value": "amber"
+    },
+    {
+      "key": "posterAccent",
+      "type": "toggle",
+      "label": "Match each title's colours",
+      "description": "On a title's page and in its player, buttons and the seek bar take a colour from its artwork. Off: your accent colour everywhere.",
+      "defaultValue": false,
+      "group": "Look",
+      "value": false
+    },
+    {
+      "key": "builtInTheme",
+      "type": "toggle",
+      "label": "Vera look built in",
+      "description": "Use the Vera theme without installing it separately. Steps aside by itself when you apply another theme in Settings → Vera → Themes.",
+      "defaultValue": true,
+      "group": "Look",
+      "value": true
+    },
+    {
+      "key": "crispPosters",
+      "type": "toggle",
+      "label": "Sharper posters",
+      "description": "Loads bigger posters when your screen can show them.",
+      "defaultValue": true,
+      "group": "Look",
+      "value": true
+    },
+    {
+      "key": "ratings",
+      "type": "toggle",
+      "label": "Ratings on posters",
+      "description": "Small IMDb badge on posters, from your addons' data (Cinemeta fills any gaps). Anime from Kitsu or MyAnimeList catalogs gets its Kitsu or AniList score.",
+      "defaultValue": true,
+      "group": "Look",
+      "value": true
+    },
+    {
+      "key": "animeTitles",
+      "type": "toggle",
+      "label": "Titles on anime artwork",
+      "description": "Anime catalogs' cover art usually has no title on it: Vera writes the name at the bottom of each card in Home and Search rows.",
+      "defaultValue": true,
+      "group": "Look",
+      "value": true
+    },
+    {
+      "key": "wideContinue",
+      "type": "toggle",
+      "label": "Wide Continue Watching",
+      "description": "Show Continue Watching as landscape cards with title art.",
+      "defaultValue": true,
+      "group": "Look",
+      "value": true
+    },
+    {
+      "key": "myList",
+      "type": "select",
+      "label": "My List on Home",
+      "description": "Your library as a row under Continue Watching.",
+      "defaultValue": "all",
+      "options": [
+        {
+          "label": "One row",
+          "value": "all"
+        },
+        {
+          "label": "Films and shows in separate rows",
+          "value": "split"
+        },
+        {
+          "label": "Off",
+          "value": "off"
+        }
+      ],
+      "group": "Home",
+      "value": "all"
+    },
+    {
+      "key": "forYou",
+      "type": "toggle",
+      "label": "Because you watched",
+      "description": "A Home row based on what you watched last, skipped for kids viewers. Popular titles in the same genres, or real recommendations if you add a TMDB key.",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "veraOpenRouterKey",
+      "type": "input",
+      "label": "OpenRouter key",
+      "description": "Optional (requires a TMDB key). Uses OpenRouter decision models (Jev, Perplexity Decider) or chat models to curate the Home billboard, rerank For you, New for you, and More Like This, and check Home billboard posters for printed text. It's only sent to OpenRouter. With encrypted key sync on, your other devices get it too.",
+      "defaultValue": "",
+      "group": "Home",
+      "value": ""
+    },
+    {
+      "key": "veraAiModel",
+      "type": "input",
+      "label": "AI recommendation model",
+      "description": "OpenRouter model id: decision models like typesafe/jev-1.14 (default), perplexity/pplx-decider-v1.3:free, or perplexity/pplx-decider-v1.2, or any chat model (e.g. google/gemini-2.5-flash-lite). Leave blank for the default.",
+      "defaultValue": "typesafe/jev-1.14",
+      "group": "Home",
+      "value": "typesafe/jev-1.14"
+    },
+    {
+      "key": "veraAiRerank",
+      "type": "toggle",
+      "label": "AI reranking",
+      "description": "When an OpenRouter key is set, lets AI rerank For you, New for you, Moods, and More Like This. Off: uses Vera's deterministic and catalog/story ranking instead (keeps Billboard curation, poster checks, and Mood builder).",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "veraAiBillboard",
+      "type": "toggle",
+      "label": "Personalize billboard",
+      "description": "When OpenRouter and TMDB keys are set, curates the Home billboard for your taste, leaning toward standout recent stream-ready releases (skipped for kids profiles; Top rated keeps acclaimed classics).",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "veraAiPosterCheck",
+      "type": "toggle",
+      "label": "Check billboard posters for text",
+      "description": "When an OpenRouter key is set, checks TMDB's textless Home billboard posters with AI and skips ones that still have titles or logos printed on them (phone).",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "veraVectorMoods",
+      "type": "toggle",
+      "label": "Search Moods by description",
+      "description": "Lets your own Moods also find titles whose story or feel matches what you wrote. Nothing is sent until a profile turns on Search by description in the Mood editor or Moods view. Then its Moods' descriptions go to Vera's server and Cloudflare. Never for kids profiles.",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "veraVectorMoreLike",
+      "type": "toggle",
+      "label": "Similar stories in More Like This",
+      "description": "Adds titles with a similar story and feel to More Like This, from lists Vera's catalog makes ahead of time. Sends nothing it didn't send before.",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "veraVectorForYou",
+      "type": "toggle",
+      "label": "Match my taste",
+      "description": "Sends up to 24 of your top watched, saved, or liked catalog IDs and up to 16 dropped or disliked IDs to Vera's catalog server to match your taste clusters (zero AI calls, never logged or cached, never for kids profiles).",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "videoRowsOnly",
+      "type": "toggle",
+      "label": "Only movie, series & anime rows on Home",
+      "description": "Hides rows from addons that list other things, like a debrid account's downloads or YouTube channels. They stay in Discover.",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "billboard",
+      "type": "toggle",
+      "label": "Billboard on Home",
+      "description": "Large rotating feature banner at the top of Home.",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "billboardSource",
+      "type": "select",
+      "label": "Billboard content",
+      "defaultValue": "mixed",
+      "options": [
+        {
+          "label": "Popular movies & series",
+          "value": "mixed"
+        },
+        {
+          "label": "Popular movies",
+          "value": "movie"
+        },
+        {
+          "label": "Popular series",
+          "value": "series"
+        },
+        {
+          "label": "Top rated (IMDb)",
+          "value": "rated"
+        }
+      ],
+      "group": "Home",
+      "description": "",
+      "value": "mixed"
+    },
+    {
+      "key": "billboardInterval",
+      "type": "select",
+      "label": "Billboard rotation",
+      "defaultValue": "9",
+      "options": [
+        {
+          "label": "Every 6 seconds",
+          "value": "6"
+        },
+        {
+          "label": "Every 9 seconds",
+          "value": "9"
+        },
+        {
+          "label": "Every 14 seconds",
+          "value": "14"
+        },
+        {
+          "label": "Don't rotate",
+          "value": "0"
+        }
+      ],
+      "group": "Home",
+      "description": "",
+      "value": "9"
+    },
+    {
+      "key": "newEpisodes",
+      "type": "toggle",
+      "label": "New episode badges",
+      "description": "Marks shows in your library that have an episode you haven't seen since it came out.",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "airingRow",
+      "type": "toggle",
+      "label": "Airing this week",
+      "description": "A row on Home with upcoming episodes of shows in your library, with countdowns.",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "whoIsWatching",
+      "type": "toggle",
+      "label": "Who's watching?",
+      "description": "With more than one viewer, choose who's watching at start. Each viewer has their own library, stats, volume and party name.",
+      "defaultValue": true,
+      "group": "Home",
+      "value": true
+    },
+    {
+      "key": "previews",
+      "type": "toggle",
+      "label": "Hover previews",
+      "description": "Show a details card when you rest the mouse on a title.",
+      "defaultValue": true,
+      "group": "Hover cards & trailers",
+      "value": true
+    },
+    {
+      "key": "trailers",
+      "type": "toggle",
+      "label": "Trailers in hover cards",
+      "description": "Rest on a title and its trailer starts playing in the card, muted (tap the speaker for sound).",
+      "defaultValue": true,
+      "group": "Hover cards & trailers",
+      "value": true
+    },
+    {
+      "key": "trailerDelay",
+      "type": "select",
+      "label": "Trailer delay",
+      "description": "How long a hover card waits before its trailer shows. YouTube takes about 4 seconds to start one, so that's the quickest.",
+      "defaultValue": "0",
+      "options": [
+        {
+          "label": "As soon as it's ready",
+          "value": "0"
+        },
+        {
+          "label": "5 seconds",
+          "value": "5"
+        },
+        {
+          "label": "8 seconds",
+          "value": "8"
+        },
+        {
+          "label": "12 seconds",
+          "value": "12"
+        }
+      ],
+      "group": "Hover cards & trailers",
+      "value": "0"
+    },
+    {
+      "key": "watchedTitles",
+      "type": "select",
+      "label": "Watched titles in Discover, Search & Home",
+      "description": "Uses your watched marks. Continue Watching and Library are never changed.",
+      "defaultValue": "show",
+      "options": [
+        {
+          "label": "Show",
+          "value": "show"
+        },
+        {
+          "label": "Dim",
+          "value": "dim"
+        },
+        {
+          "label": "Hide",
+          "value": "hide"
+        }
+      ],
+      "group": "Browsing & library",
+      "value": "show"
+    },
+    {
+      "key": "librarySort",
+      "type": "toggle",
+      "label": "Library: sort by year & rating, filter by genre",
+      "description": "Extra sort buttons and a genre filter on the Library page.",
+      "defaultValue": true,
+      "group": "Browsing & library",
+      "value": true
+    },
+    {
+      "key": "streamRows",
+      "type": "toggle",
+      "label": "Clean stream list",
+      "description": "Shows each stream as a simple row: quality, source, size and whether it's ready to play.",
+      "defaultValue": true,
+      "group": "Browsing & library",
+      "value": true
+    },
+    {
+      "key": "streamTools",
+      "type": "toggle",
+      "label": "Stream sorting & filters",
+      "description": "Sort streams by quality, seeds or size and filter by quality, language, source, provider, instant and HDR.",
+      "defaultValue": true,
+      "group": "Browsing & library",
+      "value": true
+    },
+    {
+      "key": "addonTools",
+      "type": "toggle",
+      "label": "Addon order & backup",
+      "description": "Adds a button to the Addons page to reorder your addons (the order streams and catalogs appear in) and to back them up or restore them.",
+      "defaultValue": true,
+      "group": "Browsing & library",
+      "value": true
+    },
+    {
+      "key": "watchStats",
+      "type": "toggle",
+      "label": "Watch stats",
+      "description": "Counts how long you watch (on this phone only). See them in Profile → Your stats.",
+      "defaultValue": true,
+      "group": "Browsing & library",
+      "value": true
+    },
+    {
+      "key": "reviews",
+      "type": "toggle",
+      "label": "Reviews on title pages",
+      "description": "Rotten Tomatoes and Metacritic scores next to the IMDb rating, and a Reviews button with what critics said (from Wikidata and Wikipedia, no account needed).",
+      "defaultValue": true,
+      "group": "Browsing & library",
+      "value": true
+    },
+    {
+      "key": "tmdbKey",
+      "type": "input",
+      "label": "TMDB key",
+      "description": "Powers recommendations (For you, Because you watched), richer Search, Browse and Moods, cast and crew pages, and audience reviews. Free: sign up at themoviedb.org, then Settings → API, and paste the API key or the read access token. It's only sent to TMDB. With encrypted key sync on, your other devices get it too.",
+      "defaultValue": "",
+      "group": "Browsing & library",
+      "value": ""
+    },
+    {
+      "key": "mdblistKey",
+      "type": "input",
+      "label": "MDBList key",
+      "description": "Adds fresher scores, including Rotten Tomatoes audience, Letterboxd and Trakt. Free (1,000 titles a day): sign in at mdblist.com, then Preferences → API key. It's only sent to MDBList. With encrypted key sync on, your other devices get it too.",
+      "defaultValue": "",
+      "group": "Browsing & library",
+      "value": ""
+    },
+    {
+      "key": "tvdbKey",
+      "type": "input",
+      "label": "TVDB key",
+      "description": "Second source after TMDB for textless posters, clearLogos, season posters, cast photos, networks and episode names (TheTVDB v4 API key). It's only sent to TVDB. With encrypted key sync on, your other devices get it too.",
+      "defaultValue": "",
+      "group": "Browsing & library",
+      "value": ""
+    },
+    {
+      "key": "profileSync",
+      "type": "toggle",
+      "label": "Keep viewers and settings the same on every device",
+      "description": "Your viewers, each one's library, hidden titles and Home, and your non-secret settings follow your Stremio account through your configured sync server (API keys stay local until encrypted API-key sync is set up). Your login key is only used to verify your account and is never saved. The parental PIN stays on each device.",
+      "defaultValue": true,
+      "group": "Browsing & library",
+      "value": true
+    },
+    {
+      "key": "veraProblemLog",
+      "type": "toggle",
+      "label": "Send problem logs to Vera",
+      "description": "Automatically send failed streams, crashes and errors to your sync server when remote logging is enabled on that server. Off by default.",
+      "defaultValue": false,
+      "group": "Browsing & library",
+      "value": false
+    },
+    {
+      "key": "quickPlay",
+      "type": "toggle",
+      "label": "Just press Play",
+      "description": "Play and episode clicks start the best stream straight away, and Vera remembers what you choose. Skips streams that would start a new debrid download.",
+      "defaultValue": true,
+      "group": "Player",
+      "value": true
+    },
+    {
+      "key": "quickPlayMemory",
+      "type": "select",
+      "label": "Remember my stream choice",
+      "defaultValue": "series",
+      "options": [
+        {
+          "label": "For each series",
+          "value": "series"
+        },
+        {
+          "label": "Everywhere",
+          "value": "global"
+        }
+      ],
+      "group": "Player",
+      "description": "",
+      "value": "series"
+    },
+    {
+      "key": "quickPlayQuality",
+      "type": "select",
+      "label": "Maximum quality",
+      "defaultValue": "best",
+      "options": [
+        {
+          "label": "Best available",
+          "value": "best"
+        },
+        {
+          "label": "4K",
+          "value": "2160"
+        },
+        {
+          "label": "1080p",
+          "value": "1080"
+        },
+        {
+          "label": "720p",
+          "value": "720"
+        }
+      ],
+      "group": "Player",
+      "description": "",
+      "value": "best"
+    },
+    {
+      "key": "veraTargetRes",
+      "type": "select",
+      "label": "Preferred quality",
+      "description": "The resolution Best match and Just press Play look for first on this device, then the closest above it, then below it. A preference, not a limit: the stream you picked last time for a title, your Prefer rules, Maximum quality, Biggest stream to pick and your languages come first. Best available picks the highest.",
+      "defaultValue": "best",
+      "options": [
+        {
+          "label": "Best available",
+          "value": "best"
+        },
+        {
+          "label": "4K",
+          "value": "2160"
+        },
+        {
+          "label": "1080p",
+          "value": "1080"
+        },
+        {
+          "label": "720p",
+          "value": "720"
+        }
+      ],
+      "group": "Player",
+      "value": "best"
+    },
+    {
+      "key": "quickPlayFallback",
+      "type": "select",
+      "label": "If my usual stream is missing",
+      "defaultValue": "best",
+      "options": [
+        {
+          "label": "Play the next best",
+          "value": "best"
+        },
+        {
+          "label": "Show me the list",
+          "value": "ask"
+        }
+      ],
+      "group": "Player",
+      "description": "",
+      "value": "best"
+    },
+    {
+      "key": "veraStreamHide",
+      "type": "input",
+      "label": "Hide streams with",
+      "description": "Words, separated by commas, that keep a stream out of the list and from being picked: CAM, HEVC, 3D, an addon or a release group. Any case; a word of three letters or fewer counts only on its own (TS isn't in DTS), a longer one anywhere (remux is in BDRemux).",
+      "defaultValue": "",
+      "group": "Player",
+      "value": ""
+    },
+    {
+      "key": "veraStreamPrefer",
+      "type": "input",
+      "label": "Prefer streams with",
+      "description": "Words, separated by commas, that put a stream first: Remux, Atmos, a release group or a service. Play picks one of them when it's as ready to play as the rest.",
+      "defaultValue": "",
+      "group": "Player",
+      "value": ""
+    },
+    {
+      "key": "veraAiStreamCheck",
+      "type": "toggle",
+      "label": "Check stream titles with AI",
+      "description": "Optional (requires an OpenRouter key). Checks unconfirmed episode titles in the background and hides clear mismatches without slowing Play, leaving untitled and Title + Year + SxxEyy files alone.",
+      "defaultValue": false,
+      "group": "Player",
+      "value": false
+    },
+    {
+      "key": "veraOriginalAudio",
+      "type": "toggle",
+      "label": "Japanese and Korean titles in their own language",
+      "description": "Anime, and films and shows from Japan or South Korea, play in Japanese or Korean when the file has it, then in your audio language (phone and TV).",
+      "defaultValue": true,
+      "group": "Player",
+      "value": true
+    },
+    {
+      "key": "veraMaxRate",
+      "type": "select",
+      "label": "Biggest stream to pick",
+      "description": "Best match, Just press Play and downloads stay at or under this, so watching doesn't slow the internet for others. 4K from the big streaming services uses about 15 to 25 Mbit/s. A bigger stream, or one that doesn't state its bitrate, is picked only when nothing under the limit is ready.",
+      "defaultValue": "25",
+      "options": [
+        {
+          "label": "No limit",
+          "value": "0"
+        },
+        {
+          "label": "8 Mbit/s (HD streaming)",
+          "value": "8"
+        },
+        {
+          "label": "15 Mbit/s (typical 4K streaming)",
+          "value": "15"
+        },
+        {
+          "label": "25 Mbit/s (high-quality 4K streaming)",
+          "value": "25"
+        },
+        {
+          "label": "40 Mbit/s",
+          "value": "40"
+        },
+        {
+          "label": "80 Mbit/s (full 4K Blu-ray)",
+          "value": "80"
+        }
+      ],
+      "group": "Player",
+      "value": "25"
+    },
+    {
+      "key": "veraHdrScreen",
+      "type": "select",
+      "label": "My screen shows HDR",
+      "description": "No puts normal-colour (SDR) versions ahead of HDR ones of the same quality, since HDR has to be converted for a screen without it. Auto asks Windows whether HDR is on.",
+      "defaultValue": "auto",
+      "options": [
+        {
+          "label": "Auto",
+          "value": "auto"
+        },
+        {
+          "label": "Yes",
+          "value": "yes"
+        },
+        {
+          "label": "No",
+          "value": "no"
+        }
+      ],
+      "group": "Player",
+      "value": "auto"
+    },
+    {
+      "key": "playerClock",
+      "type": "toggle",
+      "label": "Show the time in the player",
+      "description": "The time now and when this ends, at the top right, while the controls are showing.",
+      "defaultValue": true,
+      "group": "Player",
+      "value": true
+    },
+    {
+      "key": "veraSubtitlesStart",
+      "type": "select",
+      "label": "Subtitles when a video starts",
+      "description": "Foreign audio is any language other than your subtitle language.",
+      "defaultValue": "foreign",
+      "options": [
+        {
+          "label": "Off",
+          "value": "off"
+        },
+        {
+          "label": "Only for foreign audio",
+          "value": "foreign"
+        },
+        {
+          "label": "Always",
+          "value": "always"
+        }
+      ],
+      "group": "Subtitles",
+      "value": "foreign"
+    },
+    {
+      "key": "skipButtons",
+      "type": "toggle",
+      "label": "Skip intro, recap & credits",
+      "description": "Skip Intro / Next Episode buttons. Times come from TheIntroDB (movies & series) and AniSkip (anime), both community databases.",
+      "defaultValue": true,
+      "group": "Episodes & skipping",
+      "value": true
+    },
+    {
+      "key": "autoSkip",
+      "type": "select",
+      "label": "Skip automatically",
+      "defaultValue": "off",
+      "options": [
+        {
+          "label": "Never (show the button)",
+          "value": "off"
+        },
+        {
+          "label": "Intros and recaps",
+          "value": "intro"
+        },
+        {
+          "label": "Intros, recaps and credits",
+          "value": "all"
+        }
+      ],
+      "group": "Episodes & skipping",
+      "description": "",
+      "value": "off"
+    },
+    {
+      "key": "veraSkipCredits",
+      "type": "toggle",
+      "label": "Skip credits button",
+      "description": "A Skip credits button when an episode's end credits start. Off: the credits play on and the Up next card still shows.",
+      "defaultValue": false,
+      "group": "Episodes & skipping",
+      "value": false
+    },
+    {
+      "key": "upNext",
+      "type": "select",
+      "label": "Up next countdown",
+      "description": "When the credits roll, a card counts down and plays the next episode.",
+      "defaultValue": "10",
+      "options": [
+        {
+          "label": "5 seconds",
+          "value": "5"
+        },
+        {
+          "label": "10 seconds",
+          "value": "10"
+        },
+        {
+          "label": "15 seconds",
+          "value": "15"
+        },
+        {
+          "label": "20 seconds",
+          "value": "20"
+        },
+        {
+          "label": "Off (the standard popup)",
+          "value": "off"
+        }
+      ],
+      "group": "Episodes & skipping",
+      "value": "10"
+    },
+    {
+      "key": "fillerGuide",
+      "type": "toggle",
+      "label": "Anime filler guide",
+      "description": "Marks filler and mixed episodes in long anime (from animefillerlist.com) and dims filler in the episode list.",
+      "defaultValue": true,
+      "group": "Episodes & skipping",
+      "value": true
+    },
+    {
+      "key": "watchParty",
+      "type": "toggle",
+      "label": "Watch party",
+      "description": "Watch in sync with friends: start a party from the people button, send the code, and everyone opens the same title from their own addons and debrid account. Shared play, pause and seeking, waits for anyone buffering, chat and reactions. End-to-end encrypted, no account needed.",
+      "defaultValue": true,
+      "group": "Watch party",
+      "value": true
+    },
+    {
+      "key": "partyFollow",
+      "type": "toggle",
+      "label": "Watch party: follow the host",
+      "description": "Open whatever the host plays (including the next episode), picking the same release from your own addons.",
+      "defaultValue": true,
+      "group": "Watch party",
+      "value": true
+    },
+    {
+      "key": "partyActivity",
+      "type": "toggle",
+      "label": "Watch party: chat & activity in the player",
+      "description": "Messages, reactions and who paused or skipped, shown briefly over the video.",
+      "defaultValue": true,
+      "group": "Watch party",
+      "value": true
+    },
+    {
+      "key": "partySounds",
+      "type": "toggle",
+      "label": "Watch party: sounds",
+      "description": "Soft chimes when people join, leave or send a message.",
+      "defaultValue": true,
+      "group": "Watch party",
+      "value": true
+    },
+    {
+      "key": "splash",
+      "type": "toggle",
+      "label": "Intro animation",
+      "description": "Plays once each time the app starts.",
+      "defaultValue": true,
+      "group": "Intro & sounds",
+      "value": true
+    },
+    {
+      "key": "uiSounds",
+      "type": "toggle",
+      "label": "Interface sounds",
+      "description": "Soft sounds for tabs, opening titles, previews, My List, player controls and keyboard navigation.",
+      "defaultValue": false,
+      "group": "Intro & sounds",
+      "value": false
+    },
+    {
+      "key": "soundVolume",
+      "type": "select",
+      "label": "Sound volume",
+      "description": "For the intro and interface sounds.",
+      "defaultValue": "subtle",
+      "options": [
+        {
+          "label": "Subtle",
+          "value": "subtle"
+        },
+        {
+          "label": "Normal",
+          "value": "normal"
+        },
+        {
+          "label": "Loud",
+          "value": "loud"
+        }
+      ],
+      "group": "Intro & sounds",
+      "value": "subtle"
+    }
+  ],
+  "dx": {
+    "phone.viewers": {
+      "list": [
+        {
+          "id": "main",
+          "name": "Sam",
+          "kids": false,
+          "colour": "#3f7a68"
+        },
+        {
+          "id": "two",
+          "name": "Alexandria",
+          "kids": false,
+          "colour": "#7a4a3f"
+        },
+        {
+          "id": "three",
+          "name": "Robin",
+          "kids": true,
+          "colour": "#41679a"
+        }
+      ],
+      "current": "main",
+      "accent": "#E5A93C",
+      "accentKey": ""
+    },
+    "phone.veraLocked": false,
+    "phone.veraMoodsState": {
+      "adultContent": {
+        "available": true,
+        "on": false
+      }
+    },
+    "phone.veraSyncServer": {
+      "stored": "",
+      "builtIn": "built-in",
+      "active": "built-in",
+      "full": ""
+    },
+    "phone.veraSyncVault": {
+      "key": ""
+    },
+    "phone.veraForgetPlayFails": {
+      "skipped": 0
+    }
+  }
+}
