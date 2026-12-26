@@ -32,7 +32,7 @@ struct SearchTypedView: View {
     }
 
     private var isFailed: Bool {
-        found?.state == .failed && !hasShortcuts
+        found?.state == .failed
     }
 
     private var isTrueEmpty: Bool {
@@ -192,7 +192,7 @@ struct SearchTypedView: View {
                                     .fill(selected ? Dx.accent : Color.clear)
                                     .frame(height: VeraSize.progress)
                             }
-                            .frame(minHeight: VeraSize.touch)
+                            .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
                             .contentShape(.rect)
                         }
                         .buttonStyle(VeraPressStyle(scale: 0.96))
@@ -295,7 +295,7 @@ struct SearchTypedView: View {
                             .veraFont(.label)
                             .foregroundStyle(Dx.text)
                             .padding(.horizontal, VeraSpace.sm)
-                            .frame(minHeight: VeraSize.touch)
+                            .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
                             .contentShape(.rect)
                     }
                     .buttonStyle(VeraPressStyle(scale: 0.96))
@@ -355,7 +355,7 @@ struct SearchTypedView: View {
                     }
                 }
 
-                let loose = Array((found?.titles ?? []).prefix(3))
+                let loose = lane.fallbackSuggestions
                 if !loose.isEmpty {
                     searchSectionHead("Without these filters")
                     ForEach(loose) { item in
@@ -378,10 +378,7 @@ struct SearchTypedView: View {
                     }
                 }
 
-                let elsewhere = Array((found?.titles ?? []).filter { item in
-                    let tab = item.title.type == "movie" ? "movie" : "series"
-                    return choices.type == "all" || tab != choices.type
-                }.prefix(3))
+                let elsewhere = lane.fallbackSuggestions
                 if !elsewhere.isEmpty {
                     searchSectionHead("In other types")
                     ForEach(elsewhere) { item in

@@ -131,11 +131,15 @@ extension ScreenTests {
                 waitFor("orbit")
             }
 
-            // 4. Person shortcut
+            // 4. Person shortcut: verify row and tap expands query to full name
             typeSearch("ada")
             waitFor("Ada Moreau")
             waitFor("Acting · Browse titles")
             shot("search-typed-person")
+            if size == .normal {
+                app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Ada Moreau")).firstMatch.tap()
+                XCTAssertEqual(searchField().value as? String, "Ada Moreau")
+            }
 
             // 5. Typo help ("Close to") + notice + missed banner
             typeSearch("orbt")
@@ -211,7 +215,7 @@ extension ScreenTests {
         waitFor("Films")
         app.buttons["Films"].firstMatch.tap()
         waitFor("Nothing called “orbit” in films.")
-        waitFor("In other types")
+        waitFor("Show all types")
         shot("search-typed-filtered-type")
 
         tapScrolled(filterButton())
@@ -219,7 +223,7 @@ extension ScreenTests {
         app.buttons["7+"].firstMatch.tap()
         app.buttons["Done"].firstMatch.tap()
         waitFor("Nothing called “orbit” with these filters.")
-        waitFor("Without these filters")
+        waitFor("Clear filters")
         shot("search-typed-filtered-empty")
     }
 }

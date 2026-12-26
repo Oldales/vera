@@ -32,7 +32,7 @@ struct SearchTypedSheet: View {
     var body: some View {
         VeraSheet(
             title: "Filter & Sort",
-            detents: [.fraction(0.52), .fraction(0.72), .large]
+            detents: [.fraction(0.64), .large]
         ) {
             VStack(spacing: 0) {
                 tabBar
@@ -134,7 +134,7 @@ struct SearchTypedSheet: View {
                     }
                 }
                 .tint(Dx.accent)
-                .frame(minHeight: 56)
+                .frame(minHeight: 48)
                 .padding(.vertical, VeraSpace.xs)
 
                 if lane.hasTmdb {
@@ -154,7 +154,7 @@ struct SearchTypedSheet: View {
                                 .foregroundStyle(Dx.muted)
                                 .accessibilityHidden(true)
                         }
-                        .frame(minHeight: 56)
+                        .frame(minHeight: 48)
                         .contentShape(.rect)
                     }
                     .buttonStyle(VeraPressStyle(scale: 0.98))
@@ -267,7 +267,7 @@ struct SearchTypedSheet: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         if !first { Divider().overlay(Dx.hairline) }
-        VStack(alignment: .leading, spacing: VeraSpace.md) {
+        VStack(alignment: .leading, spacing: VeraSpace.sm) {
             HStack {
                 Text(label).veraFont(.meta).foregroundStyle(Dx.muted)
                 Spacer(minLength: VeraSpace.sm)
@@ -275,8 +275,8 @@ struct SearchTypedSheet: View {
             }
             content()
         }
-        .padding(.top, VeraSpace.md)
-        .padding(.bottom, VeraSpace.lg)
+        .padding(.top, VeraSpace.sm)
+        .padding(.bottom, VeraSpace.md)
     }
 }
 
@@ -420,11 +420,12 @@ struct SearchDecadeRangeSlider: View {
     var hi: Int
     var onChange: (Int, Int) -> Void
 
+    @State private var activeEnd: SearchDecades.DragEnd?
     private let steps = SearchDecades.all.count - 1
     private let thumbSize: CGFloat = 24
 
     var body: some View {
-        VStack(spacing: VeraSpace.sm) {
+        VStack(spacing: VeraSpace.xs) {
             GeometryReader { geo in
                 let usable = max(geo.size.width - thumbSize, 1)
                 let x0 = thumbSize / 2 + usable * CGFloat(lo) / CGFloat(steps)
@@ -453,14 +454,6 @@ struct SearchDecadeRangeSlider: View {
 
                     thumb(label: "From, decades", value: SearchDecades.name(SearchDecades.all[lo]))
                         .position(x: x0, y: midY)
-                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("decadeSlider")).onChanged { drag in
-                            let step = stepFor(x: drag.location.x, usable: usable)
-                            let nextLo = min(step, hi)
-                            if nextLo != lo {
-                                VeraHaptics.tick()
-                                onChange(nextLo, hi)
-                            }
-                        })
                         .accessibilityAdjustableAction { direction in
                             switch direction {
                             case .increment: if lo < hi { onChange(lo + 1, hi) }
@@ -471,14 +464,6 @@ struct SearchDecadeRangeSlider: View {
 
                     thumb(label: "Through, decades", value: SearchDecades.name(SearchDecades.all[hi]))
                         .position(x: x1, y: midY)
-                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("decadeSlider")).onChanged { drag in
-                            let step = stepFor(x: drag.location.x, usable: usable)
-                            let nextHi = max(step, lo)
-                            if nextHi != hi {
-                                VeraHaptics.tick()
-                                onChange(lo, nextHi)
-                            }
-                        })
                         .accessibilityAdjustableAction { direction in
                             switch direction {
                             case .increment: if hi < steps { onChange(lo, hi + 1) }
@@ -487,7 +472,33 @@ struct SearchDecadeRangeSlider: View {
                             }
                         }
                 }
+                .contentShape(.rect)
                 .coordinateSpace(name: "decadeSlider")
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .named("decadeSlider"))
+                        .onChanged { drag in
+                            let end: SearchDecades.DragEnd
+                            if let existing = activeEnd {
+                                end = existing
+                            } else {
+                                let startStep = stepFor(x: drag.startLocation.x, usable: usable)
+                                let picked = SearchDecades.pickDragEnd(lo: lo, hi: hi, startStep: startStep, dragDeltaX: drag.translation.width)
+                                // Wait for a directional move if both thumbs coincide in the middle
+                                if lo == hi && lo > 0 && hi < steps && abs(drag.translation.width) < 2 {
+                                    return
+                                }
+                                activeEnd = picked
+                                end = picked
+                            }
+                            let step = stepFor(x: drag.location.x, usable: usable)
+                            let updated = SearchDecades.applyDrag(end: end, lo: lo, hi: hi, step: step)
+                            if updated.lo != lo || updated.hi != hi {
+                                VeraHaptics.tick()
+                                onChange(updated.lo, updated.hi)
+                            }
+                        }
+                        .onEnded { _ in activeEnd = nil }
+                )
             }
             .frame(height: VeraSize.touch)
 

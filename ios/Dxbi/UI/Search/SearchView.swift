@@ -25,12 +25,19 @@ struct SearchView: View {
                         stremio.noteSearchOpen(title)
                     },
                     onOpenPerson: { person in
-                        query = person.name
-                        run()
+                        if query.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(person.name) != .orderedSame {
+                            query = person.name
+                            run()
+                        } else {
+                            stremio.show("Full credits for \(person.name) arrive with Browse grids")
+                        }
                     },
                     onOpenGenre: { genre, type in
-                        stremio.discoverForGenre(type: type, genre: genre.name)
-                        openDiscover = true
+                        if stremio.discoverForGenre(type: type, genre: genre.name) {
+                            openDiscover = true
+                        } else {
+                            stremio.show("No \(type == "movie" ? "film" : "series") catalog available for \(genre.name)")
+                        }
                     },
                     onOpenSheet: { tab in sheetTab = tab },
                     onRetry: { lane.retry(stremio: stremio) },
@@ -53,7 +60,8 @@ struct SearchView: View {
             run()
         }
         .onChange(of: query) { _, q in
-            if q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || (trimmed.count < 2 && trimmed != searched) {
                 searched = ""
                 lane.clearQuery()
             }

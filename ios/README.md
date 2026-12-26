@@ -46,6 +46,12 @@ What Vera tells of itself (a new version, What's new) is a `NoticeSheet`: as tal
 reach. A screen with nothing on it because its sources failed shows `ReachFailure`, Android's *Couldn't reach your addons*.
 Both are in `UI/Notices/`.
 
+Typed search (`UI/Search/SearchTypedView.swift`, `SearchTypedSheet.swift`, `Engine/Stremio+Search.swift`) binds to
+`VeraShared.shared.search`, `searchPage`, and `closeTo` for Top Result, people/genre shortcuts, typo help, live Filter &
+Sort (rating, decades slider, hide watched, tri-state genres, sort order), per-viewer recents with Undo, and offline
+recovery via `ReachFailure` (hiding Downloads on Kids profiles), falling back to legacy addon-row search when
+`VeraShared.shared.isHere` is `false`.
+
 ### The shared engine (`Shared/`)
 
 `VeraShared.shared` is the way to the Android app's own rules and lookups (Kotlin, `tv/`): search ranking, series merge,

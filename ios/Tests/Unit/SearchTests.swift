@@ -79,6 +79,27 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(SearchDecades.range(of: [1915, 1960]).hi, 4)
     }
 
+    func testCoincidentDecadeHandlesCanMoveApartAtEdges() {
+        let last = SearchDecades.all.count - 1
+        // Stuck-at-2020s regression: both thumbs at last step must pick .lo and move left
+        let atRight = SearchDecades.pickDragEnd(lo: last, hi: last, startStep: last, dragDeltaX: -12)
+        XCTAssertEqual(atRight, .lo)
+        let movedLeft = SearchDecades.applyDrag(end: atRight, lo: last, hi: last, step: last - 2)
+        XCTAssertEqual(movedLeft.lo, last - 2)
+        XCTAssertEqual(movedLeft.hi, last)
+
+        // Both thumbs at Older (0, 0) must pick .hi and move right
+        let atLeft = SearchDecades.pickDragEnd(lo: 0, hi: 0, startStep: 0, dragDeltaX: 12)
+        XCTAssertEqual(atLeft, .hi)
+        let movedRight = SearchDecades.applyDrag(end: atLeft, lo: 0, hi: 0, step: 3)
+        XCTAssertEqual(movedRight.lo, 0)
+        XCTAssertEqual(movedRight.hi, 3)
+
+        // Coincident in the middle follows drag direction
+        XCTAssertEqual(SearchDecades.pickDragEnd(lo: 5, hi: 5, startStep: 5, dragDeltaX: -6), .lo)
+        XCTAssertEqual(SearchDecades.pickDragEnd(lo: 5, hi: 5, startStep: 5, dragDeltaX: 6), .hi)
+    }
+
     func testSearchChoicesRules() {
         var choices = SearchChoices()
         XCTAssertEqual(SearchChoices.orders(tmdb: true), [.best, .rated, .newest, .oldest, .az])
@@ -207,6 +228,117 @@ final class SearchTests: XCTestCase {
         let searchCalls = engine.asked.filter { $0.name == "search" }
         XCTAssertEqual(searchCalls.count, 2)
         XCTAssertEqual(searchCalls.last?.args.bool("again"), true)
+    }
+
+    /** If connectivity returns while a search is still loading and fails afterward, auto-retry still fires once */
+    func testReconnectWhileLoadingTriggersAutoRetryWhenFailureArrives() async {
+        final class SequencedEngine: SharedEngine, @unchecked Sendable {
+            let isHere = true
+            private let lock = NSLock()
+            private var callCount = 0
+            private var finishLoading: (() -> Void)?
+            var askedAgain: [Bool] = []
+
+            func ask(_ name: String, _ args: String) async -> String? {
+                if name == "searchPage" {
+                    return #"{"top":null,"titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit"}],"hiddenWatched":0,"genres":[]}"#
+                }
+                return nil
+            }
+
+            func listen(_ name: String, _ args: String) -> AsyncStream<String> {
+                let parsed = Json.decode(args) as? JSON ?? [:]
+                let count: Int = lock.withLock {
+                    callCount += 1
+                    askedAgain.append(parsed.bool("again"))
+                    return callCount
+                }
+                if count == 1 {
+                    return AsyncStream { stream in
+                        stream.yield(#"{"words":"orbit","state":"loading","waiting":true,"titles":[]}"#)
+                        self.lock.withLock {
+                            self.finishLoading = {
+                                stream.yield(#"{"words":"orbit","state":"failed","waiting":false,"titles":[]}"#)
+                                stream.finish()
+                            }
+                        }
+                    }
+                }
+                return AsyncStream { stream in
+                    stream.yield(#"{"words":"orbit","state":"results","waiting":false,"titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit"}]}"#)
+                    stream.finish()
+                }
+            }
+
+            func emitFailureNow() {
+                let block = lock.withLock { finishLoading }
+                block?()
+            }
+
+            func tell(_ name: String, _ args: String) {}
+        }
+
+        let engine = SequencedEngine()
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        lane.handleConnectivity(offline: true)
+        lane.runTypedSearch("orbit", stremio: nil)
+
+        await waitUntil { lane.found?.state == .loading }
+        // Connectivity returns BEFORE the failed result arrives
+        lane.handleConnectivity(offline: false)
+        engine.emitFailureNow()
+
+        await waitUntil { lane.found?.state == .results && lane.page != nil }
+        XCTAssertEqual(engine.askedAgain, [false, true])
+    }
+
+    /** Filtered-empty suggestions come strictly from `searchPage` so hidden/kids/18+ titles in `found.titles` never leak */
+    func testFilteredEmptySuggestionsComeFromSearchPage() async {
+        final class SafetySearchEngine: SharedEngine, @unchecked Sendable {
+            let isHere = true
+            private let lock = NSLock()
+            var pageCalls: [JSON] = []
+
+            func ask(_ name: String, _ args: String) async -> String? {
+                guard name == "searchPage" else { return nil }
+                let parsed = Json.decode(args) as? JSON ?? [:]
+                let choices = parsed.object("choices") ?? [:]
+                lock.withLock { pageCalls.append(choices) }
+                // With rating filter active, nothing matches; relaxed call still drops hidden title tt99999999
+                if choices.int("rating") > 0 {
+                    return #"{"top":null,"titles":[],"hiddenWatched":0,"genres":[]}"#
+                }
+                return #"{"top":null,"titles":[{"id":"tt99999902","type":"movie","name":"The Long Orbit","year":"2025"}],"hiddenWatched":0,"genres":[]}"#
+            }
+
+            func listen(_ name: String, _ args: String) -> AsyncStream<String> {
+                AsyncStream { stream in
+                    stream.yield(#"{"words":"orbit","state":"results","waiting":false,"titles":[{"id":"tt99999999","type":"movie","name":"Hidden Adult Title"},{"id":"tt99999902","type":"movie","name":"The Long Orbit","year":"2025"}]}"#)
+                    stream.finish()
+                }
+            }
+
+            func tell(_ name: String, _ args: String) {}
+        }
+
+        let engine = SafetySearchEngine()
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "kids", tag: "kids:1", stremio: nil)
+        var filtered = SearchChoices()
+        filtered.type = "movie"
+        filtered.rating = 8
+        lane.updateChoices(filtered)
+        lane.runTypedSearch("orbit", stremio: nil)
+
+        await waitUntil { lane.page != nil && !lane.fallbackSuggestions.isEmpty }
+        XCTAssertEqual(lane.page?.count, 0)
+        XCTAssertEqual(lane.fallbackSuggestions.map(\.title.id), ["tt99999902"])
+        XCTAssertFalse(lane.fallbackSuggestions.contains(where: { $0.title.id == "tt99999999" }))
+        // Relaxed call kept the active Films tab while clearing the rating filter
+        XCTAssertEqual(engine.pageCalls.count, 2)
+        XCTAssertEqual(engine.pageCalls.last?.string("type"), "movie")
+        XCTAssertEqual(engine.pageCalls.last?.int("rating"), 0)
     }
 
     func testRecentsIsolationAndUndoAcrossViewers() {
