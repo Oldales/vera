@@ -521,7 +521,7 @@ class PlayerTrackControllerTest {
 
         // User explicitly turns subtitles Off while waiting
         c.disableSubtitles()
-        assertEquals("off", prefs.subtitles)
+        assertEquals("off|on:en", prefs.subtitles)
         assertEquals(1, player.disableSubtitlesCount)
         assertEquals(1, player.userSubtitleActionCount)
 
@@ -593,6 +593,32 @@ class PlayerTrackControllerTest {
     // Phone toggleSubtitles & autoSubs
 
     @Test
+    fun turnedOffAndOnTheyComeBackInTheLanguagePickedByHand() {
+        val en = attachedSub(0, "en", "English", isSelected = true)
+        val latin = attachedSub(1, "es", "Latin America")
+        val spain = attachedSub(2, "es", "Spain")
+        val player = FakePlayer(TrackSnapshot(emptyList(), listOf(en, latin, spain), subtitlesOn = true))
+        val prefs = FakePrefs()
+        val c = controller(player, prefs = prefs, subtitleLanguage = "en")
+        c.pickSubtitle(spain)
+        c.toggleSubtitles()
+        c.toggleSubtitles()
+        assertEquals("the very one, not another in its language", "Spain", player.selectedSubtitles.last().label)
+        // Off in the menu does the same, and so does the next episode, which starts without
+        c.disableSubtitles()
+        assertEquals("off|on:es|file", prefs.subtitles)
+        val next = FakePlayer(TrackSnapshot(emptyList(), listOf(en, latin), subtitlesOn = true))
+        val later = controller(next, prefs = prefs, subtitleLanguage = "en")
+        later.onTracksChanged()
+        assertFalse(next.currentSnapshot.subtitlesOn)
+        assertEquals("and the menu's best match (a TV has no button for it)", "es", later.topSubtitles().first().lang)
+        assertEquals(listOf("es", "en"), later.preferredLanguages().take(2))
+        later.toggleSubtitles()
+        assertEquals("es", next.selectedSubtitles.last().lang)
+        assertEquals("on:es|file", prefs.subtitles)
+    }
+
+    @Test
     fun toggleSubtitlesTurnsOffThenBackOnAndHandlesEmptyList() {
         val en = attachedSub(0, "en", "English", isSelected = true)
         val es = attachedSub(1, "es", "Spanish", isSelected = false)
@@ -602,7 +628,7 @@ class PlayerTrackControllerTest {
 
         assertTrue(c.autoSubs)
         assertEquals(PlayerTrackController.ToggleSubtitleResult.TURNED_OFF, c.toggleSubtitles())
-        assertEquals("off", prefs.subtitles)
+        assertEquals("off|on:en|file", prefs.subtitles)
         assertEquals(1, player.disableSubtitlesCount)
 
         assertEquals(PlayerTrackController.ToggleSubtitleResult.TURNED_ON, c.toggleSubtitles())
@@ -1083,6 +1109,10 @@ class PlayerTrackControllerTest {
     fun savedSubtitlesParseOldAndNewValues() {
         assertNull(SavedSubtitles.parse(null))
         assertTrue(SavedSubtitles.parse("off")!!.off)
+        assertEquals(SavedSubtitles(off = true, lang = "fr", source = VeraSubtitles.IN_FILE), SavedSubtitles.parse("off|on:fr|file"))
+        assertEquals("twice off is off once", "off|on:fr|file", SavedSubtitles.off(null, "off|on:fr|file"))
+        assertEquals("off", SavedSubtitles.off(null, "on:|file"))
+        assertEquals("off", SavedSubtitles.off(null, null))
         assertEquals(SavedSubtitles(off = false, lang = "eng"), SavedSubtitles.parse("on:eng"))
         assertEquals(SavedSubtitles(off = false, lang = ""), SavedSubtitles.parse("on:"))
         assertEquals(SavedSubtitles(off = false, lang = "en", source = VeraSubtitles.FROM_ADDON), SavedSubtitles.parse("on:en|addon"))

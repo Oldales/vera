@@ -62,6 +62,13 @@ comes from or is endorsed by dx.bi, without permission. Give your fork its own n
 - dx.bi for Android uses [Haze](https://github.com/chrisbanes/haze) by Chris Banes and
   [Coil](https://github.com/coil-kt/coil) (both Apache 2.0), and casts with Google's Cast SDK (Google's
   terms; it's only started when something is cast).
+- Vera for Android draws the signs in anime subtitles with [libass](https://github.com/libass/libass) (ISC licence), in
+  peerless2012's build and Kotlin wrapper [libass-android](https://github.com/peerless2012/libass-android) (MIT licence).
+  That build holds [FreeType](https://freetype.org) (FreeType licence: portions of this software are copyright © The
+  FreeType Project, all rights reserved), [HarfBuzz](https://github.com/harfbuzz/harfbuzz) (MIT),
+  [FriBidi](https://github.com/fribidi/fribidi) (LGPL-2.1-or-later),
+  [Fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) (MIT-style),
+  [Expat](https://github.com/libexpat/libexpat) (MIT) and [libunibreak](https://github.com/adah1972/libunibreak) (zlib).
 - Cast photos in the phone apps come from [TMDB](https://www.themoviedb.org) (with a TMDB key) or from
   Wikipedia and [Wikimedia Commons](https://commons.wikimedia.org), each under its own licence; they're
   shown, never bundled.

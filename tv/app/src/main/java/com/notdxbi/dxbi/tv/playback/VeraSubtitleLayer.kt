@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
@@ -24,20 +25,22 @@ import kotlin.math.roundToInt
 
 /**
  * Vera: what the player shows of the subtitles. Dialogue goes to Media3's [SubtitleView], in the viewer's size and
- * colours. Signs ([SignLook]) are drawn by a view of our own under it, in the file's size and colours and on the file's
- * spot, and followed along its way when it has one. Dialogue that would land on a sign moves ([VeraSubtitlePlace]), so its size is measured here the way Media3 draws it.
+ * colours. Signs ([SignLook]) are drawn in a view of our own under it, by libass ([stage]); where that can't be, in the
+ * file's size and colours and on the file's spot, and followed along its way when it has one. Dialogue that would land on a sign moves ([VeraSubtitlePlace]), so its size is measured here the way Media3 draws it.
  *
  * One per player; everything on the main thread.
  */
 @OptIn(UnstableApi::class)
-class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: Clock) {
+class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: Clock, private val stage: VeraSignStage? = null) {
     /** Where the subtitles are in the video */
     interface Clock {
         val nowMs: Long
         val running: Boolean
+        /** When something drawn now shows, as [System.nanoTime] counts */
+        val soonNs: Long
     }
 
-    private val signs = SignView(dialogue.context, clock)
+    private val signs = SignView(dialogue.context, clock, stage)
     private val stack = VeraSubtitleStack(::rowsOnScreen)
     private val measure = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private var textSize = SubtitleView.DEFAULT_TEXT_SIZE_FRACTION
@@ -61,6 +64,9 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
     }
 
     init {
+        signs.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (l != oldL || t != oldT || r != oldR || b != oldB) again()
+        }
         dialogue.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             val room = listOf(v.width, v.height, v.paddingTop, v.paddingBottom)
             if (room != roomNow) {
@@ -78,6 +84,7 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
 
     /** The video goes on or stops, or the subtitles' time shifted: signs on their way are somewhere else */
     fun moved() {
+        stage?.again()
         signs.invalidate()
         // (the last frames before a stop show a moment after it)
         signs.postInvalidateDelayed(LAST_FRAMES_MS)
@@ -131,7 +138,10 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
         val inner = room - dialogue.paddingTop - dialogue.paddingBottom
         val out = if (room <= 0 || inner <= 0) talk else {
             // (nothing in the way and nothing moved: not measured at all)
-            val boards = if (talk.isEmpty()) emptyList() else signs.inTheWay()
+            // (zoomed in, the signs' view is as big as the picture and the dialogue's only what one sees of it)
+            val x = (signs.left - dialogue.left).toFloat()
+            val y = (signs.top - dialogue.top).toFloat()
+            val boards = if (talk.isEmpty()) emptyList() else signs.inTheWay().map { way -> RectF(way).apply { offset(x, y) } }
             if (boards.isEmpty() && before.isEmpty()) talk
             else talk.map { place(it, before, after, boards, room, inner) }
         }
@@ -192,7 +202,7 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
         if (dialogue.width <= 0 || textPx() <= 0f) VeraSubtitleStack.rowsInFile(text) else layout(text).lineCount
 
     /** The signs, as their file has them */
-    private class SignView(context: Context, private val clock: Clock) : View(context) {
+    private class SignView(context: Context, private val clock: Clock, private val stage: VeraSignStage?) : View(context) {
         /** [box]: where it starts; [goX], [goY]: how far it goes from there */
         private class Board(val text: StaticLayout, val look: SignLook, val box: RectF, val border: Float, val goX: Float, val goY: Float) {
             /** Everything it passes over (`sweep` in the proof) */
@@ -210,6 +220,12 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
 
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            stage?.onDrawn = { postInvalidateOnAnimation() }
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            val parent = parent as? View ?: return
+            if (changed) stage?.size(width, height, Rect(maxOf(0, -left), maxOf(0, -top), minOf(width, parent.width - left), minOf(height, parent.height - top)))
         }
 
         fun show(signs: List<Pair<Cue, SignLook>>) {
@@ -269,7 +285,8 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
                 Cue.ANCHOR_TYPE_MIDDLE -> text.height / 2f
                 else -> 0f
             }
-            val border = look.border * height
+            // (no thicker than libass draws it: [VeraSubtitleSigns.drawn])
+            val border = (if (look.box) look.border else minOf(look.border, VeraSubtitleSigns.MOST * look.size)) * height
             return Board(
                 text, look, RectF(left - border, top - border, left + text.width + border, top + text.height + border), border,
                 goX = look.move?.let { (it.x - cue.position) * width } ?: 0f,
@@ -278,6 +295,10 @@ class VeraSubtitleLayer(private val dialogue: SubtitleView, private val clock: C
         }
 
         override fun onDraw(canvas: Canvas) {
+            if (stage != null && !stage.broken) {
+                if (stage.draw(canvas, clock.soonNs)) postInvalidateOnAnimation()
+                return
+            }
             val now = clock.nowMs
             for (b in boards()) {
                 val gone = b.look.move?.part(now) ?: 0f
