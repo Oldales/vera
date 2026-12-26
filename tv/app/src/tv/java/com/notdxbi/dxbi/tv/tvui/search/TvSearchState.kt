@@ -36,7 +36,7 @@ import androidx.core.content.ContextCompat
 import com.notdxbi.dxbi.tv.phone.Row
 import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.Title
-import com.notdxbi.dxbi.tv.phone.net.VeraNet
+import com.notdxbi.dxbi.tv.phone.net.veraNet
 import com.notdxbi.dxbi.tv.phone.net.VeraSeriesMergeClient
 import com.notdxbi.dxbi.tv.phone.net.VeraTmdbClient
 import com.notdxbi.dxbi.tv.phone.objects
@@ -487,7 +487,7 @@ internal fun rememberTvSearchData(
         topIntel = null
         if (t.id.startsWith("tt") && (t.description.isNullOrBlank() || t.runtime.isNullOrBlank() || t.imdb.isNullOrBlank())) {
             topIntel = try {
-                VeraNet.get(appContext).catalog.fetchTitleIntel(t.id)
+                veraNet(appContext).catalog.fetchTitleIntel(t.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -507,7 +507,7 @@ internal fun rememberTvSearchData(
             return@LaunchedEffect
         }
         closeTo = try {
-            SearchCloseTo.find(trimmed) { VeraNet.get(appContext).catalog.fetchNear(it, kidsSafe = kids) }
+            SearchCloseTo.find(trimmed) { veraNet(appContext).catalog.fetchNear(it, kidsSafe = kids) }
                 .filter { "${it.type}:${it.id}" !in goneSet }
         } catch (e: CancellationException) {
             throw e
