@@ -1,5 +1,8 @@
+import CoreTransferable
+import ImageIO
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // Shared profile models, pure Android-parity rules (VeraProfileRules.kt / VeraProfileAvatars.kt / ProfileScreen.kt),
 // base64-capable avatar rendering, and reusable PIN entry sheets.
@@ -50,10 +53,9 @@ enum ProfilePolicy {
         !profiles.bool("show") && !profiles.bool("mustChoose") && profiles.bool("instantHomeSafe")
     }
 
-    /** Older startup replies omit `instantHomeSafe` and cannot authorize offline open. */
-    static func mayMarkOfflineOpen(who: JSON, viewerKids: Bool?, viewerCount: Int) -> Bool {
-        guard viewerKids == false, viewerCount == 1 else { return false }
-        return mayMarkOfflineOpen(profiles: who) && !who.bool("pinSet")
+    /** `phone.veraWho` has no `instantHomeSafe`: it can only say that the phone may not open by itself any more */
+    static func endsOfflineOpen(who: JSON, viewers: Int) -> Bool {
+        who.bool("show") || who.bool("mustChoose") || who.bool("pinSet") || viewers > 1
     }
 
     /** Formats a clear lockout wait message when a PIN response reports lockout (`locked: true`) */
@@ -61,6 +63,21 @@ enum ProfilePolicy {
         guard response?.bool("locked") == true else { return nil }
         return PinWait.text(response?.double("retryAfterMs") ?? 0)
     }
+
+    static let pinNoAnswer = "Vera didn't answer. Try again in a moment."
+    static let pinWrong = "That isn't the parental PIN."
+
+    /** What to say about a PIN that opened nothing. Only the page can call it wrong: no answer isn't that, and neither is
+        one for a viewer or PIN that changed while it was checked */
+    static func pinProblem(from response: JSON?) -> String {
+        guard let response else { return pinNoAnswer }
+        if let wait = pinLockoutMessage(from: response) { return wait }
+        if response.bool("changed") || response.bool("needPin") { return "Something changed while it was checked. Type the PIN again." }
+        return response.text("error") ?? pinWrong
+    }
+
+    /** The parental PIN is 4 to 8 digits: a shorter one isn't sent, it would only count as a wrong try */
+    static func canSubmitPin(_ pin: String) -> Bool { (4...8).contains(pin.count) }
 
     static func sanitizedName(_ raw: String) -> String {
         String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
@@ -122,6 +139,34 @@ enum ProfilePolicy {
         return CGRect(x: x, y: y, width: side, height: side)
     }
 
+    /** The long side to read a photo at. It's cut to a square of its short side and drawn at photoPixels, so twice that is
+        plenty; a very long panorama stops at 8192 */
+    static func readPixels(width: Double, height: Double) -> Int {
+        guard width > 0, height > 0 else { return 0 }
+        let short = min(width, height)
+        let long = max(width, height)
+        return Int(min(long * min(1, Double(photoPixels) * 2 / short), 8192).rounded(.up))
+    }
+
+    /** A photo's file, read small and the right way up. The whole picture is never in memory: 48 MP would take 200 MB */
+    static func readPhoto(_ file: URL) -> UIImage? {
+        let uncached = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, uncached) else { return nil }
+        let index = CGImageSourceGetPrimaryImageIndex(source)
+        guard let about = CGImageSourceCopyPropertiesAtIndex(source, index, uncached) as? [CFString: Any],
+              let width = (about[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let height = (about[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue else { return nil }
+        let pixels = readPixels(width: width, height: height)
+        guard pixels > 0 else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixels,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary).map { UIImage(cgImage: $0) }
+    }
+
     /** Encodes a user photo as a 320 px top-weighted square JPEG data URL kept under ~48 KB (`veraPhotoOk`) */
     static func encodeProfilePhoto(_ image: UIImage) -> String? {
         guard let crop = photoCropRect(width: image.size.width, height: image.size.height), crop.width > 0 else {
@@ -143,19 +188,31 @@ enum ProfilePolicy {
             context.cgContext.fill(CGRect(origin: .zero, size: target))
             image.draw(in: drawRect)
         }
-        var quality: CGFloat = 0.86
         var jpeg: Data?
-        while quality >= 0.30 {
-            if let data = square.jpegData(compressionQuality: quality) {
+        for quality in stride(from: 86, through: 30, by: -8) {
+            if let data = square.jpegData(compressionQuality: CGFloat(quality) / 100) {
                 jpeg = data
                 if data.count <= targetPhotoBytes { break }
             }
-            quality -= 0.08
         }
         guard let bytes = jpeg, !bytes.isEmpty else { return nil }
         let encoded = "data:image/jpeg;base64," + bytes.base64EncodedString()
         guard encoded.count <= maxPhotoDataLength else { return nil }
         return encoded
+    }
+}
+
+/** A photo from the library, as the page keeps it. It comes as a file, so it can be read small */
+struct PickedPhoto: Transferable {
+    var data: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { received in
+            guard let photo = ProfilePolicy.readPhoto(received.file), let data = ProfilePolicy.encodeProfilePhoto(photo) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return PickedPhoto(data: data)
+        }
     }
 }
 

@@ -11,6 +11,14 @@
       "accent": "#E5A93C",
       "accentKey": ""
     },
+    "phone.veraProfiles": {
+      "instantHomeSafe": false,
+      "list": [
+        {"id": "main", "name": "Alexandria Bartholomew-Kensington the Third", "colour": "#3f7a68", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "two", "name": "Sam", "colour": "#7a4a3f", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "three", "name": "Robin", "colour": "#41679a", "icon": null, "image": null, "kids": 12, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true}
+      ]
+    },
     "phone.veraChooseViewer": {"ok": true}
   }
 }

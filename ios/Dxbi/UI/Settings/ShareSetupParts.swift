@@ -4,7 +4,19 @@ import SwiftUI
 
 // Pure helpers, race-free option tracker, and shared UI pieces for Share your setup (matching Android's VeraShare.kt).
 
+/** The code "Make a code" shows, and which try made it */
+struct ShareCodeOnScreen: Equatable {
+    var attempt = 0
+    var code: String?
+}
+
 enum ShareParts {
+    /** Whether what the server said about a code may still change the screen: only while that code is on it, still waiting,
+        with no Approve, Deny or Cancel on its way (that answer is the newer one) */
+    static func mayApply(askedFor: ShareCodeOnScreen, now: ShareCodeOnScreen, waiting: Bool, acting: Bool) -> Bool {
+        askedFor == now && now.code != nil && waiting && !acting
+    }
+
     private static let allowedCodeChars = Set("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
 
     /** Person & addon deterministic colour palette (matching Android's VeraShareParts.COLOURS) */

@@ -8,6 +8,7 @@ import SwiftUI
  */
 struct EditProfileView: View {
     @Environment(Stremio.self) private var stremio
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.dismiss) private var dismiss
 
     var id: String
@@ -410,7 +411,10 @@ struct EditProfileView: View {
 
     private func stremioPinRow(d: ProfilesData, p: ProfileItem) -> some View {
         let canEditPin = ProfilePolicy.canEditStremioPin(limited: limited, mustChoose: d.mustChoose)
-        return HStack(spacing: VeraSpace.md) {
+        let line = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: VeraSpace.sm))
+            : AnyLayout(HStackLayout(spacing: VeraSpace.md))
+        return line {
             VStack(alignment: .leading, spacing: VeraSpace.hair) {
                 Text("PIN")
                     .veraFont(.control)
@@ -538,7 +542,7 @@ struct EditProfileView: View {
             verifiedPin = entered
             onPin?(entered)
         } else {
-            pinCheckError = ProfilePolicy.pinLockoutMessage(from: r) ?? "That isn't the parental PIN."
+            pinCheckError = ProfilePolicy.pinProblem(from: r)
         }
     }
 
@@ -682,7 +686,7 @@ struct EditProfileView: View {
         if r.bool("needPin") {
             deletePinWhy = r.text("why") ?? "Deleting a profile needs the parental PIN."
         } else if r.bool("wrongPin") {
-            problem = ProfilePolicy.pinLockoutMessage(from: r) ?? "That isn't the parental PIN."
+            problem = ProfilePolicy.pinProblem(from: r)
         } else {
             problem = r.text("error") ?? "Couldn't delete."
         }

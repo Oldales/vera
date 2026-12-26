@@ -19,7 +19,7 @@ struct VeraSyncVaultView: View {
     @State private var confirmStartOver = false
     @State private var viewToken = 0
     @State private var loadedSession: ProfileWriteSession?
-    @FocusState private var typing: Bool
+    @State private var loadFailed = false
 
     private var needsGate: Bool {
         stremio.viewer == nil || (stremio.viewer?.kids == true && !stremio.profilesLane.kidsUnlocked)
@@ -49,7 +49,7 @@ struct VeraSyncVaultView: View {
         }
         .onChange(of: stremio.profileWriteSession) { _, _ in clearSensitiveState() }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { maskKey() }
+            if phase != .active { reveal = false }
         }
         .onDisappear { clearSensitiveState() }
         .alert("Start over with a new recovery key?", isPresented: $confirmStartOver) {
@@ -69,6 +69,10 @@ struct VeraSyncVaultView: View {
 
                 if loading && key.isEmpty && problem.isEmpty {
                     Loading(text: "Checking key sync…")
+                } else if loadFailed {
+                    ReachFailure(title: "Vera isn't ready yet", text: "Your recovery key couldn't be read. Try again in a moment.") {
+                        Task { await load() }
+                    }
                 } else {
                     VStack(alignment: .leading, spacing: VeraSpace.xs) {
                         Text("Recovery key")
@@ -79,7 +83,6 @@ struct VeraSyncVaultView: View {
                                 .disabled(busy || loading)
                             Button {
                                 reveal.toggle()
-                                typing = false
                             } label: {
                                 Image(systemName: reveal ? "eye.slash" : "eye")
                                     .font(.system(size: 18))
@@ -109,13 +112,13 @@ struct VeraSyncVaultView: View {
                         VeraButton(label: busy ? "Saving…" : "Save", kind: .primary, wide: true) {
                             save()
                         }
-                        .disabled(busy || loading || trimmedKey.isEmpty)
+                        .disabled(busy || loading || account.isEmpty || trimmedKey.isEmpty)
 
                         if trimmedKey.isEmpty {
                             VeraButton(label: "Create key", icon: "key", wide: true) {
                                 generate()
                             }
-                            .disabled(busy || loading)
+                            .disabled(busy || loading || account.isEmpty)
                         } else {
                             VeraButton(label: "Copy", icon: "doc.on.doc", wide: true) {
                                 copySensitiveKey(trimmedKey)
@@ -126,7 +129,7 @@ struct VeraSyncVaultView: View {
                         VeraButton(label: "Lost the key? Start over", kind: .destructive, wide: true) {
                             confirmStartOver = true
                         }
-                        .disabled(busy || loading)
+                        .disabled(busy || loading || account.isEmpty)
                     }
                 }
             }
@@ -141,34 +144,20 @@ struct VeraSyncVaultView: View {
     }
 
     private var keyField: some View {
-        let binding = Binding(
-            get: { key },
-            set: { next in
-                key = next
-                edited = true
-                problem = ""
-            }
+        SecretField(
+            label: "Recovery key",
+            prompt: "Recovery key",
+            text: Binding(
+                get: { key },
+                set: { next in
+                    key = next
+                    edited = true
+                    problem = ""
+                }
+            ),
+            shown: reveal && scenePhase == .active && loadedSession == stremio.profileWriteSession
         )
-        return Group {
-            if reveal, scenePhase == .active, loadedSession == stremio.profileWriteSession {
-                Text(verbatim: key.isEmpty ? "Recovery key" : key)
-                    .foregroundStyle(key.isEmpty ? Dx.quiet : Dx.text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.disabled)
-                    .privacySensitive()
-            } else {
-                SecureField("Recovery key", text: binding)
-                    .focused($typing)
-                    .privacySensitive()
-            }
-        }
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-    }
-
-    private func maskKey() {
-        reveal = false
-        typing = false
+        .privacySensitive()
     }
 
     private func clearSensitiveState() {
@@ -178,10 +167,11 @@ struct VeraSyncVaultView: View {
         account = ""
         problem = ""
         note = ""
-        maskKey()
+        reveal = false
         edited = false
         busy = false
         loading = true
+        loadFailed = false
         viewToken += 1
     }
 
@@ -190,18 +180,18 @@ struct VeraSyncVaultView: View {
         let token = viewToken
         loadedSession = session
         loading = true
+        loadFailed = false
         problem = ""
         let result = await stremio.veraSyncVault("show")
         guard !Task.isCancelled, viewToken == token, stremio.profileWriteSession == session else { return }
         loading = false
+        loadFailed = result == nil
         if let result {
             let loadedKey = result.string("key")
             if !edited { key = loadedKey }
             account = result.string("account")
             problem = result.string("error")
             stremio.profilesLane.vaultConfigured = !loadedKey.isEmpty
-        } else {
-            problem = "Sync did not answer. Try again."
         }
     }
 
@@ -224,7 +214,7 @@ struct VeraSyncVaultView: View {
             let made = result.string("key")
             key = made
             edited = !made.isEmpty
-            maskKey()
+            reveal = false
             problem = result.string("error")
         }
     }
@@ -267,7 +257,7 @@ struct VeraSyncVaultView: View {
             if result?.bool("saved") == true {
                 key = result?.string("key") ?? ""
                 edited = !key.isEmpty
-                maskKey()
+                reveal = false
                 stremio.profilesLane.vaultConfigured = true
                 note = "New recovery key in use. Save a copy of it, then enter it on your other devices."
             } else {

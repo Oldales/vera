@@ -900,6 +900,14 @@
       "accent": "#E5A93C",
       "accentKey": ""
     },
+    "phone.veraProfiles": {
+      "instantHomeSafe": false,
+      "list": [
+        {"id": "main", "name": "Sam", "colour": "#3f7a68", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "two", "name": "Alexandria", "colour": "#7a4a3f", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "three", "name": "Robin", "colour": "#41679a", "icon": null, "image": null, "kids": 12, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true}
+      ]
+    },
     "phone.veraLocked": false,
     "phone.veraMoodsState": {
       "adultContent": {
@@ -908,20 +916,22 @@
       }
     },
     "phone.veraSyncServer": {
+      "enabled": true,
       "stored": "",
-      "builtIn": "built-in",
-      "active": "built-in",
+      "builtIn": "sync.invalid",
+      "active": "sync.invalid",
+      "warning": "Vera sends your Stremio session token to your sync server to verify your account. Only enter a server you run yourself or completely trust.",
       "full": ""
     },
     "phone.veraSyncVault": {
+      "account": "fixture-account",
       "key": "",
-      "account": "sam@example.com",
       "error": ""
     },
     "phone.veraDeleteData": {
-      "text": "Deletes everything the sync server keeps for your Stremio account (profiles, moods, watch stats and settings) and turns Cloud sync off on this device.",
-      "account": "sam@example.com",
-      "error": ""
+      "account": "fixture-account",
+      "server": "sync.invalid",
+      "text": "This deletes what the sync server keeps for your Stremio account: profiles, settings, saved API keys, moods, watch stats, problem logs and setups you share.\n\nCloud sync turns off on this device. If you use a setup someone shared with you, its addons and API keys come off.\n\nYour Stremio account, its library and what's on this device stay. Turn Cloud sync off on your other devices too, or they can save data there again.\n\nSync server: sync.invalid"
     },
     "phone.veraForgetPlayFails": {
       "skipped": 0

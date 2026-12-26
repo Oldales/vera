@@ -17,6 +17,7 @@ enum PinWait {
  */
 struct WhoIsWatchingView: View {
     @Environment(Stremio.self) private var stremio
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var onDone: () -> Void
 
@@ -339,6 +340,8 @@ struct WhoIsWatchingView: View {
                             HStack {
                                 Text(p.kidsBadgeText)
                                     .veraFont(.micro)
+                                    .lineLimit(1)
+                                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                                     .foregroundStyle(Dx.ink)
                                     .padding(.horizontal, VeraSpace.sm)
                                     .padding(.vertical, VeraSpace.hair)
@@ -370,11 +373,14 @@ struct WhoIsWatchingView: View {
                 Text(p.name)
                     .veraFont(.control)
                     .lineLimit(1)
+                    .minimumScaleFactor(textSize.isAccessibilitySize ? 0.4 : 1)
                     .foregroundStyle(here ? Dx.ivory : Dx.text)
 
                 if p.admin {
                     Text("Admin")
                         .veraFont(.meta)
+                        .lineLimit(1)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                         .foregroundStyle(Dx.muted)
                         .padding(.horizontal, VeraSpace.sm)
                         .padding(.vertical, VeraSpace.hair)
@@ -547,7 +553,7 @@ struct WhoIsWatchingView: View {
                 editPin = entered
                 editTarget = p
             } else {
-                problem = ProfilePolicy.pinLockoutMessage(from: r) ?? "That isn't the parental PIN."
+                problem = ProfilePolicy.pinProblem(from: r)
             }
         }
     }
@@ -575,7 +581,7 @@ struct WhoIsWatchingView: View {
                 newName = ""
                 adding = true
             } else {
-                problem = ProfilePolicy.pinLockoutMessage(from: r) ?? "That isn't the parental PIN."
+                problem = ProfilePolicy.pinProblem(from: r)
             }
         }
     }

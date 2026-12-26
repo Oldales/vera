@@ -10,6 +10,7 @@ struct VeraDeleteDataView: View {
     @State private var problem = ""
     @State private var done = ""
     @State private var loading = true
+    @State private var loadFailed = false
     @State private var busy = false
     @State private var confirming = false
     @State private var loadSeq = 0
@@ -57,6 +58,10 @@ struct VeraDeleteDataView: View {
             VStack(alignment: .leading, spacing: VeraSpace.lg) {
                 if loading && about.isEmpty && problem.isEmpty && done.isEmpty {
                     Loading(text: "Checking account…")
+                } else if loadFailed {
+                    ReachFailure(title: "Vera isn't ready yet", text: "Nothing was deleted. Try again in a moment.") {
+                        Task { await load() }
+                    }
                 } else if !done.isEmpty {
                     VStack(spacing: VeraSpace.md) {
                         Image(systemName: "checkmark.circle.fill")
@@ -112,6 +117,7 @@ struct VeraDeleteDataView: View {
         done = ""
         busy = false
         loading = true
+        loadFailed = false
         loadSeq += 1
     }
 
@@ -121,12 +127,14 @@ struct VeraDeleteDataView: View {
         loadSeq += 1
         let seq = loadSeq
         loading = true
+        loadFailed = false
         let result = await stremio.veraDeleteData("show")
         guard stremio.sameProfileSession(gen, viewerTag: whoTag), loadSeq == seq else { return }
         loading = false
+        loadFailed = result == nil
         about = result?.string("text") ?? ""
         account = result?.string("account") ?? ""
-        problem = result == nil ? "Vera isn't ready yet. Try again in a moment." : (result?.string("error") ?? "")
+        problem = result?.string("error") ?? ""
     }
 
     private func deleteNow() {

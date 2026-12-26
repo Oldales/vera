@@ -21,6 +21,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   (`ios/Dxbi/UI/Library/`, `ios/Dxbi/Engine/Stremio+Library.swift`).
 - **Profile editing, Who's watching?, and Sign in (iPhone and iPad):** Added full *Edit profile* support (name, Stremio, Shows character catalog via `VeraShared`, illustrated with paced retries, colour/emoji, and device photo picture chooser, Kids age levels, parental & Stremio PINs, addon management permission, autoplay, and delete), upgraded *Who's watching?* with Edit mode, hold-to-edit, Kids age/Admin/lock badges, Add profile, and locked-profile recovery, plus Android-parity *Sign in* with password visibility toggle and *Forgot password?* (`ios/Dxbi/UI/Profiles/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **API keys, sync, encrypted key sync, Share your setup, and Delete my data (iPhone and iPad):** Added the dedicated *AI & API keys* screen, Vera-styled *Sync server* (with HTTPS validation and custom-server session-token warning), *Encrypted API-key sync* (with masked/privacy-sensitive recovery key and local-only expiring copy), *Delete my data* (with post-delete sync refresh), and *Share your setup* v2 (end-to-end encrypted 8-character code and QR code, 6-digit security code verification, explicit owner approval, monotonic update controls, member Disconnect, and zero API-key sharing), all behind fail-closed parental PIN and viewer-session guards (`ios/Dxbi/UI/Settings/`, `ios/Dxbi/UI/Profiles/ProfileView.swift`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
+- **Profiles, settings and sharing hold up better (iPhone and iPad):** An adult alone without a PIN gets to their
+  downloads offline again: the start reads `phone.veraProfiles`, as Android does. Switching 18+ clears every kept Home row
+  and Search's kept posters. *Show* keeps a key's field editable. A late answer about an old share code no longer changes
+  the new one, and the notes on the share screens scroll. A large photo is read small. No answer to a PIN isn't called a
+  wrong PIN, and only 4 to 8 digits are sent. *Sync server*, *Encrypted API-key sync*, *Delete my data* and *Addons* have
+  *Try again* when they don't load, and a kids profile is locked again when the hidden page restarts
+  (`ios/Dxbi/UI/Settings/`, `ios/Dxbi/UI/Profiles/`, `ios/Dxbi/Engine/Stremio+Profiles.swift`).
 - **Launch, Customise Lumi and App logo (iPhone and iPad):** The app opens with Lumi's launch, and *Settings → Look & sound*
   has Android's *Customise Lumi* and *App logo* (13 icons). Lumi's three loading stages and their touch are built, but the
   player doesn't show them yet, so there is no *Video loading screen* row (`ios/Dxbi/UI/Lumi/`).

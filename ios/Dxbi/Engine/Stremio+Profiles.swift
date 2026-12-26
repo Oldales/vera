@@ -24,6 +24,8 @@ final class ProfilesLane: LaneState {
     var adultOn: Bool?
     /** Parental PIN unlocked for the current kids viewer session (cleared on switch) */
     private(set) var kidsUnlocked = false
+    /** The installed addons have been asked for and may still come */
+    var addonsLoading = false
     /** Whether encrypted API-key sync is configured (for AI & API keys summary; never holds the key) */
     var vaultConfigured = false
     /** Sync server status summary (for Privacy & sync) */
@@ -69,6 +71,9 @@ final class ProfilesLane: LaneState {
         kidsUnlocked = true
         return true
     }
+
+    /** The page that had the PIN is gone, and its next one is locked again */
+    func lockKids() { kidsUnlocked = false }
 
     func recordStremioChoice(_ key: String, value: Any?) -> Int {
         stremioAsked += 1
@@ -205,14 +210,31 @@ extension Stremio {
     }
 
     func loadAddons() {
-        Task { await ask("load", ["field": "installed_addons", "model": "InstalledAddonsWithFilters", "args": ["request": ["type": NSNull()] as JSON]]) }
+        profilesLane.addonsLoading = true
+        Task {
+            do {
+                _ = try await page.call("load", ["field": "installed_addons", "model": "InstalledAddonsWithFilters", "args": ["request": ["type": NSNull()] as JSON]])
+                // (the list itself comes on its own, as a state of Stremio's)
+                try? await Task.sleep(for: .seconds(1))
+            } catch {
+                print("[dx.bi] installed addons failed: \(error.localizedDescription)")
+            }
+            profilesLane.addonsLoading = false
+        }
     }
 
     /** Stremio's addon lists: "official" or "community" */
     func loadRemoteAddons(_ catalog: String) {
         let request: JSON = ["base": "https://v3-cinemeta.strem.io/manifest.json", "path": ["resource": "addon_catalog", "type": "all", "id": catalog, "extra": [Any]()] as JSON]
         remoteAddonsLoading = true
-        Task { await ask("load", ["field": "remote_addons", "model": "CatalogWithFilters", "args": ["request": request]]) }
+        Task {
+            do {
+                _ = try await page.call("load", ["field": "remote_addons", "model": "CatalogWithFilters", "args": ["request": request]])
+            } catch {
+                print("[dx.bi] \(catalog) addons failed: \(error.localizedDescription)")
+                remoteAddonsLoading = false
+            }
+        }
     }
 
     /** Each returns nil when it worked, else what went wrong */
@@ -453,18 +475,28 @@ extension Stremio {
         profilesLane.adultSaving = true
         let was = profilesLane.adultOn
         profilesLane.adultOn = on
-        // Cached Home rows were built with the old 18+ choice: clear them right away
-        for key in ["x.forYou", "x.billboard", "x.billboardViewer"] { cache.removeObject(forKey: key) }
+        forgetAdultRows()
         let state = await dx("phone.veraAdultContent", on) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return false }
+        // (again: what was asked for before the page knew may have come in since)
+        forgetAdultRows()
         profilesLane.adultSaving = false
+        // (also when it wasn't saved: Home's rows are gone either way, and have to come back)
+        refreshExtras()
         let now = Self.adultOptIn(from: state)
         if now != on {
             profilesLane.adultOn = state?.object("adultContent") == nil ? was : now
             return false
         }
-        refreshExtras()
         return true
+    }
+
+    /** Everything kept that was built with the old 18+ choice: Home's rows and billboard, on screen and saved, and the
+        poster pages Search and Browse keep in the shared engine */
+    func forgetAdultRows() {
+        forgetSavedHomeRows()
+        for key in ["x.billboard", "x.billboardViewer"] { cache.removeObject(forKey: key) }
+        VeraShared.shared.moodsChanged()
     }
 
     /** Whether Settings and Addons need the parental PIN; nil when Vera didn't answer (fail-closed) */
@@ -499,18 +531,12 @@ extension Stremio {
     }
 
     // Vera: "Who's watching?" (UI/Profiles/WhoIsWatchingView.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
+    // Its short answer, for when veraProfiles has none. It never says `instantHomeSafe`, so it can take the offline
+    // marker away, not give it, and it leaves a marker alone that veraProfiles gave
     func veraWho() async -> JSON? {
         let session = profileWriteSession
-        let marker = veraOfflineOpenMarker(for: session.viewerTag)
         let who = await dx("phone.veraWho") as? JSON
-        if let who, profileWriteSession == session {
-            let safeOffline = ProfilePolicy.mayMarkOfflineOpen(
-                who: who,
-                viewerKids: viewer?.kids,
-                viewerCount: viewers.count
-            )
-            updateOfflineOpenMarker(expectedSession: session, expectedMarker: marker, allow: safeOffline)
-        }
+        if let who, profileWriteSession == session, ProfilePolicy.endsOfflineOpen(who: who, viewers: viewers.count) { clearOfflineOpenMarker() }
         return who
     }
 

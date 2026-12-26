@@ -678,6 +678,8 @@ private struct ShareCodeView: View {
     @State private var leftMs: Double = 15 * 60_000
     @State private var busyAction = false
 
+    private var onScreen: ShareCodeOnScreen { ShareCodeOnScreen(attempt: attempt, code: code) }
+
     private var memberHeadline: String {
         let email = member?.string("email") ?? ""
         let name = member?.string("name") ?? ""
@@ -761,7 +763,8 @@ private struct ShareCodeView: View {
             while !Task.isCancelled && stremio.sameProfileSession(generation, viewerTag: viewerTag) {
                 let nowServer = Date().timeIntervalSince1970 * 1000 + skewMs
                 leftMs = max(0, expiresMs - nowServer)
-                if leftMs <= 0 {
+                // (an Approve or Deny on its way still says how this code ended)
+                if leftMs <= 0, !busyAction {
                     stage = .ended
                     break
                 }
@@ -773,8 +776,10 @@ private struct ShareCodeView: View {
             while !Task.isCancelled && stage == .waiting && stremio.sameProfileSession(generation, viewerTag: viewerTag) {
                 try? await Task.sleep(for: .milliseconds(2500))
                 guard !Task.isCancelled && stage == .waiting && stremio.sameProfileSession(generation, viewerTag: viewerTag) else { break }
-                guard let r = await stremio.veraShare("CodeState", activeCode),
-                      stremio.sameProfileSession(generation, viewerTag: viewerTag) else { continue }
+                let asked = onScreen
+                guard let r = await stremio.veraShare("CodeState", activeCode) else { continue }
+                guard !Task.isCancelled, stremio.sameProfileSession(generation, viewerTag: viewerTag),
+                      ShareParts.mayApply(askedFor: asked, now: onScreen, waiting: stage == .waiting, acting: busyAction) else { continue }
                 switch r.string("state") {
                 case "claimed":
                     member = r.object("member")
@@ -802,6 +807,8 @@ private struct ShareCodeView: View {
                 Text(ShareParts.shown(code))
                     .veraFont(.hero)
                     .monospaced()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.4)
                     .foregroundStyle(Dx.text)
                     .strikethrough(!live)
                     .opacity(live ? 1 : 0.35)
@@ -874,6 +881,7 @@ private struct ShareCodeView: View {
                 VeraButton(label: "Done", kind: .primary, wide: true) { onClose() }
             case .denied, .ended, .failed:
                 VeraButton(label: "Make a new code", kind: .primary, wide: true) { attempt += 1 }
+                    .disabled(busyAction)
             case .making, .waiting:
                 if let code {
                     let message = "My Vera code: \(ShareParts.shown(code))\nIn Vera: Profile, Share your setup, Use a code. Works once for 15 minutes (requires my approval)."
@@ -903,9 +911,9 @@ private struct ShareCodeView: View {
         member = nil
         sas = ""
         problem = ""
-        guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
+        busyAction = false
         let r = await stremio.veraShare("Code")
-        guard stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
+        guard !Task.isCancelled, stremio.sameProfileSession(generation, viewerTag: viewerTag) else { return }
         let made = r?.string("code") ?? ""
         guard let r, made.count == 8 else {
             problem = r?.text("error") ?? "Couldn't make a code. Try again."
@@ -927,12 +935,13 @@ private struct ShareCodeView: View {
         guard let code, !busyAction else { return }
         let gen = generation
         let whoTag = viewerTag
+        let asked = onScreen
         busyAction = true
         let pub = member?.string("pub") ?? ""
         Task {
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Approve", code, pub)
-            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag), asked == onScreen else { return }
             busyAction = false
             if r?.bool("ok") == true {
                 stage = .approved
@@ -946,11 +955,12 @@ private struct ShareCodeView: View {
         guard let code, !busyAction else { return }
         let gen = generation
         let whoTag = viewerTag
+        let asked = onScreen
         busyAction = true
         Task {
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Deny", code)
-            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag), asked == onScreen else { return }
             busyAction = false
             if r?.bool("ok") == true {
                 stage = .denied
@@ -964,11 +974,12 @@ private struct ShareCodeView: View {
         guard let code, !busyAction else { return }
         let gen = generation
         let whoTag = viewerTag
+        let asked = onScreen
         busyAction = true
         Task {
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             let r = await stremio.veraShare("Cancel", code)
-            guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
+            guard stremio.sameProfileSession(gen, viewerTag: whoTag), asked == onScreen else { return }
             busyAction = false
             if r?.bool("ok") == true {
                 onClose()
@@ -1129,6 +1140,8 @@ private struct ShareEnterView: View {
             let r = await stremio.veraShare("Peek", code)
             guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
             busy = false
+            // (another code was typed since: this answer isn't about it)
+            guard cleanCode == code else { return }
             guard var r else {
                 problem = "Vera isn't ready yet. Try again in a moment."
                 return
@@ -1217,6 +1230,10 @@ private struct SharePreviewView: View {
                     if !home && !settings {
                         ShareInfoNote(text: "Only the addons: your Home and settings stay as they are.", symbol: nil)
                     }
+                    ShareInfoNote(
+                        text: "Streams come through whatever \(name) set up inside these addons, like a debrid service. You can disconnect anytime."
+                    )
+                    .padding(.top, VeraSpace.md)
                 }
                 .frame(maxWidth: 680, alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -1224,10 +1241,6 @@ private struct SharePreviewView: View {
             }
 
             VStack(spacing: VeraSpace.sm) {
-                ShareInfoNote(
-                    text: "Streams come through whatever \(name) set up inside these addons, like a debrid service. You can disconnect anytime."
-                )
-                .fixedSize(horizontal: false, vertical: true)
                 VeraButton(label: "Request setup", kind: .primary, wide: true) { onRequest() }
                     .padding(.horizontal, VeraSpace.gutter)
                 VeraButton(label: "Not now", wide: true) { onNotNow() }
@@ -1251,6 +1264,7 @@ private struct SharePreviewView: View {
 
 private struct ShareSettingUpView: View {
     @Environment(Stremio.self) private var stremio
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var preview: JSON
     var generation: Int
@@ -1306,28 +1320,34 @@ private struct ShareSettingUpView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer()
-            VStack(spacing: VeraSpace.lg) {
-                ShareSettingUpRing(finished: finished, failed: problem != nil)
-                Text(headline)
-                    .veraFont(.editorial)
-                    .foregroundStyle(Dx.ivory)
-                    .multilineTextAlignment(.center)
-                    .accessibilityAddTraits(.isHeader)
-                Text(bodyLine)
-                    .veraFont(.body)
-                    .foregroundStyle(Dx.muted)
-                    .multilineTextAlignment(.center)
-                VStack(alignment: .leading, spacing: VeraSpace.md) {
-                    ForEach(steps, id: \.key) { step in
-                        ShareCheckRow(label: step.label, done: done.contains(step.key))
+            // (in the middle while it fits, and scrolls when it doesn't: the security code is in it)
+            GeometryReader { space in
+                ScrollView {
+                    VStack(spacing: VeraSpace.lg) {
+                        ShareSettingUpRing(finished: finished, failed: problem != nil)
+                        Text(headline)
+                            .veraFont(.editorial)
+                            .foregroundStyle(Dx.ivory)
+                            .multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(bodyLine)
+                            .veraFont(.body)
+                            .foregroundStyle(Dx.muted)
+                            .multilineTextAlignment(.center)
+                        VStack(alignment: .leading, spacing: VeraSpace.md) {
+                            ForEach(steps, id: \.key) { step in
+                                ShareCheckRow(label: step.label, done: done.contains(step.key))
+                            }
+                        }
+                        .frame(maxWidth: textSize.isAccessibilitySize ? .infinity : 280, alignment: .leading)
+                        .padding(.top, VeraSpace.md)
                     }
+                    .padding(.horizontal, textSize.isAccessibilitySize ? VeraSpace.gutter : VeraSpace.xxxl)
+                    .padding(.vertical, VeraSpace.lg)
+                    .frame(maxWidth: .infinity, minHeight: space.size.height)
                 }
-                .frame(maxWidth: 280, alignment: .leading)
-                .padding(.top, VeraSpace.md)
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .padding(.horizontal, VeraSpace.xxxl)
-            Spacer()
             VStack(spacing: VeraSpace.sm) {
                 if problem != nil {
                     if canRetry {
@@ -1343,6 +1363,7 @@ private struct ShareSettingUpView: View {
                 }
             }
             .padding(.horizontal, VeraSpace.gutter)
+            .padding(.top, VeraSpace.md)
             .padding(.bottom, VeraSpace.xl)
             .frame(maxWidth: 680)
         }

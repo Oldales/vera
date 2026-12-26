@@ -2,6 +2,18 @@ import XCTest
 
 /** Who is watching, Profile states (kids, guest, long name, update badge, switcher) and signing in */
 extension ScreenTests {
+    /** Swipes up until [element] can be tapped: at the largest text most things are further down */
+    @discardableResult
+    private func reach(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        var ready = element.waitForExistence(timeout: 3) && element.isHittable
+        for _ in 0..<12 where !ready {
+            app.swipeUp()
+            ready = element.exists && element.isHittable
+        }
+        XCTAssertTrue(ready, "\(element) can't be reached", file: file, line: line)
+        return element
+    }
+
     func testWhoIsWatching() throws {
         for size in sizes {
             try open("viewers", text: size)
@@ -38,65 +50,85 @@ extension ScreenTests {
 
     /** Edit profile (name, Kids age chips, PIN, autoplay, delete) and Picture & Colour chooser */
     func testEditProfileAndPictureChooser() throws {
-        try open("profiles-manage", text: .normal)
-        waitFor("Continue Watching")
-        tab("Profile")
-        waitFor("Edit profile")
-        app.buttons["Edit profile"].firstMatch.tap()
-        waitFor("Autoplay next episode")
-        shot("profile-edit")
+        for size in sizes {
+            try open("profiles-manage", text: size)
+            waitFor("Continue Watching")
+            tab("Profile")
+            waitFor("Edit profile")
+            reach(app.buttons["Edit profile"].firstMatch).tap()
+            waitFor("Autoplay next episode")
+            shot("profile-edit")
 
-        let changePic = app.buttons["Change picture"].firstMatch
-        XCTAssertTrue(changePic.waitForExistence(timeout: 10))
-        changePic.tap()
-        waitFor("Choose a picture")
-        waitFor("Search a show or anime")
-        waitFor("Use your own photo")
-        waitFor("North Station")
-        waitFor("Captain Mireille")
-        shot("profile-picture")
+            reach(app.buttons["Change picture"].firstMatch).tap()
+            waitFor("Choose a picture")
+            waitFor("Search a show or anime")
+            waitFor("Use your own photo")
+            if size == .normal {
+                waitFor("North Station")
+                waitFor("Captain Mireille")
+            }
+            shot("profile-picture")
 
-        app.buttons["Colour"].firstMatch.tap()
-        waitFor("Use this picture")
-        shot("profile-picture-colour")
-        app.buttons["Done"].firstMatch.tap()
+            app.buttons["Colour"].firstMatch.tap()
+            waitFor("Use this picture")
+            shot("profile-picture-colour")
+            app.buttons["Done"].firstMatch.tap()
+
+            // (the rest of the editor: at the largest text the first picture has the top of it alone)
+            if size == .largest {
+                reach(app.buttons["Delete profile"].firstMatch)
+                shot("profile-edit-2")
+            }
+        }
     }
 
     /** Locked viewer at start (`mustChoose`): Edit is hidden, Sign Out shows, and picking a locked profile prompts for PIN */
     func testWhoIsWatchingLockedAndPin() throws {
-        try open("who-locked", text: .normal)
-        waitFor("Choose a profile to continue.")
-        waitFor("KIDS 10")
-        XCTAssertFalse(app.buttons["Edit profiles"].firstMatch.exists)
-        XCTAssertTrue(app.buttons["Sign Out"].firstMatch.exists)
-        element("Alexandria").tap()
-        waitFor("Parental PIN")
-        shot("who-pin")
+        for size in sizes {
+            try open("who-locked", text: size)
+            waitFor("Alexandria")
+            XCTAssertFalse(app.buttons["Edit profiles"].firstMatch.exists)
+            reach(element("Alexandria")).tap()
+            waitFor("Parental PIN")
+            shot("who-pin")
+            app.buttons["Cancel"].firstMatch.tap()
+            reach(element("KIDS 12"))
+            shot("who-locked")
+            waitFor("Choose a profile to continue.")
+            XCTAssertTrue(app.buttons["Sign Out"].firstMatch.exists)
+        }
     }
 
     /** Kids profile hides Downloads, Sign out and Support Vera, and gates Settings & Addons behind the Parental PIN */
     func testProfileKids() throws {
-        try open("kids-pin", text: .normal)
-        waitFor("Continue Watching")
-        tab("Profile")
-        waitFor("Robin")
-        waitFor("KIDS")
-        waitFor("Report a problem")
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Films and episodes saved")).firstMatch.exists)
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Sign out")).firstMatch.exists)
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Support Vera")).firstMatch.exists)
-        shot("profile-kids")
+        for size in sizes {
+            try open("kids-pin", text: size)
+            waitFor("Continue Watching")
+            tab("Profile")
+            waitFor("Robin")
+            waitFor("KIDS")
+            waitFor("Report a problem")
+            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Films and episodes saved")).firstMatch.exists)
+            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Sign out")).firstMatch.exists)
+            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Support Vera")).firstMatch.exists)
+            shot("profile-kids")
 
-        let settingsRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Look, Home, streams")).firstMatch
-        for _ in 0..<4 where !(settingsRow.exists && settingsRow.isHittable) { app.swipeUp() }
-        XCTAssertTrue(settingsRow.waitForExistence(timeout: 10))
-        settingsRow.tap()
-        waitFor("Parental PIN")
-        shot("settings-pin-gate")
-        let cancel = app.buttons["Cancel"].firstMatch
-        for _ in 0..<4 where !(cancel.exists && cancel.isHittable) { app.swipeUp() }
-        cancel.tap()
-        waitFor("Robin")
+            reach(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Look, Home, streams")).firstMatch).tap()
+            waitFor("Parental PIN")
+            shot("settings-pin-gate")
+
+            // (4 to 8 digits: three aren't sent)
+            let unlock = app.buttons["Unlock"].firstMatch
+            let field = app.secureTextFields.firstMatch
+            field.tap()
+            field.typeText("123")
+            XCTAssertFalse(unlock.isEnabled)
+            field.typeText("4")
+            XCTAssertTrue(unlock.isEnabled)
+
+            reach(app.buttons["Cancel"].firstMatch).tap()
+            waitFor("Robin")
+        }
     }
 
     /** Long viewer name, inline switcher expansion, Check for updates badge & tap, and guest profile */
