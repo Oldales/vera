@@ -736,9 +736,10 @@ final class StreamRetryTests: XCTestCase {
             "previous file's HTTP 403 must never leak into successor's failure classification"
         )
 
-        // Case 4b: Two END_FILE events in ONE drain: EOF(A) -> START_FILE(B) -> ERROR(B) -> NONE
-        // MUST preserve A's completion, run START_FILE(B)'s reset strictly between A and B, deliver B's error on B's
-        // reset state, and prevent A's old recovered warning from leaking into B's error logs.
+        // Case 4b: Two END_FILE events in ONE drain WITH a trailing HTTP 403 log:
+        // EOF(A) -> START_FILE(B) -> ERROR(B, unknownFormat) -> LOG_MESSAGE(HTTP 403) -> NONE.
+        // Because libmpv log messages carry no playlist entry ID, an ambiguous current-drain warning in a multi-end
+        // drain MUST NOT contaminate EITHER file (A's genuine EOF stays genuine, and B's unknownFormat is not overridden).
         var doubleEndTracker = StreamRetry.MpvLogTracker()
         XCTAssertFalse(doubleEndTracker.onStartFile())
         doubleEndTracker.onFileLoaded()
@@ -752,12 +753,17 @@ final class StreamRetryTests: XCTestCase {
         doubleEndTracker.onEnd(ended: true, code: 0, error: nil)
         XCTAssertTrue(doubleEndTracker.onStartFile())
         doubleEndTracker.onEnd(ended: false, code: StreamRetry.MpvError.unknownFormat, error: "unrecognized file format")
+        doubleEndTracker.onLog(prefix: "ffmpeg", text: "HTTP error 403 Forbidden", now: 343.0)
         let doubleEndActions = doubleEndTracker.finishDrain(now: 343.0)
         XCTAssertEqual(doubleEndActions, [
             .end(StreamRetry.DrainedEnd(ended: true, code: 0, error: nil, logs: [])),
             .startFile,
             .end(StreamRetry.DrainedEnd(ended: false, code: StreamRetry.MpvError.unknownFormat, error: "unrecognized file format", logs: [])),
         ])
+        XCTAssertEqual(
+            StreamRetry.inferFailureKind(mpvErrorCode: StreamRetry.MpvError.unknownFormat, mpvErrorString: "unrecognized file format", logs: []),
+            .containerUnsupported
+        )
 
         // Case 5: Burst of 40 unrelated warnings after a recognized HTTP 403 in the same drain
         // MUST NOT evict the terminal 403 from EOF classification.

@@ -275,6 +275,19 @@ def hasTerminalEvidence (ringHasRecognized retainedRecognizedValid : Bool) : Boo
 theorem unrelated_warnings_cannot_evict_terminal_error :
     hasTerminalEvidence false true = true := rfl
 
+/-- Because libmpv `mpv_event_log_message` carries no playlist entry ID, current-drain logs are unambiguous
+    ONLY when at most one `END_FILE` occurred in that drain (`endCountInDrain ≤ 1`). When two files end in the
+    same drain (`END(A) → START(B) → END(B) → NONE`), neither end receives ambiguous current-drain logs. -/
+def canAttributeCurrentDrainLogs (endCountInDrain : Nat) : Bool :=
+  endCountInDrain ≤ 1
+
+theorem multi_end_drain_never_contaminates_either_file (n : Nat) :
+    canAttributeCurrentDrainLogs (n + 2) = false := by
+  simp [canAttributeCurrentDrainLogs]
+
+theorem single_end_drain_attributes_trailing_logs :
+    canAttributeCurrentDrainLogs 1 = true := rfl
+
 /-- Whether `MPV_END_FILE_REASON_EOF` on a stream is a premature connection/truncation drop rather than
     genuine episode completion. Uses `renderedCurrentLoad` (not prior-load `hasEverRendered`) and
     `hasTerminalErrorLog` (recent unrecovered terminal error evidence, not stale/recovered warnings). -/

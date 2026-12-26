@@ -487,11 +487,11 @@ enum StreamRetry {
         private var lastTimePos: Double = -1
         private var sawAdvanceInDrain = false
         private var sawRecognizedLogInDrain = false
-        private var sawEndInDrain = false
+        private var endCountInDrain = 0
         private var sawStartAfterEndInDrain = false
         private var pendingSteps: [PendingStep] = []
 
-        var isDeferringMain: Bool { sawEndInDrain }
+        var isDeferringMain: Bool { endCountInDrain > 0 }
 
         mutating func resetAll() {
             entries.removeAll(keepingCapacity: true)
@@ -503,7 +503,7 @@ enum StreamRetry {
             lastTimePos = -1
             sawAdvanceInDrain = false
             sawRecognizedLogInDrain = false
-            sawEndInDrain = false
+            endCountInDrain = 0
             sawStartAfterEndInDrain = false
             pendingSteps.removeAll(keepingCapacity: true)
         }
@@ -517,7 +517,7 @@ enum StreamRetry {
             coreIdle = true
             lastTimePos = -1
             sawAdvanceInDrain = false
-            if !sawEndInDrain {
+            if endCountInDrain == 0 {
                 entries.removeAll(keepingCapacity: true)
                 lastCleanProgressCycle = 0
                 lastRecognizedLog = nil
@@ -574,7 +574,7 @@ enum StreamRetry {
 
         mutating func onEnd(ended: Bool, code: Int32, error: String?) {
             let progress = sawStartAfterEndInDrain ? drainCycle &- 1 : lastCleanProgressCycle
-            sawEndInDrain = true
+            endCountInDrain += 1
             pendingSteps.append(.end(
                 ended: ended,
                 code: code,
@@ -586,9 +586,12 @@ enum StreamRetry {
 
         /** Called strictly at `MPV_EVENT_NONE` after queued events, property changes, and buffered logs have drained. */
         mutating func finishDrain(now: Double, windowSeconds: Double = 4.0) -> [DrainAction] {
-            if sawAdvanceInDrain && !sawRecognizedLogInDrain && !sawEndInDrain {
+            if sawAdvanceInDrain && !sawRecognizedLogInDrain && endCountInDrain == 0 {
                 lastCleanProgressCycle = drainCycle
             }
+            // libmpv log messages carry no playlist entry ID (`StreamRetrySpec.canAttributeCurrentDrainLogs`):
+            // when multiple END_FILE events occur in one drain, current-drain logs are ambiguous across files.
+            let includeCurrentDrainLogs = endCountInDrain <= 1
             var actions: [DrainAction] = []
             for step in pendingSteps {
                 switch step {
@@ -601,6 +604,7 @@ enum StreamRetry {
                         ended: ended,
                         progressCycle: progressCycle,
                         onlyCurrentDrain: afterStartInDrain,
+                        includeCurrentDrainLogs: includeCurrentDrainLogs,
                         now: now,
                         windowSeconds: windowSeconds
                     )
@@ -615,7 +619,7 @@ enum StreamRetry {
             pendingSteps.removeAll(keepingCapacity: true)
             sawAdvanceInDrain = false
             sawRecognizedLogInDrain = false
-            sawEndInDrain = false
+            endCountInDrain = 0
             sawStartAfterEndInDrain = false
             drainCycle &+= 1
             return actions
@@ -633,17 +637,22 @@ enum StreamRetry {
             ended: Bool,
             progressCycle: UInt64,
             onlyCurrentDrain: Bool,
+            includeCurrentDrainLogs: Bool,
             now: Double,
             windowSeconds: Double
         ) -> [String] {
+            let eligibleEntries = includeCurrentDrainLogs ? entries : entries.filter { $0.cycle < drainCycle }
+            let eligibleRetained = (lastRecognizedLog != nil && (includeCurrentDrainLogs || lastRecognizedLog!.cycle < drainCycle))
+                ? lastRecognizedLog
+                : nil
             if ended {
                 var terminal = StreamRetry.terminalEofLogs(
-                    entries,
+                    eligibleEntries,
                     lastCleanProgressCycle: progressCycle,
                     now: now,
                     windowSeconds: windowSeconds
                 )
-                if let retained = lastRecognizedLog {
+                if let retained = eligibleRetained {
                     let retainedEligible = StreamRetry.terminalEofLogs(
                         [retained],
                         lastCleanProgressCycle: progressCycle,
@@ -657,13 +666,18 @@ enum StreamRetry {
                 return terminal
             }
             if onlyCurrentDrain {
+                guard includeCurrentDrainLogs else { return [] }
                 var current = entries.filter { $0.cycle == drainCycle }.map(\.line)
                 if let retained = lastRecognizedLog, retained.cycle == drainCycle, !current.contains(retained.line) {
                     current.append(retained.line)
                 }
                 return current
             }
-            return allLogs()
+            var out = eligibleEntries.map(\.line)
+            if let retained = eligibleRetained, !out.contains(retained.line) {
+                out.append(retained.line)
+            }
+            return out
         }
     }
 
