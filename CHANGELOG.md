@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Filtered streams stay hidden (Windows, TV web):** Picking a filter in the grouped stream list now hides rows that don't
+  match instead of letting clean-row styling keep them visible (`dxbi.theme.css`, upstream `dx.bi` `#135`).
+- **Android player & image loader updates (Android phone and tablet, TV):** Updated Media3 to `1.9.5` (fixing audio
+  timestamp drift across consecutive offloaded transitions while staying on `1.9.x` for Jellyfin's FFmpeg decoder) and
+  Coil to `3.1.0` (faster `AsyncImage` with fewer allocations, keeping `compose-bom` `2024.12.01` aligned;
+  `tv/app/build.gradle.kts`).
 - **Share your setup v2 security overhaul (all platforms & sync Worker):** Replaced plaintext setup sharing with Vaudenay commit-then-reveal end-to-end encrypted (ECDH P-256 + HKDF-SHA256 + AES-GCM) per-link envelopes, client-only 8-character codes (weekly-salted PBKDF2 lookup IDs), 6-digit security code verification (SAS) and explicit owner approval before any setup leaves the device, immutable link scope (`allowHome`/`allowSettings`), monotonic updates (`keep` can only be turned off), member-initiated **Disconnect**, monotonic update revision replay protection, hostname previews, SHA-256 borrowed-addon tracking, strict HTTPS/public-host/manifest addon and settings validation, automatic TV/Desktop share sync, account-switch cleanup, D1 envelope quota triggers and cron TTLs, and full removal of API-key sharing (API keys stay private via **Encrypted API-key sync**). **Migration note:** upgrading the sync server (`0005_share_v2.sql`) stops legacy v1 shares so old borrowed addons are cleaned up on next sync (and purged within 14 days); re-share with a new encrypted v2 code. Proved in `vera/proofs/ShareSetupSpec.lean`.
 - **Development (nothing changes in the apps):** Pictures of every screen of the Android phone app, on made-up films, are
   taken again at every change to `main` and kept on the [`screens` branch](https://github.com/Oldales/vera/tree/screens),
