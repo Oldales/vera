@@ -8,15 +8,25 @@ struct BrowseView: View {
 
     var body: some View {
         ScrollView {
-            if let d = stremio.discover {
-                PosterGrid(items: d.items) { if d.nextPage { stremio.discoverMore() } }
-                if d.state == .loading { Loading() }
+            VStack(alignment: .leading, spacing: VeraSpace.lg) {
+                if let d = stremio.discover {
+                    PosterGrid(items: d.items) { if d.nextPage { stremio.discoverMore() } }
+                    if d.state == .loading { Loading() }
+                    if d.state == .failed { EmptyState(symbol: "square.grid.2x2", title: "Nothing here", text: "This catalog has nothing for that choice.") }
+                } else {
+                    Loading()
+                }
             }
+            .padding(.bottom, VeraSpace.section)
         }
-        .padding(.bottom, VeraSpace.section)
         .screenBackground()
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { stremio.discover(link: link) }
+        .onAppear {
+            if stremio.discover?.request == nil || stremio.searchLane.lastBrowseLink != link {
+                stremio.searchLane.lastBrowseLink = link
+                stremio.discover(link: link)
+            }
+        }
     }
 }

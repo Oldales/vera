@@ -93,6 +93,12 @@ free of any view (`Tests/Unit/TitleTests.swift`).
 - **One sheet at a time:** `TitleSheet`. A sheet never closes itself to open another.
 - **Restart** is written and stays hidden until Play can be told to start at the beginning (`Stremio.canPlayFromStart`).
 
+Typed search (`UI/Search/SearchTypedView.swift`, `SearchTypedSheet.swift`, `Engine/Stremio+Search.swift`) binds to
+`VeraShared.shared.search`, `searchPage`, and `closeTo` for Top Result, people/genre shortcuts, typo help, live Filter &
+Sort (rating, decades slider, hide watched, tri-state genres, sort order), per-viewer recents with Undo, and offline
+recovery via `ReachFailure` (hiding Downloads on Kids profiles), falling back to legacy addon-row search when
+`VeraShared.shared.isHere` is `false`.
+
 ### The shared engine (`Shared/`)
 
 `VeraShared.shared` is the way to the Android app's own rules and lookups (Kotlin, `tv/`): search ranking, series merge,
