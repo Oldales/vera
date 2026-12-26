@@ -10,7 +10,10 @@ extension MotionTests {
         waitFor("North Station")
         Thread.sleep(forTimeInterval: 0.8)
 
-        app.buttons["Pause S2 E1 · Cold Line"].firstMatch.tap()
+        app.buttons["More for S2 E1 · Cold Line"].firstMatch.tap()
+        let pauseBtn = app.buttons["Pause"].firstMatch
+        XCTAssertTrue(pauseBtn.waitForExistence(timeout: 5))
+        pauseBtn.tap()
         waitFor("Paused · 42%")
         Thread.sleep(forTimeInterval: 0.7)
 

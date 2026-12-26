@@ -35,8 +35,11 @@ extension ScreenTests {
             shot("downloads-active")
 
             if size == .normal {
-                // Pause the active download -> turns into Paused
-                let pauseBtn = app.buttons["Pause S2 E1 · Cold Line"].firstMatch
+                // Pause the active download via the row menu -> turns into Paused
+                let moreBtn = app.buttons["More for S2 E1 · Cold Line"].firstMatch
+                XCTAssertTrue(moreBtn.waitForExistence(timeout: 5))
+                moreBtn.tap()
+                let pauseBtn = app.buttons["Pause"].firstMatch
                 XCTAssertTrue(pauseBtn.waitForExistence(timeout: 5))
                 pauseBtn.tap()
                 waitFor("Paused · 42%")

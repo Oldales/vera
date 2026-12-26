@@ -10,6 +10,7 @@ import SwiftUI
 struct DownloadsView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
     private var downloads: Downloads { Downloads.shared }
 
     @State private var tab = 0
@@ -275,6 +276,7 @@ struct DownloadsView: View {
         .accessibilityAddTraits(.isHeader)
     }
 
+    @ViewBuilder
     private func downloadRow(_ item: Downloads.Item) -> some View {
         let status = DownloadRules.statusText(
             for: item,
@@ -283,110 +285,106 @@ struct DownloadsView: View {
         )
         let tech = [item.quality, item.provider].filter { !$0.isEmpty }.joined(separator: " · ")
 
-        return HStack(spacing: VeraSpace.md) {
-            Button {
-                if item.state == .done {
-                    VeraHaptics.tick()
-                    stremio.play(download: item)
-                }
-            } label: {
-                HStack(spacing: VeraSpace.md) {
-                    ZStack {
-                        Art(url: item.art, maxPixelSize: 384, name: item.title)
-                            .frame(width: 120, height: 68)
-                            .clipShape(.rect(cornerRadius: VeraRadius.small))
+        // Match Android's DownloadUi.kt row (thumbnail + flexible text column + single trailing ••• menu)
+        // so status lines like "Downloading 42% of 1.6 GB" and "Waiting for Wi-Fi · 32%" stay on one line.
+        Group {
+            if textSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: VeraSpace.sm) {
+                    HStack(alignment: .top, spacing: VeraSpace.sm) {
+                        Button {
+                            if item.state == .done {
+                                VeraHaptics.tick()
+                                stremio.play(download: item)
+                            }
+                        } label: {
+                            downloadThumb(item)
+                        }
+                        .buttonStyle(VeraPressStyle(scale: 0.98))
+                        .disabled(item.state != .done)
+
+                        Spacer(minLength: 0)
+                        rowMoreMenu(item)
+                    }
+
+                    Button {
                         if item.state == .done {
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 28))
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(Dx.ink, Dx.ivory)
+                            VeraHaptics.tick()
+                            stremio.play(download: item)
                         }
+                    } label: {
+                        downloadMeta(item, status: status, tech: tech)
+                            .contentShape(.rect)
                     }
-                    .overlay(alignment: .bottom) {
-                        if item.state != .done && item.state != .failed {
-                            ProgressLine(value: item.progress)
-                        }
-                    }
-                    .clipShape(.rect(cornerRadius: VeraRadius.small))
-
-                    VStack(alignment: .leading, spacing: VeraSpace.hair) {
-                        Text(item.subtitle.isEmpty ? item.title : item.subtitle)
-                            .veraFont(.card)
-                            .foregroundStyle(Dx.text)
-                            .lineLimit(2)
-                        if !tech.isEmpty {
-                            Text(tech)
-                                .veraFont(.meta)
-                                .foregroundStyle(Dx.quiet)
-                                .lineLimit(1)
-                        }
-                        Text(status)
-                            .veraFont(.meta)
-                            .foregroundStyle(item.state == .failed ? Dx.danger : Dx.muted)
-                            .lineLimit(3)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .buttonStyle(VeraPressStyle(scale: 0.98))
+                    .disabled(item.state != .done)
                 }
-                .contentShape(.rect)
-            }
-            .buttonStyle(VeraPressStyle(scale: 0.98))
-            .disabled(item.state != .done)
+            } else {
+                HStack(spacing: VeraSpace.xs) {
+                    Button {
+                        if item.state == .done {
+                            VeraHaptics.tick()
+                            stremio.play(download: item)
+                        }
+                    } label: {
+                        HStack(spacing: VeraSpace.md) {
+                            downloadThumb(item)
+                            downloadMeta(item, status: status, tech: tech)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(VeraPressStyle(scale: 0.98))
+                    .disabled(item.state != .done)
 
-            rowQuickAction(item)
-            rowMoreMenu(item)
+                    rowMoreMenu(item)
+                }
+            }
         }
-        .padding(.horizontal, VeraSpace.gutter)
+        .padding(.leading, VeraSpace.gutter)
+        .padding(.trailing, VeraSpace.sm)
         .padding(.vertical, VeraSpace.sm)
         .holdMenu(item.title, meta: item.subtitle) {
             rowMenuItems(item)
         }
     }
 
-    @ViewBuilder
-    private func rowQuickAction(_ item: Downloads.Item) -> some View {
-        switch item.state {
-        case .downloading, .waiting:
-            Button {
-                VeraHaptics.tick()
-                downloads.pause(item)
-            } label: {
-                Image(systemName: "pause.circle")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(Dx.text)
-                    .frame(width: VeraSize.touch, height: VeraSize.touch)
-                    .contentShape(.rect)
+    private func downloadThumb(_ item: Downloads.Item) -> some View {
+        ZStack {
+            Art(url: item.art, maxPixelSize: 384, name: item.title)
+                .frame(width: 120, height: 68)
+                .clipShape(.rect(cornerRadius: VeraRadius.small))
+            if item.state == .done {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 28))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(Dx.ink, Dx.ivory)
             }
-            .buttonStyle(VeraPressStyle(scale: 0.92))
-            .accessibilityLabel("Pause \(item.subtitle.isEmpty ? item.title : item.subtitle)")
-        case .paused:
-            Button {
-                VeraHaptics.tick()
-                downloads.resume(item)
-            } label: {
-                Image(systemName: "play.circle")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(Dx.ivory)
-                    .frame(width: VeraSize.touch, height: VeraSize.touch)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(VeraPressStyle(scale: 0.92))
-            .accessibilityLabel("Resume \(item.subtitle.isEmpty ? item.title : item.subtitle)")
-        case .failed:
-            Button {
-                VeraHaptics.tick()
-                downloads.retry(item)
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Dx.ivory)
-                    .frame(width: VeraSize.touch, height: VeraSize.touch)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(VeraPressStyle(scale: 0.92))
-            .accessibilityLabel("Try again \(item.subtitle.isEmpty ? item.title : item.subtitle)")
-        case .done:
-            EmptyView()
         }
+        .overlay(alignment: .bottom) {
+            if item.state != .done && item.state != .failed {
+                ProgressLine(value: item.progress)
+            }
+        }
+        .clipShape(.rect(cornerRadius: VeraRadius.small))
+    }
+
+    private func downloadMeta(_ item: Downloads.Item, status: String, tech: String) -> some View {
+        VStack(alignment: .leading, spacing: VeraSpace.hair) {
+            Text(item.subtitle.isEmpty ? item.title : item.subtitle)
+                .veraFont(.card)
+                .foregroundStyle(Dx.text)
+                .lineLimit(2)
+            if !tech.isEmpty {
+                Text(tech)
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.quiet)
+                    .lineLimit(1)
+            }
+            Text(status)
+                .veraFont(.meta)
+                .foregroundStyle(item.state == .failed ? Dx.danger : Dx.muted)
+                .lineLimit(3)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func rowMoreMenu(_ item: Downloads.Item) -> some View {
