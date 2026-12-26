@@ -101,7 +101,8 @@ free of any view (`Tests/Unit/TitleTests.swift`).
 - **Downloads** (`TitleDownloads.swift`): the page asks for a film, an episode or what's left of a season with `requestDownload`
   and shows the question about quality itself (`TitleSheet.quality`). That sheet does close itself, so "Choose the source myself"
   opens the streams only once it's gone (`choosing`).
-- **Restart** is written and stays hidden until Play can be told to start at the beginning (`Stremio.canPlayFromStart`).
+- **A stream the viewer picked themselves** (another one than Play would take) is said to be so (`manual`): when it won't play,
+  the page sends `VeraPickFailed` in place of trying the next one, and the list opens again.
 
 Typed search (`UI/Search/SearchTypedView.swift`, `SearchTypedSheet.swift`, `Engine/Stremio+Search.swift`) binds to
 `VeraShared.shared.search`, `searchPage`, and `closeTo` for Top Result, people/genre shortcuts, typo help, live Filter &
