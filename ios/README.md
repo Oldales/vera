@@ -28,6 +28,11 @@ Every screen takes its look from here, and writes out no colour, text style or a
 Each part of the app keeps to its own files, so work on two of them never meets. What a part asks of the page, and what it
 keeps, goes in its own `Engine/Stremio+….swift`; its `…Lane` class there is told to `forget()` when another viewer opens Vera.
 
+Still to do here, as on Android (#111, #115): send the viewer who tapped as `viewer` with `watched` and `videoWatched`
+(`WatchProgress.wireViewer`), and `manual` with `play`: `true` for a stream tapped in the list unless it's the one Play would
+take, then `false`. `play` can answer `{ veraDenied: "deny" | "unavailable", message }`: end that request and show the message.
+Copy `veraManual`, `startMs` and `veraFromZero` from the play payload into `pendingClose`.
+
 | Part | Screens | Engine |
 |---|---|---|
 | Home | `UI/Home/` | `Stremio+Home.swift` |
@@ -45,6 +50,13 @@ is added by the part whose list it's in: the rows for Customise Lumi and the app
 What Vera tells of itself (a new version, What's new) is a `NoticeSheet`: as tall as its words, with its buttons always in
 reach. A screen with nothing on it because its sources failed shows `ReachFailure`, Android's *Couldn't reach your addons*.
 Both are in `UI/Notices/`.
+
+Wick–Porcelain Lumi is drawn in `UI/Lumi/` (`LumiArtwork.swift`, `LumiCostume.swift`, `LumiAppearance.swift`,
+`LumiSpiralHop.swift`, `LumiLife.swift`, `LumiFlarePose.swift`, `LumiMarkLife.swift`, `LumiStageArt.swift`,
+`LumiOnScreen.swift`, `LumiMark.swift`) from the same 136-unit model sheet, wardrobe rules and timings as Android.
+`LumiMark` and `LumiCompanion` read the saved device-wide look from `VeraLumiLook` (`Engine/Stremio+Lumi.swift`),
+freeze cleanly under Reduce Motion, stop their display link while resting or clipped, and follow `LumiLineup`
+(`OneLumiSpec.lean`) so only the newest visible Lumi on screen shows.
 
 ### The shared engine (`Shared/`)
 

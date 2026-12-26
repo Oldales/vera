@@ -5437,6 +5437,11 @@ function describeStream(name, all, veraMeta) {
 //                                            "allow".
 //   veraAdultDenial(verdict)              -> { veraDenied: verdict, message } for a native caller to show, or null
 //                                            for "allow".
+//   veraAdultPass(link, verdict)          -> keeps a yes given with 18+ off for 10 s; any other verdict ends it.
+//                                            veraAdultPassHolds(link): the link may start without another check.
+//   veraAdultStartVerdict(dx, link, { meta, ms })
+//                                         -> async: asked right before a video starts (dx: window.__dxbi). "allow" without
+//                                            a check with 18+ on, or while the pass holds; no answer in time is "unavailable".
 //   veraAdultStored(title, marked)        -> "adult" | "clean" | "legacy": what a new download stores (Downloads.kt
 //                                            "veraAdult"); offline with 18+ off only "clean" plays.
 //   veraAdultFound(title, marked)         -> "adult" | "clean" | null: what phone.veraSavedLink reports online as a
@@ -5451,7 +5456,8 @@ function describeStream(name, all, veraMeta) {
 //                                         -> the verdict for a listed { st, d } item now
 //   veraReadyMeta(state)                  -> a Stremio state's Ready title details, else null
 //   veraAdultTitleLookup(type, metaId)    -> async: the title's details (open page, else addons), null on failure
-//   veraPlayerLinkVerdict(link, { meta }) -> async { verdict, st, meta } for a "#/player/..." link
+//   veraPlayerLinkVerdict(link, { meta }) -> async { verdict, st, meta } for a "#/player/..." link, by the viewer's
+//                                            setting as it answers
 
 const VERA_ADULT_VERIFY_MESSAGE = "Connect once to verify this download";
 const VERA_ADULT_DENIED_MESSAGE = "That isn't available on this profile.";
@@ -5465,6 +5471,42 @@ function veraAdultOptIn() {
     return typeof veraSearch !== "undefined" && !!veraSearch && typeof veraSearch.allowAdult === "function" && veraSearch.allowAdult() === true;
   } catch (_) {
     return false;
+  }
+}
+
+// (AdultSafetySpec Section 12) A link allowed with 18+ off is a clean title's: that yes stands for a moment, whoever watches.
+const _veraAdultPasses = new Map();
+const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
+
+function veraAdultPass(link, verdict) {
+  const key = _veraAdultLinkKey(link);
+  _veraAdultPasses.delete(key);
+  if (verdict !== "allow" || veraAdultOptIn()) return;
+  _veraAdultPasses.set(key, Date.now() + 10000);
+  if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
+}
+
+function veraAdultPassHolds(link) {
+  return Date.now() < (_veraAdultPasses.get(_veraAdultLinkKey(link)) || 0);
+}
+
+// (AdultSafetySpec Section 12) (the app gives up on its Play after 20 s)
+async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
+  if (dx?.veraAdultOn?.() === true) return "allow";
+  // (the player's own details can say what an earlier look didn't: they come before a pass)
+  if (veraAdultTitleMarked(meta)) return "deny";
+  if (typeof dx?.veraLinkVerdict !== "function" || dx.veraLinkHolds?.(link) === true) return "allow";
+  let timer;
+  try {
+    const verdict = await Promise.race([
+      dx.veraLinkVerdict(link, { meta }),
+      new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
+    ]);
+    return verdict === "allow" || verdict === "deny" ? verdict : "unavailable";
+  } catch (_) {
+    return "unavailable";
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -8214,19 +8256,21 @@ async function veraAdultTitleLookup(type, metaId) {
 // (P0-A #6, #8, #12, AdultSafetySpec playAnswer) One player link checked now: its own stream against its title.
 // meta: the caller's copy of the title (used only when it's the link's title); else, when the verdict needs it, the
 // title is looked up. An unreadable link is "unavailable". { verdict, st, meta }
+// The viewer's 18+ setting is read as each verdict is given, after what was waited for (AdultSafetySpec Section 11).
 async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitleLookup, allowAdult } = {}) {
-  const allow = typeof allowAdult === "boolean" ? allowAdult : veraAdultOptIn();
+  const allow = () => allowAdult !== false && veraAdultOptIn(); // (false: as with 18+ off)
   const route = veraPlayerLinkRoute(link);
   const st = route ? await veraPlayerLinkStream(link) : null;
   if (!st) return { verdict: "unavailable", st: null, meta: null };
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
   const videoId = route.videoId;
-  let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow, videoId });
+  let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
   // (a marker may be the title's own word: looked up before a refusal too. AdultSafetySpec lookedUp)
   if (verdict !== "allow" && !m && typeof lookup === "function") {
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
-    verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow, videoId });
+    verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
   }
+  veraAdultPass(link, verdict);
   return { verdict, st, meta: m };
 }
 
@@ -36592,7 +36636,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           if (typeof restrict !== "undefined" && restrict && !restrict.isHidden(m.type, m.id)) restrict.toggleHidden({ type: m.type, id: m.id, name: m.name, poster: m.poster || "" });
           const who = viewer();
           T.toast(`${m.name} is hidden${who && who.name ? ` for ${who.name}` : ""}`);
-          if (typeof history !== "undefined") history.back();
+          if (typeof window !== "undefined" && window.__dxbiTv?.goBack) window.__dxbiTv.goBack();
+          else if (typeof history !== "undefined") history.back();
           return true;
         }
         if (name === "ep-watched" || name === "ep-streams") {
@@ -36935,6 +36980,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
     const viewer = () => {
       try { return typeof viewers !== "undefined" && viewers.current ? viewers.current() : null; } catch (_) { return null; }
     };
+    function goBack() {
+      if (typeof window !== "undefined" && window.__dxbiTv?.goBack) window.__dxbiTv.goBack();
+      else if (typeof history !== "undefined") history.back();
+    }
+
     const go = (path) => {
       if (typeof navigate === "function") navigate(path);
       else location.hash = "#" + String(path).replace(/^#/, "");
@@ -37473,7 +37523,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           this.applyFocus();
           return "top";
         }
-        if (typeof history !== "undefined") history.back();
+        goBack();
         return "page";
       },
 
@@ -37658,20 +37708,20 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               const curSig = typeof T.viewerSig === "function" ? T.viewerSig() : "";
               if (playViewerSig && curSig && curSig !== playViewerSig) {
                 this.pendingStreams = null;
-                if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+                if (route() === "player") goBack();
                 return;
               }
               if (this.model && route() !== "player") {
                 this.streamsWindow(target, this.elFor("top", 0) || anchor);
               } else {
                 this.pendingStreams = { key: `${m.type}:${m.id}`, target, viewerSig: playViewerSig };
-                if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+                if (route() === "player") goBack();
               }
             },
             onCancel: () => {
               if (typeof quickPlay !== "undefined" && quickPlay && typeof quickPlay.veraCancel === "function") quickPlay.veraCancel();
               if (typeof window !== "undefined" && window.__dxbiTv && typeof window.__dxbiTv.cancelHandoff === "function") window.__dxbiTv.cancelHandoff();
-              if (route() === "player" && typeof history !== "undefined" && typeof history.back === "function") history.back();
+              if (route() === "player") goBack();
             },
           });
         } else {
@@ -73916,6 +73966,13 @@ function createMoods(deps = {}) {
         }
         const links = [];
         for (const d of chain) links.push(await link(d));
+        // (18+ may have been switched off meanwhile)
+        const verdictNow = verdictOf(saved);
+        if (verdictNow !== "allow") {
+          quickPlay.spares = []; veraLast.pending = null;
+          return withClass(veraAdultDenial(verdictNow));
+        }
+        veraAdultPass(links[0], verdictNow);
         const after = {};
         links.forEach((l, i) => {
           after[l] = links[i + 1] ? {
@@ -74066,6 +74123,9 @@ function createMoods(deps = {}) {
             if (typeof veraPick !== "undefined" && veraPick && typeof veraPick.playable === "function" && !veraPick.playable(d)) return done("settings", "playable");
           }
         }
+        // (18+ may have been switched off while the episode was looked up)
+        const veraAdultLast = veraStreamAdultVerdict(st, veraAdultMeta, { videoId: vid });
+        if (veraAdultLast !== "allow") return done(...(veraAdultLast === "deny" ? ["settings", "adult"] : ["transient", "adultUnknown"]));
         return done(false, "ok");
       },
       veraSyncServer(action, value) { return veraSyncServer(action, value); },
@@ -74809,6 +74869,13 @@ function createMoods(deps = {}) {
               veraItem = good;
               spares = veraSparesOf(veraPs.items.filter((x) => !veraBad.has(x)), good);
             }
+          }
+          // (18+ may have been switched off while the links were checked)
+          veraAdultNow = veraItemAdultVerdict(veraItem, veraMetaNow, veraEp);
+          veraAdultPass(veraItem.st.deepLinks.player, veraAdultNow);
+          if (veraAdultNow !== "allow") {
+            quickPlay.spares = []; veraLast.pending = null;
+            return veraAdultDenial(veraAdultNow);
           }
           quickPlay.from = from;
           quickPlay.veraSparesVideoId = veraVid;
@@ -75926,9 +75993,9 @@ function createMoods(deps = {}) {
     // (P0-A #6, #8, AdultSafetySpec playAnswer) One player link checked now against its own title (looked up when no
     // page holds it): "allow" | "deny" | "unavailable"; only "allow" plays. sameVideo: for a link Vera didn't pick
     // itself (Stremio's next episode), its file must be that episode's too, else "unavailable"
-    veraLinkVerdict: async (link, { sameVideo = false } = {}) => {
+    veraLinkVerdict: async (link, { sameVideo = false, meta } = {}) => {
       try {
-        const r = await veraPlayerLinkVerdict(link, { meta: phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
+        const r = await veraPlayerLinkVerdict(link, { meta: meta?.id ? meta : phoneStreams ? veraReadyMeta(phoneStreams.state) : null });
         if (r.verdict !== "allow" || !sameVideo) return r.verdict;
         const route = veraPlayerLinkRoute(link), videoId = route.videoId || route.metaId;
         if (veraStreamMatchesVideo(r.st, videoId, r.meta, route.type)) return "allow";
@@ -75938,6 +76005,9 @@ function createMoods(deps = {}) {
       }
       catch (_) { return "unavailable"; }
     },
+    // (what a start asks: veraAdultStartVerdict)
+    veraLinkHolds: (link) => veraAdultPassHolds(link),
+    veraAdultOn: () => veraAdultOptIn(),
     veraIsKids: () => !!(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked),
     veraKidsAllowed: async (type, id) => {
       try {
@@ -75992,6 +76062,12 @@ function createMoods(deps = {}) {
       const candidates = exact ? [item] : [...(castOnly && !castOk(item) ? [] : [item]), ...same];
       if (!candidates.length) return null;
       const good = await veraStreamPicker.probeFirst(candidates, { budgetMs: 8000 });
+      // (18+ may have been switched off while the links were checked)
+      if (good) {
+        const verdict = veraItemAdultVerdict(good, veraMeta, { videoId });
+        veraAdultPass(good.st.deepLinks.player, verdict);
+        if (verdict !== "allow") return null;
+      }
       if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
       return good ? hash(good.st.deepLinks.player) : null;
     },

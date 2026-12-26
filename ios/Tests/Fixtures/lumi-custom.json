@@ -1,0 +1,7 @@
+{
+  "from": "empty.json",
+  "dx": {
+    "vera.lumiAppearance": "sky|coral|cozy|cat|beret|full|airmail|bookworm",
+    "phone.party.state": {"active": false, "name": "Sam", "lastCode": "LAMP-4242-ORBT", "members": [], "chat": []}
+  }
+}

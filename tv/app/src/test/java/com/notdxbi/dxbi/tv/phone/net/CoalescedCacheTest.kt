@@ -50,6 +50,34 @@ class CoalescedCacheTest {
         assertEquals("first", cache.get("x"))
     }
 
+    /** Looked up right after a caller missed the cache: that is when [landing] runs. */
+    private class LandsOnLookup(private val landing: () -> Unit) {
+        private var landed = false
+        override fun hashCode(): Int {
+            if (!landed) {
+                landed = true
+                landing()
+            }
+            return 1
+        }
+        override fun equals(other: Any?) = this === other
+    }
+
+    @Test
+    fun anAnswerThatLandsBetweenTheMissAndTheFlightIsNotAskedForAgain() = runBlocking {
+        for (mode in CoalescingMode.entries) {
+            val cache = CoalescedCache<String, String>(maxSize = 8, mode = mode)
+            val asked = AtomicInteger()
+            val value = cache.getOrFetch("k", flightKey = LandsOnLookup { cache.put("k", "landed") }) {
+                asked.incrementAndGet()
+                "asked again"
+            }
+            assertEquals("$mode", "landed", value)
+            assertEquals("$mode", 0, asked.get())
+            assertEquals("$mode", "landed", cache.get("k"))
+        }
+    }
+
     @Test
     fun clearBumpsGenerationAndPreventsStaleInFlightWrites() = runBlocking {
         val cache = CoalescedCache<String, String>(
