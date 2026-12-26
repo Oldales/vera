@@ -1,4 +1,64 @@
+import Observation
 import SwiftUI
+
+/** Device-wide setting for Settings → Look & sound → Poster titles & years (mirrors Android's `VeraLook.posterLabels`). */
+@MainActor
+@Observable
+final class VeraPosterLabels {
+    static let shared = VeraPosterLabels()
+    static let key = "posterLabels"
+
+    private let defaults: UserDefaults
+
+    var show: Bool {
+        didSet {
+            guard show != oldValue else { return }
+            defaults.set(show, forKey: Self.key)
+        }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.show = defaults.bool(forKey: Self.key)
+    }
+}
+
+/** Optional title + 4-digit year caption under posters (mirrors Android's `VeraPosterCaption`). */
+struct VeraPosterCaption: View {
+    @Environment(\.dynamicTypeSize) private var textSize
+    var name: String
+    var year: String?
+
+    static func fourDigitYear(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let head = String(raw.prefix(4))
+        return head.count == 4 && head.allSatisfy(\.isNumber) ? head : nil
+    }
+
+    private var maxTitleLines: Int {
+        if textSize >= .accessibility3 { return 3 }
+        if textSize.isAccessibilitySize { return 2 }
+        return 1
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: VeraSpace.hair) {
+            Text(name)
+                .veraFont(.label)
+                .foregroundStyle(Dx.text)
+                .lineLimit(maxTitleLines)
+                .multilineTextAlignment(.leading)
+            if let yr = Self.fourDigitYear(year) {
+                Text(yr)
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.muted)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, VeraSpace.hair)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
 
 extension View {
     /** A card's edge: its corners, the hairline (ivory when it's the one picked) and what a hold lifts */
@@ -44,10 +104,14 @@ struct PosterCard: View {
     var fills = false
     var rank: Int?
     var progress: Double?
+    /** nil: follows Settings → Look & sound → Poster titles & years; false when the caller draws its own caption */
+    var showLabels: Bool? = nil
+
+    private var labelsOn: Bool { showLabels ?? VeraPosterLabels.shared.show }
 
     var body: some View {
         let width = fills ? nil : VeraSize.poster(screen)
-        Color.clear
+        let card = Color.clear
             .aspectRatio(2 / 3, contentMode: .fit)
             .frame(width: width, height: width.map { $0 * 1.5 })
             .overlay { Art(url: veraGridPoster(title.art), maxPixelSize: 640, name: title.name).opacity(title.watched ? 0.68 : 1) }
@@ -65,8 +129,20 @@ struct PosterCard: View {
             .overlay(alignment: .bottom) { if let progress, progress > 0 { ProgressLine(value: progress) } }
             .background(Dx.placeholder)
             .veraCard(fills ? VeraRadius.grid : VeraRadius.poster)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel([rank.map { "Number \($0)" }, title.name, title.watched ? "Watched" : nil].compactMap { $0 }.joined(separator: ", "))
+
+        Group {
+            if labelsOn {
+                VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                    card
+                    VeraPosterCaption(name: title.name, year: title.year)
+                }
+                .frame(width: width, alignment: .leading)
+            } else {
+                card
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([rank.map { "Number \($0)" }, title.name, title.watched ? "Watched" : nil].compactMap { $0 }.joined(separator: ", "))
     }
 }
 

@@ -626,7 +626,8 @@ final class HomeTests: XCTestCase {
         let key = HomeTitleFilter.key(t)
         lane.watchedOverrides[key] = true
         lane.libraryOverrides[key] = true
-        lane.dismissedContinue.insert("tt99999901")
+        lane.liveMarks["tt99999901"] = HomeTitleMark(watched: true, inList: true)
+        lane.dismissingContinue.insert("tt99999901")
         lane.moodRows = ("u1", [HomeMoodRow(id: "cozy", name: "Cozy", items: [t])])
 
         let eff = lane.effectiveTitle(t)
@@ -636,7 +637,8 @@ final class HomeTests: XCTestCase {
         lane.forget()
         XCTAssertTrue(lane.watchedOverrides.isEmpty)
         XCTAssertTrue(lane.libraryOverrides.isEmpty)
-        XCTAssertTrue(lane.dismissedContinue.isEmpty)
+        XCTAssertTrue(lane.liveMarks.isEmpty)
+        XCTAssertTrue(lane.dismissingContinue.isEmpty)
         XCTAssertNil(lane.moodRows)
         XCTAssertFalse(lane.effectiveTitle(t).watched)
     }
@@ -673,44 +675,6 @@ final class HomeTests: XCTestCase {
             CustomiseHomePin.errorMessage(for: nil),
             "That isn't the parental PIN."
         )
-    }
-
-    func testHomeSeeAllRulesPreserveChipsInitialKindAndEmptyOrErrorState() {
-        let film = title("tt99999901", type: "movie")
-        let show = title("tt99999913", type: "series")
-        let mood = HomeMoodRow(
-            id: "cozy",
-            name: "Cozy Mystery",
-            line: "Gentle puzzles.",
-            filterType: "all",
-            filterRaw: Json.encode(["type": "all", "preset": "Cozy Mystery"]),
-            items: [film, show]
-        )
-
-        // initialKind overrides mood.filterJSON's "type": "all"
-        let movieFilter = HomeSeeAllRules.initialFilter(initialKind: "movie", moodFilterType: mood.filterType)
-        XCTAssertEqual(movieFilter, "movie")
-        let fields = HomeSeeAllRules.browseFields(mood: mood, initialKind: "movie", filterType: movieFilter)
-        XCTAssertEqual(fields.string("type"), "movie")
-        XCTAssertEqual(fields.string("preset"), "Cozy Mystery")
-
-        // After filtering to Films, BrowseState.titles has only movies, but BrowseState.types keeps all 3 chips
-        let filteredState = BrowseState([
-            "titles": [["id": "tt99999901", "type": "movie", "name": "Film"]],
-            "loading": false,
-            "types": ["all", "movie", "series"],
-        ])
-        XCTAssertEqual(HomeSeeAllRules.availableTypes(browseState: filteredState, moodItems: mood.items), ["all", "movie", "series"])
-
-        // When BrowseState finishes empty or with an error, rawTitles does NOT fall back to mood.items
-        let errorState = BrowseState(["titles": [], "loading": false, "error": "Couldn't reach catalog", "types": ["all", "movie", "series"]])
-        XCTAssertTrue(HomeSeeAllRules.rawTitles(browseState: errorState, moodItems: mood.items).isEmpty)
-
-        let emptyState = BrowseState(["titles": [], "loading": false, "types": ["all", "movie", "series"]])
-        XCTAssertTrue(HomeSeeAllRules.rawTitles(browseState: emptyState, moodItems: mood.items).isEmpty)
-
-        // Before shared engine answers (browseState == nil), mood.items stays visible
-        XCTAssertEqual(HomeSeeAllRules.rawTitles(browseState: nil, moodItems: mood.items).map(\.id), ["tt99999901", "tt99999913"])
     }
 
     @MainActor
@@ -776,5 +740,268 @@ final class HomeTests: XCTestCase {
             await task.value
         }
         XCTAssertNil(lane.moodRows)
+    }
+
+    // MARK: - Review fixes (4/9, 5, 7, 8, 14, 15, 16, 19)
+
+    @MainActor
+    func testPinnedMoodOpensSearchsGridInTheTypeHomeShows() {
+        let mood = HomeMoodRow(
+            id: "cozy",
+            name: "Cozy Mystery",
+            line: "Gentle puzzles.",
+            light: "#E5A93C",
+            filterType: "series",
+            filterRaw: Json.encode(["type": "series", "preset": "Cozy Mystery", "sort": "rated"]),
+            items: [title("tt99999902", type: "series")]
+        )
+
+        let films = HomeMoodGrid.target(mood, kind: "movie")
+        XCTAssertEqual(films.title, "Cozy Mystery")
+        XCTAssertEqual(films.line, "Gentle puzzles.")
+        XCTAssertNotNil(films.dot)
+        XCTAssertEqual(films.grid.type, "movie")
+        XCTAssertEqual(films.grid.name, "Cozy Mystery")
+        XCTAssertEqual(films.grid.sort, "rated")
+
+        // With Home on everything, the mood's own type
+        XCTAssertEqual(HomeMoodGrid.target(mood, kind: nil).grid.type, "series")
+
+        // A mood saved without a type or a name still opens as itself
+        let bare = HomeMoodRow(id: "late", name: "Late Night", items: [title("tt99999903")])
+        XCTAssertEqual(HomeMoodGrid.target(bare, kind: nil).grid.type, "all")
+        XCTAssertEqual(HomeMoodGrid.target(bare, kind: nil).grid.name, "Late Night")
+    }
+
+    @MainActor
+    func testMarksFromThePageAndChangesMadeHere() {
+        let lane = HomeLane()
+        let poster = title("tt99999901")
+        let key = HomeTitleFilter.key(poster)
+        func answer(watched: Bool, inList: Bool, askedMs: Int64) -> Bool {
+            lane.applyLiveMarks(["marks": ["tt99999901": ["watched": watched, "inList": inList]]], requestedIds: ["tt99999901"], askedMs: askedMs)
+        }
+
+        // Nothing answered yet: the menu doesn't guess, also while the library is still coming
+        XCTAssertFalse(lane.marksKnown(poster))
+        XCTAssertFalse(lane.applyLiveMarks(["marks": [:], "loading": true], requestedIds: ["tt99999901"], askedMs: 500))
+        XCTAssertFalse(lane.marksKnown(poster))
+
+        // The page knows it's watched and in My List, though the poster came without that
+        XCTAssertTrue(answer(watched: true, inList: true, askedMs: 1_000))
+        XCTAssertTrue(lane.marksKnown(poster))
+        XCTAssertTrue(lane.effectiveTitle(poster).watched)
+        XCTAssertTrue(lane.effectiveTitle(poster).inLibrary)
+
+        // Marked as not watched here: an answer from before, or from while it is saved, doesn't take it back
+        lane.watchedOverrides[key] = false
+        lane.markChanged("tt99999901", atMs: 10_000)
+        _ = answer(watched: true, inList: true, askedMs: 9_000)
+        XCTAssertFalse(lane.effectiveTitle(poster).watched)
+        _ = answer(watched: true, inList: true, askedMs: 10_500)
+        XCTAssertFalse(lane.effectiveTitle(poster).watched)
+
+        // One asked for well after it counts: it may have been changed on another device since
+        _ = answer(watched: true, inList: false, askedMs: 10_000 + HomeLane.changeSettlesMs)
+        XCTAssertTrue(lane.effectiveTitle(poster).watched)
+        XCTAssertFalse(lane.effectiveTitle(poster).inLibrary)
+        XCTAssertNil(lane.watchedOverrides[key])
+    }
+
+    @MainActor
+    func testLeaveHomeResetsQuietHomeSoPinnedAndEditedMoodsShowCanonicalOnReturn() {
+        let lane = HomeLane()
+        let cat = Row(index: 0, key: "popular", name: "Popular", type: "movie", addon: "Fixture", discover: nil, state: .ready, items: [title("tt99999901")])
+        let moodV1 = HomeMoodRow(id: "cozy", name: "Cozy Mystery", items: [title("tt99999902")])
+
+        lane.rowSpans = ["top": HomeRowSpan(minY: 0, maxY: 150), "billboard": HomeRowSpan(minY: 160, maxY: 600), "vera:mood:cozy": HomeRowSpan(minY: 610, maxY: 800)]
+        lane.visibleRange = (0, 852)
+        XCTAssertEqual(lane.visibleKeys, ["top", "billboard", "vera:mood:cozy"])
+
+        // Initial visit: mood + catalog visible
+        let v1 = "u1|all|\(lane.homeTurn)"
+        let first = lane.quietHome.resolve(
+            wanted: [.moodShelf(moodV1, moodV1.items), .catalog(cat)],
+            airing: [],
+            visit: v1,
+            pulled: false,
+            kids: false,
+            rules: nil,
+            layout: HomeLayout(),
+            visibleKeys: ["top", "billboard", HomeRowEntry.catalog(cat).itemKey],
+            isAllowed: { _ in true }
+        )
+        XCTAssertEqual(first.rows.map(\.itemKey), ["vera:mood:cozy", "cat:popular"])
+
+        // User switches to Search, renames "Cozy Mystery" -> "Rainy Puzzles" and pins a new mood "Late Night", then returns to Home
+        lane.leaveHome()
+        XCTAssertTrue(lane.visibleKeys.isEmpty)
+        let away = "u1|all|\(lane.homeTurn)"
+        // (Home can draw while another tab is in front: that mustn't hold the old rows either)
+        _ = lane.quietHome.resolve(
+            wanted: [.moodShelf(moodV1, moodV1.items), .catalog(cat)],
+            airing: [],
+            visit: away,
+            pulled: false,
+            kids: false,
+            rules: nil,
+            layout: HomeLayout(),
+            visibleKeys: lane.visibleKeys,
+            isAllowed: { _ in true }
+        )
+        let moodV2 = HomeMoodRow(id: "cozy", name: "Rainy Puzzles", items: [title("tt99999903")])
+        let moodNew = HomeMoodRow(id: "late", name: "Late Night", items: [title("tt99999904")])
+        let v2 = "u1|all|\(lane.homeTurn)"
+        let afterReturn = lane.quietHome.resolve(
+            wanted: [.moodShelf(moodNew, moodNew.items), .moodShelf(moodV2, moodV2.items), .catalog(cat)],
+            airing: [],
+            visit: v2,
+            pulled: false,
+            kids: false,
+            rules: nil,
+            layout: HomeLayout(),
+            visibleKeys: lane.visibleKeys,
+            isAllowed: { _ in true }
+        )
+        XCTAssertEqual(afterReturn.rows.map(\.itemKey), ["vera:mood:late", "vera:mood:cozy", "cat:popular"])
+        if case .moodShelf(let updated, let items) = afterReturn.rows[1] {
+            XCTAssertEqual(updated.name, "Rainy Puzzles")
+            XCTAssertEqual(items.map(\.id), ["tt99999903"])
+        } else {
+            XCTFail("Expected updated mood shelf at index 1")
+        }
+
+        // Back on screen: the places measured before still count, though SwiftUI doesn't report them again
+        lane.backHome()
+        XCTAssertEqual(lane.visibleKeys, ["top", "billboard", "vera:mood:cozy"])
+    }
+
+    func testBillboardVisibleFractionMeasuresSpanAcrossHeaderSizesAndLandscape() {
+        // Unmeasured span defaults to visible (1.0)
+        XCTAssertEqual(HomeBillboardRules.visibleFraction(span: nil, visibleTop: 100, visibleBottom: 800), 1, accuracy: 0.001)
+
+        // Portrait standard: billboard [160, 650] (height 490)
+        let portrait = HomeRowSpan(minY: 160, maxY: 650)
+        XCTAssertEqual(HomeBillboardRules.visibleFraction(span: portrait, visibleTop: 108, visibleBottom: 852), 1, accuracy: 0.001)
+        XCTAssertTrue(HomeBillboardRules.isEnoughVisible(span: portrait, visibleTop: 108, visibleBottom: 852))
+
+        // Scrolled just past half off under top bar: visibleTop = 406 -> 244/490 < 0.5
+        XCTAssertLessThan(HomeBillboardRules.visibleFraction(span: portrait, visibleTop: 406, visibleBottom: 1150), 0.5)
+        XCTAssertFalse(HomeBillboardRules.isEnoughVisible(span: portrait, visibleTop: 406, visibleBottom: 1150))
+
+        // AX5 largest text header (260 pt tall): billboard [260, 750], still 100% visible at rest
+        let ax5 = HomeRowSpan(minY: 260, maxY: 750)
+        XCTAssertEqual(HomeBillboardRules.visibleFraction(span: ax5, visibleTop: 108, visibleBottom: 852), 1, accuracy: 0.001)
+        XCTAssertTrue(HomeBillboardRules.isEnoughVisible(span: ax5, visibleTop: 500, visibleBottom: 1244))   // 250/490 > 0.5
+        XCTAssertFalse(HomeBillboardRules.isEnoughVisible(span: ax5, visibleTop: 510, visibleBottom: 1254))  // 240/490 < 0.5
+
+        // Landscape short billboard (height 200): [130, 330]
+        let landscape = HomeRowSpan(minY: 130, maxY: 330)
+        XCTAssertEqual(HomeBillboardRules.visibleFraction(span: landscape, visibleTop: 170, visibleBottom: 393), 0.8, accuracy: 0.001)
+        XCTAssertTrue(HomeBillboardRules.isEnoughVisible(span: landscape, visibleTop: 230, visibleBottom: 453))  // 100/200 == 0.5
+        XCTAssertFalse(HomeBillboardRules.isEnoughVisible(span: landscape, visibleTop: 231, visibleBottom: 454)) // 99/200 < 0.5
+
+        // Completely off-screen above or zero-height span -> 0
+        XCTAssertEqual(HomeBillboardRules.visibleFraction(span: portrait, visibleTop: 700, visibleBottom: 1500), 0, accuracy: 0.001)
+        XCTAssertEqual(HomeBillboardRules.visibleFraction(span: HomeRowSpan(minY: 200, maxY: 200), visibleTop: 0, visibleBottom: 800), 0, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testPosterLabelsYearParsingAndPersistence() {
+        XCTAssertEqual(VeraPosterCaption.fourDigitYear("2024"), "2024")
+        XCTAssertEqual(VeraPosterCaption.fourDigitYear("2021-"), "2021")
+        XCTAssertEqual(VeraPosterCaption.fourDigitYear("2019-2024"), "2019")
+        XCTAssertNil(VeraPosterCaption.fourDigitYear("TBA"))
+        XCTAssertNil(VeraPosterCaption.fourDigitYear(nil))
+
+        let suiteName = "VeraPosterLabelsTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let labels = VeraPosterLabels(defaults: defaults)
+        XCTAssertFalse(labels.show)
+        labels.show = true
+        XCTAssertTrue(VeraPosterLabels(defaults: defaults).show)
+    }
+
+    @MainActor
+    func testRemovedFromContinueWatchingIsBackOnceWatchedAgain() {
+        let lane = HomeLane()
+        XCTAssertTrue(lane.showsContinue("tt99999901"))
+
+        // On its way out, an older answer that still has it doesn't bring it back
+        lane.dismissStarted("tt99999901")
+        XCTAssertFalse(lane.showsContinue("tt99999901"))
+        XCTAssertTrue(lane.showsContinue("tt99999902"))
+
+        // Done: watched again, it shows
+        lane.dismissEnded("tt99999901")
+        XCTAssertTrue(lane.showsContinue("tt99999901"))
+    }
+
+    @MainActor
+    func testAChangeRejectsNilViewerKidsFlipAndAccountSwitch() async {
+        let stremio = Stremio()
+        stremio.viewer = nil
+        XCTAssertNil(stremio.currentHomeViewer)
+        XCTAssertFalse(stremio.sameHomeViewer(nil))
+
+        // Unpopulated viewer refuses actions & dxForViewer
+        let watchedOutcome = await stremio.homeMarkWatched(scope: nil, title: title("tt99999901"), watched: true)
+        XCTAssertEqual(watchedOutcome, .failed)
+        let listOk = await stremio.homeKeepInList(scope: nil, title: title("tt99999901"), add: true)
+        XCTAssertFalse(listOk)
+        let hideOk = await stremio.homeHideTitle(scope: nil, title: title("tt99999901"), hidden: true)
+        XCTAssertFalse(hideOk)
+        let cwOk = await stremio.homeRemoveContinue(scope: nil, id: "tt99999901")
+        XCTAssertFalse(cwOk)
+
+        // Known viewer produces scope; flipping kids flag or switching viewer invalidates it
+        stremio.viewer = Viewer(["id": "main", "name": "Sam", "kids": false, "colour": "#E5A93C"])
+        let adultScope = stremio.currentHomeViewer
+        XCTAssertNotNil(adultScope)
+        XCTAssertTrue(stremio.sameHomeViewer(adultScope))
+
+        // Flipping kids flag ("main:0" -> "main:1") invalidates the old scope
+        stremio.viewer = Viewer(["id": "main", "name": "Sam", "kids": true, "colour": "#E5A93C"])
+        XCTAssertFalse(stremio.sameHomeViewer(adultScope))
+
+        // Back on them it counts again; another account's viewer with the same id ("main") isn't them
+        stremio.viewer = Viewer(["id": "main", "name": "Sam", "kids": false, "colour": "#E5A93C"])
+        XCTAssertTrue(stremio.sameHomeViewer(adultScope))
+        stremio.veraSignOutSeq += 1
+        XCTAssertFalse(stremio.sameHomeViewer(adultScope))
+    }
+
+    @MainActor
+    func testLayoutRefreshGuardBlocksOlderAnswersWhileSavePendingOrInFlight() {
+        let lane = HomeLane()
+        let mine = TitleViewerStamp(viewerId: "u1", viewerTag: "u1:0", signOutSeq: 0)
+        let next = TitleViewerStamp(viewerId: "u2", viewerTag: "u2:0", signOutSeq: 0)
+
+        // Before any drag: an answer may be used
+        let before = lane.layoutSaveGen
+        XCTAssertTrue(lane.canApplyLayoutRefresh(startedGen: before, scope: mine))
+
+        // A row is dragged: neither an older answer nor a new one may take the order back while the save waits
+        lane.layoutSaveGen += 1
+        lane.pendingLayoutSave = (mine, ["order": ["b", "a"]])
+        XCTAssertFalse(lane.canApplyLayoutRefresh(startedGen: before, scope: mine))
+        XCTAssertFalse(lane.canApplyLayoutRefresh(startedGen: lane.layoutSaveGen, scope: mine))
+
+        // On its way: still not, also with a second save started before the first has answered
+        lane.pendingLayoutSave = nil
+        lane.layoutSaveStarted(mine)
+        lane.layoutSaveStarted(mine)
+        XCTAssertFalse(lane.canApplyLayoutRefresh(startedGen: lane.layoutSaveGen, scope: mine))
+        lane.layoutSaveEnded(mine)
+        XCTAssertFalse(lane.canApplyLayoutRefresh(startedGen: lane.layoutSaveGen, scope: mine))
+
+        // Another viewer on meanwhile gets their own order
+        XCTAssertTrue(lane.canApplyLayoutRefresh(startedGen: lane.layoutSaveGen, scope: next))
+
+        // Saved: an answer asked for before the drag is still too old, a new one counts
+        lane.layoutSaveEnded(mine)
+        XCTAssertFalse(lane.canApplyLayoutRefresh(startedGen: before, scope: mine))
+        XCTAssertTrue(lane.canApplyLayoutRefresh(startedGen: lane.layoutSaveGen, scope: mine))
     }
 }

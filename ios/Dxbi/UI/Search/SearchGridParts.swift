@@ -233,7 +233,7 @@ struct SearchPosterCell: View {
     }
 
     private var poster: some View {
-        PosterCard(title: title, fills: true)
+        PosterCard(title: title, fills: true, showLabels: false)
             .overlay(alignment: .topLeading) {
                 if let badge { mark(badge, words: Dx.ivory, back: Dx.ground.opacity(0.75)) }
             }

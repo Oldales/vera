@@ -77,6 +77,7 @@ extension Stremio {
         let key = HomeTitleFilter.key(title)
         let prevHomeWatched = homeLane.watchedOverrides[key]
         homeLane.watchedOverrides[key] = watched
+        homeLane.markChanged(title.id)
 
         var prevAll: (id: String, type: String, watched: Bool, started: Bool, progress: Double)?
         if var list = libraryLane.all, let idx = list.firstIndex(where: { matchesLibraryEntry($0, type: title.type, id: title.id) }) {
@@ -144,6 +145,7 @@ extension Stremio {
         let key = HomeTitleFilter.key(title)
         let prevHomeList = homeLane.libraryOverrides[key]
         homeLane.libraryOverrides[key] = inList
+        homeLane.markChanged(title.id)
 
         var prevBillboard: (id: String, type: String, inLibrary: Bool)?
         if let idx = billboard.firstIndex(where: { $0.id == title.id && (title.type.isEmpty || $0.type == title.type) }) {

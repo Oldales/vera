@@ -71,14 +71,19 @@ free of any view (`Tests/Unit/TitleTests.swift`).
   and title it's for, and one for another is never shown.
 - **Nothing on screen moves.** What the extras fill (the scores, who made it, the studios) has its place held from the start, and
   how tall the top is gets decided once, as the page opens.
-- **Whether it may open** is `TitleAccess.block`: either no is a no, and a kids profile waits until someone has answered.
+- **Whether it may open** is `TitleAccess.block`: either no is a no, and a kids profile waits until someone has answered. So does a
+  page opened before it's known who's watching. On both, nothing is kept once the page is left (`TitleMemory`): back on it, it's
+  closed until this visit's answer.
+- **What's changed is for whoever asked.** Each change goes to the page with their id (`veraDxForViewer`) and ends in a `TitleSaved`:
+  done, failed (said), or gone, when someone else is watching by then (nothing is said).
 - **The streams are read again** whenever the page comes back: Stremio's page keeps one list of them, and a tap only says which
   one of that list. No answer at all is said, with Try again.
 - **Opened at one season** (`TitleRef.videoId`, from Search): that season's episodes show at once and Play starts there, wherever
   they are in the show. Opened to play, it plays that episode. One the show doesn't have changes nothing (`TitleOpening`).
-- **Stremio holds one title at a time.** A page under another one keeps its last whole answer (`last`) and stays as it was left;
+- **Stremio holds one title at a time.** A page under another one keeps its last whole answer (`TitleMemory`) and stays as it was left;
   it asks again once it's alone on screen (`TitlePages`), so a swipe back that's let go halfway costs the page on top nothing.
-  What changes "the title that's open" (My List, watched) waits for that answer (`whenLive`), and says so when it doesn't come.
+  What changes "the title that's open" (My List, watched) waits for that answer (`whenLive`), says it worked only once it did, and
+  says so when it didn't.
   A title hidden meanwhile leaves the rows and grids that are already there (`TitleLane.hidden`).
 - **Into the page and back** is Apple's own zoom (`Stack` in `Base/Navigation.swift`): the poster grows into the page, a swipe
   puts it back, and Back, held, lists the pages by name, so a title always sets its `navigationTitle`. The poster stays at
@@ -114,6 +119,12 @@ A mood, a spotlight, a genre, a studio and a Home row's See all all open Browse'
 what a tap leads to are the pure rules in `SearchGridRules.swift` (`SearchGridTests`). Typed results' sheet and the grid's are
 built from the same `SearchSheetParts.swift`, the tabs, count line, chips and poster from `SearchGridParts.swift`. To open a grid
 from elsewhere: `Route.mood(id:)` with a mood's id, `spot:…`, `brand:…` or a `SearchGenreLink`, or `Route.browse(link:name:)`.
+Home's pinned moods open it with `HomeMoodGrid.target`.
+
+**A held poster's menu** (`.homeTitleMenu`, `UI/Home/HomeCards.swift`) is the same on Home and in Search's grids. iOS builds it
+without waiting, so `ensureHomeMarks` asks the page what the viewer has of a title as its poster shows; until that is known the
+menu says "Loading your library…" and doesn't guess. Everything it changes, and each Undo, takes a `TitleViewerStamp`
+(`TitleChanged.swift`) and does nothing once that isn't who is on, or when nobody was known.
 
 `LaunchIntro.swift` is the launch, `LumiLoadingStage` the three loading stages with their touch (`LumiTouch.swift`). `PlayerCurtain.swift`
 is what the player shows until a stream's first picture (`Playback.hasEverRendered`): one of those stages or the Cinema backdrop,

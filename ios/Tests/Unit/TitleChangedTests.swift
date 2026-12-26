@@ -241,17 +241,17 @@ final class TitleChangedTests: XCTestCase {
         stremio.homeLane.rules = HomeRulesSnapshot(["viewerId": "main", "adultContent": true])
 
         // Under -VeraFixture none, dx(...) returns nil -> each optimistic lane call must fail and roll back everywhere
-        let watchedOutcome = await stremio.homeMarkWatched(who: "main", title: film, watched: true)
+        let watchedOutcome = await stremio.homeMarkWatched(scope: stremio.currentHomeViewer, title: film, watched: true)
         XCTAssertEqual(watchedOutcome, .failed)
         XCTAssertNil(stremio.homeLane.watchedOverrides[key])
         XCTAssertEqual(stremio.libraryLane.all?.first?.watched, false)
 
-        let listOk = await stremio.homeKeepInList(who: "main", title: film, add: false)
+        let listOk = await stremio.homeKeepInList(scope: stremio.currentHomeViewer, title: film, add: false)
         XCTAssertFalse(listOk)
         XCTAssertNil(stremio.homeLane.libraryOverrides[key])
         XCTAssertEqual(stremio.libraryLane.all?.map(\.id), [film.id])
 
-        let hideOk = await stremio.homeHideTitle(who: "main", title: film, hidden: true)
+        let hideOk = await stremio.homeHideTitle(scope: stremio.currentHomeViewer, title: film, hidden: true)
         XCTAssertFalse(hideOk)
         XCTAssertFalse(stremio.homeLane.gone.contains(key))
         XCTAssertFalse(stremio.titleLane.hidden.contains(film.id))

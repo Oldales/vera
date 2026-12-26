@@ -17,8 +17,82 @@ struct HomeBillboardPlaceholder: View {
 }
 
 /**
+ * Mark as watched and My List in a held title's menu, each with Undo and for the viewer who held it. Until the page has said
+ * what they have of the title there's no guess (Android's hold menu doesn't open before that).
+ */
+private struct HomeMarkActions: View {
+    var stremio: Stremio
+    var title: Title
+    var watched = true
+    var myList = true
+
+    var body: some View {
+        if stremio.homeLane.marksKnown(title) {
+            if watched {
+                Button { markWatched(!title.watched) } label: {
+                    Label(title.watched ? "Mark as not watched" : "Mark as watched", systemImage: "checkmark")
+                }
+            }
+            if myList {
+                Button { keep(!title.inLibrary) } label: {
+                    Label(title.inLibrary ? "Remove from My List" : "Add to My List", systemImage: title.inLibrary ? "minus" : "plus")
+                }
+            }
+        } else if watched || myList {
+            Button {
+                guard stremio.homeViewerOrSay() != nil else { return }
+                stremio.ensureHomeMarks(for: title.id, force: true)
+                stremio.show("Your library is still loading. Try again in a moment.")
+            } label: {
+                Label("Loading your library…", systemImage: "hourglass")
+            }
+        }
+    }
+
+    private func markWatched(_ next: Bool) {
+        guard let scope = stremio.homeViewerOrSay() else { return }
+        Task {
+            let outcome = await stremio.homeMarkWatched(scope: scope, title: title, watched: next)
+            guard stremio.sameHomeViewer(scope) else { return }
+            switch outcome {
+            case .done:
+                VeraHaptics.confirm()
+                stremio.show(next ? "\(title.name) marked as watched" : "\(title.name) marked as not watched") {
+                    undo(scope) { await stremio.homeMarkWatched(scope: scope, title: title, watched: !next, undo: true) == .done }
+                }
+            case .openTitle:
+                stremio.pendingTitle = title.ref
+            case .failed:
+                stremio.show("Couldn't change watched status")
+            }
+        }
+    }
+
+    private func keep(_ add: Bool) {
+        guard let scope = stremio.homeViewerOrSay() else { return }
+        Task {
+            let ok = await stremio.homeKeepInList(scope: scope, title: title, add: add)
+            guard stremio.sameHomeViewer(scope) else { return }
+            guard ok else { return stremio.show("Couldn't change My List") }
+            VeraHaptics.confirm()
+            stremio.show(add ? "\(title.name) added to My List" : "\(title.name) removed from My List") {
+                undo(scope) { await stremio.homeKeepInList(scope: scope, title: title, add: !add) }
+            }
+        }
+    }
+
+    private func undo(_ scope: TitleViewerStamp, _ back: @escaping @MainActor () async -> Bool) {
+        guard stremio.sameHomeViewer(scope) else { return }
+        Task {
+            let undone = await back()
+            if !undone && stremio.sameHomeViewer(scope) { stremio.show("Couldn't undo. Try again in a moment.") }
+        }
+    }
+}
+
+/**
  * Full Home poster hold menu matching Android's VeraHoldMenu.kt:
- * Details, Mark as watched / not watched (with Undo), Add to / Remove from My List (with Undo),
+ * Details, Mark as watched / not watched (with Undo), Add to / Remove from My List (with Undo), Add to category,
  * More like this vibe (non-kids tt titles), and Not interested (instant hide + Undo).
  */
 struct HomeTitleHoldModifier: ViewModifier {
@@ -28,6 +102,7 @@ struct HomeTitleHoldModifier: ViewModifier {
     var videoId: String? = nil
     /** False on a season card: marking it would mark the whole parent show watched (Android's `veraHoldShowsWatched`) */
     var canMarkWatched = true
+    @State private var categoryTitle: Title?
 
     private var effective: Title { stremio.homeLane.effectiveTitle(title) }
 
@@ -42,89 +117,53 @@ struct HomeTitleHoldModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shown = effective
-        content.holdMenu(shown.name, meta: metaLine) {
-            NavigationLink(value: Route.title(TitleRef(type: shown.type, id: shown.id, name: shown.name, videoId: videoId))) {
-                Label("Details", systemImage: "info.circle")
-            }
-            if canMarkWatched {
+        content
+            .onAppear { stremio.ensureHomeMarks(for: title.id) }
+            .holdMenu(shown.name, meta: metaLine) {
+                NavigationLink(value: Route.title(TitleRef(type: shown.type, id: shown.id, name: shown.name, videoId: videoId))) {
+                    Label("Details", systemImage: "info.circle")
+                }
+                HomeMarkActions(stremio: stremio, title: shown, watched: canMarkWatched)
                 Button {
-                    let who = stremio.viewer?.id
-                    let next = !shown.watched
+                    if stremio.homeViewerOrSay() != nil { categoryTitle = shown }
+                } label: {
+                    Label("Add to category", systemImage: "tag")
+                }
+                if !stremio.kidsNow && shown.id.hasPrefix("tt") {
+                    Button {
+                        guard let scope = stremio.homeViewerOrSay() else { return }
+                        stremio.homeLikeVibe(scope: scope, title: shown)
+                        VeraHaptics.confirm()
+                        stremio.show("We'll recommend more like \(shown.name)")
+                    } label: {
+                        Label("More like this vibe", systemImage: "hand.thumbsup")
+                    }
+                }
+                Divider()
+                Button(role: .destructive) {
+                    guard let scope = stremio.homeViewerOrSay() else { return }
                     Task {
-                        let outcome = await stremio.homeMarkWatched(who: who, title: shown, watched: next)
-                        guard who == nil || stremio.viewer?.id == who else { return }
-                        switch outcome {
-                        case .done:
-                            VeraHaptics.confirm()
-                            stremio.show(next ? "\(shown.name) marked as watched" : "\(shown.name) marked as not watched") {
-                                Task {
-                                    let back = await stremio.homeMarkWatched(who: who, title: shown, watched: !next, undo: true)
-                                    if back != .done && (who == nil || stremio.viewer?.id == who) {
-                                        stremio.show("Couldn't undo. Try again in a moment.")
-                                    }
+                        let ok = await stremio.homeHideTitle(scope: scope, title: shown, hidden: true)
+                        guard stremio.sameHomeViewer(scope) else { return }
+                        guard ok else { return stremio.show("Couldn't hide the title") }
+                        VeraHaptics.confirm()
+                        stremio.show("\(shown.name) won't show again") {
+                            guard stremio.sameHomeViewer(scope) else { return }
+                            Task {
+                                let undone = await stremio.homeHideTitle(scope: scope, title: shown, hidden: false)
+                                if !undone && stremio.sameHomeViewer(scope) {
+                                    stremio.show("Couldn't undo. Try again in a moment.")
                                 }
                             }
-                        case .openTitle:
-                            stremio.pendingTitle = shown.ref
-                        case .failed:
-                            stremio.show("Couldn't change watched status")
                         }
                     }
                 } label: {
-                    Label(shown.watched ? "Mark as not watched" : "Mark as watched", systemImage: "checkmark")
+                    Label("Not interested", systemImage: "eye.slash")
                 }
             }
-            Button {
-                let who = stremio.viewer?.id
-                let add = !shown.inLibrary
-                Task {
-                    let ok = await stremio.homeKeepInList(who: who, title: shown, add: add)
-                    guard who == nil || stremio.viewer?.id == who else { return }
-                    guard ok else { return stremio.show("Couldn't change My List") }
-                    VeraHaptics.confirm()
-                    stremio.show(add ? "\(shown.name) added to My List" : "\(shown.name) removed from My List") {
-                        Task {
-                            let undone = await stremio.homeKeepInList(who: who, title: shown, add: !add)
-                            if !undone && (who == nil || stremio.viewer?.id == who) {
-                                stremio.show("Couldn't undo. Try again in a moment.")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Label(shown.inLibrary ? "Remove from My List" : "Add to My List", systemImage: shown.inLibrary ? "minus" : "plus")
+            .sheet(item: $categoryTitle, onDismiss: { stremio.ensureHomeMarks(for: title.id, force: true) }) { picked in
+                LibraryCategoryPickSheet(title: picked)
             }
-            if !stremio.kidsNow && shown.id.hasPrefix("tt") {
-                Button {
-                    let who = stremio.viewer?.id
-                    stremio.homeLikeVibe(who: who, title: shown)
-                    VeraHaptics.confirm()
-                    stremio.show("We'll recommend more like \(shown.name)")
-                } label: {
-                    Label("More like this vibe", systemImage: "hand.thumbsup")
-                }
-            }
-            Divider()
-            Button(role: .destructive) {
-                let who = stremio.viewer?.id
-                Task {
-                    let ok = await stremio.homeHideTitle(who: who, title: shown, hidden: true)
-                    guard who == nil || stremio.viewer?.id == who else { return }
-                    guard ok else { return stremio.show("Couldn't hide the title") }
-                    VeraHaptics.confirm()
-                    stremio.show("\(shown.name) won't show again") {
-                        Task {
-                            let undone = await stremio.homeHideTitle(who: who, title: shown, hidden: false)
-                            if !undone && (who == nil || stremio.viewer?.id == who) {
-                                stremio.show("Couldn't undo. Try again in a moment.")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Label("Not interested", systemImage: "eye.slash")
-            }
-        }
     }
 }
 
@@ -143,6 +182,7 @@ struct HomeContinueTile: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.veraWidth) private var screen
     var item: Continue
+    @State private var categoryTitle: Title?
 
     private var effective: Title { stremio.homeLane.effectiveTitle(item.title) }
     private var episode: String? { episodeLabel(item.videoId) }
@@ -204,6 +244,10 @@ struct HomeContinueTile: View {
             .frame(width: width)
         }
         .frame(width: width)
+        .onAppear { stremio.ensureHomeMarks(for: item.title.id) }
+        .sheet(item: $categoryTitle, onDismiss: { stremio.ensureHomeMarks(for: item.title.id, force: true) }) { picked in
+            LibraryCategoryPickSheet(title: picked)
+        }
     }
 
     private func posterArt(width: CGFloat) -> some View {
@@ -250,31 +294,11 @@ struct HomeContinueTile: View {
         NavigationLink(value: Route.title(shown.ref)) {
             Label("Details", systemImage: "info.circle")
         }
+        HomeMarkActions(stremio: stremio, title: shown, myList: false)
         Button {
-            let who = stremio.viewer?.id
-            let next = !shown.watched
-            Task {
-                let outcome = await stremio.homeMarkWatched(who: who, title: shown, watched: next)
-                guard who == nil || stremio.viewer?.id == who else { return }
-                switch outcome {
-                case .done:
-                    VeraHaptics.confirm()
-                    stremio.show(next ? "\(shown.name) marked as watched" : "\(shown.name) marked as not watched") {
-                        Task {
-                            let back = await stremio.homeMarkWatched(who: who, title: shown, watched: !next, undo: true)
-                            if back != .done && (who == nil || stremio.viewer?.id == who) {
-                                stremio.show("Couldn't undo. Try again in a moment.")
-                            }
-                        }
-                    }
-                case .openTitle:
-                    stremio.pendingTitle = shown.ref
-                case .failed:
-                    stremio.show("Couldn't change watched status")
-                }
-            }
+            if stremio.homeViewerOrSay() != nil { categoryTitle = shown }
         } label: {
-            Label(shown.watched ? "Mark as not watched" : "Mark as watched", systemImage: "checkmark")
+            Label("Add to category", systemImage: "tag")
         }
     }
 
@@ -282,10 +306,10 @@ struct HomeContinueTile: View {
     private var continueDestructiveAction: some View {
         let shown = effective
         Button(role: .destructive) {
-            let who = stremio.viewer?.id
+            guard let scope = stremio.homeViewerOrSay() else { return }
             Task {
-                let ok = await stremio.homeRemoveContinue(who: who, id: shown.id)
-                if !ok && (who == nil || stremio.viewer?.id == who) {
+                let ok = await stremio.homeRemoveContinue(scope: scope, id: shown.id)
+                if !ok && stremio.sameHomeViewer(scope) {
                     stremio.show("Couldn't remove it. Try again.")
                 }
             }
@@ -356,7 +380,7 @@ struct HomeAiringCard: View {
 }
 
 /**
- * Shelf for a pinned Mood row: exact RowHeader 44pt layout with title + chevron opening HomeSeeAllView,
+ * Shelf for a pinned Mood row: exact RowHeader 44pt layout with title + chevron opening Search's grid (SearchGridPage),
  * plus trailing ⋮ row menu.
  */
 struct HomeMoodShelf<Content: View, More: View>: View {

@@ -210,7 +210,7 @@ struct TitleEpisodesList: View {
     private func actions(_ video: Video) -> some View {
         let saved = download(video)
         if !video.upcoming {
-            Button { onStreams(video) } label: { Label("Choose stream", systemImage: "list.bullet") }
+            chooseStream(video)
             // (Downloads never open on a kids profile, nor before the page has said who's watching)
             if stremio.viewer?.kids == false {
                 if let saved {
@@ -221,6 +221,19 @@ struct TitleEpisodesList: View {
             }
             Divider()
         }
+        watchedActions(video)
+        if let saved {
+            Divider()
+            TitleDownloadRemoval(item: saved)
+        }
+    }
+
+    private func chooseStream(_ video: Video) -> some View {
+        Button { onStreams(video) } label: { Label("Choose stream", systemImage: "list.bullet") }
+    }
+
+    @ViewBuilder
+    private func watchedActions(_ video: Video) -> some View {
         Button { onWatched(video, !video.watched, false) } label: {
             Label(video.watched ? "Mark as not watched" : "Mark as watched", systemImage: video.watched ? "eye.slash" : "eye")
         }
@@ -228,10 +241,6 @@ struct TitleEpisodesList: View {
             Button { onWatched(video, true, true) } label: {
                 Label("Mark up to E\(number) as watched", systemImage: "checkmark.circle")
             }
-        }
-        if let saved {
-            Divider()
-            TitleDownloadRemoval(item: saved)
         }
     }
 
@@ -263,7 +272,8 @@ struct TitleEpisodesList: View {
         let left = started ? TitleWords.episodeRemainingText(video: video, details: details, runtime: title.runtime) : nil
         let date = TitleWords.airDate(video.released)
         let stateText: String? = video.upcoming ? "Coming soon" : (video.watched ? "Watched" : left)
-        let baseMeta = [date, stateText].compactMap { $0 }.joined(separator: " · ")
+        // (with a download on the line its state is what counts: there's no room for the date as well)
+        let baseMeta = [saved == nil ? date : nil, stateText].compactMap { $0 }.joined(separator: " · ")
         let progressValue: Double = {
             if let p = video.progress, p > 0 { return p }
             if video.id == details?.resumeVideoId, let d = details, d.durationMs > 0 {
@@ -309,7 +319,12 @@ struct TitleEpisodesList: View {
 
                 // (a download takes the place of ⋮ until it's done, as on Android; holding the row still has everything)
                 if let saved, saved.state != .done {
-                    DownloadStatusIcon(item: saved) {}
+                    DownloadStatusIcon(item: saved, onDownload: {}) {
+                        Menu("More episode options") {
+                            if !video.upcoming { chooseStream(video) }
+                            watchedActions(video)
+                        }
+                    }
                 } else {
                     Menu {
                         actions(video)
@@ -399,22 +414,22 @@ struct TitleEpisodesList: View {
 
     @ViewBuilder
     private func episodeMetaLine(baseMeta: String, saved: Downloads.Item?) -> some View {
-        HStack(spacing: VeraSpace.xs) {
-            if !baseMeta.isEmpty {
-                Text(baseMeta)
-                    .veraFont(.meta)
-                    .foregroundStyle(Dx.muted)
-                    .lineLimit(1)
-            }
-            if let saved {
+        let watched = Text(baseMeta).veraFont(.meta).foregroundStyle(Dx.muted)
+        if let saved {
+            let state = Text(TitleDownloadRules.line(saved.state, progress: saved.progress)).veraFont(.meta).foregroundStyle(downloadColour(saved.state))
+            // (never cut off: what's watched goes when there's no room for both)
+            ViewThatFits(in: .horizontal) {
                 if !baseMeta.isEmpty {
-                    Text("·").veraFont(.meta).foregroundStyle(Dx.muted)
+                    HStack(spacing: VeraSpace.xs) {
+                        watched.lineLimit(1)
+                        Text("·").veraFont(.meta).foregroundStyle(Dx.muted)
+                        state.lineLimit(1)
+                    }
                 }
-                Text(TitleDownloadRules.line(saved.state, progress: saved.progress))
-                    .veraFont(.meta)
-                    .foregroundStyle(downloadColour(saved.state))
-                    .lineLimit(1)
+                state.lineLimit(2).multilineTextAlignment(.leading)
             }
+        } else {
+            watched.lineLimit(1)
         }
     }
 }

@@ -36,9 +36,9 @@ enum SettingsCatalog {
         SettingsSectionSpec(
             name: "Look & sound",
             symbol: "paintpalette",
-            summary: "Accent colour, Lumi, app logo, sounds",
+            summary: "Accent colour, poster titles, Lumi, app logo, sounds",
             groups: [
-                SettingsGroupSpec(name: nil, keys: ["look.accent", "look.startScreen", "go.lumiCustomise", "look.appIcon", "soundVolume"]),
+                SettingsGroupSpec(name: nil, keys: ["look.accent", "look.posterLabels", "look.startScreen", "go.lumiCustomise", "look.appIcon", "soundVolume"]),
             ]
         ),
         SettingsSectionSpec(
@@ -540,6 +540,13 @@ enum SettingsCatalog {
                 description: "Used for switches, progress bars and highlights.",
                 options: accentChoices.map { ($0.key, $0.label) },
                 val: stremio.profilesLane.accentKey
+            )
+        case "look.posterLabels":
+            return make(
+                type: "toggle",
+                label: "Poster titles & years",
+                description: "Show the title and release year under posters across Home, Search, Library, and More Like This.",
+                val: VeraPosterLabels.shared.show
             )
         case "look.startScreen":
             return make(

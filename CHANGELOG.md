@@ -6,6 +6,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Home closer to Android's (iPhone and iPad):** See all of a pinned Mood opens Browse's own grid, with its filters, order and
+  every page. Holding a poster knows what is already watched or in My List, and *Add to category* is there too. A Mood pinned
+  or changed in Search shows right on Home, a title removed from Continue Watching comes back once it's watched again, and a
+  row just moved stays where it was put. *Stop rotating* asks for the parental PIN on a locked Kids profile, and *Settings →
+  Look & sound* has *Poster titles & years* (`ios/Dxbi/UI/Home/`, `ios/Dxbi/Engine/Stremio+Home.swift`).
 - **Android-parity player controls, gestures, sheets, and skip overlays (iPhone and iPad):** Rebuilt the in-player
   controls and overlays to match Android (`PhoneControls.kt` / `PlayerGestures.kt`): segmented seek bar split at intro /
   recap / credits cuts with haptic segment crossings, top bar with Back, formatted `S1 · E3` episode subtitle, Settings,
@@ -180,7 +185,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   filter and turn around; an episode has its own menu, also when you hold it. More has Add to category, Allow for kids, Hide
   from lists, Info & Credits and Share. The stream list says when a film is still in theaters, and starts with Vera's pick.
   A title that can't be reached says so and tries again by itself once you're back online. On a Kids profile a title page
-  now stays closed until its rating is known. A season some catalogs list as a show of its own opens in its show
+  now stays closed until its rating is known, each time it's opened or gone back to. A season some catalogs list as a show of its own opens in its show
   (`ios/Dxbi/UI/Title`, `ios/Dxbi/UI/Streams`).
 - **Rate it, and more like it (iPhone and iPad):** Two thumbs come beside Play once you've finished something, and a line
   further down lets you change your answer. Under the cast are its trailers, the collection it's in and More Like This. A

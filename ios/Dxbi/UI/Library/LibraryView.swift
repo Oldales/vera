@@ -741,7 +741,7 @@ struct LibraryView: View {
                     LibrarySelectableTile(
                         item: item,
                         downloaded: isDownloaded,
-                        showTitle: choice.showTitles,
+                        showTitle: choice.showTitles || VeraPosterLabels.shared.show,
                         selected: selection.has(item.id),
                         onToggle: {
                             VeraHaptics.tick()
@@ -757,7 +757,7 @@ struct LibraryView: View {
                         LibraryPosterTile(
                             item: item,
                             downloaded: isDownloaded,
-                            showTitle: choice.showTitles
+                            showTitle: choice.showTitles || VeraPosterLabels.shared.show
                         )
                         .zoomSource(item.id)
                     }
@@ -841,7 +841,8 @@ private struct LibraryPosterTile: View {
             PosterCard(
                 title: item.title,
                 fills: true,
-                progress: item.started ? max(item.progress, 0.04) : nil
+                progress: item.started ? max(item.progress, 0.04) : nil,
+                showLabels: false
             )
             .overlay(alignment: .bottomLeading) {
                 if downloaded {

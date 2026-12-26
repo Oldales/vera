@@ -17,7 +17,8 @@ struct ReviewsView: View {
                         }
                         if !r.audience.isEmpty {
                             group(r.audienceTotal > r.audience.count ? "Audience reviews · \(r.audience.count) of \(r.audienceTotal)" : "Audience reviews") {
-                                ForEach(r.audience) { review in
+                                ForEach(TitleWords.lines(r.audience)) { line in
+                                    let review = line.value
                                     ReviewCard(
                                         heading: review.author, date: review.date,
                                         score: review.rating.map { "\(Int($0.rounded()))/10" },
@@ -50,9 +51,11 @@ struct ReviewsView: View {
     }
 
     private func scores(_ scores: [Score]) -> some View {
-        group("Scores") {
+        let lines = TitleWords.lines(scores)
+        return group("Scores") {
             VStack(spacing: 0) {
-                ForEach(scores) { score in
+                ForEach(lines) { line in
+                    let score = line.value
                     HStack(spacing: VeraSpace.md) {
                         VStack(alignment: .leading, spacing: VeraSpace.hair) {
                             Text(score.name).veraFont(.card).foregroundStyle(Dx.text)
@@ -63,7 +66,7 @@ struct ReviewsView: View {
                     }
                     .padding(.vertical, VeraSpace.sm)
                     .accessibilityElement(children: .combine)
-                    if score.id != scores.last?.id { Rectangle().fill(Dx.hairline).frame(height: 1) }
+                    if line.id != lines.last?.id { Rectangle().fill(Dx.hairline).frame(height: 1) }
                 }
             }
         }
@@ -79,7 +82,7 @@ struct ReviewsView: View {
         ].compactMap { $0 }
         if !lines.isEmpty {
             VStack(alignment: .leading, spacing: VeraSpace.xs) {
-                ForEach(lines, id: \.self) { Text($0).veraFont(.meta).foregroundStyle(Dx.quiet) }
+                ForEach(Array(lines.enumerated()), id: \.offset) { Text($0.element).veraFont(.meta).foregroundStyle(Dx.quiet) }
             }
         }
     }
