@@ -259,6 +259,9 @@ export function createPluginHost(overrides = {}) {
     catalogEndpoint() {
       return typeof CATALOG_ENDPOINT === "string" ? CATALOG_ENDPOINT : "";
     },
+    catalogStaticEndpoint() {
+      return typeof CATALOG_STATIC_ENDPOINT === "string" ? CATALOG_STATIC_ENDPOINT : "";
+    },
     keep(items, ...rest) {
       if (typeof api !== "undefined" && api && api.phone && typeof api.phone.veraKeep === "function") {
         return api.phone.veraKeep(items, ...rest);
@@ -396,6 +399,7 @@ export function createTestHost(opts = {}) {
     },
     addonServes: typeof opts.addonServes === "function" ? opts.addonServes : () => null,
     catalogEndpoint() { return String(opts.catalogEndpoint || ""); },
+    catalogStaticEndpoint() { return String(opts.catalogStaticEndpoint || ""); },
     keep(items, ...rest) { return typeof opts.keep === "function" ? opts.keep(items, ...rest) : null; },
     hasKeep() { return typeof opts.keep === "function"; },
     saveHomeLayout(vid, next) {

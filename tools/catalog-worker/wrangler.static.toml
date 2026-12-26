@@ -1,0 +1,10 @@
+name = "vera-catalog-static"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+# Static-only Cloudflare Workers Static Assets deployment for daily catalog shards (`s/v1/*`).
+# Served free and unlimited directly from Cloudflare's edge with zero Worker invocations and zero D1 reads.
+# Deployed only by catalog-sync.yml / catalog-vectors.yml — completely decoupled from `vera-catalog` code deploys.
+[assets]
+directory = "../../.catalog-static-out"
+not_found_handling = "none"
