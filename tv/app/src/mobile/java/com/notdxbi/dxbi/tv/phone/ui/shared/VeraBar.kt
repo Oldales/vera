@@ -98,12 +98,11 @@ import com.notdxbi.dxbi.tv.phone.Viewer
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraMe
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraRoundPicture
-import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcome
+import com.notdxbi.dxbi.tv.phone.ui.settings.veraSwitchTo
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeChild
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
@@ -195,11 +194,7 @@ fun VeraBar(
         if (busy != null) return
         busy = pick.id
         scope.launch {
-            val r = runCatching { stremio.veraChooseViewer(pick.id, null) }.getOrNull()
-            busy = null
-            // (a PIN to type, or anything else in the way: Who's watching, which says what's needed; not
-            // when the bar was left while it switched: REV 48)
-            if (r?.optBoolean("ok") == true) VeraWelcome.picked(pick.name) else if (isActive) VeraMe.openWho()
+            veraSwitchTo(stremio, pick) { busy = null }
         }
     }
 

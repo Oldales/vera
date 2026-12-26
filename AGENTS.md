@@ -103,7 +103,8 @@ R8 optimization; pass `-PveraR8Optimize=true` to check that locally.
 
 A pull request that touches `ios/` is built and tested on GitHub's Mac (`.github/workflows/ios.yml` runs
 `ios/Tests/lab.sh`). A draft gets a short run: every screen on one iPhone. Marking it ready adds a small iPhone, an iPad,
-the largest text and a clip. So keep a pull request a draft while working on it.
+the largest text and a clip. So keep a pull request a draft while working on it. A device that passed on exactly the same
+files before isn't run again. The Macs are few and shared: push when there's something to look at, not after every edit.
 
 - `python tools/ios-check.py` waits for this branch's run and lays the pictures side by side. Look at them: a green run
   only says the words are there.
@@ -118,9 +119,11 @@ the largest text and a clip. So keep a pull request a draft while working on it.
 
 The pictures on the [`screens` branch](https://github.com/Oldales/vera/tree/screens) are the design reference for what
 the phone app looks like now ([DESIGN.md](DESIGN.md)). `.github/workflows/android-screens.yml` takes them again at every
-change to `main`; a pull request gets the same of its own code (the run's `android-screens` file), and can't be merged
-when a screen no longer opens. That takes about 10 minutes; the check passes at once when nothing the phone app is made of
-changed (`APP` in `tools/android-screens.py`; an iPhone-only change or a new iPhone fixture doesn't count).
+change to the phone app or its generated lab data on `main`; a pull request gets the same of its own code (the run's
+`android-screens` file), and can't be merged when a screen no longer opens. That takes about 10 minutes; the check passes
+at once when nothing the phone lab build uses changed (`APP` and `LAB_DATA` `plugin.json` diff in
+`tools/android-screens.py`; sync, catalog/Worker, Android TV, iPhone/shared-engine, unit-test, and non-Settings/Moods JS
+changes don't count).
 A draft takes none: marking it ready does, so wait for that run before merging. To see them sooner, run the workflow by hand
 on the branch.
 
@@ -155,7 +158,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `CastRelaySpec`, `PageHistorySpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -168,6 +171,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   with a deadline, as the last thing before the player, YouTube or another app opens (`veraAdultStartVerdict`); a link
   allowed in the last 10 seconds needs no second check, and with 18+ on none is made (`AdultSafetySpec.lean` sections 11
   and 12).
+- Stremio's core turns an addon's `genres` into `links` of the category "Genres" and drops most of its own flags: read
+  genres through `veraAdultGenres(meta)`, never `meta.genres` alone.
 - Test with `node --test vera/test/picker/adult-safety-flows.test.mjs vera/test/picker/adult-safety-p0.test.mjs
   vera/test/picker/adult-off-title.test.mjs` and `lean vera/proofs/PickerSpec.lean`. Use fixtures for **Wrong video**,
   since the phone saves a synced `file=` rule.
@@ -330,4 +335,6 @@ the same so installed apps keep updating.
   counts, read [tools/profile-sync/README.md](tools/profile-sync/README.md) (keep client requests CORS-simple via
   `text/plain` JSON body fields and keep any aggregate counts out of D1); what it stores is in [PRIVACY.md](PRIVACY.md).
 - **Catalog (`tools/catalog-builder/`, `tools/catalog-worker/`):** the multi-database catalog behind Browse, Highest
-  Rated, Hidden Gems, Collections and vector Moods. See [tools/catalog-worker/README.md](tools/catalog-worker/README.md).
+  Rated, Hidden Gems, Collections and vector Moods, plus daily static edge shards (`vera-catalog-static`,
+  `wrangler.static.toml`, `CatalogStaticSpec.lean`) for default-audience titles, neighbors, franchises and top Browse
+  pages. See [tools/catalog-worker/README.md](tools/catalog-worker/README.md).

@@ -29,6 +29,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,9 +42,38 @@ RUNNER = f"{PKG}.test/androidx.test.runner.AndroidJUnitRunner"
 CLASSES = "com.notdxbi.dxbi.tv.lab"
 ON_PHONE = "/data/local/tmp/vera-screens"
 BRANCH = "screens"
-# What the phone app is made of (the workflow's `paths` are the same). Of the iPhone's made-up accounts Android only shows
-# home.json: the others change no picture here
-APP = ["tv", "vera", "dxbi.plugin.js", "ios/Tests/Fixtures/home.json", "tools/android-lab-data.mjs", ":!vera/proofs", ":(exclude,glob)vera/test/**/*.test.mjs", ":!vera/notes"]
+# What the phone app's lab build compiles and shows (the workflow's `paths` are the same). Android TV (`src/tv`),
+# iPhone shared engine (`engine-ios`), unit tests (`src/test*`), synced WebView bundles (`src/main/assets`), and
+# non-UI JS modules (`vera/sync`, `vera/picker`, `vera/party`, `vera/tv2`, ...) don't change any picture here.
+# Of the iPhone's made-up accounts Android only shows home.json: the others change no picture here.
+APP = [
+    "tv/app/src/main",
+    ":!tv/app/src/main/assets",
+    "tv/app/src/mobile",
+    "tv/app/src/lab",
+    "tv/app/src/castLab",
+    "tv/app/src/androidTestMobile",
+    "tv/app/build.gradle.kts",
+    "tv/build.gradle.kts",
+    "tv/gradle.properties",
+    "tv/settings.gradle.kts",
+    "tv/gradle",
+    "ios/Tests/Fixtures/home.json"
+]
+# Inputs to Gradle's `write*Data` task (tools/android-lab-data.mjs -> plugin.json: Settings + Moods). A change here
+# only retakes the pictures when the generated plugin.json output actually changes, so sync/catalog/reco refactors
+# that touch dxbi.plugin.js or vera/reco/catalog.js skip the 10-minute screenshot run.
+LAB_DATA = [
+    "tools/android-lab-data.mjs",
+    "dxbi.plugin.js",
+    "vera/module-script.mjs",
+    "vera/test/mood-app.mjs",
+    "vera/core/adult-safety.js",
+    "vera/bridge",
+    "vera/ai",
+    "vera/reco",
+    "vera/search"
+]
 # (and how the pictures are taken: a change there takes them again, but doesn't make them old)
 HOW = ["tools/android-screens.py", ".github/workflows/android-screens.yml"]
 # The phone in the design's mockups: 393 x 852 dp
@@ -108,12 +138,17 @@ def fetch(out):
     if taken["failed"]:
         print(f"NOT COMPLETE: these screens couldn't be opened, so their pictures are missing: {', '.join(taken['failed'])}")
     known = subprocess.run(["git", "cat-file", "-e", taken["commit"]], cwd=ROOT, capture_output=True).returncode == 0
-    since = run("git", "log", "--oneline", f"{taken['commit']}..origin/main", "--", *APP) if known else "(its commit isn't here)"
+    if not known:
+        since = "(its commit isn't here)"
+    else:
+        since = run("git", "log", "--oneline", f"{taken['commit']}..origin/main", "--", *APP)
+        if not since and lab_data_changed(taken["commit"], "origin/main"):
+            since = run("git", "log", "--oneline", f"{taken['commit']}..origin/main", "--", *LAB_DATA)
     if since:
-        print(f"OLD: main has changed the app since:\n{since}\nThe new pictures come when this has finished (if it failed, run it again there): "
+        print(f"OLD: main has changed the phone app since:\n{since}\nThe new pictures come when this has finished (if it failed, run it again there): "
               "https://github.com/Oldales/vera/actions/workflows/android-screens.yml")
         return 1
-    print("Nothing in the app has changed on main since.")
+    print("Nothing in the phone app has changed on main since.")
     return 1 if taken["failed"] else 0
 
 
@@ -344,7 +379,7 @@ def take(phone, tests, out):
 
 def write(out, pictures, failed, asked):
     commit = os.environ.get("SCREENS_COMMIT") or run("git", "rev-parse", "HEAD")
-    changed = "" if os.environ.get("SCREENS_COMMIT") or not run("git", "status", "--porcelain", "--", *APP) else " with changes that aren't committed"
+    changed = "" if os.environ.get("SCREENS_COMMIT") or not run("git", "status", "--porcelain", "--", *APP, *LAB_DATA) else " with changes that aren't committed"
     taken = {"commit": commit, "at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), "failed": failed, "asked": asked, "pictures": pictures}
     (out / "taken.json").write_text(json.dumps(taken, indent=1), encoding="utf-8")
     words = [
@@ -389,11 +424,45 @@ def join(folders, out):
     return 1 if both["failed"] else 0
 
 
-def touched(since):
-    changed = subprocess.run(["git", "diff", "--quiet", since, "HEAD", "--", *APP, *HOW], cwd=ROOT).returncode
-    if changed not in (0, 1):
+def git_changed(since, target, paths):
+    diff = subprocess.run(["git", "diff", "--quiet", since, target, "--", *paths], cwd=ROOT).returncode
+    if diff not in (0, 1):
         sys.exit(f"git couldn't compare with {since}")
-    print("yes" if changed else "no")
+    return diff == 1
+
+
+def lab_data_at(rev):
+    """The generated plugin.json (Settings + Moods) at `rev`, or None if it couldn't be built."""
+    archive = subprocess.run(["git", "archive", rev, "--", *LAB_DATA], cwd=ROOT, capture_output=True)
+    if archive.returncode != 0:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as files:
+            files.extractall(tmp, filter="data")
+        # Pin ESM mode so older Node versions don't need module-syntax detection for vera/**/*.js
+        (Path(tmp) / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
+        out = Path(tmp) / "out"
+        try:
+            gen = subprocess.run(
+                ["node", str(Path(tmp) / "tools/android-lab-data.mjs"), "--out", str(out)],
+                cwd=tmp, capture_output=True, timeout=30,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return None
+        plugin_json = out / "plugin.json"
+        return plugin_json.read_bytes() if gen.returncode == 0 and plugin_json.is_file() else None
+
+
+def lab_data_changed(since, target="HEAD"):
+    if not git_changed(since, target, LAB_DATA):
+        return False
+    before, after = lab_data_at(since), lab_data_at(target)
+    # (if either commit couldn't generate plugin.json, fail safe and retake the pictures)
+    return before is None or after is None or before != after
+
+
+def touched(since):
+    print("yes" if git_changed(since, "HEAD", [*APP, *HOW]) or lab_data_changed(since) else "no")
 
 
 def main():

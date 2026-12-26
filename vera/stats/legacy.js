@@ -173,11 +173,19 @@
       if (!d) return;
       // (held back: the next flush that isn't a periodic one shares it)
       if (!force && Date.now() - (this.sharedAt || 0) < 120000) { this.veraUnshared = true; return; }
-      this.sharedAt = Date.now();
       const r = (n) => Math.round(Number(n) || 0);
       const each = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, r(v)]));
       const days = {};
-      for (const k of Object.keys(d.days).sort().slice(-800)) days[k] = r(d.days[k]);
+      let totalSec = 0;
+      for (const k of Object.keys(d.days).sort().slice(-800)) {
+        const s = r(d.days[k]);
+        if (s > 0) { days[k] = s; totalSec += s; }
+      }
+      const key = this.shareKey(vid) + this.device();
+      // Never create a brand-new 0-second statsShare row (e.g. a sub-second preview or empty emulator install),
+      // and do not stamp sharedAt when nothing was shared so a real watch seconds later is not throttled.
+      if (totalSec <= 0 && !store.get(key, null)) { this.veraUnshared = false; return; }
+      this.sharedAt = Date.now();
       const titles = Object.entries(d.titles).sort((a, b) => b[1].s - a[1].s).map(([id, t]) => [id, { n: t.n, type: t.type, p: t.p, s: r(t.s), y: each(t.y), last: t.last }]);
       const out = { v: 1, since: d.since, at: Date.now(), days, hours: each(d.hours), titles: {}, genres: Object.fromEntries(Object.entries(d.genres).map(([g, y]) => [g, each(y)])) };
       // (the most watched titles that fit in 40 KB with the rest, in UTF-8 bytes as the sync service counts them:
@@ -190,7 +198,7 @@
         n = Math.floor(n * 0.7);
       }
       if (size(out) > 40000) return;
-      store.set(this.shareKey(vid) + this.device(), out);
+      store.set(key, out);
       this.veraUnshared = false;
     },
     // Vera: this profile's stats on every device: this device's own, and the copies its other devices shared

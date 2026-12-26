@@ -917,6 +917,19 @@ async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
   }
 }
 
+// The names of a title's genres. An addon gives them as `genres` (text, or { id, name } as TheTVDB and TMDB do);
+// Stremio's core hands them on as `links` of the category "Genres" and leaves `genres` out, so both are read.
+function veraAdultGenres(meta) {
+  if (!meta || typeof meta !== "object") return [];
+  const genres = Array.isArray(meta.genres) ? meta.genres : [];
+  const links = Array.isArray(meta.links) ? meta.links.filter((l) => l && l.category === "Genres") : [];
+  return genres.concat(links).map((g) => String((g && typeof g === "object" ? g.name : g) || "").trim()).filter(Boolean);
+}
+
+function veraAdultGenreMarked(meta) {
+  return veraAdultGenres(meta).some((g) => _VERA_ADULT_GENRE_RE.test(g));
+}
+
 // Whether a title's own details say it's adult: an explicit flag, an adult genre or an adult certificate.
 function veraAdultTitleMarked(meta) {
   if (!meta || typeof meta !== "object") return false;
@@ -924,8 +937,7 @@ function veraAdultTitleMarked(meta) {
     meta.adult === true || meta.isAdult === true ||
     // (an addon's own flag, as Search and Reco read it: vera/reco/host.js, vera/search/index.js)
     (meta.behaviorHints && typeof meta.behaviorHints === "object" && meta.behaviorHints.adult === true) ||
-    // (a genre may be { id, name }, as TheTVDB and TMDB give it)
-    (Array.isArray(meta.genres) && meta.genres.some((g) => _VERA_ADULT_GENRE_RE.test(String((g && typeof g === "object" ? g.name : g) || "").trim()))) ||
+    veraAdultGenreMarked(meta) ||
     _VERA_ADULT_CERT_RE.test(String(meta.certification || meta.rated || "").trim())
   );
 }
@@ -935,8 +947,7 @@ function veraAdultTitleClass(meta) {
   if (veraAdultTitleMarked(meta)) return "adult";
   // (a stub such as { id, type, name: "", genres: [] } from a lookup that found nothing says nothing about the title)
   const named = typeof meta.name === "string" && meta.name.trim() !== "";
-  const hasGenre = Array.isArray(meta.genres) && meta.genres.some((g) => String(g || "").trim() !== "");
-  return named || hasGenre ? "clean" : "unknown";
+  return named || veraAdultGenres(meta).length > 0 ? "clean" : "unknown";
 }
 
 function veraAdultVerdict({ allowAdult = false, title = "unknown", marked = false } = {}) {

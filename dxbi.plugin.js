@@ -707,6 +707,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
   const CATALOG_ENDPOINT = VECTOR_BETA
     ? "https://vera-catalog-beta.vera-sync.workers.dev"
     : "https://vera-catalog.vera-sync.workers.dev";
+  const CATALOG_STATIC_ENDPOINT = "https://vera-catalog-static.vera-sync.workers.dev";
   const DEFAULTS = {
     accent: "amber",
     builtInTheme: true,
@@ -5506,6 +5507,19 @@ async function veraAdultStartVerdict(dx, link, { meta, ms = 17000 } = {}) {
   }
 }
 
+// The names of a title's genres. An addon gives them as `genres` (text, or { id, name } as TheTVDB and TMDB do);
+// Stremio's core hands them on as `links` of the category "Genres" and leaves `genres` out, so both are read.
+function veraAdultGenres(meta) {
+  if (!meta || typeof meta !== "object") return [];
+  const genres = Array.isArray(meta.genres) ? meta.genres : [];
+  const links = Array.isArray(meta.links) ? meta.links.filter((l) => l && l.category === "Genres") : [];
+  return genres.concat(links).map((g) => String((g && typeof g === "object" ? g.name : g) || "").trim()).filter(Boolean);
+}
+
+function veraAdultGenreMarked(meta) {
+  return veraAdultGenres(meta).some((g) => _VERA_ADULT_GENRE_RE.test(g));
+}
+
 // Whether a title's own details say it's adult: an explicit flag, an adult genre or an adult certificate.
 function veraAdultTitleMarked(meta) {
   if (!meta || typeof meta !== "object") return false;
@@ -5513,8 +5527,7 @@ function veraAdultTitleMarked(meta) {
     meta.adult === true || meta.isAdult === true ||
     // (an addon's own flag, as Search and Reco read it: vera/reco/host.js, vera/search/index.js)
     (meta.behaviorHints && typeof meta.behaviorHints === "object" && meta.behaviorHints.adult === true) ||
-    // (a genre may be { id, name }, as TheTVDB and TMDB give it)
-    (Array.isArray(meta.genres) && meta.genres.some((g) => _VERA_ADULT_GENRE_RE.test(String((g && typeof g === "object" ? g.name : g) || "").trim()))) ||
+    veraAdultGenreMarked(meta) ||
     _VERA_ADULT_CERT_RE.test(String(meta.certification || meta.rated || "").trim())
   );
 }
@@ -5524,8 +5537,7 @@ function veraAdultTitleClass(meta) {
   if (veraAdultTitleMarked(meta)) return "adult";
   // (a stub such as { id, type, name: "", genres: [] } from a lookup that found nothing says nothing about the title)
   const named = typeof meta.name === "string" && meta.name.trim() !== "";
-  const hasGenre = Array.isArray(meta.genres) && meta.genres.some((g) => String(g || "").trim() !== "");
-  return named || hasGenre ? "clean" : "unknown";
+  return named || veraAdultGenres(meta).length > 0 ? "clean" : "unknown";
 }
 
 function veraAdultVerdict({ allowAdult = false, title = "unknown", marked = false } = {}) {
@@ -23922,6 +23934,7 @@ const VERA_LOG_SITES = {
   "haglund.dev": "ARM", "github.com": "GitHub", "githubusercontent.com": "GitHub", "youtube.com": "YouTube",
   "ytimg.com": "YouTube", "vera-catalog.vera-sync.workers.dev": "Vera Catalog",
   "vera-catalog-beta.vera-sync.workers.dev": "Vera Catalog Beta",
+  "vera-catalog-static.vera-sync.workers.dev": "Vera Catalog Static",
   "vera-sync-public.workers.dev": "Vera Sync",
 };
 const VERA_LOG_SITE_NAMES = new Set([...Object.values(VERA_LOG_SITES), "an addon", "another site"]);
@@ -27264,11 +27277,19 @@ accountSession.onAccountSwitch("diary", () => veraStats.accountSwitched());
       if (!d) return;
       // (held back: the next flush that isn't a periodic one shares it)
       if (!force && Date.now() - (this.sharedAt || 0) < 120000) { this.veraUnshared = true; return; }
-      this.sharedAt = Date.now();
       const r = (n) => Math.round(Number(n) || 0);
       const each = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, r(v)]));
       const days = {};
-      for (const k of Object.keys(d.days).sort().slice(-800)) days[k] = r(d.days[k]);
+      let totalSec = 0;
+      for (const k of Object.keys(d.days).sort().slice(-800)) {
+        const s = r(d.days[k]);
+        if (s > 0) { days[k] = s; totalSec += s; }
+      }
+      const key = this.shareKey(vid) + this.device();
+      // Never create a brand-new 0-second statsShare row (e.g. a sub-second preview or empty emulator install),
+      // and do not stamp sharedAt when nothing was shared so a real watch seconds later is not throttled.
+      if (totalSec <= 0 && !store.get(key, null)) { this.veraUnshared = false; return; }
+      this.sharedAt = Date.now();
       const titles = Object.entries(d.titles).sort((a, b) => b[1].s - a[1].s).map(([id, t]) => [id, { n: t.n, type: t.type, p: t.p, s: r(t.s), y: each(t.y), last: t.last }]);
       const out = { v: 1, since: d.since, at: Date.now(), days, hours: each(d.hours), titles: {}, genres: Object.fromEntries(Object.entries(d.genres).map(([g, y]) => [g, each(y)])) };
       // (the most watched titles that fit in 40 KB with the rest, in UTF-8 bytes as the sync service counts them:
@@ -27281,7 +27302,7 @@ accountSession.onAccountSwitch("diary", () => veraStats.accountSwitched());
         n = Math.floor(n * 0.7);
       }
       if (size(out) > 40000) return;
-      store.set(this.shareKey(vid) + this.device(), out);
+      store.set(key, out);
       this.veraUnshared = false;
     },
     // Vera: this profile's stats on every device: this device's own, and the copies its other devices shared
@@ -53103,14 +53124,9 @@ function viewerIsRestricted(viewer, restrictAge = 0) {
   return !!(viewer && viewer.kids) || viewerKidsAge(viewer, restrictAge) > 0;
 }
 
+// The lists hide what Play refuses: one rule for both (vera/core/adult-safety.js).
 function isAdultMetaRow(row) {
-  if (!row || typeof row !== "object") return false;
-  if (row.adult === true || row.isAdult === true) return true;
-  if (row.behaviorHints && typeof row.behaviorHints === "object" && row.behaviorHints.adult === true) return true;
-  // (TheTVDB and TMDB give a title's genres as { id, name })
-  if (Array.isArray(row.genres) && row.genres.some((g) => /^(?:adult|hentai|porn|xxx)$/i.test(String((g && typeof g === "object" ? g.name : g) || "").trim()))) return true;
-  if (/^(?:xxx|rx)$/i.test(String(row.certification || row.rated || "").trim())) return true;
-  return false;
+  return veraAdultTitleMarked(row);
 }
 
 function audiencePolicyKey({ viewerId = "", stremioId = "", isKids = false, kidsAge = 0, allowAdult = false } = {}) {
@@ -53133,6 +53149,32 @@ function createPluginHost(overrides = {}) {
         if (typeof store !== "undefined" && store && typeof store.set === "function") {
           store.set(key, value);
         }
+      },
+      setAt(key, value, t) {
+        if (typeof store !== "undefined" && store && typeof store.put === "function") {
+          const was = store.data && store.data[key];
+          const nextT = Math.max(Number(t) || 0, ((was && Number(was.t)) || 0) + 1);
+          store.put(key, { t: nextT, v: value });
+          if (typeof cloudSync !== "undefined" && cloudSync && typeof cloudSync.changed === "function") {
+            cloudSync.changed(key);
+          }
+        } else {
+          this.set(key, value);
+        }
+      },
+      // Fail-closed durability check: true ONLY when signed in with sync enabled, no sync in flight (cloudSync.run
+      // removes keys from `dirty` before the async POST), at least one sync has completed for this account, and the
+      // key is not dirty, held for quota/size, or unknown. Proved in SyncPruneSpec.lean.
+      isSynced(key) {
+        if (typeof cloudSync === "undefined" || !cloudSync || typeof cloudSync.on !== "function" || typeof cloudSync.auth !== "function") return false;
+        if (!cloudSync.on() || cloudSync.busy) return false;
+        const auth = cloudSync.auth();
+        if (!auth || !auth.id || !(cloudSync.lastOk > 0) || cloudSync.lastOkAccount !== auth.id) return false;
+        if (cloudSync.dirty instanceof Set && cloudSync.dirty.has(key)) return false;
+        if (cloudSync.noRoom instanceof Set && cloudSync.noRoom.has(key)) return false;
+        if (cloudSync.tooBig instanceof Map && cloudSync.tooBig.has(key)) return false;
+        if (cloudSync.unknownKeys instanceof Set && cloudSync.unknownKeys.has(key)) return false;
+        return true;
       },
       flush() {
         if (typeof store !== "undefined" && store && typeof store.flush === "function") {
@@ -53333,6 +53375,9 @@ function createPluginHost(overrides = {}) {
     catalogEndpoint() {
       return typeof CATALOG_ENDPOINT === "string" ? CATALOG_ENDPOINT : "";
     },
+    catalogStaticEndpoint() {
+      return typeof CATALOG_STATIC_ENDPOINT === "string" ? CATALOG_STATIC_ENDPOINT : "";
+    },
     keep(items, ...rest) {
       if (typeof api !== "undefined" && api && api.phone && typeof api.phone.veraKeep === "function") {
         return api.phone.veraKeep(items, ...rest);
@@ -53356,6 +53401,9 @@ function createPluginHost(overrides = {}) {
 function createTestHost(opts = {}) {
   const storeMap = new Map();
   const storeData = {};
+  const dirtyKeys = new Set(opts.dirtyKeys || []);
+  let syncReady = opts.synced !== false;
+  let syncBusy = false;
   if (opts.storageData && typeof opts.storageData === "object") {
     for (const [k, v] of Object.entries(opts.storageData)) {
       storeMap.set(k, v);
@@ -53386,12 +53434,22 @@ function createTestHost(opts = {}) {
       set(key, value) {
         if (value === null || value === undefined) {
           storeMap.delete(key);
-          storeData[key] = { v: value };
+          storeData[key] = { t: Date.now(), v: value };
         } else {
           storeMap.set(key, value);
-          storeData[key] = { v: value };
+          storeData[key] = { t: Date.now(), v: value };
         }
+        dirtyKeys.add(key);
       },
+      setAt(key, value, t) {
+        const was = storeData[key];
+        const nextT = Math.max(Number(t) || 0, ((was && Number(was.t)) || 0) + 1);
+        if (value === null || value === undefined) storeMap.delete(key);
+        else storeMap.set(key, value);
+        storeData[key] = { t: nextT, v: value };
+        dirtyKeys.add(key);
+      },
+      isSynced(key) { return syncReady && !syncBusy && !dirtyKeys.has(key); },
       flush() { flushCount += 1; },
       data() { return storeData; },
     },
@@ -53470,6 +53528,7 @@ function createTestHost(opts = {}) {
     },
     addonServes: typeof opts.addonServes === "function" ? opts.addonServes : () => null,
     catalogEndpoint() { return String(opts.catalogEndpoint || ""); },
+    catalogStaticEndpoint() { return String(opts.catalogStaticEndpoint || ""); },
     keep(items, ...rest) { return typeof opts.keep === "function" ? opts.keep(items, ...rest) : null; },
     hasKeep() { return typeof opts.keep === "function"; },
     saveHomeLayout(vid, next) {
@@ -53478,6 +53537,9 @@ function createTestHost(opts = {}) {
     },
     // Test helpers (never read by production code)
     _store: storeMap,
+    _dirty: dirtyKeys,
+    _setSynced(v) { syncReady = !!v; },
+    _setSyncBusy(v) { syncBusy = !!v; },
     _local: localMap,
     _logs: logs,
     _flushCount() { return flushCount; },
@@ -53728,6 +53790,7 @@ function createWatch(deps = {}) {
     LISTS_BYTES: 1500 * 1024,
     MARKS_MAX: 1200,
     CLEARED_MAX: 300,
+    MARKS_FOLD_AGE: 60 * 86400000,
     ROWS_MAX: 200000,
     DAY: 86400000,
     MINUTE: 60000,
@@ -54104,16 +54167,7 @@ function createWatch(deps = {}) {
     marks(viewerId) {
       return this._marksRead(viewerId, false);
     },
-    // ([out]: how far into its list the episodes out then go, for those without a date; 0: not known yet)
-    mark(id, value, item, now = Date.now(), given = null) {
-      const viewer = host.viewer.current(), key = this.markKey(viewer && viewer.id);
-      if (!key || typeof id !== "string" || !id || id.length > 200) return;
-      const st = (item && item.state) || {}, bits = this.decode(st.watched);
-      const kept = host.storage.get(key, null);
-      const map = new Map(Object.entries(kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {})
-        .filter(([k, m]) => k.length <= 200 && this.validMark(m)));
-      map.set(id, given || [now, value ? 1 : 0, value ? (Number(st.timesWatched) || 0) + 1 : 0, bits ? bits.count : 0,
-        Math.round(Math.max(0, Number(st.overallTimeWatched) || 0) / 1000), value && item && this.episodic(item) ? this.of(item, now, new Map()).reach : 0]);
+    _boundMarks(map) {
       // (those taken back go first, then the oldest)
       const recent = [...map].sort((a, b) => b[1][0] - a[1][0]);
       const held = recent.filter(([, m]) => m[1] === 1).slice(0, this.MARKS_MAX);
@@ -54126,8 +54180,96 @@ function createWatch(deps = {}) {
         if (bytes > 100 * 1024) break;
         bounded.push([k, m]);
       }
-      host.storage.set(key, Object.fromEntries(bounded));
+      return Object.fromEntries(bounded);
+    },
+    _sameMarks(a, b) {
+      if (!a || typeof a !== "object" || Array.isArray(a)) return false;
+      const ka = Object.keys(a), kb = Object.keys(b);
+      if (ka.length !== kb.length) return false;
+      for (const k of ka) {
+        const ma = a[k], mb = b[k];
+        if (!Array.isArray(ma) || !Array.isArray(mb) || ma.length !== mb.length) return false;
+        for (let i = 0; i < ma.length; i++) if (ma[i] !== mb[i]) return false;
+      }
+      return true;
+    },
+    // Lossless two-phase compaction of stale (>60d) other-device watchMarks (proved in SyncPruneSpec.lean):
+    // Phase 1 folds missing/newer marks into this device's key without clearing the stale key (skipping writes if
+    // _boundMarks cap eviction leaves ownKey unchanged so no infinite sync loop can occur).
+    // Phase 2 clears a stale key to null at `old.t + 1` ONLY once ownKey is durably synced (`isSynced`, fail-closed)
+    // and its persisted map covers every mark in the stale key (so offline edits at t' > old.t + 1 win under LWW).
+    compactMarks(viewerId, now = Date.now()) {
+      const ownKey = this.markKey(viewerId), data = host.storage.data();
+      if (!ownKey || !data) return false;
+      const prefix = `watchMarks:${viewerId}_`, pLen = prefix.length;
+      const stale = [];
+      for (const k in data) {
+        if (!Object.prototype.hasOwnProperty.call(data, k)) continue;
+        if (k === ownKey || !k.startsWith(prefix) || k.length <= pLen || k.indexOf("_", pLen) !== -1) continue;
+        const entry = data[k];
+        if (!entry || entry.v == null || typeof entry.v !== "object" || Array.isArray(entry.v)) continue;
+        const t = Number(entry.t);
+        if (!Number.isFinite(t) || t <= 0 || now - t <= this.MARKS_FOLD_AGE) continue;
+        stale.push({ k, t, map: entry.v });
+      }
+      if (!stale.length) return false;
+      const kept = host.storage.get(ownKey, null);
+      const ownMap = new Map(Object.entries(kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {})
+        .filter(([k, m]) => k.length <= 200 && this.validMark(m)));
+      const mergedMap = new Map(ownMap);
+      const covers = (a, b) => !!a && (a[0] > b[0] || (a[0] === b[0] && a[5] >= b[5]));
+      let folded = false;
+      for (const { map } of stale) {
+        for (const id in map) {
+          if (!Object.prototype.hasOwnProperty.call(map, id) || id.length > 200) continue;
+          const m = map[id];
+          if (!this.validMark(m)) continue;
+          if (!covers(mergedMap.get(id), m)) {
+            mergedMap.set(id, m);
+            folded = true;
+          }
+        }
+      }
+      if (folded) {
+        const bounded = this._boundMarks(mergedMap);
+        if (!this._sameMarks(kept, bounded)) {
+          host.storage.set(ownKey, bounded);
+          this._marksCache = null;
+          return true;
+        }
+      }
+      const ownSynced = typeof host.storage.isSynced === "function" && host.storage.isSynced(ownKey);
+      let cleared = false;
+      for (const { k, t, map } of stale) {
+        let hasMarks = false, allCovered = true;
+        for (const id in map) {
+          if (!Object.prototype.hasOwnProperty.call(map, id) || id.length > 200) continue;
+          const m = map[id];
+          if (!this.validMark(m)) continue;
+          hasMarks = true;
+          if (!covers(ownMap.get(id), m)) { allCovered = false; break; }
+        }
+        if (!allCovered || (hasMarks && !ownSynced)) continue;
+        if (typeof host.storage.setAt === "function") host.storage.setAt(k, null, t + 1);
+        else host.storage.set(k, null);
+        cleared = true;
+      }
+      if (cleared) this._marksCache = null;
+      return cleared;
+    },
+    // ([out]: how far into its list the episodes out then go, for those without a date; 0: not known yet)
+    mark(id, value, item, now = Date.now(), given = null) {
+      const viewer = host.viewer.current(), key = this.markKey(viewer && viewer.id);
+      if (!key || typeof id !== "string" || !id || id.length > 200) return;
+      const st = (item && item.state) || {}, bits = this.decode(st.watched);
+      const kept = host.storage.get(key, null);
+      const map = new Map(Object.entries(kept && typeof kept === "object" && !Array.isArray(kept) ? kept : {})
+        .filter(([k, m]) => k.length <= 200 && this.validMark(m)));
+      map.set(id, given || [now, value ? 1 : 0, value ? (Number(st.timesWatched) || 0) + 1 : 0, bits ? bits.count : 0,
+        Math.round(Math.max(0, Number(st.overallTimeWatched) || 0) / 1000), value && item && this.episodic(item) ? this.of(item, now, new Map()).reach : 0]);
+      host.storage.set(key, this._boundMarks(map));
       this._marksCache = null;
+      this.compactMarks(viewer && viewer.id, now);
     },
     open: null,
     // Every action Stremio's core is given: a whole series marked, from Vera or Stremio's own page
@@ -54191,6 +54333,7 @@ function createWatch(deps = {}) {
         changed = true;
       }
       const cur = host.viewer.current();
+      if (cur && cur.id && this.compactMarks(cur.id, now)) changed = true;
       return changed ? this.marks(cur && cur.id) : marks;
     },
 
@@ -60109,13 +60252,125 @@ function createCatalog(deps = {}) {
     if (typeof deps.endpoint === "string") return deps.endpoint.replace(/\/+$/, "");
     return String(host.catalogEndpoint() || "").replace(/\/+$/, "");
   };
+  // Static edge assets (`vera-catalog-static`). Hermetic unit tests that inject a custom `deps.endpoint`
+  // without `deps.staticEndpoint` stay off the live static host.
+  const getStaticEndpoint = () => {
+    if (typeof deps.staticEndpoint === "function") return String(deps.staticEndpoint() || "").replace(/\/+$/, "");
+    if (typeof deps.staticEndpoint === "string") return deps.staticEndpoint.replace(/\/+$/, "");
+    if (deps.endpoint !== undefined) return "";
+    return host && typeof host.catalogStaticEndpoint === "function"
+      ? String(host.catalogStaticEndpoint() || "").replace(/\/+$/, "")
+      : "";
+  };
 
   const COOLDOWN_MS = 60 * 1000;
   const QUERY_TIMEOUT_MS = 4500;
   const BATCH_TIMEOUT_MS = 3500;
   const MAX_CATALOG_PAGE = 50;
+  const STATIC_SHARD_TTL_MS = 6 * 3600 * 1000;
+  const STATIC_SHARD_KEEP = 24;
+  const STATIC_TV_NOISE = "10767,10763,10766";
+  const STATIC_BROWSE_SORTS = new Set(["score", "popular", "newest", "gem"]);
+  const STATIC_BROWSE_BASE_KEYS = new Set(["media", "sort", "dir", "page", "limit", "hasImdb", "releasedBefore", "isAnime", "excludeTvGenres"]);
 
   let cooldownUntil = 0;
+  // Independent cooldown for static asset host (`CatalogStaticSpec.lean` static_cooldown_preserves_worker).
+  let staticCooldownUntil = 0;
+  const staticShardCache = new Map();
+  const staticShardInFlight = new Map();
+  let staticShardGen = 0;
+
+  // Deterministic 3-hex-char shard hash (FNV-1a + Murmur3 finalizer), 1:1 with `tools/catalog-shared/taxonomy.mjs`.
+  const shardOf = (key, bits = 10) => {
+    const s = String(key || "");
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b);
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35);
+    h ^= h >>> 16;
+    const b = bits === 12 ? 12 : 10;
+    return ((h >>> 0) & ((1 << b) - 1)).toString(16).padStart(3, "0");
+  };
+
+  const isDefaultAudience = ({ kidsAge = 0, isKids = false, includeAdult = false } = {}) =>
+    !(Number(kidsAge) > 0) && !isKids && includeAdult !== true;
+
+  // Matches `CatalogStaticSpec.browseStaticEligible` and `static-assets.mjs` presets.
+  const browseStaticPreset = (params, nowMs = Date.now()) => {
+    if (!params || typeof params !== "object") return null;
+    if (params.kidsSafe || params.maxAge || params.includeAdult) return null;
+    for (const k of Object.keys(params)) {
+      if (!STATIC_BROWSE_BASE_KEYS.has(k)) return null;
+    }
+    if (params.dir !== "desc" || params.hasImdb !== "1") return null;
+    if (Number(params.limit) !== 24) return null;
+    const pg = Number(params.page);
+    if (pg !== 1 && pg !== 2 && pg !== 3) return null;
+    if (!STATIC_BROWSE_SORTS.has(params.sort)) return null;
+    if (params.releasedBefore !== isoDaysOffset(0, nowMs)) return null;
+    let mediaKey = null;
+    if (params.isAnime === "1") {
+      if (params.media !== "tv" || params.excludeTvGenres !== STATIC_TV_NOISE) return null;
+      mediaKey = "anime";
+    } else if (params.media === "movie") {
+      if (params.excludeTvGenres) return null;
+      mediaKey = "movie";
+    } else if (params.media === "tv" || params.media === "all") {
+      if (params.excludeTvGenres !== STATIC_TV_NOISE) return null;
+      mediaKey = params.media;
+    } else {
+      return null;
+    }
+    return `/s/v1/browse/${mediaKey}-${params.sort}-p${pg}.json`;
+  };
+
+  const fetchStaticJson = async (path, { timeoutMs = QUERY_TIMEOUT_MS, force = false } = {}) => {
+    const base = getStaticEndpoint();
+    const fn = getFetch();
+    if (!base || !fn || (!force && Date.now() < staticCooldownUntil)) return { ok: false, data: null };
+    const hit = staticShardCache.get(path);
+    if (hit && Date.now() - hit.at < STATIC_SHARD_TTL_MS) {
+      staticShardCache.delete(path);
+      staticShardCache.set(path, hit);
+      return { ok: true, data: hit.data };
+    }
+    if (hit) staticShardCache.delete(path);
+    if (staticShardInFlight.has(path)) return staticShardInFlight.get(path);
+    const gen = staticShardGen;
+    const p = (async () => {
+      try {
+        const res = await fn(`${base}${path}`, {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          signal: makeSignal(timeoutMs),
+        });
+        if (!res || res.status !== 200) {
+          staticCooldownUntil = Date.now() + COOLDOWN_MS;
+          return { ok: false, data: null };
+        }
+        const data = await res.json();
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          staticCooldownUntil = Date.now() + COOLDOWN_MS;
+          return { ok: false, data: null };
+        }
+        if (staticShardGen === gen) {
+          staticShardCache.set(path, { at: Date.now(), data });
+          while (staticShardCache.size > STATIC_SHARD_KEEP) staticShardCache.delete(staticShardCache.keys().next().value);
+        }
+        return { ok: true, data };
+      } catch (err) {
+        if (!isAbortOrTimeout(err)) staticCooldownUntil = Date.now() + COOLDOWN_MS;
+        return { ok: false, data: null };
+      }
+    })().finally(() => { if (staticShardInFlight.get(path) === p) staticShardInFlight.delete(path); });
+    staticShardInFlight.set(path, p);
+    return p;
+  };
 
   // Description search keeps its own quiet time: when it's down, the rest of the catalog goes on as before.
   // "disabled" and an older Worker can last for days, the day's budget until midnight, the rest a minute.
@@ -60232,13 +60487,21 @@ function createCatalog(deps = {}) {
       return !!getEndpoint() && !!getFetch() && now >= cooldownUntil;
     },
 
+    staticEnabled(now = Date.now()) {
+      return !!getStaticEndpoint() && !!getFetch() && now >= staticCooldownUntil;
+    },
+
     resetCooldown() {
       cooldownUntil = 0;
+      staticCooldownUntil = 0;
       forYouQuietUntil = 0;
       forYouDisabledUntil = 0;
       titleIntelGen += 1;
       titleIntelCache.clear();
       titleIntelInFlight.clear();
+      staticShardGen += 1;
+      staticShardCache.clear();
+      staticShardInFlight.clear();
     },
 
     async getJsonStatus(path, params = {}, { timeoutMs = QUERY_TIMEOUT_MS, force = false } = {}) {
@@ -60432,14 +60695,26 @@ function createCatalog(deps = {}) {
 
     async browsePage(f, page = 1, { kidsAge = 0, isKids = false, includeAdult = viewerAllowsAdult(), limit = 24, check = () => {}, force = false } = {}) {
       // (`force` skips only the cooldown: an endpoint and fetch are still needed)
-      if (!this.enabled(force ? Infinity : Date.now())) return null;
+      const now = Date.now();
+      const canWorker = this.enabled(force ? Infinity : now);
+      const canStatic = this.staticEnabled(force ? Infinity : now);
+      if (!canWorker && !canStatic) return null;
       const pg = Math.floor(Number(page) || 1);
       if (pg > MAX_CATALOG_PAGE) {
         return { rows: [], more: false, total: null, fromCatalog: true };
       }
-      const params = this.browseQueryParams(f, pg, { kidsAge, isKids, includeAdult, limit });
+      const params = this.browseQueryParams(f, pg, { kidsAge, isKids, includeAdult, limit, nowMs: now });
       if (!params) return null;
-      const data = await this.getJson("/v1/query", params, { force });
+      let data = null;
+      const presetPath = canStatic ? browseStaticPreset(params, now) : null;
+      if (presetPath) {
+        const st = await fetchStaticJson(presetPath, { timeoutMs: QUERY_TIMEOUT_MS, force });
+        if (st.ok) data = st.data;
+      }
+      if (!data) {
+        if (!canWorker) return null;
+        data = await this.getJson("/v1/query", params, { force });
+      }
       check();
       if (!data || !Array.isArray(data.items)) return null;
       // (an older Worker ignores gems=1 and answers the plain sort: not the gem set, so not an answer)
@@ -60840,6 +61115,9 @@ function createCatalog(deps = {}) {
       titleIntelGen += 1;
       titleIntelCache.clear();
       titleIntelInFlight.clear();
+      staticShardGen += 1;
+      staticShardCache.clear();
+      staticShardInFlight.clear();
       moodSearches.length = 0;
     },
 
@@ -60935,7 +61213,7 @@ function createCatalog(deps = {}) {
      */
     async enrichBatch(jobs, { tagsMax = 12 } = {}) {
       const out = new Map();
-      if (!this.enabled() || !Array.isArray(jobs) || !jobs.length) return out;
+      if ((!this.enabled() && !this.staticEnabled()) || !Array.isArray(jobs) || !jobs.length) return out;
       const ids = [];
       const seen = new Set();
       for (const j of jobs.slice(0, 60)) {
@@ -60947,8 +61225,24 @@ function createCatalog(deps = {}) {
         ids.push(cid);
       }
       if (!ids.length) return out;
-      const data = await this.getJson("/v1/titles", { ids: ids.join(",") }, { timeoutMs: BATCH_TIMEOUT_MS });
-      const map = data && data.items && typeof data.items === "object" ? data.items : null;
+      let map = null;
+      // Small batches (<= 3) resolve from static title shards; larger batches keep 1 single /v1/titles request.
+      if (this.staticEnabled() && ids.length <= 3) {
+        const staticMap = {};
+        let staticOk = true;
+        const results = await Promise.all(ids.map((cid) => fetchStaticJson(`/s/v1/t/${shardOf(cid, 12)}.json`, { timeoutMs: BATCH_TIMEOUT_MS })));
+        for (let i = 0; i < ids.length; i++) {
+          if (!results[i].ok) { staticOk = false; break; }
+          const hit = results[i].data[ids[i]];
+          if (hit) staticMap[ids[i]] = hit;
+        }
+        if (staticOk) map = staticMap;
+      }
+      if (!map) {
+        if (!this.enabled()) return out;
+        const data = await this.getJson("/v1/titles", { ids: ids.join(",") }, { timeoutMs: BATCH_TIMEOUT_MS });
+        map = data && data.items && typeof data.items === "object" ? data.items : null;
+      }
       if (!map) return out;
 
       const items = Object.values(map);
@@ -60977,10 +61271,20 @@ function createCatalog(deps = {}) {
       return out;
     },
 
-    /** Fetches a movie's original release year by IMDb ID from `/v1/titles?ids=<tt>` (keyless fallback for the picker). */
+    /** Fetches a movie's original release year by IMDb ID from static title shards (or `/v1/titles?ids=<tt>`). */
     async fetchFilmYear(imdbId) {
       const id = String(imdbId || "");
-      if (!this.enabled() || !/^tt\d+$/.test(id)) return 0;
+      if (!/^tt\d+$/.test(id)) return 0;
+      if (this.staticEnabled()) {
+        const st = await fetchStaticJson(`/s/v1/t/${shardOf(id, 12)}.json`, { timeoutMs: 2500 });
+        if (st.ok) {
+          const hit = st.data[id];
+          if (!hit || (hit.media && hit.media !== "movie")) return 0;
+          const m = /(19\d\d|20\d\d)/.exec(String(hit.releaseDate || hit.year || ""));
+          return m ? Number(m[1]) : 0;
+        }
+      }
+      if (!this.enabled()) return 0;
       const data = await this.getJson("/v1/titles", { ids: id }, { timeoutMs: 2500 });
       const map = data && data.items && typeof data.items === "object" ? data.items : null;
       const hit = map && (map[id] || Object.values(map).find((x) => x && x.imdbId === id));
@@ -61011,16 +61315,48 @@ function createCatalog(deps = {}) {
 
     async _neighborLists(media, tmdbId, { kidsAge = 0, isKids = false, includeAdult = viewerAllowsAdult(), sameMedia = false, limit = 18, timeoutMs = 3000, onFailure = null, semantic = false } = {}) {
       const none = { neighbors: [], semantic: [] };
-      if (!getEndpoint() || !getFetch()) return none;
+      if ((!getEndpoint() && !getStaticEndpoint()) || !getFetch()) return none;
+      const m = media === "tv" || media === "series" ? "tv" : "movie";
+      const id = Number(tmdbId);
+      if (!Number.isInteger(id) || id <= 0) return none;
+      const lim = Math.max(1, Math.min(24, Math.floor(Number(limit) || 18)));
+      const rowsOf = (list, extra) => {
+        const out = [];
+        for (const n of Array.isArray(list) ? list : []) {
+          const row = neighborRow(n);
+          if (row && (!sameMedia || row._media === m)) {
+            out.push({ ...row, ...extra(n) });
+            if (out.length >= lim) break;
+          }
+        }
+        return out;
+      };
+      // Default audience reads free static shards (`CatalogStaticSpec.lean`); kids/maxAge/18+ stay on live D1.
+      if (isDefaultAudience({ kidsAge, isKids, includeAdult: includeAdult === true }) && this.staticEnabled()) {
+        const cid = `${m}:${id}`;
+        const st = await fetchStaticJson(`/s/v1/nb/${shardOf(cid, 12)}.json`, { timeoutMs });
+        if (st.ok) {
+          const entry = st.data[cid];
+          if (!entry) return none;
+          if (!semantic || Array.isArray(entry.semantic)) {
+            return {
+              neighbors: rowsOf(entry.neighbors, (n) => ({
+                _catalogSim: Number(n.sim) || 0,
+                _catalogWhy: Array.isArray(n.why) ? n.why.filter(Boolean) : [],
+                _catalogRel: n.rel || null,
+              })),
+              semantic: semantic ? rowsOf(entry.semantic, (n) => ({ _semanticSim: Number(n.sim) || 0 })) : [],
+            };
+          }
+        }
+      }
+      if (!getEndpoint()) return none;
       if (!this.enabled()) {
         if (typeof onFailure === "function") onFailure();
         return none;
       }
-      const m = media === "tv" || media === "series" ? "tv" : "movie";
-      const id = Number(tmdbId);
-      if (!Number.isInteger(id) || id <= 0) return none;
       const params = {
-        limit: Math.max(1, Math.min(24, Math.floor(Number(limit) || 18))),
+        limit: lim,
         ...audienceParams({ kidsAge, isKids, includeAdult: includeAdult === true }),
       };
       if (sameMedia) params.media = m;
@@ -61030,14 +61366,6 @@ function createCatalog(deps = {}) {
         if (res.failed && typeof onFailure === "function") onFailure();
         return none;
       }
-      const rowsOf = (list, extra) => {
-        const out = [];
-        for (const n of Array.isArray(list) ? list : []) {
-          const row = neighborRow(n);
-          if (row && (!sameMedia || row._media === m)) out.push({ ...row, ...extra(n) });
-        }
-        return out;
-      };
       const data = res.data || {};
       // (null: the Worker has a semantic list for this title and couldn't read it; no key at all: it has the list off)
       if (semantic && data.semantic === null && typeof onFailure === "function") onFailure();
@@ -61109,8 +61437,8 @@ function createCatalog(deps = {}) {
       const hit = titleIntelCache.get(key);
       if (hit && Date.now() - hit.at < TITLE_INTEL_TTL) return hit.title;
       if (hit) titleIntelCache.delete(key);
-      if (!getEndpoint() || !getFetch()) return null;
-      if (!this.enabled()) {
+      if ((!getEndpoint() && !getStaticEndpoint()) || !getFetch()) return null;
+      if (!this.enabled() && !this.staticEnabled()) {
         if (typeof onFailure === "function") onFailure();
         return null;
       }
@@ -61120,10 +61448,38 @@ function createCatalog(deps = {}) {
         return res.title;
       }
       const gen = titleIntelGen;
-      const p = this.getJsonStatus(`/v1/title/${pathId}`, episodes ? { episodes: "1" } : {}, { timeoutMs })
+      const fetchOne = async () => {
+        if (this.staticEnabled()) {
+          const st = await fetchStaticJson(`/s/v1/t/${shardOf(pathId, 12)}.json`, { timeoutMs });
+          if (st.ok) {
+            const rawTitle = st.data[pathId];
+            if (!rawTitle) return { title: null, failed: false };
+            const title = { ...rawTitle };
+            const epKey = title.catalogId || title.id;
+            if (episodes && title.media === "tv" && epKey) {
+              const ep = await fetchStaticJson(`/s/v1/ep/${shardOf(epKey, 10)}.json`, { timeoutMs });
+              if (!ep.ok) {
+                // Fail open to Worker if episode shard failed.
+                if (this.enabled()) {
+                  const w = await this.getJsonStatus(`/v1/title/${pathId}`, { episodes: "1" }, { timeoutMs });
+                  return w.ok ? { title: (w.data && w.data.title) || null, failed: false } : { title: null, failed: !!w.failed };
+                }
+                return { title: null, failed: true };
+              }
+              title.episodeCurve = Object.prototype.hasOwnProperty.call(ep.data, epKey) ? ep.data[epKey] : null;
+            }
+            return { title, failed: false };
+          }
+        }
+        if (!getEndpoint()) return { title: null, failed: true };
+        if (!this.enabled()) return { title: null, failed: true };
+        const res = await this.getJsonStatus(`/v1/title/${pathId}`, episodes ? { episodes: "1" } : {}, { timeoutMs });
+        if (!res.ok) return { title: null, failed: !!res.failed };
+        return { title: (res.data && res.data.title) || null, failed: false };
+      };
+      const p = fetchOne()
         .then((res) => {
-          if (!res.ok) return { title: null, failed: !!res.failed };
-          const title = (res.data && res.data.title) || null;
+          const title = res.title;
           if (title && titleIntelGen === gen) {
             if (titleIntelCache.has(key)) titleIntelCache.delete(key);
             titleIntelCache.set(key, { at: Date.now(), title });
@@ -61143,7 +61499,7 @@ function createCatalog(deps = {}) {
               } catch (_) { /* optional picker cache */ }
             }
           }
-          return { title, failed: false };
+          return res;
         })
         .catch(() => ({ title: null, failed: true }))
         .finally(() => { if (titleIntelInFlight.get(key) === p) titleIntelInFlight.delete(key); });
@@ -61159,9 +61515,43 @@ function createCatalog(deps = {}) {
      * Reports transient/cooldown failures via `onFailure` (NOT 404 misses or unconfigured endpoint).
      */
     async fetchFranchise(collectionOrTitleId, { kidsAge = 0, isKids = false, includeAdult = viewerAllowsAdult(), timeoutMs = 2000, onFailure = null } = {}) {
-      if (!getEndpoint() || !getFetch()) return null;
+      if ((!getEndpoint() && !getStaticEndpoint()) || !getFetch()) return null;
       const cid = String(collectionOrTitleId || "").trim();
       if (!cid || cid.length > 64) return null;
+      if (isDefaultAudience({ kidsAge, isKids, includeAdult: includeAdult === true }) && this.staticEnabled()) {
+        const isTitleLookup = /^(?:tt\d{5,12}|(?:movie|tv):\d+)$/.test(cid);
+        let targetCid = cid;
+        let mappedByFrt = false;
+        let staticFailed = false;
+        if (isTitleLookup || cid.startsWith("tmdb_col:")) {
+          const frt = await fetchStaticJson(`/s/v1/frt/${shardOf(cid, 10)}.json`, { timeoutMs });
+          if (!frt.ok) {
+            staticFailed = true;
+          } else {
+            const mapped = Object.prototype.hasOwnProperty.call(frt.data, cid) ? frt.data[cid] : null;
+            if (typeof mapped === "string" && mapped.trim()) {
+              targetCid = mapped.trim();
+              mappedByFrt = true;
+            } else if (isTitleLookup) {
+              return null;
+            }
+          }
+        }
+        if (!staticFailed) {
+          const fr = await fetchStaticJson(`/s/v1/fr/${shardOf(targetCid, 10)}.json`, { timeoutMs });
+          if (fr.ok) {
+            const data = Object.prototype.hasOwnProperty.call(fr.data, targetCid) ? fr.data[targetCid] : null;
+            if (data && Array.isArray(data.items)) return data;
+            // If `frt` mapped this title to a canonical cid that isn't in `fr`, a build boundary skewed
+            // the two cached shards — fail open to the dynamic Worker instead of returning "no franchise".
+            if (!mappedByFrt) return null;
+          }
+        }
+      }
+      if (!getEndpoint()) {
+        if (typeof onFailure === "function") onFailure();
+        return null;
+      }
       if (!this.enabled()) {
         if (typeof onFailure === "function") onFailure();
         return null;

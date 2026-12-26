@@ -369,6 +369,9 @@ class Stremio(
     // (one more each time the account changes: profiles asked for before it are the last account's.
     // Changed, checked and published under veraLock, so an answer can't slip in between.)
     private val veraLock = Any()
+    /** One more each time the account changes: what was asked for before it says nothing about the one now */
+    val veraAccount: Long get() = session.accountGeneration.get()
+
     private fun veraForgetProfiles() = synchronized(veraLock) {
         session.accountGeneration.incrementAndGet()
         veraStartupProfiles.value = null
