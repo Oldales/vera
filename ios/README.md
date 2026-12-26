@@ -46,6 +46,13 @@ What Vera tells of itself (a new version, What's new) is a `NoticeSheet`: as tal
 reach. A screen with nothing on it because its sources failed shows `ReachFailure`, Android's *Couldn't reach your addons*.
 Both are in `UI/Notices/`.
 
+Wick–Porcelain Lumi is drawn in `UI/Lumi/` (`LumiArtwork.swift`, `LumiCostume.swift`, `LumiAppearance.swift`,
+`LumiSpiralHop.swift`, `LumiLife.swift`, `LumiFlarePose.swift`, `LumiMarkLife.swift`, `LumiStageArt.swift`,
+`LumiOnScreen.swift`, `LumiMark.swift`) from the same 136-unit model sheet, wardrobe rules and timings as Android.
+`LumiMark` and `LumiCompanion` read the saved device-wide look from `VeraLumiLook` (`Engine/Stremio+Lumi.swift`),
+freeze cleanly under Reduce Motion, stop their display link while resting or clipped, and follow `LumiLineup`
+(`OneLumiSpec.lean`) so only the newest visible Lumi on screen shows.
+
 A screen that isn't built yet already has its file and its `Route`, and says `ComingScreen`. Nothing in the app may open one
 until it's built.
 

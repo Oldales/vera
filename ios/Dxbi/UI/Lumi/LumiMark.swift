@@ -134,9 +134,7 @@ struct LumiMark: View {
     @Environment(\.lumiPages) private var pages
 
     @State private var driver = LumiMarkDriver()
-    @State private var spot: LumiSpot?
-    @State private var hasMounted = false
-    @State private var onScreen = false
+    @State private var presence = LumiPresence()
     @State private var presenceAlpha: CGFloat = 1
     @State private var lastGreet: Int?
 
@@ -147,15 +145,15 @@ struct LumiMark: View {
 
     private var lineupShows: Bool {
         guard managed else { return true }
-        guard hasMounted else { return true }
-        guard let spot else { return false }
+        guard presence.mounted else { return true }
+        guard let spot = presence.spot else { return false }
         return LumiLineup.app.shows(spot)
     }
 
     private var lineupOnScreen: Bool {
         guard managed else { return true }
-        guard hasMounted else { return true }
-        guard let spot else { return false }
+        guard presence.mounted else { return true }
+        guard let spot = presence.spot else { return false }
         return LumiLineup.app.has(spot)
     }
 
@@ -164,7 +162,7 @@ struct LumiMark: View {
         let isCalm = calm
         let showNow = lineupShows
         let mountedOnScreen = lineupOnScreen
-        let alpha = managed ? (hasMounted ? presenceAlpha : 1) : 1
+        let alpha = managed ? (presence.mounted ? presenceAlpha : 1) : 1
         let starAlpha: CGFloat = (starStays && mountedOnScreen) ? 1 : alpha
 
         let screenBounds = LumiWindowBounds.current
@@ -193,7 +191,7 @@ struct LumiMark: View {
                     },
                     onTap: {
                         VeraHaptics.tick()
-                        driver.wakeForTouch { $0.onTap() }
+                        driver.recordTap()
                     },
                     onHoldStart: { nx in
                         VeraHaptics.hold()
@@ -203,63 +201,61 @@ struct LumiMark: View {
                         driver.wakeForTouch { $0.onHoldMove(nx) }
                     },
                     onHoldEnd: { wasPetted in
-                        driver.wakeForTouch { $0.onHoldEnd(wasPetted: wasPetted) }
+                        driver.recordHoldEnd(wasPetted: wasPetted)
                     }
                 )
             }
         }
-        .accessibilityHidden(true)
+        .modifier(LumiFixtureAccessibility(
+            depth: effectiveDepth.rawValue,
+            visible: alpha > 0.5,
+            taps: driver.tapCount,
+            combos: driver.comboCount,
+            pets: driver.petCount
+        ))
         .onAppear {
             lastGreet = greet
             driver.configure(mood: mood, look: currentLook, calm: isCalm, lively: lively)
             if managed {
-                let created = LumiSpot(depth: effectiveDepth, pages: pages)
-                spot = created
-                hasMounted = true
-                if !leaving {
-                    onScreen = true
-                    LumiLineup.app.arrive(created)
-                    presenceAlpha = LumiLineup.app.shows(created) ? 1 : 0
-                } else {
-                    onScreen = false
-                    presenceAlpha = 0
-                }
+                let shows = presence.mount(lineup: .app, depth: effectiveDepth, pages: pages, leaving: leaving)
+                presenceAlpha = shows ? 1 : 0
             }
             syncDriver()
         }
         .onDisappear {
             driver.stop()
-            if let spot { LumiLineup.app.leave(spot) }
-            spot = nil
-            onScreen = false
-            hasMounted = false
+            presence.unmount()
         }
         .onGeometryChange(for: Bool.self) { proxy in
-            let frame = proxy.frame(in: .global)
-            guard !frame.isEmpty else { return false }
-            return frame.intersects(screenBounds)
-        } action: { visible in
-            guard managed, hasMounted, let spot, !leaving else { return }
-            let was = onScreen
-            if visible == was { return }
-            onScreen = visible
-            if visible {
-                LumiLineup.app.arrive(spot)
-            } else {
-                LumiLineup.app.leave(spot)
+            let global = proxy.frame(in: .global)
+            guard !global.isEmpty, global.intersects(screenBounds) else { return false }
+            if let scrollBounds = proxy.bounds(of: .scrollView) {
+                return CGRect(origin: .zero, size: proxy.size).intersects(scrollBounds)
             }
-            applyPresenceChange(wasOnScreen: was, nowOnScreen: visible, nowShows: LumiLineup.app.shows(spot))
+            return true
+        } action: { visible in
+            guard managed else { return }
+            if let transition = presence.setGeoVisible(visible) {
+                applyTransition(transition)
+            }
+        }
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            guard managed else { return }
+            if let transition = presence.setScrollVisible(visible) {
+                applyTransition(transition)
+            }
         }
         .onChange(of: leaving) { _, nowLeaving in
-            guard managed, let spot, nowLeaving else { return }
-            let was = onScreen
-            onScreen = false
-            LumiLineup.app.leave(spot)
-            applyPresenceChange(wasOnScreen: was, nowOnScreen: false, nowShows: false)
+            guard managed else { return }
+            if let transition = presence.setLeaving(nowLeaving) {
+                applyTransition(transition)
+            }
         }
         .onChange(of: showNow) { _, nowShows in
-            guard managed, hasMounted else { return }
-            applyPresenceChange(wasOnScreen: onScreen, nowOnScreen: onScreen, nowShows: nowShows)
+            guard managed else { return }
+            if let transition = presence.lineupShowsChanged(nowShows) {
+                applyTransition(transition)
+            }
         }
         .onChange(of: currentLook) { _, next in
             driver.configure(mood: mood, look: next, calm: calm, lively: lively)
@@ -281,20 +277,21 @@ struct LumiMark: View {
         }
     }
 
-    private func applyPresenceChange(wasOnScreen: Bool, nowOnScreen: Bool, nowShows: Bool) {
-        let action = lumiFadeAction(wasOnScreen: wasOnScreen, onScreen: nowOnScreen)
-        let target: CGFloat = nowShows ? 1 : 0
-        switch action {
-        case .snapOff:
-            presenceAlpha = 0
-        case .snap:
-            presenceAlpha = target
-        case .animate:
-            if calm {
+    private func applyTransition(_ transition: LumiPresence.Transition) {
+        let target: CGFloat = transition.nowShows ? 1 : 0
+        if target != presenceAlpha {
+            switch transition.action {
+            case .snapOff:
+                presenceAlpha = 0
+            case .snap:
                 presenceAlpha = target
-            } else {
-                withAnimation(VeraMotion.out(nowShows ? VeraMotion.ui : VeraMotion.exit)) {
+            case .animate:
+                if calm {
                     presenceAlpha = target
+                } else {
+                    withAnimation(VeraMotion.out(transition.nowShows ? VeraMotion.ui : VeraMotion.exit)) {
+                        presenceAlpha = target
+                    }
                 }
             }
         }
@@ -305,7 +302,7 @@ struct LumiMark: View {
         driver.setVisibility(
             here: lineupShows,
             onScreen: lineupOnScreen,
-            alpha: Float(managed ? (hasMounted ? presenceAlpha : 1) : 1),
+            alpha: Float(managed ? (presence.mounted ? presenceAlpha : 1) : 1),
             starStays: starStays
         )
     }
@@ -511,6 +508,9 @@ private func drawMiniStar(_ cg: CGContext, center: CGPoint, radius: CGFloat, col
 @Observable
 final class LumiMarkDriver {
     private(set) var frameTick: UInt64 = 0
+    private(set) var tapCount = 0
+    private(set) var comboCount = 0
+    private(set) var petCount = 0
 
     @ObservationIgnored private var physics: LumiMarkPhysics?
     @ObservationIgnored private var configKey: ConfigKey?
@@ -589,6 +589,24 @@ final class LumiMarkDriver {
         guard !calm, let physics else { return }
         flushSleep()
         action(physics)
+        startDisplayLink()
+    }
+
+    func recordTap() {
+        guard !calm, let physics else { return }
+        flushSleep()
+        let hadCombo = physics.comboTimer > 0
+        physics.onTap()
+        tapCount += 1
+        if !hadCombo && physics.comboTimer > 0 { comboCount += 1 }
+        startDisplayLink()
+    }
+
+    func recordHoldEnd(wasPetted: Bool) {
+        guard !calm, let physics else { return }
+        flushSleep()
+        physics.onHoldEnd(wasPetted: wasPetted)
+        if wasPetted { petCount += 1 }
         startDisplayLink()
     }
 
@@ -789,13 +807,15 @@ private final class LumiMarkGestureRecognizer: UIGestureRecognizer {
         cancelledByDrag = false
         onPress?(normX(downPos.x))
         holdTimer?.invalidate()
-        holdTimer = Timer.scheduledTimer(withTimeInterval: holdDelay, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: holdDelay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.activeTouch != nil, !self.cancelledByDrag, !self.petStarted else { return }
                 self.petStarted = true
                 self.onHoldStart?(self.normX(self.lastPos.x))
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        holdTimer = timer
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -876,5 +896,32 @@ private enum LumiWindowBounds {
             }
         }
         return CGRect(x: 0, y: 0, width: 1000, height: 2000)
+    }
+}
+
+/**
+ * Keeps Lumi decorative (`accessibilityHidden(true)`) for VoiceOver and real devices;
+ * only in debug simulator fixture runs does it expose an unlabeled `"lumi-mark"` probe for UI & motion tests.
+ */
+private struct LumiFixtureAccessibility: ViewModifier {
+    var depth: Int
+    var visible: Bool
+    var taps: Int
+    var combos: Int
+    var pets: Int
+
+    func body(content: Content) -> some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if VeraFixture.current != nil {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityIdentifier("lumi-mark")
+                .accessibilityValue("depth=\(depth),visible=\(visible ? 1 : 0),taps=\(taps),combos=\(combos),pets=\(pets)")
+        } else {
+            content.accessibilityHidden(true)
+        }
+        #else
+        content.accessibilityHidden(true)
+        #endif
     }
 }

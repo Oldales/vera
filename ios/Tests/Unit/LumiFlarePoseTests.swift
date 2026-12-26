@@ -386,7 +386,7 @@ final class LumiFlarePoseTests: XCTestCase {
                     Self.cell("Eye: \(e.label)", look: LumiAppearance(eyeId: e.id))
                 }
                 ForEach(LumiCatalog.smiles, id: \.id) { s in
-                    Self.cell("Mouth: \(s.label)", look: LumiAppearance(smileId: s.id))
+                    Self.cell(s.label, look: LumiAppearance(smileId: s.id))
                 }
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
@@ -414,7 +414,7 @@ final class LumiFlarePoseTests: XCTestCase {
             }
             LazyVGrid(columns: cols, spacing: 8) {
                 Self.cell("Bookworm", look: LumiAppearance(eyewearId: "bookworm"))
-                Self.cell("Charcoal+Specs", look: LumiAppearance(bodyId: "charcoal", eyewearId: "bookworm"))
+                Self.cell("Charcoal+Spec", look: LumiAppearance(bodyId: "charcoal", eyewearId: "bookworm"))
                 Self.cell("Sailor+Specs", look: LumiAppearance(accessoryId: "sailor", eyewearId: "bookworm"))
                 Self.cell("Acorn+Specs", look: LumiAppearance(accessoryId: "acorn", eyewearId: "bookworm"))
                 Self.cell("Director+Air", look: LumiAppearance(bodyId: "sky", flameId: "coral", eyeId: "cozy", smileId: "cat", accessoryId: "beret", earsId: "airmail", eyewearId: "bookworm"))
@@ -502,7 +502,7 @@ final class LumiFlarePoseTests: XCTestCase {
                 context.withCGContext { cg in
                     art.drawBody(cg, starPop: 1, calm: true)
                     art.drawFacePose(
-                        cg, cheeks: reaction == .happy ? 0.3 : 0, lids: 0, joy: 0, wonder: wonder, gazeX: 0,
+                        cg, cheeks: reaction == .happy ? 0.3 : 0, lids: settled, joy: 0, wonder: wonder, gazeX: 0,
                         mood: reaction == nil ? nil : moodFace, settled: settled, play: play
                     )
                 }

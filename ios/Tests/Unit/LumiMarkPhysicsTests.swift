@@ -622,4 +622,49 @@ final class LumiMarkPhysicsTests: XCTestCase {
         XCTAssertEqual(LumiFadeAction.snap, lumiFadeAction(wasOnScreen: false, onScreen: true))
         XCTAssertEqual(LumiFadeAction.animate, lumiFadeAction(wasOnScreen: true, onScreen: true))
     }
+
+    func testClippedSheetMarkFreesLineupAndCancelledLeavingRestoresMark() {
+        let lineup = LumiLineup()
+        let home = LumiPresence()
+        let party = LumiPresence()
+
+        XCTAssertTrue(home.mount(lineup: lineup, depth: .page, pages: [], leaving: false))
+        XCTAssertTrue(party.mount(lineup: lineup, depth: .over, pages: [], leaving: false))
+        XCTAssertFalse(lineup.shows(home.spot!))
+        XCTAssertTrue(lineup.shows(party.spot!))
+
+        // Scrolling the Watch Party mark out of the sheet's viewport leaves the lineup and lets Home's mark show.
+        let clipped = party.setScrollVisible(false)
+        XCTAssertEqual(clipped, LumiPresence.Transition(action: .snapOff, nowOnScreen: false, nowShows: false))
+        XCTAssertFalse(lineup.has(party.spot!))
+        XCTAssertTrue(lineup.shows(home.spot!))
+
+        // Scrolling back in re-registers the sheet mark and hides Home's mark again.
+        let returned = party.setScrollVisible(true)
+        XCTAssertEqual(returned, LumiPresence.Transition(action: .snap, nowOnScreen: true, nowShows: true))
+        XCTAssertTrue(lineup.shows(party.spot!))
+        XCTAssertFalse(lineup.shows(home.spot!))
+
+        // Explicit leaving: true removes the mark; cancelling back to false restores it without a geometry change.
+        let out = party.setLeaving(true)
+        XCTAssertEqual(out, LumiPresence.Transition(action: .snapOff, nowOnScreen: false, nowShows: false))
+        XCTAssertFalse(lineup.has(party.spot!))
+        XCTAssertTrue(lineup.shows(home.spot!))
+
+        let cancelled = party.setLeaving(false)
+        XCTAssertEqual(cancelled, LumiPresence.Transition(action: .snap, nowOnScreen: true, nowShows: true))
+        XCTAssertTrue(lineup.shows(party.spot!))
+        XCTAssertFalse(lineup.shows(home.spot!))
+
+        // If clipped while leaving is false -> true -> false, staying clipped keeps it out of the lineup.
+        _ = party.setGeoVisible(false)
+        XCTAssertNil(party.setLeaving(true))
+        XCTAssertNil(party.setLeaving(false))
+        XCTAssertFalse(lineup.has(party.spot!))
+        XCTAssertTrue(lineup.shows(home.spot!))
+
+        party.unmount()
+        home.unmount()
+        XCTAssertTrue(lineup.line.isEmpty)
+    }
 }

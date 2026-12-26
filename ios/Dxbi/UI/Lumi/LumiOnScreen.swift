@@ -95,6 +95,92 @@ func lumiFadeAction(wasOnScreen: Bool, onScreen: Bool) -> LumiFadeAction {
     return .animate
 }
 
+/**
+ * Tracks one Lumi's active presence (`geoVisible && scrollVisible && !leaving`) against a `LumiLineup`
+ * so clipped views, scrolled-off sheet marks, and cancelled `leaving` transitions stay in sync with `OneLumiSpec`.
+ */
+@MainActor
+@Observable
+final class LumiPresence {
+    struct Transition: Equatable, Sendable {
+        let action: LumiFadeAction
+        let nowOnScreen: Bool
+        let nowShows: Bool
+    }
+
+    @ObservationIgnored private weak var lineup: LumiLineup?
+    private(set) var spot: LumiSpot?
+    private(set) var mounted = false
+    private(set) var onScreen = false
+    @ObservationIgnored private var geoVisible = true
+    @ObservationIgnored private var scrollVisible = true
+    @ObservationIgnored private var leaving = false
+
+    var active: Bool { mounted && geoVisible && scrollVisible && !leaving }
+
+    @discardableResult
+    func mount(lineup: LumiLineup, depth: LumiDepth, pages: [LumiPage], leaving: Bool) -> Bool {
+        unmount()
+        let created = LumiSpot(depth: depth, pages: pages)
+        self.lineup = lineup
+        self.spot = created
+        self.mounted = true
+        self.geoVisible = true
+        self.scrollVisible = true
+        self.leaving = leaving
+        if active {
+            onScreen = true
+            lineup.arrive(created)
+            return lineup.shows(created)
+        }
+        onScreen = false
+        return false
+    }
+
+    func unmount() {
+        if let lineup, let spot { lineup.leave(spot) }
+        lineup = nil
+        spot = nil
+        mounted = false
+        onScreen = false
+    }
+
+    func setGeoVisible(_ visible: Bool) -> Transition? {
+        geoVisible = visible
+        return sync()
+    }
+
+    func setScrollVisible(_ visible: Bool) -> Transition? {
+        scrollVisible = visible
+        return sync()
+    }
+
+    func setLeaving(_ nowLeaving: Bool) -> Transition? {
+        leaving = nowLeaving
+        return sync()
+    }
+
+    func lineupShowsChanged(_ nowShows: Bool) -> Transition? {
+        guard mounted else { return nil }
+        return Transition(action: lumiFadeAction(wasOnScreen: onScreen, onScreen: onScreen), nowOnScreen: onScreen, nowShows: nowShows)
+    }
+
+    private func sync() -> Transition? {
+        guard mounted, let lineup, let spot else { return nil }
+        let was = onScreen
+        let now = active
+        guard now != was else { return nil }
+        onScreen = now
+        if now {
+            lineup.arrive(spot)
+        } else {
+            lineup.leave(spot)
+        }
+        let shows = now && lineup.shows(spot)
+        return Transition(action: lumiFadeAction(wasOnScreen: was, onScreen: now), nowOnScreen: now, nowShows: shows)
+    }
+}
+
 extension EnvironmentValues {
     /** The swiped pages the content is on, outermost first. */
     @Entry var lumiPages: [LumiPage] = []
