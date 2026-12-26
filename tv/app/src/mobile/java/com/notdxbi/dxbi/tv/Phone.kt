@@ -33,6 +33,7 @@ import org.json.JSONObject
 import java.io.File
 import com.notdxbi.dxbi.tv.diagnostics.VeraCrashLog
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.diagnostics.VeraLab
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
 import com.notdxbi.dxbi.tv.playback.FallbackCoverPort
 import com.notdxbi.dxbi.tv.playback.NoOpFallbackCoverPort
@@ -110,7 +111,7 @@ object Phone {
         // Another app playing a stream (VLC, mpv, MX Player…): it says where it got to when it closes
         ExternalPlayer.attach(activity)
         external = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { ExternalPlayer.finished(it.data) }
-        val engine = Engine(js).also { engine = it }
+        val engine = Engine(VeraLab.page ?: js).also { engine = it }
         // (where it draws nothing, touches reach the page: how the page shows through when it's needed)
         // Vera: the launch intro's first frame is the splash's own pose, so the splash goes in one step rather than
         // through the system's cross-fade (both half-transparent: the mascot dimmed and came back); the intro's
@@ -159,7 +160,7 @@ object Phone {
 
     /** An addon's stream answer the page asks for, kept for ten minutes (VeraStreamsAhead); null leaves it to the page */
     fun intercept(request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? =
-        if (engine == null) null else com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.intercept(request)
+        if (engine == null) null else VeraLab.blank() ?: com.notdxbi.dxbi.tv.phone.net.VeraStreamsAhead.intercept(request)
 
     /** The phone's own screens are over the page (not on a TV or other device without them) */
     fun nativeScreens() = engine != null

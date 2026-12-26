@@ -106,7 +106,7 @@ None of these are needed; each one only adds extras. On the phone they're all in
 - **MDBList key** (free): more ratings on title pages.
 - **TVDB key**: a second source for artwork, cast photos and episode names.
 - **OpenRouter key** (paid): optional AI reranking of For you and a personal Home billboard.
-- **Share your setup**: give a friend your addons (and, if you like, your Home and settings) with a one-time code.
+- **Share your setup**: give a friend your addons (and, if you like, your Home and safe settings) using an end-to-end encrypted 8-character code with explicit owner approval, 6-digit security code verification, and member-controlled disconnect. API keys are never shared — sync them privately across your own devices using **Encrypted API-key sync**.
 
 </details>
 

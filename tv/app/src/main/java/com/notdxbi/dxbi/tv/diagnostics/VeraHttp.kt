@@ -43,6 +43,7 @@ object VeraHttp {
             .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            .apply { VeraLab.web?.let(::addInterceptor) }
             .build()
     }
 

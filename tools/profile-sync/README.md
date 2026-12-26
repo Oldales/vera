@@ -9,20 +9,19 @@ Cloudflare Worker + D1 service backing Vera's multi-device sync (`/sync`), Share
 Vera syncs for any signed-in Stremio account when Cloud Sync is enabled (including accounts with a single profile).
 
 - **Profiles & settings (`/sync`):** viewer profiles (names, colors, kids ages), parental PIN hash, library ownership, hidden titles, Continue Watching removals, Home layouts, shared settings (client skips syncing API keys until client-side AES-GCM vault encryption is enabled), custom moods (`veraMoods:<viewer>`), For You caches (`forYou:<viewer>`), per-device watch stats (`statsShare:<viewer>_<device>`), recommendation signals (`forYouSignals:<viewer>_<device>`), and a throttled `account_activity.last_seen` timestamp for idle-account cleanup.
-- **Share your setup (`/share`):** owner addon lists (`transportUrl` + manifest, Home layout, and shared settings in `share_offers`), one-time codes (`share_codes`), active and pending-cleanup links (`share_links`), pending copy state (`share_copy`), and borrowed-key fingerprints (`share_key_history`). Note that configured Stremio addon URLs often embed debrid tokens inside their URLs; only share with people you trust, or self-host your own sync server.
+- **Share your setup (`/share`):** Weekly-salted PBKDF2 lookup IDs (`share_codes`, so the raw 8-character pairing code never reaches the server; uses Vaudenay commit-then-reveal `owner_commit` + safe hostname previews), opaque client-encrypted AES-GCM setup envelopes (`share_envelopes`, deleted immediately on delivery or after 14 days, quota-enforced via SQLite triggers), and link records (`share_links`, storing immutable scope flags and 64-char SHA-256 hashes of borrowed addon URLs for all v2 links). API-key sharing is permanently disabled; API keys travel only via Encrypted API-key sync (`/sync`). Migration `0005_share_v2.sql` marks any active legacy v1 `share_links` as `stopped` so members' devices can cleanly remove legacy borrowed addons on next sync (and cron purges any uncollected legacy raw-URL rows after 14 days) while immediately purging plaintext v1 offers and API-key tables; re-pair using encrypted Share v2. Note that once an addon URL is installed on a recipient's Stremio account, removal is best-effort; only approve people you trust, or self-host your own sync server.
 - **Problem log (`/log`, disabled by default):** when `ENABLE_REMOTE_LOG = "true"` on a self-hosted Worker, stores code-validated automatic failure logs, hourly operation timings, Android crash logs, and user-submitted redacted reports (30-day hourly cron retention). When disabled (`ENABLE_REMOTE_LOG = "false"`), `/log` returns a terminal HTTP `403`.
 - **Never stored:** Stremio session tokens (verified live on every request via `POST https://api.strem.io/api/getUser` with no isolate-local token cache), video stream links, or vault recovery keys.
 
 Workers Free allows 10 ms of processing time per request, and most of a sync's goes to calls out of the Worker, not to its own code. A read is one call to D1 and an upload two: the writes, the answer and the `last_seen` note go in one batch.
 
-`POST /delete` with `{"confirm":"delete"}` deletes all of this for the signed-in account in one transaction (`vera/sync/worker/erase.js`, proved in `vera/proofs/DeleteDataSpec.lean`). A Stremio profile of the account (`parent_id` set) gets a 403: only the account itself can delete. It keeps link records whose addons are still in a member's Stremio account (without the deleted account's name and email), key fingerprints, rate-limit counters, and a two-minute addon lock. D1's own restore points (Time Travel, 7 or 30 days) still hold deleted rows until they expire. A table added with an `account` column must be listed in `ERASE_OWN`: `vera/test/sync/delete-data.test.mjs` fails until it is. Redeploy the Worker to get it: on an older one the app says the server needs an update and deletes nothing.
+`POST /delete` with `{"confirm":"delete"}` deletes all of this for the signed-in account in one transaction (`vera/sync/worker/erase.js`, proved in `vera/proofs/DeleteDataSpec.lean`). A Stremio profile of the account (`parent_id` set) gets a 403: only the account itself can delete. It keeps link records whose addons are still in a member's Stremio account (without the deleted account's name and email, and with hashed addon URLs only), rate-limit counters, and a two-minute addon lock. D1's own restore points (Time Travel, 7 or 30 days) still hold deleted rows until they expire. A table added with an `account` column must be listed in `ERASE_OWN`: `vera/test/sync/delete-data.test.mjs` fails until it is. Redeploy the Worker to get it: on an older one the app says the server needs an update and deletes nothing.
 
 ## Configuration Variables (`wrangler.toml`)
 
 | Variable | Self-host default (`[vars]`) | Public hardened (`[env.public.vars]`) | Behavior |
 | --- | --- | --- | --- |
 | `REQUIRE_ENCRYPTED_KEYS` | `"false"` | `"true"` | Rejects unencrypted API keys (`tmdbKey`, `mdblistKey`, `tvdbKey`, `veraOpenRouterKey`) inside `settings` with HTTP `403`. |
-| `ALLOW_SHARE_CREDENTIALS` | `"true"` | `"false"` | Rejects Share API-key credential uploads with HTTP `403` while keeping addon-only Share working. |
 | `ENABLE_REMOTE_LOG` | `"false"` | `"false"` | When not `"true"`, rejects `/log` with terminal HTTP `403` so clients drop queued uploads instead of retrying. |
 | `IDLE_ACCOUNT_DAYS` | `120` (default) | `120` (default) | Hourly cron prunes `entries` for accounts whose `account_activity.last_seen` is older than 90–180 days (default 120) while preserving pending `share_links` cleanup records. A device back after that gets `reset: true` and uploads its own copy again. |
 
@@ -58,7 +57,7 @@ npm run deploy:public
 After deploying, verify live against the deployed URL that:
 1. `POST /log` returns HTTP `403` (`remoteLogDisabled`).
 2. `POST /sync` with plaintext `tmdbKey` inside `settings` returns HTTP `403` (`encryptedKeysRequired`).
-3. `POST /share` with `op: "offerKeys"` and `keyChoice: true` returns HTTP `403` (`shareCredentialsDisabled`), while addon-only sharing still succeeds.
+3. `POST /share` with `op: "offerKeys"` returns HTTP `410` (`shareCredentialsRemoved`), while E2EE pairing (`code` -> `peek` -> `claim` -> `reveal` -> `approve`) succeeds.
 
 ## Testing Locally
 
