@@ -32,34 +32,21 @@ struct DownloadsView: View {
                         text: "Downloads open once Vera has connected on a grown-up's profile."
                     )
                 }
+            } else if tab == 0 {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        statusBanners
+                        tabBar
+                        downloadsTabContent
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, VeraSpace.section)
+                }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    if !stremio.ready {
-                        Text("You're offline. Your downloads still play.")
-                            .veraFont(.small)
-                            .foregroundStyle(Dx.muted)
-                            .padding(.horizontal, VeraSpace.gutter)
-                            .padding(.bottom, VeraSpace.xs)
-                    }
-
-                    if let busy = stremio.libraryLane.downloadBusy {
-                        HStack(spacing: VeraSpace.sm) {
-                            ProgressView().tint(Dx.accent)
-                            Text(busy)
-                                .veraFont(.small)
-                                .foregroundStyle(Dx.secondary)
-                        }
-                        .padding(.horizontal, VeraSpace.gutter)
-                        .padding(.bottom, VeraSpace.xs)
-                    }
-
+                    statusBanners
                     tabBar
-
-                    if tab == 0 {
-                        downloadsTab
-                    } else {
-                        settingsTab
-                    }
+                    settingsTab
                 }
             }
         }
@@ -115,7 +102,29 @@ struct DownloadsView: View {
         }
     }
 
-    // MARK: - Tabs
+    // MARK: - Banners & Tabs
+
+    @ViewBuilder
+    private var statusBanners: some View {
+        if !stremio.ready {
+            Text("You're offline. Your downloads still play.")
+                .veraFont(.small)
+                .foregroundStyle(Dx.muted)
+                .padding(.horizontal, VeraSpace.gutter)
+                .padding(.bottom, VeraSpace.xs)
+        }
+
+        if let busy = stremio.libraryLane.downloadBusy {
+            HStack(spacing: VeraSpace.sm) {
+                ProgressView().tint(Dx.accent)
+                Text(busy)
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.secondary)
+            }
+            .padding(.horizontal, VeraSpace.gutter)
+            .padding(.bottom, VeraSpace.xs)
+        }
+    }
 
     private var tabBar: some View {
         let labels = [
@@ -140,6 +149,7 @@ struct DownloadsView: View {
                             .fill(selected ? Dx.accent : Color.clear)
                             .frame(height: 3)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
                     .contentShape(.rect)
                 }
@@ -155,33 +165,27 @@ struct DownloadsView: View {
     // MARK: - Downloads tab
 
     @ViewBuilder
-    private var downloadsTab: some View {
+    private var downloadsTabContent: some View {
         if items.isEmpty {
-            ScrollView {
-                EmptyState(
-                    symbol: "arrow.down.circle",
-                    title: "Nothing downloaded yet.",
-                    text: "On a film, tap Download under Play. On a series, tap ⋯ next to an episode, then Download this episode, or tap Download season.\n\nChoose the quality in Settings, above."
-                ) {
-                    NavigationLink(value: Route.discover) {
-                        Label("Browse films", systemImage: "film")
-                    }
-                    .buttonStyle(VeraButtonStyle(kind: .primary))
+            EmptyState(
+                symbol: "arrow.down.circle",
+                title: "Nothing downloaded yet.",
+                text: "On a film, tap Download under Play. On a series, tap ⋯ next to an episode, then Download this episode, or tap Download season.\n\nChoose the quality in Settings, above."
+            ) {
+                NavigationLink(value: Route.discover) {
+                    Label("Browse films", systemImage: "film")
                 }
+                .buttonStyle(VeraButtonStyle(kind: .primary))
             }
+            .frame(maxWidth: .infinity)
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    storageSummaryRow
+            storageSummaryRow
 
-                    ForEach(groups) { group in
-                        groupHeader(group)
-                        ForEach(group.items) { item in
-                            downloadRow(item)
-                        }
-                    }
+            ForEach(groups) { group in
+                groupHeader(group)
+                ForEach(group.items) { item in
+                    downloadRow(item)
                 }
-                .padding(.bottom, VeraSpace.section)
             }
         }
     }

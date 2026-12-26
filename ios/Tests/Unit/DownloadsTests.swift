@@ -234,7 +234,7 @@ final class DownloadsTests: XCTestCase {
         let ep1 = Downloads.Item(
             id: "s1e1",
             payload: ["title": "North Station", "subtitle": "S1, E1 · Arrival", "metaType": "series", "veraTitle": "tt99999911", "season": 1, "number": 1],
-            state: .done, written: 700_000_000, expected: 700_000_000, watchedAt: 100_000_000
+            state: .done, written: 700_000_000, expected: 700_000_000, watchedAt: 80_000_000
         )
         let film = Downloads.Item(
             id: "film1",

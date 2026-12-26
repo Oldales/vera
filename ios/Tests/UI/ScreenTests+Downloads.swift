@@ -15,6 +15,7 @@ extension ScreenTests {
         for size in sizes {
             try openDownloads("downloads-empty", text: size)
             waitFor("Nothing downloaded yet.")
+            XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 5))
             shot("downloads")
 
             app.buttons["Settings"].firstMatch.tap()
