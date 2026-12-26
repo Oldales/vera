@@ -484,15 +484,27 @@ struct LibraryView: View {
             LibraryPlaceholdersGrid()
                 .padding(.top, VeraSpace.sm)
         } else if let all = lane.all, all.isEmpty {
-            EmptyState(
-                symbol: "rectangle.stack",
-                title: "Make it yours.",
-                text: "Titles you add with My List, and what you start watching, gather here."
-            ) {
-                VeraButton(label: "Find titles", icon: "magnifyingglass", kind: .primary) {
-                    stremio.searchFor("")
+            VStack(spacing: VeraSpace.sm) {
+                LumiCompanion(mood: .empty, size: 88)
+                    .padding(.bottom, VeraSpace.sm)
+                Text("Make it yours.")
+                    .veraFont(.editorial)
+                    .foregroundStyle(Dx.ivory)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Titles you add with My List, and what you start watching, gather here.")
+                    .foregroundStyle(Dx.secondary)
+                VStack(spacing: VeraSpace.sm) {
+                    VeraButton(label: "Find titles", icon: "magnifyingglass", kind: .primary) {
+                        stremio.searchFor("")
+                    }
                 }
+                .padding(.top, VeraSpace.lg)
             }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 340)
+            .padding(.horizontal, VeraSpace.gutter)
+            .padding(.vertical, VeraSpace.xxxl + VeraSpace.lg)
+            .frame(maxWidth: .infinity)
         } else if let all = lane.all {
             let tabItems = all.filter { LibraryTab.contains(tabKey: activeTab.key, item: $0, categories: lane.categories) }
             let shown = choice.shown(tabItems, downloaded: downloadedIds)

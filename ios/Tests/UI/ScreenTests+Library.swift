@@ -117,6 +117,7 @@ extension ScreenTests {
         for size in sizes {
             try openLibrary("library-empty", text: size)
             waitFor("Make it yours.")
+            XCTAssertTrue(lumiMarks(matching: "depth=1,visible=1").firstMatch.waitForExistence(timeout: 5), "LumiMark missing on empty Library")
             shot("library-empty-new")
 
             try openLibrary("library-failed", text: size)

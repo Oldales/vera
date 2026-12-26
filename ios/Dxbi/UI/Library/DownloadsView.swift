@@ -171,16 +171,27 @@ struct DownloadsView: View {
     @ViewBuilder
     private var downloadsTabContent: some View {
         if items.isEmpty {
-            EmptyState(
-                symbol: "arrow.down.circle",
-                title: "Nothing downloaded yet.",
-                text: "On a film, tap Download under Play. On a series, tap ⋯ next to an episode, then Download this episode, or tap Download season.\n\nChoose the quality in Settings, above."
-            ) {
-                NavigationLink(value: Route.discover) {
-                    Label("Browse films", systemImage: "film")
+            VStack(spacing: VeraSpace.sm) {
+                LumiCompanion(mood: .empty, size: 88)
+                    .padding(.bottom, VeraSpace.sm)
+                Text("Nothing downloaded yet.")
+                    .veraFont(.editorial)
+                    .foregroundStyle(Dx.ivory)
+                    .accessibilityAddTraits(.isHeader)
+                Text("On a film, tap Download under Play. On a series, tap ⋯ next to an episode, then Download this episode, or tap Download season.\n\nChoose the quality in Settings, above.")
+                    .foregroundStyle(Dx.secondary)
+                VStack(spacing: VeraSpace.sm) {
+                    NavigationLink(value: Route.discover) {
+                        Label("Browse films", systemImage: "film")
+                    }
+                    .buttonStyle(VeraButtonStyle(kind: .primary))
                 }
-                .buttonStyle(VeraButtonStyle(kind: .primary))
+                .padding(.top, VeraSpace.lg)
             }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 340)
+            .padding(.horizontal, VeraSpace.gutter)
+            .padding(.vertical, VeraSpace.xxxl + VeraSpace.lg)
             .frame(maxWidth: .infinity)
         } else {
             storageSummaryRow

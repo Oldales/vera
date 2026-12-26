@@ -84,7 +84,7 @@ struct LumiMark: View {
             self.mood = .welcome
             self.interactive = true
             self.still = false
-        case "eye.slash", "lock.fill":
+        case "eye.slash", "lock", "lock.fill":
             self.tint = .ivory
             self.glintTint = .errorAmber
             self.mood = .error

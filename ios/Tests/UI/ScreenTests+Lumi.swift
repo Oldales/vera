@@ -2,7 +2,7 @@ import XCTest
 
 /** Little Lumi on empty screens, sheets (OneLumi hiding the one behind), and custom looks */
 extension ScreenTests {
-    private func lumiMarks(matching filter: String) -> XCUIElementQuery {
+    func lumiMarks(matching filter: String) -> XCUIElementQuery {
         app.otherElements.matching(NSPredicate(format: "identifier == 'lumi-mark' AND value CONTAINS %@", filter))
     }
 
