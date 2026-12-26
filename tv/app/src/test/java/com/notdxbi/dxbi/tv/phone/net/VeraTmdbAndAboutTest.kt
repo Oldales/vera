@@ -130,7 +130,7 @@ class VeraTmdbAndAboutTest {
     private fun jsonResp(code: Int, json: String): Triple<Int, Map<String, String>, ByteArray> =
         Triple(code, mapOf("Content-Type" to "application/json"), json.toByteArray(Charsets.UTF_8))
 
-    private fun freshHttp(): OkHttpClient = OkHttpClient.Builder().build()
+    private fun freshHttp(): OkHttpClient = OkHttpClient()
 
     // -------------------------------------------------------------------------
     // VeraTmdbClient tests

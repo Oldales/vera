@@ -6,7 +6,7 @@
 // D1 quota triggers, and cron TTL cleanup (including 14-day legacy v1 raw-URL pruning).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -335,6 +335,7 @@ describe("Share your setup v2: Worker", () => {
     assert.equal(preserved[0].keep, 0);
     assert.ok(preserved[0].stopped > 0);
 
+    for (const file of readdirSync(migDir).sort().filter((name) => name > "0006")) db.exec(readFileSync(join(migDir, file), "utf8"));
     const fresh = new DatabaseSync(":memory:");
     fresh.exec(readFileSync(join(root, "tools/profile-sync/schema.sql"), "utf8"));
     const objectsOf = (conn) => conn.prepare(

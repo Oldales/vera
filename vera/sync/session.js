@@ -131,9 +131,21 @@ export function createAccountSession({ readAuth, phases = ACCOUNT_PHASES } = {})
   };
 }
 
+// The body with the session first ({"auth":"<key>",…): the Worker finds it there without reading the rest. null: this
+// body or key can't carry it.
+function sessionInBody(body, key) {
+  if (typeof body !== "string" || !body.startsWith("{") || !/^[\x21\x23-\x5b\x5d-\x7e]{1,200}$/.test(key)) return null;
+  const rest = body.slice(1).trimStart();
+  return `{"auth":"${key}"${rest.startsWith("}") ? "" : ","}${rest}`;
+}
+
 // endpoint(): the Worker's /sync address, read on every request (tests that run a slice of the plugin have none).
 // session: the AccountSession whose isCurrent() is the default drift guard.
-export function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms) => AbortSignal.timeout(ms) } = {}) {
+// takesBody(): the service has said it reads the session from the body (cloudSync.service). Then a request is one a browser
+// sends as it is: with an Authorization header it first asks for permission, a second request each time. forgetBody():
+// that service no longer does (put back to an older version), so this request and the next ones use the header.
+// Proved in vera/proofs/SyncPaceSpec.lean (older_service_still_answers).
+export function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms) => AbortSignal.timeout(ms), takesBody = () => false, forgetBody = () => {} } = {}) {
   if (typeof endpoint !== "function") throw new TypeError("createWorkerTransport needs endpoint()");
   if (typeof fetch !== "function") throw new TypeError("createWorkerTransport needs fetch()");
   const defaultGuard = session ? (s) => session.isCurrent(s) : null;
@@ -155,13 +167,20 @@ export function createWorkerTransport({ endpoint, fetch, session = null, timeout
       if (!s || !s.key) throw accountDrift(drift);
       const check = () => { if (guard && guard(s) === false) throw accountDrift(drift); };
       if (before) check();
-      const init = { method: "POST", headers: this.headers(s), body };
+      const init = { method: "POST" };
       const sig = signal || (timeoutMs > 0 ? timeout(timeoutMs) : undefined);
       if (sig) init.signal = sig;
       if (keepalive !== undefined) init.keepalive = !!keepalive;
+      const withHeader = () => fetch(this.url(path), { ...init, headers: this.headers(s), body });
+      const inBody = takesBody() ? sessionInBody(body, s.key) : null;
       let response;
       try {
-        response = await fetch(this.url(path), init);
+        response = inBody === null ? await withHeader() : await fetch(this.url(path), { ...init, headers: { "Content-Type": "text/plain" }, body: inBody });
+        if (inBody !== null && response.status === 401) {
+          forgetBody();
+          if (before) check();
+          response = await withHeader();
+        }
       } catch (error) {
         if (after) check();
         throw error;

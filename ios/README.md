@@ -57,13 +57,24 @@ More Like This, reviews, moods and the rest. Its functions are listed by part of
 | `SharedSearch.swift` | Search and Browse |
 | `SharedMore.swift` | A Kids profile's rules for a list, the player's skip times, profile pictures, Library categories |
 | `VeraShared.swift` | How a function is asked, and what answers |
+| `SharedPage.swift` | What the hidden page tells the engine: addons, rules, account, settings |
+| `SharedEngine.swift`, `SharedWire.swift` | The Kotlin engine behind it, and its requests (`URLSession`). No other file sees Kotlin |
 
 - **The list is frozen.** A function keeps its name, what it takes and what it gives: `SharedTests.testTheListIsFrozen` stops
   compiling otherwise, and `vera/test/platform/shared-kotlin.test.mjs` checks the names. New ones may be added.
-- **The engine isn't in the app yet:** `VeraShared.shared.isHere` is false, and nothing has an answer. A fixture's `shared`
-  answers in its place, so a screen can be built and tested now:
+- **On a made-up account** the engine isn't started: the fixture's `shared` answers in its place, so a screen's pictures don't
+  need the web:
   `"shared": {"about": {"tt99999901": {"awards": "…"}}, "search": {"": [{…}, {…}]}}`, by the function, then the title's id or the
   words asked for (`""` for any other). A function that answers as it goes has a list of its answers.
+- **The engine itself** is `tv/engine-ios`, which builds the Android app's own files (`files.txt`) for the iPhone. What they use
+  of Java is written for it in `src/nativeMain` (a lock for each object, web addresses read as OkHttp reads them, JSON,
+  files), and what an iPhone does its own way in `src/appleMain` (Unicode, dates and numbers in the phone's language).
+  `./gradlew -p engine-ios mingwX64Test` (or `linuxX64Test`) in `tv/` runs Android's tests on it, without a Mac.
+- **Its requests** (`src/nativeMain/kotlin/vera/VeraHttp.kt`, over `SharedWire.swift`) keep Android's rules, each with a test
+  (`HttpRulesTest`, `EngineHttpSpec.lean`): a request's own headers stay behind on a redirect to another site, https never goes to
+  http, an answer over the size limit is dropped, and one from an addon address with settings in it isn't kept on disk. API keys
+  come from the Keychain.
+- A Browse ends when another viewer opens Vera: make a new `BrowseSession`. Its `more` ends after three empty pages in a row.
 - `nil` is "couldn't be found out", an empty list is "nothing there". Every function works off the main thread.
 
 A screen that isn't built yet already has its file and its `Route`, and says `ComingScreen`. Nothing in the app may open one
@@ -78,7 +89,8 @@ The Xcode project is generated from `ios/project.yml` using [XcodeGen](https://g
 npm ci
 node vera/build-bundles.mjs --target mobile
 
-# On macOS with Xcode & XcodeGen
+# On macOS with Xcode & XcodeGen (and Java 21, for the shared engine)
+bash ios/engine.sh simulator    # or device; after a change to the shared Kotlin too
 cd ios
 xcodegen generate
 open Dxbi.xcodeproj

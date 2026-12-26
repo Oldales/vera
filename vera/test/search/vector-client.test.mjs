@@ -523,11 +523,14 @@ test("REV 181: AI reranking toggle disables reranking cleanly and same-creator T
   assert.equal(fyOff, true);
   assert.equal(calls, 3, "no OpenRouter calls when veraAiRerank is false");
 
-  // 4. Stremio.kt routes mobile veraMore through JS for AI reranking, and uses a bounded single
+  // 4. VeraMoreAnswer.kt routes mobile veraMore through JS for AI reranking, and uses a bounded single
   //    ready-engine attempt for veraVectorMoreLike when AI is off so a cold/stuck engine never stalls.
   const stremioKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt");
-  assert.match(stremioKt, /val aiMore = s\.veraOpenRouterKey\.isNotEmpty\(\) && s\.veraAiRerank\s+if \(aiMore\)/);
-  assert.match(stremioKt, /else if \(s\.veraVectorMoreLike && engine\.ready\.value\)[\s\S]*?withTimeoutOrNull\(6_500\)/);
+  assert.ok(stremioKt.includes("= moreAnswer.more(viewerId, type, id)"));
+  const moreKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/net/VeraMoreAnswer.kt");
+  assert.ok(moreKt.includes("if (s.veraOpenRouterKey.isNotEmpty() && s.veraAiRerank) {"));
+  assert.ok(moreKt.includes("if (s.veraVectorMoreLike && pageReady() && s.tmdbKey.trim().isNotEmpty()) {"));
+  assert.ok(moreKt.includes('withTimeoutOrNull(6_500) { page(who, "phone.veraMore", arrayOf(type, id)) }'));
   assert.match(plugin, /veraAiRerank: true/);
   assert.match(plugin, /key: "veraAiRerank"/);
 });

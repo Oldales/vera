@@ -98,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -118,7 +118,7 @@ jobs:
           # Vera's Home. This one draws what a graphics card does.)
           EMULATOR_GPU: swangle
           PART: ${{ matrix.part }}
-        run: python3 tools/android-screens.py --boot --no-build --shard "$PART/6" --out "$RUNNER_TEMP/pictures"
+        run: python3 tools/android-screens.py --boot --no-build --shard "$PART/8" --out "$RUNNER_TEMP/pictures"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

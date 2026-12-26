@@ -6,6 +6,18 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Quieter sync (all platforms):** Vera asks the sync server only when it can have something new. On an account's only
+  device that is about once a day while the app stays open, and when it is started again after 15 minutes; with a second
+  device about, it asks within 15 seconds to 5 minutes of coming back to the front, as often as before while both are in
+  use. What playing changes goes up at the pause, the stop or the close, and at most every half hour in between (three
+  hours on an only device). In a simulated day with a film, a phone alone went from 196 requests to 3, and one of two
+  devices from 197 to 12. A device added to an account may take up to a day, or until Vera is next opened, to be noticed
+  by the first one; opening Vera on it brings everything over at once. The sync answer also says whether a setup is shared with you or by you, so
+  an app with neither no longer asks about sharing. The big values (For you, watch stats, places) are compressed before they
+  are sent and stored that way, about half the size
+  (`vera/sync/pace.js`, `vera/sync/pack.js`, `SyncPaceSpec.lean`). Two devices that change the same Home or the same Library
+  categories now keep both changes. Older apps keep working. A sync server you run yourself
+  needs `npm run deploy` for all of it; with an older one the app still asks less often and sends values as before.
 - **Watch progress tagged with the starting viewer (iPhone and iPad):** Playback now captures the starting profile id
   and `playbackId` once at launch, tags play requests with explicit `viewer` and monotonic `nextToken` (requiring an
   outstanding matching request so out-of-order or timed-out handoffs cannot open or take another request's destination),
@@ -47,14 +59,17 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Vera's own look (iPhone and iPad):** The app now has Vera's colours, type, buttons, cards and sheets, as on the Android
   phone. The tabs are Home, Search, Library and Profile, with your picture on it; Discover is now **Browse** in Search. For
   development, each part of the app has its own files (`ios/Dxbi/UI/Base`, `ios/README.md`).
-- **Development (nothing changes in the apps):** The iPhone app is going to share the Android app's own rules and lookups. The
-  Kotlin files it takes have nothing of Android in them any more (`tv/engine-ios/files.txt`), and the functions its screens
-  will call are written down, without the engine behind them yet (`ios/Dxbi/Shared`, `ios/README.md`).
+- **Development (nothing changes in the apps):** The iPhone app has the Android app's own rules and lookups in it now (search
+  order, series merge, More Like This, reviews and the rest), for its next screens to use. The Kotlin files it takes have
+  nothing of Android in them any more (`tv/engine-ios/files.txt`), `tv/engine-ios` builds them for the iPhone and runs their
+  Android tests there on every pull request, and the screens ask through `ios/Dxbi/Shared` (`ios/README.md`).
 - **Lighter servers (all platforms):** Opening a title page no longer makes the catalog server read every film or show to
   find others with the same name; it now reads a few rows, and answers sooner. Apps in a browser window keep "not in the
   catalog" for 6 hours. The sync server does the same work in fewer steps, about a third less processing per sync in a local
   test. What the apps get stays the same (`tools/catalog-worker/README.md`, `one_call_same_answer` in
-  `SyncEndpointSpec.lean`).
+  `SyncEndpointSpec.lean`). It also adds up an account's size once a save instead of several times for every item: saving one
+  item reads 285 rows instead of 619 on an account with 138 of them, and 19 instead of 87 on one with 5
+  (`SyncQuotaSpec.lean`). A sync server you run yourself needs `npm run deploy` for it.
 - **Development (nothing changes in the apps):** Pull requests that touch the iPhone app now build it on a Mac, run its first
   tests and take pictures of every screen on two iPhones and an iPad (`.github/workflows/ios.yml`, `ios/Tests`,
   `tools/ios-check.py`).
