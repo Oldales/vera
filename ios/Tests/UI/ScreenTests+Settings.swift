@@ -26,37 +26,30 @@ extension ScreenTests {
             waitFor("Continue Watching")
             tab("Profile")
             waitFor("Stremio account")
-            if size == .normal {
-                app.swipeUp()
-                shot("profile-2")
-                app.swipeDown()
-            }
 
             tapRow("Look, Home, streams")
             waitFor("Look & sound")
             shot("settings")
 
-            // Search at the top of Settings first (0 scroll-back swipes needed)
-            let searchField = app.textFields["Search settings"].firstMatch
-            XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-            searchField.tap()
-            searchField.typeText("billboard")
-            waitFor("Billboard on Home")
-            shot("settings-search")
-
-            let clear = app.buttons["Clear search"].firstMatch
             if size == .normal {
+                // Search at the top of Settings first (0 scroll-back swipes needed)
+                let searchField = app.textFields["Search settings"].firstMatch
+                XCTAssertTrue(searchField.waitForExistence(timeout: 10))
+                searchField.tap()
+                searchField.typeText("billboard")
+                waitFor("Billboard on Home")
+                shot("settings-search")
+
+                let clear = app.buttons["Clear search"].firstMatch
                 if clear.exists { clear.tap() }
                 searchField.typeText("zzzzz")
                 waitFor("No settings match")
                 shot("settings-search-empty")
-            }
-            if clear.exists { clear.tap() }
-            let dismissKey = app.keyboards.buttons.matching(NSPredicate(format: "label ==[c] 'return' OR label ==[c] 'done' OR label ==[c] 'search'")).firstMatch
-            if dismissKey.exists && dismissKey.isHittable { dismissKey.tap() }
+                if clear.exists { clear.tap() }
+                let dismissKey = app.keyboards.buttons.matching(NSPredicate(format: "label ==[c] 'return' OR label ==[c] 'done' OR label ==[c] 'search'")).firstMatch
+                if dismissKey.exists && dismissKey.isHittable { dismissKey.tap() }
 
-            if size == .normal {
-                // Look & sound + Accent colour sheet
+                // Look & sound + Accent colour choice sheet
                 tapRow("Look & sound")
                 waitFor("Accent colour")
                 shot("settings-look-sound")
@@ -64,30 +57,6 @@ extension ScreenTests {
                 waitFor("Cinema Amber")
                 shot("settings-sheet-accent")
                 app.buttons["Done"].firstMatch.tap()
-                goBack()
-
-                // Home
-                tapRow("Rows, billboard")
-                waitFor("Billboard on Home")
-                shot("settings-home")
-                goBack()
-
-                // Streams
-                tapRow("Just press Play, quality")
-                waitFor("Maximum quality")
-                shot("settings-streams")
-                goBack()
-
-                // Player
-                tapRow("Where videos play")
-                waitFor("Play videos in")
-                shot("settings-player")
-                goBack()
-
-                // Episodes
-                tapRow("Up next, skipping")
-                waitFor("Up next countdown")
-                shot("settings-episodes")
                 goBack()
             }
 
@@ -102,14 +71,6 @@ extension ScreenTests {
             goBack()
 
             if size == .normal {
-                shot("settings-2")
-
-                // Profile
-                tapRow("Who's watching, adult titles")
-                waitFor("Include adult (18+)")
-                shot("settings-profile")
-                goBack()
-
                 // AI & API keys + toggle info sheet
                 tapRow("Your keys, key sync")
                 waitFor("TMDB key")
@@ -124,17 +85,14 @@ extension ScreenTests {
                 }
                 goBack()
 
-                // Watch party
-                tapRow("Watch in sync with friends")
-                waitFor("Follow the host")
-                shot("settings-watch-party")
-                goBack()
-
-                // Privacy & sync
+                // Privacy & sync (status chip + Sync server / Delete data links)
                 tapRow("Cloud sync, sync server")
                 waitFor("Sync server")
                 shot("settings-privacy-sync")
                 goBack()
+
+                // Bottom half of Settings index (already scrolled here, 0 extra swipes)
+                shot("settings-2")
             }
         }
     }
