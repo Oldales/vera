@@ -16,7 +16,6 @@ struct HomeView: View {
     @State private var opened: TitleRef?
     @State private var showDownloads = false
     @State private var ambientColour: Color?
-    @State private var isScrolling = false
     @State private var billboardEnough = true
     @State private var failureNowMs = HomeFailure.nowMs()
 
@@ -247,7 +246,7 @@ struct HomeView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     headerSection(topInset: g.safeAreaInsets.top)
-                        .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(Self.topKey, visible: $0) }
+                        .trackHomeRow(Self.topKey, lane: stremio.homeLane)
 
                     if showBillboardSlot {
                         Group {
@@ -260,7 +259,7 @@ struct HomeView: View {
                                         showingFraction: billboardEnough ? 1 : 0,
                                         wide: wide,
                                         covered: party,
-                                        scrolling: isScrolling,
+                                        isScrolling: { stremio.homeLane.scrollActive },
                                         seconds: stremio.homeLane.billboardSeconds,
                                         isAllowed: isTitleEligible
                                     ),
@@ -273,7 +272,7 @@ struct HomeView: View {
                             }
                         }
                         .padding(.bottom, VeraSpace.billboardGap)
-                        .onScrollVisibilityChange(threshold: 0.05) { updateVisibility("billboard", visible: $0) }
+                        .trackHomeRow("billboard", lane: stremio.homeLane)
                     }
 
                     if !resume.isEmpty {
@@ -283,7 +282,7 @@ struct HomeView: View {
                             }
                         }
                         .padding(.bottom, VeraSpace.rowBottom)
-                        .onScrollVisibilityChange(threshold: 0.05) { updateVisibility("continue", visible: $0) }
+                        .trackHomeRow("continue", lane: stremio.homeLane)
                     }
 
                     if isFailing {
@@ -311,7 +310,7 @@ struct HomeView: View {
                             }
                         }
                         .padding(.bottom, VeraSpace.rowBottom)
-                        .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(QuietHome.airingKey, visible: $0) }
+                        .trackHomeRow(QuietHome.airingKey, lane: stremio.homeLane)
                     }
 
                     if !isFailing && displayedRows.isEmpty {
@@ -333,31 +332,41 @@ struct HomeView: View {
                         ForEach(displayedRows) { entry in
                             homeRow(entry)
                                 .padding(.bottom, VeraSpace.rowBottom)
-                                .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(entry.itemKey, visible: $0) }
+                                .trackHomeRow(entry.itemKey, lane: stremio.homeLane)
                         }
                     }
                 }
                 .padding(.bottom, VeraSpace.xxxl)
+                .coordinateSpace(.named("homeScroll"))
                 .background(alignment: .top) {
                     ambientBackdrop(height: cardHeight + 280 + g.safeAreaInsets.top)
                 }
             }
             .scrollIndicators(.hidden)
-            .onScrollPhaseChange { _, phase in
-                let active = phase != .idle
-                if isScrolling != active { isScrolling = active }
-                if !active && stremio.homeLane.quietWaiting {
-                    reconcileQuietHome()
-                }
-            }
             .onScrollGeometryChange(for: ScrollMetrics.self) { geo in
                 let y = geo.contentOffset.y
                 let past = y > max(g.safeAreaInsets.top + 36, VeraSize.touch)
                 let shown: CGFloat = cardHeight > 0 ? min(max((cardHeight + 96 - y) / cardHeight, 0), 1) : 0
-                return ScrollMetrics(pastHeader: past, billboardEnough: shown >= 0.5)
-            } action: { _, next in
+                let minB = Int((geo.visibleRect.minY / 48).rounded())
+                let maxB = Int((geo.visibleRect.maxY / 48).rounded())
+                return ScrollMetrics(pastHeader: past, billboardEnough: shown >= 0.5, minBucket: minB, maxBucket: maxB)
+            } action: { old, next in
                 if pastHeader != next.pastHeader { pastHeader = next.pastHeader }
                 if billboardEnough != next.billboardEnough { billboardEnough = next.billboardEnough }
+                let hadRange = stremio.homeLane.visibleRange.maxY > 0
+                stremio.homeLane.visibleRange = (CGFloat(next.minBucket * 48), CGFloat(next.maxBucket * 48))
+                if hadRange && (old.minBucket != next.minBucket || old.maxBucket != next.maxBucket) {
+                    stremio.homeLane.scrollActive = true
+                    stremio.homeLane.scrollIdleTask?.cancel()
+                    stremio.homeLane.scrollIdleTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled else { return }
+                        stremio.homeLane.scrollActive = false
+                        if stremio.homeLane.quietWaiting {
+                            reconcileQuietHome()
+                        }
+                    }
+                }
             }
             .dxScrollEdgeEffectHidden(!pastHeader)
             .ignoresSafeArea(edges: .top)
@@ -403,7 +412,11 @@ struct HomeView: View {
             if oldId != nil && oldId != newId {
                 showDownloads = false
                 ambientColour = nil
-                stremio.homeLane.visibleKeys = []
+                stremio.homeLane.rowSpans = [:]
+                stremio.homeLane.visibleRange = (0, 0)
+                stremio.homeLane.scrollActive = false
+                stremio.homeLane.scrollIdleTask?.cancel()
+                stremio.homeLane.scrollIdleTask = nil
                 failureNowMs = HomeFailure.nowMs()
             }
             stremio.hydrateHomeCacheIfNeeded()
@@ -431,9 +444,11 @@ struct HomeView: View {
         }
     }
 
-    private struct ScrollMetrics: Equatable {
+    private struct ScrollMetrics: Equatable, Sendable {
         var pastHeader: Bool
         var billboardEnough: Bool
+        var minBucket: Int
+        var maxBucket: Int
     }
 
     private var candidateSignature: String {
@@ -447,17 +462,6 @@ struct HomeView: View {
         let allowedSig = stremio.homeLane.allowedIds.map { $0.sorted().joined(separator: ",") } ?? "nil"
         let ruleSig = "\(rulesForViewer?.kidsAge ?? 0):\(rulesForViewer?.adultContent ?? false):\(rulesForViewer?.hidden.count ?? 0):\(stremio.homeLane.gone.count):\(stremio.homeLane.adultMarkedIds.count):\(allowedSig):\(stremio.homeLane.allowedFixtureFallback)"
         return "\(visitKey)#\(stremio.homeLane.pulled)#\(stremio.kidsNow)#\(ruleSig)#\(rowSig)#\(airingSig)#\(stremio.layout.order.joined(separator: ","))#\(stremio.layout.hidden.sorted().joined(separator: ","))"
-    }
-
-    private func updateVisibility(_ key: String, visible: Bool) {
-        if visible {
-            stremio.homeLane.visibleKeys.insert(key)
-        } else {
-            stremio.homeLane.visibleKeys.remove(key)
-        }
-        if !isScrolling && stremio.homeLane.quietWaiting {
-            reconcileQuietHome()
-        }
     }
 
     private func reconcileQuietHome() {
@@ -682,7 +686,7 @@ private struct Billboard: View {
     private var showingFraction: CGFloat { props.showingFraction }
     private var wide: Bool { props.wide }
     private var covered: Bool { props.covered }
-    private var scrolling: Bool { props.scrolling }
+    private var isScrolling: @MainActor () -> Bool { props.isScrolling }
     private var seconds: Int { props.seconds }
     private var isAllowed: (Title) -> Bool { props.isAllowed }
 
@@ -726,7 +730,7 @@ private struct Billboard: View {
             still: still,
             turns: turns,
             covered: covered,
-            scrolling: scrolling || turn.isDragging,
+            isScrolling: { isScrolling() || turn.isDragging },
             showingFraction: showingFraction,
             onAppear: syncInitialSelection,
             onSlidesChanged: syncSlidesChanged,
@@ -758,7 +762,7 @@ private struct Billboard: View {
     private var still: Bool { HomeBillboardRules.isStill(heldStill: heldStill, intervalZero: intervalZero, sessionResume: turn.sessionResume) }
 
     private var turnWait: Int? {
-        guard scenePhase == .active, !turn.isDragging, !scrolling, showingFraction >= 0.5 else { return nil }
+        guard scenePhase == .active, !turn.isDragging, showingFraction >= 0.5 else { return nil }
         return HomeBillboardRules.turnWait(
             turns: turns, slideCount: titles.count, rawSeconds: seconds, sessionResume: turn.sessionResume, lastPositiveSeconds: turn.lastPositiveWait
         )
@@ -953,7 +957,7 @@ private struct BillboardProps {
     var showingFraction: CGFloat
     var wide: Bool
     var covered: Bool
-    var scrolling: Bool
+    var isScrolling: @MainActor () -> Bool
     var seconds: Int
     var isAllowed: (Title) -> Bool
 }
@@ -990,7 +994,7 @@ private struct BillboardLifecycle: ViewModifier {
     var still: Bool
     var turns: Bool
     var covered: Bool
-    var scrolling: Bool
+    var isScrolling: @MainActor () -> Bool
     var showingFraction: CGFloat
     var onAppear: () -> Void
     var onSlidesChanged: () -> Void
@@ -1019,13 +1023,28 @@ private struct BillboardLifecycle: ViewModifier {
             .task(id: HomeBillboardRules.key(title)) { await onTrackTitle() }
             .task(id: RotationKey(wait: turnWait, interaction: interactionKey, slideKeys: titles.map(HomeBillboardRules.key), shown: shownKey)) {
                 guard let wait = turnWait else { return }
-                try? await Task.sleep(for: .seconds(wait))
-                guard !Task.isCancelled else { return }
-                guard HomeBillboardRules.canRotate(
-                    paused: !turns, covered: covered, calm: reduceMotion, scrolling: scrolling,
-                    showingFraction: showingFraction, slideCount: titles.count, intervalSeconds: wait
-                ) else { return }
-                onAutoTurn()
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard !Task.isCancelled else { return }
+                    if isScrolling() { continue }
+                    guard HomeBillboardRules.canRotate(
+                        paused: !turns, covered: covered, calm: reduceMotion, scrolling: false,
+                        showingFraction: showingFraction, slideCount: titles.count, intervalSeconds: wait
+                    ) else { return }
+                    onAutoTurn()
+                    return
+                }
             }
+    }
+}
+
+private extension View {
+    func trackHomeRow(_ key: String, lane: HomeLane) -> some View {
+        onGeometryChange(for: HomeRowSpan.self) { proxy in
+            let r = proxy.frame(in: .named("homeScroll"))
+            return HomeRowSpan(minY: Int(r.minY.rounded()), maxY: Int(r.maxY.rounded()))
+        } action: { span in
+            lane.rowSpans[key] = span
+        }
     }
 }

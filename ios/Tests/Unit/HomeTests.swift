@@ -431,4 +431,33 @@ final class HomeTests: XCTestCase {
         await task?.value
         XCTAssertNil(lane.allowedIds)
     }
+
+    func testHomeViewportTracksBillboardAndHoldsDelayedAiring() {
+        let spans: [String: HomeRowSpan] = [
+            "top": HomeRowSpan(minY: 0, maxY: 110),
+            "billboard": HomeRowSpan(minY: 110, maxY: 560),
+            "continue": HomeRowSpan(minY: 580, maxY: 820),
+            "cat:row-1": HomeRowSpan(minY: 840, maxY: 1080),
+        ]
+        // Scrolled so billboard's bottom and cat:row-1 are both in view -> late Airing is between visible slots
+        let duringDrag = HomeViewport.visibleKeys(spans: spans, visibleMinY: 500, visibleMaxY: 1000)
+        XCTAssertTrue(duringDrag.contains("billboard"))
+        XCTAssertTrue(duringDrag.contains("cat:row-1"))
+        XCTAssertFalse(duringDrag.contains("top"))
+
+        let quiet = QuietHome()
+        let first = HomeRowEntry.catalog(row(key: "row-1", items: [title("tt99999901")]))
+        _ = quiet.resolve(wanted: [first], airing: [], visit: "v1", pulled: false, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: duringDrag)
+        let airing = [Airing(["id": "tt99999911", "name": "Little Robots", "season": 1, "episode": 2])]
+        let held = quiet.resolve(wanted: [first], airing: airing, visit: "v1", pulled: false, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: duringDrag)
+        XCTAssertTrue(held.airing.isEmpty)
+        XCTAssertTrue(quiet.waiting)
+
+        // After scroll settles back to top (cat:row-1 off-screen), Airing arrives cleanly
+        let atTop = HomeViewport.visibleKeys(spans: spans, visibleMinY: 0, visibleMaxY: 600)
+        XCTAssertFalse(atTop.contains("cat:row-1"))
+        let settled = quiet.resolve(wanted: [first], airing: airing, visit: "v1", pulled: false, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: atTop)
+        XCTAssertEqual(settled.airing.map(\.id), ["tt99999911"])
+        XCTAssertFalse(quiet.waiting)
+    }
 }

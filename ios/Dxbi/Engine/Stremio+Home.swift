@@ -699,6 +699,32 @@ final class QuietHome {
     }
 }
 
+// MARK: - Viewport visibility (container-level, zero per-row scroll state churn)
+
+struct HomeRowSpan: Equatable, Sendable {
+    var minY: Int
+    var maxY: Int
+}
+
+enum HomeViewport {
+    static func visibleKeys(
+        spans: [String: HomeRowSpan],
+        visibleMinY: CGFloat,
+        visibleMaxY: CGFloat,
+        threshold: CGFloat = 0.05
+    ) -> Set<String> {
+        guard visibleMaxY > visibleMinY else { return [] }
+        var out: Set<String> = []
+        for (key, span) in spans {
+            let height = CGFloat(span.maxY - span.minY)
+            guard height > 0 else { continue }
+            let overlap = min(CGFloat(span.maxY), visibleMaxY) - max(CGFloat(span.minY), visibleMinY)
+            if overlap >= height * threshold { out.insert(key) }
+        }
+        return out
+    }
+}
+
 // MARK: - Shared-engine allowed check (distinguishes nil = no answer from [] = nothing allowed)
 
 enum HomeAllowed {
@@ -751,8 +777,15 @@ final class HomeLane: LaneState {
     @ObservationIgnored let limits = HomeLimits()
     @ObservationIgnored let quietHome = QuietHome()
     @ObservationIgnored var steadyPosters: [String: String] = [:]
-    @ObservationIgnored var visibleKeys: Set<String> = []
+    @ObservationIgnored var rowSpans: [String: HomeRowSpan] = [:]
+    @ObservationIgnored var visibleRange: (minY: CGFloat, maxY: CGFloat) = (0, 0)
+    @ObservationIgnored var scrollActive = false
+    @ObservationIgnored var scrollIdleTask: Task<Void, Never>?
     @ObservationIgnored var billboardGen = 0
+
+    var visibleKeys: Set<String> {
+        HomeViewport.visibleKeys(spans: rowSpans, visibleMinY: visibleRange.minY, visibleMaxY: visibleRange.maxY)
+    }
     @ObservationIgnored var billboardLaterTask: Task<Void, Never>?
     @ObservationIgnored var billboardUpgradeTask: Task<Void, Never>?
     @ObservationIgnored var allowedTask: Task<Void, Never>?
@@ -875,7 +908,11 @@ final class HomeLane: LaneState {
         limits.clear()
         quietHome.reset()
         steadyPosters = [:]
-        visibleKeys = []
+        rowSpans = [:]
+        visibleRange = (0, 0)
+        scrollActive = false
+        scrollIdleTask?.cancel()
+        scrollIdleTask = nil
         billboardGen += 1
         billboardLaterTask?.cancel()
         billboardLaterTask = nil
