@@ -483,4 +483,35 @@ describe("Share your setup v2: client E2EE", () => {
     assert.deepEqual(await samKids.share.sync(), { changed: true }, "kids locked profile still removes stopped addons");
     assert.deepEqual(links(collections["key-sam"]), [CINEMETA, SUBS].map((a) => a.transportUrl));
   }));
+
+  test("a choice the server didn't take isn't kept, so the next code doesn't share more than the switch says", () => world(async ({ page, hooks }) => {
+    const alex = page("key-alex", "Alex");
+    assert.deepEqual(await alex.share.updateOptions({ home: false }), { home: false, settings: true, keep: true });
+    hooks.reply = (op) => (op === "links" ? Response.json({ error: "busy" }, { status: 503 }) : null);
+    assert.equal((await alex.share.updateOptions({ home: true })).error, "busy");
+    assert.equal(alex.share.options().home, false, "back to what the screen shows");
+    hooks.reply = null;
+    assert.equal((await alex.share.updateOptions({ home: true })).home, true);
+
+    // nothing saved before: nothing saved after
+    const jo = page("key-jo", "Jo");
+    hooks.reply = () => Response.json({ error: "busy" }, { status: 503 });
+    assert.ok((await jo.share.updateOptions({ keep: false })).error);
+    assert.equal(jo.storage.get("vera.shareOptions:jo"), undefined);
+  }));
+
+  test("a choice that waited its turn isn't saved in the account signed in meanwhile", () => world(async ({ page, hooks }) => {
+    const alex = page("key-alex", "Alex");
+    let release;
+    const held = new Promise((done) => { release = done; });
+    hooks.reply = async (op) => { if (op === "links") await held; return null; };
+    const first = alex.share.updateOptions({ home: false });
+    const second = alex.share.updateOptions({ settings: false });
+    alex.signIn("key-sam");
+    release();
+    assert.equal((await first).reason, "accountChanged");
+    assert.equal((await second).reason, "accountChanged");
+    assert.equal(alex.storage.get("vera.shareOptions:sam"), undefined, "Sam chose nothing");
+    assert.equal(alex.storage.get("vera.shareOptions:alex"), undefined, "Alex saw both go back");
+  }));
 });

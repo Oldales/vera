@@ -71999,14 +71999,24 @@ function createMoods(deps = {}) {
       try { session = this.session(); }
       catch (e) { return Promise.resolve(this.failed(e)); }
       const update = async () => {
+        let undo = () => {};
         try {
+          // it may have waited its turn: a choice made in one account is never saved in another
+          this.check(session);
+          const key = this.optionsKey();
+          const before = this._readJson(key, null);
+          undo = () => this._writeJson(key, before);
           const out = this.setOptions(next);
           // Only push if a kept link ALREADY authorized the toggled scope (never escalate addons-only links!)
           const links = await this.ask("links", {}, session);
           const relevant = links.links.filter((l) => l.keep && ((next?.home !== undefined && l.allowHome) || (next?.settings !== undefined && l.allowSettings)));
           if (relevant.length) await this.pushUpdates(relevant, session);
           return out;
-        } catch (e) { return this.failed(e); }
+        } catch (e) {
+          // the switch goes back on screen, so what the next code or update sends has to go back too
+          undo();
+          return this.failed(e);
+        }
       };
       const queued = this.choosing ? this.choosing.then(update, update) : update();
       this.choosing = queued;
@@ -74079,10 +74089,14 @@ function createMoods(deps = {}) {
         const wait = typeof parentPin.lockoutRemaining === "function" ? parentPin.lockoutRemaining() : 0;
         if (wait > 0) return { wrongPin: true, locked: true, retryAfterMs: wait };
         if (pin == null || pin === "") return { needPin: true };
+        const here = () => JSON.stringify([viewers.current().id, typeof accountSession !== "undefined" && accountSession ? accountSession.epoch : 0]);
+        const asked = here();
         const res = typeof parentPin.verify === "function"
           ? await parentPin.verify(pin, saved)
           : { ok: (await parentPin.hash(String(pin).replace(/\s/g, ""))) === saved };
         if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
+        // checking takes a moment: a PIN given for one viewer opens nothing for the next one (ViewerSafetySpec.lean)
+        if (here() !== asked) return { needPin: true };
         return { ok: true };
       },
 /* VERA:END vera/phone/controls-bridge.js */

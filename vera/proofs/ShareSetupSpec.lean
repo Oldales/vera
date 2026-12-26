@@ -488,4 +488,36 @@ theorem replayed_rev_rejected (lastRev incomingRev : Nat) (h : incomingRev ≤ l
   unfold acceptUpdateRev
   simp [Nat.not_lt.mpr h]
 
+-- ---- What they get: a choice counts only when it went through ----
+
+/-- What one account shares: Home, settings, kept up to date. -/
+structure Choice where
+  home : Bool
+  settings : Bool
+  keep : Bool
+deriving DecidableEq, Repr
+
+/-- Each account's saved choice, after `asker` chose `next` and `now` is signed in when its turn comes. `sent`: the
+server took it. -/
+def chooseOptions (saved : String → Choice) (asker now : String) (next : Choice) (sent : Bool) : String → Choice :=
+  fun a => if now = asker ∧ sent = true ∧ a = asker then next else saved a
+
+theorem failed_choice_changes_nothing (saved : String → Choice) (asker now : String) (next : Choice) :
+    chooseOptions saved asker now next false = saved := by
+  funext a
+  simp [chooseOptions]
+
+theorem choice_never_reaches_another_account (saved : String → Choice) (asker now other : String) (next : Choice)
+    (sent : Bool) (h : other ≠ asker) : chooseOptions saved asker now next sent other = saved other := by
+  simp [chooseOptions, h]
+
+theorem switched_account_saves_nothing (saved : String → Choice) (asker now : String) (next : Choice) (sent : Bool)
+    (h : now ≠ asker) : chooseOptions saved asker now next sent = saved := by
+  funext a
+  simp [chooseOptions, h]
+
+theorem sent_choice_is_saved (saved : String → Choice) (asker : String) (next : Choice) :
+    chooseOptions saved asker asker next true asker = next := by
+  simp [chooseOptions]
+
 end Vera.ShareSetup

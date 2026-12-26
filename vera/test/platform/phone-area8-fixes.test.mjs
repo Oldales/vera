@@ -77,6 +77,38 @@ test("Finding 3: VeraWho unlocks Edit/Add profile via veraPinCheck so PIN lockou
   assert.equal(matches.length, 2, "both askEditPin and askAddPin must call phone.veraPinCheck");
 });
 
+test("a parental PIN checked while the viewer or account changes opens nothing for the next one", async () => {
+  const bridge = read("vera/phone/controls-bridge.js");
+  const slice = extractBridgeMethod(bridge, "async veraAllow(", "// Vera (REV 123 / Share v2)") +
+    extractBridgeMethod(bridge, "veraLocked() {", "async veraPin(pin) {") +
+    bridge.slice(bridge.indexOf("async veraPin(pin) {")).split("\n      },\n")[0] + "\n},";
+  async function run(during, call) {
+    let who = "robin";
+    const accountSession = { epoch: 1 };
+    const allowed = [];
+    const restrict = { unlocked: false, kidsAge: () => 7, isAllowed: () => false, toggleAllowed: (type, id) => allowed.push([who, id]) };
+    const api = vm.runInNewContext(`({ ${slice} })`, {
+      restrict, accountSession,
+      viewers: { current: () => ({ id: who }) },
+      store: { get: () => "saved-hash" },
+      parentPin: { verify: async (pin) => { during({ switchTo: (id) => { who = id; }, accountSession }); return { ok: pin === "1234" }; } },
+    });
+    const answer = await call(api);
+    return { answer: JSON.parse(JSON.stringify(answer)), unlocked: restrict.unlocked, allowed };
+  }
+  const unlock = (api) => api.veraUnlock("1234");
+  const allow = (api) => api.veraAllow("movie", "tt1", "1234");
+  const stays = () => {};
+  assert.deepEqual(await run(stays, unlock), { answer: { ok: true }, unlocked: true, allowed: [] });
+  assert.deepEqual((await run(stays, allow)).allowed, [["robin", "tt1"]]);
+  assert.deepEqual(await run(stays, (api) => api.veraUnlock("0000")), { answer: { wrongPin: true }, unlocked: false, allowed: [] });
+  for (const change of [(p) => p.switchTo("lou"), (p) => { p.accountSession.epoch++; }]) {
+    for (const call of [unlock, allow]) {
+      assert.deepEqual(await run(change, call), { answer: { needPin: true }, unlocked: false, allowed: [] });
+    }
+  }
+});
+
 test("Finding 4: VeraShare reverts failed option toggles and surfaces Keep turn-off errors", () => {
   const share = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraShare.kt");
   // (which value a switch goes back to: ShareOptionTriesTest.kt)

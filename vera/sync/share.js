@@ -494,14 +494,24 @@
       try { session = this.session(); }
       catch (e) { return Promise.resolve(this.failed(e)); }
       const update = async () => {
+        let undo = () => {};
         try {
+          // it may have waited its turn: a choice made in one account is never saved in another
+          this.check(session);
+          const key = this.optionsKey();
+          const before = this._readJson(key, null);
+          undo = () => this._writeJson(key, before);
           const out = this.setOptions(next);
           // Only push if a kept link ALREADY authorized the toggled scope (never escalate addons-only links!)
           const links = await this.ask("links", {}, session);
           const relevant = links.links.filter((l) => l.keep && ((next?.home !== undefined && l.allowHome) || (next?.settings !== undefined && l.allowSettings)));
           if (relevant.length) await this.pushUpdates(relevant, session);
           return out;
-        } catch (e) { return this.failed(e); }
+        } catch (e) {
+          // the switch goes back on screen, so what the next code or update sends has to go back too
+          undo();
+          return this.failed(e);
+        }
       };
       const queued = this.choosing ? this.choosing.then(update, update) : update();
       this.choosing = queued;

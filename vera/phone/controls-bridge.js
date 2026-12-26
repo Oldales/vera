@@ -482,9 +482,13 @@
         const wait = typeof parentPin.lockoutRemaining === "function" ? parentPin.lockoutRemaining() : 0;
         if (wait > 0) return { wrongPin: true, locked: true, retryAfterMs: wait };
         if (pin == null || pin === "") return { needPin: true };
+        const here = () => JSON.stringify([viewers.current().id, typeof accountSession !== "undefined" && accountSession ? accountSession.epoch : 0]);
+        const asked = here();
         const res = typeof parentPin.verify === "function"
           ? await parentPin.verify(pin, saved)
           : { ok: (await parentPin.hash(String(pin).replace(/\s/g, ""))) === saved };
         if (!res.ok) return { wrongPin: true, ...(res.locked ? { locked: true, retryAfterMs: res.retryAfterMs } : {}) };
+        // checking takes a moment: a PIN given for one viewer opens nothing for the next one (ViewerSafetySpec.lean)
+        if (here() !== asked) return { needPin: true };
         return { ok: true };
       },
