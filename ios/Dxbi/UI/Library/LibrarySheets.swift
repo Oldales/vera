@@ -828,3 +828,110 @@ struct LibraryCategoryNameSheet: View {
         }
     }
 }
+
+// MARK: - Single-title category picker (Home: UI/Home/HomeCards.swift)
+
+/**
+ * "Add 1 title to" from a hold menu, where no title page is open (that has its own: CategoryPickerSheet).
+ * Adds the title to My List if it isn't in Library yet and at least one category is ticked, with Undo.
+ */
+struct LibraryCategoryPickSheet: View {
+    @Environment(Stremio.self) private var stremio
+    @Environment(\.dismiss) private var dismiss
+    var title: Title
+
+    @State private var ready = false
+    @State private var inList = false
+    @State private var libraryIds: Set<String> = []
+    @State private var joinedList = false
+    @State private var listFailed = false
+
+    var body: some View {
+        Group {
+            if ready {
+                LibraryAddToSheet(
+                    ids: [title.id],
+                    libraryIds: libraryIds,
+                    afterSave: { ticked in
+                        guard !ticked.isEmpty, !inList else { return true }
+                        let who = stremio.viewer?.id
+                        let whoArg: Any = who.map { $0 as Any } ?? NSNull()
+                        let item = LibraryItem(title)
+                        let raw = await stremio.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, true, whoArg)
+                        let ok = (raw as? JSON)?.bool("ok") == true
+                        joinedList = ok
+                        listFailed = !ok
+                        return ok
+                    },
+                    onDone: { saved, undo, _ in
+                        finish(saved: saved, undo: undo)
+                    }
+                )
+            } else {
+                VeraSheet(title: "Add 1 title to", detents: [.medium], done: false) {
+                    Loading(text: "Loading categories…")
+                }
+            }
+        }
+        .task { await prepare() }
+    }
+
+    private func prepare() async {
+        guard let who = stremio.viewer?.id, let whoTag = stremio.veraTag(stremio.viewer) else {
+            dismiss()
+            return
+        }
+        guard await stremio.fetchLibraryCategories(for: who, tag: whoTag) else {
+            if stremio.viewer?.id == who { stremio.show("Couldn't load your categories. Try again.") }
+            dismiss()
+            return
+        }
+        let marksRaw = await stremio.veraDxForViewer(who, "phone.veraSearchMarks", [title.id]) as? JSON
+        guard stremio.viewer?.id == who, stremio.veraTag(stremio.viewer) == whoTag else { dismiss(); return }
+        if marksRaw?.bool("loading") == true {
+            stremio.show("Your library is still loading. Try again in a moment.")
+            dismiss()
+            return
+        }
+        inList = marksRaw?.object("marks")?.object(title.id)?.bool("inList") ?? title.inLibrary
+        libraryIds = Set((stremio.libraryLane.all ?? []).map(\.id))
+        ready = true
+    }
+
+    private func finish(saved: Bool, undo: [LibraryCategory]?) {
+        let who = stremio.viewer?.id
+        let whoTag = stremio.veraTag(stremio.viewer)
+        let didJoin = joinedList
+        let didFailList = listFailed
+        dismiss()
+        if !saved {
+            if !didFailList {
+                stremio.show("Couldn't save categories. Try again.")
+                return
+            }
+            if let undo {
+                Task { _ = await stremio.saveLibraryCategories(undo) }
+            }
+            stremio.show("Couldn't add \(title.name) to My List. Try again.")
+            return
+        }
+        guard undo != nil || didJoin else { return }
+        let names = stremio.libraryLane.categories.filter { $0.ids.contains(title.id) }.map(\.name)
+        stremio.show(LibraryCategory.pickWords(name: title.name, names: names, joinedList: didJoin)) {
+            guard stremio.viewer?.id == who, stremio.veraTag(stremio.viewer) == whoTag else { return }
+            Task { @MainActor in
+                var ok = true
+                if didJoin {
+                    let item = LibraryItem(title)
+                    let whoArg: Any = who.map { $0 as Any } ?? NSNull()
+                    let raw = await stremio.veraDxForViewer(who, "phone.veraSearchList", item.bridgePayload, false, whoArg)
+                    ok = (raw as? JSON)?.bool("ok") == true
+                }
+                if ok, let undo {
+                    ok = await stremio.saveLibraryCategories(undo)
+                }
+                if !ok { stremio.show("Couldn't undo. Try again in a moment.") }
+            }
+        }
+    }
+}
