@@ -13,17 +13,30 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    # (tools/android-screens.py calls the pictures old by the same list)
+    # (tools/android-screens.py calls the pictures old by the same APP + LAB_DATA lists; LAB_DATA inputs are
+    # filtered in `changes` by comparing the generated plugin.json so non-UI JS edits don't retake screenshots)
     paths:
-      - tv/**
-      - vera/**
-      - "!vera/proofs/**"
-      - "!vera/test/**/*.test.mjs"
-      - "!vera/notes/**"
-      - dxbi.plugin.js
+      - tv/app/src/main/**
+      - "!tv/app/src/main/assets/**"
+      - tv/app/src/mobile/**
+      - tv/app/src/lab/**
+      - tv/app/src/castLab/**
+      - tv/app/src/androidTestMobile/**
+      - tv/app/build.gradle.kts
+      - tv/build.gradle.kts
+      - tv/gradle.properties
+      - tv/settings.gradle.kts
+      - tv/gradle/**
       - ios/Tests/Fixtures/home.json
-      - tools/android-screens.py
       - tools/android-lab-data.mjs
+      - dxbi.plugin.js
+      - vera/module-script.mjs
+      - vera/test/mood-app.mjs
+      - vera/bridge/**
+      - vera/ai/**
+      - vera/reco/**
+      - vera/search/**
+      - tools/android-screens.py
       - .github/workflows/android-screens.yml
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -52,14 +65,32 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
       - id: app
         env:
-          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+          EVENT: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft == true }}
-        # (yes, no, or later: it changed, in a draft)
+        # (yes, no, or later: phone app/screens changed, in a draft. On push to main, compare against the commit the
+        # `screens` branch actually has so a non-UI push that cancels or follows an unfinished UI run still retakes.)
         run: |
           app=yes
-          if [ "$PULL_REQUEST" = true ]; then app=$(python3 tools/android-screens.py --touched HEAD^1); fi
+          if [ "$EVENT" = pull_request ]; then
+            app=$(python3 tools/android-screens.py --touched HEAD^1)
+          elif [ "$EVENT" = push ]; then
+            if git fetch --no-tags --depth=1 origin screens 2>/dev/null; then
+              base=$(git show FETCH_HEAD:taken.json 2>/dev/null | python3 -B -c "import json, sys; d = json.load(sys.stdin); print('' if d.get('failed') else d.get('commit', ''))" 2>/dev/null || true)
+              if [ -n "$base" ]; then
+                if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+                  git fetch --no-tags --depth=1 origin "$base" 2>/dev/null || true
+                fi
+                if git cat-file -e "$base^{commit}" 2>/dev/null; then
+                  app=$(python3 tools/android-screens.py --touched "$base")
+                fi
+              fi
+            fi
+          fi
           if [ "$app" = yes ] && [ "$DRAFT" = true ]; then app=later; fi
           echo "app=$app" | tee -a "$GITHUB_OUTPUT"
 
@@ -193,8 +224,8 @@ jobs:
           TAKE: ${{ needs.take.result }}
           TOGETHER: ${{ needs.together.result }}
         run: |
-          echo "changes: $CHANGES, app changed: $APP, take: $TAKE, together: $TOGETHER"
+          echo "changes: $CHANGES, phone app changed: $APP, take: $TAKE, together: $TOGETHER"
           [ "$CHANGES" = success ] || exit 1
-          if [ "$APP" = no ]; then echo "The app is the same, so its pictures are too."; exit 0; fi
+          if [ "$APP" = no ]; then echo "The phone app is the same, so its pictures are too."; exit 0; fi
           if [ "$APP" = later ]; then echo "A draft: the pictures are taken once it's marked ready."; exit 0; fi
           [ "$TAKE" = success ] && [ "$TOGETHER" = success ]

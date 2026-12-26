@@ -35,3 +35,5 @@ CREATE TABLE IF NOT EXISTS account_activity (
   last_seen INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS account_activity_last_seen ON account_activity(last_seen);
+INSERT OR IGNORE INTO account_activity(account, last_seen)
+  SELECT DISTINCT account, CAST(strftime('%s', 'now') AS INTEGER) * 1000 FROM entries;

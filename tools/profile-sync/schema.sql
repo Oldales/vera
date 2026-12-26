@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS account_activity (
   last_seen INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS account_activity_last_seen ON account_activity(last_seen);
+INSERT OR IGNORE INTO account_activity(account, last_seen)
+  SELECT DISTINCT account, CAST(strftime('%s', 'now') AS INTEGER) * 1000 FROM entries;
 -- VERA:END vera/sync/quota.sql
 
 -- VERA:BEGIN vera/sync/logs.sql
@@ -278,6 +280,7 @@ CREATE TABLE IF NOT EXISTS share_links (
   PRIMARY KEY (owner, member)
 );
 CREATE INDEX IF NOT EXISTS share_links_member ON share_links(member);
+CREATE INDEX IF NOT EXISTS share_links_stopped ON share_links(stopped) WHERE stopped IS NOT NULL;
 
 -- Opaque client-encrypted AES-GCM setup envelopes (deleted as soon as the member applies them, or after 14 days).
 CREATE TABLE IF NOT EXISTS share_envelopes (
@@ -311,6 +314,7 @@ CREATE TABLE IF NOT EXISTS share_addon_locks (
   token TEXT NOT NULL,
   until INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS share_addon_locks_until ON share_addon_locks(until);
 
 -- Failed code attempts per scope (`acct:<id>` or `ip:<addr>`) and UTC hour.
 CREATE TABLE IF NOT EXISTS share_tries (
@@ -319,6 +323,7 @@ CREATE TABLE IF NOT EXISTS share_tries (
   n INTEGER NOT NULL,
   PRIMARY KEY (scope, hour)
 );
+CREATE INDEX IF NOT EXISTS share_tries_hour ON share_tries(hour);
 -- VERA:END vera/sync/share.sql
 -- VERA:BEGIN vera/sync/diary.sql
 -- The watch diary (vera/sync/worker/diary.js; a line's fields are in vera/stats/contract.js). Nothing writes here yet.
