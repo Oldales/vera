@@ -653,17 +653,11 @@ private fun rememberTypedPage(
         if (f.hideWatched) searchTyped(ranked, f.copy(hideWatched = false), details, marks).size - kept.size else 0
     }
     return remember(kept, best, exact, details, query, hiddenWatched) {
-        val keptKeys = kept.mapTo(HashSet()) { it.type + ":" + it.id }
-        val hero =
-            if (best) searchTops(kept, query, details).firstOrNull()
-            else exact.firstOrNull { (it.type + ":" + it.id) in keptKeys }
+        val hero = typedHero(kept, exact, best, query, details)
         val heroKey = hero?.let { it.type + ":" + it.id }
         TypedPage(kept, hero, kept.filter { (it.type + ":" + it.id) != heroKey }, hiddenWatched)
     }
 }
-
-/** "1 addon couldn't search" (REV 44) */
-internal fun veraNoticeLine(n: Int) = if (n == 1) "1 addon couldn't search" else "$n addons couldn't search"
 
 /**
  * Close to "x" (frame 4b), under "Nothing called “x”.": the catalog's titles a few letters off ([SearchCloseTo]);

@@ -311,12 +311,7 @@ fun VeraSearch(
     val header = headerBinding.header
 
     val (sort, reverse) = veraShownSort(f?.optString("sort")?.ifEmpty { null } ?: "popular", f?.optBoolean("reverse") == true, state.installedGrid)
-    fun namedOf(o: JSONObject): String? =
-        o.optJSONObject("person")?.optString("name")?.ifEmpty { null }
-            ?: (if (o.isNull("catalog")) null else state.config?.optJSONArray("catalogs").objects().find { it.optString("key") == o.optString("catalog") }?.optString("name"))
-            ?: o.optJSONObject("genres")?.let { g ->
-                g.keys().asSequence().filter { g.optInt(it) == 1 }.toList().singleOrNull()?.let { id -> searchGenreName(o, state.config, id) }
-            }
+    fun namedOf(o: JSONObject): String? = searchGridName(o, state.config)
     val ctx = veraGridContext(f ?: JSONObject(), state.seeAll && !state.dropped, viewerKids, sort, f?.let(::namedOf), reverse)
     val leftTitle = f?.takeIf { !it.isNull("preset") }?.let(::searchLeft)
         ?.let { veraGridContext(it, false, viewerKids, sort, namedOf(it), reverse).title }

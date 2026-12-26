@@ -156,17 +156,6 @@ internal fun searchTopSwipeMinY(folded: Boolean, settled: Boolean, shown: Boolea
     else -> 114.dp + searchHeaderTitleExtra(fontScale)
 }
 
-private fun isTvOnlyNetwork(f: JSONObject?) =
-    f?.optJSONObject("base")?.let { it.has("network") && !it.has("company") } == true
-
-/** The grid's tabs: All · Films · Series; a Home row's list, only the types it has, All when both, none until known */
-internal fun searchGridTabs(f: JSONObject?, rowTabs: List<String>?): List<Pair<String, String>> =
-    when {
-        rowTabs != null -> SEARCH_GRID_TYPES.filter { it.first in rowTabs }.takeIf { it.size >= 2 }.orEmpty()
-        f?.optJSONObject("base")?.has("catalog") == true || isTvOnlyNetwork(f) -> emptyList()
-        else -> SEARCH_GRID_TYPES
-    }
-
 @Immutable
 private data class SearchTopPhase(val grid: Boolean, val fold: Boolean, val settled: Boolean, val shown: Boolean)
 

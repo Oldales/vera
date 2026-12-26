@@ -77,7 +77,7 @@ final class SharedTests: XCTestCase {
     }
 
     func testNothingIsKnownWithoutTheEngine() async {
-        let shared = VeraShared(NoEngineYet())
+        let shared = VeraShared(NoEngine())
         XCTAssertFalse(shared.isHere)
         let about = await shared.about("movie", "tt99999901")
         XCTAssertNil(about)
@@ -175,7 +175,7 @@ final class SharedTests: XCTestCase {
         XCTAssertEqual(sorted.map(\.index), [2, 0])
         XCTAssertEqual(engine.asked.first?.args.objects("streams").first?.double("veraRank"), 1.5)
         XCTAssertEqual(engine.asked.first?.args.string("by"), "Match")
-        let same = await VeraShared(NoEngineYet()).sorted(streams, by: .seeds)
+        let same = await VeraShared(NoEngine()).sorted(streams, by: .seeds)
         XCTAssertEqual(same, streams)
     }
 
