@@ -132,14 +132,11 @@ struct CustomiseLumiView: View {
     }
 }
 
-/** Self-contained body shared by `CustomiseLumiView` and unit-test visual verification sheets. */
+/** The preview, the kinds of parts and the choices of the kind picked. */
 struct CustomiseLumiContent: View {
     var appearance: LumiAppearance
     var startScreenStyle: String
     @Binding var activeTab: LumiCustomiseSlot
-    var stillOverride: Bool? = nil
-    var coversScreen: Bool = true
-    var scrollable: Bool = true
     var onAppearanceChange: (LumiAppearance) -> Void
     var onUseFlare: () -> Void
 
@@ -151,18 +148,12 @@ struct CustomiseLumiContent: View {
         appearance: LumiAppearance,
         startScreenStyle: String,
         activeTab: Binding<LumiCustomiseSlot>,
-        stillOverride: Bool? = nil,
-        coversScreen: Bool = true,
-        scrollable: Bool = true,
         onAppearanceChange: @escaping (LumiAppearance) -> Void,
         onUseFlare: @escaping () -> Void
     ) {
         self.appearance = appearance
         self.startScreenStyle = startScreenStyle
         self._activeTab = activeTab
-        self.stillOverride = stillOverride
-        self.coversScreen = coversScreen
-        self.scrollable = scrollable
         self.onAppearanceChange = onAppearanceChange
         self.onUseFlare = onUseFlare
         let initialStyle = Self.resolvedPreviewStyle(for: startScreenStyle)
@@ -185,25 +176,19 @@ struct CustomiseLumiContent: View {
         return p
     }
 
-    private var calm: Bool { stillOverride ?? reduceMotion }
+    private var calm: Bool { reduceMotion }
     private var previewStyle: String { Self.resolvedPreviewStyle(for: startScreenStyle) }
 
     var body: some View {
-        Group {
-            if scrollable {
-                ScrollView { contentStack }
-            } else {
-                contentStack
+        ScrollView { contentStack }
+            .screenBackground()
+            .background(LumiCoversScreen())
+            .onChange(of: previewStyle) { _, next in syncPhysics(for: next) }
+            .onChange(of: appearance.flameId) { _, _ in
+                if !calm && activeTab == .star {
+                    previewPhysics.replayIntro()
+                }
             }
-        }
-        .screenBackground()
-        .background { if coversScreen { LumiCoversScreen() } }
-        .onChange(of: previewStyle) { _, next in syncPhysics(for: next) }
-        .onChange(of: appearance.flameId) { _, _ in
-            if !calm && activeTab == .star {
-                previewPhysics.replayIntro()
-            }
-        }
     }
 
     private var contentStack: some View {
@@ -211,19 +196,12 @@ struct CustomiseLumiContent: View {
             stagePreview
                 .padding(.horizontal, VeraSpace.gutter)
 
-            if startScreenStyle == "cinema" {
+            if VeraLumiLook.stagesInPlayer, startScreenStyle == "cinema" {
                 cinemaBanner
                     .padding(.horizontal, VeraSpace.gutter)
             }
 
-            if scrollable {
-                ChipRow { categoryChips }
-            } else {
-                HStack(spacing: VeraSpace.sm) { categoryChips }
-                    .padding(.horizontal, VeraSpace.gutter)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .clipped()
-            }
+            ChipRow { categoryChips }
 
             optionRow
         }
@@ -253,8 +231,7 @@ struct CustomiseLumiContent: View {
                 apertureIntensity: 1,
                 appearance: appearance,
                 consumeDrag: true,
-                coversScreen: false,
-                stillOverride: scrollable ? stillOverride : true
+                coversScreen: false
             )
             .id(ObjectIdentifier(previewPhysics))
         }
@@ -351,25 +328,14 @@ struct CustomiseLumiContent: View {
     private var optionRow: some View {
         let options = activeTab.samples(for: appearance)
         let sampleW = activeTab.sampleWidth
-        return Group {
-            if scrollable {
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: VeraSpace.xs + VeraSpace.hair) {
-                        optionCards(options: options, sampleW: sampleW)
-                    }
-                    .padding(.horizontal, VeraSpace.gutter)
-                }
-                .scrollIndicators(.hidden)
-                .id(activeTab)
-            } else {
-                HStack(spacing: VeraSpace.xs + VeraSpace.hair) {
-                    optionCards(options: options, sampleW: sampleW)
-                }
-                .padding(.horizontal, VeraSpace.gutter)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .clipped()
+        return ScrollView(.horizontal) {
+            LazyHStack(spacing: VeraSpace.xs + VeraSpace.hair) {
+                optionCards(options: options, sampleW: sampleW)
             }
+            .padding(.horizontal, VeraSpace.gutter)
         }
+        .scrollIndicators(.hidden)
+        .id(activeTab)
     }
 
     @ViewBuilder

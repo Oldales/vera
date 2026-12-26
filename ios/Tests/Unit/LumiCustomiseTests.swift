@@ -3,7 +3,7 @@ import UIKit
 import XCTest
 @testable import Dxbi
 
-/** Ports `VeraAppIconTest.kt` and verifies `LumiCustomiseSlot` rules + visual snapshots of Customise Lumi & App Icon. */
+/** Ports `VeraAppIconTest.kt` and verifies `LumiCustomiseSlot` rules. Their screens are in ScreenTests+Lumi.swift. */
 @MainActor
 final class LumiCustomiseTests: XCTestCase {
     func testAppIconOptionsAreUniqueAndContainDefault() {
@@ -120,88 +120,12 @@ final class LumiCustomiseTests: XCTestCase {
         }
     }
 
-    // MARK: - Visual verification sheets (Customise Lumi & App Icon)
-
-    func testCustomiseAndAppIconVisualSheets() throws {
-        try render("lumi-sheet-customise", width: 393, content: customiseSheet)
-        try render("lumi-sheet-app-icons", width: 393, content: appIconsSheet)
-    }
-
-    private func render<V: View>(_ name: String, width: CGFloat, content: V) throws {
-        let wrapped = content
-            .frame(width: width)
-            .font(VeraType.body.font)
-            .foregroundStyle(Dx.text)
-            .background(Dx.ground)
-            .environment(\.colorScheme, .dark)
-        let renderer = ImageRenderer(content: wrapped)
-        renderer.scale = 2
-        let png = try XCTUnwrap(renderer.uiImage?.pngData())
-        XCTAssertGreaterThan(png.count, 4000, "\(name) rendered empty")
-        guard let folder = ProcessInfo.processInfo.environment["VERA_SHOTS"] else { return }
-        try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
-    }
-
-    private var customiseSheet: some View {
-        let custom = LumiAppearance(
-            bodyId: "sky", flameId: "coral", eyeId: "cozy", smileId: "cat",
-            accessoryId: "beret", earsId: "airmail", eyewearId: "bookworm"
-        )
-        return VStack(spacing: 18) {
-            CustomiseLumiContent(
-                appearance: .default,
-                startScreenStyle: "cinema",
-                activeTab: .constant(.body),
-                stillOverride: false,
-                coversScreen: false,
-                scrollable: false,
-                onAppearanceChange: { _ in },
-                onUseFlare: {}
-            )
-
-            CustomiseLumiContent(
-                appearance: custom,
-                startScreenStyle: "lumi_flare",
-                activeTab: .constant(.headwear),
-                stillOverride: true,
-                coversScreen: false,
-                scrollable: false,
-                onAppearanceChange: { _ in },
-                onUseFlare: {}
-            )
-
-            CustomiseLumiContent(
-                appearance: .default,
-                startScreenStyle: "cinema",
-                activeTab: .constant(.body),
-                stillOverride: false,
-                coversScreen: false,
-                scrollable: false,
-                onAppearanceChange: { _ in },
-                onUseFlare: {}
-            )
-            .environment(\.dynamicTypeSize, .accessibility5)
-        }
-        .padding(.vertical, 12)
-    }
-
-    private var appIconsSheet: some View {
-        VStack(alignment: .leading, spacing: VeraSpace.md) {
-            Text("App icon").veraFont(.header).foregroundStyle(Dx.ivory)
-            Text("Change Vera's Home Screen icon on this device.")
-                .veraFont(.meta)
-                .foregroundStyle(Dx.muted)
-            VStack(spacing: 0) {
-                ForEach(Array(VeraAppIcon.options.enumerated()), id: \.element.id) { index, option in
-                    AppIconOptionRow(option: option, selected: option.id == "lumi")
-                        .padding(.horizontal, VeraSpace.md)
-                    if index + 1 < VeraAppIcon.options.count {
-                        Divider().overlay(Dx.hairline)
-                    }
-                }
-            }
-            .background(Dx.surface, in: .rect(cornerRadius: VeraRadius.sheet))
-        }
-        .padding(VeraSpace.gutter)
+    /** Settings has a row for each, that opens its screen; a loading screen the player doesn't show has none */
+    func testSettingsHasARowForEach() {
+        let keys = SettingsCatalog.sections.first { $0.name == "Look & sound" }?.keys ?? []
+        XCTAssertEqual(keys.filter { $0 == "go.lumiCustomise" || $0 == "look.appIcon" }, ["go.lumiCustomise", "look.appIcon"])
+        XCTAssertEqual(SettingsCatalog.route(for: "go.lumiCustomise"), .customiseLumi)
+        XCTAssertEqual(SettingsCatalog.route(for: "look.appIcon"), .appIcon)
+        XCTAssertEqual(SettingsCatalog.sections.flatMap(\.keys).contains("look.startScreen"), VeraLumiLook.stagesInPlayer)
     }
 }
