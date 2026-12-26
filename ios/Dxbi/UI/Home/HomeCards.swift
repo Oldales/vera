@@ -24,6 +24,10 @@ struct HomeBillboardPlaceholder: View {
 struct HomeTitleHoldModifier: ViewModifier {
     @Environment(Stremio.self) private var stremio
     var title: Title
+    /** Episode to open from "Details" on a merged season card (`FoundTitle.openVideoId`) */
+    var videoId: String? = nil
+    /** False on a season card: marking it would mark the whole parent show watched (Android's `veraHoldShowsWatched`) */
+    var canMarkWatched = true
 
     private var effective: Title { stremio.homeLane.effectiveTitle(title) }
 
@@ -39,34 +43,36 @@ struct HomeTitleHoldModifier: ViewModifier {
     func body(content: Content) -> some View {
         let shown = effective
         content.holdMenu(shown.name, meta: metaLine) {
-            NavigationLink(value: Route.title(shown.ref)) {
+            NavigationLink(value: Route.title(TitleRef(type: shown.type, id: shown.id, name: shown.name, videoId: videoId))) {
                 Label("Details", systemImage: "info.circle")
             }
-            Button {
-                let who = stremio.viewer?.id
-                let next = !shown.watched
-                Task {
-                    let outcome = await stremio.homeMarkWatched(who: who, title: shown, watched: next)
-                    guard who == nil || stremio.viewer?.id == who else { return }
-                    switch outcome {
-                    case .done:
-                        VeraHaptics.confirm()
-                        stremio.show(next ? "\(shown.name) marked as watched" : "\(shown.name) marked as not watched") {
-                            Task {
-                                let back = await stremio.homeMarkWatched(who: who, title: shown, watched: !next, undo: true)
-                                if back != .done && (who == nil || stremio.viewer?.id == who) {
-                                    stremio.show("Couldn't undo. Try again in a moment.")
+            if canMarkWatched {
+                Button {
+                    let who = stremio.viewer?.id
+                    let next = !shown.watched
+                    Task {
+                        let outcome = await stremio.homeMarkWatched(who: who, title: shown, watched: next)
+                        guard who == nil || stremio.viewer?.id == who else { return }
+                        switch outcome {
+                        case .done:
+                            VeraHaptics.confirm()
+                            stremio.show(next ? "\(shown.name) marked as watched" : "\(shown.name) marked as not watched") {
+                                Task {
+                                    let back = await stremio.homeMarkWatched(who: who, title: shown, watched: !next, undo: true)
+                                    if back != .done && (who == nil || stremio.viewer?.id == who) {
+                                        stremio.show("Couldn't undo. Try again in a moment.")
+                                    }
                                 }
                             }
+                        case .openTitle:
+                            stremio.pendingTitle = shown.ref
+                        case .failed:
+                            stremio.show("Couldn't change watched status")
                         }
-                    case .openTitle:
-                        stremio.pendingTitle = shown.ref
-                    case .failed:
-                        stremio.show("Couldn't change watched status")
                     }
+                } label: {
+                    Label(shown.watched ? "Mark as not watched" : "Mark as watched", systemImage: "checkmark")
                 }
-            } label: {
-                Label(shown.watched ? "Mark as not watched" : "Mark as watched", systemImage: "checkmark")
             }
             Button {
                 let who = stremio.viewer?.id
@@ -123,8 +129,8 @@ struct HomeTitleHoldModifier: ViewModifier {
 }
 
 extension View {
-    func homeTitleMenu(_ title: Title) -> some View {
-        modifier(HomeTitleHoldModifier(title: title))
+    func homeTitleMenu(_ title: Title, videoId: String? = nil, canMarkWatched: Bool = true) -> some View {
+        modifier(HomeTitleHoldModifier(title: title, videoId: videoId, canMarkWatched: canMarkWatched))
     }
 }
 
@@ -180,7 +186,11 @@ struct HomeContinueTile: View {
                 .accessibilityLabel("Details: \(effective.name)")
 
                 Menu {
-                    continueMenuActions
+                    Section("\(effective.name)\n\(continueMeta)") {
+                        continuePrimaryActions
+                    }
+                    Divider()
+                    continueDestructiveAction
                 } label: {
                     Image(systemName: "ellipsis")
                         .rotationEffect(.degrees(90))
@@ -229,6 +239,13 @@ struct HomeContinueTile: View {
 
     @ViewBuilder
     private var continueMenuActions: some View {
+        continuePrimaryActions
+        Divider()
+        continueDestructiveAction
+    }
+
+    @ViewBuilder
+    private var continuePrimaryActions: some View {
         let shown = effective
         NavigationLink(value: Route.title(shown.ref)) {
             Label("Details", systemImage: "info.circle")
@@ -259,7 +276,11 @@ struct HomeContinueTile: View {
         } label: {
             Label(shown.watched ? "Mark as not watched" : "Mark as watched", systemImage: "checkmark")
         }
-        Divider()
+    }
+
+    @ViewBuilder
+    private var continueDestructiveAction: some View {
+        let shown = effective
         Button(role: .destructive) {
             let who = stremio.viewer?.id
             Task {

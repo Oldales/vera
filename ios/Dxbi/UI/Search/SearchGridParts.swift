@@ -195,7 +195,6 @@ struct SearchHiddenWatchedBanner: View {
 /** A poster in Search's grids, with its name and a line under it */
 struct SearchPosterCell: View {
     @Environment(\.dynamicTypeSize) private var textSize
-    @Environment(\.searchOpenTitle) private var openTitle
     var title: Title
     /** "2024", "Season 7 · 2024" */
     var line: String?
@@ -203,7 +202,15 @@ struct SearchPosterCell: View {
     var badge: String?
     /** The day it comes out, when that is still ahead */
     var out: String?
+    /** The episode to open at on a merged season card (`FoundTitle.openVideoId`) */
+    var openVideoId: String?
     var onOpen: () -> Void = {}
+
+    private var targetVideoId: String? { openVideoId.flatMap { $0.isEmpty ? nil : $0 } }
+
+    private var targetRef: TitleRef {
+        TitleRef(type: title.type, id: title.id, name: title.name, videoId: targetVideoId)
+    }
 
     private var spoken: String {
         [title.name, line, badge?.capitalized, out.map { "Out \($0)" }, title.watched ? "Watched" : nil]
@@ -212,30 +219,17 @@ struct SearchPosterCell: View {
     }
 
     var body: some View {
-        if let openTitle {
-            Button {
-                VeraHaptics.tick()
-                onOpen()
-                openTitle(title.ref)
-            } label: { card }
-            .buttonStyle(VeraPressStyle())
-            .accessibilityLabel(spoken)
-            .homeTitleMenu(title)
-        } else {
-            NavigationLink(value: Route.title(title.ref)) { card }
-            .buttonStyle(VeraPressStyle())
-            .simultaneousGesture(TapGesture().onEnded { onOpen() })
-            .accessibilityLabel(spoken)
-            .homeTitleMenu(title)
+        NavigationLink(value: Route.title(targetRef)) {
+            VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                poster
+                words
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private var card: some View {
-        VStack(alignment: .leading, spacing: VeraSpace.xs) {
-            poster
-            words
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(VeraPressStyle())
+        .simultaneousGesture(TapGesture().onEnded { onOpen() })
+        .accessibilityLabel(spoken)
+        .homeTitleMenu(title, videoId: targetVideoId, canMarkWatched: targetVideoId == nil)
     }
 
     private var poster: some View {

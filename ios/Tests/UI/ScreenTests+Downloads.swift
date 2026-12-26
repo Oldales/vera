@@ -16,6 +16,7 @@ extension ScreenTests {
             try openDownloads("downloads-empty", text: size)
             waitFor("Nothing downloaded yet.")
             XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 5))
+            XCTAssertTrue(lumiMarks(matching: "depth=1,visible=1").firstMatch.waitForExistence(timeout: 5), "LumiMark missing on empty Downloads")
             shot("downloads")
 
             app.buttons["Settings"].firstMatch.tap()

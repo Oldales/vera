@@ -228,6 +228,49 @@ final class NoticesTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "Offline")
         }
     }
+
+    /** Fixtures that only define states.library still answer phone.veraLibrarySearch and phone.veraLibraryCategories */
+    func testFixtureSynthesizesLibraryFromStates() async throws {
+        let base = VeraFixture([
+            "states": [
+                "library": [
+                    "items": [
+                        ["id": "tt99999901", "type": "movie", "name": "Harbour Lights"] as JSON,
+                        ["id": "tt99999911", "type": "series", "name": "North Station"] as JSON,
+                    ],
+                ] as JSON,
+            ] as JSON,
+            "dx": [
+                "phone.viewers": ["current": "main"] as JSON,
+            ] as JSON,
+        ])
+
+        let allRaw = try await base.call("dx", ["method": "phone.veraLibrarySearch", "args": ["", true]])
+        let all = try XCTUnwrap(allRaw as? JSON)
+        XCTAssertEqual(all.string("viewer"), "main")
+        XCTAssertEqual(all.objects("items").count, 2)
+
+        let filteredRaw = try await base.call("dx", ["method": "phone.veraLibrarySearch", "args": ["north", false]])
+        let filtered = try XCTUnwrap(filteredRaw as? JSON)
+        XCTAssertEqual(filtered.objects("items").map { $0.string("id") }, ["tt99999911"])
+
+        let catsRaw = try await base.call("dx", ["method": "phone.veraLibraryCategories", "args": []])
+        let cats = try XCTUnwrap(catsRaw as? JSON)
+        XCTAssertEqual(cats.string("viewer"), "main")
+        XCTAssertTrue(cats.objects("list").isEmpty)
+
+        // Explicit dx error/entry still overrides synthesized fallback
+        let failing = VeraFixture([
+            "states": ["library": ["items": []] as JSON] as JSON,
+            "dx": ["phone.veraLibrarySearch": ["$error": "Library offline"] as JSON] as JSON,
+        ])
+        do {
+            _ = try await failing.call("dx", ["method": "phone.veraLibrarySearch", "args": ["", true]])
+            XCTFail("expected explicit error to override synthesized library")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Library offline")
+        }
+    }
     #endif
 
     /** No screen shows it yet (Home, Search and the title page will): its picture is taken here */

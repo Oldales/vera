@@ -552,6 +552,10 @@ test("REV 90 (Bundle C): iOS/iPad switch cleanup, Kids gates, sign-out/sign-in h
     stremio.includes("func veraTag(_ v: Viewer?) -> String?") &&
     stremio.includes("func veraOnViewerSwitch(to next: Viewer? = nil)") &&
     stremio.includes("func veraClearAccountState(signingOut: Bool)") &&
+    stremio.includes("LibraryLane.clearCached(defaults: cache)") &&
+    stremio.includes("LibraryChoice.clearAll(defaults: cache)") &&
+    stremio.includes("TitleLane.clearEpisodePrefs(defaults: cache)") &&
+    stremio.includes('cache.removeObject(forKey: "x.billboardSeconds")') &&
     stremio.includes("if veraBillboardViewer != nil && veraBillboardViewer == veraCacheViewer") &&
     stremio.includes("if !mapped.isEmpty || billboard.isEmpty || veraBillboardViewer != whoTag") &&
     stremio.includes('cache.set(whoTag, forKey: "x.cacheViewer")') &&
@@ -572,7 +576,9 @@ test("REV 90 (Bundle C): iOS/iPad switch cleanup, Kids gates, sign-out/sign-in h
     browse.includes('private var recentKey: String? { guard let id = stremio.viewer?.id, !id.isEmpty else { return nil }; return "recentSearches.\\(id)" }') &&
     browse.includes('if old.tag != nil && old.tag != new.tag { query = ""; searched = "" }') &&
     library.includes('if stremio.veraMayOpenDownloads {\n                    NavigationLink(value: Route.downloads)') &&
-    library.includes('.onChange(of: stremio.veraCacheViewer) { oldId, newId in if oldId != nil && oldId != newId { type = nil; stremio.loadLibrary() } }'),
+    library.includes(".onChange(of: stremio.veraCacheViewer) { oldTag, newTag in") &&
+    library.includes("stremio.syncLibraryViewer()") &&
+    library.includes("stremio.loadLibraryAll()"),
     "Search and Library: isolates recent searches without anonymous bucket, gates Library Downloads on Kids/lock, and reloads Library on switch"
   );
   const app = readFileSync(join(iosRoot, "ios/Dxbi/App.swift"), "utf8");

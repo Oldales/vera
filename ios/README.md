@@ -173,13 +173,14 @@ open Dxbi.xcodeproj
 
 `ios/Tests/lab.sh` (on a Mac, after the bundles above) builds the app for the simulator, runs the unit tests in
 `Tests/Unit`, then opens every screen on a simulator and leaves pictures in `ios/build/lab`. Pull requests run it on GitHub
-(`.github/workflows/ios.yml`): one iPhone for a draft, two iPhones and an iPad once it's ready for review.
+(`.github/workflows/ios.yml`): one iPhone for a draft, two iPhones and an iPad once it's ready for review, with
+two Macs for each: they take every second screen (`VERA_HALF`).
 `python tools/ios-check.py` fetches the pictures from any computer.
 
 GitHub gives five Macs for every pull request together, so a run takes one only for what's new (`Tests/plan.mjs`):
 
 - **Pictures** depend on the app's own files only, since a made-up account answers in place of the page and the shared engine.
-  A device that passed on exactly the same ones before isn't run again: its pictures are handed on. A pull request that leaves
+  A half that passed on exactly the same ones before isn't run again: its pictures are handed on. A pull request that leaves
   them as they are on `main` takes none.
 - **Unit tests** depend on the page's bundles and the shared engine too. When only those changed, they run by themselves, on one
   Mac. When they fail, the pictures of that run still count, and the other way round.

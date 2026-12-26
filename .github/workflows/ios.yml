@@ -2,7 +2,7 @@ name: iPhone
 
 # Pull requests that touch the iPhone app: it has to compile, pass its tests and open every screen, on a made-up account
 # (ios/Tests). A draft gets the short run: one iPhone, normal text. Ready for review gets everything: a small iPhone and an
-# iPad too, each on a Mac of its own, the largest text, and a clip. The pictures are the run's "iphone-lab-…" files:
+# iPad too, the largest text, and a clip. Two Macs share the screens of each. The pictures are the run's "iphone-lab-…" files:
 # tools/ios-check.py fetches them. Read-only permissions, zero secrets.
 on:
   pull_request:
@@ -82,25 +82,46 @@ jobs:
           key: engine-passed-${{ steps.made.outputs.tests }}
           lookup-only: true
 
-      - id: iphone
+      # (the two halves of a device: ios/Tests/lab.sh)
+      - id: iphone-1
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ios/build/lab
-          key: iphone-lab-iphone-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
+          key: iphone-lab-iphone-1-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
 
-      - id: small
+      - id: iphone-2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/lab
+          key: iphone-lab-iphone-2-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
+
+      - id: small-1
         if: ${{ !github.event.pull_request.draft }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ios/build/lab
-          key: iphone-lab-small-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
+          key: iphone-lab-small-1-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
 
-      - id: ipad
+      - id: small-2
         if: ${{ !github.event.pull_request.draft }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ios/build/lab
-          key: iphone-lab-ipad-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
+          key: iphone-lab-small-2-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
+
+      - id: ipad-1
+        if: ${{ !github.event.pull_request.draft }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/lab
+          key: iphone-lab-ipad-1-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
+
+      - id: ipad-2
+        if: ${{ !github.event.pull_request.draft }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/lab
+          key: iphone-lab-ipad-2-${{ steps.made.outputs.kind }}-${{ steps.made.outputs.screens }}
 
       # (the iphone job's mark)
       - id: units
@@ -113,9 +134,12 @@ jobs:
       - id: plan
         env:
           KIND: ${{ steps.made.outputs.kind }}
-          IPHONE: ${{ steps.iphone.outputs.cache-hit }}
-          SMALL: ${{ steps.small.outputs.cache-hit }}
-          IPAD: ${{ steps.ipad.outputs.cache-hit }}
+          IPHONE_1: ${{ steps.iphone-1.outputs.cache-hit }}
+          IPHONE_2: ${{ steps.iphone-2.outputs.cache-hit }}
+          SMALL_1: ${{ steps.small-1.outputs.cache-hit }}
+          SMALL_2: ${{ steps.small-2.outputs.cache-hit }}
+          IPAD_1: ${{ steps.ipad-1.outputs.cache-hit }}
+          IPAD_2: ${{ steps.ipad-2.outputs.cache-hit }}
           UNITS: ${{ steps.units.outputs.cache-hit }}
           LAB: ${{ steps.made.outputs.from }}
           MAIN_LAB: ${{ steps.main.outputs.from }}
@@ -178,12 +202,12 @@ jobs:
           touch ../engine-passed
 
   iphone:
-    name: iphone (${{ matrix.run.device }}${{ matrix.run.only && ', unit tests only' || '' }})
+    name: iphone (${{ matrix.run.device }}${{ matrix.run.only && ', unit tests only' || format(', half {0}', matrix.run.half) }})
     needs: plan
     if: needs.plan.outputs.devices != '[]'
     # the same Mac as the release build (build.yml)
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -259,12 +283,13 @@ jobs:
           # (as `plan` had it: it can have been marked ready since)
           HOW: ${{ matrix.run.only || (needs.plan.outputs.kind == 'full' && 'full') || '' }}
           DEVICE: ${{ matrix.run.device }}
+          VERA_HALF: ${{ matrix.run.half }}
         run: bash ios/Tests/lab.sh "$DEVICE" $HOW
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: iphone-lab-${{ matrix.run.device }}
+          name: iphone-lab-${{ matrix.run.device }}-${{ matrix.run.only || matrix.run.half }}
           path: |
             ios/build/lab/*/*.png
             ios/build/lab/motion.mp4
@@ -276,7 +301,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
-          name: iphone-results-${{ matrix.run.device }}
+          name: iphone-results-${{ matrix.run.device }}-${{ matrix.run.only || matrix.run.half }}
           path: ios/build/lab/*.xcresult
           if-no-files-found: ignore
           retention-days: 3
@@ -288,7 +313,7 @@ jobs:
         if: ${{ !cancelled() && hashFiles('ios/build/lab/pictures-passed') != '' }}
         with:
           path: ios/build/lab
-          key: iphone-lab-${{ matrix.run.device }}-${{ needs.plan.outputs.kind }}-${{ needs.plan.outputs.screens }}
+          key: iphone-lab-${{ matrix.run.device }}-${{ matrix.run.half }}-${{ needs.plan.outputs.kind }}-${{ needs.plan.outputs.screens }}
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: ${{ !cancelled() && hashFiles('ios/build/lab/units-passed') != '' }}
         with:

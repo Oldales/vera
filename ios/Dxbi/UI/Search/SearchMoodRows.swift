@@ -21,11 +21,6 @@ enum SearchMoodEdit: Identifiable {
     }
 }
 
-/** A mood whose grid opens by itself: the one just made */
-struct SearchMadeMood: Identifiable, Hashable {
-    var id: String
-}
-
 /** Moods as rows, with what their hold menu does. Search's first screen has the first five, All moods every one */
 struct SearchMoodRows: View {
     @Environment(Stremio.self) private var stremio
@@ -101,11 +96,6 @@ struct SearchMoodRows: View {
     }
 }
 
-extension EnvironmentValues {
-    /** Opening a title from a grid pushed with `navigationDestination(item:)` where `NavigationLink(value:)` does not fire */
-    @Entry var searchOpenTitle: ((TitleRef) -> Void)?
-}
-
 extension View {
     /** The mood editor and the sheet for a mood's row on Home. A mood just made opens its grid, as on Android */
     func moodSheets(lane: SearchLane, editing: Binding<SearchMoodEdit?>, pinning: Binding<SearchMood?>) -> some View {
@@ -115,17 +105,16 @@ extension View {
 
 private struct SearchMoodSheets: ViewModifier {
     @Environment(Stremio.self) private var stremio
+    @Environment(\.pushRoute) private var pushRoute
     var lane: SearchLane
     @Binding var editing: SearchMoodEdit?
     @Binding var pinning: SearchMood?
 
-    /** Its grid opens once the editor is gone */
-    @State private var made: SearchMadeMood?
-    @State private var opened: SearchMadeMood?
+    /** Its grid opens on `Stack`'s path once the editor is gone, so links inside any title opened from it work too */
+    @State private var madeId: String?
 
     func body(content: Content) -> some View {
         content
-            .navigationDestination(item: $opened) { SearchMadeMoodView(id: $0.id) }
             .sheet(item: $editing, onDismiss: openMade) { edit in
                 SearchCreateMoodSheet(lane: lane, editing: edit.mood, onSaved: saved)
             }
@@ -136,37 +125,21 @@ private struct SearchMoodSheets: ViewModifier {
                 guard old != nil, old != new else { return }
                 editing = nil
                 pinning = nil
-                made = nil
-                opened = nil
+                madeId = nil
             }
     }
 
     private func saved(madeId: String?, name: String?) {
         if let madeId {
-            made = SearchMadeMood(id: madeId)
+            self.madeId = madeId
         } else if let name {
             stremio.show("\(name) updated")
         }
     }
 
     private func openMade() {
-        opened = made
-        made = nil
-    }
-}
-
-/** One mood grid opened after creation; owns its title push so tapping a poster works above an item-based destination */
-private struct SearchMadeMoodView: View {
-    @Environment(Stremio.self) private var stremio
-    var id: String
-    @State private var openedTitle: TitleRef?
-
-    var body: some View {
-        MoodView(id: id)
-            .environment(\.searchOpenTitle) { openedTitle = $0 }
-            .navigationDestination(item: $openedTitle) { TitleView(ref: $0) }
-            .onChange(of: stremio.veraCacheViewer) { old, new in
-                if old != nil && old != new { openedTitle = nil }
-            }
+        guard let id = madeId else { return }
+        madeId = nil
+        pushRoute?(.mood(id: id))
     }
 }

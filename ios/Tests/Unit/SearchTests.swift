@@ -433,8 +433,8 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(lane.closeTo.map(\.name), ["North Station"])
     }
 
-    /** Once the search box already holds a person's full name, the person shortcut row hides itself */
-    func testVisiblePeopleHidesExactNameMatch() async {
+    /** Typing a person's full name still shows their shortcut so tapping opens `Route.person` */
+    func testVisiblePeopleKeepsExactNameMatchForPersonPage() async {
         let engine = FakeSearchEngine(responses: [
             "search": [#"{"words":"ada","state":"results","waiting":false,"titles":[]}"#],
             "searchPage": [#"{"top":null,"titles":[],"hiddenWatched":0,"genres":[]}"#],
@@ -447,7 +447,39 @@ final class SearchTests: XCTestCase {
 
         lane.runTypedSearch("Ada Moreau", stremio: nil)
         lane.applyShortcuts(["people": [["id": 101, "name": "Ada Moreau", "role": "Acting"]]], for: "Ada Moreau")
-        XCTAssertTrue(lane.visiblePeople.isEmpty)
+        XCTAssertEqual(lane.visiblePeople.map(\.name), ["Ada Moreau"])
+        XCTAssertEqual(PersonRef(lane.visiblePeople[0]), PersonRef(name: "Ada Moreau", id: 101))
+    }
+
+    /** A merged season card carries `openVideoId` into `TitleRef.videoId` and hides "Mark as watched" in its hold menu */
+    func testSeasonCardRefCarriesOpenVideoIdAndHidesMarkWatched() {
+        let season = FoundTitle([
+            "id": "tt99999911",
+            "type": "series",
+            "name": "North Station",
+            "label": "Season 2",
+            "openVideoId": "tt99999911:2:1",
+        ])
+        XCTAssertEqual(season.ref(), TitleRef(type: "series", id: "tt99999911", name: "North Station", play: false, videoId: "tt99999911:2:1"))
+        XCTAssertEqual(season.ref(play: true), TitleRef(type: "series", id: "tt99999911", name: "North Station", play: true, videoId: "tt99999911:2:1"))
+        XCTAssertFalse(season.showsWatchedInHoldMenu)
+
+        let plain = FoundTitle([
+            "id": "tt99999902",
+            "type": "movie",
+            "name": "The Long Orbit",
+        ])
+        XCTAssertEqual(plain.ref(), TitleRef(type: "movie", id: "tt99999902", name: "The Long Orbit", play: false, videoId: nil))
+        XCTAssertTrue(plain.showsWatchedInHoldMenu)
+
+        let blank = FoundTitle([
+            "id": "tt99999902",
+            "type": "movie",
+            "name": "The Long Orbit",
+            "openVideoId": "",
+        ])
+        XCTAssertNil(blank.ref().videoId)
+        XCTAssertTrue(blank.showsWatchedInHoldMenu)
     }
 
     /** Genre shortcut Discover link preserves the requested type and prevents `discoverStart()` from overwriting it */

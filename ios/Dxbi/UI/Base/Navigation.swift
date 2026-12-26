@@ -121,6 +121,8 @@ extension EnvironmentValues {
     @Entry var inSheet = false
     /** Reports a sheet's content height so VeraSheet fits it on iPad */
     @Entry var veraSheetMeasure: ((CGFloat) -> Void)?
+    /** Push a route onto this tab's stack (e.g. a mood just made, so deeper links stay on `path`) */
+    @Entry var pushRoute: ((Route) -> Void)?
 }
 
 /** A tab's navigation, with every screen it can open */
@@ -148,6 +150,7 @@ struct Stack<Content: View>: View {
         }
         .environment(\.zoom, zoom)
         .environment(\.veraWidth, width)
+        .environment(\.pushRoute) { path.append($0) }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .toasts()
         // (its pages are the viewer's: another one, or theirs made a kids profile, starts at the top)

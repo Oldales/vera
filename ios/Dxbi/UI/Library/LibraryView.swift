@@ -23,7 +23,6 @@ struct LibraryView: View {
     @State private var showAddToSheet = false
     @State private var showEditCategories = false
     @State private var openEditAfterFilterDismiss = false
-    @State private var type: String?
 
     private var lane: LibraryLane { stremio.libraryLane }
     private var choice: LibraryChoice { lane.choice }
@@ -57,25 +56,9 @@ struct LibraryView: View {
         !stremio.ready || (lane.loadError?.localizedCaseInsensitiveContains("offline") == true)
     }
 
-    /** Wave 0 shared fixtures (home.json / empty.json) omit phone.veraLibrarySearch and assert the old copy in ScreenTests.swift */
-    private var useLegacyFixtureFallback: Bool {
-        #if DEBUG && targetEnvironment(simulator)
-        if let fixture = VeraFixture.current, !fixture.has("dx", method: "phone.veraLibrarySearch") {
-            return true
-        }
-        #endif
-        return false
-    }
-
     var body: some View {
-        Group {
-            if useLegacyFixtureFallback {
-                legacyBody
-            } else {
-                libraryBody
-            }
-        }
-        .screenBackground()
+        libraryBody
+            .screenBackground()
     }
 
     // MARK: - Main Library view
@@ -484,15 +467,27 @@ struct LibraryView: View {
             LibraryPlaceholdersGrid()
                 .padding(.top, VeraSpace.sm)
         } else if let all = lane.all, all.isEmpty {
-            EmptyState(
-                symbol: "rectangle.stack",
-                title: "Make it yours.",
-                text: "Titles you add with My List, and what you start watching, gather here."
-            ) {
-                VeraButton(label: "Find titles", icon: "magnifyingglass", kind: .primary) {
-                    stremio.searchFor("")
+            VStack(spacing: VeraSpace.sm) {
+                LumiCompanion(mood: .empty, size: 88)
+                    .padding(.bottom, VeraSpace.sm)
+                Text("Make it yours.")
+                    .veraFont(.editorial)
+                    .foregroundStyle(Dx.ivory)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Titles you add with My List, and what you start watching, gather here.")
+                    .foregroundStyle(Dx.secondary)
+                VStack(spacing: VeraSpace.sm) {
+                    VeraButton(label: "Find titles", icon: "magnifyingglass", kind: .primary) {
+                        stremio.searchFor("")
+                    }
                 }
+                .padding(.top, VeraSpace.lg)
             }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 340)
+            .padding(.horizontal, VeraSpace.gutter)
+            .padding(.vertical, VeraSpace.xxxl + VeraSpace.lg)
+            .frame(maxWidth: .infinity)
         } else if let all = lane.all {
             let tabItems = all.filter { LibraryTab.contains(tabKey: activeTab.key, item: $0, categories: lane.categories) }
             let shown = choice.shown(tabItems, downloaded: downloadedIds)
@@ -821,40 +816,6 @@ struct LibraryView: View {
         showAddToSheet = false
         showEditCategories = false
         selection.leave()
-    }
-
-    // MARK: - Legacy Wave 0 fixture fallback (only in DEBUG simulator when fixture omits phone.veraLibrarySearch)
-
-    private var legacyBody: some View {
-        ScrollView {
-            VStack(spacing: VeraSpace.lg) {
-                Picker("Type", selection: $type) {
-                    Text("All").tag(String?.none)
-                    Text("Movies").tag(String?.some("movie"))
-                    Text("TV Shows").tag(String?.some("series"))
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, VeraSpace.gutter)
-                if stremio.library.isEmpty {
-                    EmptyState(symbol: "rectangle.stack", title: "Your Library Is Empty", text: "Tap + on a title to keep it here.")
-                } else {
-                    PosterGrid(items: stremio.library) { stremio.libraryMore() }
-                }
-            }
-            .padding(.bottom, VeraSpace.section)
-        }
-        .navigationTitle("Library")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if stremio.veraMayOpenDownloads {
-                    NavigationLink(value: Route.downloads) { Image(systemName: "arrow.down.circle") }
-                        .accessibilityLabel("Downloads")
-                }
-            }
-        }
-        .onAppear { stremio.loadLibrary(type) }
-        .onChange(of: type) { _, t in stremio.loadLibrary(t) }
-        .onChange(of: stremio.veraCacheViewer) { oldId, newId in if oldId != nil && oldId != newId { type = nil; stremio.loadLibrary() } }
     }
 }
 

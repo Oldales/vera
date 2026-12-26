@@ -334,7 +334,63 @@
       ],
       "zzgh": []
     },
+    "person": {
+      "Ada Moreau": {
+        "id": 101,
+        "name": "Ada Moreau",
+        "department": "Acting",
+        "birthday": "1987-04-02",
+        "place": "Lyon, France",
+        "photo": "drawn:poster:Ada Moreau",
+        "bio": "Ada Moreau began on the stage in Lyon and has since played pilots, thieves and one very patient lighthouse keeper."
+      }
+    },
+    "personGrid": {
+      "Ada Moreau": {
+        "type": "all",
+        "preset": "Ada Moreau",
+        "sort": "popular",
+        "hideWatched": true
+      }
+    },
     "browse": {
+      "Ada Moreau": [
+        {
+          "grid": {
+            "type": "all",
+            "sort": "popular",
+            "reverse": false,
+            "genres": {},
+            "decades": [],
+            "languages": [],
+            "rating": 0,
+            "length": "any",
+            "hideWatched": true,
+            "unreleased": false,
+            "preset": "Ada Moreau"
+          },
+          "atHome": false,
+          "heading": {"title": "Ada Moreau", "line": ""},
+          "titles": [
+            {"id": "tt99999902", "type": "movie", "name": "The Long Orbit", "poster": "drawn:poster:The Long Orbit", "background": "drawn:wide:The Long Orbit", "logo": "drawn:logo:The Long Orbit", "year": "2025"},
+            {"id": "tt99999906", "type": "movie", "name": "Red Line", "poster": "drawn:poster:Red Line", "background": "drawn:wide:Red Line", "logo": "drawn:logo:Red Line", "year": "2025"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "2 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "18", "name": "Drama"},
+            {"id": "878", "name": "Science Fiction"}
+          ],
+          "oneGenre": false,
+          "keyed": true,
+          "order": {"sort": "popular", "reverse": false},
+          "opened": {"type": "all", "sort": "popular"}
+        }
+      ],
       "": [
         {
           "grid": {

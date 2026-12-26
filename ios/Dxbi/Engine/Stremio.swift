@@ -505,12 +505,16 @@ final class Stremio {
         profileSettings = [:]
         VeraAccent.shared.set("#E5A93C")
         cache.removeObject(forKey: "partyName")
+        cache.removeObject(forKey: "x.billboardSeconds")
         cache.removeObject(forKey: "recentSearches")
         for k in cache.dictionaryRepresentation().keys where k.hasPrefix("recentSearches.") {
             cache.removeObject(forKey: k)
         }
         // (the player's sound, speed and subtitles too; its gestures are this phone's and stay)
         PlayerControlsModel.Prefs.clearViewerPrefs(defaults: cache)
+        LibraryLane.clearCached(defaults: cache)
+        LibraryChoice.clearAll(defaults: cache)
+        TitleLane.clearEpisodePrefs(defaults: cache)
         veraSignOutSeq += 1
         if signingOut {
             veraLastAccount = ""

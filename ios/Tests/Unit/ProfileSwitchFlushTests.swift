@@ -335,4 +335,88 @@ final class ProfileSwitchFlushTests: XCTestCase {
         XCTAssertNil(picked.subtitleChoice)
         XCTAssertEqual(PlayerControlsModel.Prefs.gestureOn("seek"), !priorSeek)
     }
+
+    /**
+     * Sign-out and account switch (`veraClearAccountState`) must wipe every account- and viewer-scoped
+     * cache and preference across Library, Title, Home, Search, and Party so nothing leaks into the next account.
+     */
+    @MainActor
+    func testClearAccountStateWipesLibraryAndLaneCaches() {
+        let defaults = UserDefaults.standard
+        let trackedKeys = [
+            "partyName", "x.billboardSeconds", "x.fresh", "x.moods", "x.homeLimits", "x.homeRules", "x.adultMarked",
+            "x.billboard", "x.layout", "recentSearches.main", "recentSearches.first.main:0", "state.ctx",
+            "library.items.acct-a.main:0", "library.choice.acct-a.main",
+            "title.epFilter.main:tt99999911", "title.epOrder.main:tt99999911",
+        ]
+        let saved = Dictionary(uniqueKeysWithValues: trackedKeys.map { ($0, defaults.object(forKey: $0)) })
+        defer {
+            for key in trackedKeys {
+                if let value = saved[key] ?? nil { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+
+        let stremio = Stremio()
+        let sampleItem = LibraryItem(id: "tt99999901", type: "movie", name: "Harbour Lights")
+        let customChoice = LibraryChoice(sort: .name, down: true, filters: [.watched: 1], showTitles: true, group: .status)
+
+        func seed() {
+            stremio.viewer = Viewer(id: "main", name: "Sam")
+            stremio.libraryLane.all = [sampleItem]
+            stremio.libraryLane.categories = [LibraryCategory(id: "c1", name: "Rainy days", ids: ["tt99999901"])]
+            LibraryLane.saveCached([sampleItem], account: "acct-a", viewerTag: "main:0", defaults: defaults)
+            customChoice.save(account: "acct-a", viewer: "main", defaults: defaults)
+            stremio.titleLane.keepEpisodePrefs(viewer: "main", titleId: "tt99999911", filter: .notWatched, order: .lastToFirst)
+            stremio.homeLane.billboardSeconds = 0
+            defaults.set(0, forKey: "x.billboardSeconds")
+            defaults.set("{}", forKey: "x.fresh")
+            defaults.set("{}", forKey: "x.moods")
+            defaults.set("{}", forKey: "x.homeLimits")
+            defaults.set("{}", forKey: "x.homeRules")
+            defaults.set("{}", forKey: "x.adultMarked")
+            defaults.set("[]", forKey: "x.billboard")
+            defaults.set("{}", forKey: "x.layout")
+            defaults.set("[{\"q\":\"orbit\"}]", forKey: "recentSearches.main")
+            defaults.set("{\"moods\":[]}", forKey: "recentSearches.first.main:0")
+            defaults.set("Sam", forKey: "partyName")
+            defaults.set("{\"signedIn\":true}", forKey: "state.ctx")
+        }
+
+        func assertCleared(signingOut: Bool) {
+            XCTAssertNil(LibraryLane.readCached(account: "acct-a", viewerTag: "main:0", defaults: defaults))
+            XCTAssertEqual(LibraryChoice.load(account: "acct-a", viewer: "main", defaults: defaults), LibraryChoice())
+            XCTAssertNil(stremio.libraryLane.all)
+            XCTAssertTrue(stremio.libraryLane.categories.isEmpty)
+
+            let ep = stremio.titleLane.episodePrefs(viewer: "main", titleId: "tt99999911")
+            XCTAssertEqual(ep.0, .all)
+            XCTAssertEqual(ep.1, .firstToLast)
+
+            XCTAssertEqual(stremio.homeLane.billboardSeconds, 9)
+            XCTAssertNil(defaults.object(forKey: "x.billboardSeconds"))
+            XCTAssertNil(defaults.object(forKey: "x.fresh"))
+            XCTAssertNil(defaults.object(forKey: "x.moods"))
+            XCTAssertNil(defaults.object(forKey: "x.homeLimits"))
+            XCTAssertNil(defaults.object(forKey: "x.homeRules"))
+            XCTAssertNil(defaults.object(forKey: "x.adultMarked"))
+            XCTAssertNil(defaults.object(forKey: "x.billboard"))
+            XCTAssertNil(defaults.object(forKey: "x.layout"))
+            XCTAssertNil(defaults.object(forKey: "recentSearches.main"))
+            XCTAssertNil(defaults.object(forKey: "recentSearches.first.main:0"))
+            XCTAssertNil(defaults.object(forKey: "partyName"))
+            if signingOut {
+                XCTAssertNil(defaults.object(forKey: "state.ctx"))
+            }
+        }
+
+        // Account switch (signingOut: false)
+        seed()
+        stremio.veraClearAccountState(signingOut: false)
+        assertCleared(signingOut: false)
+
+        // Sign-out (signingOut: true)
+        seed()
+        stremio.veraClearAccountState(signingOut: true)
+        assertCleared(signingOut: true)
+    }
 }

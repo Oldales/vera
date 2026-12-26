@@ -7,12 +7,16 @@
 #   ios/Tests/lab.sh iphone full    also in the largest text, and a clip of the motion
 #   ios/Tests/lab.sh iphone units   only the unit tests: no pictures
 #
+# With VERA_HALF=1 or 2 only half of the screens: every second test, so two Macs share them (ios.yml). The unit tests go with
+# the first half, the clip with the second.
+#
 # Leaves ios/build/lab/: <device>/*.png, motion.mp4, and a .log (every step's time) and .xcresult for each part. And
 # units-passed and pictures-passed, each only when that did: one of them failing doesn't make the other run again (ios.yml).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 name=${1:-iphone}
 full=${2:-}
+half=${VERA_HALF:-}
 units=
 if [ "$full" = units ]; then units=yes; full=; fi
 lab="$PWD/build/lab"
@@ -77,9 +81,8 @@ if any(marker in text for marker in abort_markers):
 
 reported_executed = 0
 reported_failures = 0
-for target in targets:
-    parts = target.split("/")
-    suite = parts[1] if len(parts) >= 2 else f"{parts[0]}.xctest"
+# (once for each suite: a half is a list of tests of the same one)
+for suite in dict.fromkeys(t.split("/")[1] if "/" in t else f"{t}.xctest" for t in targets):
     m = re.search(
         rf"^Test Suite '{re.escape(suite)}' (?:passed|failed) at .*\n"
         rf"\s*Executed (\d+) tests?, with (?:\d+ tests? skipped and )?(\d+) failures? \(\d+ unexpected\)",
@@ -92,7 +95,8 @@ for target in targets:
     reported_failures += int(m.group(2))
 
 started, finished, bad = [], set(), []
-case_pat = re.compile(r"^Test Case '([^']+)' (started\.|(?:passed|failed|skipped) \()", re.M)
+# (not only at the start of a line: what the app prints can come right before it)
+case_pat = re.compile(r"Test Case '([^']+)' (started\.|(?:passed|failed|skipped) \()", re.M)
 swift_pat = re.compile(r"^-\[([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) ([A-Za-z0-9_]+)\]$")
 for m in case_pat.finditer(text):
     raw, state = m.group(1), m.group(2)
@@ -152,7 +156,7 @@ import re, sys
 log_path, expected = sys.argv[1], sys.argv[2:]
 text = open(log_path, encoding="utf-8", errors="replace").read()
 passed = set()
-for m in re.finditer(r"^Test Case '-\[([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) ([A-Za-z0-9_]+)\]' passed \(", text, re.M):
+for m in re.finditer(r"Test Case '-\[([A-Za-z0-9_]+)\.([A-Za-z0-9_]+) ([A-Za-z0-9_]+)\]' passed \(", text, re.M):
     passed.add(f"{m.group(1)}/{m.group(2)}/{m.group(3)}")
 for ident in expected:
     print(f"{'PASSED' if ident in passed else 'FAILED'} {ident}")
@@ -203,7 +207,13 @@ run() {
   fi
 }
 
-if [ "$name" = iphone ]; then
+# The screen tests of this half, or all of them
+screens() {
+  if [ -z "$half" ]; then echo DxbiUITests/ScreenTests; return; fi
+  grep -ho 'func test[A-Za-z0-9_]*' Tests/UI/ScreenTests*.swift | LC_ALL=C sort | awk -v half="$half" 'NR % 2 == half % 2 { print "DxbiUITests/ScreenTests/" $2 }'
+}
+
+if [ "$name" = iphone ] && [ "$half" != 2 ]; then
   run units DxbiTests
   if [ "$failed" -eq 0 ]; then touch "$lab/units-passed"; fi
   if [ -n "$units" ]; then step finished; exit $failed; fi
@@ -214,8 +224,8 @@ failed=0
 pictures() { find "$lab/$name" -name '*.png' | wc -l; }
 before=$(pictures)
 
-run screens DxbiUITests/ScreenTests
-if [ "$name" = iphone ] && [ -n "$full" ]; then
+run "screens$half" $(screens)
+if [ "$name" = iphone ] && [ -n "$full" ] && [ "$half" != 1 ]; then
   xcrun simctl io "$device" recordVideo --codec h264 --force "$lab/motion.mp4" &
   camera=$!
   run motion DxbiUITests/MotionTests
@@ -227,6 +237,6 @@ step finished
 ls "$lab/$name"
 # (tests can pass and leave nothing to look at)
 if [ "$(pictures)" -le "$before" ]; then echo "::error::No pictures"; failed=1; fi
-if [ "$name" = iphone ] && [ -n "$full" ] && [ ! -s "$lab/motion.mp4" ]; then echo "::error::No clip"; failed=1; fi
+if [ "$name" = iphone ] && [ -n "$full" ] && [ "$half" != 1 ] && [ ! -s "$lab/motion.mp4" ]; then echo "::error::No clip"; failed=1; fi
 if [ "$failed" -eq 0 ]; then touch "$lab/pictures-passed"; fi
 exit $((failed || units_failed))

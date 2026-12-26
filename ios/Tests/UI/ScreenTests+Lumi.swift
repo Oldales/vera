@@ -2,7 +2,7 @@ import XCTest
 
 /** Little Lumi on empty screens, sheets (OneLumi hiding the one behind), and custom looks */
 extension ScreenTests {
-    private func lumiMarks(matching filter: String) -> XCUIElementQuery {
+    func lumiMarks(matching filter: String) -> XCUIElementQuery {
         app.otherElements.matching(NSPredicate(format: "identifier == 'lumi-mark' AND value CONTAINS %@", filter))
     }
 
@@ -33,7 +33,7 @@ extension ScreenTests {
             XCTAssertTrue(lumiMarks(matching: "depth=1,visible=1").firstMatch.waitForExistence(timeout: 5))
 
             tab("Library")
-            waitFor("Your Library Is Empty")
+            waitFor("Make it yours.")
             XCTAssertTrue(lumiMarks(matching: "depth=1,visible=1").firstMatch.waitForExistence(timeout: 5))
             shot("lumi-custom-library")
         }

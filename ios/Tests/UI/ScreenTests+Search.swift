@@ -132,6 +132,21 @@ extension ScreenTests {
             waitFor("6 titles")
             shot("search-typed-results")
 
+            // Merged season card: hold menu hides "Mark as watched", Details opens the show at that season
+            if size == .normal {
+                let season = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "North Station")).firstMatch
+                for _ in 0..<6 where !(season.exists && season.isHittable) { app.swipeUp() }
+                XCTAssertTrue(season.waitForExistence(timeout: 5), "Season card not found")
+                season.press(forDuration: 1)
+                waitFor("Details")
+                XCTAssertFalse(app.buttons["Mark as watched"].exists)
+                XCTAssertFalse(app.buttons["Mark as not watched"].exists)
+                app.buttons["Details"].firstMatch.tap()
+                waitFor("Play S2 E1")
+                app.navigationBars.buttons.firstMatch.tap()
+                waitFor("6 titles")
+            }
+
             // 2. Filter & Sort sheet + Genres sub-page + Sort reversal
             tapScrolled(filterButton())
             waitFor("Minimum rating")
@@ -175,15 +190,18 @@ extension ScreenTests {
                 waitFor("orbit")
             }
 
-            // 4. Person shortcut: verify row, tap expands query to full name and hides the row
+            // 4. Person shortcut: verify row, tap opens their PersonView page and Back returns to results
             typeSearch("ada")
             waitFor("Ada Moreau")
             waitFor("Acting · Browse titles")
             shot("search-typed-person")
             if size == .normal {
                 app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Ada Moreau")).firstMatch.tap()
-                XCTAssertEqual(searchField().value as? String, "Ada Moreau")
-                XCTAssertFalse(app.staticTexts["Acting · Browse titles"].waitForExistence(timeout: 1))
+                waitFor("Known for: Acting")
+                waitFor("The Long Orbit")
+                shot("search-typed-person-page")
+                app.navigationBars.buttons.firstMatch.tap()
+                waitFor("Acting · Browse titles")
 
                 // Person shortcut with 0 titles: shows "0 titles" (never stuck on "Searching…") and "Close to"
                 typeSearch("marta")
@@ -312,13 +330,22 @@ extension ScreenTests {
             waitFor("Rainy harbour")
             shot("search-home")
 
-            // Scroll to Genres & Studios & networks
+            // Scroll to Genres & Studios & networks (type tabs stay pinned under the search bar)
             tapScrolled(app.buttons["Films"].firstMatch)
             scrollTo("Northstar")
             waitFor("Studios")
             shot("search-home-studios")
 
             if size == .normal {
+                // Opening a studio opens StudioView with its card and Films grid
+                app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Northstar")).firstMatch.tap()
+                waitFor("Portland, Oregon · US")
+                waitFor("Films and series from Northstar")
+                waitFor("The Long Orbit")
+                shot("search-home-studio-page")
+                app.navigationBars.buttons.firstMatch.tap()
+                waitFor("Studios")
+
                 // Switch to Series -> Networks
                 let series = app.buttons["Series"].firstMatch
                 scrollBack(to: series)
@@ -334,12 +361,17 @@ extension ScreenTests {
                 waitFor("Search by description")
                 shot("search-mood-create")
 
-                // Made: its grid opens by itself, and a title page goes on top of it and back
+                // Made: its grid opens on Stack's path, and deeper links (More Like This) work from a title opened inside it
                 app.buttons["Rainy neo-noir"].firstMatch.tap()
                 tapScrolled(app.buttons["Create mood"].firstMatch)
                 waitFor("Fog Signal")
                 shot("search-mood-made")
                 app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Long Orbit")).firstMatch.tap()
+                waitFor("Two engineers")
+                scrollTo("Red Line")
+                app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Red Line")).firstMatch.tap()
+                waitFor("A night driver")
+                app.navigationBars.buttons.firstMatch.tap()
                 waitFor("Two engineers")
                 app.navigationBars.buttons.firstMatch.tap()
                 waitFor("Fog Signal")

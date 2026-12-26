@@ -23,11 +23,29 @@ struct SearchHomeView: View {
     private var firstWait: Bool { VeraShared.shared.isHere && !lane.hasRichHome && !lane.homeAsked && !waited }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        Group {
             if lane.hasRichHome {
-                SearchTypeTabs(chosen: lane.homeType) { lane.setHomeType($0, stremio: stremio) }
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    Section {
+                        homeContent
+                    } header: {
+                        SearchTypeTabs(chosen: lane.homeType) { lane.setHomeType($0, stremio: stremio) }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Dx.ground)
+                    }
+                }
+            } else {
+                homeContent
             }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { waited = true }
+        }
+    }
 
+    private var homeContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if !lane.recents.isEmpty {
                 recentSection
             }
@@ -58,10 +76,6 @@ struct SearchHomeView: View {
                     .padding(.horizontal, VeraSpace.gutter)
                     .padding(.top, VeraSpace.xxxl)
             }
-        }
-        .task {
-            try? await Task.sleep(for: .seconds(8))
-            if !Task.isCancelled { waited = true }
         }
     }
 

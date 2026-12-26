@@ -111,6 +111,7 @@ final class VeraFixture {
             let method = args.string("method")
             noteDx(method)
             guard let raw = dx[method] else {
+                if let synthesized = synthesizedDx(method: method, args: args) { return synthesized }
                 print("[fixture] no answer for \(method)")
                 return nil
             }
@@ -191,6 +192,24 @@ final class VeraFixture {
             return viewers
         }
         return answer
+    }
+
+    /** Library answers derived from states.library when a fixture omits explicit dx entries (matches Android LabPage) */
+    private func synthesizedDx(method: String, args: JSON) -> Any? {
+        guard let library = states.object("library") else { return nil }
+        let viewer = chosen ?? dx.object("phone.viewers")?.text("current") ?? ""
+        switch method {
+        case "phone.veraLibrarySearch":
+            let query = (args["args"] as? [Any])?.first as? String ?? ""
+            let items = library.objects("items").filter {
+                query.isEmpty || $0.string("name").localizedCaseInsensitiveContains(query)
+            }
+            return ["viewer": viewer, "query": query, "items": items] as JSON
+        case "phone.veraLibraryCategories":
+            return ["viewer": viewer, "list": [Any]()] as JSON
+        default:
+            return nil
+        }
     }
 
     private func send(_ field: String) {
