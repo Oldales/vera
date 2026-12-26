@@ -590,8 +590,9 @@ enum StreamRetry {
                 lastCleanProgressCycle = drainCycle
             }
             // libmpv log messages carry no playlist entry ID (`StreamRetrySpec.canAttributeCurrentDrainLogs`):
-            // when multiple END_FILE events occur in one drain, current-drain logs are ambiguous across files.
-            let includeCurrentDrainLogs = endCountInDrain <= 1
+            // when multiple END_FILE events or a successor START_FILE after END_FILE share a drain, current-drain
+            // logs are ambiguous across files and must not contaminate either file.
+            let includeCurrentDrainLogs = endCountInDrain <= 1 && !sawStartAfterEndInDrain
             var actions: [DrainAction] = []
             for step in pendingSteps {
                 switch step {

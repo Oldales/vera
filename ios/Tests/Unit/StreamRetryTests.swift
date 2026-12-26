@@ -705,9 +705,10 @@ final class StreamRetryTests: XCTestCase {
             positionMs: 2_692_000, durationMs: 2_700_000
         ))
 
-        // Case 4: Playlist advancement order [END_FILE(EOF), START_FILE, LOG_MESSAGE(HTTP 403), NONE]
-        // MUST attach the trailing 403 to A's EOF, emit .startFile strictly AFTER A's EOF, AND wipe the ring afterward
-        // so the old 403 never leaks into a successor's END_FILE(ERROR) in the next drain.
+        // Case 4: Playlist advancement order [END_FILE(EOF A), START_FILE(B), LOG_MESSAGE(HTTP 403), NONE]
+        // Because libmpv logs carry no playlist entry ID, START_FILE(B) is an attribution boundary: the ambiguous
+        // current-drain 403 MUST NOT turn A's genuine EOF into a retry, .startFile MUST run strictly after A's EOF,
+        // and the ring MUST be wiped afterward so the 403 never leaks into B's END_FILE(ERROR) in the next drain.
         var playlistTracker = StreamRetry.MpvLogTracker()
         XCTAssertFalse(playlistTracker.onStartFile())
         playlistTracker.onFileLoaded()
@@ -721,7 +722,7 @@ final class StreamRetryTests: XCTestCase {
         playlistTracker.onLog(prefix: "ffmpeg", text: "HTTP error 403 Forbidden", now: 305.5)
         let playlistActions = playlistTracker.finishDrain(now: 305.5)
         XCTAssertEqual(playlistActions, [
-            .end(StreamRetry.DrainedEnd(ended: true, code: 0, error: nil, logs: ["[ffmpeg] HTTP error 403 Forbidden"])),
+            .end(StreamRetry.DrainedEnd(ended: true, code: 0, error: nil, logs: [])),
             .startFile,
         ])
         // Successor immediately fails with MPV_ERROR_UNKNOWN_FORMAT (-17) and no HTTP logs: old 403 must NOT leak!
@@ -733,7 +734,7 @@ final class StreamRetryTests: XCTestCase {
         XCTAssertEqual(
             StreamRetry.inferFailureKind(mpvErrorCode: StreamRetry.MpvError.unknownFormat, mpvErrorString: "unrecognized file format", logs: []),
             .containerUnsupported,
-            "previous file's HTTP 403 must never leak into successor's failure classification"
+            "previous drain's HTTP 403 must never leak into successor's failure classification"
         )
 
         // Case 4b: Two END_FILE events in ONE drain WITH a trailing HTTP 403 log:

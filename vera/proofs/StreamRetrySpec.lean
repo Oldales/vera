@@ -276,17 +276,23 @@ theorem unrelated_warnings_cannot_evict_terminal_error :
     hasTerminalEvidence false true = true := rfl
 
 /-- Because libmpv `mpv_event_log_message` carries no playlist entry ID, current-drain logs are unambiguous
-    ONLY when at most one `END_FILE` occurred in that drain (`endCountInDrain ≤ 1`). When two files end in the
-    same drain (`END(A) → START(B) → END(B) → NONE`), neither end receives ambiguous current-drain logs. -/
-def canAttributeCurrentDrainLogs (endCountInDrain : Nat) : Bool :=
-  endCountInDrain ≤ 1
+    ONLY when at most one `END_FILE` occurred AND no successor `START_FILE` followed an `END_FILE` in that
+    drain (`endCountInDrain ≤ 1 && !sawStartAfterEnd`). Whenever two files share a drain
+    (`EOF(A) → START(B) → LOG → NONE` or `EOF(A) → START(B) → ERROR(B) → LOG → NONE`), current-drain logs are
+    not attributed across the boundary. -/
+def canAttributeCurrentDrainLogs (endCountInDrain : Nat) (sawStartAfterEnd : Bool) : Bool :=
+  endCountInDrain ≤ 1 && !sawStartAfterEnd
 
-theorem multi_end_drain_never_contaminates_either_file (n : Nat) :
-    canAttributeCurrentDrainLogs (n + 2) = false := by
+theorem multi_end_drain_never_contaminates_either_file (n : Nat) (sawStartAfterEnd : Bool) :
+    canAttributeCurrentDrainLogs (n + 2) sawStartAfterEnd = false := by
+  cases sawStartAfterEnd <;> simp [canAttributeCurrentDrainLogs]
+
+theorem successor_start_blocks_ambiguous_current_drain_logs (endCount : Nat) :
+    canAttributeCurrentDrainLogs endCount true = false := by
   simp [canAttributeCurrentDrainLogs]
 
 theorem single_end_drain_attributes_trailing_logs :
-    canAttributeCurrentDrainLogs 1 = true := rfl
+    canAttributeCurrentDrainLogs 1 false = true := rfl
 
 /-- Whether `MPV_END_FILE_REASON_EOF` on a stream is a premature connection/truncation drop rather than
     genuine episode completion. Uses `renderedCurrentLoad` (not prior-load `hasEverRendered`) and
