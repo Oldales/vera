@@ -1250,7 +1250,7 @@ struct TitleView: View {
         let verb = resuming ? "Resume" : "Play"
         let left = resuming ? playable.flatMap { TitleWords.remainingText(resumeMs: $0.resumeMs, durationMs: $0.durationMs) } : nil
         if episodic {
-            let episode = playable == nil ? episodeLabel(kept?.videoId) : nextVideo.flatMap { v in v.season.flatMap { s in v.episode.map { "S\(s), E\($0)" } } }
+            let episode = playable == nil ? episodeLabel(kept?.videoId) : nextVideo.flatMap { v in v.season.flatMap { s in v.episode.map { "S\(s) E\($0)" } } }
             return [[verb, episode].compactMap { $0 }.joined(separator: " "), left].compactMap { $0 }.joined(separator: " · ")
         }
         if !resuming && title.watched { return "Watch again" }

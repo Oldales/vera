@@ -4,7 +4,7 @@ import XCTest
 extension MotionTests {
     func testFromEpisodesToTheTabBesideThem() throws {
         try open("title-rich", title: "series/tt99999911")
-        waitFor("Resume S2, E3")
+        waitFor("Resume S2 E3")
         let first = element("Season 1")
         for _ in 0..<5 where !(first.exists && first.isHittable) { app.swipeUp(velocity: .slow) }
         first.tap()

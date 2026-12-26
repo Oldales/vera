@@ -136,7 +136,7 @@ struct AiringCard: View {
                 Text(item.name).veraFont(.card).foregroundStyle(Dx.text).lineLimit(1)
                 HStack(spacing: VeraSpace.xs) {
                     Text(item.out ? "New episode" : item.countdown).foregroundStyle(item.out ? Dx.accent : Dx.text)
-                    Text("· S\(item.season), E\(item.episode)\(item.more > 0 ? " +\(item.more)" : "") · \(item.whenText)").foregroundStyle(Dx.secondary)
+                    Text("· S\(item.season) E\(item.episode)\(item.more > 0 ? " +\(item.more)" : "") · \(item.whenText)").foregroundStyle(Dx.secondary)
                 }
                 .veraFont(.meta)
                 .lineLimit(1)
@@ -190,10 +190,10 @@ extension String {
     func ifEmpty(_ fallback: String) -> String { isEmpty ? fallback : self }
 }
 
-/** "S1, E3" from Stremio's video id (tt0000:1:3) */
+/** "S1 E3" from Stremio's video id (tt0000:1:3) */
 func episodeLabel(_ videoId: String?) -> String? {
     guard let parts = videoId?.split(separator: ":"), parts.count >= 3, let s = Int(parts[parts.count - 2]), let e = Int(parts[parts.count - 1]) else { return nil }
-    return "S\(s), E\(e)"
+    return "S\(s) E\(e)"
 }
 
 func typeName(_ type: String) -> String {

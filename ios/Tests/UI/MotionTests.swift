@@ -12,7 +12,7 @@ final class MotionTests: FixtureCase {
         Thread.sleep(forTimeInterval: 1)
         app.swipeDown(velocity: .slow)
         // The Continue Watching card, by its episode
-        element("S2, E3").tap()
+        element("S2 E3").tap()
         waitFor("The night shift")
         Thread.sleep(forTimeInterval: 1.5)
     }
