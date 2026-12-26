@@ -1,0 +1,3 @@
+#ifndef VERA_MPVKIT_DUMMY_H
+#define VERA_MPVKIT_DUMMY_H
+#endif
