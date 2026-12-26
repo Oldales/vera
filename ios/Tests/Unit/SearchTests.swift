@@ -729,6 +729,20 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(SearchLane.popularRows(rows.filter { $0.name != "Popular" }, type: "all").isEmpty)
     }
 
+    /** Hidden or marked watched on another tab: gone from what was already found */
+    func testWhatWasHiddenOrWatchedSinceIsLeftOut() {
+        let home = HomeLane()
+        let orbit = Title(["id": "tt99999902", "type": "movie", "name": "The Long Orbit"])
+        XCTAssertTrue(SearchLane.stays(orbit, in: home, hideWatched: true))
+        home.watchedOverrides[HomeTitleFilter.key(orbit)] = true
+        XCTAssertFalse(SearchLane.stays(orbit, in: home, hideWatched: true))
+        XCTAssertTrue(SearchLane.stays(orbit, in: home))
+        home.watchedOverrides[HomeTitleFilter.key(orbit)] = false
+        XCTAssertTrue(SearchLane.stays(orbit, in: home, hideWatched: true))
+        home.gone.insert(HomeTitleFilter.key(orbit))
+        XCTAssertFalse(SearchLane.stays(orbit, in: home))
+    }
+
     /** The next page is asked for from the end of the list as it is now, not from where the end was a page ago */
     func testTheNextPageIsAskedForOnlyAtTheEnd() {
         let first: [String] = (1...9).map { "movie:\($0)" }

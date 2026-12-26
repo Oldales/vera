@@ -1828,6 +1828,11 @@ final class SearchLane: LaneState {
 
     // MARK: - Derived UI helpers (no second ranking or filtering)
 
+    /** Still shown after what was hidden or marked watched a moment ago: the list's own answer is from before that */
+    static func stays(_ title: Title, in home: HomeLane, hideWatched: Bool = false) -> Bool {
+        !home.gone.contains(HomeTitleFilter.key(title)) && !(hideWatched && home.effectiveTitle(title).watched)
+    }
+
     /** How many watched titles are hidden right now: always 0 when "Hide what I've watched" is off */
     var shownHiddenWatched: Int {
         choices.hideWatched ? (page?.hiddenWatched ?? 0) : 0

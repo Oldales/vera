@@ -23,7 +23,7 @@ struct SearchGridPage: View {
             VStack(alignment: .leading, spacing: 0) {
                 SearchGridHead(model: model, canPick: canPick) { picking = true }
                 typeBar
-                SearchGridLines(model: model) { sheet = .sort }
+                SearchGridLines(model: model, watchedHere: watchedHere) { sheet = .sort }
                 SearchGridResults(model: model, titles: titles)
             }
             .padding(.bottom, VeraSpace.section)
@@ -80,8 +80,18 @@ struct SearchGridPage: View {
         }
     }
 
-    /** Without what was hidden or watched from here a moment ago, and what the viewer's 18+ choice keeps out */
+    /** Without what was hidden or watched a moment ago, and what the viewer's 18+ choice keeps out */
     private var titles: [Title] {
+        let hides: Bool = model.grid.hideWatched
+        return allowed.filter { !(hides && $0.watched) }
+    }
+
+    /** Marked watched since the list came in, which its own count doesn't know */
+    private var watchedHere: Int {
+        model.grid.hideWatched ? allowed.filter(\.watched).count : 0
+    }
+
+    private var allowed: [Title] {
         let home = stremio.homeLane
         let kept: [Title] = HomeTitleFilter.filter(
             model.state?.titles ?? [],
@@ -90,8 +100,7 @@ struct SearchGridPage: View {
             adultMarkedIds: home.adultMarkedIds,
             kids: stremio.kidsNow
         )
-        let hides: Bool = model.grid.hideWatched
-        return kept.map { home.effectiveTitle($0) }.filter { !(hides && $0.watched) }
+        return kept.map { home.effectiveTitle($0) }
     }
 }
 
@@ -186,6 +195,8 @@ private struct SearchGridHead: View {
 
 struct SearchGridLines: View {
     var model: SearchGridModel
+    /** Hidden since the list came in, because they're watched now */
+    var watchedHere = 0
     var onSort: () -> Void
 
     private var count: String {
@@ -204,8 +215,8 @@ struct SearchGridLines: View {
             onSort: onSort
         )
         chips
-        if model.hidden > 0 {
-            SearchHiddenWatchedBanner(count: model.hidden) { model.change { $0.hideWatched = false } }
+        if model.hidden + watchedHere > 0 {
+            SearchHiddenWatchedBanner(count: model.hidden + watchedHere) { model.change { $0.hideWatched = false } }
         }
     }
 

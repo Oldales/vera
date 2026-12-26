@@ -49,22 +49,23 @@ struct SearchTypedView: View {
 
     private var hasShortcuts: Bool { !visiblePeople.isEmpty || !genreShortcuts.isEmpty }
 
-    private var shownTop: FoundTitle? {
-        guard let top = page?.top, !stremio.homeLane.gone.contains(HomeTitleFilter.key(top.title)) else { return nil }
-        return top
-    }
-
-    /** Without what "Not interested" took away a moment ago */
-    private var shownTitles: [FoundTitle] {
-        (page?.titles ?? []).filter { !stremio.homeLane.gone.contains(HomeTitleFilter.key($0.title)) }
-    }
-
-    private var shownCloseTo: [Title] {
-        lane.closeTo.filter { !stremio.homeLane.gone.contains(HomeTitleFilter.key($0)) }
-    }
-
+    // (all of it without what was hidden or marked watched a moment ago, here or on another tab)
+    private var shownTop: FoundTitle? { page?.top.flatMap { stays($0.title) ? $0 : nil } }
+    private var shownTitles: [FoundTitle] { (page?.titles ?? []).filter { stays($0.title) } }
+    private var shownCloseTo: [Title] { lane.closeTo.filter { SearchLane.stays($0, in: stremio.homeLane) } }
     private var shownFallbacks: [FoundTitle] {
-        lane.fallbackSuggestions.filter { !stremio.homeLane.gone.contains(HomeTitleFilter.key($0.title)) }
+        lane.fallbackSuggestions.filter { SearchLane.stays($0.title, in: stremio.homeLane) }
+    }
+
+    private func stays(_ title: Title) -> Bool {
+        SearchLane.stays(title, in: stremio.homeLane, hideWatched: choices.hideWatched)
+    }
+
+    /** Hidden because they're watched: by the search's own answer, and those marked since */
+    private var hiddenWatched: Int {
+        let all: [FoundTitle] = (page?.titles ?? []) + [page?.top].compactMap { $0 }
+        let since: Int = all.filter { SearchLane.stays($0.title, in: stremio.homeLane) && !stays($0.title) }.count
+        return lane.shownHiddenWatched + since
     }
 
     private var shownCount: Int { (shownTop == nil ? 0 : 1) + shownTitles.count }
@@ -208,7 +209,7 @@ struct SearchTypedView: View {
                     }
 
                     if lane.shownHiddenWatched > 0 {
-                        SearchHiddenWatchedBanner(count: lane.shownHiddenWatched) {
+                        SearchHiddenWatchedBanner(count: hiddenWatched) {
                             var next = choices
                             next.hideWatched = false
                             lane.updateChoices(next)
