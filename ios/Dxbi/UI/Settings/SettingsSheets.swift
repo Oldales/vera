@@ -2,6 +2,21 @@ import SwiftUI
 
 // Sheets opened from a Settings row: choices, searchable languages, toggle info, typed input / secret key, streaming server.
 
+/** Tells the VeraSheet around this ScrollView how tall its content is, so on an iPad the sheet is no taller (VeraList says it itself) */
+private struct TellsSheetHeight: ViewModifier {
+    @Environment(\.veraSheetMeasure) private var measure
+
+    func body(content: Content) -> some View {
+        content.onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+            measure?(height)
+        }
+    }
+}
+
+extension View {
+    func tellsSheetHeight() -> some View { modifier(TellsSheetHeight()) }
+}
+
 struct SettingSheetTarget: Identifiable, Hashable {
     var key: String
     var generation: Int
@@ -71,6 +86,7 @@ struct SettingChoiceSheet: View {
                 }
                 .padding(.bottom, VeraSpace.xxl)
             }
+            .tellsSheetHeight()
         }
     }
 }
@@ -274,6 +290,7 @@ struct SettingInfoSheet: View {
                 .padding(.top, VeraSpace.sm)
                 .padding(.bottom, VeraSpace.xxl)
             }
+            .tellsSheetHeight()
         }
     }
 }
@@ -371,6 +388,7 @@ struct SettingTextSheet: View {
                 .padding(.top, VeraSpace.sm)
                 .padding(.bottom, VeraSpace.xxl)
             }
+            .tellsSheetHeight()
             .scrollDismissesKeyboard(.interactively)
         }
         .interactiveDismissDisabled(saving)
@@ -490,6 +508,7 @@ struct StreamingServerSheet: View {
                 .padding(.top, VeraSpace.sm)
                 .padding(.bottom, VeraSpace.xxl)
             }
+            .tellsSheetHeight()
             .scrollDismissesKeyboard(.interactively)
         }
         .onAppear {

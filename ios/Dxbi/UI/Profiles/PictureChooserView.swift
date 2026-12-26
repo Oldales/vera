@@ -537,7 +537,7 @@ private struct AvatarCharacterRow: View {
             } else {
                 VStack(alignment: .leading, spacing: VeraSpace.xs) {
                     Text(show.name)
-                        .veraFont(.row)
+                        .veraFont(.control)
                         .foregroundStyle(Dx.text)
                         .lineLimit(1)
                         .padding(.horizontal, VeraSpace.gutter)

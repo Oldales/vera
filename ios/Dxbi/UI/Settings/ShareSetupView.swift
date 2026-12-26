@@ -244,11 +244,8 @@ struct ShareSetupView: View {
                 let keep = link.bool("keep")
                 let canPushHere = (link["canPushHere"] as? NSNumber)?.boolValue ?? true
                 let day = ShareParts.day(link.double("since"))
-                let note = (keep ? "Kept up to date" : "Copied once")
-                    + " · "
-                    + (keep ? "since " : "")
-                    + day
-                    + (keep && !canPushHere ? " · updates push from pairing device" : "")
+                let elsewhere = keep && !canPushHere ? " · updates push from pairing device" : ""
+                let note = keep ? "Kept up to date · since \(day)\(elsewhere)" : "Copied once · \(day)"
                 SharePersonRow(name: link.string("name"), note: note) {
                     selectedPerson = SheetItem(
                         json: link,
@@ -545,6 +542,7 @@ private struct SharePersonSheet: View {
                 .padding(.top, VeraSpace.sm)
                 .padding(.bottom, VeraSpace.xxl)
             }
+            .tellsSheetHeight()
         }
         .onAppear { keep = person.bool("keep") }
         .onChange(of: stremio.profilesLane.generation) { _, _ in dismiss() }
@@ -622,6 +620,7 @@ private struct ShareIncomingSheet: View {
                 .padding(.top, VeraSpace.sm)
                 .padding(.bottom, VeraSpace.xxl)
             }
+            .tellsSheetHeight()
         }
         .interactiveDismissDisabled(busy)
         .onChange(of: stremio.profilesLane.generation) { _, _ in dismiss() }
@@ -1272,7 +1271,7 @@ private struct ShareSettingUpView: View {
 
     private var steps: [(key: String, label: String)] {
         let count = preview.objects("addons").count
-        var list: [(String, String)] = [
+        var list: [(key: String, label: String)] = [
             ("addons", count == 1 ? "1 addon added" : "\(count) addons added"),
         ]
         if preview.bool("home") { list.append(("home", "Home matches \(name)'s")) }

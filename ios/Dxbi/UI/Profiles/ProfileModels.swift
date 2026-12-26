@@ -506,6 +506,7 @@ struct NewPinSheet: View {
                 }
                 .padding(VeraSpace.gutter)
             }
+            .tellsSheetHeight()
             .onDisappear {
                 pin = ""
                 again = ""

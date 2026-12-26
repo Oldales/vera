@@ -699,7 +699,7 @@ extension Stremio {
         let gen = expectedGeneration ?? profilesLane.generation
         let whoTag = expectedGeneration != nil ? expectedViewerTag : veraTag(viewer)
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
-        let raw = await dx("phone.veraAvatarShows", [viewerId]) as? [Any]
+        let raw = await dx("phone.veraAvatarShows", viewerId) as? [Any]
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         guard let raw else { return [] }
         return Self.dedupeAvatarShows(raw.compactMap { ($0 as? JSON).map(AvatarShow.init) })
@@ -720,7 +720,7 @@ extension Stremio {
         if VeraShared.shared.isHere {
             found = await VeraShared.shared.avatarShows(clean)
         } else {
-            let r = await dx("phone.veraAvatarSearch", [clean]) as? JSON
+            let r = await dx("phone.veraAvatarSearch", clean) as? JSON
             if let list = r?["list"] as? [Any] {
                 found = list.compactMap { ($0 as? JSON).map(AvatarShow.init) }
             } else {
@@ -744,7 +744,7 @@ extension Stremio {
         if VeraShared.shared.isHere {
             found = await VeraShared.shared.avatarFaces(show)
         } else {
-            let r = await dx("phone.veraAvatarCharacters", [show.key, show.name]) as? JSON
+            let r = await dx("phone.veraAvatarCharacters", show.key, show.name) as? JSON
             if let list = r?["list"] as? [Any] {
                 found = list.compactMap { ($0 as? JSON).map(AvatarFace.init) }
             } else {
