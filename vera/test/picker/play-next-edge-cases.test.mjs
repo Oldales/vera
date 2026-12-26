@@ -224,7 +224,7 @@ describe("REV 132 Play Next hand-over (findStream, nextLinkFor)", () => {
     assert.equal(g.calls[0][2].idx, 5);
     // the export hands the option on
     assert.match(plugin, /findStream: \(media, stillWanted, opts\) => watchParty\.findStream\(media, stillWanted, opts\),/);
-    assert.match(plugin, /const stream = await findStream\(media, current, \{ replace: !!releaseRoute \}\);/);
+    assert.match(plugin, /const stream = await findStream\(media, current, \{ replace: !!releaseRoute, mayOpen: wanted \}\);/);
   });
 
   function nextLinkHarness() {

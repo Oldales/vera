@@ -15,7 +15,7 @@ const api = vm.runInNewContext(`const enc = new TextEncoder();
   const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   const store = { get: (k) => saved.get(k) ?? null, set: (k, v) => saved.set(k, v) };
   ${source.slice(start, end)}
-  ({ partyRules, normaliseCode, prettyCode, ownedCode, keyFor, codeOf, OWNED_CODE_LENGTH })`, {
+  ({ partyRules, normaliseCode, prettyCode, ownedCode, keyFor, keepKey, codeOf, OWNED_CODE_LENGTH })`, {
   saved, crypto: webcrypto, TextEncoder, Uint8Array, JSON, btoa, atob, String, Array, console,
 });
 const { partyRules: rules } = api;
@@ -49,14 +49,20 @@ assert.equal(rules.mayWait([now - 1000, now - 2000, now - 3000], now), false, "f
 assert.equal(rules.mayWait([now - 400000, now - 500000, now - 600000], now), true, "it wears off");
 console.log("PASS a viewer's buffering pauses the party only a few times");
 
-const code = await api.ownedCode();
+const { code, pair } = await api.ownedCode();
 assert.equal(code.length, api.OWNED_CODE_LENGTH);
 assert.equal(api.normaliseCode(api.prettyCode(code).toLowerCase()), code, "codes survive typing");
 assert.equal(api.normaliseCode("ABCDE-FGHJK"), "ABCDEFGHJK", "older codes still join");
 assert.equal(api.normaliseCode("ABCDEFGHJKM"), null);
-const host = await api.keyFor(code);
+const made = await api.keyFor(code, "sam", pair);
+api.keepKey({ ...made.fresh, viewer: "sam" });
+const { self: host, fresh } = await api.keyFor(code, "sam");
+assert.equal(fresh, null, "the one that was kept");
+assert.equal(host.id, made.self.id);
 assert.equal(await api.codeOf(host.raw), code, "the host's key matches the code, also after coming back");
-const other = await api.keyFor("OTHERPARTYAA");
+const { self: guest } = await api.keyFor(code, "kim");
+assert.notEqual(await api.codeOf(guest.raw), code, "another viewer on this device isn't the host");
+const { self: other } = await api.keyFor("OTHERPARTYAA", "sam");
 assert.notEqual(await api.codeOf(other.raw), code, "nobody else's key does");
 assert.notEqual(other.id, host.id, "keys differ per party");
 console.log("PASS the code proves the host, and only the host");

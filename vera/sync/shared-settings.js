@@ -1,7 +1,7 @@
   // Vera (REV 88): per-viewer local store keys cleared whenever the Stremio account changes or signs out
   // (veraMoods syncs since REV 117: a synced key is cleared with the others)
   const LOCAL_VIEWER_KEY = /^(stats|veraLast|quickPlay|playback|tune|librarySort|searchFilters|tv2Recent|moodSearch|adultContent):/;
-  const ACCOUNT_LOCAL_CACHES = ["vera.billboardAi", "vera.moodRowCache", "vera.moodRank", "vera.forYouSignals", "vera.watchLists", "vera.aiStatus", "vera.streamChecks", "vera.epAliases", "vera.filmYears", "dxbi.forYou", "dxbi.progressSeeded", "dxParty.name", "dxParty.lastCode", "dxParty.keys", "dxbi.addonBackup", "dxbi.packOffered"];
+  const ACCOUNT_LOCAL_CACHES = ["vera.billboardAi", "vera.moodRowCache", "vera.moodRank", "vera.forYouSignals", "vera.watchLists", "vera.aiStatus", "vera.streamChecks", "vera.epAliases", "vera.filmYears", "dxbi.forYou", "dxbi.progressSeeded", "dxParty.name", "dxParty.lastCode", "dxParty.lastCodes", "dxParty.keys", "dxbi.addonBackup", "dxbi.packOffered"];
   const sharedSettings = {
     loaded: false,
     applying: false,
