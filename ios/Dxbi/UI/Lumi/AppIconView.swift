@@ -27,7 +27,7 @@ struct AppIconView: View {
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             } footer: {
-                SectionNote(text: "Change Vera's Home Screen icon on this device.")
+                SectionNote("Change Vera's Home Screen icon on this device.")
             }
         }
         .navigationTitle("App icon")

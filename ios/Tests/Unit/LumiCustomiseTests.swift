@@ -108,6 +108,16 @@ final class LumiCustomiseTests: XCTestCase {
         XCTAssertTrue(withSpecs.hasGlasses)
         XCTAssertEqual(withSpecs.accessoryId, "beret")
         XCTAssertEqual(withSpecs.earsId, "airmail")
+
+        // Preview physics initializes settled with naps disabled across all three stage styles.
+        for (setting, expected) in [("cinema", "lumi_flare"), ("lumi", "lumi"), ("lumi_flare", "lumi_flare"), ("lumi_spiral", "lumi_spiral")] {
+            let resolved = CustomiseLumiContent.resolvedPreviewStyle(for: setting)
+            XCTAssertEqual(resolved, expected)
+            let physics = CustomiseLumiContent.makePreviewPhysics(style: resolved)
+            XCTAssertTrue(physics.matchesStyle(expected))
+            XCTAssertFalse(physics.naps)
+            XCTAssertEqual(physics.reaction, .awe)
+        }
     }
 
     // MARK: - Visual verification sheets (Customise Lumi & App Icon)
@@ -142,12 +152,12 @@ final class LumiCustomiseTests: XCTestCase {
                 appearance: .default,
                 startScreenStyle: "cinema",
                 activeTab: .constant(.body),
-                stillOverride: true,
+                stillOverride: false,
                 coversScreen: false,
+                scrollable: false,
                 onAppearanceChange: { _ in },
                 onUseFlare: {}
             )
-            .frame(height: 490)
 
             CustomiseLumiContent(
                 appearance: custom,
@@ -155,10 +165,22 @@ final class LumiCustomiseTests: XCTestCase {
                 activeTab: .constant(.headwear),
                 stillOverride: true,
                 coversScreen: false,
+                scrollable: false,
                 onAppearanceChange: { _ in },
                 onUseFlare: {}
             )
-            .frame(height: 440)
+
+            CustomiseLumiContent(
+                appearance: .default,
+                startScreenStyle: "cinema",
+                activeTab: .constant(.body),
+                stillOverride: false,
+                coversScreen: false,
+                scrollable: false,
+                onAppearanceChange: { _ in },
+                onUseFlare: {}
+            )
+            .environment(\.dynamicTypeSize, .accessibility5)
         }
         .padding(.vertical, 12)
     }

@@ -139,15 +139,38 @@ struct CustomiseLumiContent: View {
     @Binding var activeTab: LumiCustomiseSlot
     var stillOverride: Bool? = nil
     var coversScreen: Bool = true
+    var scrollable: Bool = true
     var onAppearanceChange: (LumiAppearance) -> Void
     var onUseFlare: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var previewPhysics = LumiStagePhysics.forStyle("lumi_flare")
-    @State private var boundPreviewStyle = ""
+    @State private var previewPhysics: LumiStagePhysics
+    @State private var boundPreviewStyle: String
 
-    private var calm: Bool { stillOverride ?? reduceMotion }
-    private var previewStyle: String {
+    init(
+        appearance: LumiAppearance,
+        startScreenStyle: String,
+        activeTab: Binding<LumiCustomiseSlot>,
+        stillOverride: Bool? = nil,
+        coversScreen: Bool = true,
+        scrollable: Bool = true,
+        onAppearanceChange: @escaping (LumiAppearance) -> Void,
+        onUseFlare: @escaping () -> Void
+    ) {
+        self.appearance = appearance
+        self.startScreenStyle = startScreenStyle
+        self._activeTab = activeTab
+        self.stillOverride = stillOverride
+        self.coversScreen = coversScreen
+        self.scrollable = scrollable
+        self.onAppearanceChange = onAppearanceChange
+        self.onUseFlare = onUseFlare
+        let initialStyle = Self.resolvedPreviewStyle(for: startScreenStyle)
+        self._previewPhysics = State(initialValue: Self.makePreviewPhysics(style: initialStyle))
+        self._boundPreviewStyle = State(initialValue: initialStyle)
+    }
+
+    static func resolvedPreviewStyle(for startScreenStyle: String) -> String {
         switch startScreenStyle {
         case "lumi": "lumi"
         case "lumi_spiral": "lumi_spiral"
@@ -155,32 +178,26 @@ struct CustomiseLumiContent: View {
         }
     }
 
+    static func makePreviewPhysics(style: String) -> LumiStagePhysics {
+        let p = LumiStagePhysics.forStyle(style)
+        p.setPreviewState(.awe)
+        p.naps = false
+        return p
+    }
+
+    private var calm: Bool { stillOverride ?? reduceMotion }
+    private var previewStyle: String { Self.resolvedPreviewStyle(for: startScreenStyle) }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: VeraSpace.md) {
-                stagePreview
-                    .padding(.horizontal, VeraSpace.gutter)
-
-                if startScreenStyle == "cinema" {
-                    cinemaBanner
-                        .padding(.horizontal, VeraSpace.gutter)
-                }
-
-                ChipRow {
-                    ForEach(LumiCustomiseSlot.allCases) { slot in
-                        Chip(text: slot.label, on: activeTab == slot) {
-                            activeTab = slot
-                        }
-                    }
-                }
-
-                optionRow
+        Group {
+            if scrollable {
+                ScrollView { contentStack }
+            } else {
+                contentStack
             }
-            .padding(.vertical, VeraSpace.md)
         }
         .screenBackground()
         .background { if coversScreen { LumiCoversScreen() } }
-        .onAppear { syncPhysics(for: previewStyle) }
         .onChange(of: previewStyle) { _, next in syncPhysics(for: next) }
         .onChange(of: appearance.flameId) { _, _ in
             if !calm && activeTab == .star {
@@ -189,13 +206,42 @@ struct CustomiseLumiContent: View {
         }
     }
 
+    private var contentStack: some View {
+        VStack(alignment: .leading, spacing: VeraSpace.md) {
+            stagePreview
+                .padding(.horizontal, VeraSpace.gutter)
+
+            if startScreenStyle == "cinema" {
+                cinemaBanner
+                    .padding(.horizontal, VeraSpace.gutter)
+            }
+
+            if scrollable {
+                ChipRow { categoryChips }
+            } else {
+                HStack(spacing: VeraSpace.sm) { categoryChips }
+                    .padding(.horizontal, VeraSpace.gutter)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+            }
+
+            optionRow
+        }
+        .padding(.vertical, VeraSpace.md)
+    }
+
+    private var categoryChips: some View {
+        ForEach(LumiCustomiseSlot.allCases) { slot in
+            Chip(text: slot.label, on: activeTab == slot) {
+                activeTab = slot
+            }
+        }
+    }
+
     private func syncPhysics(for style: String) {
         if boundPreviewStyle == style && previewPhysics.matchesStyle(style) { return }
         boundPreviewStyle = style
-        let next = LumiStagePhysics.forStyle(style)
-        next.setPreviewState(.awe)
-        next.naps = false
-        previewPhysics = next
+        previewPhysics = Self.makePreviewPhysics(style: style)
     }
 
     private var stagePreview: some View {
@@ -208,42 +254,49 @@ struct CustomiseLumiContent: View {
                 appearance: appearance,
                 consumeDrag: true,
                 coversScreen: false,
-                stillOverride: stillOverride
+                stillOverride: scrollable ? stillOverride : true
             )
-            .id(previewStyle)
+            .id(ObjectIdentifier(previewPhysics))
         }
         .frame(maxWidth: .infinity)
         .frame(height: 256)
         .background(Dx.ground)
         .clipShape(shape)
         .overlay(shape.strokeBorder(Dx.hairline))
-        .overlay(alignment: .topLeading) {
-            Text("Tap Lumi to react")
-                .veraFont(.micro)
-                .foregroundStyle(Dx.quiet)
-                .padding(.horizontal, VeraSpace.lg)
-                .padding(.vertical, VeraSpace.md)
-                .allowsHitTesting(false)
-        }
-        .overlay(alignment: .topTrailing) {
-            if !calm {
-                Button {
-                    VeraHaptics.tick()
-                    previewPhysics.replayIntro()
-                } label: {
-                    Text("Replay")
-                        .veraFont(.micro)
-                        .foregroundStyle(Dx.ivory)
-                        .padding(.horizontal, VeraSpace.md)
-                        .padding(.vertical, VeraSpace.sm)
-                        .background(Dx.raised, in: .capsule)
-                        .overlay(Capsule().strokeBorder(Dx.border))
-                        .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
-                        .contentShape(.rect)
+        .overlay(alignment: .top) {
+            HStack(alignment: .top, spacing: VeraSpace.sm) {
+                Text("Tap Lumi to react")
+                    .veraFont(.micro)
+                    .foregroundStyle(Dx.quiet)
+                    .lineLimit(1)
+                    .padding(.leading, VeraSpace.lg)
+                    .padding(.top, VeraSpace.md)
+                    .allowsHitTesting(false)
+
+                Spacer(minLength: VeraSpace.xs)
+
+                if !calm {
+                    Button {
+                        VeraHaptics.tick()
+                        previewPhysics.replayIntro()
+                    } label: {
+                        Text("Replay")
+                            .veraFont(.micro)
+                            .foregroundStyle(Dx.ivory)
+                            .lineLimit(1)
+                            .padding(.horizontal, VeraSpace.md)
+                            .padding(.vertical, VeraSpace.sm)
+                            .background(Dx.raised, in: .capsule)
+                            .overlay(Capsule().strokeBorder(Dx.border))
+                            .frame(minWidth: VeraSize.touch, minHeight: VeraSize.touch)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(VeraPressStyle())
+                    .padding(.trailing, VeraSpace.xs)
+                    .padding(.top, VeraSpace.xs)
                 }
-                .buttonStyle(VeraPressStyle())
-                .padding(VeraSpace.xs)
             }
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
     }
 
@@ -292,48 +345,64 @@ struct CustomiseLumiContent: View {
     private var optionRow: some View {
         let options = activeTab.samples(for: appearance)
         let sampleW = activeTab.sampleWidth
-        return ScrollView(.horizontal) {
-            LazyHStack(spacing: VeraSpace.xs + VeraSpace.hair) {
-                ForEach(options) { item in
-                    let choice = activeTab.apply(item.appearance, to: appearance)
-                    let replaced = activeTab.replacedPiece(applying: item.appearance, to: appearance)
-                    let picked = choice == appearance
-                    let cardShape = RoundedRectangle(cornerRadius: VeraRadius.control, style: .continuous)
-                    Button {
-                        VeraHaptics.tick()
-                        onAppearanceChange(choice)
-                    } label: {
-                        VStack(spacing: VeraSpace.xs) {
-                            LumiSampleCanvas(sample: item.appearance, slot: activeTab)
-                                .frame(width: sampleW, height: 46)
-                                .clipShape(.rect(cornerRadius: VeraRadius.poster))
-                            Text(item.label)
-                                .veraFont(.micro)
-                                .foregroundStyle(picked ? Dx.text : Dx.muted)
-                                .lineLimit(1)
-                            // Reserve one caption line so the strip stays still across tabs and choices.
-                            Text(replaced.map { "Replaces \($0)" } ?? " ")
-                                .veraFont(.micro)
-                                .foregroundStyle(Dx.secondary)
-                                .lineLimit(1)
-                                .opacity(replaced == nil ? 0 : 1)
-                        }
-                        .padding(.horizontal, VeraSpace.xs + VeraSpace.hair)
-                        .padding(.vertical, VeraSpace.sm - 1)
-                        .frame(minHeight: VeraSize.touch)
-                        .background(picked ? Dx.fill : Dx.ground, in: cardShape)
-                        .overlay(cardShape.strokeBorder(picked ? Dx.ivory : Dx.hairline))
-                        .contentShape(cardShape)
+        return Group {
+            if scrollable {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: VeraSpace.xs + VeraSpace.hair) {
+                        optionCards(options: options, sampleW: sampleW)
                     }
-                    .buttonStyle(VeraPressStyle())
-                    .accessibilityAddTraits(picked ? .isSelected : [])
-                    .accessibilityHint(replaced.map { "Replaces \($0)" } ?? "")
+                    .padding(.horizontal, VeraSpace.gutter)
                 }
+                .scrollIndicators(.hidden)
+                .id(activeTab)
+            } else {
+                HStack(spacing: VeraSpace.xs + VeraSpace.hair) {
+                    optionCards(options: options, sampleW: sampleW)
+                }
+                .padding(.horizontal, VeraSpace.gutter)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipped()
             }
-            .padding(.horizontal, VeraSpace.gutter)
         }
-        .scrollIndicators(.hidden)
-        .id(activeTab)
+    }
+
+    @ViewBuilder
+    private func optionCards(options: [LumiCustomiseSlot.Sample], sampleW: CGFloat) -> some View {
+        ForEach(options) { item in
+            let choice = activeTab.apply(item.appearance, to: appearance)
+            let replaced = activeTab.replacedPiece(applying: item.appearance, to: appearance)
+            let picked = choice == appearance
+            let cardShape = RoundedRectangle(cornerRadius: VeraRadius.control, style: .continuous)
+            Button {
+                VeraHaptics.tick()
+                onAppearanceChange(choice)
+            } label: {
+                VStack(spacing: VeraSpace.xs) {
+                    LumiSampleCanvas(sample: item.appearance, slot: activeTab)
+                        .frame(width: sampleW, height: 46)
+                        .clipShape(.rect(cornerRadius: VeraRadius.poster))
+                    Text(item.label)
+                        .veraFont(.micro)
+                        .foregroundStyle(picked ? Dx.text : Dx.muted)
+                        .lineLimit(1)
+                    // Reserve one caption line so the strip stays still across tabs and choices.
+                    Text(replaced.map { "Replaces \($0)" } ?? " ")
+                        .veraFont(.micro)
+                        .foregroundStyle(Dx.secondary)
+                        .lineLimit(1)
+                        .opacity(replaced == nil ? 0 : 1)
+                        .accessibilityHidden(replaced == nil)
+                }
+                .padding(.horizontal, VeraSpace.xs + VeraSpace.hair)
+                .padding(.vertical, VeraSpace.sm - 1)
+                .frame(minHeight: VeraSize.touch)
+                .background(picked ? Dx.fill : Dx.ground, in: cardShape)
+                .overlay(cardShape.strokeBorder(picked ? Dx.ivory : Dx.hairline))
+                .contentShape(cardShape)
+            }
+            .buttonStyle(VeraPressStyle())
+            .accessibilityAddTraits(picked ? .isSelected : [])
+        }
     }
 }
 
