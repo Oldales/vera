@@ -114,6 +114,12 @@ A mood, a spotlight, a genre, a studio and a Home row's See all all open Browse'
 what a tap leads to are the pure rules in `SearchGridRules.swift` (`SearchGridTests`). Typed results' sheet and the grid's are
 built from the same `SearchSheetParts.swift`, the tabs, count line, chips and poster from `SearchGridParts.swift`. To open a grid
 from elsewhere: `Route.mood(id:)` with a mood's id, `spot:…`, `brand:…` or a `SearchGenreLink`, or `Route.browse(link:name:)`.
+Home's pinned moods open it with `HomeMoodGrid.target`.
+
+**A held poster's menu** (`.homeTitleMenu`, `UI/Home/HomeCards.swift`) is the same on Home and in Search's grids. iOS builds it
+without waiting, so `ensureHomeMarks` asks the page what the viewer has of a title as its poster shows; until that is known the
+menu says "Loading your library…" and doesn't guess. Everything it changes, and each Undo, takes a `HomeViewerScope` (who, their
+Kids limit and the account) and does nothing once that isn't who is on, or when nobody was known.
 
 `LaunchIntro.swift` is the launch, `LumiLoadingStage` the three loading stages with their touch (`LumiTouch.swift`). The player
 doesn't show them yet: when it does, set `VeraLumiLook.stagesInPlayer` and give *Video loading screen* its row. To see them

@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Observation
+import SwiftUI
 
 // MARK: - Billboard turn rules (mirrors VeraBillboardPick.kt and vera/proofs/BillboardTurnSpec.lean)
 
@@ -135,6 +136,24 @@ enum HomeBillboardRules {
         guard reach > 0, barTop > 0 else { return 0 }
         let end = top + natural + gap + reach
         return min(max(end - (barTop - clear), 0), natural * mostCut)
+    }
+
+    /**
+     * Fraction of the billboard visible inside `[visibleTop, visibleBottom]` in `homeScroll` coordinates.
+     * Returns 1 when `span` has not been measured yet so a freshly opened Home starts eligible to turn.
+     */
+    static func visibleFraction(span: HomeRowSpan?, visibleTop: CGFloat, visibleBottom: CGFloat) -> CGFloat {
+        guard let span else { return 1 }
+        let height = CGFloat(span.maxY - span.minY)
+        guard height > 0 else { return 0 }
+        let top = max(CGFloat(span.minY), visibleTop)
+        let bottom = min(CGFloat(span.maxY), visibleBottom)
+        let visible = max(0, bottom - top)
+        return min(max(visible / height, 0), 1)
+    }
+
+    static func isEnoughVisible(span: HomeRowSpan?, visibleTop: CGFloat, visibleBottom: CGFloat) -> Bool {
+        visibleFraction(span: span, visibleTop: visibleTop, visibleBottom: visibleBottom) >= 0.5
     }
 
     private static func mod(_ value: Int, _ modulus: Int) -> Int {
@@ -368,6 +387,16 @@ struct HomeMoodRow: Identifiable, Hashable {
     }
 
     var filterJSON: JSON { (Json.decode(filterRaw) as? JSON) ?? [:] }
+}
+
+/** See all of a pinned Mood's row: the mood as a list for Search's grid, in the type Home shows (Android's `veraMoodGrid`) */
+enum HomeMoodGrid {
+    static func target(_ mood: HomeMoodRow, kind: String?) -> SearchLane.GridTarget {
+        var fields = mood.filterJSON
+        if fields["preset"] == nil { fields["preset"] = mood.name }
+        fields["type"] = kind ?? mood.filterType
+        return SearchLane.GridTarget(title: mood.name, line: mood.line, dot: veraHex(mood.light).map { Color(hex: $0) }, grid: BrowseGrid(fields))
+    }
 }
 
 enum HomeRowEntry: Identifiable {
@@ -837,6 +866,21 @@ enum HomeAllowed {
     }
 }
 
+// MARK: - Home viewer scope & live title marks
+
+/** Snapshot of who owns a Home action or Undo closure: id, kids flag tag ("id:0"/"id:1"), and signed-in account key */
+struct HomeViewerScope: Equatable, Sendable {
+    var id: String
+    var tag: String
+    var account: String
+}
+
+/** Live watched/library marks fetched from `phone.veraSearchMarks` for a title id */
+struct HomeTitleMark: Equatable, Sendable {
+    var watched: Bool
+    var inList: Bool
+}
+
 // MARK: - HomeLane (LaneState, Stremio.swift)
 
 /** Home's own state (LaneState, Stremio.swift) */
@@ -854,9 +898,12 @@ final class HomeLane: LaneState {
     var homeTurn = 0
     var boardLoaded = false
     var gone: Set<String> = []
-    var dismissedContinue: Set<String> = []
+    /** Title ids whose Continue Watching dismissal RPC is currently in flight (cleared once the RPC completes) */
+    var dismissingContinue: Set<String> = []
     var watchedOverrides: [String: Bool] = [:]
     var libraryOverrides: [String: Bool] = [:]
+    /** Live marks from `phone.veraSearchMarks`, keyed by `Title.id` */
+    var liveMarks: [String: HomeTitleMark] = [:]
     /** Adult-marked `"type:id"` keys discovered from raw JSON (adult, isAdult, behaviorHints.adult, certification/rated) */
     var adultMarkedIds: Set<String> = []
     /** Allowed `"type:id"` keys from VeraShared.ask("allowed"), or nil while unanswered / failed */
@@ -881,9 +928,11 @@ final class HomeLane: LaneState {
     @ObservationIgnored var scrollActive = false
     @ObservationIgnored var scrollIdleTask: Task<Void, Never>?
     @ObservationIgnored var billboardGen = 0
+    /** Another tab or page is in front: nothing of Home is on screen, so no row is held where it was */
+    @ObservationIgnored var away = false
 
     var visibleKeys: Set<String> {
-        HomeViewport.visibleKeys(spans: rowSpans, visibleMinY: visibleRange.minY, visibleMaxY: visibleRange.maxY)
+        away ? [] : HomeViewport.visibleKeys(spans: rowSpans, visibleMinY: visibleRange.minY, visibleMaxY: visibleRange.maxY)
     }
     @ObservationIgnored var billboardLaterTask: Task<Void, Never>?
     @ObservationIgnored var billboardUpgradeTask: Task<Void, Never>?
@@ -892,22 +941,106 @@ final class HomeLane: LaneState {
     @ObservationIgnored var allowedTask: Task<Void, Never>?
     @ObservationIgnored var allowedTaskGen = 0
     @ObservationIgnored var layoutSaveGen = 0
+    /** Whose saves are on their way (a new one can start before the last has answered) */
+    @ObservationIgnored var layoutSavesInFlight: [HomeViewerScope] = []
     @ObservationIgnored var layoutSaveTask: Task<Void, Never>?
-    @ObservationIgnored var pendingLayoutSave: (who: String, data: JSON)?
+    @ObservationIgnored var pendingLayoutSave: (scope: HomeViewerScope, data: JSON)?
+    @ObservationIgnored var marksGen = 0
+    @ObservationIgnored var marksMutationGen: [String: Int] = [:]
+    @ObservationIgnored var marksFetchedAt: [String: Int64] = [:]
+    @ObservationIgnored var pendingMarkIds: Set<String> = []
+    @ObservationIgnored var marksBatchTask: Task<Void, Never>?
+    @ObservationIgnored var marksRetryTask: Task<Void, Never>?
+    @ObservationIgnored var marksRetryCount = 0
     @ObservationIgnored var allowedSignature = ""
     @ObservationIgnored var hydratedCacheTag: String?
     @ObservationIgnored var homeRowsUnsaved = false
 
     func effectiveTitle(_ title: Title) -> Title {
         let key = HomeTitleFilter.key(title)
-        let w = watchedOverrides[key] ?? title.watched
-        let l = libraryOverrides[key] ?? title.inLibrary
+        let live = liveMarks[title.id]
+        let w = watchedOverrides[key] ?? live?.watched ?? title.watched
+        let l = libraryOverrides[key] ?? live?.inList ?? title.inLibrary
         guard w != title.watched || l != title.inLibrary else { return title }
         var copy = title
         copy.watched = w
         copy.inLibrary = l
         return copy
     }
+
+    /** Whether the page has said what the viewer has of [title]: until then a menu doesn't guess */
+    func marksKnown(_ title: Title) -> Bool { liveMarks[title.id] != nil }
+
+    /** Records a local mutation so an older in-flight `phone.veraSearchMarks` response cannot overwrite it */
+    func noteMarkMutation(id: String, watched: Bool? = nil, inList: Bool? = nil) {
+        marksGen += 1
+        marksMutationGen[id] = marksGen
+        // (what isn't known stays unknown: an override says what was changed)
+        guard var mark = liveMarks[id] else { return }
+        if let watched { mark.watched = watched }
+        if let inList { mark.inList = inList }
+        if liveMarks[id] != mark { liveMarks[id] = mark }
+    }
+
+    /**
+     * Applies a `phone.veraSearchMarks` payload for `requestedIds`.
+     * Returns `false` if the bridge reports `{ loading: true }` so the caller can retry once the library finishes loading.
+     */
+    @discardableResult
+    func applyLiveMarks(_ raw: JSON, requestedIds: [String], startedGen: Int, nowMs: Int64) -> Bool {
+        if raw.bool("loading") { return false }
+        let marks = raw.object("marks") ?? [:]
+        for id in requestedIds {
+            guard let entry = marks.object(id) else { continue }
+            marksFetchedAt[id] = nowMs
+            guard (marksMutationGen[id] ?? 0) <= startedGen else { continue }
+            let next = HomeTitleMark(watched: entry.bool("watched"), inList: entry.bool("inList"))
+            if liveMarks[id] != next { liveMarks[id] = next }
+            // (only what is there: each write redraws every poster that reads these)
+            for key in ["movie:\(id)", "series:\(id)"] {
+                if watchedOverrides[key] != nil { watchedOverrides[key] = nil }
+                if libraryOverrides[key] != nil { libraryOverrides[key] = nil }
+            }
+        }
+        return true
+    }
+
+    /**
+     * True only when [scope] has no layout save waiting or on its way, and nothing was dragged since `phone.layout` was
+     * asked. Another viewer's save says nothing about this one's order.
+     */
+    func canApplyLayoutRefresh(startedGen: Int, scope: HomeViewerScope?) -> Bool {
+        guard layoutSaveGen == startedGen else { return false }
+        guard let scope else { return true }
+        return pendingLayoutSave?.scope != scope && !layoutSavesInFlight.contains(scope)
+    }
+
+    func layoutSaveStarted(_ scope: HomeViewerScope) { layoutSavesInFlight.append(scope) }
+    func layoutSaveEnded(_ scope: HomeViewerScope) {
+        if let at = layoutSavesInFlight.firstIndex(of: scope) { layoutSavesInFlight.remove(at: at) }
+    }
+
+    /**
+     * Home is left: coming back takes the rows whole, so a mood pinned or changed in Search is in its place (Android's
+     * quiet Home lives as long as the page). The measured places stay: SwiftUI only reports one again when it changes.
+     */
+    func leaveHome() {
+        away = true
+        homeTurn += 1
+        quietHome.reset()
+        quietWaiting = false
+        scrollActive = false
+        scrollIdleTask?.cancel()
+        scrollIdleTask = nil
+    }
+
+    /** Home is back, with its rows taken: from here on what is on screen stays where it is */
+    func backHome() { away = false }
+
+    // (a card is only kept off the row while its removal is on its way: watched again, it's back)
+    func dismissStarted(_ id: String) { dismissingContinue.insert(id) }
+    func dismissEnded(_ id: String) { dismissingContinue.remove(id) }
+    func showsContinue(_ id: String) -> Bool { !dismissingContinue.contains(id) }
 
     /** Keeps a title's first-shown poster for this opening so 3rd-opening poster rotation never jumps on screen */
     func steady(_ title: Title) -> Title {
@@ -1087,9 +1220,10 @@ final class HomeLane: LaneState {
         homeTurn += 1
         boardLoaded = false
         gone = []
-        dismissedContinue = []
+        dismissingContinue = []
         watchedOverrides = [:]
         libraryOverrides = [:]
+        liveMarks = [:]
         adultMarkedIds = []
         allowedIds = nil
         allowedLimits = nil
@@ -1124,6 +1258,15 @@ final class HomeLane: LaneState {
         layoutSaveTask?.cancel()
         layoutSaveTask = nil
         pendingLayoutSave = nil
+        marksGen += 1
+        marksMutationGen = [:]
+        marksFetchedAt = [:]
+        pendingMarkIds = []
+        marksBatchTask?.cancel()
+        marksBatchTask = nil
+        marksRetryTask?.cancel()
+        marksRetryTask = nil
+        marksRetryCount = 0
         hydratedCacheTag = nil
         homeRowsUnsaved = false
         UserDefaults.standard.removeObject(forKey: "x.fresh")
@@ -1375,8 +1518,9 @@ extension Stremio {
         await withTaskGroup(of: Void.self) { group in
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }
+                let layoutGen = self.homeLane.layoutSaveGen
                 if let l = await self.dx("phone.layout") as? JSON {
-                    guard !Task.isCancelled, gen == self.veraRefreshGen, self.veraTag(self.viewer) == whoTag, self.homeLane.pendingLayoutSave == nil else { return }
+                    guard !Task.isCancelled, gen == self.veraRefreshGen, self.veraTag(self.viewer) == whoTag, self.homeLane.canApplyLayoutRefresh(startedGen: layoutGen, scope: self.currentHomeViewer) else { return }
                     self.layout = HomeLayout(l)
                     self.rows = self.layout.arrange(self.allRows)
                     self.cache.set(Json.encode(l), forKey: "x.layout")
@@ -1611,16 +1755,19 @@ extension Stremio {
         try? await Task.sleep(for: .milliseconds(800))
     }
 
-    func stopBillboardRotation() async {
+    func stopBillboardRotation(scope: HomeViewerScope) async {
+        guard sameHomeViewer(scope) else { return }
         homeLane.billboardSeconds = 0
         cache.set(0, forKey: "x.billboardSeconds")
         await saveSetting("billboardInterval", json: "0")
-        show("Billboard rotation turned off")
+        if sameHomeViewer(scope) {
+            show("Billboard rotation turned off")
+        }
     }
 
     func removeFromContinue(_ id: String) { Task { await ask("dismiss", ["id": id]) } }
 
-    // MARK: - Home hold menu, row menu, and quiet layout editing (lane 1, part 2)
+    // MARK: - Home viewer guard, live marks, hold menu, row menu, and quiet layout editing (lane 1, part 2)
 
     enum HomeWatchedOutcome: Equatable {
         case done
@@ -1628,38 +1775,133 @@ extension Stremio {
         case failed
     }
 
-    /** Calls `dx` with the active viewer id so `vera/bridge/engine-rpc.js` rejects stale writes after a profile switch */
-    @discardableResult
-    func dxForViewer(_ who: String?, _ method: String, _ args: Any...) async -> Any? {
-        var payload: JSON = ["method": method, "args": args]
-        if let who, !who.isEmpty { payload["viewer"] = who }
-        return await ask("dx", payload)
+    /** Current viewer scope when known; nil until `viewer` is populated (rejects writes & Undo when nobody is known yet) */
+    var currentHomeViewer: HomeViewerScope? {
+        guard let v = viewer, !v.id.isEmpty, let tag = veraTag(v) else { return nil }
+        return HomeViewerScope(id: v.id, tag: tag, account: account?.accountKey ?? "")
     }
 
-    func homeMarkWatched(who: String?, title: Title, watched: Bool, undo: Bool = false) async -> HomeWatchedOutcome {
-        guard who == nil || viewer?.id == who else { return .failed }
+    /** Who a change is for; says so when nobody is known yet, rather than doing nothing */
+    func homeViewerOrSay() -> HomeViewerScope? {
+        if let scope = currentHomeViewer { return scope }
+        show("Vera isn't ready yet. Try again in a moment.")
+        return nil
+    }
+
+    func sameHomeViewer(_ scope: HomeViewerScope?) -> Bool {
+        guard let scope, let cur = currentHomeViewer else { return false }
+        return cur == scope
+    }
+
+    /** Calls `dx` with a required viewer id so `vera/bridge/engine-rpc.js` enforces `veraProfileSettled()` and rejects stale writes */
+    @discardableResult
+    func dxForViewer(_ who: String?, _ method: String, _ args: Any...) async -> Any? {
+        guard let who, !who.isEmpty else { return nil }
+        return await ask("dx", ["method": method, "args": args, "viewer": who])
+    }
+
+    /**
+     * Queues a title id for batched `phone.veraSearchMarks` lookup (used by Home and Search hold menus). iOS builds a hold
+     * menu without waiting, so the marks are asked for as the poster shows, where Android asks as it is held.
+     */
+    func ensureHomeMarks(for id: String, force: Bool = false) {
+        guard !id.isEmpty, currentHomeViewer != nil else { return }
+        let now = HomeFailure.nowMs()
+        if !force, let fetched = homeLane.marksFetchedAt[id], now - fetched < 3_000 { return }
+        homeLane.pendingMarkIds.insert(id)
+        scheduleHomeMarksBatch()
+    }
+
+    /** A fresh batched `phone.veraSearchMarks` lookup for a set of title ids (e.g. returning to Home); [unknown]: only those never answered */
+    func refreshHomeMarks(for ids: [String], unknown: Bool = false) {
+        guard currentHomeViewer != nil else { return }
+        let unique = ids.filter { !$0.isEmpty && !(unknown && homeLane.liveMarks[$0] != nil) }
+        guard !unique.isEmpty else { return }
+        homeLane.pendingMarkIds.formUnion(unique)
+        scheduleHomeMarksBatch()
+    }
+
+    private func scheduleHomeMarksBatch() {
+        guard homeLane.marksBatchTask == nil else { return }
+        homeLane.marksBatchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(30))
+            guard let self, !Task.isCancelled else { return }
+            self.homeLane.marksBatchTask = nil
+            let batch = Array(self.homeLane.pendingMarkIds)
+            self.homeLane.pendingMarkIds = []
+            guard !batch.isEmpty else { return }
+            await self.fetchHomeMarks(ids: batch)
+        }
+    }
+
+    private func fetchHomeMarks(ids: [String]) async {
+        guard let scope = currentHomeViewer else { return }
+        let startedGen = homeLane.marksGen
+        let chunkSize = 80
+        // (still loading, or no answer: the page's profile isn't settled yet)
+        var again: [String] = []
+        for start in stride(from: 0, to: ids.count, by: chunkSize) {
+            guard sameHomeViewer(scope), !Task.isCancelled else { return }
+            let chunk = Array(ids[start..<min(start + chunkSize, ids.count)])
+            guard let raw = await dxForViewer(scope.id, "phone.veraSearchMarks", chunk) as? JSON else {
+                again += chunk
+                continue
+            }
+            guard sameHomeViewer(scope), !Task.isCancelled else { return }
+            let applied = homeLane.applyLiveMarks(raw, requestedIds: chunk, startedGen: startedGen, nowMs: HomeFailure.nowMs())
+            if !applied { again += chunk }
+        }
+        if !again.isEmpty {
+            if homeLane.marksRetryCount < 3 {
+                homeLane.marksRetryCount += 1
+                // (kept with what else is asked for meanwhile, so a second one waiting doesn't lose the first's)
+                homeLane.pendingMarkIds.formUnion(again)
+                homeLane.marksRetryTask?.cancel()
+                homeLane.marksRetryTask = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(1_200))
+                    guard let self, !Task.isCancelled, self.sameHomeViewer(scope) else { return }
+                    self.scheduleHomeMarksBatch()
+                }
+            }
+        } else {
+            homeLane.marksRetryCount = 0
+        }
+    }
+
+    func homeMarkWatched(scope: HomeViewerScope?, title: Title, watched: Bool, undo: Bool = false) async -> HomeWatchedOutcome {
+        guard let scope, sameHomeViewer(scope) else { return .failed }
         let key = HomeTitleFilter.key(title)
         let previous = homeLane.watchedOverrides[key]
+        let previousLive = homeLane.liveMarks[title.id]
         homeLane.watchedOverrides[key] = watched
+        homeLane.noteMarkMutation(id: title.id, watched: watched)
         let item: JSON = ["id": title.id, "type": title.type, "name": title.name, "poster": title.poster ?? ""]
-        let reply = await dx("phone.veraSearchWatched", item, watched, who ?? "", undo) as? JSON
-        guard who == nil || viewer?.id == who else { return .failed }
+        let reply = await dxForViewer(scope.id, "phone.veraSearchWatched", item, watched, scope.id, undo) as? JSON
+        guard sameHomeViewer(scope) else { return .failed }
         if let reply {
-            if reply.bool("direct") { return .done }
+            if reply.bool("direct") {
+                // (marks asked for while it was being done may say the old thing)
+                homeLane.noteMarkMutation(id: title.id, watched: watched)
+                return .done
+            }
             if let direct = reply["direct"] as? Bool, !direct {
                 if let previous { homeLane.watchedOverrides[key] = previous } else { homeLane.watchedOverrides.removeValue(forKey: key) }
+                if let previousLive { homeLane.liveMarks[title.id] = previousLive } else { homeLane.liveMarks.removeValue(forKey: title.id) }
                 return .openTitle
             }
         }
         if let previous { homeLane.watchedOverrides[key] = previous } else { homeLane.watchedOverrides.removeValue(forKey: key) }
+        if let previousLive { homeLane.liveMarks[title.id] = previousLive } else { homeLane.liveMarks.removeValue(forKey: title.id) }
         return .failed
     }
 
-    func homeKeepInList(who: String?, title: Title, add: Bool) async -> Bool {
-        guard who == nil || viewer?.id == who else { return false }
+    func homeKeepInList(scope: HomeViewerScope?, title: Title, add: Bool) async -> Bool {
+        guard let scope, sameHomeViewer(scope) else { return false }
         let key = HomeTitleFilter.key(title)
         let previous = homeLane.libraryOverrides[key]
+        let previousLive = homeLane.liveMarks[title.id]
         homeLane.libraryOverrides[key] = add
+        homeLane.noteMarkMutation(id: title.id, inList: add)
         let item: JSON = [
             "id": title.id,
             "type": title.type,
@@ -1667,20 +1909,24 @@ extension Stremio {
             "poster": title.poster ?? "",
             "background": title.background ?? "",
         ]
-        let reply = await dx("phone.veraSearchList", item, add, who ?? "") as? JSON
-        guard who == nil || viewer?.id == who else { return false }
-        if let reply, reply.bool("ok") { return true }
+        let reply = await dxForViewer(scope.id, "phone.veraSearchList", item, add, scope.id) as? JSON
+        guard sameHomeViewer(scope) else { return false }
+        if let reply, reply.bool("ok") {
+            homeLane.noteMarkMutation(id: title.id, inList: add)
+            return true
+        }
         if let previous { homeLane.libraryOverrides[key] = previous } else { homeLane.libraryOverrides.removeValue(forKey: key) }
+        if let previousLive { homeLane.liveMarks[title.id] = previousLive } else { homeLane.liveMarks.removeValue(forKey: title.id) }
         return false
     }
 
-    func homeHideTitle(who: String?, title: Title, hidden: Bool) async -> Bool {
-        guard who == nil || viewer?.id == who else { return false }
+    func homeHideTitle(scope: HomeViewerScope?, title: Title, hidden: Bool) async -> Bool {
+        guard let scope, sameHomeViewer(scope) else { return false }
         let key = HomeTitleFilter.key(title)
         let wasGone = homeLane.gone.contains(key)
         if hidden { homeLane.gone.insert(key) } else { homeLane.gone.remove(key) }
-        let reply = await dxForViewer(who, "phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden) as? JSON
-        guard who == nil || viewer?.id == who else { return false }
+        let reply = await dxForViewer(scope.id, "phone.veraHide", title.type, title.id, title.name, title.poster ?? "", hidden) as? JSON
+        guard sameHomeViewer(scope) else { return false }
         guard let reply, let settled = reply["hidden"] as? Bool, settled == hidden else {
             if wasGone { homeLane.gone.insert(key) } else { homeLane.gone.remove(key) }
             return false
@@ -1692,18 +1938,26 @@ extension Stremio {
         return true
     }
 
-    func homeLikeVibe(who: String?, title: Title) {
-        guard !kidsNow, title.id.hasPrefix("tt"), who == nil || viewer?.id == who else { return }
+    func homeLikeVibe(scope: HomeViewerScope?, title: Title) {
+        guard let scope, sameHomeViewer(scope), !kidsNow, title.id.hasPrefix("tt") else { return }
         veraNoteSignal(kind: "like", type: title.type, id: title.id, name: title.name)
     }
 
-    func homeRemoveContinue(who: String?, id: String) async -> Bool {
-        guard who == nil || viewer?.id == who else { return false }
-        homeLane.dismissedContinue.insert(id)
-        let reply = await dx("phone.veraContinueDismiss", id, who ?? "") as? JSON
-        guard who == nil || viewer?.id == who else { return false }
-        if let reply, reply.bool("ok") { return true }
-        homeLane.dismissedContinue.remove(id)
+    func homeRemoveContinue(scope: HomeViewerScope?, id: String) async -> Bool {
+        guard let scope, sameHomeViewer(scope) else { return false }
+        let removed = continueWatching.enumerated().filter { $0.element.title.id == id }
+        homeLane.dismissStarted(id)
+        continueWatching.removeAll { $0.title.id == id }
+        defer { homeLane.dismissEnded(id) }
+        let reply = await dxForViewer(scope.id, "phone.veraContinueDismiss", id, scope.id) as? JSON
+        guard sameHomeViewer(scope) else { return false }
+        if let reply, reply.bool("ok") {
+            continueWatching.removeAll { $0.title.id == id }
+            return true
+        }
+        for (index, item) in removed where !continueWatching.contains(where: { $0.title.id == item.title.id }) {
+            continueWatching.insert(item, at: min(index, continueWatching.count))
+        }
         return false
     }
 
@@ -1720,22 +1974,22 @@ extension Stremio {
         await dxForViewer(who ?? viewer?.id, "phone.veraMoodsState") as? JSON
     }
 
-    private func reloadHomeLayoutAfterSaveFailure(who: String, gen: Int) async {
-        guard homeLane.layoutSaveGen == gen, (who.isEmpty || viewer?.id == who) else { return }
-        if let l = await dxForViewer(who, "phone.layout") as? JSON {
-            guard homeLane.layoutSaveGen == gen, (who.isEmpty || viewer?.id == who) else { return }
+    private func reloadHomeLayoutAfterSaveFailure(scope: HomeViewerScope, gen: Int) async {
+        guard homeLane.layoutSaveGen == gen, sameHomeViewer(scope) else { return }
+        if let l = await dxForViewer(scope.id, "phone.layout") as? JSON {
+            guard homeLane.layoutSaveGen == gen, sameHomeViewer(scope) else { return }
             let restored = HomeLayout(l)
             layout = restored
             rows = restored.arrange(allRows)
             homeLane.quietHome.arranged(restored)
             cache.set(Json.encode(l), forKey: "x.layout")
-            if let tag = veraTag(viewer) { cache.set(tag, forKey: "x.cacheViewer") }
+            cache.set(scope.tag, forKey: "x.cacheViewer")
         }
     }
 
     /** Optimistically saves Home layout with debounced `phone.veraSaveLayout` (no full Home refetch storm) */
-    func saveHomeLayoutQuiet(_ next: HomeLayout) {
-        let who = viewer?.id ?? ""
+    func saveHomeLayoutQuiet(_ next: HomeLayout, scope: HomeViewerScope? = nil) {
+        guard let active = scope ?? currentHomeViewer, sameHomeViewer(active) else { return }
         homeLane.layoutSaveGen += 1
         let gen = homeLane.layoutSaveGen
         layout = next
@@ -1743,16 +1997,19 @@ extension Stremio {
         homeLane.quietHome.arranged(next)
         let data: JSON = ["order": next.order, "hidden": Array(next.hidden), "names": next.names]
         cache.set(Json.encode(data), forKey: "x.layout")
-        if let tag = veraTag(viewer) { cache.set(tag, forKey: "x.cacheViewer") }
-        homeLane.pendingLayoutSave = (who, data)
+        cache.set(active.tag, forKey: "x.cacheViewer")
+        homeLane.pendingLayoutSave = (active, data)
         homeLane.layoutSaveTask?.cancel()
         homeLane.layoutSaveTask = Task {
             try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled, homeLane.layoutSaveGen == gen, (who.isEmpty || viewer?.id == who) else { return }
+            guard !Task.isCancelled, homeLane.layoutSaveGen == gen else { return }
             homeLane.pendingLayoutSave = nil
-            let res = await dxForViewer(who, "phone.veraSaveLayout", data) as? JSON
+            guard sameHomeViewer(active) else { return }
+            homeLane.layoutSaveStarted(active)
+            defer { homeLane.layoutSaveEnded(active) }
+            let res = await dxForViewer(active.id, "phone.veraSaveLayout", data) as? JSON
             if res?.bool("ok") != true {
-                await reloadHomeLayoutAfterSaveFailure(who: who, gen: gen)
+                await reloadHomeLayoutAfterSaveFailure(scope: active, gen: gen)
             }
         }
     }
@@ -1763,17 +2020,20 @@ extension Stremio {
         homeLane.pendingLayoutSave = nil
         homeLane.layoutSaveTask?.cancel()
         homeLane.layoutSaveTask = nil
-        guard pending.who.isEmpty || viewer?.id == pending.who else { return }
+        guard sameHomeViewer(pending.scope) else { return }
         homeLane.layoutSaveTask = Task {
-            guard homeLane.layoutSaveGen == gen, (pending.who.isEmpty || viewer?.id == pending.who) else { return }
-            let res = await dxForViewer(pending.who, "phone.veraSaveLayout", pending.data) as? JSON
+            guard homeLane.layoutSaveGen == gen, sameHomeViewer(pending.scope) else { return }
+            homeLane.layoutSaveStarted(pending.scope)
+            defer { homeLane.layoutSaveEnded(pending.scope) }
+            let res = await dxForViewer(pending.scope.id, "phone.veraSaveLayout", pending.data) as? JSON
             if res?.bool("ok") != true {
-                await reloadHomeLayoutAfterSaveFailure(who: pending.who, gen: gen)
+                await reloadHomeLayoutAfterSaveFailure(scope: pending.scope, gen: gen)
             }
         }
     }
 
     func moveHomeRow(key: String, by delta: Int, visibleKeys: [String]) {
+        guard let scope = homeViewerOrSay() else { return }
         guard let from = visibleKeys.firstIndex(of: key) else { return }
         let to = from + delta
         guard visibleKeys.indices.contains(to) else { return }
@@ -1781,20 +2041,20 @@ extension Stremio {
         reordered.insert(reordered.remove(at: from), at: to)
         var next = layout
         next.order = HomeRowOrder.mergeOrder(existingOrder: layout.order, visibleKeys: reordered)
-        saveHomeLayoutQuiet(next)
+        saveHomeLayoutQuiet(next, scope: scope)
     }
 
     func hideHomeRow(key: String, name: String) {
-        let who = viewer?.id
+        guard let scope = homeViewerOrSay() else { return }
         var next = layout
         next.hidden.insert(key)
-        saveHomeLayoutQuiet(next)
+        saveHomeLayoutQuiet(next, scope: scope)
         VeraHaptics.confirm()
         show("\(name) hidden") { [weak self] in
-            guard let self, who == nil || self.viewer?.id == who else { return }
+            guard let self, self.sameHomeViewer(scope) else { return }
             var back = self.layout
             back.hidden.remove(key)
-            self.saveHomeLayoutQuiet(back)
+            self.saveHomeLayoutQuiet(back, scope: scope)
         }
     }
 

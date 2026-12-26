@@ -79,7 +79,7 @@ struct TitleCollectionRow: View {
 
     private func face(_ part: MoreLike.Part) -> some View {
         VStack(alignment: .leading, spacing: VeraSpace.hair) {
-            PosterCard(title: part.title)
+            PosterCard(title: part.title, showLabels: false)
                 .overlay { if part.current { RoundedRectangle(cornerRadius: VeraRadius.poster).strokeBorder(Dx.ivory, lineWidth: 1.5) } }
                 .zoomSource(part.id)
                 .padding(.bottom, VeraSpace.xs)

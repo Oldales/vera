@@ -187,6 +187,8 @@ enum SettingsActions {
                     await stremio.veraSetAccent(key, expectedGeneration: gen, expectedViewerTag: whoTag)
                 }
             }
+        case "look.posterLabels":
+            VeraPosterLabels.shared.show = (decoded as? Bool) == true
         case "viewer.adultContent":
             let on = (decoded as? Bool) == true
             Task {

@@ -6,6 +6,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Home closer to Android's (iPhone and iPad):** See all of a pinned Mood opens Browse's own grid, with its filters, order and
+  every page. Holding a poster knows what is already watched or in My List, and *Add to category* is there too. A Mood pinned
+  or changed in Search shows right on Home, a title removed from Continue Watching comes back once it's watched again, and a
+  row just moved stays where it was put. *Stop rotating* asks for the parental PIN on a locked Kids profile, and *Settings →
+  Look & sound* has *Poster titles & years* (`ios/Dxbi/UI/Home/`, `ios/Dxbi/Engine/Stremio+Home.swift`).
 - **Downloads (iPhone and iPad):** Upgraded Downloads to match Android: pause and resume (with in-memory resume data,
   never persisted to disk), whole-season downloads, waiting/Wi-Fi-only/failed states with retry, quality and auto-delete
   watched settings, iPhone storage breakdown sheet (*By title*, *Delete watched*, *Delete all downloads*), and
