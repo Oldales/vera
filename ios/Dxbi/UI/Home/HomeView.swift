@@ -19,6 +19,7 @@ struct HomeView: View {
     @State private var showCustomiseHome = false
     @State private var ambientColour: Color?
     @State private var billboardEnough = true
+    @State private var screenVisible = true
     @State private var failureNowMs = HomeFailure.nowMs()
 
     private static let topKey = "top"
@@ -272,7 +273,7 @@ struct HomeView: View {
             let showBillboardSlot = !isFailing && (!slides.isEmpty || waitingForKidsAllowed || (!stremio.homeLane.billboardReady && !isTrulyEmpty))
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     headerSection(topInset: g.safeAreaInsets.top)
                         .trackHomeRow(Self.topKey, lane: stremio.homeLane)
 
@@ -286,7 +287,7 @@ struct HomeView: View {
                                         height: cardHeight,
                                         showingFraction: billboardEnough ? 1 : 0,
                                         wide: wide,
-                                        covered: party,
+                                        covered: party || !screenVisible || opened != nil || seeAllMood != nil || showDownloads || showCustomiseHome,
                                         isScrolling: { stremio.homeLane.scrollActive },
                                         seconds: stremio.homeLane.billboardSeconds,
                                         isAllowed: isTitleEligible
@@ -359,12 +360,14 @@ struct HomeView: View {
                     if !isFailing {
                         let rowsSnapshot = displayedRows
                         let visibleLayoutKeys = rowsSnapshot.map(\.layoutKey)
-                        ForEach(Array(rowsSnapshot.enumerated()), id: \.element.id) { index, entry in
-                            homeRow(entry, index: index, total: rowsSnapshot.count, visibleKeys: visibleLayoutKeys)
-                                .padding(.bottom, VeraSpace.rowBottom)
-                                .trackHomeRow(entry.itemKey, lane: stremio.homeLane)
-                        }
                         if !rowsSnapshot.isEmpty {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(rowsSnapshot.enumerated()), id: \.element.id) { index, entry in
+                                    homeRow(entry, index: index, total: rowsSnapshot.count, visibleKeys: visibleLayoutKeys)
+                                        .padding(.bottom, VeraSpace.rowBottom)
+                                        .trackHomeRow(entry.itemKey, lane: stremio.homeLane)
+                                }
+                            }
                             HomeEditEnd()
                                 .trackHomeRow(QuietHome.editKey, lane: stremio.homeLane)
                         }
@@ -439,9 +442,13 @@ struct HomeView: View {
             }
         }
         .onAppear {
+            screenVisible = true
             stremio.hydrateHomeCacheIfNeeded()
             stremio.refreshAllowedIfNeeded(titles: allCandidateTitles)
             reconcileQuietHome()
+        }
+        .onDisappear {
+            screenVisible = false
         }
         .onChange(of: stremio.veraCacheViewer) { oldId, newId in if oldId != nil && oldId != newId { kind = nil; opened = nil; party = false } }
         .onChange(of: stremio.veraCacheViewer) { oldId, newId in

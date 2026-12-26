@@ -198,6 +198,35 @@ extension ScreenTests {
         }
     }
 
+    /** Scroll Home to the end and back three times on locked Kids and long fixtures, verifying responsiveness after each pass */
+    func testHomeScrollToEndAndBackStaysResponsive() throws {
+        let cases: [(fixture: String, welcome: String)] = [
+            ("home-edit-locked", "Welcome, Robin"),
+            ("home-moods", "Welcome, Sam"),
+            ("long", "Welcome, Sam"),
+        ]
+        for item in cases {
+            try open(item.fixture, text: .normal)
+            waitFor(item.welcome)
+            let editFooter = app.buttons["Edit Home"].firstMatch
+            let seriesChip = app.buttons["Series"].firstMatch
+            for round in 1...3 {
+                for _ in 0..<8 where !(editFooter.exists && editFooter.isHittable) { app.swipeUp() }
+                XCTAssertTrue(editFooter.waitForExistence(timeout: 5), "\(item.fixture) round \(round): Edit Home missing at end")
+                XCTAssertTrue(editFooter.isHittable, "\(item.fixture) round \(round): Edit Home not hittable at end")
+
+                for _ in 0..<8 where !(seriesChip.exists && seriesChip.isHittable) { app.swipeDown() }
+                XCTAssertTrue(seriesChip.waitForExistence(timeout: 5), "\(item.fixture) round \(round): Series chip missing at top")
+                XCTAssertTrue(seriesChip.isHittable, "\(item.fixture) round \(round): Series chip not hittable at top")
+            }
+            seriesChip.tap()
+            let clearChip = app.buttons["All"].firstMatch
+            XCTAssertTrue(clearChip.waitForExistence(timeout: 5), "\(item.fixture): app unresponsive after scrolling")
+            clearChip.tap()
+            waitFor(item.welcome)
+        }
+    }
+
     /** Long titles, missing pictures, and no API key / For you off in Customise Home (PLAN.md section 7) */
     func testHomeLongNoPictureAndNoApiKey() throws {
         for size in sizes {
