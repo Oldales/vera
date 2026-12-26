@@ -20,7 +20,7 @@ on:
       - "!vera/test/**/*.test.mjs"
       - "!vera/notes/**"
       - dxbi.plugin.js
-      - ios/Tests/Fixtures/**
+      - ios/Tests/Fixtures/home.json
       - tools/android-screens.py
       - tools/android-lab-data.mjs
       - .github/workflows/android-screens.yml
