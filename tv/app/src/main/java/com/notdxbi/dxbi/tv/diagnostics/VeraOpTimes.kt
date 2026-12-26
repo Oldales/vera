@@ -111,6 +111,7 @@ object VeraOpTimes {
         "haglund.dev" to "ARM", "github.com" to "GitHub", "githubusercontent.com" to "GitHub", "youtube.com" to "YouTube",
         "ytimg.com" to "YouTube", "vera-catalog.vera-sync.workers.dev" to "Vera Catalog",
         "vera-catalog-beta.vera-sync.workers.dev" to "Vera Catalog Beta",
+        "vera-catalog-static.vera-sync.workers.dev" to "Vera Catalog Static",
         "vera-sync-public.workers.dev" to "Vera Sync",
     )
 

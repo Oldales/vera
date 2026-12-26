@@ -7,9 +7,10 @@ Workers also use Workers AI and Vectorize. Their only D1 write is the daily coun
 
 - `vera/proofs/CatalogNeighborSpec.lean` — Lean 4 proofs for Layer 2 neighbors: IDF Sørensen–Dice `featureSim`, bounded `neighborScore`, the `relationSim` floor (an explicit prequel/sequel/collection link always reaches `MIN_NEIGHBOR_SIM`), the `sim DESC, score DESC, pk ASC` order, fail-closed kids/`maxAge` filtering and monotone awards carry-forward.
 - `vera/proofs/CatalogScoringSpec.lean` — Lean 4 formal proofs for 31-bit bitmasks, Bayesian calibration & shrinkage, composite multi-DB rating permutation invariance, Hidden Gem anti-popularity score, fail-closed Kids Safety + numeric `maxAge`, and AniList season rollup.
+- `vera/proofs/CatalogStaticSpec.lean` — Lean 4 formal proofs for daily static catalog assets (`vera-catalog-static`): audience isolation (restricted/18+ never read static neighbors/franchises/browse), terminal `200 {}` misses, fail-open fallback, semantic completeness, and independent static/Worker cooldowns.
 - `tools/catalog-shared/` — Pure JS taxonomy bitmasks, 1024-way shard hashing (`000`..`3ff`; `neighbors/` uses 4096 shards, `000`..`fff`, via `NEIGHBOR_SHARD_BITS`), and 1:1 Lean scoring math shared by builder and Worker.
-- `tools/catalog-builder/` — Zero-dep Node 22 pipeline (`build.mjs`, `delta.mjs`, `deploy-r2.mjs`, `sources/{imdb,anime,tvmaze,tmdb}.mjs`).
-- `tools/catalog-worker/` — Cloudflare Worker, schema, bindings and test doubles. Served directly by JS `vera/reco/catalog.js` (Desktop/TV/iOS/beta) and native Android phone `VeraCatalogClient.kt` (`/v1/neighbors` in `VeraTmdbClient.moreLike`, `/v1/title/:id` prefill in `VeraAboutClient` and `VeraReviewsClient`).
+- `tools/catalog-builder/` — Zero-dep Node 22 pipeline (`build.mjs`, `delta.mjs`, `deploy-r2.mjs`, `static-assets.mjs`, `sources/{imdb,anime,tvmaze,tmdb}.mjs`).
+- `tools/catalog-worker/` — Cloudflare Worker (`wrangler.toml`), static-only asset Worker (`wrangler.static.toml`), schema, bindings and test doubles. Served directly by JS `vera/reco/catalog.js` (Desktop/TV/iOS/beta) and shared Kotlin `VeraCatalogClient.kt` (`/v1/neighbors`, `/v1/title/:id`, `/v1/franchise/:id`, with static-first routing to `vera-catalog-static`).
 - `.github/workflows/catalog-sync.yml` — Weekly full rebuild + daily trending/new-releases patch-in-place sync.
 
 ## Local verification (no Cloudflare account required)
@@ -17,10 +18,28 @@ Workers also use Workers AI and Vectorize. Their only D1 write is the daily coun
 ```bash
 ~/.elan/bin/lean vera/proofs/CatalogScoringSpec.lean
 ~/.elan/bin/lean vera/proofs/CatalogNeighborSpec.lean
+~/.elan/bin/lean vera/proofs/CatalogStaticSpec.lean
 node --test "tools/catalog-builder/test/*.test.mjs"
 node --test "tools/catalog-worker/test/*.test.mjs"
 node --test "tools/catalog-eval/test/*.test.mjs"
 ```
+
+## Daily static catalog files (`vera-catalog-static`)
+
+To keep default-audience catalog reads off the dynamic Worker (0 Worker invocations, 0 D1 reads, 0 R2 reads, globally edge-cached via Cloudflare Workers Static Assets), `tools/catalog-builder/static-assets.mjs` builds ~11,300 static JSON files from `catalog.sqlite` + R2 shards and deploys them to the separate static-only Worker `vera-catalog-static` (`tools/catalog-worker/wrangler.static.toml`, `https://vera-catalog-static.vera-sync.workers.dev`):
+
+- `s/v1/t/<000..fff>.json` (4,096 shards, 12-bit `shardOf`) — full `/v1/title/:id` payloads keyed by both `catalogId` and `imdbId`.
+- `s/v1/ep/<000..3ff>.json` (1,024 shards, 10-bit) — TV `episodeCurve` blobs for `episodes=1`.
+- `s/v1/nb/<000..fff>.json` (4,096 shards, 12-bit) — pre-hydrated default-audience (`is_adult = 0`) Layer 2 neighbors plus active Layer 3 semantic neighbors.
+- `s/v1/fr/<000..3ff>.json` & `s/v1/frt/<000..3ff>.json` (1,024 shards each, 10-bit) — pre-hydrated default-audience franchises and title/`tmdb_col:` lookup maps.
+- `s/v1/browse/<media>-<sort>-p<1..3>.json` (48 files) — default unfiltered Browse presets (`all`/`movie`/`tv`/`anime` × `score`/`popular`/`newest`/`gem`, `limit=24`, default TV noise exclusion).
+- `s/v1/meta.json` and `_headers` (`Access-Control-Allow-Origin: *`, `Cache-Control: public, max-age=3600, s-maxage=86400`, `X-Content-Type-Options: nosniff`).
+
+**Safety and fallback rules (`CatalogStaticSpec.lean`):**
+- Restricted (`kidsSafe`, `maxAge`) and 18+ (`includeAdult=1`) requests for neighbors, franchises, and Browse never read static files — they always hit live D1 on `vera-catalog`.
+- Every shard exists (empty buckets write `{}`), so HTTP `200 {}` with an absent key is a terminal miss with 0 Worker fallback calls; any non-200, network error, corrupt JSON, or active static cooldown fails open to `vera-catalog`.
+- Static and Worker cooldowns are independent so a blip on either host never blocks the other.
+- `catalog-sync.yml` rebuilds and deploys `vera-catalog-static` daily after D1 updates (using `cache/r2-blobs.tar.gz` + `cache/semantic-neighbors.tar.gz`); `catalog-vectors.yml` refreshes it whenever semantic neighbors rebuild. Keeping static assets in `wrangler.static.toml` ensures code deploys to `vera-catalog` / `vera-catalog-beta` never overwrite static shards.
 
 ## D1 writes and Layer 2 enrichment
 
