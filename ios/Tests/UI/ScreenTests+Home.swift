@@ -97,4 +97,94 @@ extension ScreenTests {
         XCTAssertTrue(retry.isHittable)
         retry.tap()
     }
+
+    func testHomeMenusEditHomeAndMoodRows() throws {
+        for size in sizes {
+            try open("home-moods", text: size)
+            waitFor("Welcome, Sam")
+            waitFor("Continue Watching")
+
+            // Scroll to pinned mood row and open its See all view
+            let moodHeader = element("Cozy Mystery")
+            for _ in 0..<4 where !(moodHeader.exists && moodHeader.isHittable) { app.swipeUp() }
+            waitFor("Cozy Mystery")
+            shot("home-moods")
+
+            moodHeader.tap()
+            waitFor("Gentle puzzles for rainy evenings.")
+            waitFor("Harbour Lights")
+            shot("home-see-all-mood")
+            if size == .normal {
+                let filmsChip = app.buttons["Films"].firstMatch
+                if filmsChip.waitForExistence(timeout: 3) {
+                    filmsChip.tap()
+                    waitFor("Harbour Lights")
+                }
+            }
+            app.navigationBars.buttons.firstMatch.tap()
+            waitFor("Cozy Mystery")
+
+            if size == .normal {
+                // Row ⋮ menu: Move up/down, Hide row with Undo, and Edit Home
+                let rowOptions = app.buttons["Options for Cozy Mystery"].firstMatch
+                XCTAssertTrue(rowOptions.waitForExistence(timeout: 5))
+                rowOptions.tap()
+                waitFor("Hide row")
+                waitFor("Edit Home")
+                shot("home-row-menu")
+
+                app.buttons["Hide row"].firstMatch.tap()
+                waitFor("Cozy Mystery hidden")
+                let undo = app.buttons["Undo"].firstMatch
+                XCTAssertTrue(undo.waitForExistence(timeout: 5))
+                undo.tap()
+                waitFor("Cozy Mystery")
+
+                // Open Customise Home (Edit Home) from row menu
+                let rowOptionsAgain = app.buttons["Options for Cozy Mystery"].firstMatch
+                XCTAssertTrue(rowOptionsAgain.waitForExistence(timeout: 5))
+                rowOptionsAgain.tap()
+                waitFor("Edit Home")
+                app.buttons["Edit Home"].firstMatch.tap()
+                waitFor("Customise Home")
+                waitFor("Films for you")
+                waitFor("Cozy Mystery")
+                shot("edit-home")
+
+                let hidePopular = app.buttons["Hide Popular"].firstMatch
+                if hidePopular.waitForExistence(timeout: 3) && hidePopular.isHittable {
+                    hidePopular.tap()
+                    waitFor("Show Popular")
+                    app.buttons["Reset"].firstMatch.tap()
+                    waitFor("Hide Popular")
+                }
+                app.navigationBars.buttons.firstMatch.tap()
+                waitFor("Cozy Mystery")
+            }
+        }
+
+        // Continue Watching ⋮ menu (Details, Mark as watched + Undo, Remove from row)
+        try open("home-moods", text: .normal)
+        waitFor("Continue Watching")
+        let moreContinue = app.buttons["More for North Station"].firstMatch
+        for _ in 0..<2 where !(moreContinue.exists && moreContinue.isHittable) { app.swipeUp() }
+        XCTAssertTrue(moreContinue.waitForExistence(timeout: 5))
+        moreContinue.tap()
+        waitFor("Mark as watched")
+        waitFor("Remove from row")
+        shot("home-continue-menu")
+        app.buttons["Mark as watched"].firstMatch.tap()
+        waitFor("North Station marked as watched")
+        XCTAssertTrue(app.buttons["Undo"].firstMatch.waitForExistence(timeout: 5))
+
+        // Locked Kids profile Customise Home hits the parental PIN gate
+        try open("home-edit-locked", text: .normal)
+        waitFor("Welcome, Robin")
+        let editFooter = app.buttons["Edit Home"].firstMatch
+        for _ in 0..<5 where !(editFooter.exists && editFooter.isHittable) { app.swipeUp() }
+        XCTAssertTrue(editFooter.waitForExistence(timeout: 5))
+        editFooter.tap()
+        waitFor("Settings need the parental PIN.")
+        shot("edit-home-locked")
+    }
 }

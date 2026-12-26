@@ -559,4 +559,92 @@ final class HomeTests: XCTestCase {
         XCTAssertEqual(settled.airing.map(\.id), ["tt99999911"])
         XCTAssertFalse(quiet.waiting)
     }
+
+    // MARK: - Part 2: Mood rows, row meta, quiet mood shelves, overrides & layout order
+
+    func testHomeMoodRowOrderAndMergeSoFar() {
+        let m1 = HomeMoodRow(id: "cozy", name: "Cozy Mystery", line: "Gentle puzzles.", items: [title("tt99999901", type: "movie"), title("tt99999913", type: "series")])
+        let m2 = HomeMoodRow(id: "late", name: "Late Night", items: [title("tt99999902", type: "movie")])
+        let cat = row(0, "popular", name: "Popular", type: "movie", items: [title("tt99999903", type: "movie")])
+
+        // Default order puts pinned mood rows before catalogs, and type filter filters mood items too
+        let all = HomeRowOrder.build(who: "u1", forYou: nil, fresh: nil, moods: ("u1", [m1, m2]), catalogs: [cat], layout: HomeLayout())
+        XCTAssertEqual(all.map(\.layoutKey), ["vera:mood:cozy", "vera:mood:late", "popular"])
+
+        let seriesOnly = HomeRowOrder.build(who: "u1", forYou: nil, fresh: nil, moods: ("u1", [m1, m2]), catalogs: [cat], layout: HomeLayout(), fits: { $0 == "series" })
+        XCTAssertEqual(seriesOnly.map(\.layoutKey), ["vera:mood:cozy"])
+        XCTAssertEqual(seriesOnly.first?.titles.map(\.id), ["tt99999913"])
+
+        // Hidden mood row stays out
+        let hiddenLayout = HomeLayout(["order": ["popular", "vera:mood:late"], "hidden": ["vera:mood:cozy"]])
+        let arranged = HomeRowOrder.build(who: "u1", forYou: nil, fresh: nil, moods: ("u1", [m1, m2]), catalogs: [cat], layout: hiddenLayout)
+        XCTAssertEqual(arranged.map(\.layoutKey), ["popular", "vera:mood:late"])
+
+        // mergeMoodRowsSoFar keeps already-shown mood rows in place while partial refresh updates/appends
+        let m2Updated = HomeMoodRow(id: "late", name: "Late Night Updated", items: [title("tt99999904", type: "movie")])
+        let m3 = HomeMoodRow(id: "third", name: "Third", items: [title("tt99999905", type: "movie")])
+        let merged = HomeRowOrder.mergeMoodRowsSoFar(shown: [m1, m2], built: [m2Updated, m3])
+        XCTAssertEqual(merged.map(\.id), ["cozy", "late", "third"])
+        XCTAssertEqual(merged[1].name, "Late Night Updated")
+    }
+
+    func testHomeRowMetaFormatting() {
+        XCTAssertEqual(HomeRowOrder.rowMeta(type: "movie", from: "Fixture"), "Films · Fixture")
+        XCTAssertEqual(HomeRowOrder.rowMeta(type: "series", from: "Vera"), "Series · Vera")
+        XCTAssertEqual(HomeRowOrder.rowMeta(type: "all", from: "Vera mood"), "Vera mood")
+        XCTAssertEqual(HomeRowOrder.rowMeta(type: nil, from: "Vera"), "Vera")
+        XCTAssertNil(HomeRowOrder.rowMeta(type: "", from: "  "))
+    }
+
+    func testQuietHomeHoldsAndPrunesMoodShelf() {
+        let a = title("tt99999901"), b = title("tt99999902")
+        let mood = HomeMoodRow(id: "cozy", name: "Cozy", items: [a, b])
+        let entry = HomeRowEntry.moodShelf(mood, [a, b])
+        let quiet = QuietHome()
+        let first = quiet.resolve(wanted: [entry], airing: [], visit: "v1", pulled: false, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: [entry.itemKey])
+        XCTAssertEqual(first.rows.first?.titles.map(\.id), ["tt99999901", "tt99999902"])
+
+        // Hiding b must prune it immediately even while the mood shelf is visible on screen
+        let pruned = quiet.resolve(
+            wanted: [.moodShelf(mood, [a])],
+            airing: [],
+            visit: "v1",
+            pulled: false,
+            kids: false,
+            rules: nil,
+            layout: HomeLayout(),
+            visibleKeys: [entry.itemKey],
+            isAllowed: { $0.id != "tt99999902" }
+        )
+        XCTAssertEqual(pruned.rows.first?.titles.map(\.id), ["tt99999901"])
+    }
+
+    @MainActor
+    func testHomeLaneEffectiveTitleAndForgetClearsPart2State() {
+        let lane = HomeLane()
+        let t = title("tt99999901", watched: false, inLibrary: false)
+        let key = HomeTitleFilter.key(t)
+        lane.watchedOverrides[key] = true
+        lane.libraryOverrides[key] = true
+        lane.dismissedContinue.insert("tt99999901")
+        lane.moodRows = ("u1", [HomeMoodRow(id: "cozy", name: "Cozy", items: [t])])
+
+        let eff = lane.effectiveTitle(t)
+        XCTAssertTrue(eff.watched)
+        XCTAssertTrue(eff.inLibrary)
+
+        lane.forget()
+        XCTAssertTrue(lane.watchedOverrides.isEmpty)
+        XCTAssertTrue(lane.libraryOverrides.isEmpty)
+        XCTAssertTrue(lane.dismissedContinue.isEmpty)
+        XCTAssertNil(lane.moodRows)
+        XCTAssertFalse(lane.effectiveTitle(t).watched)
+    }
+
+    func testHomeRowMergeOrderPreservesOffFilterKeys() {
+        let existing = ["vera:forYou:movie", "vera:forYou:series", "vera:mood:cozy", "popular-movie", "popular-series"]
+        // Reordering while filtered to Films (only movie rows visible) keeps Series rows in place
+        let merged = HomeRowOrder.mergeOrder(existingOrder: existing, visibleKeys: ["popular-movie", "vera:forYou:movie"])
+        XCTAssertEqual(merged, ["popular-movie", "vera:forYou:series", "vera:mood:cozy", "vera:forYou:movie", "popular-series"])
+    }
 }
