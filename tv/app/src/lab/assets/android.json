@@ -28,6 +28,7 @@
   "web": {
     "https://query.wikidata.org/": 404,
     "https://vera-catalog.vera-sync.workers.dev/v1/title/": 404,
+    "https://vera-catalog-static.vera-sync.workers.dev/s/v1/": 404,
     "https://api.tvmaze.com/lookup/shows": 404,
     "https://arm.haglund.dev/": 404,
     "https://api.tvmaze.com/lookup/shows?imdb=tt99999911": {"id": 11},
