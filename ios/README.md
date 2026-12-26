@@ -117,7 +117,11 @@ Typed search (`UI/Search/SearchTypedView.swift`, `SearchTypedSheet.swift`, `Engi
 `VeraShared.shared.search`, `searchPage`, and `closeTo` for Top Result, people/genre shortcuts, typo help, live Filter &
 Sort (rating, decades slider, hide watched, tri-state genres, sort order), per-viewer recents with Undo, and offline
 recovery via `ReachFailure` (hiding Downloads on Kids profiles), falling back to legacy addon-row search when
-`VeraShared.shared.isHere` is `false`.
+`VeraShared.shared.isHere` is `false`. The addons' AI lists are asked only while `SearchAiLists.shared.on`, read at each search.
+
+What's marked watched or not reaches Search through the engine (`VeraShared.watched`, `Browsing.watched` in
+`tv/engine-ios/…/front/Browse.kt`): the grid's watched titles are left out there and not by the page, so one that isn't watched
+any more is put back where it was. A mood's are left out by the page, which picks them by what the viewer has seen.
 
 A mood, a spotlight, a genre, a studio and a Home row's See all all open Browse's grid, `UI/Search/SearchGridPage.swift`. Its
 `SearchGridModel` owns the `BrowseSession` and shows a choice before the engine has answered it; what a choice is, its chip and

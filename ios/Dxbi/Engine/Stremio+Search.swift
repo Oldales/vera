@@ -897,6 +897,26 @@ private final class SearchPathWatcher: @unchecked Sendable {
     }
 }
 
+/**
+ * Settings → AI & API keys → "Addons' AI lists in Search": off unless switched on, and kept on this device only, for everyone
+ * who watches here (Android's VeraLook.searchAi).
+ */
+@MainActor
+@Observable
+final class SearchAiLists {
+    static let shared = SearchAiLists()
+
+    @ObservationIgnored private let defaults: UserDefaults
+    var on: Bool { didSet { defaults.set(on, forKey: Self.key) } }
+
+    private static let key = "look.searchAi"
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        on = defaults.bool(forKey: Self.key)
+    }
+}
+
 /** Search's own state (LaneState, Stremio.swift) */
 @MainActor
 @Observable
@@ -987,10 +1007,12 @@ final class SearchLane: LaneState {
     @ObservationIgnored private var pathWatcher: SearchPathWatcher?
     @ObservationIgnored private weak var retryHost: Stremio?
     @ObservationIgnored private var sawReconnectWhileLoading = false
+    @ObservationIgnored private let aiLists: SearchAiLists
 
-    init(shared: VeraShared = .shared, defaults: UserDefaults = .standard) {
+    init(shared: VeraShared = .shared, defaults: UserDefaults = .standard, aiLists: SearchAiLists? = nil) {
         self.shared = shared
         self.defaults = defaults
+        self.aiLists = aiLists ?? .shared
     }
 
     func forget() {
@@ -1642,7 +1664,7 @@ final class SearchLane: LaneState {
         sawReconnectWhileLoading = false
     }
 
-    func runTypedSearch(_ rawQuery: String, stremio: Stremio?, again: Bool = false, aiLists: Bool = false) {
+    func runTypedSearch(_ rawQuery: String, stremio: Stremio?, again: Bool = false) {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else {
             clearQuery()
@@ -1664,6 +1686,8 @@ final class SearchLane: LaneState {
         pageGeneration += 1
         let gen = searchGeneration
         let whoTag = viewerTag
+        // (as it's set now: every search asks for itself, Try again too)
+        let withAi = aiLists.on
         recovering = again
         sawReconnectWhileLoading = false
 
@@ -1695,7 +1719,7 @@ final class SearchLane: LaneState {
         searchTask = Task { [weak self] in
             guard let self else { return }
             var receivedAny = false
-            for await next in self.shared.search(trimmed, again: again, aiLists: aiLists) {
+            for await next in self.shared.search(trimmed, again: again, aiLists: withAi) {
                 guard !Task.isCancelled, gen == self.searchGeneration, self.viewerTag == whoTag else { return }
                 receivedAny = true
                 self.usingShared = true
@@ -1749,7 +1773,10 @@ final class SearchLane: LaneState {
         }
     }
 
-    /** Re-runs `searchPage` on return from a title page so hidden/watched/kids rules hold on every read */
+    /**
+     * Re-runs `searchPage` so hidden/watched/kids rules hold on every read: back from a title page, and when a title was
+     * marked watched or not (the engine has been told by then, so one that isn't watched any more is back in the list)
+     */
     func refreshPageIfNeeded() {
         guard usingShared, let current = found, current.state == .results else { return }
         requestPage(for: current, generation: searchGeneration, viewerTag: viewerTag)
@@ -1766,7 +1793,7 @@ final class SearchLane: LaneState {
             guard !Task.isCancelled, gen == self.searchGeneration, pGen == self.pageGeneration, self.viewerTag == whoTag else { return }
 
             var relaxedItems: [FoundTitle] = []
-            if nextPage.count == 0 && !current.titles.isEmpty && !current.waiting {
+            if nextPage.count == 0 && !current.titles.isEmpty && !current.holding {
                 let relaxedChoices: SearchChoices? = if activeChoices.count > 0 {
                     activeChoices.withoutFilters
                 } else if activeChoices.type != "all" {
@@ -1844,7 +1871,7 @@ final class SearchLane: LaneState {
         guard count == 0 else { return false }
         if sharedPending { return true }
         guard let found else { return true }
-        return found.state == .loading || found.waiting || (found.state == .results && page == nil)
+        return found.state == .loading || found.holding || (found.state == .results && page == nil)
     }
 
     /** Whether `discoverStart()` may load the default catalog without overwriting an explicit Discover request */

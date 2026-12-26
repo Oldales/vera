@@ -258,6 +258,46 @@ extension ScreenTests {
         }
     }
 
+    /** Settings → AI & API keys → Addons' AI lists in Search: off at first; on, the next search asks them too and says it's waiting */
+    func testAiListsInSearch() throws {
+        func open(row text: String) {
+            let button = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+            for _ in 0..<12 where !(button.exists && button.isHittable) { app.swipeUp() }
+            XCTAssertTrue(button.waitForExistence(timeout: 10), "\"\(text)\" never showed")
+            button.tap()
+        }
+        for size in sizes {
+            try self.open("search-ai", text: size)
+            waitFor("Continue Watching")
+            tab("Search")
+            typeSearch("orbit")
+            waitFor("2 titles")
+            XCTAssertFalse(element("AI Search is still looking…").exists)
+            clearSearchToHome()
+
+            tab("Profile")
+            waitFor("Stremio account")
+            open(row: "Look, Home, streams")
+            waitFor("Look & sound")
+            open(row: "Your keys, key sync")
+            waitFor("TMDB key")
+            let lists = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Addons' AI lists in Search")).firstMatch
+            for _ in 0..<12 where !(lists.exists && lists.isHittable) { app.swipeUp() }
+            XCTAssertTrue(lists.waitForExistence(timeout: 5), "The switch never showed")
+            XCTAssertEqual(lists.value as? String, "0", "It starts off, as on Android")
+            lists.tap()
+            let on = expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: lists)
+            wait(for: [on], timeout: 5)
+            shot("settings-ai-lists")
+
+            tab("Search")
+            typeSearch("orbit")
+            waitFor("2 titles")
+            scrollTo("AI Search is still looking…")
+            shot("search-typed-ai")
+        }
+    }
+
     /** Kids profile: kids-safe results only, and ReachFailure never offers Downloads */
     func testTypedSearchKids() throws {
         for size in sizes {

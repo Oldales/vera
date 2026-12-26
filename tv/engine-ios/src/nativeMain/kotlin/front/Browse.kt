@@ -118,6 +118,14 @@ internal class Browsing(private val front: Front) {
     private val left = ConcurrentHashMap<String, SearchSessionState>()
     private val genres = ConcurrentHashMap<String, List<JSONObject>>()
     private var typed: TypedKept? = null
+    /** By a grid's key: its titles as the page gave them, for those that were left out because they're watched */
+    private val grids = LinkedHashMap<String, ArrayList<Given>>()
+
+    /** One title of a grid's page. [out]: watched, so not in the grid. [told]: what it was marked since, once that matters */
+    private class Given(val page: Int, val row: JSONObject, val out: Boolean, var told: Boolean? = null) {
+        val id: String = row.optString("id")
+        val key: String = row.optString("type") + ":" + id
+    }
 
     fun typedOf(who: String): TypedKept = locked(lock) { typed?.takeIf { it.viewer == who } ?: TypedKept(who).also { typed = it } }
 
@@ -125,13 +133,19 @@ internal class Browsing(private val front: Front) {
     fun clear() {
         left.clear()
         genres.clear()
-        locked(lock) { typed = null }
+        locked(lock) {
+            typed = null
+            grids.clear()
+        }
     }
 
     /** Drops [who]'s saved Browse position and cached typed search when 18+ or Kids age limits change in place. */
     fun clearLeft(who: String) {
         left.remove(who)
-        locked(lock) { if (typed?.viewer == who) typed = null }
+        locked(lock) {
+            if (typed?.viewer == who) typed = null
+            grids.keys.filter { it.startsWith("$who|") }.forEach { grids.remove(it) }
+        }
     }
 
     /** (a choice made at once can come before the session itself is on: it waits for it) */
@@ -143,6 +157,63 @@ internal class Browsing(private val front: Front) {
     }
 
     fun tell(o: JSONObject) { channel(o.optString("session")).trySend(o) }
+
+    /**
+     * A title was marked watched, or not. One that a grid had left out comes back where it was, without asking the page:
+     * its own list can be a moment behind.
+     */
+    fun watched(type: String, id: String, on: Boolean) {
+        val who = front.viewerId ?: return
+        if (id.isEmpty()) return
+        typedOf(who).told[id] = TypedKept.Told(on)
+        val (back, sessions) = locked(lock) {
+            var back = false
+            for ((key, given) in grids.toList()) {
+                if (!key.startsWith("$who|")) continue
+                for (g in given) {
+                    if (g.id != id || (type.isNotEmpty() && g.row.optString("type") != type)) continue
+                    if (g.told == null && (on || !g.out)) continue
+                    g.told = on
+                    if (!on) back = true
+                }
+            }
+            back to this.on.mapNotNull { told[it] }
+        }
+        SearchGridKept.onTitleWatched(who, type, id, on)
+        // (the grids kept for later don't know what they left out: they're asked for again)
+        if (back) SearchGridKept.dropOthers(who, "")
+        sessions.forEach { it.trySend(json("do" to "watched")) }
+    }
+
+    /** Puts what was marked since into the grid that's on, or takes it out. Not while a page is on its way: that has the rows from before */
+    private fun catchUp(engine: SearchSessionEngine) {
+        val key = engine.state.cacheKey ?: return
+        if (engine.state.loading) return
+        val given = locked(lock) { grids[key]?.toList() } ?: return
+        for (g in given) {
+            val told = g.told ?: continue
+            val rows = engine.state.rows
+            val here = rows.any { it.optString("id") == g.id }
+            if (told && here) engine.editRow(g.id, countHidden = true) { null }
+            if (told || here || front.mayShow(g.row.optString("type"), g.id) != true) continue
+            engine.dispatch(
+                SearchSessionAction.UndoRowEdit(
+                    cacheKey = key, id = g.id, at = placeOf(g, given, rows), before = g.row.copySearch().put("watched", false),
+                    wasRemoved = true, countHidden = true,
+                )
+            )
+        }
+    }
+
+    /** After the nearest title before it that's in the grid, else before the first one after it */
+    private fun placeOf(g: Given, given: List<Given>, rows: List<JSONObject>): Int {
+        val places = HashMap<String, Int>()
+        rows.forEachIndexed { n, row -> places[row.optString("type") + ":" + row.optString("id")] = n }
+        val at = given.indexOf(g)
+        for (n in at - 1 downTo 0) places[given[n].key]?.let { return it + 1 }
+        for (n in at + 1 until given.size) places[given[n].key]?.let { return it }
+        return rows.size
+    }
 
     suspend fun run(id: String, start: JSONObject?, each: (Any) -> Unit) {
         val said = channel(id)
@@ -161,13 +232,15 @@ internal class Browsing(private val front: Front) {
         val popular = start?.remove(SPOT) == "popular"
         val before = if (start == null) left[who] else null
         val kept = before?.filters?.let { SearchGridKept.of(veraSearchCacheKey(who, it), front.kids) }
+        val page = PagePort(who)
         val engine = SearchSessionEngine(
-            PagePort(who),
+            page,
             SearchSessionState.initial(who, front.kids, start, before?.filters, kept).let {
                 if (before == null) it
                 else it.copy(seeAll = before.seeAll, dropped = before.dropped, openedType = before.openedType, fromHome = before.fromHome, rowTabs = kept?.types ?: before.rowTabs)
             }.let { if (popular) it.copy(dropped = false) else it },
         )
+        page.gridKey = { engine.state.cacheKey }
         launch { for (o in said) act(engine, o) }
         val effects = Effects(this)
         var last = ""
@@ -181,6 +254,7 @@ internal class Browsing(private val front: Front) {
                 engine.dispatch(SearchSessionAction.SyncKids(kids, cacheFlipped = true))
             }
             lastLimits = limits
+            catchUp(engine)
             // (read now: what an effect below did is in it already)
             val s = engine.state
             val f = s.filters
@@ -225,6 +299,7 @@ internal class Browsing(private val front: Front) {
             "home" -> engine.dispatch(SearchSessionAction.BackToFirst(hasLikeOf = false))
             "more" -> if (!s.loading && s.more && !s.emptyHopLimitReached && s.error == null) engine.dispatch(SearchSessionAction.LoadMore)
             "retry" -> engine.dispatch(SearchSessionAction.Retry)
+            "watched" -> catchUp(engine)
             else -> Unit
         }
     }
@@ -285,6 +360,9 @@ internal class Browsing(private val front: Front) {
 
     /** The page, which has the catalogs, TMDB and the viewer's own lists behind it */
     private inner class PagePort(private val who: String) : SearchBackendPort {
+        /** The grid that's asked for */
+        var gridKey: () -> String? = { null }
+
         private suspend fun call(method: String, vararg args: Any?): JSONObject {
             repeat(TRIES) { n ->
                 if (n > 0) delay(1200)
@@ -296,7 +374,31 @@ internal class Browsing(private val front: Front) {
 
         override suspend fun callConfig(type: String) = call("veraSearchConfig", type).also { genres["$who|$type"] = it.optJSONArray("genres").objects() }
         override suspend fun callPrefs(filters: JSONObject): JSONObject? = call("veraSearchPrefs", filters)
-        override suspend fun callBrowse(effective: JSONObject, page: Int, requestId: String) = call("veraSearchBrowse", effective, page, requestId)
+
+        /**
+         * With the watched ones too, which are left out here: one marked not watched later has to come back. Not for a mood:
+         * the page picks what's in one by what they've seen, and would fill its pages with the rest.
+         */
+        override suspend fun callBrowse(effective: JSONObject, page: Int, requestId: String): JSONObject {
+            val key = gridKey()
+            if (key == null || effective.has("mood") || !effective.optBoolean("hideWatched", true)) return call("veraSearchBrowse", effective, page, requestId)
+            val answer = call("veraSearchBrowse", effective.copySearch().put("hideWatched", false), page, requestId)
+            val told = typedOf(who).told
+            val now = answer.optJSONArray("items").objects().map { row ->
+                Given(page, row, out = told[row.optString("id")]?.takeIf { it.fresh }?.on ?: row.optBoolean("watched"))
+            }
+            locked(lock) {
+                val given = (if (page == 1) null else grids.remove(key)) ?: ArrayList()
+                // (a page that isn't whole yet is asked for again)
+                given.removeAll { it.page == page }
+                given.addAll(now)
+                grids.remove(key)
+                grids[key] = given
+                while (grids.size > GRIDS) grids.remove(grids.keys.first())
+            }
+            return answer.put("items", JSONArray(now.filterNot { it.out }.map { it.row })).put("hidden", answer.optInt("hidden") + now.count { it.out })
+        }
+
         override suspend fun callCancel(requestId: String) = front.say(who, "phone.veraSearchCancel", requestId)
         override fun cachedGenres(viewerId: String?, type: String): List<JSONObject> = genres["$viewerId|$type"].orEmpty()
         override fun isViewerStillActive(viewerId: String?, kids: Boolean) = front.viewerId == viewerId && front.kids == kids
@@ -306,5 +408,7 @@ internal class Browsing(private val front: Front) {
         const val TRIES = 4
         /** How many sessions that never came on what they were told is kept for */
         const val WAITING = 8
+        /** How many grids' own titles are remembered */
+        const val GRIDS = 8
     }
 }

@@ -78,6 +78,8 @@ struct SearchView: View {
                 if old.id == nil, new.id != nil, !searched.isEmpty { stremio.search(searched) }
             }
         }
+        // (marked on any tab: one that isn't watched any more comes back without a new search)
+        .onChange(of: stremio.homeLane.watchedOverrides) { lane.refreshPageIfNeeded() }
         .onChange(of: stremio.ready) { _, ready in
             guard ready else { return }
             lane.loadHome(stremio: stremio)

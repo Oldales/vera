@@ -130,7 +130,7 @@ enum SettingsCatalog {
             summary: "Your keys, key sync, AI picks and matching",
             groups: [
                 SettingsGroupSpec(name: "Keys", keys: ["tmdbKey", "tvdbKey", "mdblistKey", "veraOpenRouterKey", "go.syncVault"]),
-                SettingsGroupSpec(name: "AI", keys: ["veraAiModel", "veraAiRerank", "veraAiBillboard", "veraAiPosterCheck", "veraAiStreamCheck"]),
+                SettingsGroupSpec(name: "AI", keys: ["veraAiModel", "veraAiRerank", "veraAiBillboard", "veraAiPosterCheck", "veraAiStreamCheck", "look.searchAi"]),
                 SettingsGroupSpec(name: "Similar story & taste", keys: ["veraVectorMoods", "veraVectorMoreLike", "veraVectorForYou"]),
             ]
         ),
@@ -167,6 +167,7 @@ enum SettingsCatalog {
         "veraVectorForYou": "Sends top watched, saved, liked and dropped/disliked IDs to Vera's catalog server",
         "quickPlay": "Play starts the best stream straight away",
         "veraAiStreamCheck": "Checks uncertain stream titles in the background with OpenRouter",
+        "look.searchAi": "Slower: can take 20 seconds or more",
         "veraAdaptiveRate": "Puts lighter files of the same quality first when Wi-Fi, mobile data or VPN is slower",
         "playerClock": "The time, and when the video ends",
         "skipButtons": "Skip Intro and Next Episode buttons",
@@ -565,6 +566,13 @@ enum SettingsCatalog {
                 description: "Change Vera's Home Screen icon on this device.",
                 options: VeraAppIcon.options.map { ($0.id, $0.label) },
                 val: VeraAppIcon.resolveId(VeraLumiLook.shared.appIcon)
+            )
+        case "look.searchAi":
+            return make(
+                type: "toggle",
+                label: "Addons' AI lists in Search",
+                description: "Also ask AI search lists your addons have (such as AIOMetadata's AI Search). They can take 20 seconds or more.",
+                val: SearchAiLists.shared.on
             )
         case "playIn":
             let apps: [(Any, String)] = [(NSNull(), "Vera's player")] + OtherApp.all.map { ($0.id, $0.name + ($0.installed ? "" : " (not installed)")) }

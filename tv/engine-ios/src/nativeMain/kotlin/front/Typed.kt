@@ -14,6 +14,7 @@ import com.notdxbi.dxbi.tv.phone.ui.search.SearchAnswer
 import com.notdxbi.dxbi.tv.phone.ui.search.SearchCloseTo
 import com.notdxbi.dxbi.tv.phone.ui.search.TypedFilters
 import com.notdxbi.dxbi.tv.phone.ui.search.computeTypedPrefixNarrowing
+import com.notdxbi.dxbi.tv.phone.ui.search.copySearch
 import com.notdxbi.dxbi.tv.phone.ui.search.searchAiKeys
 import com.notdxbi.dxbi.tv.phone.ui.search.searchAiPending
 import com.notdxbi.dxbi.tv.phone.ui.search.searchBest
@@ -57,6 +58,21 @@ internal class TypedKept(val viewer: String) {
     @Volatile var marks: Map<String, JSONObject> = emptyMap()
     /** The words as typed, and what was found for them */
     @Volatile var last: Pair<String, List<Title>>? = null
+    /** Marked watched or not here, by title: what was found before that has the old mark */
+    val told = ConcurrentHashMap<String, Told>()
+
+    class Told(val on: Boolean, private val at: TimeSource.Monotonic.ValueTimeMark = TimeSource.Monotonic.markNow()) {
+        /** The account's own list can still have the old mark a moment after it was saved */
+        val fresh: Boolean get() = at.elapsedNow().inWholeMilliseconds < 10_000
+    }
+
+    /** What the account's list says now goes for all that was marked before it was asked, unless that was only just */
+    fun read(by: Map<String, JSONObject>) {
+        marks = by
+        for ((id, told) in this.told.toList()) if (!told.fresh) this.told.remove(id)
+    }
+
+    fun watched(id: String, saved: Boolean): Boolean = told[id]?.on ?: saved
 }
 
 /** Whether who's watching may see a title by the rules of [now]. Null: they're a Kids profile and its age isn't known */
@@ -225,7 +241,7 @@ internal class TypedSearch(
             if (answer.optBoolean("loading")) return@repeat
             val marks = answer.optJSONObject("marks") ?: JSONObject()
             val by = marks.keys().asSequence().toList().mapNotNull { id -> marks.optJSONObject(id)?.let { id to it } }.toMap()
-            said.trySend { kept.marks = by }
+            said.trySend { kept.read(by) }
             return@doing
         }
     }
@@ -265,8 +281,10 @@ internal class TypedSearch(
         val answer = json(
             "words" to query,
             "state" to state,
-            "titles" to ranked.map { foundJson(it, kept.details, kept.marks) },
+            "titles" to ranked.map { foundJson(it, kept) },
             "waiting" to (searching || searchLatePending(now) || searchAiPending(now)),
+            // (only an addon's AI list is still looking, which can take 20 seconds: the rest is all there)
+            "aiWaiting" to (!searching && !searchLatePending(now) && searchAiPending(now)),
             "missed" to if (again && view == SearchAnswer.View.PartialFailed) SearchAnswer.missedLine(now) else null,
             "notice" to if (notices > 0) veraNoticeLine(notices) else null,
             "noAddons" to (rows != null && now.isEmpty() && !searching),
@@ -294,12 +312,12 @@ internal class TypedSearch(
 }
 
 /** A found title, with what [searchPage] needs of it later: `found` is TMDB's details, `match` the name it's ranked by */
-private fun foundJson(t: Title, details: Map<String, JSONObject?>, marks: Map<String, JSONObject>): JSONObject {
+private fun foundJson(t: Title, kept: TypedKept): JSONObject {
     val o = titleJson(t)
-    marks[t.id]?.let { m ->
-        if (m.optBoolean("watched")) o.put("watched", true)
-        if (m.optBoolean("inList")) o.put("inLibrary", true)
-    }
+    val details = kept.details
+    val mark = kept.marks[t.id]
+    if (kept.watched(t.id, mark?.optBoolean("watched") == true)) o.put("watched", true)
+    if (mark?.optBoolean("inList") == true) o.put("inLibrary", true)
     t.veraLabel?.let { o.put("label", it) }
     t.veraOpenVideoId?.let { o.put("openVideoId", it) }
     t.veraMatchName?.let { o.put("match", it) }
@@ -320,7 +338,13 @@ internal fun Front.searchPage(o: JSONObject): JSONObject? {
     val found = o.optJSONObject("found") ?: JSONObject()
     if (found.optString("viewer") != viewerId) return null
     val c = o.optJSONObject("choices") ?: JSONObject()
-    val given = found.optJSONArray("titles").objects()
+    // (what was marked watched or not since it was found counts too)
+    val since = browsing.typedOf(found.optString("viewer"))
+    val given = found.optJSONArray("titles").objects().map { g ->
+        val was = g.optBoolean("watched")
+        val now = since.watched(g.optString("id"), was)
+        if (now == was) g else g.copySearch().put("watched", now)
+    }
     val byKey = LinkedHashMap<String, Pair<Title, JSONObject>>()
     for (g in given) Title.from(g).copy(veraLabel = g.text("label"), veraOpenVideoId = g.text("openVideoId"), veraMatchName = g.text("match")).let { byKey[keyOf(it)] = it to g }
     byKey.values.map { it.first }.filterNot(::shown).forEach { byKey.remove(keyOf(it)) }
