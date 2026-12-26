@@ -49,6 +49,9 @@ final class PartyLane: LaneState {
         watches(now)
     }
 
+    /** Which video [media] is. A page from before it said so has only the title */
+    static func video(_ media: JSON) -> String { media.text("videoId") ?? media.string("title") }
+
     /** One title at a time; nil while another opens. Else its number, for [isOpening] and [gaveUp] */
     func startOpening(_ video: String) -> Int? {
         guard opening == nil else { return nil }
@@ -75,7 +78,7 @@ final class PartyLane: LaneState {
     /** What the party watches now: once that is open here, or something else, the title asked for is done with */
     private func watches(_ now: JSON) {
         guard let video = opening ?? notOpened else { return }
-        if let media = now.object("media"), !media.bool("here"), media.string("videoId") == video { return }
+        if let media = now.object("media"), !media.bool("here"), Self.video(media) == video { return }
         opened()
     }
 
@@ -136,13 +139,19 @@ extension Stremio {
     }
 
     func startParty(name: String) async {
-        await changeParty(.starting, "The party didn't start. Try again.") { await self.attempt("dx", ["method": "phone.party.start", "args": [name]]) }
+        await changeParty(.starting, "The party didn't start. Try again.") { await self.intoParty("phone.party.start", [name]) }
     }
 
     func joinParty(code: String, name: String, again: Bool = false) async {
         await changeParty(again ? .rejoining : .joining, "Couldn't join the party. Try again.") {
-            await self.attempt("dx", ["method": "phone.party.join", "args": [code, name]])
+            await self.intoParty("phone.party.join", [code, name])
         }
+    }
+
+    /** For the viewer who pressed: a page that is still loading asks it later, and doesn't when another one is here by then */
+    private func intoParty(_ method: String, _ args: [Any]) async -> String? {
+        guard let who = viewer?.id else { return "Vera is still starting. Try again in a moment." }
+        return await attempt("dx", ["method": method, "args": args, "viewer": who])
     }
 
     func leaveParty() async {
@@ -160,7 +169,7 @@ extension Stremio {
     }
 
     /** What the page answers when nothing will open; anything else, or no answer: it may still */
-    private static let notOpening: Set<String> = ["noStream", "notAllowed", "failed", "nothing"]
+    private static let notOpening: Set<String> = ["noStream", "notAllowed", "closed", "failed", "nothing"]
 
     /** Opens [video], which the party is watching: the host goes on with it, a guest joins in. The sheet may close meanwhile */
     func rejoinParty(_ video: String) async {

@@ -124,6 +124,23 @@ final class NoticesTests: XCTestCase {
         XCTAssertFalse(lane.isOpening(fourth))
     }
 
+    /** A page that doesn't tell the video's id yet: its title is what there is to go by */
+    func testAnOlderPagesVideoGoesByItsTitle() throws {
+        let lane = PartyLane()
+        func party(_ title: String) -> JSON { ["active": true, "media": ["title": title, "here": false] as JSON] }
+        XCTAssertEqual(PartyLane.video(["videoId": "one", "title": "One"]), "one")
+        let first = try XCTUnwrap(lane.startOpening(PartyLane.video(["title": "One"])))
+        lane.heard(party("One"), asked: lane.turn)
+        XCTAssertTrue(lane.isOpening(first))
+        lane.heard(party("Two"), asked: lane.turn)
+        XCTAssertFalse(lane.isOpening(first))
+        let second = try XCTUnwrap(lane.startOpening("Two"))
+        lane.gaveUp(second)
+        XCTAssertEqual(lane.notOpened, "Two")
+        lane.heard(party("Three"), asked: lane.turn)
+        XCTAssertNil(lane.notOpened)
+    }
+
     /** Another viewer: how the one before's party went is nothing to them */
     func testPartyOfTheViewerBefore() throws {
         let lane = PartyLane()

@@ -1402,6 +1402,8 @@
           const [m, theirs] = base ? syncMerge.viewerFields(base.v, before, e.v, newer) : [before, e.v];
           const merged = syncMerge.viewers(m, theirs, newer);
           aliases = merged.aliases;
+          const party = typeof watchParty !== "undefined" ? watchParty : null;
+          const was = party && party.viewer();
           if (typeof stats !== "undefined" && typeof stats.flush === "function" && stats.viewerId && aliases[stats.viewerId]) stats.flush();
           this.rekey(aliases);
           // Vera (REV 195): a kids or age cap set on another device turns off this device's adult 18+ opt-in for that
@@ -1410,7 +1412,7 @@
             if (x && x.id && (Number(x.kids) > 0 || Number(x.maxAge) > 0) && store.get(`adultContent:${x.id}`, null) != null) store.set(`adultContent:${x.id}`, null);
           }
           const kept = this.keep(key, e, before, merged.value, syncMerge.shared);
-          if (typeof watchParty !== "undefined") watchParty.party.look(); // (the viewer in a party may be gone)
+          if (party) party.synced(aliases[was] || was); // (the viewer in a party may be gone)
           if (!kept) continue;
         } else if (key === "libraryOwners" && e.v && typeof e.v === "object") {
           const merged = syncMerge.owners(before, e.v, newer, aliases, base && base.v);

@@ -2377,8 +2377,15 @@ class Stremio(
     suspend fun party(): JSONObject? = dx("phone.party.state") as? JSONObject
 
     /** Each returns null when it worked, else what went wrong */
-    suspend fun startParty(name: String): String? = attempt("dx", JSONObject().put("method", "phone.party.start").put("args", JSONArray().put(name))) {}
-    suspend fun joinParty(code: String, name: String): String? = attempt("dx", JSONObject().put("method", "phone.party.join").put("args", JSONArray().put(code).put(name))) {}
+    suspend fun startParty(name: String): String? = intoParty("phone.party.start", name)
+    suspend fun joinParty(code: String, name: String): String? = intoParty("phone.party.join", code, name)
+
+    /** For the viewer who pressed: a page that is still loading asks it later, and doesn't when another one is here by then */
+    private suspend fun intoParty(method: String, vararg args: String): String? {
+        val who = viewer.value?.id ?: return "Vera is still starting. Try again in a moment."
+        return attempt("dx", JSONObject().put("method", method).put("args", JSONArray(args.toList())).put("viewer", who)) {}
+    }
+
     fun rejoinParty() = scope.launch { dx("phone.party.rejoin") }
     fun leaveParty() = scope.launch { dx("phone.party.leave") }
     fun sayInParty(text: String) = scope.launch { dx("phone.party.say", text) }

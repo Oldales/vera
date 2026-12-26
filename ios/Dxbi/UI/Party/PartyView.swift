@@ -295,7 +295,7 @@ private struct PartyRoom: View {
             .accessibilityElement(children: .combine)
             if !media.bool("here") {
                 VeraButton(label: opening ? "Opening…" : host ? "Resume" : "Join", kind: .primary, wide: textSize.isAccessibilitySize) {
-                    Task { await stremio.rejoinParty(media.string("videoId")) }
+                    Task { await stremio.rejoinParty(PartyLane.video(media)) }
                 }
                 .disabled(opening)
             }

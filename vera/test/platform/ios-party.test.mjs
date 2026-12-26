@@ -19,7 +19,7 @@ test("the answers that end Join at once are answers the page gives, and the othe
     const plugin = read("dxbi.plugin.js");
     const at = plugin.indexOf("async follow(media,");
     const answers = new Set([...plugin.slice(at, plugin.indexOf("// --- chat ---", at)).matchAll(/return "(\w+)"/g)].map((m) => m[1]));
-    assert.deepEqual([...answers].sort(), ["failed", "here", "noStream", "notAllowed", "nothing", "opened", "opening", "overtaken"]);
+    assert.deepEqual([...answers].sort(), ["closed", "failed", "here", "noStream", "notAllowed", "nothing", "opened", "opening", "overtaken"]);
     const over = read("ios/Dxbi/Engine/Stremio+Party.swift").match(/notOpening: Set<String> = \[([^\]]*)\]/)[1].match(/\w+/g);
-    assert.deepEqual(over.sort(), ["failed", "noStream", "notAllowed", "nothing"]);
+    assert.deepEqual(over.sort(), ["closed", "failed", "noStream", "notAllowed", "nothing"]);
 });

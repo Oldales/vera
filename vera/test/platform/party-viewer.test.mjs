@@ -66,7 +66,39 @@ function relay() {
 const PROFILES = [{ _id: "sam", name: "Sam", isMaster: true, selected: true }, { _id: "kim", name: "Kim" }];
 const VIEWERS = { list: [{ id: "sam", name: "Sam", colour: "#111" }, { id: "kim", name: "Kim", colour: "#222" }], current: "sam" };
 
-function device({ socket = relay(), viewers = VIEWERS, before = {}, keys = crypto } = {}) {
+// The Windows app's page, as far as its party panel goes: what is typed is kept until the panel is drawn again
+function page() {
+  const element = () => {
+    const el = {
+      dataset: {}, style: {}, inputs: {}, className: "", textContent: "",
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      append() {}, remove() {}, prepend() {}, focus() {}, addEventListener() {}, contains: () => false,
+      querySelector: (what) => el.inputs[what] ?? (/^\./.test(what) ? null : element()),
+      querySelectorAll: () => [],
+      get innerHTML() { return el.html || ""; },
+      set innerHTML(html) {
+        el.html = html;
+        el.inputs = {};
+        for (const [, names, rest] of html.matchAll(/<input class="([^"]*)"([^>]*)>/g)) {
+          el.inputs[`.${names.split(" ").at(-1)}`] = { value: / value="([^"]*)"/.exec(rest)?.[1] ?? "", focus() {}, style: {} };
+        }
+      },
+    };
+    return el;
+  };
+  const made = [];
+  return {
+    made,
+    panel: () => made.find((el) => el.className === "dxp-panel"),
+    document: {
+      activeElement: null, head: element(), body: element(), addEventListener() {}, removeEventListener() {},
+      createElement: () => { const el = element(); made.push(el); return el; },
+      querySelector: () => null, querySelectorAll: () => [],
+    },
+  };
+}
+
+function device({ socket = relay(), viewers = VIEWERS, before = {}, keys = crypto, more = {} } = {}) {
   const local = new Map(Object.entries({
     profile: JSON.stringify({ auth: { key: "key-u1", user: { _id: "u1" } } }), "dxbi.syncAccount": "u1", ...before,
   }));
@@ -103,7 +135,8 @@ function device({ socket = relay(), viewers = VIEWERS, before = {}, keys = crypt
     setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return t; },
     clearTimeout, setInterval: () => 0, clearInterval: noop,
     currentRoute: () => ({ name: "board", params: [] }),
-    log: noop, scheduleSync: noop, applyAccent: noop,
+    log: noop, scheduleSync: noop, applyAccent: noop, esc: (text) => String(text),
+    ...more,
   };
   runWithApiKeys(`${code}\nObject.assign(this, { watchParty, store, cloudSync, viewers, veraStremio });`, ctx);
   ctx.store.data.viewers = { t: 1, v: structuredClone(viewers) };
@@ -388,6 +421,164 @@ describe("the other ways a viewer changes", () => {
     assert.equal(d.local.has("dxParty.lastCode"), false);
   });
 
+  test("nobody starts or joins one while a deleted viewer is only held here for their age limit", async () => {
+    const d = device({ viewers: { ...VIEWERS, list: [{ ...VIEWERS.list[0], kids: 7 }, { ...VIEWERS.list[1] }] } });
+    await synced(d, [VIEWERS.list[1]], ["sam"]);
+    assert.equal(d.viewers.held()?.id, "sam");
+    const before = JSON.stringify([...d.local]);
+    await assert.rejects(d.phone.start("Sam"), /who's watching/);
+    await assert.rejects(d.phone.join("ABCDEFGH2345", "Sam"), /who's watching/);
+    assert.equal(d.phone.state().active || d.phone.state().connecting, false);
+    assert.equal(JSON.stringify([...d.local]), before, "no name, key or code is kept");
+    d.viewers.select("kim");
+    await d.phone.start("Kim");
+    assert.equal(d.phone.state().active, true);
+    d.party.leave(true);
+  });
+
+  test("Watch party off on the TV or on Windows: no party, also when it's turned off just before one is ready", async () => {
+    for (const target of ["tv", "desktop"]) {
+      const d = device({ more: { __VERA_TARGET__: target, document: page().document, location: { hash: "#/" } } });
+      const going = d.phone.start("Sam");
+      d.settings.watchParty = false; // (and nothing has looked at the setting yet)
+      await going;
+      assert.equal(d.phone.state().active || d.phone.state().connecting, false, target);
+      assert.equal(d.local.has("dxParty.keys"), false);
+      assert.equal(d.rejoinCode(), null);
+      await assert.rejects(d.phone.join("ABCDEFGH2345", "Sam"), /turned off/);
+      assert.equal(d.phone.state().connecting, false);
+    }
+    // (a phone's own screen never followed that setting: it still doesn't)
+    const phone = device();
+    phone.settings.watchParty = false;
+    await phone.phone.start("Sam");
+    assert.equal(phone.phone.state().active, true);
+    phone.party.leave(true);
+  });
+
+  test("the last party's title doesn't open for the next viewer, however long its age check takes", async () => {
+    for (const slow of [1, 2]) {
+      const checks = [];
+      const opened = [];
+      const d = device({ more: {
+        restrict: { apply() {}, unlocked: false, kidsAge: () => 7, decide: () => new Promise((ok) => checks.push(ok)) },
+        navigate: (path) => opened.push(path), location: { hash: "#/" },
+      } });
+      await d.phone.join("ABCDEFGH2345", "Sam");
+      const media = { type: "movie", metaId: "tt99999901", videoId: "tt99999901", title: "A film" };
+      d.party.state = { rev: 1, by: "ana", at: Date.now(), t: 0, playing: false, media };
+      const going = d.party.follow(media);
+      for (let i = 1; i < slow; i++) {
+        await until(() => checks.length === i, `check ${i}`);
+        checks[i - 1](true);
+      }
+      await until(() => checks.length === slow, `check ${slow}`);
+      d.viewers.select("kim");
+      const said = d.said.length;
+      checks[slow - 1](slow === 1 ? false : true);
+      await going;
+      assert.deepEqual(opened, [], `check ${slow}`);
+      assert.equal(d.said.length, said, "nor is Kim told about it");
+    }
+  });
+
+  test("what still arrives of the session before someone came back doesn't count, nor take them away", async () => {
+    const d = device();
+    await d.phone.join("ABCDEFGH23", "Sam");
+    const hear = (type, sid, joinedAt) => d.party.handle({ type, from: "ana", sid, joinedAt, name: "Ana", status: {} });
+    const there = () => d.party.peers.get("ana")?.sid ?? null;
+    hear("presence", "one", 1000);
+    hear("presence", "two", 2000);
+    hear("presence", "one", 1000);
+    assert.equal(there(), "two");
+    hear("bye", "one", 1000);
+    assert.equal(there(), "two");
+    hear("bye", "two", 2000);
+    assert.equal(there(), null);
+    d.party.leave(true);
+  });
+
+  test("joining the party you're in again says no goodbye: a friend's older Vera would drop who came back", async () => {
+    const d = device();
+    const said = [];
+    const send = d.party.send;
+    d.party.send = function (msg) { said.push(msg.type); return send.call(this, msg); };
+    for (const code of ["ABCDEFGH2345", "ABCDEFGH23"]) {
+      await d.phone.join(code, "Sam");
+      const me = d.party.me;
+      said.length = 0;
+      await d.phone.join(code, "Sam");
+      assert.equal(d.party.me, me);
+      assert.equal(said.includes("bye"), false);
+      await d.phone.join("ABCDEFGH2346", "Sam");
+      assert.equal(said.includes("bye"), true, "another party: the friends hear it");
+    }
+    said.length = 0;
+    d.viewers.select("kim");
+    assert.equal(said.includes("bye"), true);
+  });
+
+  test("another account whose viewer has the same id is someone else in the same room", async () => {
+    const main = { list: [{ id: "main", name: "Sam", colour: "#111" }], current: "main" };
+    const d = device({ viewers: main });
+    await d.phone.join("ABCDEFGH23", "Sam");
+    const sam = d.party.me;
+    d.cloudSync.switchAccount({ signOut: true });
+    assert.equal(d.viewers.current().id, "main");
+    await d.phone.join("ABCDEFGH23", "Ana");
+    assert.notEqual(d.party.me, sam);
+    d.party.leave(true);
+  });
+
+  test("two of someone's copies become one: they come back as the host if either was it", async () => {
+    const d = device({ viewers: { list: [...VIEWERS.list, { id: "sam2", name: "Sam", colour: "#333" }], current: "sam" } });
+    await d.phone.start("Sam");
+    const room = d.phone.state().code;
+    d.viewers.select("sam2");
+    await d.phone.join(room, "Sam");
+    assert.equal(d.party.creator, false);
+    d.party.leave(true);
+    d.cloudSync.rekey({ sam: "sam2" });
+    await d.phone.join(room, "Sam");
+    assert.equal(d.party.creator, true);
+    d.party.leave(true);
+  });
+
+  test("the open lobby on Windows: the name and code typed go with who typed them", async () => {
+    const open = (viewers) => {
+      const shown = page();
+      const d = device({ viewers, before: { "dxParty.name": "Sam" }, more: { __VERA_TARGET__: "desktop", IN_TV: false, document: shown.document, location: { hash: "#/" } } });
+      d.window.addEventListener = d.window.removeEventListener = () => {};
+      d.watchParty.ensure();
+      d.watchParty.openPanel();
+      const lobby = () => shown.panel().inputs;
+      lobby()[".dxp-name"].value = "Sammy";
+      lobby()[".dxp-join-code"].value = "ABCD";
+      return { d, lobby };
+    };
+    const main = { list: [{ id: "main", name: "Sam", colour: "#111" }], current: "main" };
+    const same = open(main);
+    same.d.party.look();
+    assert.equal(same.lobby()[".dxp-name"].value, "Sammy", "drawn again for the same viewer, it stays");
+    assert.equal(same.lobby()[".dxp-join-code"].value, "ABCD");
+    same.d.cloudSync.switchAccount({ signOut: true });
+    assert.equal(same.d.viewers.current().id, "main");
+    assert.equal(same.lobby()[".dxp-name"].value, "");
+    assert.equal(same.lobby()[".dxp-join-code"].value, "");
+
+    for (const kids of [0, 7]) {
+      const { d, lobby } = open({ ...VIEWERS, list: [{ ...VIEWERS.list[0], ...(kids ? { kids } : {}) }, VIEWERS.list[1]] });
+      await synced(d, [VIEWERS.list[1]], ["sam"]);
+      assert.equal(lobby()[".dxp-name"].value, kids ? "" : "Kim", `deleted on another device, kids ${kids}`);
+      assert.equal(lobby()[".dxp-join-code"].value, "");
+    }
+    // (sync that changes nobody here leaves the name they chose for parties)
+    const { d } = open(VIEWERS);
+    d.local.set("dxParty.name", "Sammy");
+    await synced(d, [...VIEWERS.list, { id: "zoe", name: "Zoe", colour: "#333" }], []);
+    assert.equal(d.local.get("dxParty.name"), "Sammy");
+  });
+
   test("a start that fails says so and doesn't stay on its way", async () => {
     let broken = true;
     const subtle = new Proxy(crypto.subtle, {
@@ -415,7 +606,18 @@ test("Join says how it went, and the party's video goes by its id", async () => 
   assert.equal(await d.phone.rejoin(), "failed");
   Object.assign(d.restrict, { kidsAge: () => 7, decide: async () => false });
   assert.equal(await d.phone.rejoin(), "notAllowed");
-  d.party.leave(true);
+  d.restrict.kidsAge = () => 0;
+  // (the player it was to take over is closed meanwhile: nothing will open, though the party is still on that title)
+  Object.assign(d.window.__dxbiTv, {
+    partyVideo: { videoId: "tt99999902" }, partyHolding: () => true,
+    holdPartyRoute: () => Object.assign(() => {}, { current: () => false }),
+  });
+  d.restrict.kidsAge = () => 7;
+  d.restrict.decide = async () => true;
+  assert.equal(await d.phone.rejoin(), "closed");
+  // (and left while that was looked up)
+  d.restrict.decide = async () => { d.party.leave(true); return true; };
+  assert.equal(await d.phone.rejoin(), "overtaken");
 });
 
 test("PartySpec.lean's cases: whatever order viewers, starts and leaves come in", async () => {

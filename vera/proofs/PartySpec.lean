@@ -730,6 +730,81 @@ theorem doc_old_late_join :
     let d := ([Act.begin 7, .choose 2, .ready 1].foldl Device.actOld { current := 1 })
     d.inParty = true ∧ d.current = 2 ∧ d.viewer = 1 := by decide
 
+/-! ## 8. Coming back
+
+A peer is one person's session: its number, and when it began by that person's own clock. What a relay still delivers of
+an earlier session doesn't count (`isOver`), nor does its goodbye. -/
+
+structure Session where
+  sid : Nat
+  since : Nat
+deriving DecidableEq, Repr
+
+inductive Heard
+  | here (s : Session)
+  | bye (s : Session)
+
+def Heard.session : Heard → Session
+  | .here s => s
+  | .bye s => s
+
+def isOver (p : Option Session) (s : Session) : Bool :=
+  match p with
+  | none => false
+  | some q => s.sid != q.sid && decide (s.since < q.since)
+
+def hear (p : Option Session) (m : Heard) : Option Session :=
+  if isOver p m.session then p else
+    match m with
+    | .here s => some s
+    | .bye s => if p.map Session.sid = some s.sid then none else p
+
+/-- Whatever still arrives of earlier sessions, in whatever order: the person who came back stays. -/
+theorem older_is_over (now : Session) (l : List Heard) (h : ∀ m ∈ l, m.session.sid ≠ now.sid ∧ m.session.since < now.since) :
+    l.foldl hear (some now) = some now := by
+  induction l with
+  | nil => rfl
+  | cons m l ih =>
+    have hm := h m (List.mem_cons_self ..)
+    have step : hear (some now) m = some now := by simp [hear, isOver, hm.1, hm.2]
+    rw [List.foldl_cons, step]
+    exact ih fun x hx => h x (List.mem_cons_of_mem _ hx)
+
+/-- Their own goodbye still counts. -/
+theorem own_bye_counts (now : Session) : hear (some now) (.bye now) = none := by simp [hear, isOver, Heard.session]
+
+/-- Before: a late presence of the last session took the person back into it, and its goodbye then took them away. -/
+def hearOld (p : Option Session) : Heard → Option Session
+  | .here s => some s
+  | .bye s => if p.map Session.sid = some s.sid then none else p
+
+theorem doc_old_late_goodbye : [Heard.here ⟨1, 10⟩, .bye ⟨1, 10⟩].foldl hearOld (some ⟨2, 20⟩) = none := by decide
+
+/-! ## 9. The key someone comes back with (`keyFor`)
+
+Sync can make one viewer of two who both have a key for a party. -/
+
+structure Key where
+  viewer : Nat
+  room : Nat
+  owner : Bool
+deriving DecidableEq, Repr
+
+def keyFor (l : List Key) (viewer room : Nat) : Option Key :=
+  let theirs := l.filter fun k => k.viewer == viewer && k.room == room
+  (theirs.find? (·.owner)).or theirs.head?
+
+/-- Whoever has the host's key of a party comes back as its host. -/
+theorem host_comes_back (l : List Key) (k : Key) (hk : k ∈ l) (ho : k.owner = true) :
+    ∃ got, keyFor l k.viewer k.room = some got ∧ got.owner = true := by
+  have hm : k ∈ l.filter fun x => x.viewer == k.viewer && x.room == k.room := by simp [hk]
+  cases hf : (l.filter fun x => x.viewer == k.viewer && x.room == k.room).find? (·.owner) with
+  | none => exact absurd ho (by simpa using List.find?_eq_none.mp hf k hm)
+  | some got => exact ⟨got, by simp [keyFor, hf], by simpa using List.find?_some hf⟩
+
+/-- Before: the first one counted. -/
+theorem doc_old_guest_key : [Key.mk 1 7 false, .mk 1 7 true].head? = some ⟨1, 7, false⟩ := rfl
+
 /-! ## Fixture -/
 
 def jb (b : Bool) : String := if b then "true" else "false"

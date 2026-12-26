@@ -34,8 +34,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         return String(code || "").replace(/(.{4})(?=.)/g, "$1-");
       }
 
+      // Whose lobby this is: a viewer, of an account (two accounts can both have a viewer "main")
+      const partyWho = () => `${typeof accountSession !== "undefined" ? accountSession.epoch : 0}:${(viewerNow() || {}).id || ""}`;
+
       function partyRender(w) {
         const s = w.s;
+        // (another viewer since it was drawn: what was typed, and where that was going, was the last one's)
+        if (s.who !== partyWho()) Object.assign(s, { who: partyWho(), name: null, nameDraft: "", code: "", after: null, err: "", view: "main" });
         const phone = partyPhone();
         let p = null;
         try { p = phone ? phone.state() : null; } catch (err) { log("tv2 party state", err); }
@@ -115,6 +120,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const phone = partyPhone();
         if (name === "close") { w.close(true); return; }
         if (!phone) return;
+        // (pressed on what was drawn for another viewer: theirs is drawn first)
+        if (s.who !== partyWho()) { w.refresh("start"); return; }
         const myName = () => String((s.name != null ? s.name : (s.p && s.p.name)) || "").trim();
         if (name === "party-on") {
           saveSetting("watchParty", true);
@@ -183,7 +190,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           return;
         }
         // (the last party, by its code: phone.rejoin() is for what the party watches, once in it, and did nothing here)
-        if (name === "rejoin") { await partyRun(w, "rejoin", "rejoin", () => phone.join(phone.state().lastCode, myName())); return; }
+        if (name === "rejoin") { await partyRun(w, "rejoin", "rejoin", () => phone.join(s.p.lastCode, myName())); return; }
         if (name === "leave") {
           try { await phone.leave(); } catch (err) { log("tv2 party leave", err); }
           s.view = "main";

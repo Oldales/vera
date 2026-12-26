@@ -12691,7 +12691,9 @@ function veraWarmStreamChecks(rawEntries, filterStreams, meta, video, aliases, o
 
     // Who [viewer] is in the party: the key they had there, or [made] (a new party's), or a new one. fresh: what to keep
     async function keyFor(code, viewer, made = null) {
-      const saved = made ? null : savedKeys().find((k) => k.code === code && k.viewer === viewer);
+      // (sync can make one viewer of two who were both there: they're its host if either was)
+      const theirs = made ? [] : savedKeys().filter((k) => k.code === code && k.viewer === viewer);
+      const saved = theirs.find((k) => k.owner) || theirs[0];
       if (saved) {
         return { self: await identity({
           publicKey: await crypto.subtle.importKey("jwk", saved.pub, ECDSA, true, ["verify"]),
@@ -13211,15 +13213,28 @@ const partyRules = {
 
       // Vera: a party is asked for, by the viewer here now. Its key and its room take a moment; what comes back after
       // another viewer was chosen, or after leaving, is dropped (PartySpec.lean: party_is_current)
-      begin() {
-        this.leave(true);
+      begin(code = null) {
+        this.allowed();
         const viewer = viewerNow();
+        // (back into the same party as the same person: no goodbye. It can arrive after the hello, and a friend's older
+        // Vera takes the one who came back for gone)
+        this.leave(true, "left", { goodbye: !code || code !== this.code || viewer !== this.viewer });
         // (a room with a short code knows people by this id alone)
         if (viewer !== this.viewer) this.me = randomId(8);
         this.viewer = viewer;
         this.connecting = true;
         ui.render();
         return ++this.turn;
+      },
+
+      // No party for nobody (a viewer deleted on another device, held here for its age limit), nor with Watch party off
+      // (the phone apps have no use for that setting: their page never looked at it)
+      allowed() {
+        if (viewerNow() === null) throw new Error("Choose who's watching first");
+        if (this.off()) throw new Error("Watch party is turned off in Settings");
+      },
+      off() {
+        return (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ !== "mobile") && !settings.watchParty;
       },
 
       async create(name) {
@@ -13253,7 +13268,15 @@ const partyRules = {
         ui.render();
       },
 
-      async start(code, name, creator, turn = this.begin(), made = null) {
+      // (another account: nobody of the last one is known here any more, "main" in both or not)
+      forget() {
+        this.leave(true);
+        this.viewer = null;
+        this.me = randomId(8);
+        ui.forget();
+      },
+
+      async start(code, name, creator, turn = this.begin(code), made = null) {
         const owned = code.length === OWNED_CODE_LENGTH;
         const [room, self, isOwner, fresh] = await this.during(turn, (async () => {
           const room = await deriveRoom(code);
@@ -13261,8 +13284,9 @@ const partyRules = {
           return [room, self || null, !!self && (await codeOf(self.raw)) === code, fresh];
         })());
         if (turn === this.turn) this.nowWith(viewerNow());
+        if (turn === this.turn && this.off()) this.leave(true); // (turned off meanwhile)
         if (turn !== this.turn) return;
-        if (fresh) keepKey({ ...fresh, viewer: this.viewer });
+        if (fresh) keepKey({ ...fresh, viewer: this.viewer, owner: isOwner });
         this.owned = owned;
         this.self = self;
         this.ownerId = null;
@@ -13327,7 +13351,7 @@ const partyRules = {
         ui.render();
       },
 
-      async leave(silent, why = "left") {
+      async leave(silent, why = "left", { goodbye = true } = {}) {
         if (!this.active && !this.connecting) return;
         this.turn++;
         if (!this.active) {
@@ -13336,7 +13360,7 @@ const partyRules = {
           return;
         }
         note(why);
-        this.send({ type: "bye" });
+        if (goodbye) this.send({ type: "bye" });
         const links = this.links;
         setTimeout(() => links.forEach((l) => l.close()), 300);
         this.links = [];
@@ -13533,6 +13557,7 @@ const partyRules = {
         }
         p.name = String(msg.name || "Friend").slice(0, 24);
         p.sid = msg.sid;
+        p.since = Number.isFinite(msg.joinedAt) ? msg.joinedAt : 0;
         p.lastSeen = now;
         if (typeof msg.joinedAt === "number" && Number.isFinite(msg.joinedAt)) {
           // Clamp sender-supplied joinedAt so a peer cannot backdate it earlier than local firstSeen/room start.
@@ -13547,7 +13572,15 @@ const partyRules = {
         return { p, fresh };
       },
 
+      // Vera: someone who came back is in a newer session, and what's still arriving of the last one is over: it doesn't
+      // take them back into it, nor does its goodbye take them away (PartySpec.lean: older_is_over). By their own clock
+      isOver(msg) {
+        const p = this.peers.get(msg.from);
+        return !!p && msg.sid !== p.sid && Number.isFinite(msg.joinedAt) && msg.joinedAt < p.since;
+      },
+
       handle(msg) {
+        if (this.isOver(msg)) return;
         if (msg.type === "bye") {
           const p = this.peers.get(msg.from);
           if (p && p.sid === msg.sid) { // Vera: (not the goodbye of before they came back)
@@ -14064,11 +14097,16 @@ const partyRules = {
       // nothing, returns to it. Before, a guest whose player hadn't told the page its title yet was closed and reopened,
       // and a lookup that found nothing closed the player and left the viewer on the title page
       // Vera: how it went, for who asked: "opened", "here" (it plays here already), "opening" (another follow is on it),
-      // "noStream", "notAllowed", "overtaken" or "failed"
+      // "noStream", "notAllowed", "overtaken" (by another title or another look for it), "closed" (the player it was to
+      // take over was) or "failed"
       async follow(media, { host = false, followOn = true } = {}) {
         if (!media) return "nothing";
+        const token = media.videoId;
+        const membership = this.links;
+        const watched = () => this.active && this.links === membership && this.state?.media?.videoId === token;
         if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) {
           const allowed = await restrict.decide(media.type, media.metaId).catch(() => false);
+          if (!watched()) return "overtaken"; // Vera: (left, or on to another title, while that was looked up)
           if (!allowed) {
             ui.toast(`${media.title || "That title"} isn't allowed on this Kids profile`);
             return "notAllowed";
@@ -14086,11 +14124,8 @@ const partyRules = {
           return "here";
         }
         if (this.following === media.videoId) return "opening";
-        const token = media.videoId;
         const request = {};
-        const membership = this.links;
-        const wanted = () => this.followingRequest === request && this.active && this.links === membership &&
-          this.state?.media?.videoId === token;
+        const wanted = () => this.followingRequest === request && watched();
         this.followingRequest = request;
         this.following = token;
         this.synced = false;
@@ -14104,7 +14139,7 @@ const partyRules = {
           const current = () => wanted() && (!releaseRoute || releaseRoute.current());
           const stream = await findStream(media, current, { replace: !!releaseRoute });
           if (!wanted()) { note("overtaken", took()); return "overtaken"; }
-          if (!current()) { ui.hideJoining(); note("overtaken", took()); return "overtaken"; }
+          if (!current()) { ui.hideJoining(); note("overtaken", took()); return "closed"; }
           if (!stream) {
             ui.hideJoining();
             note("noStream", { ...took(), kept: !!releaseRoute });
@@ -14166,7 +14201,7 @@ const partyRules = {
     async function findStream(media, stillWanted, { replace = false, timeoutMs = 25000 } = {}) {
       if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) {
         const kidsOk = await restrict.decide(media.type, media.metaId).catch(() => false);
-        if (!kidsOk) return null;
+        if (!kidsOk || (stillWanted && !stillWanted())) return null; // Vera: (nor opened once another viewer is here)
       }
       const detail = `/detail/${encodeURIComponent(media.type)}/${encodeURIComponent(media.metaId)}/${encodeURIComponent(media.videoId)}`;
       if (!replace) navigate(detail);
@@ -14558,7 +14593,7 @@ const partyRules = {
         const active = document.activeElement;
         const focused = active && this.panel.contains(active) && active.classList.length ? active.classList[active.classList.length - 1] : null;
         // Vera: (what another viewer was typing isn't put back)
-        const theirs = this.drawnFor !== undefined && this.drawnFor !== viewerNow();
+        const theirs = this.drawnFor !== viewerNow();
         this.drawnFor = viewerNow();
         const draft = !theirs && this.panel.querySelector(".dxp-say")?.value || "";
         const codeDraft = !theirs && this.panel.querySelector(".dxp-join-code")?.value || "";
@@ -14575,6 +14610,12 @@ const partyRules = {
           if (el) { el.focus(); if (el.value !== undefined) el.selectionStart = el.selectionEnd = el.value.length; }
         }
         this.renderChat();
+      },
+
+      // Vera: (another account: what was typed was the last one's, whoever is here now)
+      forget() {
+        this.drawnFor = undefined;
+        this.render();
       },
 
       lobbyHtml() {
@@ -14697,10 +14738,11 @@ const partyRules = {
         if (react) { party.react(react.dataset.react); return; }
         const act = e.target.closest("[data-act]")?.dataset.act;
         if (!act) return;
+        const failed = (err) => this.toast(esc((err && err.message) || "That didn't work. Try again."), "leave");
         if (act === "close") this.toggle(false);
         else if (act === "create") {
           const name = this.myName();
-          if (name) party.create(name);
+          if (name) party.create(name).catch(failed);
         } else if (act === "join" || act === "rejoin-last") {
           const name = this.myName();
           if (!name) return;
@@ -14712,7 +14754,7 @@ const partyRules = {
             input.focus();
             return;
           }
-          party.start(code, name, false);
+          party.start(code, name, false).catch(failed);
         } else if (act === "copy") {
           navigator.clipboard.writeText(prettyCode(party.code)).then(
             () => this.toast("Code copied — paste it to your friends"),
@@ -14787,7 +14829,7 @@ const partyRules = {
     })() : {
       // (REV 145) The phone has its own party screen, but what happens while the video plays (who paused, a stream the
       // host's title couldn't be found for, being removed) shows in its native player as on the TV
-      ui: { open: false, mount() {}, unmount() {}, ensureButtons() {}, render() {}, renderChat() {}, reaction() {}, showJoining() {}, hideJoining() {}, panelOpen: () => false, toggle() {},
+      ui: { open: false, mount() {}, unmount() {}, ensureButtons() {}, render() {}, forget() {}, renderChat() {}, reaction() {}, showJoining() {}, hideJoining() {}, panelOpen: () => false, toggle() {},
         toast(text, sound, html) {
           if (!IN_TV || !window.__dxbiTv || !window.__dxbiTv.partyVideo || typeof window.__dxbiTv.partyToast !== "function") return;
           if (typeof settings !== "undefined" && settings.partyActivity === false && sound !== "join" && sound !== "leave") return;
@@ -14839,12 +14881,14 @@ const partyRules = {
           return clean;
         },
         async start(name) {
+          party.allowed();
           store.set("name", name);
           await party.create(name);
         },
         async join(code, name) {
           const clean = normaliseCode(code);
           if (!clean) throw new Error("That isn't a party code");
+          party.allowed();
           store.set("name", name);
           await party.start(clean, name, false);
         },
@@ -14864,6 +14908,14 @@ const partyRules = {
         if (savedKeys().some((k) => aliases[k.viewer])) {
           store.set("keys", JSON.stringify(savedKeys().map((k) => (aliases[k.viewer] ? { ...k, viewer: aliases[k.viewer] } : k))));
         }
+      },
+      viewer: viewerNow,
+      // Vera: (sync changed the viewers, [was] being the one here: another one's party ends, and the lobby shows this
+      // one's name and code)
+      synced(was) {
+        const now = viewerNow();
+        if (now !== was) store.set("name", now === null ? "" : viewers.current().name);
+        party.look();
       },
       forgetViewer(id) {
         lastCodes.set(id, null);
@@ -17958,7 +18010,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
     if (typeof hero.reset === "function") hero.reset();
     else hero.items = [];
   });
-  accountSession.onAccountSwitch("watchParty", () => { if (typeof watchParty !== "undefined") watchParty.party.leave(true); });
+  accountSession.onAccountSwitch("watchParty", () => { if (typeof watchParty !== "undefined") watchParty.party.forget(); });
   accountSession.onAccountSwitch("veraLast", () => {
     if (typeof veraLast !== "undefined" && typeof veraLast.resetForAccount === "function") veraLast.resetForAccount();
   });
@@ -19878,6 +19930,8 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
           const [m, theirs] = base ? syncMerge.viewerFields(base.v, before, e.v, newer) : [before, e.v];
           const merged = syncMerge.viewers(m, theirs, newer);
           aliases = merged.aliases;
+          const party = typeof watchParty !== "undefined" ? watchParty : null;
+          const was = party && party.viewer();
           if (typeof stats !== "undefined" && typeof stats.flush === "function" && stats.viewerId && aliases[stats.viewerId]) stats.flush();
           this.rekey(aliases);
           // Vera (REV 195): a kids or age cap set on another device turns off this device's adult 18+ opt-in for that
@@ -19886,7 +19940,7 @@ function createWorkerTransport({ endpoint, fetch, session = null, timeout = (ms)
             if (x && x.id && (Number(x.kids) > 0 || Number(x.maxAge) > 0) && store.get(`adultContent:${x.id}`, null) != null) store.set(`adultContent:${x.id}`, null);
           }
           const kept = this.keep(key, e, before, merged.value, syncMerge.shared);
-          if (typeof watchParty !== "undefined") watchParty.party.look(); // (the viewer in a party may be gone)
+          if (party) party.synced(aliases[was] || was); // (the viewer in a party may be gone)
           if (!kept) continue;
         } else if (key === "libraryOwners" && e.v && typeof e.v === "object") {
           const merged = syncMerge.owners(before, e.v, newer, aliases, base && base.v);
@@ -43808,8 +43862,13 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         return String(code || "").replace(/(.{4})(?=.)/g, "$1-");
       }
 
+      // Whose lobby this is: a viewer, of an account (two accounts can both have a viewer "main")
+      const partyWho = () => `${typeof accountSession !== "undefined" ? accountSession.epoch : 0}:${(viewerNow() || {}).id || ""}`;
+
       function partyRender(w) {
         const s = w.s;
+        // (another viewer since it was drawn: what was typed, and where that was going, was the last one's)
+        if (s.who !== partyWho()) Object.assign(s, { who: partyWho(), name: null, nameDraft: "", code: "", after: null, err: "", view: "main" });
         const phone = partyPhone();
         let p = null;
         try { p = phone ? phone.state() : null; } catch (err) { log("tv2 party state", err); }
@@ -43889,6 +43948,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         const phone = partyPhone();
         if (name === "close") { w.close(true); return; }
         if (!phone) return;
+        // (pressed on what was drawn for another viewer: theirs is drawn first)
+        if (s.who !== partyWho()) { w.refresh("start"); return; }
         const myName = () => String((s.name != null ? s.name : (s.p && s.p.name)) || "").trim();
         if (name === "party-on") {
           saveSetting("watchParty", true);
@@ -43957,7 +44018,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
           return;
         }
         // (the last party, by its code: phone.rejoin() is for what the party watches, once in it, and did nothing here)
-        if (name === "rejoin") { await partyRun(w, "rejoin", "rejoin", () => phone.join(phone.state().lastCode, myName())); return; }
+        if (name === "rejoin") { await partyRun(w, "rejoin", "rejoin", () => phone.join(s.p.lastCode, myName())); return; }
         if (name === "leave") {
           try { await phone.leave(); } catch (err) { log("tv2 party leave", err); }
           s.view = "main";

@@ -354,7 +354,7 @@ function lastStream(extra = {}) {
   const ctx = {
     viewers: { current: () => ({ id: request.viewer }), key: (key) => `${key}:${request.viewer}` },
     store: { data, get: (k, fallback) => data[k]?.v ?? fallback, set: (k, v) => { data[k] = { v }; }, put: (k, value) => { data[k] = value; }, markReset: (at) => { data["vera.accountCleared"] = { t: at, v: at }; } },
-    watchParty: { party: { leave() {} }, streamHints: (st) => ({ infoHash: st.infoHash, filename: st.behaviorHints?.filename }) },
+    watchParty: { party: { forget() {} }, streamHints: (st) => ({ infoHash: st.infoHash, filename: st.behaviorHints?.filename }) },
     veraIsMultiEp: (name) => /E\d+E\d+/.test(name),
     veraSearch: { clearEpisodeAliases: () => cleared.push("aliases"), freshenByProfile: new Map(), clearSignalShares() {} },
     veraBillboardPool: { billboardCurating: new Set() },
