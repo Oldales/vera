@@ -5,12 +5,15 @@ name: Android screens
 # gets the same pictures of its own code as the run's "android-screens" file, and fails when a screen no longer opens.
 # The app is its "lab" build: made-up films and people, no account, no internet (tv/app/src/lab). Only the job that
 # publishes can write, and it runs nothing of the repo's.
+#
+# A pull request can't be merged without the last job here, "android-screens". So this starts for every pull request (one
+# left out by `paths` would wait for that job forever), and "changes" stops the rest when the app is the same.
 on:
   workflow_dispatch:
   push:
     branches: [main]
     # (tools/android-screens.py calls the pictures old by the same list)
-    paths: &paths
+    paths:
       - tv/**
       - vera/**
       - "!vera/proofs/**"
@@ -22,7 +25,6 @@ on:
       - tools/android-lab-data.mjs
       - .github/workflows/android-screens.yml
   pull_request:
-    paths: *paths
 
 permissions:
   contents: read
@@ -37,7 +39,28 @@ env:
   SCREENS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.app.outputs.app }}
+    steps:
+      # (a pull request is checked out as it would be merged: the commit before that is main)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: app
+        env:
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          app=yes
+          if [ "$PULL_REQUEST" = true ]; then app=$(python3 tools/android-screens.py --touched HEAD^1); fi
+          echo "app=$app" | tee -a "$GITHUB_OUTPUT"
+
   build:
+    needs: changes
+    if: ${{ needs.changes.outputs.app == 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -149,3 +172,21 @@ jobs:
           git add -A
           git commit -q -m "Every screen of the phone app at $SCREENS_COMMIT"
           git -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' push -q --force "https://github.com/$GITHUB_REPOSITORY.git" screens
+
+  # The one a pull request needs: every picture was taken, or the app didn't change
+  android-screens:
+    needs: [changes, take, together]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          APP: ${{ needs.changes.outputs.app }}
+          TAKE: ${{ needs.take.result }}
+          TOGETHER: ${{ needs.together.result }}
+        run: |
+          echo "changes: $CHANGES, app changed: $APP, take: $TAKE, together: $TOGETHER"
+          [ "$CHANGES" = success ] || exit 1
+          if [ "$APP" = no ]; then echo "The app is the same, so its pictures are too."; exit 0; fi
+          [ "$TAKE" = success ] && [ "$TOGETHER" = success ]

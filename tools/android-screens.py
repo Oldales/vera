@@ -43,6 +43,8 @@ ON_PHONE = "/data/local/tmp/vera-screens"
 BRANCH = "screens"
 # What the phone app is made of (the workflow's `paths` are the same)
 APP = ["tv", "vera", "dxbi.plugin.js", "ios/Tests/Fixtures", "tools/android-lab-data.mjs", ":!vera/proofs", ":(exclude,glob)vera/test/**/*.test.mjs", ":!vera/notes"]
+# (and how the pictures are taken: a change there takes them again, but doesn't make them old)
+HOW = ["tools/android-screens.py", ".github/workflows/android-screens.yml"]
 # The phone in the design's mockups: 393 x 852 dp
 AVD, IMAGE, SIZE = "vera-screens", "system-images;android-35;google_apis;x86_64", {"hw.lcd.width": 1179, "hw.lcd.height": 2556, "hw.lcd.density": 480}
 
@@ -62,6 +64,7 @@ def arguments():
     ap.add_argument("--out", type=Path, help="default: design/android-screens for --fetch, design/android-screens-here for the rest")
     ap.add_argument("--shard", metavar="1/4", help="only this part of the tests")
     ap.add_argument("--join", nargs="+", type=Path, metavar="FOLDER", help="make one set of the shards' folders")
+    ap.add_argument("--touched", metavar="COMMIT", help="say yes or no: has the app, or how its pictures are taken, changed since COMMIT")
     return ap.parse_args()
 
 
@@ -74,6 +77,18 @@ def run(*cmd, cwd=ROOT, timeout=900, check=True):
 
 def all_tests():
     return re.findall(r"@Test\s+fun (\w+)\(", TESTS.read_text(encoding="utf-8"))
+
+
+# (minutes on GitHub, for the ones that take over two; only so its parts end together)
+LONG = {"settingsPages": 10, "cast": 7, "shareEnter": 5, "shareFrom": 4, "home": 3, "film": 3, "filmMenus": 3, "homeMenus": 3, "series": 2.5, "editHome": 2.5}
+
+
+def shared_out(tests, parts):
+    """The longest first, each to the part with the least to do"""
+    out = [[] for _ in range(parts)]
+    for name in sorted(tests, key=lambda name: -LONG.get(name, 1)):
+        min(out, key=lambda part: sum(LONG.get(n, 1) for n in part)).append(name)
+    return out
 
 
 # ---- the pictures main has
@@ -195,12 +210,13 @@ def boot():
 def start(phone, emulator):
     if phone.process:
         stop(phone.process)
+    # (20 frames a second: Vera's screens never stop moving, and without a graphics card drawing 60 leaves no time for the app)
     draws = os.environ.get("EMULATOR_GPU", "host")
     log = ROOT / "tv/app/build/emulator.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as out:
         phone.process = subprocess.Popen(
-            [emulator, "-avd", AVD, "-port", phone.serial[-4:], "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-no-metrics", "-gpu", draws],
+            [emulator, "-avd", AVD, "-port", phone.serial[-4:], "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-no-metrics", "-gpu", draws, "-vsync-rate", "20"],
             stdout=out, stderr=out, start_new_session=True)
     print("starting the emulator…", flush=True)
     end = time.time() + 600
@@ -318,8 +334,17 @@ def join(folders, out):
     return 1 if both["failed"] else 0
 
 
+def touched(since):
+    changed = subprocess.run(["git", "diff", "--quiet", since, "HEAD", "--", *APP, *HOW], cwd=ROOT).returncode
+    if changed not in (0, 1):
+        sys.exit(f"git couldn't compare with {since}")
+    print("yes" if changed else "no")
+
+
 def main():
     opt = arguments()
+    if opt.touched:
+        return touched(opt.touched)
     if opt.fetch:
         return fetch(opt.out or KEPT)
     if opt.join:
@@ -330,7 +355,7 @@ def main():
         sys.exit(f"no such test: {', '.join(unknown)}. There are: {', '.join(all_tests())}")
     if opt.shard:
         part, parts = map(int, opt.shard.split("/"))
-        tests = tests[part - 1::parts]
+        tests = shared_out(tests, parts)[part - 1]
     if not opt.boot and not opt.serial:
         sys.exit("say which emulator with --serial, or --boot for one of its own")
     # (built first: an emulator beside Gradle is too slow to answer)
