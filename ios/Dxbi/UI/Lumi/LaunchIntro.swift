@@ -15,6 +15,7 @@ final class VeraLaunchIntro {
 
     private var claimed = false
     private var toPlay = false
+    private var coverPlayed = false
 
     private(set) var holdsHome = false
     private(set) var holdsPicker = false
@@ -33,6 +34,13 @@ final class VeraLaunchIntro {
         let shouldPlay = toPlay
         toPlay = false
         return shouldPlay
+    }
+
+    /** True once `LaunchCover` has already played the launch flight in this process. */
+    var hasCoverPlayed: Bool { coverPlayed }
+
+    func markCoverPlayed() {
+        coverPlayed = true
     }
 
     func releaseHome() {
@@ -549,13 +557,13 @@ final class LaunchIntroDriver {
     private(set) var frameTick: UInt64 = 0
     private(set) var tMs: Double = 0
     private(set) var alpha: Double = 1
+    private(set) var isCalm = false
     private(set) var finished = false
 
     @ObservationIgnored private(set) var drawCount: UInt64 = 0
     @ObservationIgnored private var lastDrawnTick: UInt64 = 0
     @ObservationIgnored private var cachedScene: (CGSize, LumiAppearance, Bool, Bool, LaunchIntro)?
 
-    @ObservationIgnored private var calm = false
     @ObservationIgnored private var lively = true
     @ObservationIgnored private var fadeOutOnEnd = false
     @ObservationIgnored private var look: LumiAppearance = .default
@@ -567,7 +575,7 @@ final class LaunchIntroDriver {
     @ObservationIgnored private var lastTimestamp: CFTimeInterval = 0
     @ObservationIgnored nonisolated(unsafe) private var displayLink: CADisplayLink?
     @ObservationIgnored var onCovered: (() -> Void)?
-    @ObservationIgnored var onFinished: (() -> Void)?
+    @ObservationIgnored var onFinished: ((UInt64) -> Void)?
 
     private enum Phase { case idle, play, fade, done }
 
@@ -587,17 +595,19 @@ final class LaunchIntroDriver {
         return created
     }
 
+    var isRunning: Bool { displayLink != nil }
+
     func start(
         look: LumiAppearance,
         calm: Bool,
         lively: Bool = true,
         fadeOutOnEnd: Bool = false,
         onCovered: (() -> Void)? = nil,
-        onFinished: (() -> Void)? = nil
+        onFinished: ((UInt64) -> Void)? = nil
     ) {
         guard phase == .idle else { return }
         self.look = look
-        self.calm = calm
+        self.isCalm = calm
         self.lively = lively
         self.fadeOutOnEnd = fadeOutOnEnd
         self.onCovered = onCovered
@@ -609,7 +619,26 @@ final class LaunchIntroDriver {
         self.coverSent = false
         self.calmFrames = 0
         self.lastTimestamp = 0
+        if calm && look.isDefault && !fadeOutOnEnd {
+            // Calm default look needs no display-link loop: show once and settle cleanly.
+            frameTick &+= 1
+            completePlay()
+            return
+        }
         startDisplayLink()
+    }
+
+    /** Keeps renderer and clock aligned if Reduce Motion toggles mid-flight. */
+    func setCalm(_ nextCalm: Bool) {
+        guard isCalm != nextCalm else { return }
+        isCalm = nextCalm
+        if nextCalm && phase == .play {
+            tMs = look.isDefault ? 0 : min(tMs, LaunchIntro.revealed)
+            frameTick &+= 1
+            if look.isDefault || tMs >= LaunchIntro.revealed {
+                completePlay()
+            }
+        }
     }
 
     func stop() {
@@ -637,7 +666,7 @@ final class LaunchIntroDriver {
 
         switch phase {
         case .play:
-            if calm {
+            if isCalm {
                 let ready: Bool
                 if look.isDefault {
                     calmFrames += 1
@@ -661,13 +690,13 @@ final class LaunchIntroDriver {
         case .fade:
             fadeT += dtMs
             let p = min(1.0, fadeT / fadeMs)
-            alpha = calm ? (1 - p) : Double(1 - lumiEaseOutCurve(Float(p)))
+            alpha = isCalm ? (1 - p) : Double(1 - lumiEaseOutCurve(Float(p)))
             frameTick &+= 1
             if p >= 1 {
                 phase = .done
                 finished = true
                 stop()
-                onFinished?()
+                onFinished?(drawCount)
             }
         case .idle, .done:
             stop()
@@ -680,14 +709,15 @@ final class LaunchIntroDriver {
             onCovered?()
         }
         if fadeOutOnEnd {
-            fadeMs = calm ? LaunchIntro.rmMs : 180
+            fadeMs = isCalm ? LaunchIntro.rmMs : 180
             fadeT = 0
             phase = .fade
+            startDisplayLink()
         } else {
             phase = .done
             finished = true
             stop()
-            onFinished?()
+            onFinished?(drawCount)
         }
     }
 }
@@ -709,7 +739,7 @@ struct LaunchIntroView: View {
     var coversScreen: Bool = true
     var fixedTimeMs: Double? = nil
     var onCovered: (() -> Void)? = nil
-    var onFinished: (() -> Void)? = nil
+    var onFinished: ((UInt64) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var driver = LaunchIntroDriver()
@@ -720,7 +750,7 @@ struct LaunchIntroView: View {
         LaunchIntroCanvas(
             driver: driver,
             look: look,
-            calm: reduceMotion,
+            calm: fixedTimeMs != nil ? reduceMotion : driver.isCalm,
             lively: lively,
             fixedTimeMs: fixedTimeMs
         )
@@ -736,6 +766,10 @@ struct LaunchIntroView: View {
                 onCovered: onCovered,
                 onFinished: onFinished
             )
+        }
+        .onChange(of: reduceMotion) { _, next in
+            guard fixedTimeMs == nil else { return }
+            driver.setCalm(next)
         }
         .onDisappear {
             driver.stop()
@@ -787,7 +821,7 @@ struct VeraLaunchIntroOverlay: View {
                 lively: lively,
                 fadeOutOnEnd: true,
                 onCovered: { VeraLaunchIntro.shared.releaseHome() },
-                onFinished: {
+                onFinished: { _ in
                     VeraLaunchIntro.shared.finished()
                     active = false
                 }

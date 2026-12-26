@@ -43,8 +43,17 @@ extension MotionTests {
 
     func testLaunchCoverIntro() throws {
         try open("starting")
-        waitFor("Starting")
-        // Captures the 1.93 s Soft Landing hop + golden-spiral flight + tungsten bloom + waiting reveal.
-        Thread.sleep(forTimeInterval: 2.5)
+        let cover = app.otherElements["Starting"].firstMatch
+        XCTAssertTrue(cover.waitForExistence(timeout: 10), "LaunchCover Starting element missing")
+        let pred = NSPredicate(format: "value CONTAINS %@", "phase=waiting")
+        let exp = XCTNSPredicateExpectation(predicate: pred, object: cover)
+        XCTAssertEqual(XCTWaiter.wait(for: [exp], timeout: 6), .completed, "LaunchCover did not finish intro: \(cover.value ?? "")")
+        let val = cover.value as? String ?? ""
+        let draws = val
+            .split(separator: ",")
+            .first { $0.hasPrefix("draws=") }
+            .flatMap { Int($0.dropFirst("draws=".count)) } ?? 0
+        XCTAssertGreaterThan(draws, 20, "LaunchIntro Canvas must redraw live frames: \(val)")
+        Thread.sleep(forTimeInterval: 0.6)
     }
 }

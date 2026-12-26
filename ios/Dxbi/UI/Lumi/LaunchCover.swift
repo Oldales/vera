@@ -2,12 +2,13 @@ import SwiftUI
 
 /**
  * In place of the screens while it isn't known yet who may use them.
- * Plays Lumi's Soft Landing launch flight (or holds the calm resting pose under Reduce Motion),
+ * Plays Lumi's Soft Landing launch flight once per process (or holds the calm resting pose under Reduce Motion),
  * then reveals a quiet waiting view if startup is still resolving.
  */
 struct LaunchCover: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var introFinished = false
+    @State private var introFinished = VeraLaunchIntro.shared.hasCoverPlayed
+    @State private var introDraws: UInt64 = 0
 
     var body: some View {
         ZStack {
@@ -31,18 +32,43 @@ struct LaunchCover: View {
                 LaunchIntroView(
                     fadeOutOnEnd: false,
                     coversScreen: false,
-                    onFinished: {
+                    onFinished: { draws in
+                        introDraws = draws
                         withAnimation(VeraMotion.calm(reduceMotion, VeraMotion.out(VeraMotion.ui))) {
                             introFinished = true
                         }
                     }
                 )
+                .onAppear { VeraLaunchIntro.shared.markCoverPlayed() }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .screenBackground()
         .background(LumiCoversScreen())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Starting")
+        .modifier(LaunchCoverAccessibility(finished: introFinished, draws: introDraws))
+    }
+}
+
+private struct LaunchCoverAccessibility: ViewModifier {
+    var finished: Bool
+    var draws: UInt64
+
+    func body(content: Content) -> some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if VeraFixture.current != nil {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Starting")
+                .accessibilityValue("phase=\(finished ? "waiting" : "intro"),draws=\(draws)")
+        } else {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Starting")
+        }
+        #else
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Starting")
+        #endif
     }
 }
