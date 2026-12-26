@@ -70,9 +70,11 @@ const VIEWERS = { list: [{ id: "sam", name: "Sam", colour: "#111" }, { id: "kim"
 function page() {
   const element = () => {
     const el = {
-      dataset: {}, style: {}, inputs: {}, className: "", textContent: "",
+      dataset: {}, style: {}, inputs: {}, className: "", textContent: "", children: [],
       classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-      append() {}, remove() {}, prepend() {}, focus() {}, addEventListener() {}, contains: () => false,
+      append() {}, focus() {}, addEventListener() {}, contains: () => false,
+      prepend(child) { child.parent = el; el.children.unshift(child); },
+      remove() { if (el.parent) el.parent.children = el.parent.children.filter((c) => c !== el); },
       querySelector: (what) => el.inputs[what] ?? (/^\./.test(what) ? null : element()),
       querySelectorAll: () => [],
       get innerHTML() { return el.html || ""; },
@@ -480,6 +482,64 @@ describe("the other ways a viewer changes", () => {
       assert.deepEqual(opened, [], `check ${slow}`);
       assert.equal(d.said.length, said, "nor is Kim told about it");
     }
+  });
+
+  test("a Kids profile follows the party while another video is still open", async () => {
+    const opened = [];
+    const location = { hash: "#/player/mine" };
+    const media = { type: "movie", metaId: "tt99999901", videoId: "tt99999901", title: "A film" };
+    // (as vera/bridge/playback/party-video.js holds it: its own only once the title's page is open)
+    const hold = () => Object.assign(() => {}, { current: () => location.hash === "#/detail/movie/tt99999901/tt99999901" });
+    const d = device({ more: {
+      restrict: { apply() {}, unlocked: false, kidsAge: () => 7, decide: async () => true }, location,
+      window: { __dxbiTv: { partyVideo: { videoId: "tt99999902" }, partyHolding: () => true, holdPartyRoute: hold }, dispatchEvent() {} },
+      history: { state: null, replaceState(_, __, hash) { location.hash = hash; opened.push(hash); } },
+      navigate: () => {}, PopStateEvent: class {},
+    } });
+    await d.phone.join("ABCDEFGH2345", "Sam");
+    d.party.state = { rev: 1, by: "ana", at: Date.now(), t: 0, playing: false, media };
+    await d.party.follow(media);
+    assert.deepEqual(opened, ["#/detail/movie/tt99999901/tt99999901"]);
+    d.party.leave(true);
+  });
+
+  test("coming back counts also when the clock was set back meanwhile, or stood still", async () => {
+    for (const step of [0, -3600_000]) {
+      let now = 1_900_000_000_000;
+      const d = device({ more: { Date: class extends Date { static now() { return now; } } } });
+      const friend = device();
+      await friend.phone.join("ABCDEFGH23", "Ana");
+      const heard = [];
+      d.party.send = function (msg) { heard.push({ ...msg, from: "sam", name: "Sam", sid: this.sid, joinedAt: this.joinedAt, since: this.since }); };
+      await d.phone.join("ABCDEFGH23", "Sam");
+      d.party.sendPresence(true);
+      const before = heard.at(-1);
+      now += step;
+      await d.phone.join("ABCDEFGH23", "Sam");
+      d.party.sendPresence(true);
+      const after = heard.at(-1);
+      assert.notEqual(after.sid, before.sid);
+      for (const msg of [before, after, before, { ...before, type: "bye" }]) friend.party.handle(msg);
+      assert.equal(friend.party.peers.get("sam")?.sid, after.sid, `clock ${step}`);
+      friend.party.leave(true);
+    }
+  });
+
+  test("on Windows, what a friend just said doesn't stay up for the next viewer", async () => {
+    const shown = page();
+    const d = device({ more: {
+      __VERA_TARGET__: "desktop", IN_TV: false, document: shown.document, location: { hash: "#/" }, requestAnimationFrame() {},
+      settings: { profileSync: false, watchParty: true, partyActivity: true },
+    } });
+    d.window.addEventListener = () => {};
+    d.watchParty.ensure();
+    await d.phone.join("ABCDEFGH2345", "Sam");
+    d.party.addChat("Ana", "only for Sam", false);
+    const toasts = () => shown.made.find((el) => el.className === "dxp-toasts").children.map((el) => el.innerHTML || el.textContent);
+    assert.match(toasts().join(), /only for Sam/);
+    d.viewers.select("kim");
+    assert.deepEqual(toasts(), ["You left the watch party when you switched profiles"]);
+    d.watchParty.stop = () => {};
   });
 
   test("what still arrives of the session before someone came back doesn't count, nor take them away", async () => {
