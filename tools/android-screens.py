@@ -41,8 +41,9 @@ RUNNER = f"{PKG}.test/androidx.test.runner.AndroidJUnitRunner"
 CLASSES = "com.notdxbi.dxbi.tv.lab"
 ON_PHONE = "/data/local/tmp/vera-screens"
 BRANCH = "screens"
-# What the phone app is made of (the workflow's `paths` are the same)
-APP = ["tv", "vera", "dxbi.plugin.js", "ios/Tests/Fixtures", "tools/android-lab-data.mjs", ":!vera/proofs", ":(exclude,glob)vera/test/**/*.test.mjs", ":!vera/notes"]
+# What the phone app is made of (the workflow's `paths` are the same). Of the iPhone's made-up accounts Android only shows
+# home.json: the others change no picture here
+APP = ["tv", "vera", "dxbi.plugin.js", "ios/Tests/Fixtures/home.json", "tools/android-lab-data.mjs", ":!vera/proofs", ":(exclude,glob)vera/test/**/*.test.mjs", ":!vera/notes"]
 # (and how the pictures are taken: a change there takes them again, but doesn't make them old)
 HOW = ["tools/android-screens.py", ".github/workflows/android-screens.yml"]
 # The phone in the design's mockups: 393 x 852 dp
