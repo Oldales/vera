@@ -743,6 +743,11 @@
         this.local(this.PURGE + previous, null);
         this.local(this.STASH + previous, null);
         this.local("vera.syncRecovery:" + previous, null);
+        this.local("vera.shareOptions:" + previous, null);
+        this.local("vera.shareSent:" + previous, null);
+        this.local("vera.sharePending:" + previous, null);
+        this.local("vera.shareClaim:" + previous, null);
+        this.local("vera.shareKeys:" + previous, null);
         this.local(this.LEFT_OUT + previous, null);
       }
       this.purgeMem = [];
@@ -973,6 +978,11 @@
         this.local(this.LAST_ENDPOINT_KEY + previous, null);
         this.local(this.BEFORE_OFF_KEY + previous, null);
         this.local("vera.syncRecovery:" + previous, null);
+        this.local("vera.shareOptions:" + previous, null);
+        this.local("vera.shareSent:" + previous, null);
+        this.local("vera.sharePending:" + previous, null);
+        this.local("vera.shareClaim:" + previous, null);
+        this.local("vera.shareKeys:" + previous, null);
       }
       this.local("dxbi.syncAccount", null);
       this.noteGuest(); // (REV 194: what's made signed out from now on is a guest's)
@@ -1500,7 +1510,9 @@
 
     pullSharedKeys() {
       if (typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ === "mobile" && !/dxbi-ios/i.test(navigator.userAgent)) return;
-      if (sharedSettings.loaded && this.auth() && typeof veraShare !== "undefined") veraShare.syncKeys();
+      if (sharedSettings.loaded && this.auth() && typeof veraShare !== "undefined" && typeof veraShare.syncBackground === "function") {
+        veraShare.syncBackground();
+      }
     },
 
     start() {

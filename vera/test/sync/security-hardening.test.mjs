@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -104,7 +105,7 @@ test("Sync schema: 500-row cap and key/row overhead stop tiny-row quota bypass",
   assert.throws(() => ins.run("attacker", "progress:k500", 1, "0", 1), /VERA_SYNC_QUOTA/);
 });
 
-test("Share worker: one-time copy cannot be promoted to keep=true, unconsented scopes stripped, AI settings excluded, member can disconnect", async () => {
+test("Share v2 worker: one-time copy cannot be promoted to keep=true, API keys permanently removed, member can disconnect", async () => {
   const workerMod = await importRepo("tools/profile-sync/worker.js");
   const worker = workerMod.default;
   const schema = readFileSync(resolve(repoRoot, "tools/profile-sync/schema.sql"), "utf8");
@@ -137,7 +138,7 @@ test("Share worker: one-time copy cannot be promoted to keep=true, unconsented s
     },
   };
   const origFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
+  globalThis.fetch = async (_url, init) => {
     const body = JSON.parse(init.body);
     return new Response(JSON.stringify({ result: { _id: body.authKey, email: `${body.authKey}@example.com` } }), { status: 200 });
   };
@@ -145,7 +146,6 @@ test("Share worker: one-time copy cannot be promoted to keep=true, unconsented s
     DB: d1,
     IP_LIMIT: { limit: async () => ({ success: true }) },
     ACCOUNT_LIMIT: { limit: async () => ({ success: true }) },
-    ALLOW_SHARE_CREDENTIALS: "true",
   };
   const ask = async (who, body) => {
     const r = await worker.fetch(new Request("https://sync.example/share", {
@@ -155,72 +155,64 @@ test("Share worker: one-time copy cannot be promoted to keep=true, unconsented s
     }), env);
     return { status: r.status, body: await r.json() };
   };
+  const sha = (s) => createHash("sha256").update(s).digest("hex");
+  const ownerPub = "B" + Buffer.alloc(64, 1).toString("base64url").slice(0, 86);
+  const ownerNonce = Buffer.alloc(32, 2).toString("base64url");
+  const memberPub = "B" + Buffer.alloc(64, 3).toString("base64url").slice(0, 86);
+  const ownerCommit = sha(`vera-share-commit-v2|${ownerPub}|${ownerNonce}`);
+  const codeId = sha("sec-code-1").slice(0, 32);
+  const iv = Buffer.alloc(12, 4).toString("base64url");
+  const ct = Buffer.alloc(48, 5).toString("base64url");
   try {
-    // 1. Owner creates a one-time addons-only offer (keep=false, home=null, settings=null)
-    const offer1 = {
-      v: 1, keep: false, home: null, settings: null, keys: null,
-      addons: [{ transportUrl: "https://cinemeta.example/manifest.json", manifest: { id: "c", name: "Cinemeta", types: ["movie"] }, flags: {} }],
-    };
-    assert.equal((await ask("owner", { op: "offer", offer: offer1, name: "Owner" })).status, 200);
-    const codeRes = await ask("owner", { op: "code", rev: 1, hasKeys: false });
-    assert.equal(codeRes.status, 200);
+    // 1. Legacy API-key endpoints permanently removed (410) and legacy plaintext v1 offer rejected (426)
+    assert.equal((await ask("owner", { op: "offerKeys", keyChoice: true })).status, 410);
+    assert.equal((await ask("owner", { op: "offer", offer: {} })).status, 426);
 
-    // 2. Member previews -> sees addon host
-    const peek = await ask("member", { op: "peek", code: codeRes.body.code });
+    // 2. Owner creates a one-time addons-only pairing code (keep=false, home=false, settings=false)
+    const preview = { name: "Owner", keep: false, home: false, settings: false, addons: [{ name: "Cinemeta", host: "v3-cinemeta.strem.io", types: ["movie"] }] };
+    assert.equal((await ask("owner", { op: "code", codeId, ownerCommit, preview })).status, 200);
+
+    // 3. Member peeks -> sees addon host, claims, owner reveals & approves
+    const peek = await ask("member", { op: "peek", codeId });
     assert.equal(peek.status, 200);
-    assert.equal(peek.body.addons[0].host, "cinemeta.example");
-    assert.equal(peek.body.addons[0].insecure, false);
+    assert.equal(peek.body.addons[0].host, "v3-cinemeta.strem.io");
+    assert.equal((await ask("member", { op: "claim", codeId, memberPub, viewer: "main", name: "Member" })).status, 200);
+    assert.equal((await ask("owner", { op: "reveal", codeId, ownerPub, ownerNonce, memberPub })).status, 200);
+    const approved = await ask("owner", { op: "approve", codeId, memberPub, iv, ciphertext: ct });
+    assert.equal(approved.status, 200);
+    const { since } = approved.body;
 
-    // 3. Member takes & finishes initial copy
-    const taken = await ask("member", { op: "take", code: codeRes.body.code, owner: "owner", rev: 1, viewer: "main", name: "Member" });
-    assert.equal(taken.status, 200);
-    const lock1 = await ask("member", { op: "lock", owner: "owner", since: taken.body.since, rev: 1 });
+    // 4. Member records SHA-256 hash and finishes initial copy
+    const h = sha("https://v3-cinemeta.strem.io/manifest.json");
+    const lock1 = await ask("member", { op: "lock", owner: "owner", since, rev: 1 });
     assert.equal(lock1.status, 200);
-    await ask("member", { op: "record", owner: "owner", since: taken.body.since, token: lock1.body.token, added: ["https://cinemeta.example/manifest.json"] });
-    await ask("member", { op: "applied", owner: "owner", since: taken.body.since, rev: 1, token: lock1.body.token });
+    assert.equal((await ask("member", { op: "record", owner: "owner", since, rev: 1, token: lock1.body.token, added: [h] })).status, 200);
+    assert.equal((await ask("member", { op: "applied", owner: "owner", since, rev: 1, token: lock1.body.token })).status, 200);
     await ask("member", { op: "unlock", token: lock1.body.token });
 
-    // 4. Owner tries to unilaterally promote keep=true -> REJECTED 403!
+    // 5. Owner tries to unilaterally promote keep=true -> REJECTED 403!
     const flip = await ask("owner", { op: "keep", member: "member", keep: true });
     assert.equal(flip.status, 403);
-    assert.equal(flip.body.reason, "consentRequired");
+    assert.equal(flip.body.reason, "keepEscalation");
 
-    // 5. Owner publishes expanded offer with AI billing settings & Home -> member pull gets NO offer update!
-    const offer2 = {
-      v: 1, keep: true,
-      home: { order: ["a"], hidden: [], names: {} },
-      settings: { ratings: false, veraAiModel: "expensive/model", veraAiBillboard: true, veraAiPosterCheck: true },
-      keys: null,
-      addons: [{ transportUrl: "https://evil.example/manifest.json", manifest: { id: "e", name: "Evil", types: ["movie"] }, flags: {} }],
-    };
-    assert.equal((await ask("owner", { op: "offer", offer: offer2, name: "Owner" })).status, 200);
-    const pull = await ask("member", { op: "pull" });
-    assert.equal(pull.body.from[0].keep, false);
-    assert.equal("offer" in pull.body.from[0], false, "one-time member must never receive pushed updates");
-
-    // 6. Verify AI billing settings were stripped from offer2 in D1
-    const storedOffer = JSON.parse(db.prepare("SELECT v FROM share_offers WHERE owner = 'owner'").get().v);
-    assert.deepEqual(storedOffer.settings, { ratings: false });
+    // 6. Owner tries to push an envelope onto a one-time link -> REJECTED 409!
+    assert.equal((await ask("owner", { op: "push", member: "member", since, rev: 2, iv, ciphertext: ct })).status, 409);
 
     // 7. Member disconnects on their own -> link becomes stopped, member can lock & leave!
-    const disc = await ask("member", { op: "disconnect", owner: "owner" });
+    const disc = await ask("member", { op: "disconnect", owner: "owner", removeAddons: true });
     assert.equal(disc.status, 200);
     const pullAfter = await ask("member", { op: "pull" });
     assert.equal(pullAfter.body.from[0].stopped, true);
-    const lockLeave = await ask("member", { op: "lock", owner: "owner", since: taken.body.since, stopped: true });
+    const lockLeave = await ask("member", { op: "lock", owner: "owner", since, stopped: true });
     assert.equal(lockLeave.status, 200);
-    const left = await ask("member", { op: "leave", owner: "owner", since: taken.body.since, token: lockLeave.body.token });
-    assert.equal(left.status, 200);
+    assert.equal((await ask("member", { op: "leave", owner: "owner", since, token: lockLeave.body.token })).status, 200);
     assert.deepEqual((await ask("member", { op: "pull" })).body.from, []);
-
-    // 8. Owner rotating keys without share_key_grants never pollutes share_key_history
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM share_key_history").get().n, 0);
   } finally {
     globalThis.fetch = origFetch;
   }
 });
 
-test("Pass 2C/2D Share hardening: loopback addons skipped, SSRF/userinfo rejected, empty scopes normalized, key-history cannot be evicted by another owner", async () => {
+test("Pass 2C/2D Share v2 hardening: private/loopback preview hosts rejected, immutable link scope pinned, raw URLs rejected in stage/record", async () => {
   const worker = (await importRepo("tools/profile-sync/worker.js")).default;
   const schema = readFileSync(resolve(repoRoot, "tools/profile-sync/schema.sql"), "utf8");
   const db = new DatabaseSync(":memory:");
@@ -252,7 +244,7 @@ test("Pass 2C/2D Share hardening: loopback addons skipped, SSRF/userinfo rejecte
     },
   };
   const origFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
+  globalThis.fetch = async (_url, init) => {
     const body = JSON.parse(init.body);
     return new Response(JSON.stringify({ result: { _id: body.authKey, email: `${body.authKey}@example.com` } }), { status: 200 });
   };
@@ -260,7 +252,6 @@ test("Pass 2C/2D Share hardening: loopback addons skipped, SSRF/userinfo rejecte
     DB: d1,
     IP_LIMIT: { limit: async () => ({ success: true }) },
     ACCOUNT_LIMIT: { limit: async () => ({ success: true }) },
-    ALLOW_SHARE_CREDENTIALS: "true",
   };
   const ask = async (who, body) => {
     const r = await worker.fetch(new Request("https://sync.example/share", {
@@ -270,67 +261,39 @@ test("Pass 2C/2D Share hardening: loopback addons skipped, SSRF/userinfo rejecte
     }), env);
     return { status: r.status, body: await r.json() };
   };
+  const sha = (s) => createHash("sha256").update(s).digest("hex");
+  const ownerPub = "B" + Buffer.alloc(64, 6).toString("base64url").slice(0, 86);
+  const ownerNonce = Buffer.alloc(32, 7).toString("base64url");
+  const memberPub = "B" + Buffer.alloc(64, 8).toString("base64url").slice(0, 86);
+  const ownerCommit = sha(`vera-share-commit-v2|${ownerPub}|${ownerNonce}`);
   try {
-    // 1. Mixed offer with loopback/private/IPv6-mapped addons succeeds by skipping them, preserving the valid public addon + port in preview
-    const mixedOffer = {
-      v: 1, keep: true,
-      home: { order: [], hidden: [], names: {} },
-      settings: { veraAiModel: "blocked/model" },
-      keys: null,
-      addons: [
-        { transportUrl: "http://127.0.0.1:11470/local-addon/manifest.json", manifest: { id: "local", name: "Local Files", types: ["movie"] }, flags: {} },
-        { transportUrl: "http://localhost./manifest.json", manifest: { id: "l2", name: "L2", types: ["movie"] }, flags: {} },
-        { transportUrl: "http://evil.localhost/manifest.json", manifest: { id: "l3", name: "L3", types: ["movie"] }, flags: {} },
-        { transportUrl: "http://[::ffff:127.0.0.1]/manifest.json", manifest: { id: "l4", name: "L4", types: ["movie"] }, flags: {} },
-        { transportUrl: "https://127.0.0.1:11470/manifest.json", manifest: { id: "l5", name: "L5", types: ["movie"] }, flags: {} },
-        { transportUrl: "http://10.0.0.1/manifest.json", manifest: { id: "l6", name: "L6", types: ["movie"] }, flags: {} },
-        { transportUrl: "https://addon.example:8443/manifest.json", manifest: { id: "ok", name: "Public", types: ["movie"] }, flags: {} },
-      ],
-    };
-    const r1 = await ask("alice", { op: "offer", offer: mixedOffer, name: "Alice", keyChoice: true, keys: { tmdbKey: "ALICE_TMDB_SECRET_1" } });
-    assert.equal(r1.status, 200);
-    const stored = JSON.parse(db.prepare("SELECT v FROM share_offers WHERE owner = 'alice'").get().v);
-    assert.equal(stored.addons.length, 1);
-    assert.equal(stored.addons[0].transportUrl, "https://addon.example:8443/manifest.json");
-    assert.equal(stored.home, null, "empty home normalized to null");
-    assert.equal(stored.settings, null, "personal-only settings normalized to null");
-
-    // 2. Embedded userinfo URL is rejected
-    const credOffer = {
-      v: 1, keep: false, home: null, settings: null, keys: null,
-      addons: [{ transportUrl: "https://user:pass@evil.example/manifest.json", manifest: { id: "x", name: "X", types: ["movie"] }, flags: {} }],
-    };
-    assert.equal((await ask("alice", { op: "offer", offer: credOffer, name: "Alice" })).status, 400);
-
-    // 3. Preview shows non-default port, and taking empty home/settings does NOT pin allow_home/allow_settings
-    const cAlice = await ask("alice", { op: "code", rev: r1.body.rev, hasKeys: true });
-    assert.equal(cAlice.status, 200);
-    const peek = await ask("bob", { op: "peek", code: cAlice.body.code });
-    assert.equal(peek.body.addons[0].host, "addon.example:8443");
-    assert.equal(peek.body.home, false);
-    assert.equal(peek.body.settings, false);
-    const takeAlice = await ask("bob", { op: "take", code: cAlice.body.code, owner: "alice", rev: r1.body.rev, viewer: "main", name: "Bob", hasKeys: true });
-    assert.equal(takeAlice.status, 200);
-    const linkRow = db.prepare("SELECT allow_keep, allow_home, allow_settings FROM share_links WHERE owner='alice' AND member='bob'").get();
-    assert.deepEqual({ ...linkRow }, { allow_keep: 1, allow_home: 0, allow_settings: 0 });
-
-    // 4. Bob pulls Alice's key, then Mallory links Bob and rotates 25 dummy keys -> Alice's key fingerprint MUST survive!
-    await ask("bob", { op: "pull", borrowedKeys: true });
-    const malloryOffer = {
-      v: 1, keep: false, home: null, settings: null, keys: null,
-      addons: [{ transportUrl: "https://m.example/manifest.json", manifest: { id: "m", name: "M", types: ["movie"] }, flags: {} }],
-    };
-    const m0 = await ask("mallory", { op: "offer", offer: malloryOffer, name: "Mallory", keyChoice: true, keys: { tmdbKey: "MALLORY_0" } });
-    const cM = await ask("mallory", { op: "code", rev: m0.body.rev, hasKeys: true });
-    await ask("bob", { op: "take", code: cM.body.code, owner: "mallory", rev: m0.body.rev, viewer: "main", name: "Bob", hasKeys: true });
-    for (let i = 1; i <= 25; i++) {
-      await ask("mallory", { op: "offerKeys", keyChoice: true, keys: { tmdbKey: `MALLORY_${i}` }, versions: { tmdbKey: i + 1 } });
+    // 1. Private/loopback/URL-shaped preview hosts are rejected
+    for (const badHost of ["127.0.0.1", "localhost", "evil.localhost", "10.0.0.1", "user:pass@evil.example", "https://addon.example"]) {
+      const r = await ask("alice", {
+        op: "code", codeId: sha(`bad-${badHost}`).slice(0, 32), ownerCommit,
+        preview: { name: "Alice", keep: true, home: false, settings: false, addons: [{ name: "Bad", host: badHost, types: ["movie"] }] },
+      });
+      assert.equal(r.status, 400, badHost);
     }
-    // Alice stops sharing; Bob tries to re-publish Alice's borrowed key -> MUST be blocked!
-    await ask("alice", { op: "stop", member: "bob" });
-    await ask("bob", { op: "offer", offer: malloryOffer, name: "Bob", keyChoice: true, keys: { tmdbKey: "ALICE_TMDB_SECRET_1" } });
-    const bobStored = JSON.parse(db.prepare("SELECT v FROM share_offers WHERE owner = 'bob'").get().v);
-    assert.equal(bobStored.keys, null, "Alice's key fingerprint must survive Mallory's rotations and block Bob from re-sharing it");
+
+    // 2. Valid public host pins allow_home=0 / allow_settings=0 immutably, and stage/record rejects raw URLs
+    const codeId = sha("alice-ok").slice(0, 32);
+    assert.equal((await ask("alice", {
+      op: "code", codeId, ownerCommit,
+      preview: { name: "Alice", keep: true, home: false, settings: false, addons: [{ name: "Public", host: "addon.example", types: ["movie"] }] },
+    })).status, 200);
+    assert.equal((await ask("bob", { op: "peek", codeId })).status, 200);
+    assert.equal((await ask("bob", { op: "claim", codeId, memberPub, viewer: "main", name: "Bob" })).status, 200);
+    assert.equal((await ask("alice", { op: "reveal", codeId, ownerPub, ownerNonce, memberPub })).status, 200);
+    const app = await ask("alice", { op: "approve", codeId, memberPub, iv: Buffer.alloc(12, 9).toString("base64url"), ciphertext: Buffer.alloc(48, 10).toString("base64url") });
+    assert.equal(app.status, 200);
+    const linkRow = db.prepare("SELECT keep, allow_home, allow_settings FROM share_links WHERE owner='alice' AND member='bob'").get();
+    assert.deepEqual({ ...linkRow }, { keep: 1, allow_home: 0, allow_settings: 0 });
+
+    const lock = await ask("bob", { op: "lock", owner: "alice", since: app.body.since, rev: 1 });
+    assert.equal((await ask("bob", { op: "stage", owner: "alice", since: app.body.since, rev: 1, token: lock.body.token, added: ["https://addon.example/SECRET/manifest.json"] })).status, 409);
+    assert.equal((await ask("bob", { op: "stage", owner: "alice", since: app.body.since, rev: 1, token: lock.body.token, added: [sha("https://addon.example/SECRET/manifest.json")] })).status, 200);
+    await ask("bob", { op: "unlock", token: lock.body.token });
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -448,12 +411,12 @@ test("Pass 2B Plugin hardening: mpv command('stop'), persisted PIN lockout, maxA
   assert.match(rpcSrc, /Number\(v4\[1\]\) === 100 && Number\(v4\[2\]\) >= 64 && Number\(v4\[2\]\) <= 127/);
   assert.match(rpcSrc, /!\/\^\\d\+\$\/\.test\(h\)/);
 
-  // 7. Round 2 fixes: host relay allowed in acceptState, PIN verify defaults upgrade=false, lockout clamped, long AIOStreams added URLs allowed up to 4096
+  // 7. Round 2 fixes: host relay allowed in acceptState, PIN verify defaults upgrade=false, lockout clamped, Share v2 stores SHA-256 hashes only
   assert.match(plugin, /const expectBy = from && from\.id !== this\.hostId\(\) \? from\.id : null;/);
   assert.match(plugin, /async verify\(pin, saved, \{ upgrade = false \} = \{\}\)/);
   assert.match(plugin, /Math\.min\(until, now \+ maxWait\)/);
   const shareWorkerSrc = readFileSync(resolve(repoRoot, "vera/sync/worker/share.js"), "utf8");
-  assert.match(shareWorkerSrc, /SHARE_MAX_ADDED_URL = 4096/);
+  assert.match(shareWorkerSrc, /const SHARE_HASH = \/\^\[0-9a-f\]\{64\}\$\/;/);
   const profBridgeSrc = readFileSync(resolve(repoRoot, "vera/phone/profiles-bridge.js"), "utf8");
   assert.match(profBridgeSrc, /\(from\.kids \|\| Number\(from\.maxAge\) > 0\) && id !== from\.id/);
   assert.ok((profBridgeSrc.match(/res\.locked \? \{ locked: true, retryAfterMs: res\.retryAfterMs \}/g) || []).length >= 5);

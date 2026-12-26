@@ -9,7 +9,6 @@ crons = ["0 * * * *"]
 # Self-host defaults (permissive for your own household; override in your own account as needed).
 [vars]
 REQUIRE_ENCRYPTED_KEYS = "false"
-ALLOW_SHARE_CREDENTIALS = "true"
 ENABLE_REMOTE_LOG = "false"
 
 # The profiles, one row per account and key (migrations/0001_initial.sql & schema.sql).
@@ -45,7 +44,6 @@ crons = ["0 * * * *"]
 
 [env.public.vars]
 REQUIRE_ENCRYPTED_KEYS = "true"
-ALLOW_SHARE_CREDENTIALS = "false"
 ENABLE_REMOTE_LOG = "false"
 
 [[env.public.d1_databases]]
