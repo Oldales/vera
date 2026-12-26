@@ -358,6 +358,7 @@ export function createStreamResolver({
       return null;
     }
     if (!url && stream.infoHash && !bridge.torrentUrl) {
+      pending.cameToNothing = true;
       session.clearActive();
       stopPartyPoll();
       api.diagnostics.tv2Finding(false);
@@ -381,6 +382,7 @@ export function createStreamResolver({
           onTv = true;
           if (choice === 1) native.saveSetting(settingsId, "tvTorrents", "true");
         } else {
+          pending.cameToNothing = true;
           session.clearActive();
           stopPartyPoll();
           api.diagnostics.tv2Finding(false);
@@ -402,6 +404,7 @@ export function createStreamResolver({
         if (!current()) return null;
         if (choice === 1) onTv = true;
         else {
+          pending.cameToNothing = true;
           session.clearActive();
           stopPartyPoll();
           if (loc.hash === hash) hist?.back();
@@ -414,6 +417,7 @@ export function createStreamResolver({
       url = native.torrentUrl(JSON.stringify({ infoHash: stream.infoHash, fileIdx: Number.isInteger(stream.fileIdx) ? stream.fileIdx : -1, trackers, name })) || null;
       torrent = !!url;
       if (!url) {
+        pending.cameToNothing = true;
         session.clearActive();
         stopPartyPoll();
         api.diagnostics.tv2Finding(false);

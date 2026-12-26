@@ -35,6 +35,9 @@
      viewer.
   7. External player (`playExternally` / `watchedElsewhere`): requires the playback to still be the
      active owned playback (`activePlaybackId = some owner.playbackId`) and matching viewer.
+  8. The page's own side, for every app (`playback.js`, `retry-close.js`, `engine-rpc.js`): every write to Stremio's
+     core asks right before it who is watching, in Vera and in the core; a play that came to nothing leaves the page
+     with what still plays; a Back of Vera's own never starts a video; what a spare may replace, and where it starts.
 
   Check with:
     lean vera/proofs/PlaybackProgressSpec.lean
@@ -740,5 +743,152 @@ theorem close_error_log_never_attributed_to_other_viewer
     mayLogCloseError owner activePid curViewer pageViewer sw hasError = false := by
   have hjs : jsViewerMatches owner.viewer pageViewer = false := beq_false_of_ne hdiff
   simp [mayLogCloseError, hjs]
+
+-- ---------------------------------------------------------------------------
+-- 8. The page's own side (`vera/bridge/playback.js`, `retry-close.js`, `engine-rpc.js`), for every app
+-- ---------------------------------------------------------------------------
+
+/-- Vera's viewer and the core's selected profile agree (`veraProfileSettled`, `playback/core-profile.js`). [linked]: the
+    Stremio profile that viewer is, [core]: the one the core has selected. Either may be unknown (no Stremio profiles, a
+    viewer of Vera's own, a core that hasn't said): then nothing is held back, as before. -/
+def settled (linked core : Option String) : Bool :=
+  match normId linked, normId core with
+  | some l, some c => l == c
+  | _, _ => true
+
+/-- Asked right before each write: the page's viewer is still the playback's, and the core is on their profile. -/
+def mayWrite (owner pageViewer linked core : Option String) : Bool :=
+  wireViewer owner == wireViewer pageViewer && settled linked core
+
+/-- With both known, a write lands in the profile of the viewer who was watching. -/
+theorem write_lands_in_own_profile (owner page : Option String) (l c : String)
+    (hl : normId (some l) = some l) (hc : normId (some c) = some c)
+    (h : mayWrite owner page (some l) (some c) = true) : wireViewer owner = wireViewer page ∧ c = l := by
+  simp only [mayWrite, settled, hl, hc, Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨h.1, h.2.symm⟩
+
+/-- The core on the next profile before Vera is: nothing is written. -/
+theorem core_ahead_writes_nothing : mayWrite (some "v1") (some "v1") (some "p1") (some "p2") = false := by decide
+
+theorem other_viewer_writes_nothing (owner page linked core : Option String)
+    (h : wireViewer owner ≠ wireViewer page) : mayWrite owner page linked core = false := by
+  have hb : (wireViewer owner == wireViewer page) = false := by simpa using h
+  simp [mayWrite, hb]
+
+/-- No profiles, or a core that hasn't said: the viewer alone decides, as before. -/
+theorem unknown_profile_as_before (owner page other : Option String) :
+    mayWrite owner page none other = (wireViewer owner == wireViewer page) ∧
+    mayWrite owner page other none = (wireViewer owner == wireViewer page) := by
+  have hn : normId none = none := rfl
+  constructor
+  · simp [mayWrite, settled, hn]
+  · cases h : normId other <;> simp [mayWrite, settled, hn, h]
+
+/-- `videoWatched` for several episodes: each write is asked for on its own, and the first refusal ends it. The flag is
+    `mayWrite` at that write. -/
+def markEach : List (String × Bool) → List String
+  | [] => []
+  | (video, ok) :: rest => if ok then video :: markEach rest else []
+
+theorem marked_only_while_allowed (l : List (String × Bool)) (v : String) (h : v ∈ markEach l) : (v, true) ∈ l := by
+  induction l with
+  | nil => simp [markEach] at h
+  | cons x rest ih =>
+    obtain ⟨w, ok⟩ := x
+    cases ok with
+    | false => simp [markEach] at h
+    | true =>
+      simp only [markEach, ite_true, List.mem_cons] at h
+      rcases h with h | h
+      · subst h; exact List.mem_cons_self
+      · exact List.mem_cons_of_mem _ (ih h)
+
+/-- A switch between two writes: nothing after it is written, also not once the viewer is back. -/
+theorem nothing_after_a_switch (v : String) (rest : List (String × Bool)) : markEach ((v, false) :: rest) = [] := rfl
+
+/-- The page after a play that came to nothing (called off, or turned down by the app) while another video plays. -/
+structure AfterB where
+  session : Option String
+  closes : Option String
+  deriving DecidableEq, Repr
+
+/-- `takeUpAgain`. [previous]: what played when the play was asked for; [native]: what the native player has now; [own]:
+    `mayWrite` for it. A video that still plays has the page again; anything else is closed. -/
+def afterB (previous native : Option String) (own : Bool) : AfterB :=
+  if own && previous.isSome && previous == native then { session := previous, closes := none }
+  else { session := none, closes := previous }
+
+theorem still_playing_keeps_the_page (a : String) :
+    afterB (some a) (some a) true = { session := some a, closes := none } := by simp [afterB]
+
+/-- Never left playing with no page behind it (its place would be lost): the page has it, or closes it. -/
+theorem never_unbacked (a : String) (native : Option String) (own : Bool) :
+    (afterB (some a) native own).session = some a ∨ (afterB (some a) native own).closes = some a := by
+  unfold afterB
+  split <;> simp
+
+theorem other_viewers_video_not_taken_up (previous native : Option String) :
+    (afterB previous native false).session = none := by simp [afterB]
+
+/-- The page is back at A's address before Stremio's core has A's video again: until it has, no place is written, or A's
+    would land on B's title. -/
+def writesPlace (restoring own : Bool) : Bool := own && !restoring
+
+theorem no_place_on_the_other_title (own : Bool) : writesPlace true own = false := by simp [writesPlace]
+
+inductive Landing where
+  | page          -- not the player: stay
+  | keep          -- the player, with what plays there
+  | start         -- a play that was asked for
+  | further       -- an old player address: Back once more
+  deriving DecidableEq, Repr
+
+/-- Where a Back of Vera's own ends (`goBack`). The history has a player address for every video that was played over
+    another; its video is over. -/
+def landing (isPlayer playsHere askedFor : Bool) : Landing :=
+  if !isPlayer then .page else if askedFor then .start else if playsHere then .keep else .further
+
+theorem back_never_starts_an_old_video (isPlayer playsHere : Bool) : landing isPlayer playsHere false ≠ .start := by
+  cases isPlayer <;> cases playsHere <;> decide
+
+/-- Where a stream that takes another's place starts (`spareStart`): where that one got to; it never got going: at 0:00
+    after a Restart, else where it was to start. `none`: nothing to go by, Stremio's saved place. -/
+def spareStart (timeMs startMs : Nat) (fromZero : Bool) : Option Nat :=
+  if timeMs > 0 then some timeMs else if fromZero then some 0 else if startMs > 0 then some startMs else none
+
+theorem spare_goes_on_where_it_stopped (t s : Nat) (z : Bool) (h : t > 0) : spareStart t s z = some t := by
+  simp [spareStart, h]
+
+/-- A Restart that got to ten minutes isn't started over by the next stream. -/
+example : spareStart 600000 0 true = some 600000 := by decide
+
+theorem restart_that_never_played_starts_at_zero (s : Nat) : spareStart 0 s true = some 0 := by simp [spareStart]
+
+theorem spare_keeps_the_start (s : Nat) (h : s > 0) : spareStart 0 s false = some s := by simp [spareStart, h]
+
+/-- The fallback after an error with no cover up (`handlePostCloseError`): Vera's one kept spare. Offline every stream
+    fails the same way, and the spare would be used up for nothing. -/
+def maySpare (online own hasCover retrying : Bool) : Bool := online && own && !hasCover && !retrying
+
+theorem no_spare_offline (own cover r : Bool) : maySpare false own cover r = false := by simp [maySpare]
+theorem no_spare_for_another_viewer (online cover r : Bool) : maySpare online false cover r = false := by simp [maySpare]
+
+/-- What follows a stream this device can't play. -/
+inductive AfterFailure where
+  | nextStream    -- Vera's order goes on by itself
+  | listAgain     -- the app's stream list opens again: the viewer picks
+  | message
+  deriving DecidableEq, Repr
+
+/-- [picked]: the viewer tapped this very stream; [hasList]: the app can open its list again (`veraPickFailed`: the
+    phone, the iPhone and the native TV screens. The older TV page can't, nor tell a tap from Continue Watching). -/
+def afterFailure (picked hasList untried : Bool) : AfterFailure :=
+  if picked && hasList then .listAgain else if untried then .nextStream else .message
+
+theorem own_pick_is_not_replaced (untried : Bool) : afterFailure true true untried ≠ .nextStream := by
+  cases untried <;> decide
+
+theorem veras_pick_goes_on (hasList : Bool) : afterFailure false hasList true = .nextStream := by
+  cases hasList <;> decide
 
 end Vera.PlaybackProgress

@@ -320,6 +320,14 @@
               spares = veraSparesOf(veraPs.items.filter((x) => !veraBad.has(x)), good);
             }
           }
+          // (18+ may have been switched off while the links were checked. From here to the answer nothing waits, and the
+          // answer's pass lets the app start it: AdultSafetySpec Section 12)
+          veraAdultNow = veraItemAdultVerdict(veraItem, veraMetaNow, veraEp);
+          if (veraAdultNow !== "allow") {
+            quickPlay.spares = []; veraLast.pending = null;
+            return veraAdultDenial(veraAdultNow);
+          }
+          veraAdultPass(veraItem.st.deepLinks.player);
           quickPlay.from = from;
           quickPlay.veraSparesVideoId = veraVid;
           // (Track A: the one problem-log entry for this Play, player.pick, and its trace)

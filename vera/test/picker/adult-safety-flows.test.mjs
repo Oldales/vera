@@ -76,13 +76,14 @@ const STATES = [
 // ---- Harnesses: each runs one plugin path as the app does; `arm` builds it under the list's viewer and returns the
 // call made at Play time ----
 
-function phonePlay(w, meta, file, { shown = false, items = null, lookup = null, noPage = false } = {}) {
+function phonePlay(w, meta, file, { shown = false, items = null, lookup = null, noPage = false, probe = null } = {}) {
   const it = listed(file, meta);
   const list = items || [it];
   const qp = { played: null, play(x) { qp.played = x; }, spares: [] };
   const ps = { items: list, options: {}, library: [], state: noPage ? { selected: page(meta).selected } : page(meta), veraPick: list[0] };
   const api = vm.runInNewContext(`({ ${between(plugin, "      async play(index, veraManual, veraWant, nextToken) {", "      // Vera: a Play called off before the player opened")} veraFind, libraryLink: async () => null })`, {
     ...adultCtx(lookup ? { veraAdultTitleLookup: lookup } : {}),
+    ...(probe ? { veraStreamPicker: { probeFirst: probe } } : {}),
     veraFind: () => (shown !== false ? null : { item: list[0] }),
     phoneStreams: ps, quickPlay: qp,
     veraPick: { spares: (pool, chosen) => pool.filter((x) => x !== chosen) },
@@ -92,28 +93,27 @@ function phonePlay(w, meta, file, { shown = false, items = null, lookup = null, 
     log() {},
   });
   const want = shown === true ? { play: it.st.deepLinks.player } : typeof shown === "string" ? { play: shown } : null;
-  return { qp, play: () => api.play(0, true, want, 0) };
+  return { qp, it, play: () => api.play(0, !probe, want, 0) };
 }
 
-function resume(w, meta, file, { withPage = true, lookup = null } = {}) {
-  const st = stream(file);
+function resume(w, meta, file, { withPage = true, lookup = null, st = stream(file), videoId = meta.id, matches = normalize.veraStreamMatchesVideo } = {}) {
   const fn = vm.runInNewContext(`({ ${between(plugin, "      async veraLinkHidden(", "      veraSyncVault(")} }).veraLinkHidden`, {
     ...adultCtx(lookup ? { veraAdultTitleLookup: lookup } : {}),
     Blob, Response, DecompressionStream, atob, log() {},
     core: () => ({ getState: async (k) => (k === "ctx" ? { profile: { addons: [] } } : k === "meta_details" && withPage ? page(meta) : null) }),
     veraStreamRules: { hidden: () => false },
     veraIsMultiEp: normalize.veraIsMultiEp,
-    veraStreamMatchesVideo: normalize.veraStreamMatchesVideo,
+    veraStreamMatchesVideo: matches,
     veraLast: {},
   });
-  return () => fn(pack(st, meta), meta.id, { type: meta.type, id: meta.id });
+  return () => fn(pack(st, meta, videoId), videoId, { type: meta.type, id: meta.id });
 }
 
-function savedLink(w, meta, saved, next = [], { lookup = null } = {}) {
+function savedLink(w, meta, saved, next = [], { lookup = null, onEncode = null } = {}) {
   const api = vm.runInNewContext(`({ ${between(plugin, "      async veraSavedLink(saved, next) {", "      // Vera: tap-time lookup of this viewer's last played route")} })`, {
     ...adultCtx({ veraAdultTitleLookup: lookup || (async (type, id) => (id === meta.id ? meta : null)) }),
     core: () => ({ getState: async (k) => (k === "ctx" ? { profile: { addons: [{ transportUrl: TR, manifest: { resources: ["meta"], types: ["movie", "series"] } }] } } : null) }),
-    downloads: { encode: async (s) => `enc-${s.behaviorHints.filename}` },
+    downloads: { encode: async (s) => { onEncode?.(); return `enc-${s.behaviorHints.filename}`; } },
     quickPlay: {}, veraLast: {}, window: {},
   });
   return { call: () => api.veraSavedLink(saved, next), win: () => api.__win };
@@ -145,7 +145,7 @@ function library(w, meta, file, { withPage = true } = {}) {
   return () => api.libraryLink(fileRow, withPage ? page(meta) : { selected: page(meta).selected });
 }
 
-function qualityApi(w, meta, items) {
+function qualityApi(w, meta, items, { probe = null } = {}) {
   const ps = { items, options: { torrents: true, limit: 2160 }, state: page(meta) };
   const probes = [];
   const ctx = {
@@ -154,7 +154,7 @@ function qualityApi(w, meta, items) {
     veraLink: {},
     veraLast: { switched() {} },
     veraPick: { playable: () => true, order: (l) => l, choose: (l) => ({ item: l[0] }), dedupeKey: () => null },
-    veraStreamPicker: { probeFirst: async (list) => { probes.push(list); return list[0] || null; } },
+    veraStreamPicker: { probeFirst: async (list) => { probes.push(list); await probe?.(); return list[0] || null; } },
     isUsableStream: () => true,
     quickPlay: { label: (d) => `${d.res}p` },
     String,
@@ -769,5 +769,93 @@ describe("the play payload carries a download's class (iPhone downloads save it)
     }
     assert.equal(veraAdultTitleClass({ name: "", genres: ["Drama"] }), "clean");
     assert.equal(veraAdultTitleClass({ name: "", genres: ["Adult"] }), "adult");
+  });
+});
+
+// AdultSafetySpec Sections 11 and 12: the setting that counts is the one at the end of a check, and the yes to a link
+// only lets it start while it still holds.
+describe("18+ switched off while a check is running", () => {
+  const off = (w) => w.set(["A", false]);
+
+  test("a player link: the setting is read after its title was looked up", async (t) => {
+    const w = viewerWorld(t);
+    const link = pack(stream(CLEAN_FILE[NIGHT.id]), NIGHT);
+    w.set(["A", true]);
+    assert.equal((await normalize.veraPlayerLinkVerdict(link, { meta: NIGHT })).verdict, "allow");
+    // (while the link is read)
+    const reading = normalize.veraPlayerLinkVerdict(link, { meta: NIGHT });
+    off(w);
+    assert.equal((await reading).verdict, "deny");
+    // (while the title is looked up: a marked file is looked up with 18+ on too)
+    const marked = pack(stream("Night.Shift.XXX.2019.1080p.mkv"), NIGHT);
+    w.set(["A", true]);
+    assert.equal((await normalize.veraPlayerLinkVerdict(marked, { lookup: async () => NIGHT })).verdict, "allow");
+    assert.equal((await normalize.veraPlayerLinkVerdict(marked, { lookup: async () => { off(w); return NIGHT; } })).verdict, "deny");
+    w.set(["A", true]);
+    assert.equal((await normalize.veraPlayerLinkVerdict(marked, { lookup: async () => { off(w); return null; } })).verdict, "deny");
+  });
+
+  test("a caller's own allowAdult: false is as with 18+ off, true opens nothing the viewer has off", async (t) => {
+    const w = viewerWorld(t);
+    const link = pack(stream(CLEAN_FILE[NIGHT.id]), NIGHT);
+    const ask = async (allowAdult) => (await normalize.veraPlayerLinkVerdict(link, { meta: NIGHT, allowAdult })).verdict;
+    w.set(["A", true]);
+    assert.deepEqual([await ask(undefined), await ask(true), await ask(false)], ["allow", "allow", "deny"]);
+    w.set(["A", false]);
+    assert.deepEqual([await ask(undefined), await ask(true), await ask(false)], ["deny", "deny", "deny"]);
+    w.set(["K", true]);
+    assert.equal(await ask(true), "deny", "nor for a kids profile");
+  });
+
+  test("Play's own pick: its links are being checked", async (t) => {
+    const w = viewerWorld(t);
+    w.set(["A", true]);
+    const stays = phonePlay(w, NIGHT, CLEAN_FILE[NIGHT.id], { probe: async (list) => list[0] });
+    assert.equal(await stays.play(), stays.it.st.deepLinks.player);
+    const h = phonePlay(w, NIGHT, CLEAN_FILE[NIGHT.id], { probe: async (list) => { off(w); return list[0]; } });
+    assert.deepEqual(plain(await h.play()), deny);
+    assert.equal(h.qp.played, null);
+  });
+
+  test("a stream for another quality, and a download's own link", async (t) => {
+    const w = viewerWorld(t);
+    w.set(["A", true]);
+    const items = [listed(CLEAN_FILE[NIGHT.id], NIGHT)];
+    const link = items[0].st.deepLinks.player;
+    assert.equal(await qualityApi(w, NIGHT, items).api.veraQualityLink(link), link);
+    assert.equal(await qualityApi(w, NIGHT, items, { probe: () => off(w) }).api.veraQualityLink(link), null);
+
+    w.set(["A", true]);
+    const saved = savedOf(NIGHT, CLEAN_FILE[NIGHT.id], { veraAdult: "adult" });
+    let asked = 0;
+    const call = savedLink(w, NIGHT, saved, [], { lookup: async () => NIGHT, onEncode: () => { asked++; off(w); } }).call;
+    assert.equal((await call()).veraDenied, "unavailable"); // (its title was never looked up)
+    assert.equal(asked, 1);
+  });
+
+  test("Resume: the route is held back, not failed", async (t) => {
+    const w = viewerWorld(t);
+    // (a later season's file numbered through the whole show: the title is looked up a second time for that)
+    const SHOW = { id: "tt9990005", type: "series", name: "Night Shift", genres: ["Adult"], videos: [{ id: "tt9990005:2:1", season: 2, episode: 1 }] };
+    const st = stream("Night.Shift.S03E09.1080p.WEB.mkv");
+    w.set(["A", true]);
+    let lookups = 0;
+    const fn = resume(w, SHOW, "", { withPage: false, st, videoId: "tt9990005:2:1", lookup: async () => { lookups++; off(w); return SHOW; }, matches: (s, id, m) => !!m });
+    assert.equal(await fn(), "transient");
+    assert.equal(lookups, 1);
+  });
+
+  test("the yes to a link holds for the viewer and setting it was given under, and no other link", (t) => {
+    const w = viewerWorld(t);
+    const { veraAdultPass, veraAdultPassHolds } = adultCtx();
+    const link = `#/player/holds${Math.random()}`;
+    assert.equal(veraAdultPassHolds(link), false);
+    for (const [given, now, holds] of [[true, true, true], [true, false, false], [false, false, true], [false, true, true]]) {
+      w.set(["A", given]);
+      veraAdultPass(link);
+      w.set(["A", now]);
+      assert.equal(veraAdultPassHolds(link.slice(1)), holds, JSON.stringify({ given, now }));
+    }
+    assert.equal(veraAdultPassHolds(`${link}x`), false);
   });
 });

@@ -1,7 +1,7 @@
 // Episode tag parsing, wrong-episode/clip filtering, and canonical stream normalization.
 // Directly importable as an ES module and synced into dxbi.plugin.js via `node vera/sync-modules.mjs`.
 import { TRUSTED_GROUPS, veraRuntimeSec, veraStreamRules } from "./core.js";
-import { veraAdultOptIn, veraAdultTitleClass, veraAdultTitleMarked, veraAdultVerdict } from "../core/adult-safety.js";
+import { veraAdultOptIn, veraAdultPass, veraAdultTitleClass, veraAdultTitleMarked, veraAdultVerdict } from "../core/adult-safety.js";
 
 const _VERA_EP_TECH_WORD = /^(?:mkv|mp4|avi|m4v|mov|ts|m2ts|webm|wmv|flv|mpg|mpeg|srt|web|webdl|webrip|web-dl|web-rip|bluray|blu-ray|bdrip|brrip|bdremux|remux|hdtv|hdrip|dvd|dvdrip|uhd|hd|sd|fhd|hdr|hdr10|dv|sdr|x264|x265|h264|h265|hevc|avc|xvid|divx|av1|aac|ac3|eac3|dd|ddp|dts|truehd|atmos|flac|opus|proper|repack|internal|real|amzn|nf|hmax|max|dsnp|atvp|hulu|pcok|pmtp|stan|it|cr|multi|dual|dubbed|subbed|complete|uncut|extended|10bit|8bit)$/i;
 const _VERA_EP_TITLE_AFTER = /^[ ._]*(\p{L}[\p{L}\p{N}]*(?:-[\p{L}\p{N}]+)?)/iu;
@@ -1282,19 +1282,22 @@ export async function veraAdultTitleLookup(type, metaId) {
 // (P0-A #6, #8, #12, AdultSafetySpec playAnswer) One player link checked now: its own stream against its title.
 // meta: the caller's copy of the title (used only when it's the link's title); else, when the verdict needs it, the
 // title is looked up. An unreadable link is "unavailable". { verdict, st, meta }
+// The viewer's 18+ setting is read as each verdict is given, after what was waited for. allowAdult: false checks as with
+// 18+ off; true opens nothing the viewer has off (AdultSafetySpec Section 11, effective)
 export async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitleLookup, allowAdult } = {}) {
-  const allow = typeof allowAdult === "boolean" ? allowAdult : veraAdultOptIn();
+  const allow = () => allowAdult !== false && veraAdultOptIn();
   const route = veraPlayerLinkRoute(link);
   const st = route ? await veraPlayerLinkStream(link) : null;
   if (!st) return { verdict: "unavailable", st: null, meta: null };
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
   const videoId = route.videoId;
-  let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow, videoId });
+  let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
   // (a marker may be the title's own word: looked up before a refusal too. AdultSafetySpec lookedUp)
   if (verdict !== "allow" && !m && typeof lookup === "function") {
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
-    verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow, videoId });
+    verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
   }
+  if (verdict === "allow") veraAdultPass(link);
   return { verdict, st, meta: m };
 }
 

@@ -65,6 +65,11 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
 - `vera/bridge/contract.js` is checked against Android `Bridge.kt` and iOS `Page.swift`. Playback handoff runs over the
   single `vera/bridge/playback-session.js` state machine.
+- **A playback belongs to its viewer:** Stremio's core changes profile before Vera's viewer does, so each write from the page
+  (place, "watched") asks `mayWrite` (`vera/bridge/playback.js`) or `veraMarker` (`vera/bridge/engine-rpc.js`) right before
+  it, after the last `await`. Go back with `goBack()` there, never `history.back()`: the history has a player address for
+  every video played over another, and landing on one starts it (`PlaybackProgressSpec.lean` section 8,
+  `vera/test/bridge/playback-owner.test.mjs`, on the page in `vera/test/page-playback.mjs`).
 - Title page extras (`vera/reco/more-like.js`): the page gets the plain More Like This row at once, and the AI order only
   goes into the saved answer for the next open. Saved answers (`vera/reco/more-like/saved.js`) hold nothing about the
   viewer, so viewer rules run on every read. The phone also loads the videos on their own (`Stremio.veraVideos`).
@@ -151,6 +156,9 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - Every last playback decision goes through `vera/core/adult-safety.js` (`veraAdultVerdict`: allow / deny /
   unavailable, proved in `AdultSafetySpec.lean`). A failed lookup never plays with 18+ off, and the native apps keep a
   denial apart from a failed check (`VeraPlayAnswer.kt`). The 18+ opt-in applies only to titles marked adult.
+- 18+ can be switched off while a check waits: read it after the last `await`. An allowed link leaves a pass
+  (`veraAdultPass`) and op `play` starts only while that holds, else it checks the link again. A caller's own `allowAdult`
+  can only be stricter than the viewer's setting (`AdultSafetySpec.lean` sections 11 and 12).
 - Test with `node --test vera/test/picker/adult-safety-flows.test.mjs vera/test/picker/adult-safety-p0.test.mjs
   vera/test/picker/adult-off-title.test.mjs` and `lean vera/proofs/PickerSpec.lean`. Use fixtures for **Wrong video**,
   since the phone saves a synced `file=` rule.

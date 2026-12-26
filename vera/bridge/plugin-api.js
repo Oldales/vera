@@ -248,6 +248,9 @@
       }
       catch (_) { return "unavailable"; }
     },
+    // (that yes still holds: the same viewer, and 18+ still on when it was. engine-rpc.js play)
+    veraLinkHolds: (link) => veraAdultPassHolds(link),
+    veraAdultOn: () => veraAdultOptIn(),
     veraIsKids: () => !!(typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked),
     veraKidsAllowed: async (type, id) => {
       try {
@@ -302,6 +305,8 @@
       const candidates = exact ? [item] : [...(castOnly && !castOk(item) ? [] : [item]), ...same];
       if (!candidates.length) return null;
       const good = await veraStreamPicker.probeFirst(candidates, { budgetMs: 8000 });
+      // (18+ may have been switched off while the links were checked)
+      if (good && veraItemAdultVerdict(good, veraMeta, { videoId }) !== "allow") return null;
       if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
       return good ? hash(good.st.deepLinks.player) : null;
     },

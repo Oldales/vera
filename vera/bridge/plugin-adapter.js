@@ -13,6 +13,14 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
       return (dx && dx.veraViewer && dx.veraViewer()) || "";
     },
     rawCurrent: () => window.__dxbi?.veraViewer?.(),
+    // (18+ is on for the viewer now)
+    adultOn: () => {
+      try { return window.__dxbi?.veraAdultOn?.() === true; } catch (_) { return false; }
+    },
+    // (the viewer's own Stremio profile; "" when there are none)
+    profile: () => {
+      try { return String(window.__dxbi?.veraViewerProfile?.() || ""); } catch (_) { return ""; }
+    },
     resumeGeneration: () => window.__dxbi?.veraResumeGeneration?.(),
     resumeAccount: () => {
       try { return String(window.__dxbi?.veraResumeAccount?.() || ""); } catch (_) { return ""; }
@@ -103,7 +111,7 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     quickPlayNext: (isPhone, videoId, hash, opts) => {
       const dx = window.__dxbi;
       if (!dx) return null;
-      if (opts !== undefined) return dx.veraQuickPlayNext?.(videoId, hash, opts);
+      if (opts !== undefined && dx.veraQuickPlayNext) return dx.veraQuickPlayNext(videoId, hash, opts);
       if (!isPhone) return dx.veraQuickPlayNext?.(videoId, hash);
       return dx.veraQuickPlayNext ? dx.veraQuickPlayNext() : dx.quickPlayNext?.();
     },

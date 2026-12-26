@@ -17,6 +17,9 @@
 //                                            "allow".
 //   veraAdultDenial(verdict)              -> { veraDenied: verdict, message } for a native caller to show, or null
 //                                            for "allow".
+//   veraAdultPass(link)                   -> kept as a link is allowed, in the same moment: for this viewer and their 18+
+//                                            setting now. veraAdultPassHolds(link): it still stands, so the link may
+//                                            start without another check (AdultSafetySpec Section 12).
 //   veraAdultStored(title, marked)        -> "adult" | "clean" | "legacy": what a new download stores (Downloads.kt
 //                                            "veraAdult"); offline with 18+ off only "clean" plays.
 //   veraAdultFound(title, marked)         -> "adult" | "clean" | null: what phone.veraSavedLink reports online as a
@@ -31,7 +34,10 @@
 //                                         -> the verdict for a listed { st, d } item now
 //   veraReadyMeta(state)                  -> a Stremio state's Ready title details, else null
 //   veraAdultTitleLookup(type, metaId)    -> async: the title's details (open page, else addons), null on failure
-//   veraPlayerLinkVerdict(link, { meta }) -> async { verdict, st, meta } for a "#/player/..." link
+//   veraPlayerLinkVerdict(link, { meta, allowAdult })
+//                                         -> async { verdict, st, meta } for a "#/player/..." link, by the viewer's
+//                                            setting as it answers. allowAdult: false checks as with 18+ off; true
+//                                            opens nothing the viewer has off (AdultSafetySpec Section 11)
 
 export const VERA_ADULT_VERIFY_MESSAGE = "Connect once to verify this download";
 export const VERA_ADULT_DENIED_MESSAGE = "That isn't available on this profile.";
@@ -46,6 +52,23 @@ export function veraAdultOptIn() {
   } catch (_) {
     return false;
   }
+}
+
+// (AdultSafetySpec Section 12) The links allowed last, each with the viewer and their setting then
+const _veraAdultPasses = new Map();
+const _veraAdultWho = () => { try { return typeof window !== "undefined" ? window.__dxbi?.veraViewer?.() : undefined; } catch (_) { return undefined; } };
+const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
+
+export function veraAdultPass(link) {
+  const key = _veraAdultLinkKey(link);
+  _veraAdultPasses.delete(key);
+  _veraAdultPasses.set(key, { viewer: _veraAdultWho(), optIn: veraAdultOptIn() });
+  if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
+}
+
+export function veraAdultPassHolds(link) {
+  const pass = _veraAdultPasses.get(_veraAdultLinkKey(link));
+  return !!pass && pass.viewer === _veraAdultWho() && (!pass.optIn || veraAdultOptIn());
 }
 
 // Whether a title's own details say it's adult: an explicit flag, an adult genre or an adult certificate.
