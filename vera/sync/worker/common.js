@@ -12,7 +12,7 @@ const MAX_BODY = 1536 * 1024, MAX_VALUE = 100 * 1024, MAX_ACCOUNT = 1024 * 1024,
 // Proved in vera/proofs/SyncEndpointSpec.lean (growth_leaves_reserve, urgent_fits_beside_growth).
 const URGENT = /^(viewers|kidsAllow|parentPin|hidden:[\w-]{1,40})$/;
 const URGENT_BYTES = 128 * 1024, URGENT_ROWS = 20;
-// The shortest absence after which an account may have been cleared (scheduled(): 90 days or more, last_seen up to a day behind).
+// The shortest absence after which an account may have been cleared (scheduled(): 90 days or more without a sync).
 const CLEARED_AFTER = 89 * 86400000;
 const utf8 = new TextEncoder();
 const bytes = value => utf8.encode(value).byteLength;
@@ -37,7 +37,8 @@ const envBool = (value, fallback) => {
   return fallback;
 };
 const IDLE_ACCOUNT_DAYS_DEFAULT = 120;
-const IDLE_SEEN_THROTTLE = 86400000;
+// A visit is noted once in this time (it costs two rows): the clean-up counts it on top.
+const IDLE_SEEN_THROTTLE = 7 * 86400000;
 // Cron gating & per-device key pruning (proved in vera/proofs/SyncPruneSpec.lean).
 const HOURLY_CRON = "0 * * * *";
 const DAILY_CRON_UTC_HOUR = 3;

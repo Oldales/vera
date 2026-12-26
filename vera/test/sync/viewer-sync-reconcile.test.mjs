@@ -13,7 +13,7 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { runWithApiKeys, repoRoot } from "../repo.mjs";
-import { syncEnv } from "../sync-env.mjs";
+import { racing, syncEnv } from "../sync-env.mjs";
 
 const source = readFileSync(resolve(repoRoot, "dxbi.plugin.js"), "utf8").replace(/\r\n/g, "\n");
 const pick = (from, to) => {
@@ -305,10 +305,8 @@ test("H1 + P6: real client without base editing kidsAllow/hidden:main in a mixed
   const cluster = await createCluster();
   try {
     const oldT = Date.now() - 10 * 60_000;
-    await cluster.rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-      .bind("u1", "kidsAllow", oldT, JSON.stringify(["movie:tt_server"]), oldT).run();
-    await cluster.rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-      .bind("u1", "hidden:main", oldT, JSON.stringify([{ key: "movie:tt_h1", type: "movie", id: "tt_h1" }]), oldT).run();
+    cluster.rawDb.seed("u1", "kidsAllow", oldT, JSON.stringify(["movie:tt_server"]), oldT);
+    cluster.rawDb.seed("u1", "hidden:main", oldT, JSON.stringify([{ key: "movie:tt_h1", type: "movie", id: "tt_h1" }]), oldT);
 
     const dev = cluster.device({
       sinceCursor: Date.now() - 1_000,
@@ -355,12 +353,9 @@ test("H1′ + P3/P4/P5: plain receive without base adopts newer server removals 
     //  - kidsAllow with movie:b removed by another device (P3)
     //  - hidden:v_del_nobase set to null after viewer deletion (P5)
     //  - hidden:v_del_withbase set to null after viewer deletion (P4)
-    await cluster.rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-      .bind("u1", "kidsAllow", tNew, JSON.stringify(["movie:a"]), tNew).run();
-    await cluster.rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-      .bind("u1", "hidden:v_del_nobase", tNew, JSON.stringify(null), tNew).run();
-    await cluster.rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-      .bind("u1", "hidden:v_del_withbase", tNew, JSON.stringify(null), tNew).run();
+    cluster.rawDb.seed("u1", "kidsAllow", tNew, JSON.stringify(["movie:a"]), tNew);
+    cluster.rawDb.seed("u1", "hidden:v_del_nobase", tNew, JSON.stringify(null), tNew);
+    cluster.rawDb.seed("u1", "hidden:v_del_withbase", tNew, JSON.stringify(null), tNew);
 
     const dev = cluster.device({
       sinceCursor: tOld,
@@ -480,18 +475,10 @@ test("L3: SQLite atomic CAS race guard blocks concurrent unbased viewers insert 
   let injected = false;
   const cluster = await createCluster({
     wrapDb(rawDb) {
-      return {
-        dump: () => rawDb.dump(),
-        prepare: (sql) => rawDb.prepare(sql),
-        async batch(stmts) {
-          if (!injected) {
-            injected = true;
-            await rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-              .bind("u1", "viewers", tConcurrent, JSON.stringify(concurrentViewers), tConcurrent).run();
-          }
-          return rawDb.batch(stmts);
-        },
-      };
+      return racing(rawDb, async () => {
+        injected = true;
+        rawDb.put("u1", "viewers", () => ({ t: tConcurrent, v: concurrentViewers, s: tConcurrent }));
+      });
     },
   });
   try {
@@ -505,7 +492,7 @@ test("L3: SQLite atomic CAS race guard blocks concurrent unbased viewers insert 
       entries: [{ k: "viewers", t: Date.now(), v: staleViewers }],
     });
     assert.equal(res.status, 200);
-    assert.equal(injected, true, "concurrent insert fired before batch");
+    assert.equal(injected, true, "the other save landed between this one's read and its write");
     assert.equal(cluster.storedViewers().v.list[0].avatarImage, "https://img.example/winner.png", "SQL CAS blocked unbased race overwrite");
     const echoed = res.json.entries.find((e) => e.k === "viewers");
     assert.ok(echoed, "lost race added viewers to behind and echoed winning row");

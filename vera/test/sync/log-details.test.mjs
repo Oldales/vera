@@ -214,7 +214,7 @@ async function worker(fn) {
   const load = path => import(pathToFileURL(resolve(repoRoot, "tools/profile-sync", path)));
   const [{ default: w }, { d1 }] = await Promise.all([load("worker.js"), load("d1-sqlite.mjs")]);
   const env = syncEnv(d1()), fetch = globalThis.fetch;
-  await env.DB.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('family', 'viewers', 1, '[]', 1)").run();
+  env.DB.seed("family", "viewers", 1, "[]", 1);
   globalThis.fetch = async () => Response.json({ result: { _id: "child", parent_id: "family" } });
   const request = (entries, version = "2.38.18900") => w.fetch(new Request("https://sync.example.test/log", {
     method: "POST", headers: { Authorization: "Stremio valid" },

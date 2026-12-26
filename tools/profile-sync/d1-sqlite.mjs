@@ -19,6 +19,19 @@ export function d1(file = ":memory:") {
       return { success: true, meta: { changes: Number(r.changes) } };
     },
   });
+  const rowsOf = (a) => {
+    const vals = a.vals.split("\n");
+    return JSON.parse(a.keys).map(([k, t, s], i) => ({ account: a.account, k, t, v: vals[i], s }));
+  };
+  const dump = () => db.prepare("SELECT account, keys, vals FROM sync_accounts ORDER BY account").all().flatMap(rowsOf)
+    .sort((a, b) => (a.account + "|" + a.k < b.account + "|" + b.k ? -1 : 1));
+  const seed = (account, k, t, v, s) => {
+    const left = dump().filter((r) => r.account === account && r.k !== k);
+    if (v !== undefined) left.push({ k, t, v, s });
+    db.prepare("INSERT OR REPLACE INTO sync_accounts(account, rev, newest, keys, vals) VALUES (?, abs(random() % 9007199254740991), ?, ?, ?)").run(account,
+      left.reduce((n, r) => Math.max(n, r.s), 0), JSON.stringify(left.map((r) => [r.k, r.t, r.s, Buffer.byteLength(r.v)])),
+      left.map((r) => r.v).join("\n"));
+  };
   return {
     prepare: (sql) => statement(sql),
     async batch(list) {
@@ -33,7 +46,16 @@ export function d1(file = ":memory:") {
       }
       return results;
     },
-    // what's stored, for checks
-    dump: () => db.prepare("SELECT * FROM entries").all(),
+    // what's stored, for checks: one { account, k, t, v, s } a synced key
+    dump,
+    /** For a test: puts one entry there as if a device had synced it. v is the value's JSON. */
+    seed,
+    /** The same for what another device or server left there. change gets the entry (null: none) and gives { t, v, s }, or
+     *  null to take it away. v is the value itself, not its JSON. */
+    put(account, k, change) {
+      const old = dump().find((r) => r.account === account && r.k === k);
+      const next = change(old ? { t: old.t, s: old.s, v: JSON.parse(old.v) } : null);
+      seed(account, k, next?.t, next ? JSON.stringify(next.v) : undefined, next?.s);
+    },
   };
 }

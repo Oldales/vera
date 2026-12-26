@@ -6,7 +6,7 @@
 // - share_tries and log_spend: counters for hours or days. Deleting them would reset the limits they are for.
 // - share_addon_locks: held for two minutes by a device that is changing this account's addons right now. Without it
 //   this device could take addons off while the other one is still putting them in.
-const ERASE_OWN = ["entries", "account_activity", "logs", "log_receipts", "log_report_receipts", "log_retention",
+const ERASE_OWN = ["sync_accounts", "account_activity", "logs", "log_receipts", "log_report_receipts", "log_retention",
   "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"];
 const ERASE_SHARE = ["share_codes", "share_links", "share_envelopes"];
 
@@ -26,6 +26,8 @@ async function eraseRows(db, account, now) {
   // (a server that hasn't had every migration yet lacks some tables: it stores nothing in those)
   const found = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all();
   const has = new Set(found.results.map((t) => t.name));
+  // (without its own table the entries are still in the one from before: "deleted" wouldn't be true)
+  if (!has.has("sync_accounts")) throw new Error("sync_accounts is missing");
   const work = ERASE_OWN.filter((t) => has.has(t)).map((t) => db.prepare(`DELETE FROM ${t} WHERE account = ?`).bind(account));
   const share = ERASE_SHARE.filter((t) => has.has(t));
   // (they came in one migration. With only some of them the rules below can't run, and "deleted" wouldn't be true)

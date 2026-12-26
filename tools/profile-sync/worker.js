@@ -976,7 +976,7 @@ const MAX_BODY = 1536 * 1024, MAX_VALUE = 100 * 1024, MAX_ACCOUNT = 1024 * 1024,
 // Proved in vera/proofs/SyncEndpointSpec.lean (growth_leaves_reserve, urgent_fits_beside_growth).
 const URGENT = /^(viewers|kidsAllow|parentPin|hidden:[\w-]{1,40})$/;
 const URGENT_BYTES = 128 * 1024, URGENT_ROWS = 20;
-// The shortest absence after which an account may have been cleared (scheduled(): 90 days or more, last_seen up to a day behind).
+// The shortest absence after which an account may have been cleared (scheduled(): 90 days or more without a sync).
 const CLEARED_AFTER = 89 * 86400000;
 const utf8 = new TextEncoder();
 const bytes = value => utf8.encode(value).byteLength;
@@ -1001,7 +1001,8 @@ const envBool = (value, fallback) => {
   return fallback;
 };
 const IDLE_ACCOUNT_DAYS_DEFAULT = 120;
-const IDLE_SEEN_THROTTLE = 86400000;
+// A visit is noted once in this time (it costs two rows): the clean-up counts it on top.
+const IDLE_SEEN_THROTTLE = 7 * 86400000;
 // Cron gating & per-device key pruning (proved in vera/proofs/SyncPruneSpec.lean).
 const HOURLY_CRON = "0 * * * *";
 const DAILY_CRON_UTC_HOUR = 3;
@@ -1237,6 +1238,68 @@ async function userOf(key) {
   const main = account === user._id;
   // (main: the account itself, not a Stremio profile of it)
   return { account, main, self: user._id, isSubProfile: !main, email: typeof user.email === "string" ? user.email : "" };
+}
+
+/* VERA:SUBMODULE vera/sync/worker/store.js */
+// An account's synced entries are one row of sync_accounts: a save writes that row whatever it changed, and D1 counts rows
+// (vera/sync/store.sql). Proved in vera/proofs/SyncStoreSpec.lean.
+//   keys: [[k, t, s, bytes of the value], …] as JSON; vals: the values' JSON, one a line in the same order (JSON has no
+//   line breaks in it); newest: the latest s; rev: a random number after every save, so never one the account had before.
+
+/** What the account has: { rev, rows: Map k → { t, s, v, l } (l: what it counts for in the account's size) }, and the results
+ *  of `extra`. from: the values are left out (v undefined) when nothing was stored after it. saving: the visit has to be
+ *  noted, or this fails: what is saved on an account that looks idle would go with the next clean-up. */
+async function readAccount(db, account, now, { from = -1, extra = [], saving = false } = {}) {
+  const result = await batchWithActivity(db, [
+    db.prepare("SELECT rev, keys, CASE WHEN newest > ? THEN vals END AS vals FROM sync_accounts WHERE account = ?").bind(from, account),
+    ...extra,
+  ], account, now, !saving);
+  const row = result[0].results?.[0], rows = new Map();
+  if (row) {
+    const keys = JSON.parse(row.keys), vals = row.vals === null ? null : keys.length ? row.vals.split("\n") : [];
+    if (vals && vals.length !== keys.length) throw new Error("Stored account is damaged.");
+    for (const [i, [k, t, s, size]] of keys.entries()) rows.set(k, { t, s, v: vals?.[i], l: bytes(k) + size + ROW_OVERHEAD });
+  }
+  return { rev: row ? row.rev : null, rows, extra: result.slice(1, 1 + extra.length) };
+}
+
+const newRev = () => { const [a, b] = crypto.getRandomValues(new Uint32Array(2)); return (a % 2 ** 21) * 2 ** 32 + b; };
+
+/** Puts rows in the place of what was read. False when the account changed in between: nothing is saved then. */
+async function saveAccount(db, account, read, rows) {
+  const list = [...rows], vals = list.map(([, r]) => r.v);
+  if (vals.some(v => typeof v !== "string" || v.includes("\n"))) throw new Error("Not a stored value.");
+  const newest = list.reduce((n, [, r]) => Math.max(n, r.s), 0);
+  const keys = JSON.stringify(list.map(([k, r]) => [k, r.t, r.s, r.l - bytes(k) - ROW_OVERHEAD]));
+  const saved = await (read.rev === null
+    ? db.prepare("INSERT INTO sync_accounts(account, rev, newest, keys, vals) VALUES (?, ?, ?, ?, ?) ON CONFLICT(account) DO NOTHING")
+      .bind(account, newRev(), newest, keys, vals.join("\n"))
+    : db.prepare("UPDATE sync_accounts SET rev = ?, newest = ?, keys = ?, vals = ? WHERE account = ? AND rev = ?")
+      .bind(newRev(), newest, keys, vals.join("\n"), account, read.rev)).run();
+  return Number(saved.meta?.changes) === 1;
+}
+const sizeOf = rows => { let n = 0; for (const r of rows.values()) n += r.l; return n; };
+
+/** The rows without what this save's per-device kinds no longer need (SyncPruneSpec.lean): forYouSignals past
+ *  SIGNAL_PRUNE_AGE or the MAX_SIGNAL_DEVICES newest, live ones first; statsShare and watchMarks only `null` ones older than
+ *  DEVICE_TOMBSTONE_AGE. The same Map when nothing goes. */
+function pruneDevices(rows, writes, now) {
+  const gone = new Set(), seen = new Set();
+  for (const w of writes) {
+    const p = devicePrefixOf(w.k);
+    if (!p || seen.has(p.prefix)) continue;
+    seen.add(p.prefix);
+    const group = [...rows].filter(([k]) => k.length > p.prefix.length && k.startsWith(p.prefix) && !k.includes("_", p.prefix.length));
+    if (p.kind !== "forYouSignals") {
+      for (const [k, r] of group) if (r.v === "null" && r.s < now - DEVICE_TOMBSTONE_AGE) gone.add(k);
+      continue;
+    }
+    const kept = new Set(group.filter(([, r]) => r.s >= now - SIGNAL_PRUNE_AGE)
+      .sort(([ka, a], [kb, b]) => (a.v === "null") - (b.v === "null") || b.s - a.s || b.t - a.t || (ka < kb ? 1 : -1))
+      .slice(0, MAX_SIGNAL_DEVICES).map(([k]) => k));
+    for (const [k] of group) if (!kept.has(k)) gone.add(k);
+  }
+  return gone.size ? new Map([...rows].filter(([k]) => !gone.has(k))) : rows;
 }
 
 /* VERA:SUBMODULE vera/sync/worker/share.js */
@@ -1968,7 +2031,7 @@ async function keepLogs(request, env, account) {
   try {
     // Only accounts that sync with Vera can store problem logs in the shared D1 database.
     if (!usable) {
-      const syncs = (await env.DB.prepare("SELECT 1 AS here FROM entries WHERE account = ? LIMIT 1").bind(account).all()).results?.length > 0;
+      const syncs = (await env.DB.prepare("SELECT 1 AS here FROM sync_accounts WHERE account = ?").bind(account).all()).results?.length > 0;
       if (!syncs) return reply(request, 403, { error: "The problem log is for accounts that sync with Vera." });
       return reply(request, 200, { ok: true, account, kept: 0, skipped: entries.length, results: entries.map(() => "refused") });
     }
@@ -1984,7 +2047,7 @@ async function keepLogs(request, env, account) {
     const scopes = [["", timings ? LOG_ORDINARY_ROWS / 2 : ordinary ? LOG_ORDINARY_ROWS : LOG_DAILY_ROWS],
       singleReport ? ["report:" + account, LOG_ACCOUNT_REPORT_ROWS]
         : [account, timings ? LOG_ACCOUNT_ORDINARY_ROWS / 2 : ordinary ? LOG_ACCOUNT_ORDINARY_ROWS : LOG_ACCOUNT_ROWS]];
-    let preSql = "SELECT 'sync' AS tag, NULL AS scope, 0 AS rows, NULL AS digest, NULL AS text FROM (SELECT 1 FROM entries WHERE account = ? LIMIT 1) " +
+    let preSql = "SELECT 'sync' AS tag, NULL AS scope, 0 AS rows, NULL AS digest, NULL AS text FROM sync_accounts WHERE account = ? " +
       "UNION ALL SELECT 'spend', scope, rows, NULL, NULL FROM log_spend WHERE day = ? AND scope IN (?, ?)";
     const preArgs = [account, day, scopes[0][0], scopes[1][0]];
     if (events.length) {
@@ -2776,7 +2839,7 @@ async function keepDiary(request, _env, _account) {
 // - share_tries and log_spend: counters for hours or days. Deleting them would reset the limits they are for.
 // - share_addon_locks: held for two minutes by a device that is changing this account's addons right now. Without it
 //   this device could take addons off while the other one is still putting them in.
-const ERASE_OWN = ["entries", "account_activity", "logs", "log_receipts", "log_report_receipts", "log_retention",
+const ERASE_OWN = ["sync_accounts", "account_activity", "logs", "log_receipts", "log_report_receipts", "log_retention",
   "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"];
 const ERASE_SHARE = ["share_codes", "share_links", "share_envelopes"];
 
@@ -2796,6 +2859,8 @@ async function eraseRows(db, account, now) {
   // (a server that hasn't had every migration yet lacks some tables: it stores nothing in those)
   const found = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all();
   const has = new Set(found.results.map((t) => t.name));
+  // (without its own table the entries are still in the one from before: "deleted" wouldn't be true)
+  if (!has.has("sync_accounts")) throw new Error("sync_accounts is missing");
   const work = ERASE_OWN.filter((t) => has.has(t)).map((t) => db.prepare(`DELETE FROM ${t} WHERE account = ?`).bind(account));
   const share = ERASE_SHARE.filter((t) => has.has(t));
   // (they came in one migration. With only some of them the rules below can't run, and "deleted" wouldn't be true)
@@ -2850,27 +2915,27 @@ export default {
     }
     await env.DB.batch(work);
     if (!daily) return;
-    // Activity-based idle-account pruning (never prune on entries.s, which tracks writes, not reads).
-    // Only backfill legacy accounts from `entries` when `account_activity` is completely empty (1 row read otherwise,
-    // zero scan of `entries`). Accounts without an `account_activity` row are never pruned until they sync.
+    // Activity-based idle-account pruning (never by when something was stored: a device may only read).
+    // Accounts are only backfilled when `account_activity` is completely empty (1 row read otherwise, no scan). Those
+    // without an `account_activity` row are never pruned until they sync.
     const rawDays = Number(env?.IDLE_ACCOUNT_DAYS);
     const idleDays = Number.isFinite(rawDays) && rawDays >= 90 && rawDays <= 180 ? rawDays : IDLE_ACCOUNT_DAYS_DEFAULT;
-    const idleCutoff = now - idleDays * 86400000;
+    // (last_seen may be IDLE_SEEN_THROTTLE behind. SyncStoreSpec.lean, pruned_was_away)
+    const idleCutoff = now - idleDays * 86400000 - IDLE_SEEN_THROTTLE;
     try {
       await env.DB.batch([
         env.DB.prepare(
           "INSERT OR IGNORE INTO account_activity(account, last_seen) " +
-          "SELECT DISTINCT account, ? FROM entries WHERE NOT EXISTS (SELECT 1 FROM account_activity)",
+          "SELECT account, ? FROM sync_accounts WHERE NOT EXISTS (SELECT 1 FROM account_activity)",
         ).bind(now),
-        env.DB.prepare("DELETE FROM entries WHERE account IN (SELECT account FROM account_activity WHERE last_seen < ?)").bind(idleCutoff),
+        env.DB.prepare("DELETE FROM sync_accounts WHERE account IN (SELECT account FROM account_activity WHERE last_seen < ?)").bind(idleCutoff),
         env.DB.prepare(
           "DELETE FROM account_activity WHERE last_seen < ? " +
-          "AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.account = account_activity.account) " +
           "AND NOT EXISTS (SELECT 1 FROM share_links l WHERE (l.owner = account_activity.account OR l.member = account_activity.account) " +
           "AND (l.stopped IS NULL OR (l.added IS NOT NULL AND l.added <> '[]')))",
         ).bind(idleCutoff),
       ]);
-    } catch { /* account_activity table not present on unmigrated DB */ }
+    } catch { /* a table isn't there yet on a server that wasn't migrated */ }
   },
 
   async fetch(request, env) {
@@ -2940,195 +3005,104 @@ export default {
       entries.push({ k: e.k, t: Math.floor(t), v, vBytes, raw, b: b === undefined ? undefined : Math.floor(b) });
     }
     try {
-      // Protocol-2 read-only requests go straight to indexed deltas; clients decode envelopes and cannot write/downgrade.
-      let current = null, initialStored = null;
-      // What the account has of these keys (and its settings), or all of it.
-      const inventory = async (all) => (await env.DB.prepare(
-        "SELECT k, t, LENGTH(CAST(k AS BLOB)) + LENGTH(CAST(v AS BLOB)) + 64 AS l, CASE WHEN k = 'settings' THEN v ELSE NULL END AS v FROM entries WHERE account = ?" +
-        (all ? "" : " AND k IN (SELECT value FROM json_each(?))"),
-      ).bind(account, ...(all ? [] : [JSON.stringify(["settings", ...entries.map(e => e.k).filter(k => k !== "settings")])])).all()).results || [];
-      if (entries.length) {
-        initialStored = await inventory(false);
-        current = initialStored.find(r => r.k === "settings") || null;
-        const currentSettings = current ? JSON.parse(current.v) : {};
-        if (hasEncryptedKeys(currentSettings)) {
-          if (!v2) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
-          const submitted = entries.find(e => e.k === "settings");
-          if (submitted) {
-            const next = submitted.raw;
-            if (API_KEYS.some(k => next[k] && !encrypted(next[k].v))) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext. Enter the recovery key." });
-          }
-        }
-        if (entries.some(e => e.k === "settings" && hasEncryptedKeys(e.raw)) && !v2)
-          return reply(request, 426, { error: "Encrypted API keys require Vera sync protocol 2." });
-      } else if (!v2) {
-        current = (await env.DB.prepare("SELECT v FROM entries WHERE account = ? AND k = 'settings'").bind(account).all()).results?.[0] || null;
-        const currentSettings = current ? JSON.parse(current.v) : {};
-        if (hasEncryptedKeys(currentSettings)) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
-      }
-      // The account was cleared after this device's last exchange: it sends all it has again (older clients ignore it).
-      // Rows another returning device just put back don't hide that. Proved in SyncEndpointSpec.lean (wasCleared).
-      let reset = false;
-      if (since > 0 && now - since >= CLEARED_AFTER) {
-        const oldest = (await env.DB.prepare("SELECT MIN(s) AS s FROM entries WHERE account = ?").bind(account).all()).results?.[0]?.s ?? null;
-        reset = oldest === null || oldest > since;
-        // What its entries were made from went with it: a row another device put back is echoed for a merge, never written
-        // over as if this device had seen it. (Older clients would merge it with the copy that is gone.)
-        if (reset && partial) for (const e of entries) if (e.b) e.b = 0;
-      }
       // share: whether this account shares its setup or has one from someone (a stopped one too, until its addons are
       // off), in the same call: an app with neither asks nothing of /share (vera/sync/share.js, heard)
       const extra = body.share === 1 ? [env.DB.prepare("SELECT EXISTS(SELECT 1 FROM share_links WHERE owner = ?1 AND stopped IS NULL) AS owner, " +
         "EXISTS(SELECT 1 FROM share_links WHERE member = ?1) AS member").bind(account)] : [];
-      let changed = null, sharing = null;
-      let echoSettings = false, written = new Map(), behind = new Set(), refused = [];
-      // What this device doesn't have yet. landed: its own writes, already in the table when this is read.
-      const changedSince = (landed = []) => {
-        const again = [...behind].slice(0, 60);
-        const window = echoSettings || again.length
-          ? "(s > ?" + (echoSettings ? " OR k = 'settings'" : "") + (again.length ? " OR k IN (" + again.map(() => "?").join(",") + ")" : "") + ")"
-          : "s > ?";
-        return env.DB.prepare("SELECT k,t,v FROM entries WHERE account = ? AND " + window +
-          (landed.length ? " AND NOT EXISTS (SELECT 1 FROM json_each(?) w WHERE w.value ->> 0 = k AND w.value ->> 1 = t)" : ""))
-          .bind(account, Math.max(0, since - 60000), ...again, ...(landed.length ? [JSON.stringify(landed)] : []));
-      };
-      // First everything is written and the account's size checked once, at the end of the same transaction. Only when it
-      // doesn't fit is the whole account read, to say what is refused. Same answer: SyncQuotaSpec.lean, quick_refuses_nothing.
-      let careful = false;
-      for (let attempt = 0; entries.length; attempt++) {
+      const window = Math.max(0, since - 60000);
+      let sharing = null, reset = false, rows, written, echoSettings, behind, refused;
+      // Everything is worked out from the account as it was read, and saved only if it still is that (SyncStoreSpec.lean,
+      // save_on_what_is_there). A device that sends nothing gets the values only when there is something new for it.
+      for (let attempt = 0; ; attempt++) {
         if (attempt === 8) return reply(request, 503, { error: "Too many changes at once: try again." });
-        const stored = attempt === 0 ? initialStored : await inventory(careful);
-        const have = new Map(stored.map(r => [r.k, r]));
-        let size = stored.reduce((n, r) => n + r.l, 0);
-        let rowCount = stored.length;
-        let addedRows = 0;
-        let writes = []; written = new Map(); echoSettings = false; behind = new Set(); refused = [];
-        for (const e of entries) {
-          const old = have.get(e.k);
-          if (e.k === "settings") {
-            const kept = old ? JSON.parse(old.v) : {};
-            if (!object(kept)) return reply(request, 503, { error: "Stored settings need repair." });
-            const sent = e.raw;
-            if (hasEncryptedKeys(kept)) {
-              if (!v2) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
-              if (API_KEYS.some(k => sent[k] && !encrypted(sent[k].v))) {
-                return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext. Enter the recovery key." });
-              }
-            }
-            const merged = newestEach(kept, sent, now), value = JSON.stringify(merged);
-            if (bytes(value) > MAX_VALUE) return reply(request, 413, { error: "Merged settings are too big to sync." });
-            const nextRowSize = bytes(e.k) + bytes(value) + ROW_OVERHEAD;
-            const delta = nextRowSize - (old?.l || 0);
-            size += delta;
-            if (!old) { rowCount++; addedRows++; }
-            const changed = !old || !same(merged, kept);
-            const t = old && changed ? Math.max(e.t, old.t + 1) : old?.t || e.t;
-            if (changed) {
-              const statement = old
-                ? env.DB.prepare("UPDATE entries SET t = ?, v = ?, s = ? WHERE account = ? AND k = 'settings' AND t = ? AND v = ?").bind(t, value, now, account, old.t, old.v)
-                : env.DB.prepare(`INSERT INTO entries(account,k,t,v,s)
-                    SELECT ?, 'settings', ?, ?, ?
-                    WHERE NOT EXISTS (SELECT 1 FROM entries WHERE account = ? AND k = 'settings')`)
-                    .bind(account, t, value, now, account);
-              writes.push({ k: e.k, t, delta, added: !old, statement });
-            }
-            if (same(merged, sent)) written.set(e.k, t); else echoSettings = true;
-          } else {
-            // Skip stale/unbased mergeable keys and echo the stored row via behind so the rest of the batch still writes.
-            if (old && (e.b !== undefined ? old.t > e.b : REQUIRE_BASE.test(e.k))) { behind.add(e.k); continue; }
-            if (old && old.t >= e.t) continue;
-            const nextRowSize = bytes(e.k) + e.vBytes + ROW_OVERHEAD;
-            const delta = nextRowSize - (old?.l || 0);
-            size += delta;
-            if (!old) { rowCount++; addedRows++; }
-            // Guard against a concurrent newer revision committed after the inventory read before BEFORE INSERT triggers run.
-            const statement = env.DB.prepare(
-              "INSERT INTO entries(account,k,t,v,s) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM entries WHERE account=? AND k=? AND (t>=? OR t>?)) " +
-              "ON CONFLICT(account,k) DO UPDATE SET t=excluded.t,v=excluded.v,s=excluded.s WHERE excluded.t > entries.t",
-            ).bind(account, e.k, e.t, e.v, now, account, e.k, e.t, e.b ?? (REQUIRE_BASE.test(e.k) ? -1 : e.t));
-            writes.push({ k: e.k, t: e.t, b: e.b, delta, added: !old, statement });
-          }
+        const read = await readAccount(env.DB, account, now, { from: entries.length || !v2 ? -1 : window, extra: attempt ? [] : extra, saving: entries.length > 0 });
+        if (extra.length && !attempt) sharing = read.extra[0].results?.[0];
+        const stored = read.rows.get("settings");
+        const kept = stored && (!v2 || entries.some(e => e.k === "settings")) ? JSON.parse(stored.v) : {};
+        if (hasEncryptedKeys(kept) && !v2) return reply(request, 426, { error: "Update Vera to use this account's encrypted API-key sync." });
+        const submitted = entries.find(e => e.k === "settings")?.raw;
+        if (hasEncryptedKeys(kept) && submitted && API_KEYS.some(k => submitted[k] && !encrypted(submitted[k].v)))
+          return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext. Enter the recovery key." });
+        if (submitted && hasEncryptedKeys(submitted) && !v2) return reply(request, 426, { error: "Encrypted API keys require Vera sync protocol 2." });
+        // The account was cleared after this device's last exchange: it sends all it has again (older clients ignore it).
+        // Rows another returning device just put back don't hide that. Proved in SyncEndpointSpec.lean (wasCleared).
+        if (since > 0 && now - since >= CLEARED_AFTER && [...read.rows.values()].every(r => r.s > since)) {
+          reset = true;
+          // What its entries were made from went with it: a row another device put back is echoed for a merge, never written
+          // over as if this device had seen it. (Older clients would merge it with the copy that is gone.)
+          if (partial) for (const e of entries) if (e.b) e.b = 0;
         }
-        if (partial) {
-          // What frees space first, then the urgent ones, then the smallest.
-          let room = stored.reduce((n, r) => n + r.l, 0), rows = stored.length;
-          const rank = w => w.delta <= 0 ? 0 : URGENT.test(w.k) ? 1 : 2;
-          writes = writes.sort((a, b) => rank(a) - rank(b) || a.delta - b.delta).filter(w => {
-            if (!careful) return true;
-            const keep = URGENT.test(w.k) ? 0 : 1;
-            if ((w.delta > 0 && room + w.delta > MAX_ACCOUNT - keep * URGENT_BYTES) || (w.added && rows >= MAX_ACCOUNT_ROWS - keep * URGENT_ROWS)) {
-              refused.push(w.k);
-              if (w.k === "settings") { written.delete(w.k); echoSettings = false; }
-              return false;
-            }
-            room += w.delta;
-            if (w.added) rows++;
-            return true;
-          });
-        } else if (careful && (size > MAX_ACCOUNT || (addedRows > 0 && rowCount > MAX_ACCOUNT_ROWS))) return reply(request, 413, { error: "These profiles are too big to sync." });
-        if (writes.length) {
-          // Prune stale per-device rows for any `(kind, viewer)` written in this batch using only the `(account, k)` PK
-          // range scan (zero extra indexes, zero extra D1 round-trips, before `vera_sync_limit` so pruning frees quota).
-          // `forYouSignals:*`: drop expired (>65d) and cap at MAX_SIGNAL_DEVICES active-first.
-          // `statsShare:*` / `watchMarks:*`: NEVER drop live rows; prune only `'null'` tombstones older than 90d.
-          // Proved in vera/proofs/SyncPruneSpec.lean.
-          const seenPrefixes = new Set(), prunes = [];
-          for (const w of writes) {
-            const p = devicePrefixOf(w.k);
-            if (!p || seenPrefixes.has(p.prefix)) continue;
-            seenPrefixes.add(p.prefix);
-            if (p.kind === "forYouSignals") {
-              prunes.push(env.DB.prepare(
-                "DELETE FROM entries WHERE account = ? AND k >= ? AND k < ? AND length(k) > ? AND instr(substr(k, ?), '_') = 0 " +
-                "AND k NOT IN (" +
-                "SELECT k FROM entries WHERE account = ? AND k >= ? AND k < ? AND length(k) > ? AND instr(substr(k, ?), '_') = 0 AND s >= ? " +
-                "ORDER BY (v = 'null') ASC, s DESC, t DESC, k DESC LIMIT ?)",
-              ).bind(
-                account, p.prefix, p.end, p.prefix.length, p.deviceOffset,
-                account, p.prefix, p.end, p.prefix.length, p.deviceOffset, now - SIGNAL_PRUNE_AGE, MAX_SIGNAL_DEVICES,
-              ));
+        rows = read.rows;
+        // First everything as sent. Only when that doesn't fit is it done item by item, to say what is refused. Same
+        // answer: SyncQuotaSpec.lean, quick_refuses_nothing.
+        for (const careful of [false, true]) {
+          let writes = []; written = new Map(); echoSettings = false; behind = new Set(); refused = [];
+          for (const e of entries) {
+            const old = rows.get(e.k);
+            if (e.k === "settings") {
+              if (!object(kept)) return reply(request, 503, { error: "Stored settings need repair." });
+              const merged = newestEach(kept, e.raw, now), v = JSON.stringify(merged);
+              if (bytes(v) > MAX_VALUE) return reply(request, 413, { error: "Merged settings are too big to sync." });
+              // (never happens: newestEach keeps an encrypted key over a plain one, and those are turned away above)
+              if (API_KEYS.some(k => encrypted(kept[k]?.v) && !encrypted(merged[k]?.v)))
+                return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext." });
+              const changed = !old || !same(merged, kept);
+              const t = old && changed ? Math.max(e.t, old.t + 1) : old?.t || e.t;
+              if (changed) writes.push({ k: e.k, t, v, l: bytes(e.k) + bytes(v) + ROW_OVERHEAD });
+              if (same(merged, e.raw)) written.set(e.k, t); else echoSettings = true;
             } else {
-              prunes.push(env.DB.prepare(
-                "DELETE FROM entries WHERE account = ? AND k >= ? AND k < ? AND length(k) > ? AND instr(substr(k, ?), '_') = 0 " +
-                "AND v = 'null' AND s < ?",
-              ).bind(account, p.prefix, p.end, p.prefix.length, p.deviceOffset, now - DEVICE_TOMBSTONE_AGE));
+              // Skip stale/unbased mergeable keys and echo the stored row via behind so the rest of the batch still writes.
+              if (old && (e.b !== undefined ? old.t > e.b : REQUIRE_BASE.test(e.k))) { behind.add(e.k); continue; }
+              if (old && old.t >= e.t) continue;
+              writes.push({ k: e.k, t: e.t, v: e.v, l: bytes(e.k) + e.vBytes + ROW_OVERHEAD });
+              written.set(e.k, e.t);
             }
           }
-          // What ordinary items leave free is for the urgent ones (partial, above).
-          const keep = (list) => partial && !careful && list.some(w => !URGENT.test(w.k)) ? 1 : 0;
-          const grown = writes.filter(w => w.delta > 0), added = writes.filter(w => w.added);
-          const limit = env.DB.prepare("INSERT INTO vera_sync_limit(account, max_bytes, max_rows) VALUES(?,?,?)")
-            .bind(account, MAX_ACCOUNT - keep(grown) * URGENT_BYTES, added.length ? MAX_ACCOUNT_ROWS - keep(added) * URGENT_ROWS : null);
-          const settingsIndex = writes.findIndex(e => e.k === "settings");
-          // Writes and answer in one call to D1. The answer leaves out what was just written; if a write lost to another
-          // device after all, it is read again below. Proved in SyncEndpointSpec.lean (one_call_same_answer).
-          const landed = writes.filter(e => e.k !== "settings" || written.has(e.k)).map(e => [e.k, e.t]);
-          const changedIndex = writes.length + prunes.length + 1;
-          let result;
-          try { result = await batchWithActivity(env.DB, [...writes.map(e => e.statement), ...prunes, limit, changedSince(landed), ...extra], account, now); }
-          catch (error) {
-            if (careful || !String(error?.message).includes("VERA_SYNC_QUOTA")) throw error;
-            // Reclaim expired/surplus per-device rows rolled back with the failed batch before careful re-reads inventory.
-            if (prunes.length) await env.DB.batch(prunes);
-            careful = true;
-            continue;
+          for (const w of writes) { w.added = !rows.has(w.k); w.delta = w.l - (rows.get(w.k)?.l || 0); }
+          let room = sizeOf(rows), count = rows.size;
+          if (careful && partial) {
+            // What frees space first, then the urgent ones, then the smallest.
+            const rank = w => w.delta <= 0 ? 0 : URGENT.test(w.k) ? 1 : 2;
+            writes = writes.sort((a, b) => rank(a) - rank(b) || a.delta - b.delta).filter(w => {
+              const keep = URGENT.test(w.k) ? 0 : 1;
+              if ((w.delta > 0 && room + w.delta > MAX_ACCOUNT - keep * URGENT_BYTES) || (w.added && count >= MAX_ACCOUNT_ROWS - keep * URGENT_ROWS)) {
+                refused.push(w.k);
+                written.delete(w.k);
+                if (w.k === "settings") echoSettings = false;
+                return false;
+              }
+              room += w.delta;
+              if (w.added) count++;
+              return true;
+            });
+          } else if (careful) {
+            const added = writes.filter(w => w.added).length;
+            if (room + writes.reduce((n, w) => n + w.delta, 0) > MAX_ACCOUNT || (added > 0 && count + added > MAX_ACCOUNT_ROWS))
+              return reply(request, 413, { error: "These profiles are too big to sync." });
           }
-          if (settingsIndex >= 0 && Number(result[settingsIndex]?.meta?.changes) !== 1) continue;
-          if (writes.every((_, index) => Number(result[index]?.meta?.changes) === 1)) changed = result[changedIndex].results || [];
-          if (extra.length) sharing = result[changedIndex + 1].results?.[0];
-          for (const [index, e] of writes.entries()) {
-            if (e.k !== "settings" && Number(result[index]?.meta?.changes) === 1) written.set(e.k, e.t);
-            else if (e.k !== "settings" && (e.b !== undefined || REQUIRE_BASE.test(e.k))) behind.add(e.k);
+          if (!writes.length) break;
+          let next = new Map(rows);
+          for (const w of writes) next.set(w.k, { t: w.t, s: now, v: w.v, l: w.l });
+          next = pruneDevices(next, writes, now);
+          if (!careful) {
+            // What ordinary items leave free is for the urgent ones (partial).
+            const keep = list => partial && list.some(w => !URGENT.test(w.k)) ? 1 : 0;
+            const grown = writes.filter(w => w.delta > 0), added = writes.filter(w => w.added);
+            if (sizeOf(next) > MAX_ACCOUNT - keep(grown) * URGENT_BYTES || (added.length && next.size > MAX_ACCOUNT_ROWS - keep(added) * URGENT_ROWS)) {
+              // (old rows of the devices written for make room first)
+              rows = pruneDevices(rows, writes, now);
+              continue;
+            }
           }
+          rows = next;
+          break;
         }
-        break;
+        if (rows === read.rows || await saveAccount(env.DB, account, read, rows)) break;
       }
-      if (!changed) {
-        const result = await batchWithActivity(env.DB, [changedSince(), ...extra], account, now, true);
-        changed = result[0].results || [];
-        if (extra.length) sharing = result[1].results?.[0];
-      }
-      let out = changed.filter(r => written.get(r.k) !== r.t);
+      // What this device doesn't have yet, less what it just sent.
+      const again = new Set([...behind].slice(0, 60));
+      let out = [...rows].filter(([k, r]) => written.get(k) !== r.t && (r.s > window || again.has(k) || (echoSettings && k === "settings")))
+        .map(([k, r]) => ({ k, t: r.t, v: r.v }));
       // An app that doesn't say it can unpack gets the value itself; one that is damaged is left out.
       if (body.pack !== 1 && out.some(r => SYNC_PACK_KEYS.test(r.k) && r.v.startsWith('{"$z":'))) {
         out = (await Promise.all(out.map(async r => {
@@ -3146,9 +3120,7 @@ export default {
         `,"api":3,"log":${envBool(env?.ENABLE_REMOTE_LOG, false)}` +
         (sharing ? `,"share":${JSON.stringify({ owner: !!sharing.owner, member: !!sharing.member })}` : "") + "}");
     } catch (error) {
-      if (String(error?.message).includes("VERA_SYNC_QUOTA")) return reply(request, 413, { error: "These profiles are too big to sync." });
-      if (String(error?.message).includes("no such table: vera_sync_limit")) return reply(request, 503, { error: "Sync quota migration is required." });
-      if (String(error?.message).includes("VERA_SYNC_ENCRYPTION")) return reply(request, 409, { error: "Encrypted API keys cannot be replaced by plaintext." });
+      if (String(error?.message).includes("no such table: sync_accounts")) return reply(request, 503, { error: "Sync storage migration is required." });
       return reply(request, 503, { error: "Sync storage is unavailable. Try again." });
     }
   },
