@@ -112,7 +112,7 @@ class VeraCatalogClientTest {
         Triple(code, mapOf("Content-Type" to "application/json"), body.toByteArray(Charsets.UTF_8))
 
     @Test
-    fun `fetchNeighbors parses same-media rows, timeout does not trip cooldown, 503 trips cooldown, clearMemory prevents stale cache fill`() = runBlocking {
+    fun `fetchNeighbors parses same-media rows timeout does not trip cooldown 503 trips cooldown clearMemory prevents stale cache fill`() = runBlocking {
         val now = AtomicLong(1_000_000L)
         val failNext = AtomicInteger(0)
         val slowNext = AtomicInteger(0)
@@ -120,7 +120,8 @@ class VeraCatalogClientTest {
             assertEquals("https://vera-web-cxg.pages.dev", headers["origin"])
             when {
                 slowNext.getAndSet(0) == 1 -> {
-                    Thread.sleep(500)
+                    // (VeraHttp waits half a second at least)
+                    Thread.sleep(1500)
                     jsonResp("""{"neighbors":[]}""")
                 }
                 failNext.getAndSet(0) == 1 -> jsonResp("""{"error":"down"}""", 503)
@@ -212,7 +213,7 @@ class VeraCatalogClientTest {
     }
 
     @Test
-    fun `VeraTmdbClient moreRaw blends Layer 2 neighbors, falls back on stale catalog tmdbId, and marks 503 incomplete`() = runBlocking {
+    fun `VeraTmdbClient moreRaw blends Layer 2 neighbors falls back on stale catalog tmdbId and marks 503 incomplete`() = runBlocking {
         val catFail = AtomicInteger(0)
         val staleId = AtomicInteger(0)
         val server = LocalHttpServer { _, path, _, _ ->
@@ -310,7 +311,7 @@ class VeraCatalogClientTest {
     }
 
     @Test
-    fun `VeraAboutClient and VeraReviewsClient prefill RT critic+audience+MC, fall back on stale TVDB ID, and never override TMDB companies`() = runBlocking {
+    fun `VeraAboutClient and VeraReviewsClient prefill RT critic+audience+MC fall back on stale TVDB ID and never override TMDB companies`() = runBlocking {
         val server = LocalHttpServer { _, path, _, _ ->
             when {
                 path == "/v1/title/tt0468569" -> jsonResp(
@@ -540,7 +541,7 @@ class VeraCatalogClientTest {
     }
 
     @Test
-    fun `REV 186 More Like This promotes catalog creators, series sequels, and corroborated remakes 1-to-1 with Lean spec`() = runBlocking {
+    fun `REV 186 More Like This promotes catalog creators series sequels and corroborated remakes 1-to-1 with Lean spec`() = runBlocking {
         // 1. Replay Lean fixture `morePromote` cases against Kotlin VeraTmdbClient.promoteMoreSignals
         val fixturesDir = System.getProperty("vera.fixturesDir")
             ?: java.io.File("../../vera/test/fixtures").canonicalPath
@@ -724,7 +725,7 @@ class VeraCatalogClientTest {
     }
 
     @Test
-    fun `fetchNeighbors and fetchFranchise enforce includeAdult query, kidsSafe and maxAge precedence, cache bypass, and isAdult propagation`() = runBlocking {
+    fun `fetchNeighbors and fetchFranchise enforce includeAdult query kidsSafe and maxAge precedence cache bypass and isAdult propagation`() = runBlocking {
         val seenPolicies = CopyOnWriteArrayList<Pair<String, com.notdxbi.dxbi.tv.diagnostics.VeraHttp.VeraCachePolicy?>>()
         val server = LocalHttpServer { _, path, _, _ ->
             val cacheHeaders = mapOf("Content-Type" to "application/json", "Cache-Control" to "public, max-age=1800")
@@ -759,17 +760,12 @@ class VeraCatalogClientTest {
             }
         }
         server.use { srv ->
-            val okCache = okhttp3.Cache(tmp.newFolder("adult-ok-cache"), 4L * 1024 * 1024)
-            val httpClient = OkHttpClient.Builder()
-                .cache(okCache)
-                .addInterceptor { chain ->
-                    val req = chain.request()
-                    val fullPath = req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
-                    seenPolicies += fullPath to req.tag(com.notdxbi.dxbi.tv.diagnostics.VeraHttp.VeraCachePolicy::class.java)
-                    chain.proceed(req)
-                }
-                .build()
-            try {
+            com.notdxbi.dxbi.tv.diagnostics.VeraHttp.initApiCacheDir(tmp.newFolder("adult-ok-cache"))
+            val httpClient = clientRouting { url, policy ->
+                seenPolicies += url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "") to policy
+                url
+            }
+            run {
                 val client = VeraCatalogClient(
                     diskCache = VeraDiskCache(tmp.newFolder("adult-cat-disk")),
                     baseUrl = "http://127.0.0.1:${srv.port}",
@@ -835,8 +831,6 @@ class VeraCatalogClientTest {
                 assertTrue("maxAge query present", frAgePath.contains("maxAge=18"))
                 assertFalse("maxAge strips includeAdult on franchise", frAgePath.contains("includeAdult"))
                 assertEquals(0, seenPolicies.last().second?.maxAgeSeconds)
-            } finally {
-                okCache.close()
             }
         }
     }

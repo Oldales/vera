@@ -195,7 +195,21 @@ extension Stremio {
         }
     }
 
-    func setWatched(_ watched: Bool) { Task { await ask("watched", ["value": watched]) } }
+    /** The open title watched or not, for who's watching at the tap: the page marks nothing once that's someone else */
+    func setWatched(_ watched: Bool) {
+        let who = viewer?.id, title = details?.title
+        Task {
+            let answer = await ask("watched", ["value": watched, "viewer": WatchProgress.wireViewer(who)])
+            marked(answer, title, watched, for: who)
+        }
+    }
+
+    /** Grids that were kept show it too, once the page has marked it (Android's VeraSearchMemory.onTitleWatched) */
+    private func marked(_ answer: Any?, _ title: Title?, _ watched: Bool, for who: String?) {
+        guard let answer = answer as? JSON, answer.bool("ok"), viewer?.id == who, let id = answer.text("titleId") ?? title?.id, !id.isEmpty else { return }
+        let whole = answer["watched"] == nil ? watched : answer.bool("watched")
+        VeraShared.shared.watched(answer.text("titleType") ?? title?.type ?? "", id, whole)
+    }
 
     /** RecSys v3: passive title-page dwell and explicit taste signals (non-kids viewers) */
     func veraNoteDwell(type: String, id: String, name: String, ms: Int) {
@@ -318,7 +332,11 @@ extension Stremio {
 
     /** One video of the open title watched or not (a film: its own id); [upTo]: and the episodes before it in its season */
     func setWatched(video id: String, _ watched: Bool, upTo: Bool = false) {
-        Task { await ask("videoWatched", ["id": id, "value": watched, "upTo": upTo]) }
+        let who = viewer?.id, title = details?.title
+        Task {
+            let answer = await ask("videoWatched", ["id": id, "value": watched, "upTo": upTo, "viewer": WatchProgress.wireViewer(who)])
+            marked(answer, title, watched, for: who)
+        }
     }
 
     /** A title's download, or only its episode [videoId]'s: a finished one first */

@@ -238,11 +238,11 @@ class VeraDiskCache(
         val written = scanLocked(now)
         if (index.size <= maxEntries) return
         val target = lowWater()
-        val live = index.entries.toMutableList()
-        live.sortWith(
-            compareBy<MutableMap.MutableEntry<String, Entry>> { it.value.name == keepName }
-                .thenBy { written[it.value.name] ?: 0L }
-                .thenBy { it.value.exp },
+        // (pairs, not the map's own entries: on the iPhone those can't be read once the map has changed)
+        val live = index.toList().sortedWith(
+            compareBy<Pair<String, Entry>> { it.second.name == keepName }
+                .thenBy { written[it.second.name] ?: 0L }
+                .thenBy { it.second.exp },
         )
         var i = 0
         while (index.size > target && i < live.size) {

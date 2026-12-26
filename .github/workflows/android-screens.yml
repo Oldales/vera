@@ -7,7 +7,8 @@ name: Android screens
 # publishes can write, and it runs nothing of the repo's.
 #
 # A pull request can't be merged without the last job here, "android-screens". So this starts for every pull request (one
-# left out by `paths` would wait for that job forever), and "changes" stops the rest when the app is the same.
+# left out by `paths` would wait for that job forever), and "changes" stops the rest when the app is the same. A draft
+# takes no pictures either: marking it ready does. (To see them sooner: run this by hand on the branch.)
 on:
   workflow_dispatch:
   push:
@@ -20,11 +21,12 @@ on:
       - "!vera/test/**/*.test.mjs"
       - "!vera/notes/**"
       - dxbi.plugin.js
-      - ios/Tests/Fixtures/**
+      - ios/Tests/Fixtures/home.json
       - tools/android-screens.py
       - tools/android-lab-data.mjs
       - .github/workflows/android-screens.yml
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -53,9 +55,12 @@ jobs:
       - id: app
         env:
           PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+          DRAFT: ${{ github.event.pull_request.draft == true }}
+        # (yes, no, or later: it changed, in a draft)
         run: |
           app=yes
           if [ "$PULL_REQUEST" = true ]; then app=$(python3 tools/android-screens.py --touched HEAD^1); fi
+          if [ "$app" = yes ] && [ "$DRAFT" = true ]; then app=later; fi
           echo "app=$app" | tee -a "$GITHUB_OUTPUT"
 
   build:
@@ -98,7 +103,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -118,7 +123,7 @@ jobs:
           # Vera's Home. This one draws what a graphics card does.)
           EMULATOR_GPU: swangle
           PART: ${{ matrix.part }}
-        run: python3 tools/android-screens.py --boot --no-build --shard "$PART/6" --out "$RUNNER_TEMP/pictures"
+        run: python3 tools/android-screens.py --boot --no-build --shard "$PART/8" --out "$RUNNER_TEMP/pictures"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
@@ -173,8 +178,10 @@ jobs:
           git commit -q -m "Every screen of the phone app at $SCREENS_COMMIT"
           git -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' push -q --force "https://github.com/$GITHUB_REPOSITORY.git" screens
 
-  # The one a pull request needs: every picture was taken, or the app didn't change
+  # The one a pull request needs: every picture was taken, or the app didn't change. In a draft that changed the app it
+  # goes by another name, so nothing has said yes yet when the draft is marked ready: GitHub waits for that run.
   android-screens:
+    name: ${{ needs.changes.outputs.app == 'later' && 'android-screens-when-ready' || 'android-screens' }}
     needs: [changes, take, together]
     if: ${{ always() }}
     runs-on: ubuntu-latest
@@ -189,4 +196,5 @@ jobs:
           echo "changes: $CHANGES, app changed: $APP, take: $TAKE, together: $TOGETHER"
           [ "$CHANGES" = success ] || exit 1
           if [ "$APP" = no ]; then echo "The app is the same, so its pictures are too."; exit 0; fi
+          if [ "$APP" = later ]; then echo "A draft: the pictures are taken once it's marked ready."; exit 0; fi
           [ "$TAKE" = success ] && [ "$TOGETHER" = success ]

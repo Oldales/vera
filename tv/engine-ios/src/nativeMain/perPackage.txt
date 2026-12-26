@@ -1,0 +1,33 @@
+@file:Suppress("unused", "NOTHING_TO_INLINE", "EXTENSION_SHADOWED_BY_MEMBER")
+
+// What the JVM gives every file without an import, for this package (written from perPackage.txt)
+package {package}
+
+import kotlinx.coroutines.IO as NativeIO
+
+internal typealias Volatile = kotlin.concurrent.Volatile
+internal typealias System = standin.JSystem
+internal typealias Math = standin.JMath
+internal typealias Charsets = standin.JCharsets
+internal typealias LinkedHashMap<K, V> = standin.LinkedMap<K, V>
+internal typealias ThreadLocal<T> = standin.PerThread<T>
+internal typealias Character = standin.JCharacter
+
+internal inline fun <R> synchronized(lock: Any, block: () -> R): R = standin.locked(lock, block)
+internal inline fun String.format(vararg a: Any?): String = standin.formatText(this, a)
+internal inline fun String.format(l: java.util.Locale?, vararg a: Any?): String = standin.formatText(this, a)
+internal inline fun String.Companion.format(l: java.util.Locale?, f: String, vararg a: Any?): String = standin.formatText(f, a)
+internal inline fun String.Companion.format(f: String, vararg a: Any?): String = standin.formatText(f, a)
+// (Kotlin's own are Locale.ROOT's, which is what every shared file asks for)
+internal inline fun String.lowercase(l: java.util.Locale): String = lowercase()
+internal inline fun String.uppercase(l: java.util.Locale): String = uppercase()
+internal inline fun Char.titlecase(l: java.util.Locale): String = titlecase()
+internal inline fun String.toByteArray(c: standin.JCharset = standin.JCharsets.UTF_8): ByteArray = encodeToByteArray()
+internal inline fun String(c: CharArray): String = c.concatToString()
+internal inline fun String(b: ByteArray, c: standin.JCharset): String = b.decodeToString()
+internal inline fun ByteArray.toString(c: standin.JCharset): String = decodeToString()
+internal val kotlinx.coroutines.Dispatchers.IO: kotlinx.coroutines.CoroutineDispatcher get() = NativeIO
+internal fun <K, V> MutableMap<K, V>.putIfAbsent(k: K, v: V): V? { val old = this[k]; if (old == null) this[k] = v; return old }
+internal fun <K : Comparable<K>, V> Map<K, V>.toSortedMap(): Map<K, V> = entries.sortedBy { it.key }.associate { it.key to it.value }
+internal val Any.javaClass get() = this::class
+internal inline val <T : Any> kotlin.reflect.KClass<T>.java get() = this

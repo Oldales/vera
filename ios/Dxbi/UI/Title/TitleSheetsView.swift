@@ -3,6 +3,27 @@ import SwiftUI
 // The sheets a title's page opens: More, Cast & Info, Add to category, and the parental PIN. TitleView says which one is open
 // and does what's picked in it; none of them closes itself, except by its own Cancel or Done.
 
+/** Tells the sheet around this ScrollView how tall its content is, so on an iPad the sheet is no taller (VeraList says it itself) */
+private struct FitsSheet: ViewModifier {
+    @Environment(\.veraSheetMeasure) private var measure
+    /** What stands under the ScrollView in the same sheet */
+    var under: CGFloat
+    @State private var inside: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+                inside = height
+                if height > 0 { measure?(height + under) }
+            }
+            .onChange(of: under) { if inside > 0 { measure?(inside + under) } }
+    }
+}
+
+extension View {
+    func fitsSheet(under: CGFloat = 0) -> some View { modifier(FitsSheet(under: under)) }
+}
+
 /** What else can be done with a title (MoreSheet in VeraDetailSheets.kt) */
 struct TitleMoreSheet: View {
     var title: Title
@@ -32,6 +53,7 @@ struct TitleMoreSheet: View {
                 .padding(.horizontal, VeraSpace.gutter)
                 .padding(.vertical, VeraSpace.sm)
             }
+            .fitsSheet()
         }
     }
 
@@ -177,6 +199,7 @@ struct TitleInfoSheet: View {
                 .padding(.horizontal, VeraSpace.gutter)
                 .padding(.vertical, VeraSpace.lg)
             }
+            .fitsSheet()
         }
     }
 }
@@ -238,6 +261,7 @@ struct CategoryPickerSheet: View {
     @State private var addingNew = false
     @State private var newName = ""
     @State private var nameProblem: String?
+    @State private var footer: CGFloat = 0
 
     var body: some View {
         VeraSheet(title: "Add to category", meta: title.name, detents: [.medium, .large], done: false) {
@@ -284,6 +308,7 @@ struct CategoryPickerSheet: View {
                     .padding(.horizontal, VeraSpace.gutter)
                     .padding(.vertical, VeraSpace.md)
                 }
+                .fitsSheet(under: footer)
 
                 if !loading && loadError == nil {
                     Rectangle().fill(Dx.hairline).frame(height: 1)
@@ -294,6 +319,7 @@ struct CategoryPickerSheet: View {
                     }
                     .padding(.horizontal, VeraSpace.gutter)
                     .padding(.vertical, VeraSpace.md)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footer = $0 + 1 }
                 }
             }
         }
@@ -420,9 +446,10 @@ struct TitleAllowPinSheet: View {
     var onSubmit: (String) -> Void
 
     @State private var pin = ""
+    @State private var tall: CGFloat?
 
     var body: some View {
-        VeraSheet(title: "Let \(viewerName) watch this?", meta: "Enter your parental PIN", detents: [.medium], done: false) {
+        VeraSheet(title: "Let \(viewerName) watch this?", meta: "Enter your parental PIN", detents: [.medium], done: false, contentHeight: tall) {
             VStack(alignment: .leading, spacing: VeraSpace.lg) {
                 SecureField("Parental PIN", text: $pin)
                     .keyboardType(.numberPad)
@@ -437,10 +464,11 @@ struct TitleAllowPinSheet: View {
                     VeraButton(label: "Allow", kind: .primary, wide: true) { onSubmit(pin) }
                         .disabled(pin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                Spacer(minLength: 0)
             }
             .padding(.horizontal, VeraSpace.gutter)
-            .padding(.top, VeraSpace.lg)
+            .padding(.vertical, VeraSpace.lg)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 }

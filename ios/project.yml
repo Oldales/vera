@@ -19,6 +19,9 @@ settings:
     VERA_BETA: "NO"
     DEVELOPMENT_TEAM: ""
     TARGETED_DEVICE_FAMILY: "1,2"
+    # Android's shared Kotlin, built by engine.sh before xcodegen (a unit test imports the app, so it has to find it too)
+    "FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]": $(inherited) $(PROJECT_DIR)/build/VeraEngine/iphonesimulator
+    "FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]": $(inherited) $(PROJECT_DIR)/build/VeraEngine/iphoneos
 packages:
   # Streamyfin's build of MPVKit (1.1.1-av1: mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later, vo=avfoundation)
   MPVKit:
@@ -109,6 +112,7 @@ targets:
         "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES
         "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        OTHER_LDFLAGS: $(inherited) -framework VeraEngine
   # Tests, on the simulator only: ios/Tests/lab.sh runs them, .github/workflows/ios.yml runs that
   DxbiTests:
     type: bundle.unit-test

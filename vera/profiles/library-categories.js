@@ -1,6 +1,6 @@
   // ---------------------------------------------------------------------------
   // Vera (main quest Phase 4): a viewer's own Library categories, in their order. One synced key a viewer
-  // (libraryCategories:<viewer>, last write wins like homeLayout), never inside homeLayout: older apps, Share
+  // (libraryCategories:<viewer>, merged like homeLayout: syncMerge.categories), never inside homeLayout: older apps, Share
   // your setup and the party stats save homeLayout as a fresh { order, hidden, names }, which would drop them.
   // A title can be in more than one category; titles in none show under "Default" on the phone.
   // ---------------------------------------------------------------------------

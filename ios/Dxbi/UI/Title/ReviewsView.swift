@@ -38,6 +38,7 @@ struct ReviewsView: View {
                 .padding(.vertical, VeraSpace.lg)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .fitsSheet()
         }
     }
 
