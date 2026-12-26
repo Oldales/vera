@@ -30,13 +30,19 @@ enum HomeBillboardRules {
         return slides.firstIndex { !continueIds.contains($0.id) } ?? 0
     }
 
-    /** Keeps the shown title across list replacements; a dropped title stays until the next turn */
-    static func pick(slides: [Title], shownKey: String?, anchor: Int, seen: [String: Title]) -> Pick {
+    /** Keeps the shown title across list replacements; a dropped title stays until the next turn unless excluded by current rules */
+    static func pick(
+        slides: [Title],
+        shownKey: String?,
+        anchor: Int,
+        seen: [String: Title],
+        isAllowed: (Title) -> Bool = { _ in true }
+    ) -> Pick {
         precondition(!slides.isEmpty)
         if let shownKey, let at = slides.firstIndex(where: { key($0) == shownKey }) {
             return Pick(shown: slides[at], at: at)
         }
-        if let shownKey, let kept = seen[shownKey] {
+        if let shownKey, let kept = seen[shownKey], isAllowed(kept) {
             return Pick(shown: kept, at: -1)
         }
         let i = mod(anchor, slides.count)
@@ -234,6 +240,7 @@ final class HomeLimits {
 
 enum HomeTitleFilter {
     private static let adultGenres: Set<String> = ["adult", "hentai", "porn", "xxx"]
+    private static let adultCerts: Set<String> = ["xxx", "rx"]
 
     static func key(_ title: Title) -> String { "\(title.type):\(title.id)" }
 
@@ -241,22 +248,86 @@ enum HomeTitleFilter {
         title.genres.contains { adultGenres.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
     }
 
-    /** Enforces hidden titles, 18+ opt-in, and shared-engine Kids/age verdicts on every read (saved copies too) */
+    /** Matches vera/phone/controls-bridge.js adultRow(x) on raw JSON (before Title drops adult/behaviorHints/certification) */
+    static func isAdultJSON(_ o: JSON) -> Bool {
+        if o.bool("adult") || o.bool("isAdult") { return true }
+        if o.object("behaviorHints")?.bool("adult") == true { return true }
+        let genres = o.strings("genres") + o.strings("genre")
+        if genres.contains(where: { adultGenres.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }) { return true }
+        for field in ["certification", "rated"] {
+            if let cert = o.text(field)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), adultCerts.contains(cert) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func collectAdultIds(from items: [JSON], defaultType: String? = nil) -> Set<String> {
+        var out: Set<String> = []
+        for o in items where isAdultJSON(o) {
+            let id = o.string("id")
+            let type = o.text("type") ?? defaultType ?? ""
+            if !id.isEmpty, !type.isEmpty { out.insert("\(type):\(id)") }
+        }
+        return out
+    }
+
+    static func collectAdultIds(fromBoard board: JSON?) -> Set<String> {
+        guard let board else { return [] }
+        var out: Set<String> = []
+        for row in board.objects("catalogs") {
+            let rowType = row.text("type")
+            out.formUnion(collectAdultIds(from: row.objects("items"), defaultType: rowType))
+        }
+        return out
+    }
+
+    static func isEligible(
+        _ title: Title,
+        rules: HomeRulesSnapshot?,
+        gone: Set<String> = [],
+        allowedIds: Set<String>? = nil,
+        adultMarkedIds: Set<String> = [],
+        kids: Bool = false,
+        requireAllowed: Bool = false
+    ) -> Bool {
+        if requireAllowed && allowedIds == nil { return false }
+        let allowAdult = !kids && (rules?.kidsAge ?? 0) <= 0 && (rules?.adultContent == true)
+        let hidden = rules?.hidden ?? []
+        let k = key(title)
+        if gone.contains(k) || hidden.contains(k) { return false }
+        if !allowAdult && (isAdultMarked(title) || adultMarkedIds.contains(k)) { return false }
+        if let allowedIds, !allowedIds.contains(k) { return false }
+        return true
+    }
+
+    /** Enforces hidden titles, 18+ opt-in, adult JSON markers, and shared-engine Kids/age verdicts on every read (saved copies too) */
     static func filter(
         _ titles: [Title],
         rules: HomeRulesSnapshot?,
         gone: Set<String> = [],
         allowedIds: Set<String>? = nil,
-        kids: Bool = false
+        adultMarkedIds: Set<String> = [],
+        kids: Bool = false,
+        requireAllowed: Bool = false
     ) -> [Title] {
-        let allowAdult = !kids && (rules?.kidsAge ?? 0) <= 0 && (rules?.adultContent == true)
-        let hidden = rules?.hidden ?? []
-        return titles.filter { title in
-            let k = key(title)
-            if gone.contains(k) || hidden.contains(k) { return false }
-            if !allowAdult && isAdultMarked(title) { return false }
-            if let allowedIds, !allowedIds.contains(k) { return false }
-            return true
+        titles.filter {
+            isEligible($0, rules: rules, gone: gone, allowedIds: allowedIds, adultMarkedIds: adultMarkedIds, kids: kids, requireAllowed: requireAllowed)
+        }
+    }
+
+    static func filterAiring(
+        _ items: [Airing],
+        rules: HomeRulesSnapshot?,
+        gone: Set<String> = [],
+        allowedIds: Set<String>? = nil,
+        adultMarkedIds: Set<String> = [],
+        kids: Bool = false,
+        requireAllowed: Bool = false
+    ) -> [Airing] {
+        items.filter { item in
+            let title = Title(id: item.id, type: "series", name: item.name)
+            return isEligible(title, rules: rules, gone: gone, allowedIds: allowedIds, adultMarkedIds: adultMarkedIds, kids: kids, requireAllowed: requireAllowed)
         }
     }
 }
@@ -523,7 +594,8 @@ final class QuietHome {
         kids: Bool,
         rules: HomeRulesSnapshot?,
         layout: HomeLayout,
-        visibleKeys: Set<String>
+        visibleKeys: Set<String>,
+        isAllowed: (Title) -> Bool = { _ in true }
     ) -> (rows: [HomeRowEntry], airing: [Airing]) {
         let now = rules.map { (kidsAge: $0.kidsAge, adultContent: $0.adultContent) }
         let limitsChanged = limits != nil && now != nil && (limits?.kidsAge != now?.kidsAge || limits?.adultContent != now?.adultContent)
@@ -534,34 +606,37 @@ final class QuietHome {
         let moved = mine.map { HomeQuiet.layoutsEqual($0, layout) } ?? false
         if moved { mine = nil }
         let keys: Set<String> = whole ? [] : visibleKeys
-        let heldFilledKeys = Set(shown.filter(\.isFilled).map(\.itemKey))
-        let rowKeys = Set(shown.map(\.itemKey))
+        let eligibleShown = shown.compactMap { Self.filtered($0, isAllowed: isAllowed) }
+        let eligibleAiring = airing.filter { isAllowed(Title(id: $0.id, type: "series", name: $0.name)) }
+        let heldFilledKeys = Set(eligibleShown.filter(\.isFilled).map(\.itemKey))
+        let rowKeys = Set(eligibleShown.map(\.itemKey))
         let between = keys.contains { heldFilledKeys.contains($0) } &&
             keys.contains { $0 != Self.airingKey && $0 != Self.editKey && !rowKeys.contains($0) }
-        airing = HomeQuiet.airingPlace(shown: airing, wanted: wantedAiring, onScreen: keys.contains(Self.airingKey), between: between)
+        airing = HomeQuiet.airingPlace(shown: eligibleAiring, wanted: wantedAiring, onScreen: keys.contains(Self.airingKey), between: between)
         airingAsked = wantedAiring
 
         let next: [HomeRowEntry]
         if whole {
             next = wanted
         } else if moved {
-            next = HomeQuiet.reorder(shown: shown, wanted: wanted, visible: keys, keyOf: \.itemKey, filled: \.isFilled)
+            next = HomeQuiet.reorder(shown: eligibleShown, wanted: wanted, visible: keys, keyOf: \.itemKey, filled: \.isFilled)
         } else {
             let pinned = keys.contains { !rowKeys.contains($0) && $0 != Self.editKey }
-            next = HomeQuiet.settle(shown: shown, wanted: wanted, visible: keys, pinned: pinned, keyOf: \.itemKey, filled: \.isFilled)
+            next = HomeQuiet.settle(shown: eligibleShown, wanted: wanted, visible: keys, pinned: pinned, keyOf: \.itemKey, filled: \.isFilled)
         }
 
         let newByKey = Dictionary(wanted.map { ($0.itemKey, $0) }, uniquingKeysWith: { a, _ in a })
-        let oldByKey = Dictionary(shown.map { ($0.itemKey, $0) }, uniquingKeysWith: { a, _ in a })
-        let kept = next.map { entry -> HomeRowEntry in
+        let oldByKey = Dictionary(eligibleShown.map { ($0.itemKey, $0) }, uniquingKeysWith: { a, _ in a })
+        let kept = next.compactMap { entry -> HomeRowEntry? in
             let updated: HomeRowEntry
             if let fresh = newByKey[entry.itemKey], fresh.isFilled, !HomeQuiet.entriesEqual(entry, fresh) {
                 updated = Self.marked(held: entry, new: fresh)
             } else {
                 updated = entry
             }
-            if let prior = oldByKey[updated.itemKey], HomeQuiet.entriesEqual(prior, updated) { return prior }
-            return updated
+            guard let pruned = Self.filtered(updated, isAllowed: isAllowed) else { return nil }
+            if let prior = oldByKey[pruned.itemKey], HomeQuiet.entriesEqual(prior, pruned) { return prior }
+            return pruned
         }
 
         if kept.count != shown.count || zip(kept, shown).contains(where: { !HomeQuiet.entriesEqual($0, $1) }) {
@@ -572,6 +647,26 @@ final class QuietHome {
         let rowsWaiting = shown.count != asked.count || zip(shown, asked).contains { !HomeQuiet.entriesEqual($0, $1) }
         waiting = airingWaiting || rowsWaiting
         return (shown, airing)
+    }
+
+    /** Drops any title that became ineligible (hidden, 18+ off, Kids age) even while the row stays held on screen */
+    private static func filtered(_ entry: HomeRowEntry, isAllowed: (Title) -> Bool) -> HomeRowEntry? {
+        switch entry {
+        case .forYouMovie(let items):
+            let kept = items.filter(isAllowed)
+            return kept.isEmpty ? nil : .forYouMovie(kept)
+        case .forYouSeries(let items):
+            let kept = items.filter(isAllowed)
+            return kept.isEmpty ? nil : .forYouSeries(kept)
+        case .newForYou(let name, let items):
+            let kept = items.filter(isAllowed)
+            return kept.isEmpty ? nil : .newForYou(name: name, items: kept)
+        case .catalog(let row):
+            guard row.state == .ready else { return .catalog(row) }
+            var copy = row
+            copy.items = row.items.filter(isAllowed)
+            return copy.items.isEmpty ? nil : .catalog(copy)
+        }
     }
 
     /** A row held on screen keeps its titles while reflecting watched/Library marks and late See all links */
@@ -620,8 +715,12 @@ final class HomeLane: LaneState {
     var homeTurn = 0
     var boardLoaded = false
     var gone: Set<String> = []
+    /** Adult-marked `"type:id"` keys discovered from raw JSON (adult, isAdult, behaviorHints.adult, certification/rated) */
+    var adultMarkedIds: Set<String> = []
     /** Allowed `"type:id"` keys from VeraShared.allowed when the shared engine filters this viewer's lists */
     var allowedIds: Set<String>?
+    /** True only in simulator fixtures that omit shared.allowed so pre-existing fixtures aren't blanked */
+    var allowedFixtureFallback = false
     var quietRows: [HomeRowEntry] = []
     var quietAiring: [Airing] = []
     var quietWaiting = false
@@ -667,7 +766,9 @@ final class HomeLane: LaneState {
         homeTurn += 1
         boardLoaded = false
         gone = []
+        adultMarkedIds = []
         allowedIds = nil
+        allowedFixtureFallback = false
         allowedSignature = ""
         quietRows = []
         quietAiring = []
@@ -688,6 +789,8 @@ final class HomeLane: LaneState {
         homeRowsUnsaved = false
         UserDefaults.standard.removeObject(forKey: "x.fresh")
         UserDefaults.standard.removeObject(forKey: "x.homeLimits")
+        UserDefaults.standard.removeObject(forKey: "x.homeRules")
+        UserDefaults.standard.removeObject(forKey: "x.adultMarked")
     }
 }
 
@@ -710,8 +813,26 @@ extension Stremio {
         let who = viewer?.id ?? cacheTag.split(separator: ":").first.map(String.init) ?? ""
         guard !who.isEmpty else { return }
 
+        // Restore viewer-bound rules snapshot so hidden titles and Kids age hold on frame 0 even offline
+        if homeLane.rules == nil,
+           let savedRules = cache.string(forKey: "x.homeRules").flatMap({ Json.decode($0) as? JSON }),
+           savedRules.string("cacheTag") == cacheTag,
+           let snapJson = savedRules.object("snapshot") {
+            let snap = HomeRulesSnapshot(snapJson)
+            if snap.viewerId.isEmpty || snap.viewerId == who {
+                homeLane.rules = snap
+            }
+        }
+
+        // Restore adult markers from persisted set and raw cached JSON blobs (state.board, continue, billboard, forYou, fresh)
+        if let savedAdult = cache.string(forKey: "x.adultMarked").flatMap({ Json.decode($0) as? JSON }),
+           savedAdult.string("cacheTag") == cacheTag {
+            homeLane.adultMarkedIds.formUnion(savedAdult.strings("ids"))
+        }
+        scanCachedAdultMarkers()
+
         // A Kids profile's personalized rows are never restored from disk (HomeQuietSpec.lean)
-        if kidsNow {
+        if kidsNow || (homeLane.rules?.kidsAge ?? 0) > 0 {
             forYou = nil
             homeLane.forYouTagged = nil
             homeLane.fresh = nil
@@ -772,6 +893,36 @@ extension Stremio {
         if let tag = veraTag(viewer) { cache.set(tag, forKey: "x.cacheViewer") }
     }
 
+    func recordAdultMarkers(from items: [JSON], defaultType: String? = nil) {
+        let found = HomeTitleFilter.collectAdultIds(from: items, defaultType: defaultType)
+        guard !found.isEmpty else { return }
+        let before = homeLane.adultMarkedIds.count
+        homeLane.adultMarkedIds.formUnion(found)
+        if homeLane.adultMarkedIds.count != before, let tag = veraTag(viewer) ?? veraCacheViewer {
+            cache.set(Json.encode(["cacheTag": tag, "ids": Array(homeLane.adultMarkedIds)] as JSON), forKey: "x.adultMarked")
+        }
+    }
+
+    func scanCachedAdultMarkers() {
+        var found: Set<String> = []
+        if let boardJson = cache.string(forKey: "state.board").flatMap({ Json.decode($0) as? JSON }) {
+            found.formUnion(HomeTitleFilter.collectAdultIds(fromBoard: boardJson))
+        }
+        if let cwJson = cache.string(forKey: "state.continue_watching_preview").flatMap({ Json.decode($0) as? JSON }) {
+            found.formUnion(HomeTitleFilter.collectAdultIds(from: cwJson.objects("items")))
+        }
+        if let bbList = cache.string(forKey: "x.billboard").flatMap({ Json.decode($0) as? [Any] })?.compactMap({ $0 as? JSON }) {
+            found.formUnion(HomeTitleFilter.collectAdultIds(from: bbList))
+        }
+        if let fyList = cache.string(forKey: "x.forYou").flatMap({ Json.decode($0) as? [Any] })?.compactMap({ $0 as? JSON }) {
+            for row in fyList { found.formUnion(HomeTitleFilter.collectAdultIds(from: row.objects("items"))) }
+        }
+        if let freshObj = cache.string(forKey: "x.fresh").flatMap({ Json.decode($0) as? JSON })?.object("row") {
+            found.formUnion(HomeTitleFilter.collectAdultIds(from: freshObj.objects("items")))
+        }
+        if !found.isEmpty { homeLane.adultMarkedIds.formUnion(found) }
+    }
+
     func refreshHomeRules(gen: Int, whoTag: String?) async {
         guard let raw = await dx("phone.veraRulesSnapshot") as? JSON else { return }
         guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
@@ -779,6 +930,9 @@ extension Stremio {
         let who = viewer?.id ?? snapshot.viewerId
         guard !who.isEmpty else { return }
         homeLane.rules = snapshot
+        if let whoTag {
+            cache.set(Json.encode(["cacheTag": whoTag, "snapshot": raw] as JSON), forKey: "x.homeRules")
+        }
         guard let nowLimits = HomeLimits.of(kids: viewer?.kids == true, rules: snapshot) else { return }
         if homeLane.limits.seen(who: who, limits: nowLimits) {
             homeLane.homeRowsUnsaved = false
@@ -830,7 +984,12 @@ extension Stremio {
             let kept = await Self.askSharedAllowed(unique)
             guard !Task.isCancelled, gen == veraRefreshGen, (veraTag(viewer) ?? veraCacheViewer ?? "") == whoTag else { return }
             if let kept {
+                homeLane.allowedFixtureFallback = false
                 homeLane.allowedIds = Set(kept.map { "\($0.type):\($0.id)" })
+            } else {
+                #if DEBUG && targetEnvironment(simulator)
+                if VeraFixture.current != nil { homeLane.allowedFixtureFallback = true }
+                #endif
             }
         }
     }
@@ -934,7 +1093,9 @@ extension Stremio {
             homeLane.billboardReady = true
             return
         }
-        let mapped = list.compactMap { $0 as? JSON }.map(Title.init)
+        let objects = list.compactMap { $0 as? JSON }
+        recordAdultMarkers(from: objects)
+        let mapped = objects.map(Title.init)
         if !mapped.isEmpty || billboard.isEmpty || veraBillboardViewer != whoTag || disabled {
             homeLane.billboardGen += 1
             let bGen = homeLane.billboardGen
@@ -961,6 +1122,7 @@ extension Stremio {
                 guard !Task.isCancelled, gen == veraRefreshGen, homeLane.billboardGen == bGen, veraTag(viewer) == whoTag else { return }
                 let items = reply.objects("items")
                 if !items.isEmpty {
+                    recordAdultMarkers(from: items)
                     billboard = items.map(Title.init)
                     veraBillboardViewer = whoTag
                     homeLane.billboardReady = true
@@ -978,7 +1140,9 @@ extension Stremio {
             guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
             guard let list = await dx("phone.veraUpgradeBillboard") as? [Any], !list.isEmpty else { return }
             guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
-            let mapped = list.compactMap { $0 as? JSON }.map(Title.init)
+            let objects = list.compactMap { $0 as? JSON }
+            recordAdultMarkers(from: objects)
+            let mapped = objects.map(Title.init)
             guard !mapped.isEmpty else { return }
             homeLane.billboardGen += 1
             let bGen = homeLane.billboardGen
@@ -999,6 +1163,7 @@ extension Stremio {
             if let answer = await dx("phone.forYou") as? JSON {
                 guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
                 guard homeLane.limits.holds(who: who, asked: askedLimits) else { return }
+                recordAdultMarkers(from: answer.objects("items"))
                 let row = ListRow(answer)
                 let kept = row.items.isEmpty ? nil : row
                 forYou = kept
@@ -1012,6 +1177,7 @@ extension Stremio {
         if let freshAnswer = await dx("phone.veraNewForYou") as? JSON {
             guard !Task.isCancelled, gen == veraRefreshGen, veraTag(viewer) == whoTag else { return }
             guard homeLane.limits.holds(who: who, asked: askedLimits) else { return }
+            recordAdultMarkers(from: freshAnswer.objects("items"))
             let row = ListRow(freshAnswer)
             let kept = row.items.isEmpty ? nil : row
             if !who.isEmpty { homeLane.fresh = (who, kept) }

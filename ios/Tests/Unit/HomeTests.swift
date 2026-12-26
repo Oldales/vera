@@ -44,6 +44,11 @@ final class HomeTests: XCTestCase {
         XCTAssertEqual(dropped.at, -1)
         XCTAssertNil(HomeBillboardRules.page(at: dropped.at, size: 3))
 
+        // Excluded title in seen is NEVER kept or resurrected when current viewer rules exclude it
+        let excluded = HomeBillboardRules.pick(slides: [a, c, d], shownKey: HomeBillboardRules.key(b), anchor: 1, seen: seen) { $0.id != "b" }
+        XCTAssertEqual(excluded.shown.id, "c")
+        XCTAssertEqual(excluded.at, 1)
+
         // Next turn from a dropped slide goes on from its old anchor
         XCTAssertEqual(HomeBillboardRules.step(size: 3, at: -1, anchor: 1, step: 1), 1)
         XCTAssertEqual(HomeBillboardRules.step(size: 3, at: -1, anchor: 1, step: -1), 0)
@@ -67,7 +72,8 @@ final class HomeTests: XCTestCase {
         // Auto stays still under VoiceOver; explicit Playing keeps turning
         XCTAssertFalse(HomeBillboardRules.turns(choice: .auto, touchExploration: true, focused: false, covered: false, calm: false))
         XCTAssertTrue(HomeBillboardRules.turns(choice: .playing, touchExploration: true, focused: false, covered: false, calm: false))
-        // Covered by sheet or Reduce Motion: never turns
+        // Covered by sheet, focused, or Reduce Motion: never turns (even after explicit Playing with VoiceOver)
+        XCTAssertFalse(HomeBillboardRules.turns(choice: .playing, touchExploration: true, focused: true, covered: false, calm: false))
         XCTAssertFalse(HomeBillboardRules.turns(choice: .playing, touchExploration: false, focused: false, covered: true, calm: false))
         XCTAssertFalse(HomeBillboardRules.turns(choice: .playing, touchExploration: false, focused: false, covered: false, calm: true))
 
@@ -159,6 +165,40 @@ final class HomeTests: XCTestCase {
         XCTAssertEqual(HomeQuiet.airingPlace(shown: [ep], wanted: [], onScreen: true, between: false).map(\.id), ["tt99999912"])
         // Takes new answer when off screen
         XCTAssertEqual(HomeQuiet.airingPlace(shown: [], wanted: [ep], onScreen: false, between: false).map(\.id), ["tt99999912"])
+
+        // Delayed Airing arrival while billboard + a visible shelf are in view does not insert above the shelf; settles once off-screen
+        let shelf = HomeRowEntry.catalog(row(0, "a", items: [title("1")]))
+        let quiet = QuietHome()
+        _ = quiet.resolve(wanted: [shelf], airing: [], visit: "v1|all|0", pulled: false, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: ["billboard", "row:a:0"])
+        let delayed = quiet.resolve(wanted: [shelf], airing: [ep], visit: "v1|all|0", pulled: false, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: ["billboard", "row:a:0"])
+        XCTAssertTrue(delayed.airing.isEmpty)
+        XCTAssertTrue(quiet.waiting)
+        let settled = quiet.resolve(wanted: [shelf], airing: [ep], visit: "v1|all|0", pulled: false, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: ["row:b:1"])
+        XCTAssertEqual(settled.airing.map(\.id), ["tt99999912"])
+        XCTAssertFalse(quiet.waiting)
+    }
+
+    func testQuietHomePrunesExcludedTitlesFromHeldRows() {
+        let one = title("1"), two = title("2")
+        let rowA = HomeRowEntry.catalog(row(0, "a", items: [one, two]))
+        let ep = Airing(["id": "tt99999912", "name": "Little Robots", "season": 3, "episode": 4])
+        let quiet = QuietHome()
+        _ = quiet.resolve(wanted: [rowA], airing: [ep], visit: "v1|all|0", pulled: false, kids: false, rules: nil, layout: HomeLayout(), visibleKeys: [])
+
+        // Title "2" and Airing show become hidden while both are visible on screen: excluded items drop immediately while row "a" stays put
+        let pruned = quiet.resolve(
+            wanted: [HomeRowEntry.catalog(row(0, "a", items: [one]))],
+            airing: [],
+            visit: "v1|all|0",
+            pulled: false,
+            kids: false,
+            rules: nil,
+            layout: HomeLayout(),
+            visibleKeys: ["row:a:0", QuietHome.airingKey],
+            isAllowed: { $0.id != "2" && $0.id != "tt99999912" }
+        )
+        XCTAssertEqual(pruned.rows.first?.titles.map(\.id), ["1"])
+        XCTAssertTrue(pruned.airing.isEmpty)
     }
 
     func testQuietHomeLimitsChangeTakesRowsWhole() {
@@ -199,6 +239,33 @@ final class HomeTests: XCTestCase {
         // Kids profile with allowedIds from VeraShared.allowed keeps only allowed titles
         let keptKids = HomeTitleFilter.filter([clean, hidden, adult], rules: adultOn, gone: [], allowedIds: ["movie:tt99999901"], kids: true)
         XCTAssertEqual(keptKids.map(\.id), ["tt99999901"])
+
+        // Kids profile fails closed when VeraShared.allowed is required and hasn't answered yet
+        let pendingKids = HomeTitleFilter.filter([clean], rules: nil, gone: [], allowedIds: nil, kids: true, requireAllowed: true)
+        XCTAssertTrue(pendingKids.isEmpty)
+
+        // Full adult JSON markers (adult, isAdult, behaviorHints.adult, certification XXX, rated RX) survive decoding/cache reads
+        let rawItems: [JSON] = [
+            ["id": "tt99999921", "type": "movie", "name": "A1", "adult": true],
+            ["id": "tt99999922", "type": "movie", "name": "A2", "isAdult": true],
+            ["id": "tt99999923", "type": "movie", "name": "A3", "behaviorHints": ["adult": true] as JSON],
+            ["id": "tt99999924", "type": "movie", "name": "A4", "certification": "XXX"],
+            ["id": "tt99999925", "type": "movie", "name": "A5", "rated": "RX"],
+            ["id": "tt99999926", "type": "movie", "name": "Safe", "rated": "PG"],
+        ]
+        let adultMarked = HomeTitleFilter.collectAdultIds(from: rawItems)
+        XCTAssertEqual(adultMarked, ["movie:tt99999921", "movie:tt99999922", "movie:tt99999923", "movie:tt99999924", "movie:tt99999925"])
+        let decoded = rawItems.map(Title.init)
+        XCTAssertEqual(HomeTitleFilter.filter(decoded, rules: rules, adultMarkedIds: adultMarked, kids: false).map(\.id), ["tt99999926"])
+        XCTAssertEqual(HomeTitleFilter.filter(decoded, rules: adultOn, adultMarkedIds: adultMarked, kids: false).count, 6)
+        XCTAssertEqual(HomeTitleFilter.filter(decoded, rules: adultOn, adultMarkedIds: adultMarked, kids: true).map(\.id), ["tt99999926"])
+
+        // Airing respects hidden titles, adult markers, and Kids allowedIds
+        let airingA = Airing(["id": "tt99999912", "name": "Little Robots", "season": 3, "episode": 4])
+        let airingB = Airing(["id": "tt99999914", "name": "Second Kitchen", "season": 2, "episode": 7])
+        let airingRules = HomeRulesSnapshot(viewerId: "u1", hidden: ["series:tt99999914"])
+        XCTAssertEqual(HomeTitleFilter.filterAiring([airingA, airingB], rules: airingRules).map(\.id), ["tt99999912"])
+        XCTAssertTrue(HomeTitleFilter.filterAiring([airingA], rules: nil, kids: true, requireAllowed: true).isEmpty)
     }
 
     func testHomeRowOrderInterleavesVeraAndCatalogRows() {
@@ -226,7 +293,9 @@ final class HomeTests: XCTestCase {
         lane.billboardReady = true
         lane.billboardSeconds = 15
         lane.gone = ["movie:tt99999902"]
+        lane.adultMarkedIds = ["movie:tt99999921"]
         lane.allowedIds = ["movie:tt99999901"]
+        lane.allowedFixtureFallback = true
         lane.quietHasSettled = true
         _ = lane.steady(Title(["id": "tt99999901", "type": "movie", "name": "One", "poster": "p1"]))
 
@@ -238,7 +307,9 @@ final class HomeTests: XCTestCase {
         XCTAssertFalse(lane.billboardReady)
         XCTAssertEqual(lane.billboardSeconds, 9)
         XCTAssertTrue(lane.gone.isEmpty)
+        XCTAssertTrue(lane.adultMarkedIds.isEmpty)
         XCTAssertNil(lane.allowedIds)
+        XCTAssertFalse(lane.allowedFixtureFallback)
         XCTAssertFalse(lane.quietHasSettled)
         XCTAssertTrue(lane.quietRows.isEmpty)
         XCTAssertTrue(lane.steadyPosters.isEmpty)

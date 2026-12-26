@@ -31,13 +31,44 @@ struct HomeView: View {
         return (who == nil || r.viewerId.isEmpty || r.viewerId == who) ? r : nil
     }
 
+    private var requireSharedAllowed: Bool {
+        let kids = stremio.kidsNow || (rulesForViewer?.kidsAge ?? 0) > 0
+        return kids && VeraShared.shared.isHere && !stremio.homeLane.allowedFixtureFallback
+    }
+
+    private func isTitleEligible(_ title: Title) -> Bool {
+        HomeTitleFilter.isEligible(
+            title,
+            rules: rulesForViewer,
+            gone: stremio.homeLane.gone,
+            allowedIds: stremio.homeLane.allowedIds,
+            adultMarkedIds: stremio.homeLane.adultMarkedIds,
+            kids: stremio.kidsNow,
+            requireAllowed: requireSharedAllowed
+        )
+    }
+
     private func filterTitles(_ titles: [Title]) -> [Title] {
         HomeTitleFilter.filter(
             titles,
             rules: rulesForViewer,
             gone: stremio.homeLane.gone,
             allowedIds: stremio.homeLane.allowedIds,
-            kids: stremio.kidsNow
+            adultMarkedIds: stremio.homeLane.adultMarkedIds,
+            kids: stremio.kidsNow,
+            requireAllowed: requireSharedAllowed
+        )
+    }
+
+    private var filteredAiring: [Airing] {
+        HomeTitleFilter.filterAiring(
+            stremio.airing,
+            rules: rulesForViewer,
+            gone: stremio.homeLane.gone,
+            allowedIds: stremio.homeLane.allowedIds,
+            adultMarkedIds: stremio.homeLane.adultMarkedIds,
+            kids: stremio.kidsNow,
+            requireAllowed: requireSharedAllowed
         )
     }
 
@@ -90,11 +121,38 @@ struct HomeView: View {
     }
 
     private var displayedRows: [HomeRowEntry] {
-        stremio.homeLane.quietHasSettled ? stremio.homeLane.quietRows : wantedRows
+        let base = stremio.homeLane.quietHasSettled ? stremio.homeLane.quietRows : wantedRows
+        return base.compactMap { entry -> HomeRowEntry? in
+            switch entry {
+            case .forYouMovie(let items):
+                let kept = filterTitles(items)
+                return kept.isEmpty ? nil : .forYouMovie(kept)
+            case .forYouSeries(let items):
+                let kept = filterTitles(items)
+                return kept.isEmpty ? nil : .forYouSeries(kept)
+            case .newForYou(let name, let items):
+                let kept = filterTitles(items)
+                return kept.isEmpty ? nil : .newForYou(name: name, items: kept)
+            case .catalog(let row):
+                guard row.state == .ready else { return .catalog(row) }
+                var copy = row
+                copy.items = filterTitles(row.items)
+                return copy.items.isEmpty ? nil : .catalog(copy)
+            }
+        }
     }
 
     private var displayedAiring: [Airing] {
-        stremio.homeLane.quietHasSettled ? stremio.homeLane.quietAiring : stremio.airing
+        let base = stremio.homeLane.quietHasSettled ? stremio.homeLane.quietAiring : filteredAiring
+        return HomeTitleFilter.filterAiring(
+            base,
+            rules: rulesForViewer,
+            gone: stremio.homeLane.gone,
+            allowedIds: stremio.homeLane.allowedIds,
+            adultMarkedIds: stremio.homeLane.adultMarkedIds,
+            kids: stremio.kidsNow,
+            requireAllowed: requireSharedAllowed
+        )
     }
 
     private var ambiguousCatalogNames: Set<String> {
@@ -140,6 +198,7 @@ struct HomeView: View {
     private var allCandidateTitles: [Title] {
         stremio.billboard +
             stremio.continueWatching.map(\.title) +
+            stremio.airing.map { Title(id: $0.id, type: "series", name: $0.name) } +
             (stremio.forYou?.items ?? []) +
             (stremio.homeLane.fresh?.row?.items ?? []) +
             stremio.rows.flatMap(\.items)
@@ -181,29 +240,33 @@ struct HomeView: View {
 
                     LazyVStack(alignment: .leading, spacing: 0) {
                         headerSection(topInset: g.safeAreaInsets.top)
-                            .onAppear { visibleKeys.insert(Self.topKey) }
-                            .onDisappear { visibleKeys.remove(Self.topKey) }
+                            .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(Self.topKey, visible: $0) }
 
                         if showBillboardSlot {
                             Group {
                                 if !slides.isEmpty {
                                     Billboard(
-                                        titles: slides,
-                                        continueIds: Set(stremio.continueWatching.map(\.title.id)),
-                                        height: cardHeight,
-                                        showingFraction: billboardShowing,
-                                        wide: wide,
-                                        covered: party,
-                                        scrolling: isScrolling,
-                                        seconds: stremio.homeLane.billboardSeconds,
+                                        props: BillboardProps(
+                                            titles: slides,
+                                            continueIds: Set(stremio.continueWatching.map(\.title.id)),
+                                            height: cardHeight,
+                                            showingFraction: billboardShowing,
+                                            wide: wide,
+                                            covered: party,
+                                            scrolling: isScrolling,
+                                            seconds: stremio.homeLane.billboardSeconds,
+                                            isAllowed: isTitleEligible
+                                        ),
                                         opened: $opened,
                                         ambientColour: $ambientColour
                                     )
+                                    .id("\(stremio.veraCacheViewer ?? ""):\(kind ?? "all")")
                                 } else {
                                     HomeBillboardPlaceholder(height: cardHeight)
                                 }
                             }
                             .padding(.bottom, VeraSpace.billboardGap)
+                            .onScrollVisibilityChange(threshold: 0.05) { updateVisibility("billboard", visible: $0) }
                         }
 
                         if !resume.isEmpty {
@@ -213,8 +276,7 @@ struct HomeView: View {
                                 }
                             }
                             .padding(.bottom, VeraSpace.rowBottom)
-                            .onAppear { visibleKeys.insert("continue") }
-                            .onDisappear { visibleKeys.remove("continue") }
+                            .onScrollVisibilityChange(threshold: 0.05) { updateVisibility("continue", visible: $0) }
                         }
 
                         if isFailing {
@@ -241,8 +303,7 @@ struct HomeView: View {
                                 }
                             }
                             .padding(.bottom, VeraSpace.rowBottom)
-                            .onAppear { visibleKeys.insert(QuietHome.airingKey) }
-                            .onDisappear { visibleKeys.remove(QuietHome.airingKey) }
+                            .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(QuietHome.airingKey, visible: $0) }
                         }
 
                         if !isFailing && displayedRows.isEmpty {
@@ -264,8 +325,7 @@ struct HomeView: View {
                             ForEach(displayedRows) { entry in
                                 homeRow(entry)
                                     .padding(.bottom, VeraSpace.rowBottom)
-                                    .onAppear { visibleKeys.insert(entry.itemKey) }
-                                    .onDisappear { visibleKeys.remove(entry.itemKey) }
+                                    .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(entry.itemKey, visible: $0) }
                             }
                         }
                     }
@@ -331,6 +391,7 @@ struct HomeView: View {
             reconcileQuietHome()
         }
         .onChange(of: reconcileSignature) { _, _ in
+            stremio.scanCachedAdultMarkers()
             stremio.refreshAllowedIfNeeded(titles: allCandidateTitles)
             reconcileQuietHome()
         }
@@ -356,20 +417,33 @@ struct HomeView: View {
 
     private var reconcileSignature: String {
         let rowSig = wantedRows.map { "\($0.itemKey):\($0.isFilled):\($0.titles.map { "\($0.id):\($0.watched):\($0.inLibrary)" }.joined(separator: ","))" }.joined(separator: "|")
-        let airingSig = stremio.airing.map { "\($0.id):\($0.season):\($0.episode):\($0.out)" }.joined(separator: ",")
-        return "\(visitKey)#\(stremio.homeLane.pulled)#\(stremio.kidsNow)#\(rowSig)#\(airingSig)#\(stremio.layout.order.joined(separator: ","))#\(stremio.layout.hidden.sorted().joined(separator: ","))"
+        let airingSig = filteredAiring.map { "\($0.id):\($0.season):\($0.episode):\($0.out)" }.joined(separator: ",")
+        let ruleSig = "\(rulesForViewer?.kidsAge ?? 0):\(rulesForViewer?.adultContent ?? false):\(rulesForViewer?.hidden.count ?? 0):\(stremio.homeLane.gone.count):\(stremio.homeLane.adultMarkedIds.count):\(stremio.homeLane.allowedIds?.count ?? -1):\(stremio.homeLane.allowedFixtureFallback)"
+        return "\(visitKey)#\(stremio.homeLane.pulled)#\(stremio.kidsNow)#\(ruleSig)#\(rowSig)#\(airingSig)#\(stremio.layout.order.joined(separator: ","))#\(stremio.layout.hidden.sorted().joined(separator: ","))"
+    }
+
+    private func updateVisibility(_ key: String, visible: Bool) {
+        if visible {
+            visibleKeys.insert(key)
+        } else {
+            visibleKeys.remove(key)
+        }
+        if !isScrolling && stremio.homeLane.quietWaiting {
+            reconcileQuietHome()
+        }
     }
 
     private func reconcileQuietHome() {
         let result = stremio.homeLane.quietHome.resolve(
             wanted: wantedRows,
-            airing: stremio.airing,
+            airing: filteredAiring,
             visit: visitKey,
             pulled: stremio.homeLane.pulled,
             kids: stremio.kidsNow,
             rules: rulesForViewer,
             layout: stremio.layout,
-            visibleKeys: visibleKeys
+            visibleKeys: visibleKeys,
+            isAllowed: isTitleEligible
         )
         stremio.homeLane.quietRows = result.rows
         stremio.homeLane.quietAiring = result.airing
@@ -528,17 +602,15 @@ private struct Billboard: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.scenePhase) private var scenePhase
 
-    var titles: [Title]
-    var continueIds: Set<String>
-    var height, showingFraction: CGFloat
-    var wide, covered, scrolling: Bool
-    var seconds: Int
+    var props: BillboardProps
     @Binding var opened: TitleRef?
     @Binding var ambientColour: Color?
 
     @State private var index = 0
     @State private var drag: CGFloat = 0
     @State private var turn = TurnState()
+    @AccessibilityFocusState private var a11yFocused: Bool
+    @FocusState private var kbFocused: Bool
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: VeraRadius.hero)
@@ -564,6 +636,8 @@ private struct Billboard: View {
                     }
                     .onEnded { v in finishDrag(v) }
             )
+            .accessibilityFocused($a11yFocused)
+            .focused($kbFocused)
             .modifier(billboardLifecycle(title))
     }
 
@@ -575,17 +649,29 @@ private struct Billboard: View {
         turn.seenTitles[key] = titles[next]
     }
 
-    private var pick: HomeBillboardRules.Pick { HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles) }
+    private var titles: [Title] { props.titles }
+    private var continueIds: Set<String> { props.continueIds }
+    private var height: CGFloat { props.height }
+    private var showingFraction: CGFloat { props.showingFraction }
+    private var wide: Bool { props.wide }
+    private var covered: Bool { props.covered }
+    private var scrolling: Bool { props.scrolling }
+    private var seconds: Int { props.seconds }
+    private var isAllowed: (Title) -> Bool { props.isAllowed }
+
+    private var pick: HomeBillboardRules.Pick {
+        HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles, isAllowed: isAllowed)
+    }
     private var current: Title { stremio.homeLane.steady(pick.shown) }
 
     private func finishDrag(_ v: DragGesture.Value) {
         let dx = v.translation.width
-        let vx = v.predictedEndTranslation.width - dx
+        let vx = v.velocity.width
         if reduceMotion { drag = 0 } else { withAnimation(VeraMotion.out(VeraMotion.ui)) { drag = 0 } }
         turn.isDragging = false
         turn.interactionKey += 1
         guard titles.count > 1, abs(dx) > abs(v.translation.height) else { return }
-        let step = HomeBillboardRules.swipeStep(dx: dx, vx: vx, swipe: 50, flick: 180)
+        let step = HomeBillboardRules.swipeStep(dx: dx, vx: vx, swipe: 50, flick: 600)
         guard step != 0 else { return }
         turn.userMoved = true
         moveBy(step)
@@ -641,7 +727,7 @@ private struct Billboard: View {
 
     private var heldStill: Bool { HomeBillboardRules.heldStill(choice: turn.rotation, touchExploration: voiceOver) }
     private var intervalZero: Bool { seconds <= 0 }
-    private var turns: Bool { HomeBillboardRules.turns(choice: turn.rotation, touchExploration: voiceOver, focused: false, covered: covered, calm: reduceMotion) }
+    private var turns: Bool { HomeBillboardRules.turns(choice: turn.rotation, touchExploration: voiceOver, focused: a11yFocused || kbFocused, covered: covered, calm: reduceMotion) }
     private var still: Bool { HomeBillboardRules.isStill(heldStill: heldStill, intervalZero: intervalZero, sessionResume: turn.sessionResume) }
 
     private var turnWait: Int? {
@@ -663,14 +749,16 @@ private struct Billboard: View {
 
     private func syncSlidesChanged() {
         guard !titles.isEmpty else { return }
+        turn.seenTitles = turn.seenTitles.filter { isAllowed($0.value) }
         if turn.shownKey == nil { syncInitialSelection(); return }
-        let currentPick = HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles)
+        let currentPick = HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles, isAllowed: isAllowed)
         if currentPick.at >= 0 && currentPick.at != index { index = currentPick.at }
+        turn.shownKey = HomeBillboardRules.key(currentPick.shown)
     }
 
     private func skipContinueOnFreshStart() {
         guard !turn.drawn, !turn.userMoved, !turn.autoMoved, !titles.isEmpty, !continueIds.isEmpty else { return }
-        let currentPick = HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles)
+        let currentPick = HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles, isAllowed: isAllowed)
         guard continueIds.contains(currentPick.shown.id) else { return }
         let fresh = HomeBillboardRules.freshStart(slides: titles, continueIds: continueIds)
         index = fresh
@@ -679,7 +767,7 @@ private struct Billboard: View {
 
     private func moveBy(_ step: Int) {
         guard !titles.isEmpty else { return }
-        let now = HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles)
+        let now = HomeBillboardRules.pick(slides: titles, shownKey: turn.shownKey, anchor: index, seen: turn.seenTitles, isAllowed: isAllowed)
         let to = HomeBillboardRules.step(size: titles.count, at: now.at, anchor: index, step: step)
         go(to)
     }
@@ -829,6 +917,18 @@ private struct Billboard: View {
         }
         .buttonStyle(VeraButtonStyle(kind: .secondary, wide: true))
     }
+}
+
+private struct BillboardProps {
+    var titles: [Title]
+    var continueIds: Set<String>
+    var height: CGFloat
+    var showingFraction: CGFloat
+    var wide: Bool
+    var covered: Bool
+    var scrolling: Bool
+    var seconds: Int
+    var isAllowed: (Title) -> Bool
 }
 
 private struct TurnState {

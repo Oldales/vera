@@ -24,7 +24,8 @@ extension ScreenTests {
                 let seriesChip = app.buttons["Series"].firstMatch
                 XCTAssertTrue(seriesChip.waitForExistence(timeout: 5))
                 seriesChip.tap()
-                waitFor("Continue Watching")
+                waitFor("The Cartographers")
+                XCTAssertFalse(element("Science Fiction").exists)
                 shot("home-series")
                 app.buttons["All"].firstMatch.tap()
                 waitFor("Welcome, Sam")
@@ -82,7 +83,10 @@ extension ScreenTests {
 
         try open("home-failed", text: .largest)
         waitFor("Couldn't reach your addons")
-        XCTAssertTrue(app.buttons["Try again"].firstMatch.exists)
         shot("home-failed-largest-check")
+        let retry = app.buttons["Try again"].firstMatch
+        for _ in 0..<4 where !(retry.exists && retry.isHittable) { app.swipeUp() }
+        XCTAssertTrue(retry.isHittable)
+        retry.tap()
     }
 }
