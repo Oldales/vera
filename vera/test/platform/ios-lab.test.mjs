@@ -57,6 +57,8 @@ test("a run is only the same again when everything the app is built from is", ()
     if (/^ios\/build|\/dxbi\/tv\/$|engine-ios\/framework\/build/.test(path)) continue;
     assert.ok(within(path, sources("engine")), `engine.sh: ${path}`);
   }
+  // (a failure inside an echo is no failure to the shell: the word would be empty, and pass for every later change)
+  for (const file of ["ios", "ios-engine"]) assert.doesNotMatch(read(`.github/workflows/${file}.yml`), /echo .*made-from/, file);
   assert.deepEqual(lab.filter((path) => path.startsWith(":!")), [":!ios/README.md"], "only what no build reads is left out");
 });
 

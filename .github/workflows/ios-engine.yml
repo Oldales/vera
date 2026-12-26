@@ -6,6 +6,9 @@ name: iPhone's shared engine
 # zero secrets.
 on:
   workflow_dispatch:
+  # (GitHub throws the least used away when there's no more room)
+  schedule:
+    - cron: "17 5 * * 1"
   push:
     branches: [main]
     paths:
@@ -41,8 +44,9 @@ jobs:
 
       - id: made
         run: |
-          echo "from=$(node ios/Tests/made-from.mjs engine)" | tee -a "$GITHUB_OUTPUT"
-          echo "tests=$(node ios/Tests/made-from.mjs tests)" | tee -a "$GITHUB_OUTPUT"
+          from=$(node ios/Tests/made-from.mjs engine)
+          tests=$(node ios/Tests/made-from.mjs tests)
+          printf '%s\n' "from=$from" "tests=$tests" | tee -a "$GITHUB_OUTPUT"
 
       - id: passed
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -95,6 +99,12 @@ jobs:
           path: ~/.konan
           key: konan-mac-${{ hashFiles('tv/engine-ios/**/build.gradle.kts') }}
           restore-keys: konan-mac-
+
+      - if: needs.look.outputs.engine == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/VeraEngine
+          key: engine-simulator-${{ needs.look.outputs.from }}
 
       # (with the Xcode of ios.yml: engine.sh makes it again for another one)
       - run: |

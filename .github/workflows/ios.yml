@@ -51,10 +51,11 @@ jobs:
         run: |
           npm ci
           node vera/build-bundles.mjs --target mobile --out vera/dist/mobile
-          echo "kind=$KIND" | tee -a "$GITHUB_OUTPUT"
-          echo "shared=$(node ios/Tests/made-from.mjs engine)" | tee -a "$GITHUB_OUTPUT"
-          echo "tests=$(node ios/Tests/made-from.mjs tests)" | tee -a "$GITHUB_OUTPUT"
-          echo "from=$(node ios/Tests/made-from.mjs lab)" | tee -a "$GITHUB_OUTPUT"
+          # (not inside the echo: there a failure goes unseen, and "nothing" would count as passed from then on)
+          shared=$(node ios/Tests/made-from.mjs engine)
+          tests=$(node ios/Tests/made-from.mjs tests)
+          from=$(node ios/Tests/made-from.mjs lab)
+          printf '%s\n' "kind=$KIND" "shared=$shared" "tests=$tests" "from=$from" | tee -a "$GITHUB_OUTPUT"
 
       # (shared-engine-iphone's mark)
       - id: engine
