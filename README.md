@@ -64,9 +64,6 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Posters open into their page` — on phones, the poster you tap grows into its title page and Back puts it away in the same place. Swipe down from the top of a title page to leave it. Several titles deep, hold the Back arrow to return to where you started.
 - `Calm with Remove animations` — with that Android setting on, phone screens fade into each other in 0.12 s and nothing moves.
 - `Titles you can read` — on Android phones and tablets, iPhone and iPad, a title page swaps a dark logo for a white one, so it stands out from the artwork.
-- `Search, Moods & For you` — typo-tolerant search, built-in and custom Moods, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
-
-- `Titles you can read` — on the phone and tablet, a title page swaps a dark logo for a white one, so it stands out from the artwork.
 - `Search, Moods & For you` — typo-tolerant search (with Top Result, shortcuts, typo help, and live Filter & Sort on Android and iPhone / iPad), built-in and custom Moods and the filters in Browse, franchise shelves in order, More Like This, and recommendations shaped by what each profile watches.
 - `Profiles that stay apart` — each viewer keeps their own history, Home, moods, and recommendations; Kids profiles enforce age limits and optional PIN locks across every device. On iPhone and iPad, the player now tags watch progress, play starts, handoffs, and close records with the starting profile id (full Core-profile-lag isolation completes with the bridge follow-up).
 - `Watch party` — watch in sync with friends on any Vera device.
@@ -77,9 +74,7 @@ Each release also includes `SHA256SUMS.txt` and GitHub SLSA build provenance att
 - `Casting that keeps going` — the next episode, a replacement for a stream that fails, or another sound starts on the TV by itself. Move a video from the phone to the TV and back without losing your place.
 - `Choose your Android home screen icon` — on phones and tablets, open *Settings → Look & sound → App logo* to preview the default Amber / Charcoal paper ticket, Luminous Lumi, Lumi, or five single-ticket and connected-roll colour pairs. Stays on this device; select *Default (Ticket · Amber / Charcoal)* to switch back.
 - `Customise Lumi` — on Android phones and tablets (*Settings → Look & sound → Customise Lumi*), pick a size, colours, eyes, and smile, and mix headwear, ears or wings, and glasses. Your look appears in the launch animation, on Little Lumi, and on all three Lumi loading screens.
-- `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app with Vera's SwiftUI Lumi companion on empty states, Watch party, update sheets and offline notices.
-
-- `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app (including Library categories, filters, sort, search, multi-select, hold menus, and offline Downloads with pause/resume, whole-season queueing, and storage management matching Android).
+- `Made for each screen` — a native phone app, a remote-first TV app, a Windows app with mpv, and an iPhone / iPad app with Lumi, Library categories and filters, and Downloads you can pause, queue by the season and clear up, as on Android.
 
 <p align="center">
   <img src="./.github/readme-images/personalization.png" alt="Customise Lumi and Android app logo picker" width="58%" />

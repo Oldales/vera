@@ -34,28 +34,6 @@ struct TitleAccess: Equatable {
     }
 }
 
-/** One of the viewer's Library categories */
-struct LibraryCategory: Identifiable, Equatable {
-    var id: String
-    var name: String
-    var ids: [String]
-
-    init(id: String, name: String, ids: [String] = []) {
-        self.id = id
-        self.name = name
-        self.ids = ids
-    }
-
-    init?(_ o: JSON) {
-        guard let id = o.text("id") else { return nil }
-        self.id = id
-        name = o.text("name") ?? "Untitled"
-        ids = o.strings("ids").filter { !$0.isEmpty }
-    }
-
-    var json: JSON { ["id": id, "name": name, "ids": ids] }
-}
-
 /** Which of a season's episodes are listed. The raw values are kept on the phone */
 enum EpisodeFilter: String, CaseIterable {
     case all = "All episodes"
@@ -305,20 +283,31 @@ extension Stremio {
 
     /** [who]'s categories; nil when they couldn't be read */
     func libraryCategories(of who: String) async -> [LibraryCategory]? {
-        Self.categories(await dx("phone.veraLibraryCategories"), of: who, now: viewer?.id)
+        let list = Self.categories(await dx("phone.veraLibraryCategories"), of: who, now: viewer?.id)
+        keepInLibrary(list)
+        return list
+    }
+
+    /** The Library tab shows what a title page just read or saved */
+    private func keepInLibrary(_ list: [LibraryCategory]?) {
+        guard let list else { return }
+        libraryLane.categories = list
+        libraryLane.categoriesLoaded = true
     }
 
     /** Saves [list] for [who]. False when it wasn't kept, or someone else is watching by now */
     func saveLibraryCategories(_ list: [LibraryCategory], of who: String) async -> Bool {
-        guard viewer?.id == who, let answer = await dx("phone.veraSaveLibraryCategories", list.map(\.json)) as? JSON, answer.bool("ok") else { return false }
-        return Self.categories(answer, of: who, now: viewer?.id) != nil
+        guard viewer?.id == who, let answer = await dx("phone.veraSaveLibraryCategories", LibraryCategory.json(list)) as? JSON, answer.bool("ok") else { return false }
+        let saved = Self.categories(answer, of: who, now: viewer?.id)
+        keepInLibrary(saved)
+        return saved != nil
     }
 
     /** The categories in an answer from the page, unless they're another viewer's */
     static func categories(_ answer: Any?, of who: String, now: String?) -> [LibraryCategory]? {
         guard let answer = answer as? JSON, now == who else { return nil }
         let owner = answer.string("viewer")
-        return owner.isEmpty || owner == who ? answer.objects("list").compactMap(LibraryCategory.init) : nil
+        return owner.isEmpty || owner == who ? LibraryCategory.list(from: answer.objects("list")) : nil
     }
 
     // MARK: - Around the title
