@@ -58,11 +58,42 @@ test("the pictures are taken again at every change of the app, and called old by
   assert.match(workflow, /branches: \[main\]/);
 });
 
+test("of the iPhone's made-up accounts, just the ones Android shows take the pictures again", () => {
+  const lab = "tv/app/src/lab/assets";
+  const shared = "ios/Tests/Fixtures";
+  // (plugin.json is written at every build: android-lab-data.mjs says what it goes over)
+  const from = (file) => file === "plugin.json"
+    ? read("tools/android-lab-data.mjs").match(/^\s+from: "([^"]+)"/m)[1]
+    : JSON.parse(read(existsSync(join(repoRoot, lab, file)) ? `${lab}/${file}` : `${shared}/${file}`)).from;
+  const used = new Set();
+  const follow = (file) => {
+    if (!file || used.has(file)) return;
+    used.add(file);
+    follow(from(file));
+  };
+  readdirSync(join(repoRoot, lab)).filter((name) => name.endsWith(".json")).forEach(follow);
+  // An account a step opens by name: it can be one of the iPhone's own
+  for (const [, name] of steps.matchAll(/\bopen(?:Tab)?\((?:[^()\n]*,\s*)?"([\w-]+)"\)/g)) {
+    if (existsSync(join(repoRoot, shared, `${name}.json`))) follow(`${name}.json`);
+  }
+  const theirs = [...used].filter((file) => file !== "plugin.json" && !existsSync(join(repoRoot, lab, file)));
+  assert.ok(theirs.includes("home.json"));
+  const listed = JSON.parse(tool.match(/^APP = (\[.*\])$/m)[1]).filter((path) => path.startsWith(shared));
+  assert.deepEqual(listed.sort(), theirs.map((file) => `${shared}/${file}`).sort());
+});
+
 test("every pull request gets an answer, also one that doesn't touch the app", () => {
   // (GitHub waits forever for a required check whose workflow `paths` left out)
-  assert.match(workflow, /\n {2}pull_request:\n\npermissions:/);
+  assert.match(workflow, /\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n\npermissions:/);
   const last = workflow.slice(workflow.indexOf("\n  android-screens:"));
   assert.match(last, /needs: \[changes, take, together\]\n {4}if: \$\{\{ always\(\) \}\}/);
+});
+
+test("a draft takes no pictures, and can't be merged on that once it's ready", () => {
+  assert.match(workflow, /if \[ "\$app" = yes \] && \[ "\$DRAFT" = true \]; then app=later; fi/);
+  assert.match(workflow, /\n {2}build:\n {4}needs: changes\n {4}if: \$\{\{ needs\.changes\.outputs\.app == 'yes' \}\}/);
+  // (the check `main` asks for is named "android-screens": a draft that put it off must not answer by that name)
+  assert.match(workflow, /name: \$\{\{ needs\.changes\.outputs\.app == 'later' && 'android-screens-when-ready' \|\| 'android-screens' \}\}/);
 });
 
 test("only the job that publishes the pictures can write, and it has nothing of the repo's", () => {

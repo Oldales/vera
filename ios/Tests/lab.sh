@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the iPhone app for the simulator, tests it on one device and leaves pictures of every screen. Needs a Mac with
-# Xcode 26, xcodegen, and the page's bundles in vera/dist/mobile (ios/README.md).
+# Xcode 26, xcodegen, Java 21, and the page's bundles in vera/dist/mobile (ios/README.md).
 #
 #   ios/Tests/lab.sh iphone         an iPhone 15 (the owner's), the unit tests too
 #   ios/Tests/lab.sh small|ipad     an iPhone SE, an iPad Pro
@@ -20,6 +20,9 @@ step() { echo "== $1 ($((SECONDS / 60))m$((SECONDS % 60))s)"; }
 
 common=(-project Dxbi.xcodeproj -scheme Dxbi -configuration Debug -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages)
 pretty() { if command -v xcbeautify >/dev/null; then xcbeautify ${GITHUB_ACTIONS:+--renderer github-actions}; else cat; fi; }
+
+step "the shared engine"
+bash engine.sh simulator || exit 1
 
 step build
 xcodegen generate || exit 1

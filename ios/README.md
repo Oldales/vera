@@ -6,7 +6,7 @@ SwiftUI + MPVKit app for iPhone and iPad (iOS 18+, Liquid Glass on iOS 26+). Sha
 
 - **`Engine/`:** `Page.swift` hosts the hidden `WKWebView` pointing at `https://vera-web-cxg.pages.dev/` with a JS bridge matching Android's `DxbiTV` / `__veraBridge` contract (`vera/bridge/contract.js`); `Stremio.swift` and `Models.swift` expose reactive state to SwiftUI (each part of the app has its own file next to it, below); `SavedSettings.swift` keeps the plugin's settings in UserDefaults and its API keys in the Keychain (`Keychain.swift`), so a new API key's name goes in `SavedSettings.secretKeys` as well; no addon address is saved with the kept account, board or Continue Watching state (`Stremio.forDisk`); `Updates.swift` checks `Oldales/vera` releases once a day for `Vera-iOS.ipa`, offers a newer one once nothing else is on screen (`Updates.desk.clear`, which `WhatsNewSheet` keeps), and only opens release pages on `https://github.com`; `Updates.ask` is *Check for updates*, for a row that asks at once (Vera Beta never offers a release: there it only says that SideStore or AltStore updates it); `NetGuard.swift` has the rules for addresses and headers that come from addons or the page: which headers may be sent, what stays behind on a redirect to another site, no redirect from https to http, and which addresses are private; `StremioLink.swift` reads `stremio://` links (an addon's `https` manifest, which `App.swift` asks about before installing, or a title, which opens on Home). A sign-out is kept (`signingOut`) and asked of the page again until it says no one is signed in.
 - **`Player/`:** `MPV.swift` (`streamyfin/MPVKit` `1.1.1-av1` — mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later — wrapped in `ios/Packages/MPVKit/Package.swift` with AVFoundation video output for Picture-in-Picture and HTTPS certificate verification against the bundled Mozilla CA roots in `Dxbi/Resources/cacert.pem`), `WatchProgress.swift` (pure viewer-ownership and watch-progress guards proved in `vera/proofs/PlaybackProgressSpec.lean`: every `Playback` keeps its starting profile id and `playbackId`, `PlayLane` binds play requests and destinations by outstanding monotonic `nextToken` and tears down active playback on viewer switch or sign-out, rejected handoffs park on `#/dxbi` without popping earlier player routes, queued progress/party/error-log/watched-elsewhere calls carry a page-side Vera viewer guard, and `pendingClose` carries `"viewer"` for WebView-restart recovery), `Playback.swift` (a stream with its own headers has its redirects followed first, so its cookies and tokens aren't sent on to another site), `PlayerHost.swift`, `Downloads.swift` (background `URLSession`, redirects followed first in the same way; each download belongs to the account that made it, as on Windows, and the others don't see it), `SavedDownload.swift` (what a download's `item.json` keeps: never the stream's address or headers; older ones are cleaned at start), `SubtitleFetch.swift` (subtitles from the web, fetched without the stream's headers and up to 5 MB, and from a private or local address only when the stream itself is on that same one; mpv only gets the local file), and `OtherApp.swift` (Infuse, VLC, Outplayer, SenPlayer). Because iOS cannot run a local torrent engine, torrents require a Stremio streaming server on the network or debrid streams.
-- **`UI/`:** Native SwiftUI views. `App.swift` keeps a cover over the tabs at start until the page has said who may use them. Everything kept from kids (other apps, downloads, Sign In and Sign Out) also stays closed until then; only Downloads opens without the page, when the last viewer it was opened for wasn't a kid. Saved pictures are cleared when the viewer changes or signs out.
+- **`UI/`:** Native SwiftUI views. `App.swift` keeps a cover over the tabs at start until the page has said who may use them. Everything kept from kids (other apps, downloads, Sign In and Sign Out) also stays closed until then; only Downloads opens without the page, when the last viewer it was opened for wasn't a kid. On a Kids profile, Settings and Addons open behind a fail-closed parental PIN gate. Saved pictures are cleared when the viewer changes or signs out. Settings pages and search (`UI/Settings/`) read directly from what the page sends (`stremio.settings()`) and place keys in Android's section order, with any new key landing in *More*.
 
 ### The base (`UI/Base/`)
 
@@ -73,13 +73,24 @@ More Like This, reviews, moods and the rest. Its functions are listed by part of
 | `SharedSearch.swift` | Search and Browse |
 | `SharedMore.swift` | A Kids profile's rules for a list, the player's skip times, profile pictures, Library categories |
 | `VeraShared.swift` | How a function is asked, and what answers |
+| `SharedPage.swift` | What the hidden page tells the engine: addons, rules, account, settings |
+| `SharedEngine.swift`, `SharedWire.swift` | The Kotlin engine behind it, and its requests (`URLSession`). No other file sees Kotlin |
 
 - **The list is frozen.** A function keeps its name, what it takes and what it gives: `SharedTests.testTheListIsFrozen` stops
   compiling otherwise, and `vera/test/platform/shared-kotlin.test.mjs` checks the names. New ones may be added.
-- **The engine isn't in the app yet:** `VeraShared.shared.isHere` is false, and nothing has an answer. A fixture's `shared`
-  answers in its place, so a screen can be built and tested now:
+- **On a made-up account** the engine isn't started: the fixture's `shared` answers in its place, so a screen's pictures don't
+  need the web:
   `"shared": {"about": {"tt99999901": {"awards": "…"}}, "search": {"": [{…}, {…}]}}`, by the function, then the title's id or the
   words asked for (`""` for any other). A function that answers as it goes has a list of its answers.
+- **The engine itself** is `tv/engine-ios`, which builds the Android app's own files (`files.txt`) for the iPhone. What they use
+  of Java is written for it in `src/nativeMain` (a lock for each object, web addresses read as OkHttp reads them, JSON,
+  files), and what an iPhone does its own way in `src/appleMain` (Unicode, dates and numbers in the phone's language).
+  `./gradlew -p engine-ios mingwX64Test` (or `linuxX64Test`) in `tv/` runs Android's tests on it, without a Mac.
+- **Its requests** (`src/nativeMain/kotlin/vera/VeraHttp.kt`, over `SharedWire.swift`) keep Android's rules, each with a test
+  (`HttpRulesTest`, `EngineHttpSpec.lean`): a request's own headers stay behind on a redirect to another site, https never goes to
+  http, an answer over the size limit is dropped, and one from an addon address with settings in it isn't kept on disk. API keys
+  come from the Keychain.
+- A Browse ends when another viewer opens Vera: make a new `BrowseSession`. Its `more` ends after three empty pages in a row.
 - `nil` is "couldn't be found out", an empty list is "nothing there". Every function works off the main thread.
 
 A screen that isn't built yet already has its file and its `Route`, and says `ComingScreen`. Nothing in the app may open one
@@ -94,7 +105,8 @@ The Xcode project is generated from `ios/project.yml` using [XcodeGen](https://g
 npm ci
 node vera/build-bundles.mjs --target mobile
 
-# On macOS with Xcode & XcodeGen
+# On macOS with Xcode & XcodeGen (and Java 21, for the shared engine)
+bash ios/engine.sh simulator    # or device; after a change to the shared Kotlin too
 cd ios
 xcodegen generate
 open Dxbi.xcodeproj

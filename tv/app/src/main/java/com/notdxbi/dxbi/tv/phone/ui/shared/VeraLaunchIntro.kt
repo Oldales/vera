@@ -106,6 +106,14 @@ object VeraLaunchIntro {
         return true
     }
 
+    /** Lab screen tests: go straight to the first screen without playing the launch animation */
+    fun skip() {
+        claimed = true
+        toPlay = false
+        holdsHome = false
+        holdsPicker = false
+    }
+
     /** The overlay: true once, if [claim] said this process plays the intro */
     internal fun takePlay(): Boolean = toPlay.also { toPlay = false }
 

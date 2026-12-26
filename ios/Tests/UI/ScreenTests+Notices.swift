@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /** Watch party, the update sheet, What's new and Report a problem */
@@ -31,6 +32,10 @@ extension ScreenTests {
         for size in sizes {
             try openParty("party-lobby", "Rejoin last party", text: size)
             XCTAssertEqual(app.textFields["Your name"].firstMatch.value as? String, "Sam")
+            if UIDevice.current.userInterfaceIdiom == .pad, size == .normal {
+                let rejoin = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Rejoin last party")).firstMatch
+                assertHittable(rejoin, "party-lobby collapsed on iPad")
+            }
             shot("party-lobby")
             // (the made-up page starts none)
             press("Start a party")

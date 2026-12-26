@@ -136,10 +136,17 @@ class CastLoadTest {
      *  and once more each when the connection took one with it */
     @Test
     fun aCastIsSentOnlySoOften() {
-        fun most(load: () -> CastLoad): Int = Event.entries.flatMap { a -> Event.entries.map { b -> listOf(a, b) } }.maxOf { events ->
-            val l = load()
-            val step = events.map(l::on).firstOrNull { it != Step.NONE } ?: return@maxOf 0
-            if (l.again(step) == null) 0 else 1 + most { load().after(*events.toTypedArray()).again(step)!! }
+        // (many ways lead to the same few loads: each is worked out once, or this takes minutes)
+        val known = HashMap<List<Any?>, Int>()
+        fun CastLoad.all() = listOf(subtitles, converted, own, played, back, answered, begun, over)
+        fun most(load: () -> CastLoad): Int {
+            // (whether one was lost already only shows in what a lost connection does)
+            val same = load().all() + load().on(Event.LOST)
+            return known[same] ?: Event.entries.flatMap { a -> Event.entries.map { b -> listOf(a, b) } }.maxOf { events ->
+                val l = load()
+                val step = events.map(l::on).firstOrNull { it != Step.NONE } ?: return@maxOf 0
+                if (l.again(step) == null) 0 else 1 + most { load().after(*events.toTypedArray()).again(step)!! }
+            }.also { known[same] = it }
         }
         assertEquals(3, most { CastLoad(subtitles = true, converted = true) })
         assertEquals(3, most { CastLoad(subtitles = true, own = Own.UNTRIED) })
