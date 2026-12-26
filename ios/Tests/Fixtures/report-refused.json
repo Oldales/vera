@@ -1,0 +1,8 @@
+{
+  "from": "home.json",
+  "dx": {
+    "report.preview": {
+      "failed": "Sign in to Stremio to send a report."
+    }
+  }
+}

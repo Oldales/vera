@@ -1,0 +1,154 @@
+import SwiftUI
+import XCTest
+@testable import Dxbi
+
+/** The small screens' rules: what a release is, and what is told of it (Engine/Updates.swift, UI/Notices) */
+@MainActor
+final class NoticesTests: XCTestCase {
+    private func answer(_ asset: JSON, page: String = "https://github.com/Oldales/vera/releases/tag/v2.39.0") -> JSON {
+        ["tag_name": "v2.39.0", "html_url": page, "body": "## What's new\n\n### All devices\n- **One** — First.", "assets": [asset]]
+    }
+
+    func testAReleaseIsOfferedOnlyWithItsFile() throws {
+        let release = try XCTUnwrap(Updates.release(from: answer(["name": "Vera-iOS.ipa", "state": "uploaded", "size": 48_024_781])))
+        XCTAssertEqual(release.version, "2.39.0")
+        XCTAssertEqual(release.size, 48_024_781)
+        XCTAssertEqual(release.notes, "- **One** — First.")
+        XCTAssertNil(Updates.release(from: answer(["name": "Vera-iOS.ipa", "state": "starter"])), "still uploading")
+        XCTAssertNil(Updates.release(from: answer(["name": "Vera-Android.apk"])), "another device's")
+        XCTAssertNil(Updates.release(from: answer(["name": "Vera-iOS.ipa"], page: "https://github.com.example/x")), "not GitHub's page")
+        XCTAssertEqual(Updates.release(from: answer(["name": "Vera-iOS.ipa"]))?.size, 0)
+    }
+
+    func testSizeAsAndroidWritesIt() {
+        XCTAssertEqual(Updates.sizeText(48_024_781), "45.8 MB")
+        XCTAssertEqual(Updates.sizeText(500_000), "488 KB")
+        XCTAssertEqual(Updates.sizeText(0), "")
+        XCTAssertEqual(Updates.sizeText(-1), "")
+    }
+
+    /** Profile's line: gone once it's installed or skipped */
+    func testNewerVersionToTellAbout() {
+        XCTAssertEqual(Updates.stillNewer("2.39.0", current: "2.38.631", skipped: nil), "2.39.0")
+        XCTAssertEqual(Updates.stillNewer("2.39.0", current: "2.38.631", skipped: "2.38.700"), "2.39.0")
+        XCTAssertNil(Updates.stillNewer("2.39.0", current: "2.38.631", skipped: "2.39.0"))
+        XCTAssertNil(Updates.stillNewer("2.39.0", current: "2.39.0", skipped: nil))
+        XCTAssertNil(Updates.stillNewer(nil, current: "2.38.631", skipped: nil))
+    }
+
+    /** Closed and opened again while a party starts, the sheet can't start a second */
+    func testOnePartyAtATime() throws {
+        let lane = PartyLane()
+        let inside: JSON = ["active": true], outside: JSON = ["active": false]
+        lane.heard(outside, asked: lane.turn)
+        let poll = lane.turn
+        let start = try XCTUnwrap(lane.begin(.starting))
+        lane.sheetClosed()
+        XCTAssertEqual(lane.going, .starting)
+        XCTAssertNil(lane.begin(.joining))
+        let after = try XCTUnwrap(lane.done(start))
+        lane.finish(inside, why: nil, words: "didn't start", asked: after)
+        XCTAssertNil(lane.going)
+        XCTAssertNil(lane.problem)
+        // (asked before it started, answered after)
+        lane.heard(outside, asked: poll)
+        XCTAssertEqual(lane.state?.bool("active"), true)
+    }
+
+    /** How it went is what the party is now, and a page that says nothing isn't a yes */
+    func testPartyProblems() throws {
+        let lane = PartyLane()
+        func go(_ way: PartyLane.Going, _ now: JSON?, why: String? = nil) throws -> String? {
+            let turn = try XCTUnwrap(lane.begin(way))
+            lane.finish(now, why: why, words: "didn't work", asked: try XCTUnwrap(lane.done(turn)))
+            return lane.problem
+        }
+        XCTAssertEqual(try go(.joining, ["active": false]), "didn't work")
+        XCTAssertEqual(try go(.joining, ["active": false], why: "No party has that code"), "No party has that code")
+        XCTAssertNil(try go(.joining, ["active": true], why: "Took too long"))
+        XCTAssertEqual(try go(.leaving, ["active": true]), "didn't work")
+        XCTAssertEqual(try go(.leaving, nil), "didn't work")
+        XCTAssertEqual(lane.state?.bool("active"), true)
+        XCTAssertNil(try go(.leaving, ["active": false]))
+        // (it left after all)
+        _ = try go(.joining, ["active": true])
+        XCTAssertEqual(try go(.leaving, ["active": true]), "didn't work")
+        lane.heard(["active": false], asked: lane.turn)
+        XCTAssertNil(lane.problem)
+        // (and with the sheet closed meanwhile, and the page not saying at first)
+        let ways: [(PartyLane.Going, Bool)] = [(.leaving, false), (.starting, true), (.joining, true)]
+        for (way, now) in ways {
+            let turn = try XCTUnwrap(lane.begin(way))
+            lane.sheetClosed()
+            lane.finish(nil, why: nil, words: "didn't work", asked: try XCTUnwrap(lane.done(turn)))
+            XCTAssertEqual(lane.problem, "didn't work")
+            lane.heard(["active": !now], asked: lane.turn)
+            XCTAssertEqual(lane.problem, "didn't work")
+            lane.heard(["active": now], asked: lane.turn)
+            XCTAssertNil(lane.problem)
+        }
+    }
+
+    /** Join or Resume: it opens until it's open, given up on, or not what the party watches any more */
+    func testOpeningWhatThePartyWatches() throws {
+        let lane = PartyLane()
+        func party(_ title: String, here: Bool = false) -> JSON { ["active": true, "media": ["title": title, "here": here] as JSON] }
+        lane.heard(party("One"), asked: lane.turn)
+        let first = try XCTUnwrap(lane.startOpening("One"))
+        XCTAssertNil(lane.startOpening("One"))
+        // (the sheet closed and opened again: still that one)
+        lane.sheetClosed()
+        lane.heard(party("One"), asked: lane.turn)
+        XCTAssertEqual(lane.opening, "One")
+        lane.heard(party("One", here: true), asked: lane.turn)
+        XCTAssertNil(lane.opening)
+        lane.gaveUp(first)
+        XCTAssertNil(lane.notOpened)
+
+        let second = try XCTUnwrap(lane.startOpening("One"))
+        lane.gaveUp(second)
+        XCTAssertNil(lane.opening)
+        XCTAssertEqual(lane.notOpened, "One")
+        lane.heard(party("One"), asked: lane.turn)
+        XCTAssertEqual(lane.notOpened, "One")
+        // (the host went on: neither the button nor the words are about the new title)
+        lane.heard(party("Two"), asked: lane.turn)
+        XCTAssertNil(lane.notOpened)
+        let third = try XCTUnwrap(lane.startOpening("Two"))
+        lane.heard(party("Three"), asked: lane.turn)
+        XCTAssertNil(lane.opening)
+        let fourth = try XCTUnwrap(lane.startOpening("Three"))
+        lane.gaveUp(third)
+        XCTAssertTrue(lane.isOpening(fourth))
+        lane.forget()
+        XCTAssertFalse(lane.isOpening(fourth))
+    }
+
+    /** Another viewer: how the one before's party went is nothing to them */
+    func testPartyOfTheViewerBefore() throws {
+        let lane = PartyLane()
+        let start = try XCTUnwrap(lane.begin(.starting))
+        lane.forget()
+        XCTAssertNil(lane.going)
+        XCTAssertNil(lane.done(start))
+        XCTAssertNil(lane.state)
+    }
+
+    /** No screen shows it yet (Home, Search and the title page will): its picture is taken here */
+    func testReachFailurePicture() throws {
+        guard let folder = ProcessInfo.processInfo.environment["VERA_SHOTS"] else { return }
+        let view = ReachFailure(text: "None of them answered. Check your connection and try again. Downloads still play.", second: .init {}) {}
+            .frame(width: 393)
+            .frame(minHeight: 852)
+            .font(VeraType.body.font)
+            .foregroundStyle(Dx.text)
+            .background(Dx.ground)
+            .environment(\.colorScheme, .dark)
+        for (tag, size) in [("", DynamicTypeSize.large), ("-largest", .accessibility5)] {
+            let renderer = ImageRenderer(content: view.dynamicTypeSize(size))
+            renderer.scale = 3
+            let png = try XCTUnwrap(renderer.uiImage?.pngData())
+            try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("reach-failure\(tag).png"))
+        }
+    }
+}

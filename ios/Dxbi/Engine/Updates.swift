@@ -1,11 +1,12 @@
 import Foundation
+import Observation
 import UIKit
 
 /**
- * A new dx.bi for iPhone release, offered once: the app looks at the GitHub releases of the
+ * A new Vera for iPhone, offered once a day at most: the app looks at the GitHub releases of the
  * repository it was built from (as the Android apps do) and, when there's a newer one with a
- * dxbi.ipa, offers to open its page (an IPA is installed with SideStore, AltStore or Sideloadly,
- * which can't be done from inside the app).
+ * Vera-iOS.ipa, offers to open its page (an IPA is installed with SideStore, AltStore or Sideloadly,
+ * which can't be done from inside the app). The sheet is UI/Notices/UpdateOffer.swift.
  */
 @MainActor
 enum Updates {
@@ -13,7 +14,37 @@ enum Updates {
         var version: String
         var page: URL
         var notes: String? = nil
+        /** The IPA's, in bytes; 0 when GitHub didn't say */
+        var size: Int64 = 0
         var id: String { version }
+    }
+
+    /** What the screens and the look for a release know of each other */
+    @MainActor
+    @Observable
+    final class Desk {
+        /** Nothing else is on screen or about to be: a release may be offered (WhatsNewSheet keeps it) */
+        @ObservationIgnored var clear = false
+        /** Found because someone asked, on its way to the sheet (UpdateOffer takes it) */
+        var asked: Release?
+        /** A newer version there is, unless it was skipped: for Profile's line */
+        fileprivate(set) var newer: String?
+
+        fileprivate init() {
+            newer = Updates.toTell(Updates.defaults.string(forKey: "update.newer"))
+        }
+    }
+    static let desk = Desk()
+
+    /** The version found last time, if it's still one to tell about */
+    static func stillNewer(_ version: String?, current: String, skipped: String?) -> String? {
+        guard let version, isNewer(version, than: current), version != skipped else { return nil }
+        return version
+    }
+
+    /** For Profile's line: never a release on Vera Beta */
+    private static func toTell(_ version: String?) -> String? {
+        isBeta ? nil : stillNewer(version, current: Page.version, skipped: defaults.string(forKey: "update.skipped"))
     }
 
     /** The repository it was built from (the Info.plist's, set by the build) */
@@ -38,22 +69,76 @@ enum Updates {
     private static var lastCheck: Date = .distantPast
     private static let defaults = UserDefaults.standard
 
-    /** A newer release to offer, or nil (none, offline, or skipped) */
+    /** A newer release to offer, once nothing else is on screen; or nil (none, offline, or skipped) */
     static func check(onFailure: @MainActor () -> Void) async -> Release? {
         #if DEBUG && targetEnvironment(simulator)
-        if VeraFixture.current != nil { return nil }
+        if VeraFixture.current != nil, madeUp == nil { return nil }
         #endif
         guard !isBeta, Date().timeIntervalSince(lastCheck) > recheck, veraDue(), !repo.isEmpty, repo.contains("/") else { return nil }
         lastCheck = Date()
+        guard let found = await look() else { onFailure(); return nil }
+        let wanted = remember(found) && defaults.string(forKey: "update.skipped") != found.version
+        // (the day's look counts once it's offered: an app closed before that looks again)
+        if wanted { await untilClear() }
+        defaults.set(Date().timeIntervalSince1970, forKey: "vera.lastCheck")
+        return wanted ? found : nil
+    }
+
+    /**
+     * Check for updates, pressed by someone: a newer release opens its sheet, one they skipped too. What else there is to
+     * say goes to [say], in Android's words
+     */
+    static func ask(_ say: @MainActor (String) -> Void) async {
+        guard !isBeta else { return say("Vera Beta gets its updates in SideStore or AltStore.") }
+        guard !asking else { return }
+        asking = true
+        defer { asking = false }
+        say("Looking for an update…")
+        guard let found = await look() else { return say("Couldn't check for updates right now. Try again in a moment.") }
+        lastCheck = Date()
+        defaults.set(Date().timeIntervalSince1970, forKey: "vera.lastCheck")
+        if remember(found) { desk.asked = found } else { say("You have the latest: Vera \(Page.version)") }
+    }
+    private static var asking = false
+
+    /** Whether [found] is newer than this Vera; kept for Profile's line */
+    private static func remember(_ found: Release) -> Bool {
+        let newer = isNewer(found.version, than: Page.version)
+        defaults.set(newer ? found.version : nil, forKey: "update.newer")
+        desk.newer = toTell(found.version)
+        return newer
+    }
+
+    /** Not over Who's watching, What's new, a video or an open sheet: it waits for the app's own screens */
+    private static func untilClear() async {
+        while !(desk.clear && bare) { try? await Task.sleep(for: .seconds(0.5)) }
+    }
+
+    /** The app's own screens are in front, with nothing over them, coming or going: a sheet asked for now does open */
+    static var bare: Bool { PlayerHost.front().map { $0.presentingViewController == nil } ?? false }
+
+    static func skip(_ release: Release) {
+        defaults.set(release.version, forKey: "update.skipped")
+        desk.newer = nil
+    }
+
+    private static func look() async -> Release? {
+        #if DEBUG && targetEnvironment(simulator)
+        if VeraFixture.current != nil { return madeUp }
+        #endif
         var found = await fromApi()
         if found == nil { found = await fromPage() }
-        guard let found else { onFailure(); return nil }
-        defaults.set(Date().timeIntervalSince1970, forKey: "vera.lastCheck")
-        guard isNewer(found.version, than: Page.version), defaults.string(forKey: "update.skipped") != found.version else { return nil }
         return found
     }
 
-    static func skip(_ release: Release) { defaults.set(release.version, forKey: "update.skipped") }
+    #if DEBUG && targetEnvironment(simulator)
+    /** A test's made-up release (ios/Tests/Fixtures/update.json), as GitHub would tell of it */
+    private static var madeUp: Release? {
+        guard var o = VeraFixture.current?.answer("dx", ["method": "vera.release"]) as? JSON else { return nil }
+        o["html_url"] = "https://github.com/\(repo)/releases/tag/\(o.string("tag_name"))"
+        return release(from: o)
+    }
+    #endif
 
     /** GitHub's API: the latest release, if it has the IPA (fully uploaded) */
     private static func fromApi() async -> Release? {
@@ -72,15 +157,27 @@ enum Updates {
             answer = retry
             status = answer.status
         }
-        guard status == 200,
-              let o = (try? JSONSerialization.jsonObject(with: answer.data)) as? JSON,
-              o.objects("assets").contains(where: { $0.string("name") == asset && ($0.text("state") ?? "uploaded") == "uploaded" }),
+        guard status == 200, let o = (try? JSONSerialization.jsonObject(with: answer.data)) as? JSON else { return nil }
+        return release(from: o)
+    }
+
+    /** A release as GitHub's API tells of it; nil without the IPA, or while that is still being uploaded */
+    static func release(from o: JSON) -> Release? {
+        guard let file = o.objects("assets").first(where: { $0.string("name") == asset && ($0.text("state") ?? "uploaded") == "uploaded" }),
               let page = releasePage(o.string("html_url")) else { return nil }
         return Release(
             version: o.string("tag_name").replacingOccurrences(of: "v", with: ""),
             page: page,
-            notes: releaseNotes(from: o.text("body"))
+            notes: releaseNotes(from: o.text("body")),
+            size: Int64(file.double("size"))
         )
+    }
+
+    /** "45.8 MB", as Android writes it; "" when it isn't known */
+    static func sizeText(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "" }
+        let kb = Double(bytes) / 1024
+        return kb < 1024 ? String(format: "%.0f KB", kb) : String(format: "%.1f MB", kb / 1024)
     }
 
     /** A release's page, opened in the browser: only GitHub's own, over https */
@@ -198,7 +295,7 @@ enum Updates {
         var probe = URLRequest(url: file)
         probe.httpMethod = "HEAD"
         guard let (_, fileResponse) = try? await URLSession.shared.data(for: probe), (fileResponse as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return Release(version: String(tag.dropFirst()), page: page)
+        return Release(version: String(tag.dropFirst()), page: page, size: max(fileResponse.expectedContentLength, 0))
     }
 
     static func isNewer(_ candidate: String, than current: String) -> Bool {

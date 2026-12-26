@@ -1,0 +1,23 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.party.state": {
+      "active": true,
+      "connecting": true,
+      "connected": false,
+      "code": "WICK-7777-GLOW",
+      "name": "Sam",
+      "isHost": false,
+      "media": null,
+      "members": [
+        {
+          "name": "Sam",
+          "self": true,
+          "host": false,
+          "line": "Browsing"
+        }
+      ],
+      "chat": []
+    }
+  }
+}

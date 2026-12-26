@@ -1,0 +1,15 @@
+{
+  "from": "home.json",
+  "dx": {
+    "vera.release": {
+      "tag_name": "v2.39.0",
+      "body": "",
+      "assets": [
+        {
+          "name": "Vera-iOS.ipa",
+          "size": 0
+        }
+      ]
+    }
+  }
+}

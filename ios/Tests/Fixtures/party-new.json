@@ -1,0 +1,12 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.party.state": {
+      "active": false,
+      "name": "",
+      "lastCode": null,
+      "members": [],
+      "chat": []
+    }
+  }
+}

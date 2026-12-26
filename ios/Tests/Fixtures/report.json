@@ -1,0 +1,11 @@
+{
+  "from": "home.json",
+  "dx": {
+    "report.preview": {
+      "draftId": "fixture-draft",
+      "note": "The calendar is empty, though shows I follow are airing.",
+      "context": "{\n \"code\": \"FX42QT\",\n \"vera\": \"2.38.631\",\n \"where\": \"iPhone\",\n \"language\": \"en\",\n \"online\": true,\n \"settings\": {\n  \"streams\": \"auto\",\n  \"apiKey\": \"set\"\n },\n \"account\": {\n  \"signedIn\": true,\n  \"addons\": [\n   {\n    \"name\": \"Fixture\",\n    \"version\": \"1.0.0\"\n   },\n   {\n    \"name\": \"Second Addon\",\n    \"version\": \"2.1.0\"\n   }\n  ]\n },\n \"library\": {\n  \"total\": 12\n },\n \"recentErrors\": [\n  \"search: no answer from Second Addon\"\n ]\n}"
+    },
+    "report.send": "FX42QT"
+  }
+}

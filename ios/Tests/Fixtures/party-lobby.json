@@ -1,0 +1,12 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.party.state": {
+      "active": false,
+      "name": "Sam",
+      "lastCode": "LAMP-4242-ORBT",
+      "members": [],
+      "chat": []
+    }
+  }
+}
