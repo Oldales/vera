@@ -17,6 +17,8 @@ handoffs that act on its answer (`Stremio.kt` / `Stremio.swift` phone.play, `Ver
   on is marked; with 18+ off the others are kept and hidden (Section 8).
 * A marker word in the title's own words is no marker. For an episode of a clean title those are its show's names and
   that episode's own title, the same ones for the stream list and for Play (Section 9).
+* A check that waits (a link read, a title looked up) answers for the setting at its end (Section 11), and a video is
+  checked once more as it starts, with a deadline (Section 12).
 -/
 
 namespace AdultSafety
@@ -342,11 +344,24 @@ theorem off_unavailable_never_plays_unverified (s : Stored) (h : s ≠ .clean) :
     savedOutcome false s .unavailable ≠ .playOffline ∧ savedOutcome false s .unavailable ≠ .playOnline := by
   cases s <;> simp_all [savedOutcome]
 
-/-! ### Reclassifying a legacy download online (`phone.veraSavedLink`'s `veraAdult`, `VeraPlayAnswer.reclassify`,
+/-! ### Reclassifying a saved download online (`phone.veraSavedLink`'s `veraAdult`, `VeraPlayAnswer.reclassify`,
 `Downloads.reclassify`, iOS `Downloads.reclassify`). Connected, the page reports the class the download would have
-been stored as now (`storedAtSave` of the title it found and the file's marker), or nothing when the lookup failed.
-Only a legacy download takes that class; a clean or adult one keeps what it was saved as, and a failed lookup or a
-missing answer changes nothing. -/
+been stored as now (`storedAtSave` of the title it found and the file's marker, checked with the title's and
+episode's own words as in Section 9), or nothing when the lookup failed.
+
+* A `legacy` download takes a found `clean` or `adult` class.
+* A stored `clean` download is replaced when the online check finds `adult` (for example, a title whose adult
+  genre arrived only in `links` and was saved as `clean` before `through_core_same_class`).
+* An `adult` download never becomes `clean` by itself.
+* A failed or unknown lookup changes nothing — even when the raw file name carries a marker word.
+* **Marker-only `adult` decision:** a found `adult` that comes only from a marker in the file name on a clean title
+  (`foundStored (.found .clean) true = some .adult`) DOES replace a stored `clean`, because `foundStored` only fires
+  after the title's details were loaded and `streamMarked` already excused the title's and episode's own words
+  (Section 9 `forEpisode`: `"xXx"`, `"Stepmom"`, `"MILF Island"` give `marked = false`, keeping `.clean`, while a
+  failed lookup gives `none`, also keeping `.clean`). A genuine marker outside those words (e.g. a newly added porn
+  or VR-180 marker on a clean title) therefore stays blocked offline too. This relies on the found metadata carrying
+  the title's name and (for episodes) its episode titles; if a broken addon omits episode titles, it fails closed to
+  `.adult` (still playable with 18+ on). -/
 
 /-- What `phone.veraSavedLink` reports as `veraAdult`: the stored class from a found title, never `legacy`. -/
 def foundStored (l : Lookup) (marked : Bool) : Option Stored :=
@@ -362,6 +377,7 @@ def reclassify (s : Stored) (found : Option Stored) : Stored :=
   match s, found with
   | .legacy, some .clean => .clean
   | .legacy, some .adult => .adult
+  | .clean, some .adult => .adult
   | s, _ => s
 
 theorem foundStored_never_legacy (l : Lookup) (m : Bool) : foundStored l m ≠ some .legacy := by
@@ -382,24 +398,36 @@ theorem reclassify_none (s : Stored) : reclassify s none = s := by
 theorem reclassify_failed_keeps (s : Stored) (m : Bool) : reclassify s (foundStored .failed m) = s :=
   reclassify_none s
 
+/-- An unknown title (empty stub) changes nothing either, even when the raw file name looks marked. -/
+theorem reclassify_unknown_keeps (s : Stored) (m : Bool) : reclassify s (foundStored (.found .unknown) m) = s :=
+  reclassify_none s
+
 /-- An adult download is never made clean, whatever the answer. -/
 theorem reclassify_keeps_adult (f : Option Stored) : reclassify .adult f = .adult := by
   cases f with
   | none => rfl
   | some x => cases x <;> rfl
 
-/-- A clean download stays clean (the page's verdict online still refuses a title found adult since). -/
-theorem reclassify_keeps_clean (f : Option Stored) : reclassify .clean f = .clean := by
+/-- A class found adult online replaces a stored clean download. -/
+theorem reclassify_clean_to_adult : reclassify .clean (some .adult) = .adult := rfl
+
+/-- Anything other than a found adult class leaves a clean download clean. -/
+theorem reclassify_clean_keeps_unless_adult (f : Option Stored) (h : f ≠ some .adult) :
+    reclassify .clean f = .clean := by
   cases f with
   | none => rfl
-  | some x => cases x <;> rfl
+  | some x => cases x <;> simp_all [reclassify]
 
-/-- Reclassification only ever moves legacy to clean or adult, and only to the class that was found. -/
-theorem reclassify_changes_only_legacy (s : Stored) (f : Option Stored) (h : reclassify s f ≠ s) :
-    s = .legacy ∧ ((f = some .clean ∧ reclassify s f = .clean) ∨ (f = some .adult ∧ reclassify s f = .adult)) := by
+/-- Reclassification only ever moves legacy to clean or adult, or clean to adult — never adult to clean or anything to legacy. -/
+theorem reclassify_changes (s : Stored) (f : Option Stored) (h : reclassify s f ≠ s) :
+    (s = .legacy ∧ f = some .clean ∧ reclassify s f = .clean) ∨
+    ((s = .legacy ∨ s = .clean) ∧ f = some .adult ∧ reclassify s f = .adult) := by
   cases s with
   | adult => exact absurd (reclassify_keeps_adult f) h
-  | clean => exact absurd (reclassify_keeps_clean f) h
+  | clean =>
+    cases f with
+    | none => exact absurd rfl h
+    | some x => cases x <;> simp [reclassify] at h ⊢
   | legacy =>
     cases f with
     | none => exact absurd rfl h
@@ -412,22 +440,38 @@ theorem reclassify_clean_from_found (l : Lookup) (m : Bool) (h : reclassify .leg
   | failed => simp [foundStored, reclassify] at h
   | found t => cases t <;> cases m <;> simp [foundStored, storedAtSave, reclassify] at h ⊢
 
-/-- After any online answer, with 18+ off, an offline play still needs a clean class that a found lookup gave
-(or that was stored at save). -/
+/-- After any online answer, with 18+ off, an offline play is impossible once a lookup found adult; it still needs
+a clean class that wasn't replaced (or a found clean lookup for a legacy download). -/
 theorem reclassified_off_offline (s : Stored) (l : Lookup) (m : Bool) (o : Online)
     (h : savedOutcome false (reclassify s (foundStored l m)) o = .playOffline) :
-    s = .clean ∨ (s = .legacy ∧ l = .found .clean ∧ m = false) := by
+    (s = .clean ∧ foundStored l m ≠ some .adult) ∨ (s = .legacy ∧ l = .found .clean ∧ m = false) := by
   have hc := off_offline_only_clean _ o h
   cases s with
-  | clean => exact Or.inl rfl
+  | clean =>
+    refine Or.inl ⟨rfl, ?_⟩
+    intro ha
+    rw [ha] at hc
+    cases hc
   | adult => rw [reclassify_keeps_adult] at hc; cases hc
   | legacy => exact Or.inr ⟨rfl, reclassify_clean_from_found l m hc⟩
 
--- legacy -> clean and legacy -> adult from a found lookup; an unavailable answer leaves legacy as it was.
+/-- A title saved as clean before `links` genres were read becomes adult once found online, and is blocked offline with 18+ off. -/
+theorem reclassify_genre_link_adult_replaces_clean (g : GenreInfo) (h : true ∈ g.genres ∨ true ∈ g.genreLinks) (m : Bool) :
+    reclassify .clean (foundStored (.found (titleClass g.throughCore.info)) m) = .adult ∧
+    savedOutcome false (reclassify .clean (foundStored (.found (titleClass g.throughCore.info)) m)) .offline = .block := by
+  have hm : g.throughCore.info.marked = true := by simp [GenreInfo.throughCore, GenreInfo.info, h]
+  simp [titleClass, hm, foundStored, storedAtSave, reclassify, savedOutcome]
+
+-- legacy -> clean, legacy -> adult, clean -> adult; failed lookup leaves clean/legacy as they were; adult stays adult.
 example : reclassify .legacy (foundStored (.found .clean) false) = .clean := by decide
 example : reclassify .legacy (foundStored (.found .clean) true) = .adult := by decide
 example : reclassify .legacy (foundStored (.found .adult) false) = .adult := by decide
 example : reclassify .legacy (foundStored .failed false) = .legacy := by decide
+example : reclassify .clean (foundStored (.found .adult) false) = .adult := by decide
+example : reclassify .clean (foundStored (.found .clean) true) = .adult := by decide
+example : reclassify .clean (foundStored (.found .clean) false) = .clean := by decide
+example : reclassify .clean (foundStored .failed true) = .clean := by decide
+example : reclassify .clean (foundStored (.found .unknown) true) = .clean := by decide
 example : reclassify .adult (foundStored (.found .clean) false) = .adult := by decide
 
 /-! ## Section 6: desktop rows (#13, #14). A row is offered (Best match, `available`) only after its check
@@ -778,5 +822,98 @@ theorem found_adult_blocks_saved (marked0 m : Bool) :
     savedOutcome false .clean (savedOnline false marked0 .clean (some (.adult, m))) = .block ∧
     savedOutcome false .clean (savedOnline false marked0 .clean (some (.clean, true))) = .block := by
   cases marked0 <;> cases m <;> decide
+
+/-! ## Section 11: a check that waits (`veraPlayerLinkVerdict`)
+Reading the link and looking the title up take time, in which 18+ can be switched off. The setting is read after them. -/
+
+/-- What it did before: the setting as the check began. Switched off meanwhile, an adult title still came out allowed. -/
+theorem setting_at_the_start_leaks : verdict true .adult false = .allow ∧ verdict false .adult false = .deny := by decide
+
+/-! ## Section 12: as a video starts (`veraAdultStartVerdict`, `mayStart` in `playback.js`, `play` in `engine-rpc.js`)
+Asked after everything else a start waits for, and before YouTube or another app is opened too. With 18+ on it starts
+without a check. With 18+ off, a title whose own details (as the player has them) mark it adult never starts, whatever an
+earlier look said; a link allowed a moment ago leaves a pass; any other link is checked, and no answer in time is
+"unavailable". -/
+
+/-- `veraAdultPass`: given for ten seconds, only for a yes with 18+ off; any other answer ends it. -/
+def pass (allow : Bool) (answer : Verdict) (now : Nat) : Option Nat :=
+  if !allow && answer == .allow then some (now + 10000) else none
+
+def holds (p : Option Nat) (now : Nat) : Bool := p.any (now < ·)
+
+/-- A pass is a clean title's unmarked stream: it may start whoever watches by then, whatever their setting. -/
+theorem pass_is_safe_for_everyone (allow now : Bool) (t : TitleClass) (m : Bool) (at_ : Nat)
+    (h : (pass allow (verdict allow t m) at_).isSome) : verdict now t m = .allow := by
+  cases allow <;> cases now <;> cases t <;> cases m <;> simp_all [pass, verdict]
+
+theorem no_pass_with_adult_on (answer : Verdict) (now : Nat) : pass true answer now = none := by simp [pass]
+
+theorem denial_ends_the_pass (allow : Bool) (now : Nat) : pass allow .deny now = none := by
+  cases allow <;> rfl
+
+theorem pass_ends (now : Nat) : holds (pass false .allow now) (now + 10000) = false := by simp [holds, pass]
+
+/-- [adult]: the details the player has mark the title adult. [answer]: the check's, `none` when the deadline comes
+first. -/
+def startVerdict (allow adult held : Bool) (answer : Option Verdict) : Verdict :=
+  if allow then .allow else if adult then .deny else if held then .allow else answer.getD .unavailable
+
+theorem adult_on_needs_no_check (adult held : Bool) (answer : Option Verdict) :
+    startVerdict true adult held answer = .allow := rfl
+
+theorem known_adult_never_starts (held : Bool) (answer : Option Verdict) :
+    startVerdict false true held answer = .deny := rfl
+
+theorem no_answer_in_time : startVerdict false false false none = .unavailable := rfl
+
+/-- [savedClean]: a download stored as clean, which plays when its title can't be looked up (Section 5). -/
+def handoffAllowed (v : Verdict) (savedClean : Bool) : Bool := v == .allow || (savedClean && v == .unavailable)
+
+theorem denied_never_starts (savedClean : Bool) : handoffAllowed .deny savedClean = false := by
+  cases savedClean <;> decide
+
+theorem failed_check_needs_a_clean_download (savedClean : Bool) :
+    handoffAllowed .unavailable savedClean = savedClean := by cases savedClean <;> decide
+
+/-- With 18+ off and no download, what starts was allowed: just now, or by a pass. -/
+theorem started_was_allowed (adult held : Bool) (answer : Option Verdict)
+    (h : handoffAllowed (startVerdict false adult held answer) false = true) :
+    adult = false ∧ (held = true ∨ answer = some .allow) := by
+  cases adult <;> cases held <;> cases answer with
+  | none => simp_all [startVerdict, handoffAllowed]
+  | some v => cases v <;> simp_all [startVerdict, handoffAllowed]
+/-- A clean title's own word or its episode's own word ("MILF Island") never causes `reclassify` to replace a stored `clean`. -/
+theorem reclassify_own_word_keeps_clean (mk : Nat → Bool) (text : List Nat) (m : EpisodeMeta) (want : Option Nat)
+    (hc : titleClass m.title.info = .clean) (h : streamMarked mk text (forEpisode m want) = false) :
+    reclassify .clean (foundStored (.found (titleClass m.title.info)) (streamMarked mk text (forEpisode m want))) = .clean := by
+  rw [hc, h]; rfl
+
+/-- Only a marker that remains after checking the found clean title's own words turns a stored `clean` into `adult`. -/
+theorem reclassify_clean_marked_not_own_becomes_adult (mk : Nat → Bool) (text : List Nat) (m : EpisodeMeta) (want : Option Nat)
+    (hc : titleClass m.title.info = .clean) (h : streamMarked mk text (forEpisode m want) = true) :
+    reclassify .clean (foundStored (.found (titleClass m.title.info)) (streamMarked mk text (forEpisode m want))) = .adult := by
+  rw [hc, h]; rfl
+
+-- Concrete check on "30 Rock" S02E11 ("MILF Island"): own word stays clean; a real marker outside it becomes adult.
+example : reclassify .clean (foundStored (.found (titleClass rock.title.info)) (streamMarked isMark2 [1, 2, 18, 5] (forEpisode rock (some 11)))) = .clean := by decide
+example : reclassify .clean (foundStored (.found (titleClass rock.title.info)) (streamMarked isMark2 [1, 2, 18, 5, 19] (forEpisode rock (some 11)))) = .adult := by decide
+
+/-- Desktop download playback (`dxbi.plugin.js` `downloads.play`) with 18+ off: an adult download stays blocked without
+a lookup; any other (including stored `clean`) is looked up online, keeping its saved class only when the lookup fails. -/
+def desktopSavedPlay (marked0 : Bool) (s : Stored) (found : Option (TitleClass × Bool)) : Outcome :=
+  match s with
+  | .adult => .block
+  | _ => savedOutcome false s (savedOnline false marked0 s found)
+
+/-- On desktop with 18+ off, a stored `clean` download whose title is found adult online is blocked,
+while a failed lookup keeps the saved `clean` class and plays offline. -/
+theorem desktop_clean_blocks_found_adult_and_keeps_on_fail (marked0 m : Bool) :
+    desktopSavedPlay marked0 .clean (some (.adult, m)) = .block ∧
+    desktopSavedPlay marked0 .clean none = .playOffline := by
+  cases marked0 <;> cases m <;> decide
+
+/-- On desktop with 18+ off, an adult download is always blocked regardless of lookup result. -/
+theorem desktop_adult_always_blocked (marked0 : Bool) (found : Option (TitleClass × Bool)) :
+    desktopSavedPlay marked0 .adult found = .block := rfl
 
 end AdultSafety

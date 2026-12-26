@@ -114,7 +114,7 @@ test("a rejected download replay clears only the route that asked for it", { ski
     const session = createPlaybackSession();
     session.promotePlaying({ playbackId: "replay", hash: "#/player/download", veraSavedReplay: "request" });
     const calls = [];
-    const ctx = { ...playbackBindings({}, { session }), tv: {}, location: { hash: "#/player/download" }, history: { back: () => calls.push("back") } };
+    const ctx = { ...playbackBindings({}, { session }), tv: {}, location: { hash: "#/player/download" }, goBack: () => calls.push("back") };
     const current = vm.runInNewContext(`
         ${code}
         ({ state: () => session.getActive(), setPending: (pending) => { session.armLaunch({ hash: pending.hash }); } })
@@ -139,7 +139,7 @@ test("leaving Watch Party while its replacement is being prepared cancels the la
     const ctx = {
         ...playbackBindings(win, { session, native }),
         location: { hash: "#/player/new" },
-        history: { back: () => calls.push(["back"]) },
+        goBack: () => calls.push(["back"]),
         tv: { partyRouteRequest: { hash: "#/player/new", wanted: () => joined } },
         window: win, PHONE: true,
         native,
