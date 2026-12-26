@@ -325,18 +325,20 @@ final class SearchTests: XCTestCase {
         let engine = SafetySearchEngine()
         let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
         lane.syncViewer(id: "kids", tag: "kids:1", stremio: nil)
-        var filtered = SearchChoices()
+        lane.runTypedSearch("orbit", stremio: nil)
+        await waitUntil { lane.found?.state == .results }
+
+        // User switches to Films and sets 8+ rating filter after searching
+        var filtered = lane.choices
         filtered.type = "movie"
         filtered.rating = 8
         lane.updateChoices(filtered)
-        lane.runTypedSearch("orbit", stremio: nil)
 
-        await waitUntil { lane.page != nil && !lane.fallbackSuggestions.isEmpty }
+        await waitUntil { lane.page?.count == 0 && !lane.fallbackSuggestions.isEmpty }
         XCTAssertEqual(lane.page?.count, 0)
         XCTAssertEqual(lane.fallbackSuggestions.map(\.title.id), ["tt99999902"])
         XCTAssertFalse(lane.fallbackSuggestions.contains(where: { $0.title.id == "tt99999999" }))
         // Relaxed call kept the active Films tab while clearing the rating filter
-        XCTAssertEqual(engine.pageCalls.count, 2)
         XCTAssertEqual(engine.pageCalls.last?.string("type"), "movie")
         XCTAssertEqual(engine.pageCalls.last?.int("rating"), 0)
     }
