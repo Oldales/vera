@@ -32,3 +32,8 @@ struct PersonView: View {
         return [first, info.department.isEmpty ? "" : "Known for: \(info.department)"].filter { !$0.isEmpty }
     }
 }
+
+extension PersonRef {
+    /** Someone Search found. Without a TMDB id the engine looks for them by their name */
+    init(_ found: SearchPersonShortcut) { self.init(name: found.name, id: found.tmdbId) }
+}

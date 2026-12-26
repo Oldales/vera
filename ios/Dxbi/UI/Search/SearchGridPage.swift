@@ -184,7 +184,7 @@ private struct SearchGridHead: View {
 
 // MARK: - The count, the order and the choices
 
-private struct SearchGridLines: View {
+struct SearchGridLines: View {
     var model: SearchGridModel
     var onSort: () -> Void
 
@@ -223,7 +223,7 @@ private struct SearchGridLines: View {
 
 // MARK: - The titles
 
-private struct SearchGridResults: View {
+struct SearchGridResults: View {
     @Environment(\.veraWidth) private var screen
     var model: SearchGridModel
     var titles: [Title]

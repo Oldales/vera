@@ -487,6 +487,22 @@ class FrontTest {
         assertEquals("[7]", sorted("Addon", "ready" to true))
     }
 
+    @Test
+    fun aSeasonPackAsSeasonsAndEpisodes() = test {
+        val f = front()
+        fun file(name: String, vararg more: Pair<String, Any?>) = json("id" to "pack:$name", "title" to name, *more)
+        val files = listOf(file("Specials/NCOP.mkv"), file("Season 2/Show S02E01.mkv"), file("Season 1/Show S01E10.mkv"), file("Season 1/Show S01E02.mkv"), file("Clip 11.mkv", "episode" to 0), file("A sample.mkv"))
+        val packed = (f.answer("pack", json("videos" to files)) as JSONArray).objects()
+        assertEquals(
+            listOf("Season 1/Show S01E02.mkv", "Season 1/Show S01E10.mkv", "Clip 11.mkv", "A sample.mkv", "Season 2/Show S02E01.mkv", "Specials/NCOP.mkv").map { "pack:$it" },
+            packed.map { it.optString("id") },
+        )
+        assertEquals(listOf(1, 1, 1, 1, 2, 0), packed.map { it.getInt("season") })
+        // (none, not 0)
+        assertEquals(listOf(false, false, false, true, false, true), packed.map { it.isNull("episode") })
+        assertEquals("[]", f.answer("pack", json("videos" to emptyList<Any>())).toString())
+    }
+
     // MARK: Browse
 
     private inner class Browse(val front: Front, start: JSONObject? = null, id: String = "b", said: () -> Unit = {}) {

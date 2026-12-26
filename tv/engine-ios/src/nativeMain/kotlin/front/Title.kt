@@ -1,5 +1,6 @@
 package front
 
+import com.notdxbi.dxbi.tv.phone.AddonFiles
 import com.notdxbi.dxbi.tv.phone.AgeRetryPolicy
 import com.notdxbi.dxbi.tv.phone.Load
 import com.notdxbi.dxbi.tv.phone.Reviews
@@ -46,6 +47,9 @@ internal fun Front.titleAsks(): Map<String, suspend (JSONObject) -> Any?> = mapO
     },
     "trailers" to { o -> net.moreLike.videosRaw(o.optString("type"), o.optString("id"))?.map { json("key" to it.key, "name" to it.name, "type" to it.type) } },
     "filled" to { o -> filled(o.optString("id"), o.optJSONArray("videos").objects().map(Video::from)) },
+    "pack" to { o ->
+        AddonFiles.asEpisodes(o.optJSONArray("videos").objects().map(Video::from)).map { json("id" to it.id, "season" to it.season, "episode" to it.episode) }
+    },
     "split" to { o -> split(o.optString("id"), o.optBoolean("wait", true)) },
     "splitEpisode" to { o -> net.seriesMerge.splitEpisodeFor(o.optString("id"), o.optString("videoId"))?.let { (id, video) -> json("id" to id, "videoId" to video) } },
     "releaseBadge" to { o -> releaseBadge(o) },

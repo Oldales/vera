@@ -51,6 +51,7 @@ final class SharedTests: XCTestCase {
         _ = shared.more as (String, String) async -> MoreLike?
         _ = shared.trailers as (String, String) async -> [TitleClip]?
         _ = shared.filled(_:of:) as ([Video], String) async -> [Video]
+        _ = shared.pack as ([Video]) async -> [PackFile]?
         _ = shared.split(_:wait:) as (String, Bool) async -> SplitAnswer
         _ = shared.splitEpisode(of:_:) as (String, String) async -> SplitEpisode?
         _ = shared.releaseBadge(_:streams:settled:) as (TitleAbout, [StreamOption]?, Bool) async -> ReleaseBadge?
