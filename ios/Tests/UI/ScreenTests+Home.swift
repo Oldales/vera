@@ -104,6 +104,20 @@ extension ScreenTests {
             waitFor("Welcome, Sam")
             waitFor("Continue Watching")
 
+            // Continue Watching ⋮ menu (Details, Mark as watched + Undo, Remove from row)
+            if size == .normal {
+                let moreContinue = app.buttons["More for North Station"].firstMatch
+                for _ in 0..<2 where !(moreContinue.exists && moreContinue.isHittable) { app.swipeUp() }
+                XCTAssertTrue(moreContinue.waitForExistence(timeout: 5))
+                moreContinue.tap()
+                waitFor("Mark as watched")
+                waitFor("Remove from row")
+                shot("home-continue-menu")
+                app.buttons["Mark as watched"].firstMatch.tap()
+                waitFor("North Station marked as watched")
+                XCTAssertTrue(app.buttons["Undo"].firstMatch.waitForExistence(timeout: 5))
+            }
+
             // Scroll to pinned mood row and open its See all view
             let moodHeader = element("Cozy Mystery")
             for _ in 0..<4 where !(moodHeader.exists && moodHeader.isHittable) { app.swipeUp() }
@@ -162,22 +176,10 @@ extension ScreenTests {
                 waitFor("Cozy Mystery")
             }
         }
+    }
 
-        // Continue Watching ⋮ menu (Details, Mark as watched + Undo, Remove from row)
-        try open("home-moods", text: .normal)
-        waitFor("Continue Watching")
-        let moreContinue = app.buttons["More for North Station"].firstMatch
-        for _ in 0..<2 where !(moreContinue.exists && moreContinue.isHittable) { app.swipeUp() }
-        XCTAssertTrue(moreContinue.waitForExistence(timeout: 5))
-        moreContinue.tap()
-        waitFor("Mark as watched")
-        waitFor("Remove from row")
-        shot("home-continue-menu")
-        app.buttons["Mark as watched"].firstMatch.tap()
-        waitFor("North Station marked as watched")
-        XCTAssertTrue(app.buttons["Undo"].firstMatch.waitForExistence(timeout: 5))
-
-        // Locked Kids profile Customise Home hits the parental PIN gate (including largest text)
+    /** Locked Kids profile Customise Home hits the parental PIN gate (including largest text) */
+    func testHomeEditLockedPinGate() throws {
         for size in sizes {
             try open("home-edit-locked", text: size)
             waitFor("Welcome, Robin")
