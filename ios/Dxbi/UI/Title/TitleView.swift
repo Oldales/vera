@@ -1246,7 +1246,7 @@ struct TitleView: View {
     private func start(_ videoId: String?, fromStart: Bool = false) {
         guard !blocked else { return }
         let target = videoId ?? details?.videoId ?? id
-        if !fromStart, let item = saved(target), item.state == .done { return stremio.play(download: item) }
+        if let item = saved(target), item.state == .done { return stremio.play(download: item, fromStart: fromStart) }
         // (read before another episode is picked: it's about the one they were on. With Just press Play the pick is its own)
         let justPlays = current.map { $0.videoId == target && $0.justPlay } ?? false
         let leftOff = !fromStart && !justPlays && resuming && (!episodic || target == playable?.resumeVideoId)
