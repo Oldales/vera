@@ -99,7 +99,7 @@ struct TitleScopeGrid<Card: View>: View {
     @ViewBuilder
     private var list: some View {
         if failed {
-            ReachFailure(text: "The titles didn't load. Check your connection, then try again.", retry: { asks += 1 })
+            ReachFailure(title: "Couldn't load these titles", text: "Check your connection, then try again.", retry: { asks += 1 })
         } else if let state {
             if !state.titles.isEmpty {
                 PosterGrid(items: state.titles) { if state.more && !state.loading { session?.more() } }

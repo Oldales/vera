@@ -340,15 +340,15 @@ struct TitleBrandsRow: View {
     }
 }
 
-/** Opens someone's page; while the shared engine isn't there to fill one, [search] looks for the name */
+/** Opens the page of someone TMDB knows. For a name alone (an addon's cast), or without the shared engine, [search] looks for it */
 struct PersonLink<Face: View>: View {
     var person: TitlePerson
     var search: () -> Void
     @ViewBuilder var label: Face
 
     var body: some View {
-        if VeraShared.shared.isHere {
-            NavigationLink(value: Route.person(PersonRef(name: person.name, id: person.tmdb))) { label }.buttonStyle(VeraPressStyle())
+        if VeraShared.shared.isHere, let id = person.tmdb, id > 0 {
+            NavigationLink(value: Route.person(PersonRef(name: person.name, id: id))) { label }.buttonStyle(VeraPressStyle())
         } else {
             Button {
                 VeraHaptics.tick()

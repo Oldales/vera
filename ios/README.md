@@ -64,7 +64,8 @@ free of any view (`Tests/Unit/TitleTests.swift`).
 - **The thumbs** (`TitleThumbs.swift`): `ThumbVisit` is one visit to a page, by the same rules as Android's `RatingVisit`
   (`vera/proofs/RatingBarSpec.lean`). They come by themselves once at most, for something finished and not rated yet, never on a
   kids profile, and not again after they were let pass three times.
-- **A person's and a studio's page** are a card over `TitleScopeGrid`, which is one `BrowseSession`.
+- **A person's and a studio's page** are a card over `TitleScopeGrid`, which is one `BrowseSession`. A name TMDB has no id for
+  is searched for instead (`PersonLink`).
 - **One sheet at a time:** `TitleSheet`. A sheet never closes itself to open another.
 - **Restart** is written and stays hidden until Play can be told to start at the beginning (`Stremio.canPlayFromStart`).
 

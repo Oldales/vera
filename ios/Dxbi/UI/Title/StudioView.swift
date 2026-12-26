@@ -10,7 +10,7 @@ struct StudioView: View {
     var body: some View {
         TitleScopeGrid(name: ref.name, start: { await VeraShared.shared.grid(studio: ref.id, kind, name: ref.name) }) {
             TitleScopeCard(name: info?.name ?? ref.name, lines: Self.lines(ref, info), story: info?.description) {
-                TitleBrandFace(name: ref.name, logo: info?.logo).accessibilityHidden(true)
+                TitleBrandFace(name: ref.name, logo: info?.logo, widest: 104).accessibilityHidden(true)
             }
         }
         .task { if info == nil { info = await VeraShared.shared.studio(kind, id: ref.id, name: ref.name) } }
@@ -29,6 +29,7 @@ struct StudioView: View {
 struct TitleBrandFace: View {
     var name: String
     var logo: String?
+    var widest: CGFloat = 240
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: VeraRadius.control)
@@ -41,7 +42,7 @@ struct TitleBrandFace: View {
         }
         .padding(.horizontal, VeraSpace.md)
         .padding(.vertical, VeraSpace.sm)
-        .frame(minWidth: 84, maxWidth: 160)
+        .frame(minWidth: 84, maxWidth: widest)
         .fixedSize(horizontal: true, vertical: false)
         .frame(height: 40)
         .background(Dx.raised, in: shape)
