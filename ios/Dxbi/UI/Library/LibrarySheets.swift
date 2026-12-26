@@ -446,7 +446,12 @@ struct LibraryAddToSheet: View {
             let now = stremio.libraryLane.categories
             let next = LibraryCategory.applyPick(now, ids: pickedIds, before: beforeSet, after: afterSet)
             let changed = next != now
-            let savedCats = !changed || (await stremio.saveLibraryCategories(next))
+            let savedCats: Bool
+            if changed {
+                savedCats = await stremio.saveLibraryCategories(next)
+            } else {
+                savedCats = true
+            }
             let savedHook: Bool
             if savedCats, let hook {
                 savedHook = await hook(afterSet)

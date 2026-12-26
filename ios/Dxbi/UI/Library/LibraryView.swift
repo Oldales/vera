@@ -21,7 +21,7 @@ struct LibraryView: View {
     @State private var showAddToSheet = false
     @State private var showEditCategories = false
     @State private var openEditAfterFilterDismiss = false
-    @State private var legacyType: String?
+    @State private var type: String?
 
     private var lane: LibraryLane { stremio.libraryLane }
     private var choice: LibraryChoice { lane.choice }
@@ -746,7 +746,7 @@ struct LibraryView: View {
     private var legacyBody: some View {
         ScrollView {
             VStack(spacing: VeraSpace.lg) {
-                Picker("Type", selection: $legacyType) {
+                Picker("Type", selection: $type) {
                     Text("All").tag(String?.none)
                     Text("Movies").tag(String?.some("movie"))
                     Text("TV Shows").tag(String?.some("series"))
@@ -770,11 +770,9 @@ struct LibraryView: View {
                 }
             }
         }
-        .onAppear { stremio.loadLibrary(legacyType) }
-        .onChange(of: legacyType) { _, t in stremio.loadLibrary(t) }
-        .onChange(of: stremio.veraCacheViewer) { oldId, newId in
-            if oldId != nil && oldId != newId { legacyType = nil; stremio.loadLibrary() }
-        }
+        .onAppear { stremio.loadLibrary(type) }
+        .onChange(of: type) { _, t in stremio.loadLibrary(t) }
+        .onChange(of: stremio.veraCacheViewer) { oldId, newId in if oldId != nil && oldId != newId { type = nil; stremio.loadLibrary() } }
     }
 }
 
