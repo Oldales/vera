@@ -72,7 +72,7 @@ final class LibraryTests: XCTestCase {
     }
 
     func testCategoryNameProblemLocalFallbackMatchesKotlinRules() async {
-        let shared = VeraShared(NoEngineYet())
+        let shared = VeraShared(StubSharedEngine(isHere: false))
         let cats = [LibraryCategory(id: "c1", name: "Rainy days", ids: [])]
 
         let empty = await LibraryCategory.nameProblem("   ", in: cats, shared: shared)
@@ -260,7 +260,7 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(savedFiltered.map(\.id), ["tt99999912"])
 
         // Without shared engine (isHere == false): saved reads on Kids fail closed, and 18+ still strips adult
-        let noEngine = VeraShared(NoEngineYet())
+        let noEngine = VeraShared(StubSharedEngine(isHere: false))
         let kidsCachedWithoutEngine = await LibrarySafety.filterRead(
             [kidSafe, adult],
             allowAdult: false,
