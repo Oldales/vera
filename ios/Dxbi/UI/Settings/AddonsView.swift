@@ -25,6 +25,10 @@ struct AddonsView: View {
         }
         .navigationTitle("Addons")
         .onAppear { if !needsGate { stremio.loadAddons() } }
+        .onChange(of: stremio.profileWriteSession) { _, _ in
+            link = ""
+            busy = nil
+        }
         .onChange(of: list) { _, l in if !needsGate, l != "installed" { stremio.loadRemoteAddons(l) } }
     }
 
@@ -42,11 +46,18 @@ struct AddonsView: View {
             if list == "installed" {
                 VeraSection("Add from a link") {
                     HStack {
-                        TextField("https://…/manifest.json", text: $link)
+                        TextField(
+                            "Addon link",
+                            text: $link,
+                            prompt: Text(verbatim: "https://…/manifest.json").foregroundStyle(Dx.quiet)
+                        )
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        Button("Install") { act("link") { await stremio.install(link: link) } }
+                        Button("Install") {
+                            let address = link
+                            act("link") { session in await stremio.install(link: address, session: session) }
+                        }
                             .disabled(link.isEmpty || busy != nil)
                     }
                 }
@@ -78,21 +89,29 @@ struct AddonsView: View {
                 Menu {
                     if addon.configurable, let url = addon.configureURL { Link(destination: url) { Label("Configure", systemImage: "gearshape") } }
                     if !addon.isProtected {
-                        Button(role: .destructive) { act(addon.transportUrl) { await stremio.uninstall(addon) } } label: { Label("Uninstall", systemImage: "trash") }
+                        Button(role: .destructive) {
+                            act(addon.transportUrl) { session in await stremio.uninstall(addon, session: session) }
+                        } label: { Label("Uninstall", systemImage: "trash") }
                     }
                 } label: { Image(systemName: "ellipsis").foregroundStyle(Dx.muted).frame(width: VeraSize.touch, height: VeraSize.touch).contentShape(.rect) }
                     .accessibilityLabel("Options for \(addon.name)")
             } else {
-                Chip(text: "Get") { act(addon.transportUrl) { await stremio.install(addon) } }
+                Chip(text: "Get") {
+                    act(addon.transportUrl) { session in await stremio.install(addon, session: session) }
+                }
             }
         }
     }
 
-    private func act(_ key: String, _ work: @escaping () async -> String?) {
+    private func act(_ key: String, _ work: @escaping @MainActor (ProfileWriteSession) async -> String?) {
+        let session = stremio.profileWriteSession
+        guard !needsGate, stremio.canWriteAddons(for: session), busy == nil else { return }
         busy = key
         Task {
-            let problem = await work()
-            busy = nil
+            defer { if stremio.profileWriteSession == session { busy = nil } }
+            guard !needsGate, stremio.canWriteAddons(for: session) else { return }
+            let problem = await work(session)
+            guard !needsGate, stremio.canWriteAddons(for: session) else { return }
             if let problem { stremio.show(problem) } else if key == "link" { link = ""; stremio.show("Installed") }
             stremio.loadAddons()
         }

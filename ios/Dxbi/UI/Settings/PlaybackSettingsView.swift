@@ -25,7 +25,11 @@ struct PlaybackSettingsView: View {
             }
             if stremio.viewer?.kids == false {
                 Section {
-                    TextField("http://192.168.1.10:11470", text: $server)
+                    TextField(
+                        "Streaming server URL",
+                        text: $server,
+                        prompt: Text(verbatim: "http://192.168.1.10:11470").foregroundStyle(Dx.quiet)
+                    )
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

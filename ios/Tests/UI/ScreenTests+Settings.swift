@@ -71,10 +71,14 @@ extension ScreenTests {
             goBack()
 
             if size == .normal {
-                // AI & API keys + toggle info sheet
+                // AI & API keys + Encrypted API-key sync + toggle info sheet
                 tapRow("Your keys, key sync")
                 waitFor("TMDB key")
                 shot("settings-ai-api-keys")
+                tapRow("Encrypted API-key sync")
+                waitFor("Create key")
+                shot("settings-sync-vault")
+                goBack()
                 let info = app.buttons["About AI reranking"].firstMatch
                 for _ in 0..<6 where !(info.exists && info.isHittable) { app.swipeUp() }
                 if info.exists && info.isHittable {
@@ -85,16 +89,54 @@ extension ScreenTests {
                 }
                 goBack()
 
-                // Privacy & sync (status chip + Sync server / Delete data links)
+                // Privacy & sync + Sync server + Delete my data
                 tapRow("Cloud sync, sync server")
                 waitFor("Sync server")
                 shot("settings-privacy-sync")
+                tapRow("Sync server")
+                waitFor("Sync server URL")
+                shot("settings-sync-server")
+                goBack()
+                tapRow("Delete my data")
+                waitFor("Delete my data")
+                shot("settings-delete-data")
+                goBack()
                 goBack()
 
                 // Bottom half of Settings index (already scrolled here, 0 extra swipes)
                 shot("settings-2")
             }
         }
+    }
+
+    /** Share your setup: hub with pending approval, Make a code (QR), Use a code, and setup preview */
+    func testShareSetup() throws {
+        try open("share", text: .normal)
+        waitFor("Continue Watching")
+        tab("Profile")
+        waitFor("Share your setup")
+        tapRow("Share your setup")
+        waitFor("Waiting for your approval")
+        waitFor("API keys are never shared")
+        shot("share")
+
+        tapRow("Make a code")
+        waitFor("Code K 7 P 4 Q X 9 M")
+        shot("share-code")
+        app.buttons["Close"].firstMatch.tap()
+        waitFor("What they get")
+
+        tapRow("Use a code")
+        waitFor("8 letters and numbers")
+        shot("share-enter")
+        let field = app.textFields.firstMatch
+        field.tap()
+        field.typeText("K7P4QX9M")
+        app.buttons["Continue"].firstMatch.tap()
+        waitFor("Alexandria's setup")
+        waitFor("First Addon")
+        waitFor("You can disconnect anytime.")
+        shot("share-preview")
     }
 
     /** No answer from the page shows Settings didn't load with Try again */

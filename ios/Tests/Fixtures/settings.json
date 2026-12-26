@@ -914,7 +914,14 @@
       "full": ""
     },
     "phone.veraSyncVault": {
-      "key": ""
+      "key": "",
+      "account": "sam@example.com",
+      "error": ""
+    },
+    "phone.veraDeleteData": {
+      "text": "Deletes everything the sync server keeps for your Stremio account (profiles, moods, watch stats and settings) and turns Cloud sync off on this device.",
+      "account": "sam@example.com",
+      "error": ""
     },
     "phone.veraForgetPlayFails": {
       "skipped": 0
