@@ -95,7 +95,7 @@ struct Gallery: View {
                 Text("Series").tag(2)
             }
             .pickerStyle(.segmented)
-            TextField("Dune, sci-fi, 90s thriller", text: $words).veraField()
+            TextField("Dune, sci-fi, 90s thriller", text: $words, prompt: Text.veraPrompt("Dune, sci-fi, 90s thriller")).veraField()
             Toggle("Show poster labels", isOn: $on).tint(Dx.accent)
             ProgressLine(value: 0.4)
             HStack(spacing: VeraSpace.md) {
