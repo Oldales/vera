@@ -1288,7 +1288,10 @@ export async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAd
   const allow = () => allowAdult !== false && veraAdultOptIn();
   const route = veraPlayerLinkRoute(link);
   const st = route ? await veraPlayerLinkStream(link) : null;
-  if (!st) return { verdict: "unavailable", st: null, meta: null };
+  if (!st) {
+    veraAdultPass(link, "unavailable");
+    return { verdict: "unavailable", st: null, meta: null };
+  }
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
   const videoId = route.videoId;
   let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
@@ -1297,7 +1300,8 @@ export async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAd
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
     verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
   }
-  if (verdict === "allow") veraAdultPass(link);
+  if (verdict === "allow" && veraStreamRules.hidden({ st })) verdict = "deny";
+  veraAdultPass(link, verdict);
   return { verdict, st, meta: m };
 }
 

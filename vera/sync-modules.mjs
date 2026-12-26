@@ -260,6 +260,8 @@ const engineAssetNext = assembleBridgeIife([
     "vera/bridge/contract.js",
     "vera/bridge/views.js",
     "vera/bridge/addon-retry.js",
+    "vera/bridge/playback/core-profile.js",
+    "vera/core/adult-safety.js",
     "vera/bridge/engine-rpc.js",
     "vera/bridge/entries/mobile-engine.js",
 ], GENERATED_BANNER);

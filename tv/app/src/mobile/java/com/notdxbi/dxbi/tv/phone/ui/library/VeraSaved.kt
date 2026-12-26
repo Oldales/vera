@@ -180,7 +180,17 @@ object VeraSaved {
             // (the page leaves what the TV plays with this, and writes nothing for it any more)
             Cast.save()
             try {
-                if (!s.veraPlayLink(link, who, fromStart, nextToken = token)) pageFailed(token)
+                when (val launch = s.veraPlayLink(link, who, fromStart, nextToken = token)) {
+                    VeraPlayAnswer.Launch.Started -> Unit
+                    VeraPlayAnswer.Launch.NotStarted -> pageFailed(token)
+                    is VeraPlayAnswer.Launch.Refused -> {
+                        if (VeraStarting.isCurrent(token)) {
+                            VeraStarting.end()
+                            if (!stale()) VeraNotice.say(app, launch.message)
+                        }
+                        return@launch
+                    }
+                }
                 // Let the page hand the stream over with subtitles and skips. After 15 s, play the file directly.
                 for (attempt in 0 until 60) {
                     if (waitingForPage == token && pageEnded) break
@@ -449,7 +459,7 @@ object VeraSaved {
             val replay = Replay(url, rec, whose)
             replaying = replay
             try {
-                if (!s.veraPlayLink(link, whose, savedReplay = replay.id)) return
+                if (s.veraPlayLink(link, whose, savedReplay = replay.id) != VeraPlayAnswer.Launch.Started) return
                 for (i in 0 until 80) {
                     delay(250)
                     if (replay.recorded != null) break

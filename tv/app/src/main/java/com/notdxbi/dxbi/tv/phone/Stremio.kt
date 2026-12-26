@@ -1386,26 +1386,31 @@ class Stremio(
         refreshExtras()
     }
 
-    fun setWatched(watched: Boolean) = scope.launch {
+    fun setWatched(watched: Boolean): Job {
         val who = viewer.value?.id
         val title = details.value?.title
-        val res = ask("watched", JSONObject().put("value", watched)) as? JSONObject
-        if (res?.optBoolean("ok") == true && title != null && title.id.isNotEmpty()) {
-            com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchMemory.onTitleWatched(who, title.type, title.id, watched)
+        return scope.launch {
+            val res = ask("watched", JSONObject().put("value", watched).put("viewer", who)) as? JSONObject
+            if (res?.optBoolean("ok") == true && title != null && title.id.isNotEmpty()) {
+                com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchMemory.onTitleWatched(who, title.type, title.id, watched)
+            }
         }
     }
 
     /** One video of the open title watched or not (a film: its own id); [upTo]: and the episodes before it in its season */
-    fun setWatched(videoId: String, watched: Boolean, upTo: Boolean = false) = scope.launch {
+    fun setWatched(videoId: String, watched: Boolean, upTo: Boolean = false): Job {
         val who = viewer.value?.id
         val title = details.value?.title
-        val res = ask("videoWatched", JSONObject().put("id", videoId).put("value", watched).put("upTo", upTo)) as? JSONObject
-        if (res?.optBoolean("ok") == true) {
-            val titleId = res.optString("titleId").ifEmpty { title?.id.orEmpty().ifEmpty { if (!videoId.contains(':')) videoId else "" } }
-            val titleType = res.optString("titleType").ifEmpty { title?.type.orEmpty() }
-            val titleWatched = if (res.has("watched")) res.optBoolean("watched") else watched
-            if (titleId.isNotEmpty()) {
-                com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchMemory.onTitleWatched(who, titleType, titleId, titleWatched)
+        return scope.launch {
+            val args = JSONObject().put("id", videoId).put("value", watched).put("upTo", upTo).put("viewer", who)
+            val res = ask("videoWatched", args) as? JSONObject
+            if (res?.optBoolean("ok") == true) {
+                val titleId = res.optString("titleId").ifEmpty { title?.id.orEmpty().ifEmpty { if (!videoId.contains(':')) videoId else "" } }
+                val titleType = res.optString("titleType").ifEmpty { title?.type.orEmpty() }
+                val titleWatched = if (res.has("watched")) res.optBoolean("watched") else watched
+                if (titleId.isNotEmpty()) {
+                    com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchMemory.onTitleWatched(who, titleType, titleId, titleWatched)
+                }
             }
         }
     }
@@ -1518,11 +1523,12 @@ class Stremio(
         if (veraToPlayer) com.notdxbi.dxbi.tv.playback.VeraPlayTiming.linked() // (REV 104)
         // (from here on this one starts, and the TV makes room for it: Phone.preparePlayback)
         if (destination != PlayTarget.Download) DevicePlatform.saveCast()
-        if (ask("play", JSONObject().put("link", link).put("fromStart", fromStart)
-                .put("nextToken", veraToken).put("target", destination.name).put("viewer", requestViewer)
-                .put("veraCastAuto", veraDecides && destination == PlayTarget.Cast)) != true && veraToPlayer) {
-            PlaybackBus.dismissCover(veraToken)
-        }
+        val launch = VeraPlayAnswer.launch(ask("play", JSONObject().put("link", link).put("fromStart", fromStart)
+            .put("nextToken", veraToken).put("target", destination.name).put("viewer", requestViewer)
+            .put("manual", veraManual).put("veraCastAuto", veraDecides && destination == PlayTarget.Cast)))
+        if (launch == VeraPlayAnswer.Launch.Started) return@launch
+        if (veraToPlayer) PlaybackBus.dismissCover(veraToken)
+        if (request == playbackRequest.get() && viewer.value?.id == requestViewer) sayPlayRefusal(launch)
     }
 
     /**
@@ -1530,8 +1536,16 @@ class Stremio(
      * its transition, which ends when the page can't.
      */
     fun playAgain(link: String, token: Int) = scope.launch(Dispatchers.Main.immediate) {
-        val answer = ask("play", JSONObject().put("link", link).put("nextToken", token).put("target", PlayTarget.Cast.name).put("viewer", viewer.value?.id))
-        if (answer != true) PlaybackBus.endTransition(token)
+        val who = viewer.value?.id
+        val args = JSONObject().put("link", link).put("nextToken", token).put("target", PlayTarget.Cast.name).put("viewer", who)
+        val launch = VeraPlayAnswer.launch(ask("play", args))
+        if (launch == VeraPlayAnswer.Launch.Started) return@launch
+        PlaybackBus.endTransition(token)
+        if (viewer.value?.id == who) sayPlayRefusal(launch)
+    }
+
+    private fun sayPlayRefusal(launch: VeraPlayAnswer.Launch) {
+        if (launch is VeraPlayAnswer.Launch.Refused) com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(app, launch.message)
     }
 
     // Vera: which stream the phone showed, beyond its place in the list (the plugin's list can have
@@ -1765,9 +1779,9 @@ class Stremio(
         return VeraPlayAnswer.adultOn(who, r?.viewerId, r?.adultContent, r?.kidsAge, if (v?.id == who) v?.kids else true)
     }
 
-    suspend fun veraPlayLink(link: String, viewer: String?, fromStart: Boolean = false, nextToken: Int = 0, savedReplay: String? = null): Boolean =
-        ask("play", JSONObject().put("link", link).put("fromStart", fromStart).put("nextToken", nextToken)
-            .put("viewer", viewer).put("savedReplay", savedReplay)) == true
+    suspend fun veraPlayLink(link: String, viewer: String?, fromStart: Boolean = false, nextToken: Int = 0, savedReplay: String? = null): VeraPlayAnswer.Launch =
+        VeraPlayAnswer.launch(ask("play", JSONObject().put("link", link).put("fromStart", fromStart).put("nextToken", nextToken)
+            .put("viewer", viewer).put("savedReplay", savedReplay)))
 
     // ---------------------------------------------------------------------------------------------
     // Search

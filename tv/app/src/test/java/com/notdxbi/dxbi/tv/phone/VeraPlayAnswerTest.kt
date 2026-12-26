@@ -28,6 +28,17 @@ class VeraPlayAnswerTest {
     }
 
     @Test
+    fun launchKeepsBooleanCompatibilityAndUsesRefusalMessages() {
+        val launch = VeraPlayAnswer.Companion::launch
+        assertEquals(VeraPlayAnswer.Launch.Started, launch(true))
+        assertEquals(VeraPlayAnswer.Launch.NotStarted, launch(false))
+        assertEquals(VeraPlayAnswer.Launch.NotStarted, launch(null))
+        assertEquals(VeraPlayAnswer.Launch.NotStarted, launch("true"))
+        assertEquals(VeraPlayAnswer.Launch.Refused("Try again."), launch(denied("deny", "Try again.")))
+        assertEquals(VeraPlayAnswer.Launch.Refused(VeraPlayAnswer.UNAVAILABLE_MESSAGE), launch(denied("unavailable")))
+    }
+
+    @Test
     fun phonePlayNeverFallsBackToTheOptionOnARefusalOrAFailedCheck() {
         for (on in listOf(true, false)) {
             assertNull(VeraPlayAnswer.nativeLink(on, option, VeraPlayAnswer.read(denied("deny"))))

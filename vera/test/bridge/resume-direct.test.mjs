@@ -2487,7 +2487,7 @@ test("M4: a Resume tapped again during a transient cooldown, with no record of V
 
 test("M5: a Restart called off while the player gets ready never starts the next Resume of that route at 0:00", async () => {
   const link = request.link;
-  const engineMethods = between(engine, "    play({ link, fromStart, nextToken, target, viewer, savedReplay, veraCastAuto }) {", "    // dx.bi's own features (window.__dxbi)");
+  const engineMethods = between(engine, "    async play({ link, fromStart, nextToken,", "    // dx.bi's own features (window.__dxbi)");
   const session = createPlaybackSession();
   const window = {
     __dxbi: { veraViewer: () => request.viewer, phone: { veraLinkHidden: async () => false } },
@@ -2514,7 +2514,7 @@ test("M5: a Restart called off while the player gets ready never starts the next
   const startsAt = (pending, videoId) => (session.shouldStartAtZero({ pending, videoId, viewer: pending.viewer }) ? 0 : "saved");
 
   // (Restart, its hand-over started and then called off; then Resume of the same route)
-  run.engine.play({ link, fromStart: true });
+  await run.engine.play({ link, fromStart: true });
   const restart = start(link);
   assert.equal(startsAt(restart, request.videoId), 0, "the Restart itself starts at 0:00");
   session.cancel();
@@ -2523,12 +2523,12 @@ test("M5: a Restart called off while the player gets ready never starts the next
   assert.ok(resumed.resume, "the Resume's own request");
   assert.equal(startsAt(resumed, request.videoId), "saved", "Resume keeps its saved place");
   // (called off before its hand-over even started: the same)
-  run.engine.play({ link, fromStart: true });
+  await run.engine.play({ link, fromStart: true });
   session.cancel();
   await run.engine.veraResume({ ...request, nextToken: 0 });
   assert.equal(startsAt(start(link), request.videoId), "saved");
   // (no cancel at all, Resume tapped while the Restart's flag was still up: the Resume's place, never 0:00)
-  run.engine.play({ link, fromStart: true });
+  await run.engine.play({ link, fromStart: true });
   await run.engine.veraResume({ ...request, nextToken: 0 });
   assert.equal(startsAt(start(link), request.videoId), "saved");
 });
@@ -2536,7 +2536,7 @@ test("M5: a Restart called off while the player gets ready never starts the next
 // dxbi-tv.js after Android restarted the page mid-playback: resumePlayback and playerClosed as built, the plugin's
 // window.__dxbi as [dx], closeHandoff caught
 function r4Restored({ active = null, closed = null, dx }) {
-  const closedFn = between(player, "  tv.playerClosed = () => {", "  tv.cancelNext = ");
+  const closedFn = between(player, "  tv.playerClosed = async () => {", "  tv.cancelNext = ");
   const resumeFn = between(player, "  async function resumePlayback() {", "\n  function onRoute()");
   const viewerAt = between(player, "  function veraViewerAt() {", "\n  }\n") + "\n  }\n";
   let pendingClose = closed;

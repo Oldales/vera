@@ -208,6 +208,7 @@ export function createPayloadHelper({
       metaType: skipType || "",
       qualities: api.streams.choices(videoId, hash),
       veraNext: switched?.retry?.veraNext ?? api.streams.order(videoId),
+      ...(typeof pending.manual === "boolean" ? { veraManual: pending.manual } : {}),
       veraTried: switched?.retry?.veraTried || switched?.tried || [],
       veraLogRetry: !!switched?.retry,
       veraRelease: [stream.name, stream.description || stream.title, pending.resume && stream.behaviorHints?.filename].filter(Boolean).join("\n"),

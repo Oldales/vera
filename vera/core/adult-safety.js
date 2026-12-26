@@ -54,21 +54,26 @@ export function veraAdultOptIn() {
   }
 }
 
-// (AdultSafetySpec Section 12) The links allowed last, each with the viewer and their setting then
+// (AdultSafetySpec Section 12) A short pass between the page resolving a link and the app asking to play it.
 const _veraAdultPasses = new Map();
-const _veraAdultWho = () => { try { return typeof window !== "undefined" ? window.__dxbi?.veraViewer?.() : undefined; } catch (_) { return undefined; } };
 const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
+const _veraAdultScope = () => {
+  const dx = typeof window !== "undefined" ? window.__dxbi : null;
+  return [dx?.veraViewer?.(), dx?.veraResumeGeneration?.(), typeof settings !== "undefined" ? settings?.veraStreamHide || "" : ""];
+};
 
-export function veraAdultPass(link) {
+export function veraAdultPass(link, verdict = "allow") {
   const key = _veraAdultLinkKey(link);
   _veraAdultPasses.delete(key);
-  _veraAdultPasses.set(key, { viewer: _veraAdultWho(), optIn: veraAdultOptIn() });
+  if (verdict !== "allow") return;
+  _veraAdultPasses.set(key, { scope: _veraAdultScope(), optIn: veraAdultOptIn(), until: Date.now() + 10000 });
   if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
 }
 
 export function veraAdultPassHolds(link) {
   const pass = _veraAdultPasses.get(_veraAdultLinkKey(link));
-  return !!pass && pass.viewer === _veraAdultWho() && (!pass.optIn || veraAdultOptIn());
+  if (!pass || Date.now() >= pass.until || (pass.optIn && !veraAdultOptIn())) return false;
+  return _veraAdultScope().every((value, i) => value === pass.scope[i]);
 }
 
 // Whether a title's own details say it's adult: an explicit flag, an adult genre or an adult certificate.

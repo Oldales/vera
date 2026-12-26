@@ -5473,21 +5473,26 @@ function veraAdultOptIn() {
   }
 }
 
-// (AdultSafetySpec Section 12) The links allowed last, each with the viewer and their setting then
+// (AdultSafetySpec Section 12) A short pass between the page resolving a link and the app asking to play it.
 const _veraAdultPasses = new Map();
-const _veraAdultWho = () => { try { return typeof window !== "undefined" ? window.__dxbi?.veraViewer?.() : undefined; } catch (_) { return undefined; } };
 const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
+const _veraAdultScope = () => {
+  const dx = typeof window !== "undefined" ? window.__dxbi : null;
+  return [dx?.veraViewer?.(), dx?.veraResumeGeneration?.(), typeof settings !== "undefined" ? settings?.veraStreamHide || "" : ""];
+};
 
-function veraAdultPass(link) {
+function veraAdultPass(link, verdict = "allow") {
   const key = _veraAdultLinkKey(link);
   _veraAdultPasses.delete(key);
-  _veraAdultPasses.set(key, { viewer: _veraAdultWho(), optIn: veraAdultOptIn() });
+  if (verdict !== "allow") return;
+  _veraAdultPasses.set(key, { scope: _veraAdultScope(), optIn: veraAdultOptIn(), until: Date.now() + 10000 });
   if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
 }
 
 function veraAdultPassHolds(link) {
   const pass = _veraAdultPasses.get(_veraAdultLinkKey(link));
-  return !!pass && pass.viewer === _veraAdultWho() && (!pass.optIn || veraAdultOptIn());
+  if (!pass || Date.now() >= pass.until || (pass.optIn && !veraAdultOptIn())) return false;
+  return _veraAdultScope().every((value, i) => value === pass.scope[i]);
 }
 
 // Whether a title's own details say it's adult: an explicit flag, an adult genre or an adult certificate.
@@ -8231,7 +8236,10 @@ async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitl
   const allow = () => allowAdult !== false && veraAdultOptIn();
   const route = veraPlayerLinkRoute(link);
   const st = route ? await veraPlayerLinkStream(link) : null;
-  if (!st) return { verdict: "unavailable", st: null, meta: null };
+  if (!st) {
+    veraAdultPass(link, "unavailable");
+    return { verdict: "unavailable", st: null, meta: null };
+  }
   let m = meta && typeof meta === "object" && (!route.metaId || !meta.id || meta.id === route.metaId) ? meta : null;
   const videoId = route.videoId;
   let verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
@@ -8240,7 +8248,8 @@ async function veraPlayerLinkVerdict(link, { meta = null, lookup = veraAdultTitl
     m = await Promise.resolve().then(() => lookup(route.type, route.metaId)).catch(() => null);
     verdict = veraStreamAdultVerdict(st, m, { allowAdult: allow(), videoId });
   }
-  if (verdict === "allow") veraAdultPass(link);
+  if (verdict === "allow" && veraStreamRules.hidden({ st })) verdict = "deny";
+  veraAdultPass(link, verdict);
   return { verdict, st, meta: m };
 }
 
@@ -74386,12 +74395,12 @@ function createMoods(deps = {}) {
           }
           // (18+ may have been switched off while the links were checked. From here to the answer nothing waits, and the
           // answer's pass lets the app start it: AdultSafetySpec Section 12)
-          veraAdultNow = veraItemAdultVerdict(veraItem, veraMetaNow, veraEp);
+          veraAdultNow = veraStreamRules.hidden(veraItem) ? "deny" : veraItemAdultVerdict(veraItem, veraMetaNow, veraEp);
+          veraAdultPass(veraItem.st.deepLinks.player, veraAdultNow);
           if (veraAdultNow !== "allow") {
             quickPlay.spares = []; veraLast.pending = null;
             return veraAdultDenial(veraAdultNow);
           }
-          veraAdultPass(veraItem.st.deepLinks.player);
           quickPlay.from = from;
           quickPlay.veraSparesVideoId = veraVid;
           // (Track A: the one problem-log entry for this Play, player.pick, and its trace)

@@ -789,6 +789,205 @@ function createAddonRetry({ core, barrier, settledOf, recheck, onEmpty, setTimeo
 
   return { observe, clearInFlight, reset };
 }
+  /* VERA:MODULE vera/bridge/playback/core-profile.js */
+// Which Stremio profile the core has selected, known without waiting: asked right before a playback's place or "watched"
+// is written. The core changes profile first and Vera's own viewer follows a moment later; in between, a write would land
+// in the next profile (PlaybackProgressSpec.lean, mayWrite).
+
+const PROFILE_READ_MS = 750;
+
+function createCoreProfile({ core, onCoreEvent } = {}) {
+  let id = "";
+  let announced = "";
+  let gen = 0;
+  let listening = false;
+  let reading = null;
+  let until = 0;
+
+  function read() {
+    const mine = ++gen;
+    if (!reading) until = Date.now() + PROFILE_READ_MS;
+    reading = Promise.resolve().then(() => core().getState?.("ctx")).then((ctx) => {
+      if (mine !== gen || !ctx) return;
+      const selected = (Array.isArray(ctx.userProfiles) ? ctx.userProfiles : []).find((p) => p?.selected)?._id || "";
+      if (announced && selected !== announced) return;
+      id = selected;
+      announced = "";
+    }).catch(() => {}).finally(() => {
+      if (mine === gen) reading = null;
+    });
+  }
+
+  // Watch for Core events when available. An explicit switch names the selected profile even if its next snapshot
+  // is stale. A bare ctx notification holds writes for up to 750 ms, then the last known selection can be used.
+  function watch() {
+    if (!listening && typeof onCoreEvent === "function") {
+      listening = true;
+      onCoreEvent((ev) => {
+        if (ev?.name === "NewState") {
+          if (!Array.isArray(ev.args) || ev.args.includes("ctx")) read();
+          return;
+        }
+        const event = ev?.name === "CoreEvent" ? ev.args?.event : "";
+        if (event === "ProfileSwitched" && ev.args.args?.uid) {
+          announced = String(ev.args.args.uid);
+          read();
+        } else if (event === "UserAuthenticated" || event === "UserLoggedOut" || event === "SessionDeleted") {
+          id = "";
+          announced = "";
+          read();
+        }
+      });
+    }
+    read();
+  }
+
+  const checking = () => !announced && !!reading && Date.now() < until;
+  function settled(profile) {
+    const selected = announced || id;
+    return !profile || (!checking() && (!selected || profile === selected));
+  }
+
+  async function wait() {
+    while (checking()) {
+      let timer;
+      try {
+        await Promise.race([reading, new Promise((resolve) => { timer = setTimeout(resolve, Math.max(0, until - Date.now())); })]);
+      } finally { clearTimeout(timer); }
+    }
+  }
+
+  return { watch, checking, settled, wait };
+}
+  /* VERA:MODULE vera/core/adult-safety.js */
+// Adult safety (P0-A): the one rule every last playback decision applies (phone Play, Play Next, player retries
+// and Quality, saved and new downloads, library files, Watch Party matching, desktop rows). Proved in
+// vera/proofs/AdultSafetySpec.lean; change the proof first.
+// Directly importable as an ES module and synced into dxbi.plugin.js via `node vera/sync-modules.mjs`.
+//
+// Interface (for every caller, including Search/Reco lanes composing with it):
+//   veraAdultOptIn()                      -> boolean: the current viewer's 18+ opt-in (false for kids, age caps,
+//                                            no viewer). Reads veraSearch.allowAdult() at call time, never a copy.
+//   veraAdultTitleClass(meta)             -> "adult" | "clean" | "unknown" ("unknown": no details loaded, a stub,
+//                                            or the lookup failed; never treated as clean).
+//   veraAdultVerdict({ allowAdult, title, marked })
+//                                         -> "allow" | "deny" | "unavailable". "deny": explicitly not for this
+//                                            viewer; "unavailable": not known yet (look the title up first).
+//                                            A "deny" for a title not looked up yet isn't final either: the marker
+//                                            may be the title's own word (AdultSafetySpec lookedUp).
+//                                            Neither plays. With 18+ off only a clean title's unmarked stream is
+//                                            "allow".
+//   veraAdultDenial(verdict)              -> { veraDenied: verdict, message } for a native caller to show, or null
+//                                            for "allow".
+//   veraAdultPass(link)                   -> kept as a link is allowed, in the same moment: for this viewer and their 18+
+//                                            setting now. veraAdultPassHolds(link): it still stands, so the link may
+//                                            start without another check (AdultSafetySpec Section 12).
+//   veraAdultStored(title, marked)        -> "adult" | "clean" | "legacy": what a new download stores (Downloads.kt
+//                                            "veraAdult"); offline with 18+ off only "clean" plays.
+//   veraAdultFound(title, marked)         -> "adult" | "clean" | null: what phone.veraSavedLink reports online as a
+//                                            download's class (AdultSafetySpec foundStored); null when the title
+//                                            isn't known, so a legacy download is never reclassified from that.
+//   VERA_ADULT_VERIFY_MESSAGE             -> the offline message for a download saved before P0 (no classification).
+//
+// Stream-level helpers live with the picker (vera/picker/normalize.js) because they read the picker's markers:
+//   veraStreamAdultMarked(st, meta, { videoId }) / veraStreamAdultVerdict(st, meta, { videoId, allowAdult })
+//                                         (videoId: the episode, whose own title may hold a marker word)
+//   veraItemAdultVerdict(item, meta, { videoId })
+//                                         -> the verdict for a listed { st, d } item now
+//   veraReadyMeta(state)                  -> a Stremio state's Ready title details, else null
+//   veraAdultTitleLookup(type, metaId)    -> async: the title's details (open page, else addons), null on failure
+//   veraPlayerLinkVerdict(link, { meta, allowAdult })
+//                                         -> async { verdict, st, meta } for a "#/player/..." link, by the viewer's
+//                                            setting as it answers. allowAdult: false checks as with 18+ off; true
+//                                            opens nothing the viewer has off (AdultSafetySpec Section 11)
+
+const VERA_ADULT_VERIFY_MESSAGE = "Connect once to verify this download";
+const VERA_ADULT_DENIED_MESSAGE = "That isn't available on this profile.";
+const VERA_ADULT_UNAVAILABLE_MESSAGE = "Couldn't check that title. Try again.";
+
+const _VERA_ADULT_GENRE_RE = /^(?:adult|hentai|porn|xxx)$/i;
+const _VERA_ADULT_CERT_RE = /^(?:xxx|rx)$/i;
+
+function veraAdultOptIn() {
+  try {
+    return typeof veraSearch !== "undefined" && !!veraSearch && typeof veraSearch.allowAdult === "function" && veraSearch.allowAdult() === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// (AdultSafetySpec Section 12) A short pass between the page resolving a link and the app asking to play it.
+const _veraAdultPasses = new Map();
+const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
+const _veraAdultScope = () => {
+  const dx = typeof window !== "undefined" ? window.__dxbi : null;
+  return [dx?.veraViewer?.(), dx?.veraResumeGeneration?.(), typeof settings !== "undefined" ? settings?.veraStreamHide || "" : ""];
+};
+
+function veraAdultPass(link, verdict = "allow") {
+  const key = _veraAdultLinkKey(link);
+  _veraAdultPasses.delete(key);
+  if (verdict !== "allow") return;
+  _veraAdultPasses.set(key, { scope: _veraAdultScope(), optIn: veraAdultOptIn(), until: Date.now() + 10000 });
+  if (_veraAdultPasses.size > 8) _veraAdultPasses.delete(_veraAdultPasses.keys().next().value);
+}
+
+function veraAdultPassHolds(link) {
+  const pass = _veraAdultPasses.get(_veraAdultLinkKey(link));
+  if (!pass || Date.now() >= pass.until || (pass.optIn && !veraAdultOptIn())) return false;
+  return _veraAdultScope().every((value, i) => value === pass.scope[i]);
+}
+
+// Whether a title's own details say it's adult: an explicit flag, an adult genre or an adult certificate.
+function veraAdultTitleMarked(meta) {
+  if (!meta || typeof meta !== "object") return false;
+  return !!(
+    meta.adult === true || meta.isAdult === true ||
+    // (an addon's own flag, as Search and Reco read it: vera/reco/host.js, vera/search/index.js)
+    (meta.behaviorHints && typeof meta.behaviorHints === "object" && meta.behaviorHints.adult === true) ||
+    // (a genre may be { id, name }, as TheTVDB and TMDB give it)
+    (Array.isArray(meta.genres) && meta.genres.some((g) => _VERA_ADULT_GENRE_RE.test(String((g && typeof g === "object" ? g.name : g) || "").trim()))) ||
+    _VERA_ADULT_CERT_RE.test(String(meta.certification || meta.rated || "").trim())
+  );
+}
+
+function veraAdultTitleClass(meta) {
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return "unknown";
+  if (veraAdultTitleMarked(meta)) return "adult";
+  // (a stub such as { id, type, name: "", genres: [] } from a lookup that found nothing says nothing about the title)
+  const named = typeof meta.name === "string" && meta.name.trim() !== "";
+  const hasGenre = Array.isArray(meta.genres) && meta.genres.some((g) => String(g || "").trim() !== "");
+  return named || hasGenre ? "clean" : "unknown";
+}
+
+function veraAdultVerdict({ allowAdult = false, title = "unknown", marked = false } = {}) {
+  const allow = allowAdult === true;
+  const m = marked === true;
+  if (title === "adult") return allow ? "allow" : "deny";
+  if (title === "clean") return m ? "deny" : "allow";
+  if (allow) return m ? "unavailable" : "allow";
+  return m ? "deny" : "unavailable";
+}
+
+// (AdultSafetySpec storedAtSave) What a download keeps about itself: "clean" only for a title known clean and a file
+// with no marker; "legacy" (nothing known) when the title couldn't be looked up, as for downloads saved before P0.
+function veraAdultStored(title, marked) {
+  if (title === "adult") return "adult";
+  if (title === "clean") return marked === true ? "adult" : "clean";
+  return "legacy";
+}
+
+// (AdultSafetySpec foundStored) The class a connected check reports for a download: veraAdultStored's, never "legacy"
+function veraAdultFound(title, marked) {
+  const s = veraAdultStored(title, marked);
+  return s === "clean" || s === "adult" ? s : null;
+}
+
+function veraAdultDenial(verdict) {
+  if (verdict === "allow") return null;
+  const v = verdict === "deny" ? "deny" : "unavailable";
+  return { veraDenied: v, message: v === "deny" ? VERA_ADULT_DENIED_MESSAGE : VERA_ADULT_UNAVAILABLE_MESSAGE };
+}
   /* VERA:MODULE vera/bridge/engine-rpc.js */
 // Deep Mobile Engine RPC Module for Android Phone and iOS native screens.
 // Owns native->JS RPC dispatch, debounced Stremio model watching, Kids/addon side channels,
@@ -828,9 +1027,11 @@ function createEngineRpc({
   coreReady: sharedCoreReady,
   setTimeout = globalThis.setTimeout,
   clearTimeout = globalThis.clearTimeout,
+  playCheckMs = 5000,
   console: log = globalThis.console,
 } = {}) {
   const core = () => window.core;
+  const markProfile = createCoreProfile({ core, onCoreEvent: window.__veraOnCoreEvent });
   const coreReady = sharedCoreReady || hub?.coreReady || new Promise((resolve) => {
     const look = () => (core() && core().getState ? resolve() : setTimeout(look, 100));
     look();
@@ -1417,7 +1618,8 @@ function createEngineRpc({
       const veraViewer = veraOwner();
       const veraMayMark = veraMarker(viewer);
       const veraOpen = Promise.resolve(core().getState("meta_details")).catch(() => null);
-      await veraMayMark();
+      await markProfile.wait();
+      veraMayMark();
       await core().dispatch({ action: "MetaDetails", args: { action: "MarkAsWatched", args: !!value } }, "meta_details");
       void Promise.race([veraOpen, new Promise((ok) => setTimeout(() => ok(null), 3000))]).then((o) => veraLogMark(value, o?.metaItem?.content?.content?.id, veraViewer));
       push("meta_details");
@@ -1434,12 +1636,14 @@ function createEngineRpc({
       let titleWatched = !!value;
       if (!video) {
         if (id !== meta.content.id) throw new Error("that isn't this title's");
-        await veraMayMark();
+        await markProfile.wait();
+        veraMayMark();
         await core().dispatch({ action: "MetaDetails", args: { action: "MarkAsWatched", args: !!value } }, "meta_details");
       } else {
         const list = upTo ? videos.filter((v) => v.season === video.season && v.episode != null && v.episode <= video.episode) : [video];
         for (const v of list) {
-          await veraMayMark();
+          await markProfile.wait();
+          veraMayMark();
           await core().dispatch({ action: "MetaDetails", args: { action: "MarkVideoAsWatched", args: [v, !!value] } }, "meta_details");
         }
         if (meta.content.type === "series" || id !== meta.content.id) {
@@ -1558,7 +1762,7 @@ function createEngineRpc({
       }
     },
     // (veraCastAuto: Vera picked the stream for the TV, so the viewer isn't asked for the subtitles either)
-    play({ link, fromStart, nextToken, target, viewer, savedReplay, veraCastAuto }) {
+    async play({ link, fromStart, nextToken, target, viewer, savedReplay, veraCastAuto, manual }) {
       if (!/^#\/player\//.test(link || "")) throw new Error("not a player link");
       if (viewer != null && viewer !== window.__dxbi?.veraViewer?.()) return false;
       if (window.__dxbiTv.playCalledOff(nextToken)) return false;
@@ -1567,7 +1771,7 @@ function createEngineRpc({
       link = window.__dxbiTv.playHash(link);
       const request = ++veraPlaybackRequest;
       const start = () => {
-        window.__dxbiTv.playRoute(link, nextToken, target, savedReplay, { fromStart: !!fromStart, resume: null, ...(target === "Cast" && veraCastAuto === true ? { veraCastAuto: true } : {}) });
+        window.__dxbiTv.playRoute(link, nextToken, target, savedReplay, { fromStart: !!fromStart, resume: null, ...(typeof manual === "boolean" ? { manual } : {}), ...(target === "Cast" && veraCastAuto === true ? { veraCastAuto: true } : {}) });
         return true;
       };
       // (AdultSafetySpec.lean, start: at once while the page's own yes to this link still holds, for this viewer and their
@@ -1575,12 +1779,21 @@ function createEngineRpc({
       const dx = window.__dxbi;
       if (typeof dx?.veraLinkVerdict !== "function" || dx.veraLinkHolds?.(asked) === true) return start();
       const who = dx.veraViewer?.();
-      return Promise.resolve().then(() => dx.veraLinkVerdict(asked)).catch(() => "unavailable").then((verdict) => {
-        if (request !== veraPlaybackRequest || who !== window.__dxbi?.veraViewer?.() || window.__dxbiTv.playCalledOff(nextToken) ||
-            (savedReplay && !window.__dxbiTv.canReplaySaved())) return false;
-        if (verdict === "allow" && dx.veraLinkHolds?.(asked) !== false) return start();
-        return { veraDenied: verdict === "deny" ? "deny" : "unavailable" };
-      });
+      const account = dx.veraResumeGeneration?.();
+      let timer;
+      let verdict;
+      try {
+        verdict = await Promise.race([
+          Promise.resolve().then(() => dx.veraLinkVerdict(asked)),
+          new Promise((resolve) => { timer = setTimeout(() => resolve("unavailable"), playCheckMs); }),
+        ]);
+      } catch (_) { verdict = "unavailable"; }
+      finally { clearTimeout(timer); }
+      if (request !== veraPlaybackRequest || who !== window.__dxbi?.veraViewer?.() ||
+          account !== window.__dxbi?.veraResumeGeneration?.() || window.__dxbiTv.playCalledOff(nextToken) ||
+          (savedReplay && !window.__dxbiTv.canReplaySaved())) return false;
+      if (verdict === "allow" && dx.veraLinkHolds?.(asked) !== false) return start();
+      return veraAdultDenial(verdict === "deny" ? "deny" : "unavailable");
     },
     async veraResume({ link, type, id, nextToken, viewer = window.__dxbi?.veraViewer?.(), videoId }) {
       const superseded = { ok: false, routeBad: false, superseded: true };
@@ -1688,8 +1901,9 @@ function createEngineRpc({
     const account = () => window.__dxbi?.veraResumeGeneration?.();
     const who = viewer ?? now(), whose = account();
     const same = () => now() === who && account() === whose;
-    return async () => {
-      if (!same() || !(await veraProfileSettled()) || !same()) throw new Error("Profile changed");
+    if (same() && window.__dxbi?.veraViewerProfile?.()) markProfile.watch();
+    return () => {
+      if (!same() || !markProfile.settled(window.__dxbi?.veraViewerProfile?.())) throw new Error("Profile changed");
     };
   }
   function veraLogMark(value, id, owner) {

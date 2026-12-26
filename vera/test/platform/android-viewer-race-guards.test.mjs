@@ -139,7 +139,7 @@ test("automatic playback retry skips rejected links and same-quality redirects t
 });
 
 test("late Continue Watching validation leaves a newer playback request alone", { skip: !root }, async () => {
-    const code = block(engine(), "    play({ link, fromStart, nextToken, target, viewer, savedReplay, veraCastAuto })", "\n    // dx.bi's own features");
+    const code = block(engine(), "    async play({ link, fromStart, nextToken,", "\n    // dx.bi's own features");
     let finish;
     const errors = [];
     const window = { __dxbi: { veraViewer: () => "A", phone: {
@@ -149,12 +149,12 @@ test("late Continue Watching validation leaves a newer playback request alone", 
     window.__dxbiTv = { playHash: (link) => link, playCalledOff: () => false, playRoute: (link) => { location.hash = link; } };
     const api = vm.runInNewContext("let veraPlaybackRequest = 0; ({" + code + "})", { location, window });
     const old = { link: "#/player/old", type: "series", id: "old" };
-    assert.equal(api.play({ link: old.link, viewer: "B", target: "Cast" }), false);
+    assert.equal(await api.play({ link: old.link, viewer: "B", target: "Cast" }), false);
     assert.deepEqual(JSON.parse(JSON.stringify(await api.veraResume({ ...old, viewer: "B" }))), { ok: false, routeBad: false, superseded: true });
     assert.equal(location.hash, "#/board");
     for (const hidden of [false, true]) {
         const waiting = api.veraResume(old);
-        api.play({ link: "#/player/new" });
+        await api.play({ link: "#/player/new" });
         finish(hidden);
         // (a newer play took over: superseded, never the route's fault)
         assert.deepEqual(JSON.parse(JSON.stringify(await waiting)), { ok: false, routeBad: false, superseded: true });

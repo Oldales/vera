@@ -226,7 +226,7 @@ describe("REV 67: the phone's problem log and Continue Watching", { skip: !root 
       dispatch: async (a) => { state.sent.push(a.args.action); state.after?.(); },
     });
     const ctx = { window: { __dxbi: { veraViewer: () => state.viewer }, veraLog: { add: (...a) => state.logs.push(a), account: () => state.account } },
-      core, push: () => {}, veraProfileSettled: async () => true, Promise, setTimeout: (f, ms) => { state.timers.push({ f, ms }); return 1; } };
+      core, push: () => {}, markProfile: { wait: async () => {}, settled: () => true }, Promise, setTimeout: (f, ms) => { state.timers.push({ f, ms }); return 1; } };
     runInNewContext(helpers + "\nthis.ops = {\n" + methods + "\n};", ctx);
     return { ops: ctx.ops, state, flush: () => new Promise(r => setImmediate(r)) };
   }
@@ -273,7 +273,7 @@ describe("REV 67: the phone's problem log and Continue Watching", { skip: !root 
       });
       const ctx = {
         window: { __dxbi: { veraViewer: () => "v1" }, veraLog: { add: () => {}, account: () => "a1" } },
-        core, push: () => {}, veraProfileSettled: async () => true, Promise, setTimeout: () => 1,
+        core, push: () => {}, markProfile: { wait: async () => {}, settled: () => true }, Promise, setTimeout: () => 1,
       };
       runInNewContext(helpers + "\nthis.ops = {\n" + methods + "\n};", ctx);
       return ctx.ops;

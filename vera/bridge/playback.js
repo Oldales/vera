@@ -113,11 +113,12 @@ export function createPlaybackHandoff({
     leaving = { from: location.hash, until: Date.now() + 2000 };
     history?.back();
   }
+  tv.goBack = goBack;
   function passOldPlayer(event) {
     if (!leaving) return false;
     const hash = location.hash;
     if (Date.now() > leaving.until || !/^#\/player\//.test(hash) || session.peekLaunch()?.hash === hash ||
-        session.getActive()) {
+        session.getActive()?.hash === hash) {
       leaving = null;
       return false;
     }
@@ -131,34 +132,48 @@ export function createPlaybackHandoff({
   // What a play that came to nothing was asked over, while it may still be playing (gone once the next one shows)
   const behind = new WeakMap();
 
+  function nativePlaybackId() {
+    try { return JSON.parse(native.activePlayback?.() || "null")?.playbackId; }
+    catch (_) { return undefined; }
+  }
+
+  function nativePredecessor(previous, playbackId = nativePlaybackId()) {
+    for (let candidate = previous; playbackId && candidate; candidate = behind.get(candidate)) {
+      if (candidate.playbackId === playbackId) return candidate;
+    }
+    return null;
+  }
+
   // A play came to nothing (turned down by the app, called off, or its stream didn't load) and [playing] still plays
   // natively, for the viewer who is here: the page is its again, or its place and how it ends would be lost
-  // (PlaybackProgressSpec.lean, afterB). False: there's nothing to go back to.
-  function takeUpAgain(playing) {
-    if (!playing?.playbackId || playing.pending || playing.veraClosed || playing.partyRoute || !mayWrite(playing)) return false;
-    try {
-      if (JSON.parse(native.activePlayback?.() || "null")?.playbackId !== playing.playbackId) return false;
-    } catch (_) { return false; }
+  // (PlaybackProgressSpec.lean, afterB). More than one unconfirmed hand-off can sit in front of it.
+  function takeUpAgain(previous) {
+    const playing = nativePredecessor(previous);
+    if (!playing || playing.pending || playing.veraClosed || playing.partyRoute || playing.viewer !== veraViewerAt()) return null;
+    if (!coreProfile.checking() && !mayWrite(playing)) return null;
+    behind.delete(playing);
     session.beginRestoring(playing);
     playing.veraLastTick = null;
     playing.playingSince = 0;
     pageBackTo(playing).catch((err) => console.warn("[Vera] couldn't go back to what still plays", err));
-    return true;
+    return playing;
   }
 
   // (its place is told again once Stremio's core has its video: until then it would land on the other title)
   async function pageBackTo(playing) {
+    const deadline = Date.now() + 15000;
     let there = false;
-    for (let i = 0; i < 60 && session.isActive(playing); i++) {
+    while (Date.now() < deadline && session.isActive(playing)) {
       if (location.hash === playing.hash) {
-        const selected = (await playerState())?.selected;
+        const selected = (await playerState(deadline))?.selected;
         there = !playing.videoId || selected?.streamRequest?.path?.id === playing.videoId;
         if (there) break;
       }
       await new Promise((r) => setTimeout(r, 250));
     }
+    if (there) await coreProfile.wait();
     if (!session.isActive(playing)) return;
-    if (!there) {
+    if (!there || !mayWrite(playing)) {
       session.clearActive();
       closeRoutePlayback(playing);
       if (location.hash === playing.hash) goBack();
@@ -175,9 +190,10 @@ export function createPlaybackHandoff({
 
   // The app turned [refused] down after the page had handed it over
   function handOverRefused(refused) {
-    const playing = behind.get(refused);
+    const previous = behind.get(refused);
     behind.delete(refused);
-    if (!takeUpAgain(playing) || location.hash === playing.hash) return;
+    const playing = takeUpAgain(previous);
+    if (!playing || location.hash === playing.hash) return;
     if (location.hash === refused.hash) goBack();
     else location.hash = playing.hash;
   }
@@ -316,6 +332,7 @@ export function createPlaybackHandoff({
       viewer,
       fromStart: !!(opts && opts.fromStart),
       resume: (opts && opts.resume) || null,
+      manual: opts?.manual,
       adultOn: api.viewer.adultOn(),
     });
     if (!armed.armed) return;
@@ -355,6 +372,7 @@ export function createPlaybackHandoff({
       ...(launch.savedReplay !== undefined ? { savedReplay: launch.savedReplay } : {}),
       ...(launch.resume ? { resume: launch.resume } : {}),
       startZero: launch.startZero,
+      manual: launch.manual,
       adultOn: launch.adultOn ?? api.viewer.adultOn(),
     };
     if (pending.resume) {
@@ -367,7 +385,7 @@ export function createPlaybackHandoff({
     prev?.stopSubs?.();
     pending.previousPlayback = prev?.pending ? prev.previousPlayback
       : prev?.findingNext || prev?.veraClosed ? null : prev;
-    pending.previousPlaybackId = pending.previousPlayback?.playbackId || "";
+    pending.previousPlaybackId = (nativePredecessor(pending.previousPlayback) || pending.previousPlayback)?.playbackId || "";
     pending.endCover = () => {
       const token = pending.nextToken;
       pending.nextToken = 0;
@@ -550,7 +568,7 @@ export function createPlaybackHandoff({
     session.promotePlaying(nextHandoff);
     pending.prepared = nextHandoff;
     if (pending.previousPlayback) {
-      behind.delete(pending.previousPlayback);
+      if (pending.previousPlayback.playbackId === nativePlaybackId()) behind.delete(pending.previousPlayback);
       behind.set(nextHandoff, pending.previousPlayback);
     }
     tv.partyVideo = new NativeVideo(playback.playbackId, hash, videoId);
@@ -618,12 +636,14 @@ export function createPlaybackHandoff({
     }
   };
 
-  tv.playerClosed = () => {
+  tv.playerClosed = async () => {
     if (session.isRestoring()) return;
     const raw = native.takePendingClose();
     if (!raw) return;
     try {
       const c = JSON.parse(raw);
+      // Keep the final position while a ctx change is being read, then check ownership again in closeHandoff.
+      if (api.viewer.profile() && coreProfile.checking()) await coreProfile.wait();
       const active = session.getActive();
       if (!PHONE && active && active.playbackId === c.playbackId) active.veraNativePlayedMs = c.veraNativePlayedMs;
       if (c.creditsAt > 0 && active && active.playbackId === c.playbackId) active.veraPlayerCreditsAt = c.creditsAt;

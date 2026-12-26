@@ -59,7 +59,7 @@ describe("Restart's spare stream", () => {
   });
 
   it("a play the app asks for says for itself through playRoute options (no window globals)", () => {
-    const play = slice(engineJs, "play({ link, fromStart, nextToken, target, viewer, savedReplay, veraCastAuto }) {", "    async veraResume(");
+    const play = slice(engineJs, "async play({ link, fromStart, nextToken,", "    async veraResume(");
     assert.match(play, /window\.__dxbiTv\.playRoute\(link, nextToken, target, savedReplay, \{ fromStart: !!fromStart, resume: null, /);
     assert.doesNotMatch(engineJs, /__veraStartZero|__veraResume\b/);
   });

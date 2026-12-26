@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 
 import { spareStart } from "../../bridge/playback-session.js";
+import { createTvShell } from "../../bridge/tv-shell.js";
 import { endPlaybacks, pagePlayback, wait } from "../page-playback.mjs";
 
 const HOUR = 3600000;
@@ -80,6 +81,43 @@ describe("the place and \"watched\" stay with the viewer who was watching", () =
     assert.deepEqual(h.core.writes.filter((w) => w.profile === "p2"), []);
   });
 
+  test("a context notification holds progress until the selected profile is read", async () => {
+    const h = pagePlayback();
+    const a = await h.play("#/player/a");
+    h.switchCore("p2", { say: false });
+    h.tell({ name: "NewState", args: ["ctx"] });
+    h.tv.onProgress(123000, HOUR, false, a.playbackId);
+    assert.deepEqual(h.times("p2"), []);
+  });
+
+  test("an unanswered context read holds a close briefly and still saves the last known viewer's place", async () => {
+    const h = pagePlayback();
+    const a = await h.play("#/player/a");
+    h.core.hold = (model) => model === "ctx" ? new Promise(() => {}) : null;
+    h.tell({ name: "NewState", args: ["ctx"] });
+    await h.close(a, { timeMs: 550000 });
+    assert.deepEqual(h.times("p1"), []);
+    await h.settle(800);
+    assert.deepEqual(h.times("p1"), [550000]);
+    assert.equal(h.location.hash, "#/dxbi");
+  });
+
+  test("a stale snapshot cannot replace a switch event, even when confirmation never arrives", async () => {
+    const h = pagePlayback();
+    const a = await h.play("#/player/a");
+    const read = h.win.core.getState;
+    const stale = await read("ctx");
+    h.win.core.getState = (model) => model === "ctx" ? stale : read(model);
+    h.switchCore("p2");
+    await h.settle();
+    h.tv.onProgress(234000, HOUR, false, a.playbackId);
+    assert.deepEqual(h.times("p2"), []);
+    h.page.viewer = "v2";
+    const b = await h.play("#/player/b");
+    h.tv.onProgress(345000, HOUR, false, b.playbackId);
+    assert.deepEqual(h.times("p2"), [345000]);
+  });
+
   test("the same viewer all along: written and marked as before", async () => {
     const h = pagePlayback();
     const a = await h.play("#/player/a");
@@ -129,6 +167,21 @@ describe("a hand-over that's turned down leaves the page with what still plays",
     assert.ok(h.times("p1").includes(700000));
     assert.equal(h.location.hash, "#/dxbi");
     assert.equal(h.native.played.length, 2, "closing it doesn't start it again either");
+  });
+
+  test("two refused handoffs keep the earlier video that still plays natively", async () => {
+    const h = pagePlayback();
+    const a = await h.play("#/player/a", 1);
+    h.native.accept = false;
+    await h.play("#/player/b", 2);
+    const c = await h.play("#/player/c", 3);
+    // Swift's rejection of B sees C owns the page. Only C's cleanup reaches playerClosed.
+    turnDown(h, c);
+    await h.settle(400);
+    assert.equal(h.location.hash, a.hash);
+    assert.equal(h.native.played.length, 3);
+    h.tv.onProgress(400000, HOUR, false, a.playbackId);
+    assert.deepEqual(h.times("p1"), [400000]);
   });
 
   test("turned down because someone else is watching now: the page stays off the player", async () => {
@@ -216,6 +269,21 @@ describe("a hand-over that's turned down leaves the page with what still plays",
     assert.equal(h.native.played.length, 2, "the first one isn't started again");
   });
 
+  test("the web TV remote skips an old player entry after a party look-up", async () => {
+    const h = pagePlayback({ phone: false });
+    const a = await h.play("#/player/a");
+    h.tv.holdPartyRoute({ type: "series", metaId: "tt99999902", videoId: "tt99999902:1:2" });
+    h.location.hash = "#/detail/series/tt99999902/tt99999902%3A1%3A2";
+    await h.settle();
+    await h.close(a);
+    const doc = { querySelector: () => null, querySelectorAll: () => [] };
+    const shell = createTvShell({ tv: h.tv, win: h.win, doc });
+    assert.equal(shell.back(), true);
+    await h.settle(300);
+    assert.equal(h.location.hash, "#/dxbi");
+    assert.equal(h.native.played.length, 1);
+  });
+
   test("nothing else plays: the page stays where the app put it", async () => {
     const h = pagePlayback();
     h.native.accept = false;
@@ -258,6 +326,21 @@ describe("a stream that fails", () => {
       assert.equal(asked.length, 0);
       assert.equal(h.native.played.length, 1);
       assert.match(h.toasts.at(-1), /couldn't play: no connection/);
+    }
+  });
+
+  test("offline, neither the covered spare nor ranked retry probes or launches", async () => {
+    for (const ranked of [false, true]) {
+      const checks = [];
+      const h = pagePlayback({ onLine: false, dx: {
+        veraQuickPlayNext: (_, __, opts) => { checks.push("covered"); return opts.replaceWith("#/player/a2") ? "1080p" : ""; },
+        veraStreamOrder: () => ranked ? ["#/player/a", "#/player/a2"] : [],
+        veraLinkVerdict: async () => { checks.push("ranked"); return "allow"; },
+      } });
+      const a = await h.play("#/player/a");
+      await h.close(a, { error: "no connection", nextToken: 5, ...(ranked ? { veraFailed: "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED" } : {}) });
+      assert.deepEqual(checks, []);
+      assert.equal(h.native.played.length, 1);
     }
   });
 
@@ -331,6 +414,19 @@ describe("a stream that fails", () => {
     assert.equal(order.native.played[1].startMs, 300000);
   });
 
+  test("a covered spare and its ranked retry both keep Restart at zero", async () => {
+    const h = pagePlayback({ libraryMs: 300000, dx: {
+      veraQuickPlayNext: (_, __, opts) => opts.replaceWith("#/player/a2") ? "1080p" : "",
+      veraStreamOrder: () => ["#/player/a2", "#/player/a3"],
+      veraLinkVerdict: async () => "allow",
+    } });
+    h.tv.playRoute("#/player/a", 0, undefined, undefined, { fromStart: true });
+    await h.settle();
+    await h.close(h.native.played[0], { error: "network", nextToken: 5 });
+    await h.close(h.native.played[1], { error: "its format", veraFailed: FORMAT, nextToken: 6 });
+    assert.deepEqual(h.native.played.map((p) => p.startMs), [0, 0, 0]);
+  });
+
   test("where a spare starts (PlaybackProgressSpec spareStart)", () => {
     assert.equal(spareStart({ startMs: 5000 }, 9000), 9000);
     assert.equal(spareStart({ veraFromZero: true, startMs: 0 }, 9000), 9000);
@@ -364,6 +460,22 @@ describe("a stream that fails", () => {
     assert.match(h.toasts.at(-1), /Pick another one/);
     assert.equal(h.native.offered.length, 1, "another app may play it");
     assert.equal(h.location.hash, "#/dxbi");
+  });
+
+  test("a tapped stream is still manual after Android restores its page", async () => {
+    const order = () => ["#/player/a", "#/player/a2"];
+    const first = pagePlayback({ dx: { veraStreamOrder: order } });
+    first.tv.playRoute("#/player/a", 1, undefined, undefined, { manual: true });
+    await first.settle();
+    const a = first.native.played[0];
+    const reopened = [];
+    const h = pagePlayback({ dx: { veraStreamOrder: order, veraLinkVerdict: async () => "allow", veraPlayed: () => null },
+      engine: { veraPickFailed: (id) => reopened.push(id) } });
+    h.native.active = JSON.stringify(a);
+    await h.ctrl.resumePlayback();
+    await h.close(a, { error: "its format", veraFailed: FORMAT });
+    assert.deepEqual(h.native.played, []);
+    assert.deepEqual(reopened, [a.videoId]);
   });
 
   test("Vera's own pick goes on to the next stream, as before", async () => {

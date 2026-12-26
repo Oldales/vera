@@ -811,6 +811,20 @@ theorem pass_is_a_fresh_check (p : Pass) (link viewer : Nat) (now : Bool) (t : T
 theorem switched_off_ends_the_pass (link viewer : Nat) :
     passHolds (some ⟨link, viewer, true⟩) link viewer false = false := by simp [passHolds]
 
+/-- Each observation supersedes the previous pass. Account and stream rules are part of its scope. -/
+def observePass (p : Pass) (answer : Verdict) : Option Pass :=
+  if answer == .allow then some p else none
+
+def scopedPassHolds (p : Option Pass) (link viewer : Nat) (now sameAccount sameRules : Bool) : Bool :=
+  sameAccount && sameRules && passHolds p link viewer now
+
+theorem denial_revokes_pass (p : Pass) (now account rules : Bool) :
+    scopedPassHolds (observePass p .deny) p.link p.viewer now account rules = false := by
+  simp [scopedPassHolds, observePass, passHolds]
+
+theorem changed_rules_revoke_pass (p : Option Pass) (link viewer : Nat) (now account : Bool) :
+    scopedPassHolds p link viewer now account false = false := by simp [scopedPassHolds]
+
 inductive Start where
   | started
   | refused (v : Verdict)
@@ -831,5 +845,8 @@ theorem started_needs_a_pass (held after : Bool) (c : Verdict) (h : start held c
 /-- A denial and a check that failed stay two answers. -/
 theorem refusals_stay_apart (after : Bool) :
     start false .deny after = .refused .deny ∧ start false .unavailable after = .refused .unavailable := ⟨rfl, rfl⟩
+
+/-- No answer within the page's deadline has the same result as an unavailable check. -/
+theorem deadline_refuses_unchecked (after : Bool) : start false (.unavailable) after = .refused .unavailable := rfl
 
 end AdultSafety

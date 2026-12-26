@@ -784,6 +784,20 @@ theorem unknown_profile_as_before (owner page other : Option String) :
   · simp [mayWrite, settled, hn]
   · cases h : normId other <;> simp [mayWrite, settled, hn, h]
 
+/-- A context notification is unresolved while its read is pending. A switch event names the new selection: a
+    contradictory read cannot replace it while the selection is being confirmed. After the wait the event is still
+    authoritative, even when Core never confirms it. -/
+def profileAtWrite (cached announced : Option String) (reading : Bool) : Option (Option String) :=
+  if reading then none else some (announced.or cached)
+
+theorem pending_profile_holds_writes (cached announced : Option String) :
+    profileAtWrite cached announced true = none := by simp [profileAtWrite]
+
+theorem stale_read_cannot_overrule_switch (cached : Option String) (announced : String) :
+    profileAtWrite cached (some announced) false = some (some announced) := by simp [profileAtWrite, Option.or]
+
+theorem missing_profile_events_allow_progress : profileAtWrite none none false = some none := rfl
+
 /-- `videoWatched` for several episodes: each write is asked for on its own, and the first refusal ends it. The flag is
     `mayWrite` at that write. -/
 def markEach : List (String × Bool) → List String
@@ -830,6 +844,17 @@ theorem never_unbacked (a : String) (native : Option String) (own : Bool) :
 theorem other_viewers_video_not_taken_up (previous native : Option String) :
     (afterB previous native false).session = none := by simp [afterB]
 
+/-- Only the predecessor still reported by the native player is a candidate for restoration. Several unconfirmed
+    handoffs can intervene before that predecessor; a refused handoff doesn't become a native confirmation. -/
+def predecessor (native : String) (earlier : List String) : Option String :=
+  earlier.find? (· == native)
+
+theorem refused_handoffs_keep_native_predecessor (native other : String) (h : other ≠ native) (earlier : List String) :
+    predecessor native (other :: earlier) = predecessor native earlier := by
+  simp [predecessor, h]
+
+example : predecessor "A" ["C", "B", "A"] = some "A" := by decide
+
 /-- The page is back at A's address before Stremio's core has A's video again: until it has, no place is written, or A's
     would land on B's title. -/
 def writesPlace (restoring own : Bool) : Bool := own && !restoring
@@ -853,25 +878,25 @@ theorem back_never_starts_an_old_video (isPlayer playsHere : Bool) : landing isP
 
 /-- Where a stream that takes another's place starts (`spareStart`): where that one got to; it never got going: at 0:00
     after a Restart, else where it was to start. `none`: nothing to go by, Stremio's saved place. -/
-def spareStart (timeMs startMs : Nat) (fromZero : Bool) : Option Nat :=
-  if timeMs > 0 then some timeMs else if fromZero then some 0 else if startMs > 0 then some startMs else none
+def spareStart (timeMs : Nat) (startMs : Option Nat) (fromZero : Bool) : Option Nat :=
+  if timeMs > 0 then some timeMs else if fromZero then some 0 else startMs
 
-theorem spare_goes_on_where_it_stopped (t s : Nat) (z : Bool) (h : t > 0) : spareStart t s z = some t := by
+theorem spare_goes_on_where_it_stopped (t : Nat) (s : Option Nat) (z : Bool) (h : t > 0) : spareStart t s z = some t := by
   simp [spareStart, h]
 
 /-- A Restart that got to ten minutes isn't started over by the next stream. -/
-example : spareStart 600000 0 true = some 600000 := by decide
+example : spareStart 600000 (some 0) true = some 600000 := by decide
 
-theorem restart_that_never_played_starts_at_zero (s : Nat) : spareStart 0 s true = some 0 := by simp [spareStart]
+theorem restart_that_never_played_starts_at_zero (s : Option Nat) : spareStart 0 s true = some 0 := by simp [spareStart]
 
-theorem spare_keeps_the_start (s : Nat) (h : s > 0) : spareStart 0 s false = some s := by simp [spareStart, h]
+theorem spare_keeps_the_start (s : Option Nat) : spareStart 0 s false = s := by simp [spareStart]
 
-/-- The fallback after an error with no cover up (`handlePostCloseError`): Vera's one kept spare. Offline every stream
-    fails the same way, and the spare would be used up for nothing. -/
-def maySpare (online own hasCover retrying : Bool) : Bool := online && own && !hasCover && !retrying
+/-- Ranked retries and both kept-spare paths require the same ownership and connectivity, when probing and again
+    before launch. The transition cover affects presentation, not eligibility. -/
+def maySpare (online own : Bool) : Bool := online && own
 
-theorem no_spare_offline (own cover r : Bool) : maySpare false own cover r = false := by simp [maySpare]
-theorem no_spare_for_another_viewer (online cover r : Bool) : maySpare online false cover r = false := by simp [maySpare]
+theorem no_spare_offline (own : Bool) : maySpare false own = false := by simp [maySpare]
+theorem no_spare_for_another_viewer (online : Bool) : maySpare online false = false := by simp [maySpare]
 
 /-- What follows a stream this device can't play. -/
 inductive AfterFailure where

@@ -22,6 +22,13 @@ sealed interface VeraPlayAnswer {
     /** No answer (the page wasn't up, timed out, or gave nothing to play) */
     data object Missing : VeraPlayAnswer
 
+    /** What the page answered to the separate request to start a player link. */
+    sealed interface Launch {
+        data object Started : Launch
+        data object NotStarted : Launch
+        data class Refused(val message: String) : Launch
+    }
+
     /** How a saved download was stored (phone.download's veraAdult); "legacy" when it was saved before P0-A */
     enum class Stored { ADULT, CLEAN, LEGACY }
 
@@ -51,6 +58,12 @@ sealed interface VeraPlayAnswer {
                 else -> (res.opt("link") as? String)?.let { read(it, playerLinksOnly) } ?: Missing
             }
             else -> Missing
+        }
+
+        fun launch(res: Any?): Launch {
+            if (res == true) return Launch.Started
+            val refusal = read(res) as? Denied ?: return Launch.NotStarted
+            return Launch.Refused(refusal.message)
         }
 
         /**

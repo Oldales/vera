@@ -2,6 +2,7 @@
 // (PlaybackProgressSpec.lean markEach, AdultSafetySpec.lean Section 12; vera/bridge/engine-rpc.js).
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { deflateSync } from "node:zlib";
 import { createEngineRpc } from "../../bridge/engine-rpc.js";
 import { adultGlobals } from "../adult-globals.mjs";
 
@@ -9,7 +10,7 @@ const { veraAdultPass, veraAdultPassHolds } = adultGlobals;
 const plain = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 const LINK = "#/player/made-up/a/b/movie/tt99999901/tt99999901";
 
-function engine({ dx = {}, events = true } = {}) {
+function engine({ dx = {}, events = true, playCheckMs } = {}) {
   const page = { viewer: "v1", generation: 1, profile: "p1" };
   const listeners = new Set();
   const writes = [];
@@ -24,7 +25,8 @@ function engine({ dx = {}, events = true } = {}) {
     ...(events ? { __veraOnCoreEvent: (fn) => { listeners.add(fn); return () => listeners.delete(fn); } } : {}),
     core: {
       async getState(model) {
-        await world.onRead?.(model);
+        const override = await world.onRead?.(model);
+        if (override) return override;
         return model === "ctx"
           ? { profile: { settings: {}, addons: [] }, userProfiles: ["p1", "p2"].map((id) => ({ _id: id, selected: id === page.profile })) }
           : meta;
@@ -51,7 +53,7 @@ function engine({ dx = {}, events = true } = {}) {
   };
   globalThis.window = window;
   const sent = [];
-  createEngineRpc({ win: window, send: (m) => sent.push(m), coreReady: Promise.resolve(), console: { warn() {}, log() {} } });
+  createEngineRpc({ win: window, send: (m) => sent.push(m), coreReady: Promise.resolve(), playCheckMs, console: { warn() {}, log() {} } });
   let id = 0;
   world.ask = async (op, args) => {
     const mine = ++id;
@@ -121,6 +123,24 @@ describe("marked as watched by the viewer who asked", () => {
     assert.equal(w.writes.length, 1);
   });
 
+  test("an in-flight context snapshot cannot authorize a watched write after a switch", async () => {
+    const w = engine();
+    let began, release;
+    const reading = new Promise((r) => { began = r; });
+    w.onRead = (model) => {
+      if (model !== "ctx") return;
+      w.onRead = null;
+      began();
+      return new Promise((r) => { release = r; });
+    };
+    const request = w.ask("watched", { value: true, viewer: "v1" });
+    await reading;
+    w.switchCore("p2");
+    release({ userProfiles: [{ _id: "p1", selected: true }] });
+    assert.equal((await request).ok, false);
+    assert.deepEqual(w.writes, []);
+  });
+
   test("the same viewer all along, an app that names none, or no Stremio profiles: marked as before", async () => {
     for (const [dx, viewerSent] of [[{}, { viewer: "v1" }], [{}, {}], [{ veraViewerProfile: () => "" }, {}], [{ veraViewerProfile: undefined }, {}]]) {
       const w = engine({ dx });
@@ -157,6 +177,54 @@ describe("a play starts only while its 18+ check still holds", () => {
   };
   const play = (w, extra = {}) => w.ask("play", { link: LINK, viewer: "v1", nextToken: 7, ...extra });
 
+  test("a fresh denial revokes a previously allowed link", async (t) => {
+    const id = "tt99999901";
+    const stream = encodeURIComponent(deflateSync(JSON.stringify({ url: "https://files.test/video.mkv" })).toString("base64"));
+    const link = `#/player/${stream}/a/b/movie/${id}/${id}`;
+    const { w } = player(t, { on: false, answer: "deny" });
+    const clean = { id, type: "movie", name: "Quiet Harbour" };
+    const check = (meta) => adultGlobals.veraPlayerLinkVerdict(link, { meta });
+    assert.equal((await check(clean)).verdict, "allow");
+    assert.equal((await check({ ...clean, genres: ["Adult"] })).verdict, "deny");
+    assert.equal((await play(w, { link })).data.veraDenied, "deny");
+    assert.deepEqual(w.routes, []);
+  });
+
+  test("an unanswered link check returns a typed message before the native deadline and cannot start late", async () => {
+    let finish;
+    const late = new Promise((r) => { finish = r; });
+    const w = engine({ playCheckMs: 20, dx: { veraLinkVerdict: () => late, veraLinkHolds: () => false } });
+    let timer;
+    try {
+      const reply = await Promise.race([play(w), new Promise((r) => { timer = setTimeout(() => r(null), 300); })]);
+      assert.deepEqual(reply?.data, { veraDenied: "unavailable", message: "Couldn't check that title. Try again." });
+    } finally {
+      clearTimeout(timer);
+      finish("allow");
+    }
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(w.routes, []);
+  });
+
+  test("Wrong video and an account change invalidate a held pass", async (t) => {
+    const before = globalThis.settings;
+    globalThis.settings = {};
+    t.after(() => { globalThis.settings = before; });
+    const id = "tt99999901";
+    const filename = "Quiet.Harbour.1080p.mkv";
+    const stream = encodeURIComponent(deflateSync(JSON.stringify({ url: "https://files.test/video.mkv", behaviorHints: { filename } })).toString("base64"));
+    const link = `#/player/${stream}/a/b/movie/${id}/${id}`;
+    const meta = { id, type: "movie", name: "Quiet Harbour" };
+    const { w } = player(t, { on: false });
+    assert.equal((await adultGlobals.veraPlayerLinkVerdict(link, { meta })).verdict, "allow");
+    w.page.generation++;
+    assert.equal(veraAdultPassHolds(link), false);
+    veraAdultPass(link);
+    globalThis.settings.veraStreamHide = `file=${filename}`;
+    assert.equal(veraAdultPassHolds(link), false);
+    assert.equal((await adultGlobals.veraPlayerLinkVerdict(link, { meta })).verdict, "deny");
+  });
+
   test("a link the page just allowed starts at once", async (t) => {
     const { w, checks } = player(t);
     veraAdultPass(LINK.slice(1));
@@ -169,17 +237,17 @@ describe("a play starts only while its 18+ check still holds", () => {
     const { w, setting, checks } = player(t, { answer: (on) => (on ? "allow" : "deny") });
     veraAdultPass(LINK);
     setting.on = false;
-    assert.deepEqual((await play(w)).data, { veraDenied: "deny" });
+    assert.deepEqual((await play(w)).data, { veraDenied: "deny", message: "That isn't available on this profile." });
     assert.deepEqual(w.routes, []);
     assert.equal(checks.length, 1);
   });
 
   test("a link nobody checked is checked: a check that failed never plays, and isn't a refusal", async (t) => {
     const { w } = player(t, { on: false, answer: "unavailable" });
-    assert.deepEqual((await play(w, { link: LINK + "?unchecked" })).data, { veraDenied: "unavailable" });
+    assert.deepEqual((await play(w, { link: LINK + "?unchecked" })).data, { veraDenied: "unavailable", message: "Couldn't check that title. Try again." });
     assert.deepEqual(w.routes, []);
     const broken = player(t, { on: false, during: () => { throw new Error("no answer"); } });
-    assert.deepEqual((await play(broken.w, { link: LINK + "?broken" })).data, { veraDenied: "unavailable" });
+    assert.deepEqual((await play(broken.w, { link: LINK + "?broken" })).data, { veraDenied: "unavailable", message: "Couldn't check that title. Try again." });
     const clean = player(t, { on: false });
     assert.equal((await play(clean.w, { link: LINK + "?clean" })).data, true);
     assert.equal(clean.w.routes.length, 1);

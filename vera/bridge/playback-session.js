@@ -207,7 +207,7 @@ export function parseDetailRoute(hash) {
 export function spareStart(closing, timeMs = 0) {
   if (timeMs > 0) return timeMs;
   if (closing?.veraFromZero) return 0;
-  return closing?.startMs > 0 ? closing.startMs : -1;
+  return Number.isFinite(closing?.startMs) && closing.startMs >= 0 ? closing.startMs : -1;
 }
 
 export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs = VERA_SPARE_START_ZERO_TTL_MS } = {}) {
@@ -261,6 +261,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
     viewer,
     fromStart = false,
     resume = null,
+    manual,
     switched,
     activeHandoff,
     adultOn = false,
@@ -288,6 +289,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
       viewer,
       fromStart: !cleanResume && !!fromStart,
       resume: cleanResume,
+      ...(typeof manual === "boolean" ? { manual } : {}),
       adultOn,
     };
     if (switched !== undefined) switchedAt = switched;
@@ -316,6 +318,7 @@ export function createPlaybackSession({ now = () => Date.now(), spareZeroTtlMs =
         viewer,
         resume,
         startZero,
+        ...(typeof launch.manual === "boolean" ? { manual: launch.manual } : {}),
         adultOn: launch.adultOn,
       };
     }
