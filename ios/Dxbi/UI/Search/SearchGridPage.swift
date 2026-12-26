@@ -98,6 +98,7 @@ struct SearchGridPage: View {
 // MARK: - The name
 
 private struct SearchGridHead: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var model: SearchGridModel
     /** There are other lists to pick from */
     var canPick: Bool
@@ -110,26 +111,37 @@ private struct SearchGridHead: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: VeraSpace.xs) {
-            Button {
-                VeraHaptics.tick()
-                onPick()
-            } label: {
-                name
+        let place: String? = model.state?.leaveTo
+        // (large text: the way back stands under the name, which needs the whole line)
+        let under: Bool = textSize.isAccessibilitySize
+        return VStack(alignment: .leading, spacing: VeraSpace.xs) {
+            HStack(spacing: VeraSpace.sm) {
+                nameButton
+                Spacer(minLength: 0)
+                if let place, !under { leave(place).fixedSize() }
             }
-            .buttonStyle(VeraPressStyle(scale: 0.98))
-            .disabled(!canPick)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityHint(canPick ? "Shows the other lists" : "")
             if !model.line.isEmpty {
                 Text(model.line).veraFont(.small).foregroundStyle(Dx.secondary)
             }
-            if let place = model.state?.leaveTo { leave(place) }
+            if let place, under { leave(place) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, VeraSpace.gutter)
         .padding(.top, VeraSpace.xs)
+    }
+
+    private var nameButton: some View {
+        Button {
+            VeraHaptics.tick()
+            onPick()
+        } label: {
+            name
+        }
+        .buttonStyle(VeraPressStyle(scale: 0.98))
+        .disabled(!canPick)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityHint(canPick ? "Shows the other lists" : "")
     }
 
     private var name: some View {
