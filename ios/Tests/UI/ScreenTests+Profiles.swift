@@ -34,19 +34,32 @@ extension ScreenTests {
         shot("home-another-viewer")
     }
 
-    /** Kids profile hides Settings, Addons, Downloads, Sign out and Support Vera */
+    /** Kids profile hides Downloads, Sign out and Support Vera, and gates Settings & Addons behind the Parental PIN */
     func testProfileKids() throws {
         for size in sizes {
-            try open("kids", text: size)
+            try open("kids-pin", text: size)
             waitFor("Continue Watching")
             tab("Profile")
             waitFor("Robin")
             waitFor("KIDS")
             waitFor("Report a problem")
-            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Look, Home, streams")).firstMatch.exists)
-            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Add, remove and order")).firstMatch.exists)
+            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Films and episodes saved")).firstMatch.exists)
+            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Sign out")).firstMatch.exists)
             XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Support Vera")).firstMatch.exists)
             shot("profile-kids")
+
+            if size == .normal {
+                let settingsRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Look, Home, streams")).firstMatch
+                for _ in 0..<4 where !(settingsRow.exists && settingsRow.isHittable) { app.swipeUp() }
+                XCTAssertTrue(settingsRow.waitForExistence(timeout: 10))
+                settingsRow.tap()
+                waitFor("Parental PIN")
+                shot("settings-pin-gate")
+                let cancel = app.buttons["Cancel"].firstMatch
+                for _ in 0..<4 where !(cancel.exists && cancel.isHittable) { app.swipeUp() }
+                cancel.tap()
+                waitFor("Robin")
+            }
         }
     }
 
@@ -69,8 +82,12 @@ extension ScreenTests {
                 waitFor("Manage")
                 shot("profile-switcher")
 
+                // Collapse switcher and scroll Help cleanly above the tab bar so the UPDATE badge and status line show
+                avatar.tap()
+                app.swipeUp()
                 let updateRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Check for updates")).firstMatch
-                for _ in 0..<6 where !(updateRow.exists && updateRow.isHittable) { app.swipeUp() }
+                for _ in 0..<4 where !(updateRow.exists && updateRow.isHittable) { app.swipeUp() }
+                XCTAssertTrue(updateRow.waitForExistence(timeout: 10))
                 shot("profile-update")
                 updateRow.tap()
                 waitFor("Open the release page")

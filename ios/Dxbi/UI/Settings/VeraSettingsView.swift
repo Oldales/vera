@@ -16,7 +16,7 @@ struct DxbiSettingsView: View {
         "liteMode", "builtInTheme", "previews", "ratings", "animeTitles", "wideContinue", "librarySort", "trailers",
         "addonTools", "posterAccent", "crispPosters", "streamTools", "streamRows", "splash", "introSound",
         "uiSounds", "focusColour", "videoRowsOnly", "newEpisodes", "accent", "tvTorrents", "veraUpNextCard",
-        "trailerDelay", "watchedTitles", "myList",
+        "trailerDelay", "watchedTitles", "myList", "playerClock",
         "veraVectorMoods", "veraVectorMoreLike", "veraSkipCredits",
     ]
 
@@ -66,7 +66,7 @@ struct DxbiSettingsView: View {
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: stremio.viewer?.id) {
+        .task(id: "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? "")") {
             guard !needsGate else { return }
             await stremio.refreshSettings(leaveOut: Self.leaveOut)
         }
@@ -179,7 +179,10 @@ enum SettingsActions {
                 let stKey = String(s.key.dropFirst(3))
                 stremio.setStremioSetting(stKey, value: decoded is NSNull ? nil : decoded)
             } else {
-                Task { await stremio.saveSetting(s.key, json: json) }
+                Task {
+                    let ok = await stremio.saveSettingChecked(s.key, json: json)
+                    if !ok { stremio.show("Couldn't save \(SettingsCatalog.name(of: s)). Try again.") }
+                }
             }
         }
     }
@@ -214,7 +217,9 @@ enum SettingsActions {
         } else if s.type == "toggle" {
             SettingInfoSheet(setting: s, blocked: blocked) { on in pick(s, json: on ? "true" : "false", stremio: stremio) }
         } else {
-            SettingTextSheet(setting: s) { text in pick(s, json: Json.encode(text), stremio: stremio) }
+            SettingTextSheet(setting: s) { text in
+                await stremio.saveSettingChecked(s.key, json: Json.encode(text))
+            }
         }
     }
 }

@@ -35,17 +35,15 @@ struct ProfileView: View {
                 }
                 .buttonStyle(VeraPressStyle(scale: 0.982))
 
-                if stremio.viewer?.kids == false {
-                    SettingsGroupHeading(title: "App")
-                    NavigationLink(value: Route.settings) {
-                        ProfileRow(icon: "gearshape", title: "Settings", note: "Look, Home, streams, player, subtitles and more")
-                    }
-                    .buttonStyle(VeraPressStyle(scale: 0.982))
-                    NavigationLink(value: Route.addons) {
-                        ProfileRow(icon: "puzzlepiece.extension", title: "Addons", note: "Add, remove and order your addons")
-                    }
-                    .buttonStyle(VeraPressStyle(scale: 0.982))
+                SettingsGroupHeading(title: "App")
+                NavigationLink(value: Route.settings) {
+                    ProfileRow(icon: "gearshape", title: "Settings", note: "Look, Home, streams, player, subtitles and more")
                 }
+                .buttonStyle(VeraPressStyle(scale: 0.982))
+                NavigationLink(value: Route.addons) {
+                    ProfileRow(icon: "puzzlepiece.extension", title: "Addons", note: "Add, remove and order your addons")
+                }
+                .buttonStyle(VeraPressStyle(scale: 0.982))
 
                 SettingsGroupHeading(title: "Help")
                 Button {

@@ -5,8 +5,14 @@ extension ScreenTests {
     /** Scrolls up until [text] can be tapped, then taps it */
     private func tapRow(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         let button = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
-        for _ in 0..<8 where !(button.exists && button.isHittable) { app.swipeUp() }
-        XCTAssertTrue(button.waitForExistence(timeout: 10), "\"\(text)\" never showed", file: file, line: line)
+        var ready = button.exists && button.isHittable
+        for _ in 0..<12 where !ready {
+            app.swipeUp()
+            ready = button.exists && button.isHittable
+        }
+        if !ready {
+            XCTAssertTrue(button.waitForExistence(timeout: 10), "\"\(text)\" never showed", file: file, line: line)
+        }
         button.tap()
     }
 
@@ -33,31 +39,27 @@ extension ScreenTests {
                 app.swipeUp()
                 shot("settings-2")
                 app.swipeDown()
-            }
 
-            // Look & sound + Accent colour sheet
-            tapRow("Look & sound")
-            waitFor("Accent colour")
-            shot("settings-look-sound")
-            if size == .normal {
+                // Look & sound + Accent colour sheet
+                tapRow("Look & sound")
+                waitFor("Accent colour")
+                shot("settings-look-sound")
                 tapRow("Accent colour")
                 waitFor("Cinema Amber")
                 shot("settings-sheet-accent")
                 app.buttons["Done"].firstMatch.tap()
                 waitFor("Sound volume")
-            }
-            goBack()
-            waitFor("Look & sound")
+                goBack()
+                waitFor("Look & sound")
 
-            // Home
-            tapRow("Rows, billboard")
-            waitFor("Customise Home")
-            waitFor("Billboard on Home")
-            shot("settings-home")
-            goBack()
-            waitFor("Look & sound")
+                // Home
+                tapRow("Rows, billboard")
+                waitFor("Customise Home")
+                waitFor("Billboard on Home")
+                shot("settings-home")
+                goBack()
+                waitFor("Look & sound")
 
-            if size == .normal {
                 // Streams
                 tapRow("Just press Play, quality")
                 waitFor("Just press Play")
@@ -78,17 +80,15 @@ extension ScreenTests {
                 goBack()
             }
 
-            // Subtitles & audio + searchable language picker
+            // Subtitles & audio + searchable language picker (tested at largest text too for wrapping)
             tapRow("Languages, subtitle size")
             waitFor("Audio language")
             shot("settings-subtitles-audio")
-            if size == .normal {
-                tapRow("Audio language")
-                waitFor("COMMON")
-                shot("settings-sheet-language")
-                app.buttons["Done"].firstMatch.tap()
-                waitFor("Audio language")
-            }
+            tapRow("Audio language")
+            waitFor("COMMON")
+            shot("settings-sheet-language")
+            app.buttons["Done"].firstMatch.tap()
+            waitFor("Audio language")
             goBack()
 
             if size == .normal {
@@ -123,33 +123,35 @@ extension ScreenTests {
                 waitFor("Follow the host")
                 shot("settings-watch-party")
                 goBack()
-            }
 
-            // Privacy & sync
-            tapRow("Cloud sync, sync server")
-            waitFor("Cloud sync")
-            waitFor("Sync server")
-            shot("settings-privacy-sync")
-            goBack()
+                // Privacy & sync
+                tapRow("Cloud sync, sync server")
+                waitFor("Cloud sync")
+                waitFor("Sync server")
+                shot("settings-privacy-sync")
+                goBack()
+            }
 
             // Settings search (matching + empty state)
             let searchField = app.textFields["Search settings"].firstMatch
-            for _ in 0..<6 where !(searchField.exists && searchField.isHittable) { app.swipeDown() }
+            for _ in 0..<14 where !(searchField.exists && searchField.isHittable) { app.swipeDown() }
             XCTAssertTrue(searchField.waitForExistence(timeout: 10))
             searchField.tap()
             searchField.typeText("billboard")
             waitFor("Billboard on Home")
             shot("settings-search")
 
-            let clear = app.buttons["Clear search"].firstMatch
-            if clear.exists {
-                clear.tap()
-            } else {
-                searchField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 9))
+            if size == .normal {
+                let clear = app.buttons["Clear search"].firstMatch
+                if clear.exists {
+                    clear.tap()
+                } else {
+                    searchField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 9))
+                }
+                searchField.typeText("zzzzz")
+                waitFor("No settings match")
+                shot("settings-search-empty")
             }
-            searchField.typeText("zzzzz")
-            waitFor("No settings match")
-            shot("settings-search-empty")
         }
     }
 

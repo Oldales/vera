@@ -84,6 +84,12 @@ final class SettingsTests: XCTestCase {
         // Searching for characters inside the saved secret never reveals a match
         let bySecret = SettingsCatalog.search(query: "998877", sections: sections) { byKey[$0] }
         XCTAssertTrue(bySecret.isEmpty)
+
+        // Secret masking holds even if a malformed secret key arrives typed as a select
+        let selectSecret = setting("veraOpenRouterKey", type: "select", label: "OpenRouter key", value: fakeSecret)
+        let selectSummary = SettingsCatalog.summary(of: selectSecret)
+        XCTAssertTrue(selectSummary.hasPrefix("Added · "))
+        XCTAssertFalse(selectSummary.contains(fakeSecret))
     }
 
     func testDependencyAndKeyBlockingRules() {
@@ -138,14 +144,26 @@ final class SettingsTests: XCTestCase {
 
         let customColour = try XCTUnwrap(SettingsCatalog.stremioSetting("st.subtitlesTextColor") { _ in "#112233FF" })
         XCTAssertEqual(SettingsCatalog.chosenLabel(of: customColour), "Custom")
+
+        // Subtitle preview scales monotonically across all picker percentages (75%..250%)
+        let scales = [75, 100, 125, 150, 175, 200, 250].map(SubtitlePreviewCard.scaleFactor(for:))
+        for i in 1..<scales.count {
+            XCTAssertGreaterThan(scales[i], scales[i - 1])
+        }
+        XCTAssertEqual(SubtitlePreviewCard.scaleFactor(for: 100), 1.0, accuracy: 0.0001)
+        XCTAssertTrue(SubtitlePreviewCard.isCustomHex("#112233FF"))
+        XCTAssertFalse(SubtitlePreviewCard.isCustomHex("#FFFFFFFF"))
+        XCTAssertFalse(SubtitlePreviewCard.isCustomHex("#11223300"))
     }
 
     func testProfilesLaneOptimisticSettingsAndViewerIsolation() {
         let lane = ProfilesLane()
+        let firstGen = lane.generation
         lane.settings = [setting("billboard", value: true)]
         lane.accentKey = "blue"
         lane.adultOn = true
-        lane.kidsUnlocked = true
+        XCTAssertTrue(lane.unlockKids(for: firstGen))
+        XCTAssertTrue(lane.kidsUnlocked)
         lane.vaultConfigured = true
         lane.syncServerActive = "built-in"
 
@@ -159,19 +177,37 @@ final class SettingsTests: XCTestCase {
         // Unconfirmed choice is cleared by its own token, not a newer one
         let first = lane.recordStremioChoice("audioLanguage", value: "jpn")
         let second = lane.recordStremioChoice("audioLanguage", value: "kor")
-        lane.clearStremioChoiceIfCurrent("audioLanguage", token: first)
+        lane.clearStremioChoiceIfCurrent("audioLanguage", token: first, sessionGeneration: firstGen)
         XCTAssertEqual(lane.stremioChosen["audioLanguage"] as? String, "kor")
-        lane.clearStremioChoiceIfCurrent("audioLanguage", token: second)
+        lane.clearStremioChoiceIfCurrent("audioLanguage", token: second, sessionGeneration: firstGen)
         XCTAssertNil(lane.stremioChosen["audioLanguage"])
 
-        // Viewer switch forgets everything
+        // Rapid Stremio writes coalesce into one batch and drain cleanly
+        lane.enqueueStremioWrite("audioLanguage", value: "jpn")
+        lane.enqueueStremioWrite("subtitlesSize", value: 175)
+        lane.enqueueStremioWrite("subtitlesLanguage", value: nil)
+        let batch = lane.drainStremioWrites()
+        XCTAssertEqual(batch?["audioLanguage"] as? String, "jpn")
+        XCTAssertEqual(batch?["subtitlesSize"] as? Int, 175)
+        XCTAssertTrue(batch?["subtitlesLanguage"] is NSNull)
+        XCTAssertNil(lane.drainStremioWrites())
+
+        // Viewer switch increments generation, clears queued writes, and rejects stale PIN unlocks
         _ = lane.recordStremioChoice("subtitlesBold", value: true)
+        lane.enqueueStremioWrite("subtitlesBold", value: true)
+        let saveToken = lane.beginPluginSave("billboard")
+        XCTAssertTrue(lane.isCurrentPluginSave("billboard", token: saveToken))
         lane.forget()
+
+        XCTAssertGreaterThan(lane.generation, firstGen)
+        XCTAssertFalse(lane.unlockKids(for: firstGen))
+        XCTAssertFalse(lane.kidsUnlocked)
+        XCTAssertNil(lane.drainStremioWrites())
+        XCTAssertFalse(lane.isCurrentPluginSave("billboard", token: saveToken))
         XCTAssertNil(lane.settings)
         XCTAssertFalse(lane.settingsLoadFailed)
         XCTAssertEqual(lane.accentKey, "")
         XCTAssertNil(lane.adultOn)
-        XCTAssertFalse(lane.kidsUnlocked)
         XCTAssertFalse(lane.vaultConfigured)
         XCTAssertEqual(lane.syncServerActive, "")
         XCTAssertTrue(lane.stremioChosen.isEmpty)

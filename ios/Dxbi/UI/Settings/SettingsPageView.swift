@@ -74,7 +74,7 @@ struct SettingsPageView: View {
         }
         .navigationTitle(page)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: stremio.viewer?.id) {
+        .task(id: "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? "")") {
             guard !needsGate, loaded == nil else { return }
             await stremio.refreshSettings(leaveOut: DxbiSettingsView.leaveOut)
         }

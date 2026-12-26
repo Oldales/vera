@@ -199,7 +199,7 @@ struct SettingLanguageSheet: View {
                 Text(option.label)
                     .veraFont(selected ? .control : .body)
                     .foregroundStyle(selected ? Dx.accent : Dx.text)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let code, !code.isEmpty {
                     Badge(text: code, tone: .quiet)
@@ -241,7 +241,7 @@ struct SettingInfoSheet: View {
                     HStack {
                         Text(blocked ?? (setting.isOn ? "On" : "Off"))
                             .veraFont(.control)
-                            .foregroundStyle(Dx.text)
+                            .foregroundStyle(enabled ? Dx.text : Dx.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Toggle(
                             SettingsCatalog.name(of: setting),
@@ -258,7 +258,6 @@ struct SettingInfoSheet: View {
                     .padding(.vertical, VeraSpace.md)
                     .background(Dx.raised, in: RoundedRectangle(cornerRadius: VeraRadius.sheet))
                     .overlay(RoundedRectangle(cornerRadius: VeraRadius.sheet).strokeBorder(Dx.hairline))
-                    .opacity(enabled ? 1 : 0.45)
                 }
                 .padding(.horizontal, VeraSpace.gutter)
                 .padding(.top, VeraSpace.sm)
@@ -272,11 +271,13 @@ struct SettingInfoSheet: View {
 struct SettingTextSheet: View {
     @Environment(\.dismiss) private var dismiss
     var setting: Setting
-    var onSave: (String) -> Void
+    var onSave: @MainActor (String) async -> Bool
 
     @State private var draft = ""
     @State private var reveal = false
     @State private var confirmClear = false
+    @State private var saving = false
+    @State private var problem: String?
     @FocusState private var typing: Box?
 
     private enum Box { case dots, plain }
@@ -312,6 +313,7 @@ struct SettingTextSheet: View {
                     }
                     HStack(spacing: VeraSpace.sm) {
                         field
+                            .disabled(saving)
                         if isSecret {
                             Button {
                                 reveal.toggle()
@@ -324,26 +326,33 @@ struct SettingTextSheet: View {
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
+                            .disabled(saving)
                             .accessibilityLabel(reveal ? "Hide key" : "Show key")
                         }
                     }
                     .veraField()
 
+                    if let problem {
+                        Text(problem)
+                            .veraFont(.small)
+                            .foregroundStyle(Dx.danger)
+                    }
+
                     VStack(spacing: VeraSpace.sm) {
-                        VeraButton(label: "Save", kind: .primary, wide: true) {
+                        VeraButton(label: saving ? "Saving…" : "Save", kind: .primary, wide: true) {
                             if trimmedDraft.isEmpty && !trimmedSaved.isEmpty {
                                 confirmClear = true
                             } else {
-                                onSave(trimmedDraft)
-                                dismiss()
+                                submit(trimmedDraft, clearing: false)
                             }
                         }
-                        .disabled(trimmedDraft == trimmedSaved)
+                        .disabled(saving || trimmedDraft == trimmedSaved)
 
                         if !trimmedSaved.isEmpty {
                             VeraButton(label: "Clear", kind: .destructive, wide: true) {
                                 confirmClear = true
                             }
+                            .disabled(saving)
                         }
                     }
                 }
@@ -353,15 +362,30 @@ struct SettingTextSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
+        .interactiveDismissDisabled(saving)
         .onAppear { draft = savedText }
         .alert("Clear \(SettingsCatalog.name(of: setting))?", isPresented: $confirmClear) {
             Button("Clear", role: .destructive) {
-                onSave("")
-                dismiss()
+                submit("", clearing: true)
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(SettingsCatalog.clearWarning(of: setting))
+        }
+    }
+
+    private func submit(_ text: String, clearing: Bool) {
+        guard !saving else { return }
+        saving = true
+        problem = nil
+        Task {
+            let ok = await onSave(text)
+            saving = false
+            if ok {
+                dismiss()
+            } else {
+                problem = clearing ? "Couldn't clear this setting. Try again." : "Couldn't save this setting. Try again."
+            }
         }
     }
 

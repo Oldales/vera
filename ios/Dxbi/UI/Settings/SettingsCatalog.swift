@@ -55,6 +55,7 @@ enum SettingsCatalog {
             symbol: "tag",
             summary: "Selecting titles, categories",
             groups: [
+                // Populated once Lane 5 adds Library categories & multi-select (empty sections stay hidden)
                 SettingsGroupSpec(name: nil, keys: ["look.librarySelect", "look.libraryAddTo", "go.libraryCategories"]),
             ]
         ),
@@ -72,7 +73,7 @@ enum SettingsCatalog {
         SettingsSectionSpec(
             name: "Player",
             symbol: "play.circle",
-            summary: "Where videos play, clock",
+            summary: "Where videos play",
             groups: [
                 SettingsGroupSpec(name: nil, keys: ["playIn", "playerClock"]),
             ]
@@ -337,7 +338,6 @@ enum SettingsCatalog {
     /** One-line summary under a setting's name. Never returns an API key's raw value. */
     static func summary(of s: Setting) -> String {
         let typed = s.textValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.type == "select" { return chosenLabel(of: s) }
         if DxbiSettingsView.secret.contains(s.key) {
             let state: String
             if !typed.isEmpty { state = "Added" }
@@ -346,6 +346,7 @@ enum SettingsCatalog {
             if let use = keyUses[s.key] { return "\(state) · \(use)" }
             return state
         }
+        if s.type == "select" { return chosenLabel(of: s) }
         if s.key == "go.syncVault" && s.isOn { return "On: the same API keys on all your devices" }
         if s.key == "veraAiModel" { return typed.isEmpty ? "Default" : typed }
         if s.key == "veraStreamHide" || s.key == "veraStreamPrefer" { return typed.isEmpty ? "None" : typed }
