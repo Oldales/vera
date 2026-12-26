@@ -216,7 +216,8 @@ final class EngineTests: XCTestCase {
         watching(shared)
         let more = await shared.more("movie", "tt0000001")
         XCTAssertEqual(more?.titles.map(\.id), ["tt0000002"])
-        XCTAssertEqual(page.asked, ["ann phone.veraMore"])
+        // (it's asked for the ages it knows too, once and beside this)
+        XCTAssertEqual(page.asked.filter { $0 != "ann phone.veraKnownAges" }, ["ann phone.veraMore"])
     }
 
     /** From the words to the titles: Kotlin, URLSession and an addon */
