@@ -9,6 +9,12 @@ extension WhatsNew {
      */
     @MainActor
     static func pending() -> News? {
+        #if DEBUG && targetEnvironment(simulator)
+        // (a test's made-up notes: ios/Tests/Fixtures/whats-new.json)
+        if let made = VeraFixture.current?.answer("dx", ["method": "vera.whatsNew"]) as? JSON {
+            return News(version: made.string("version"), lines: lines(Updates.releaseNotes(from: made.string("notes"))))
+        }
+        #endif
         guard let current = order(Page.version) else { return nil }
         let defaults = UserDefaults.standard
         let seen = defaults.object(forKey: seenKey) as? Int
@@ -31,23 +37,51 @@ extension WhatsNew {
     }
 }
 
-/** Shows the notes once `quiet` has held for a moment: one screen can close just before the next opens */
+/**
+ * Shows the notes once `quiet` has held for a moment: one screen can close just before the next opens. It also tells
+ * Updates when a new release may be offered: never over something else, and after these notes. (Not on the welcome screen:
+ * the notes only come once someone is in, and who can't get in needs the release)
+ */
 struct WhatsNewSheet: ViewModifier {
     var quiet: Bool
     @Binding var news: WhatsNew.News?
+    @Environment(Stremio.self) private var stremio
     @State private var waiting: WhatsNew.News?
     @State private var asked = false
 
+    /** Stremio's page should have started long ago */
+    @State private var late = false
+
+    /** The welcome screen, where someone who can't sign in may need the new release most: also when Stremio doesn't start */
+    private var welcome: Bool { (stremio.ready || late) && stremio.account?.signedIn != true && !stremio.guest }
+
+    /** One screen can close just before the next opens, in seconds */
+    private static var moment: TimeInterval {
+        #if DEBUG && targetEnvironment(simulator)
+        if let longer = VeraFixture.current?.answer("dx", ["method": "vera.noticeWait"]) as? NSNumber { return longer.doubleValue }
+        #endif
+        return 1
+    }
+
     func body(content: Content) -> some View {
         content
+            .onChange(of: news == nil && (welcome || (quiet && waiting == nil)), initial: true) { _, clear in Updates.desk.clear = clear }
             .onAppear {
                 guard !asked else { return }
                 asked = true
                 waiting = WhatsNew.pending()
             }
+            .task(id: stremio.ready) {
+                late = false
+                guard !stremio.ready else { return }
+                try? await Task.sleep(for: .seconds(15))
+                if !Task.isCancelled { late = true }
+            }
             .task(id: quiet && waiting != nil) {
                 guard quiet, waiting != nil else { return }
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .seconds(Self.moment))
+                // (someone was quicker, and opened a sheet: after that one)
+                while !Task.isCancelled, !Updates.bare { try? await Task.sleep(for: .seconds(0.5)) }
                 guard !Task.isCancelled else { return }
                 news = waiting
                 waiting = nil
@@ -56,57 +90,18 @@ struct WhatsNewSheet: ViewModifier {
     }
 }
 
+/** This version's notes, once, on the first open after an update */
 struct WhatsNewView: View {
     var news: WhatsNew.News
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("What's new in Vera \(news.version)")
-                .veraFont(.editorial)
-                .foregroundStyle(Dx.ivory)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, VeraSpace.gutter)
-                .padding(.top, VeraSpace.xxxl)
-                .padding(.bottom, VeraSpace.lg)
-            ScrollView {
-                VStack(alignment: .leading, spacing: VeraSpace.lg) {
-                    ForEach(Array(news.lines.enumerated()), id: \.offset) { _, line in
-                        if let item = WhatsNew.splitItem(line) {
-                            VStack(alignment: .leading, spacing: VeraSpace.xs) {
-                                Text(item.title)
-                                    .veraFont(.card)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Text(styled(item.body))
-                                    .foregroundStyle(Dx.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        } else {
-                            HStack(alignment: .firstTextBaseline, spacing: VeraSpace.sm) {
-                                Text("•").foregroundStyle(Dx.muted).accessibilityHidden(true)
-                                Text(styled(line)).fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                }
-                .veraFont(.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, VeraSpace.gutter)
-                .padding(.bottom, VeraSpace.lg)
-            }
+        NoticeSheet(symbol: "sparkles", title: "What's new in Vera \(news.version)") {
+        } content: {
+            ReleaseNotes(lines: news.lines)
+        } actions: {
             VeraButton(label: "Got it", kind: .primary, wide: true) { dismiss() }
-                .padding(.horizontal, VeraSpace.gutter)
-                .padding(.vertical, VeraSpace.lg)
         }
-        .toasts()
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Dx.surface)
         .onAppear { WhatsNew.shown() }
-    }
-
-    /** The notes' **bold** */
-    private func styled(_ line: String) -> AttributedString {
-        (try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(line)
     }
 }

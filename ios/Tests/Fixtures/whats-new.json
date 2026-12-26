@@ -1,0 +1,9 @@
+{
+  "from": "update.json",
+  "dx": {
+    "vera.whatsNew": {
+      "version": "2.39.0",
+      "notes": "## What's new\n\n### All devices\n- **Watch together** — Start a party from any title.\n- **Quieter loading** — Lumi waits with you while a stream is found.\n\n### TV\n- **Not for this device** — This line never shows on an iPhone.\n\n### iPhone and iPad\n- **A new look** — Every screen has Vera's own colours, type and buttons, and they grow with your text size."
+    }
+  }
+}

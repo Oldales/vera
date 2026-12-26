@@ -1,0 +1,50 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.party.state": {
+      "active": true,
+      "connecting": false,
+      "connected": true,
+      "code": "LAMP-4242-ORBT",
+      "name": "Sam",
+      "isHost": true,
+      "media": {
+        "title": "The Long Orbit",
+        "playing": true,
+        "here": true
+      },
+      "members": [
+        {
+          "name": "Sam",
+          "self": true,
+          "host": true,
+          "line": "Watching · in sync"
+        },
+        {
+          "name": "Alexandria",
+          "self": false,
+          "host": false,
+          "line": "Watching · in sync"
+        },
+        {
+          "name": "Robin",
+          "self": false,
+          "host": false,
+          "line": "Joining…"
+        }
+      ],
+      "chat": [
+        {
+          "name": "Alexandria",
+          "text": "Is that the ship from the first one?",
+          "mine": false
+        },
+        {
+          "name": "Sam",
+          "text": "Wait for it",
+          "mine": true
+        }
+      ]
+    }
+  }
+}

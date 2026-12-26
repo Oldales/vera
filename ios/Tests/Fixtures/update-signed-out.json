@@ -1,0 +1,8 @@
+{
+  "from": "whats-new.json",
+  "states": {
+    "ctx": {
+      "signedIn": false
+    }
+  }
+}
