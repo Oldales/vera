@@ -9,6 +9,7 @@ import UIKit
  *
  *     -VeraFixture <path to a JSON file>   (or `none`: the page answers, with nothing)
  *     -VeraFixtureTitle series/tt99999911   (opens that title's page)
+ *     -VeraFixtureStill YES                 (no animations: everything is at its end at once)
  *
  * The file (ios/Tests/Fixtures): `from` (a file next to it that this one changes), `ready` (false: the page never
  * starts), `states` (what the page sends for each watched field, as dxbi-engine.js does), `titles` (meta_details by title
@@ -32,7 +33,11 @@ final class VeraFixture {
         guard current != nil, let app = Bundle.main.bundleIdentifier else { return }
         UserDefaults.standard.removePersistentDomain(forName: app)
         URLCache.shared.removeAllCachedResponses()
+        // (iOS's own: sheets, pages, the keyboard. SwiftUI's are in App.swift)
+        if still { UIView.setAnimationsEnabled(false) }
     }
+
+    static var still: Bool { current != nil && UserDefaults.standard.bool(forKey: "VeraFixtureStill") }
 
     /** The title to open at the start */
     static var title: TitleRef? {
