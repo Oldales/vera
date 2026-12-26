@@ -35,13 +35,17 @@ final class PlayerHost: UIHostingController<AnyView> {
         setOrientation(currentlySideways ? .portrait : .landscape)
     }
 
+    /**
+     * [portrait] nil: sideways for a player that opens, and the way picked with the upright/sideways button for a
+     * stream that takes over in the same player (as Android carries it to the next episode's)
+     */
     @MainActor
-    static func show(_ playback: Playback, stremio: Stremio, portrait: Bool = false) {
-        let mask: UIInterfaceOrientationMask = portrait ? .portrait : .landscape
+    static func show(_ playback: Playback, stremio: Stremio, portrait: Bool? = nil) {
+        let asked: UIInterfaceOrientationMask? = portrait.map { $0 ? .portrait : .landscape }
         // Seamless replacement: keep the already-presented player host up so stream retry,
         // Quality switch, and Play Next never flash the screen underneath.
         if let existing = shown, existing.presentingViewController != nil, !existing.isBeingDismissed {
-            setOrientation(mask)
+            setOrientation(asked ?? currentMask)
             page = stremio.page.webView
             if let page, page.superview !== existing.view { PageBox.lend(page, to: existing.view) }
             return
@@ -50,7 +54,7 @@ final class PlayerHost: UIHostingController<AnyView> {
             if let page, page.superview === old.view { PageBox.bringBack(page) }
             old.dismiss(animated: false)
         }
-        currentMask = mask
+        currentMask = asked ?? .landscape
         let host = PlayerHost(rootView: AnyView(PlayerStage().environment(stremio).preferredColorScheme(.dark)))
         host.modalPresentationStyle = .fullScreen
         host.view.backgroundColor = .black
@@ -64,13 +68,15 @@ final class PlayerHost: UIHostingController<AnyView> {
     static func showTransition(stremio: Stremio) {
         guard stremio.playLane.transition != nil else { return }
         if let existing = shown, existing.presentingViewController != nil, !existing.isBeingDismissed {
-            AppDelegate.orientations = .landscape
+            // (the app and the player must allow the same way round)
+            AppDelegate.orientations = currentMask
             return
         }
         if let old = shown {
             if let page, page.superview === old.view { PageBox.bringBack(page) }
             old.dismiss(animated: false)
         }
+        currentMask = .landscape
         let host = PlayerHost(rootView: AnyView(PlayerStage().environment(stremio).preferredColorScheme(.dark)))
         host.modalPresentationStyle = .fullScreen
         host.view.backgroundColor = .black
@@ -92,7 +98,7 @@ final class PlayerHost: UIHostingController<AnyView> {
             }
             return
         }
-        AppDelegate.orientations = .landscape
+        AppDelegate.orientations = currentMask
         if let page { PageBox.lend(page, to: host.view) }
         top.present(host, animated: true)
     }
@@ -129,8 +135,8 @@ final class PlayerHost: UIHostingController<AnyView> {
     @MainActor
     static func hide() {
         guard let host = shown else { return }
+        // (its own way round stays as it is while it goes: an upright player leaves upright)
         shown = nil
-        currentMask = .landscape
         AppDelegate.orientations = .portrait
         let presenter = host.presentingViewController
         presenter?.setNeedsUpdateOfSupportedInterfaceOrientations()

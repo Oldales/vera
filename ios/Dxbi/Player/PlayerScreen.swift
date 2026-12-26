@@ -1065,45 +1065,53 @@ private struct PlayerGestureGuide: View {
         ZStack {
             Color.black.opacity(0.84)
                 .ignoresSafeArea()
-            VStack(alignment: .leading, spacing: VeraSpace.lg) {
-                VStack(alignment: .leading, spacing: VeraSpace.xs) {
-                    Text("Gestures in the player")
-                        .veraFont(.screen)
-                        .foregroundStyle(Dx.ivory)
-                    Text("Change them in Settings → Player.")
-                        .veraFont(.small)
-                        .foregroundStyle(Dx.secondary)
-                }
+            // (a phone on its side is short: with large text or every gesture on it scrolls, or Got it is out of reach)
+            ViewThatFits(in: .vertical) {
+                words
+                ScrollView { words }
+            }
+        }
+    }
 
-                VStack(alignment: .leading, spacing: VeraSpace.md + 2) {
-                    ForEach(activeGestures) { item in
-                        HStack(alignment: .top, spacing: VeraSpace.md + 2) {
-                            Image(systemName: item.icon)
-                                .font(.system(size: 18, weight: .medium))
+    private var words: some View {
+        VStack(alignment: .leading, spacing: VeraSpace.lg) {
+            VStack(alignment: .leading, spacing: VeraSpace.xs) {
+                Text("Gestures in the player")
+                    .veraFont(.screen)
+                    .foregroundStyle(Dx.ivory)
+                Text("Change them in Settings → Player.")
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: VeraSpace.md + 2) {
+                ForEach(activeGestures) { item in
+                    HStack(alignment: .top, spacing: VeraSpace.md + 2) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(.white.opacity(0.12), in: .circle)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.label)
+                                .veraFont(.control)
                                 .foregroundStyle(.white)
-                                .frame(width: 40, height: 40)
-                                .background(.white.opacity(0.12), in: .circle)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.label)
-                                    .veraFont(.control)
-                                    .foregroundStyle(.white)
-                                Text(item.description)
-                                    .veraFont(.small)
-                                    .foregroundStyle(Dx.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+                            Text(item.description)
+                                .veraFont(.small)
+                                .foregroundStyle(Dx.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
-
-                VeraButton(label: "Got it", kind: .primary, wide: true) {
-                    onDismiss()
-                }
-                .padding(.top, VeraSpace.sm)
             }
-            .frame(maxWidth: 420)
-            .padding(VeraSpace.xxl)
+
+            VeraButton(label: "Got it", kind: .primary, wide: true) {
+                onDismiss()
+            }
+            .padding(.top, VeraSpace.sm)
         }
+        .frame(maxWidth: 420)
+        .padding(VeraSpace.xxl)
     }
 }
 

@@ -1044,7 +1044,7 @@ final class Playback: Identifiable, PlayLaneActive {
     }
 
     func switchEpisode(_ episode: Video) {
-        guard episode.id != currentVideoId else { return }
+        guard !closing, episode.id != currentVideoId else { return }
         let titleId = veraTitleId
         let metaType = payload.string("metaType").isEmpty ? "series" : payload.string("metaType")
         let showName = title
@@ -1054,11 +1054,8 @@ final class Playback: Identifiable, PlayLaneActive {
             }
             return episode.title.isEmpty ? showName : episode.title
         }()
-        let targetStremio = stremio
-        finish(ended: false)
-        if !titleId.isEmpty {
-            targetStremio?.playEpisode(type: metaType, id: titleId, title: showName, videoId: episode.id, label: epCode)
-        }
+        guard let stremio, !titleId.isEmpty else { return finish(ended: false) }
+        stremio.playEpisode(type: metaType, id: titleId, title: showName, videoId: episode.id, label: epCode, replacing: self)
     }
 
     // MARK: - Subtitles and sound

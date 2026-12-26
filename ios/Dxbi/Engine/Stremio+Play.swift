@@ -746,13 +746,15 @@ extension Stremio {
     }
 
     /** Switches to another episode from the in-player Episodes sheet, keeping a transition cover while resolving its stream. */
-    func playEpisode(type: String, id: String, title: String, videoId: String, label: String) {
+    func playEpisode(type: String, id: String, title: String, videoId: String, label: String, replacing current: Playback) {
         let requestViewer = WatchProgress.normalize(viewer?.id)
         let token = playLane.beginTransition(
             kind: .nextEpisode,
             label: "Loading \(label)…",
             viewer: requestViewer
         )
+        // (closed once the cover is due: the player's screen stays, and the way round picked with it)
+        current.finish(ended: false)
         PlayerHost.showTransition(stremio: self)
         open(type, id, videoId: videoId)
         playLane.transitionTask = Task { [weak self] in

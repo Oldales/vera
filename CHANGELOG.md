@@ -10,7 +10,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   controls and overlays to match Android (`PhoneControls.kt` / `PlayerGestures.kt`): segmented seek bar split at intro /
   recap / credits cuts with haptic segment crossings, top bar with Back, formatted `S1 · E3` episode subtitle, Settings,
   Lock, and active Sleep timer / Watch party badges, bottom bar with segment label, end-time clock, Next pill, one-tap
-  CC toggle with accent underline, and Upright/Sideways orientation toggle, unified dark bottom Settings sheet
+  CC toggle with accent underline, and Upright/Sideways orientation toggle (kept when
+  another stream or episode takes over), unified dark bottom Settings sheet
   (`Subtitles` with `Best match`, S/M/L/XL size, ±0.25 s timing stepper + Reset, and `All subtitles` grouped by
   language; `Audio` with channel/codec labels and `Dialogue boost` / `Night mode` mpv `lavfi` filters; `Speed` locked to
   Normal in Watch Party; `Quality`; `Picture` fit & zoom; `Episodes`; `Sleep timer` with minute countdowns and End of
