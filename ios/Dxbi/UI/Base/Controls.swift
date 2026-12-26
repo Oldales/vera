@@ -264,10 +264,17 @@ struct Loading: View {
 
 extension View {
     /** A text field's box, for one that isn't in a VeraList */
-    func veraField() -> some View {
+    func veraField(vertical: CGFloat = VeraSpace.sm) -> some View {
         padding(.horizontal, VeraSpace.lg)
+            .padding(.vertical, vertical)
             .frame(minHeight: VeraSize.button)
+            .foregroundStyle(Dx.text)
             .background(Dx.raised, in: .rect(cornerRadius: VeraRadius.control))
             .overlay(RoundedRectangle(cornerRadius: VeraRadius.control).strokeBorder(Dx.border))
     }
+}
+
+extension Text {
+    /** A text field's placeholder, bright enough to read on Dx.raised */
+    static func veraPrompt(_ text: String) -> Text { Text(text).foregroundStyle(Dx.quiet) }
 }

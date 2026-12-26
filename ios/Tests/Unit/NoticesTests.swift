@@ -92,7 +92,7 @@ final class NoticesTests: XCTestCase {
     /** Join or Resume: it opens until it's open, given up on, or not what the party watches any more */
     func testOpeningWhatThePartyWatches() throws {
         let lane = PartyLane()
-        func party(_ title: String, here: Bool = false) -> JSON { ["active": true, "media": ["title": title, "here": here] as JSON] }
+        func party(_ title: String, here: Bool = false) -> JSON { ["active": true, "media": ["videoId": title, "title": "Party video", "here": here] as JSON] }
         lane.heard(party("One"), asked: lane.turn)
         let first = try XCTUnwrap(lane.startOpening("One"))
         XCTAssertNil(lane.startOpening("One"))
@@ -124,6 +124,23 @@ final class NoticesTests: XCTestCase {
         XCTAssertFalse(lane.isOpening(fourth))
     }
 
+    /** A page that doesn't tell the video's id yet: its title is what there is to go by */
+    func testAnOlderPagesVideoGoesByItsTitle() throws {
+        let lane = PartyLane()
+        func party(_ title: String) -> JSON { ["active": true, "media": ["title": title, "here": false] as JSON] }
+        XCTAssertEqual(PartyLane.video(["videoId": "one", "title": "One"]), "one")
+        let first = try XCTUnwrap(lane.startOpening(PartyLane.video(["title": "One"])))
+        lane.heard(party("One"), asked: lane.turn)
+        XCTAssertTrue(lane.isOpening(first))
+        lane.heard(party("Two"), asked: lane.turn)
+        XCTAssertFalse(lane.isOpening(first))
+        let second = try XCTUnwrap(lane.startOpening("Two"))
+        lane.gaveUp(second)
+        XCTAssertEqual(lane.notOpened, "Two")
+        lane.heard(party("Three"), asked: lane.turn)
+        XCTAssertNil(lane.notOpened)
+    }
+
     /** Another viewer: how the one before's party went is nothing to them */
     func testPartyOfTheViewerBefore() throws {
         let lane = PartyLane()
@@ -133,6 +150,85 @@ final class NoticesTests: XCTestCase {
         XCTAssertNil(lane.done(start))
         XCTAssertNil(lane.state)
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    /** The made-up page can fail, answer late (or time out), and stay not ready */
+    func testFixtureErrorDelayAndNotReady() async throws {
+        let fixture = VeraFixture([
+            "ready": false,
+            "states": ["ctx": ["signedIn": false] as JSON] as JSON,
+            "settings": ["theme": "old"] as JSON,
+            "dx": [
+                "fail": ["$error": "Bridge refused"] as JSON,
+                "slow": ["$delay": 0.2, "ok": true] as JSON,
+                "timeout": ["$delay": 5.0, "ok": true] as JSON,
+                "text": ["$delay": 0.05, "$value": "FX42QT"] as JSON,
+                "nothing": ["$delay": 0.05, "$value": NSNull()] as JSON,
+                "gated": ["$after": "gate", "ok": true] as JSON,
+            ] as JSON,
+            "ops": [
+                "signIn": ["$error": "Offline"] as JSON,
+                "settings": ["theme": "override"] as JSON,
+            ] as JSON,
+        ])
+
+        let page = Page()
+        try await Task.sleep(for: .milliseconds(50))
+        var sawReady = false
+        var sawCtx = false
+        page.onReady = { sawReady = true }
+        page.onState = { field, _ in if field == "ctx" { sawCtx = true } }
+        fixture.start(page)
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertTrue(sawCtx)
+        XCTAssertFalse(sawReady)
+
+        do {
+            _ = try await fixture.call("dx", ["method": "fail"])
+            XCTFail("expected error")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Bridge refused")
+        }
+
+        let before = Date()
+        let slowRaw = try await fixture.call("dx", ["method": "slow"])
+        let slow = try XCTUnwrap(slowRaw as? JSON)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(before), 0.15)
+        XCTAssertEqual(slow.bool("ok"), true)
+        XCTAssertNil(slow["$delay"])
+
+        do {
+            _ = try await fixture.call("dx", ["method": "timeout"], timeout: 0.15)
+            XCTFail("expected timeout")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "The page didn't answer")
+        }
+
+        let text = try await fixture.call("dx", ["method": "text"]) as? String
+        XCTAssertEqual(text, "FX42QT")
+        let nothing = try await fixture.call("dx", ["method": "nothing"])
+        XCTAssertNil(nothing)
+
+        let gatedTask = Task { try await fixture.call("dx", ["method": "gated"]) as? JSON }
+        try await Task.sleep(for: .milliseconds(40))
+        _ = try await fixture.call("dx", ["method": "gate"])
+        let gatedRaw = try await gatedTask.value
+        let gated = try XCTUnwrap(gatedRaw)
+        XCTAssertEqual(gated.bool("ok"), true)
+        XCTAssertNil(gated["$after"])
+
+        let settingsRaw = try await fixture.call("settings", [:])
+        let settings = try XCTUnwrap(settingsRaw as? JSON)
+        XCTAssertEqual(settings.string("theme"), "override")
+
+        do {
+            _ = try await fixture.call("signIn", [:])
+            XCTFail("expected op error")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Offline")
+        }
+    }
+    #endif
 
     /** No screen shows it yet (Home, Search and the title page will): its picture is taken here */
     func testReachFailurePicture() throws {

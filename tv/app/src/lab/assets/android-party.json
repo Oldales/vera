@@ -7,7 +7,7 @@
       "isHost": true,
       "code": "LAMP-42",
       "name": "Sam",
-      "media": {"title": "The Long Orbit", "playing": true, "here": true},
+      "media": {"videoId": "tt99999901", "title": "The Long Orbit", "playing": true, "here": true},
       "members": [
         {"name": "Sam", "self": true, "host": true, "line": "In sync"},
         {"name": "Alexandria", "line": "In sync"},

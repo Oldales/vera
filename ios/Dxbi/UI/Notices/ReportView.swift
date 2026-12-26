@@ -103,8 +103,7 @@ struct ReportView: View {
                 .accessibilityLabel("What went wrong, and what were you doing?")
                 .onChange(of: text) { _, now in if now.count > Self.longest { text = String(now.prefix(Self.longest)) } }
         }
-        .padding(.vertical, VeraSpace.md)
-        .veraField()
+        .veraField(vertical: VeraSpace.md)
         Text("Don't include passwords or keys. Sent to your configured sync server if remote logging is enabled.").veraFont(.meta).foregroundStyle(Dx.muted)
     }
 
