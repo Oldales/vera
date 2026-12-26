@@ -17,8 +17,7 @@ struct HomeView: View {
     @State private var showDownloads = false
     @State private var ambientColour: Color?
     @State private var isScrolling = false
-    @State private var billboardShowing: CGFloat = 1
-    @State private var visibleKeys: Set<String> = []
+    @State private var billboardEnough = true
     @State private var failureNowMs = HomeFailure.nowMs()
 
     private static let topKey = "top"
@@ -217,6 +216,9 @@ struct HomeView: View {
         if size.width > size.height {
             return min(cardWidth / 3.2, size.height * 0.78)
         }
+        if size.width > 600 {
+            return min(cardWidth / 2.0, size.height * 0.42)
+        }
         let natural = cardWidth / HomeBillboardRules.uprightRatio
         let hasContinue = !resume.isEmpty && !isFailing
         guard hasContinue else { return natural }
@@ -238,113 +240,113 @@ struct HomeView: View {
     var body: some View {
         GeometryReader { g in
             let width = g.size.width
-            let wide = width > g.size.height
+            let wide = width > 600 || width > g.size.height
             let cardHeight = billboardHeight(in: g.size, topInset: g.safeAreaInsets.top)
             let showBillboardSlot = !isFailing && (!slides.isEmpty || waitingForKidsAllowed || (!stremio.homeLane.billboardReady && !isTrulyEmpty))
 
             ScrollView {
-                ZStack(alignment: .top) {
-                    ambientBackdrop(height: cardHeight + 280 + g.safeAreaInsets.top)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    headerSection(topInset: g.safeAreaInsets.top)
+                        .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(Self.topKey, visible: $0) }
 
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        headerSection(topInset: g.safeAreaInsets.top)
-                            .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(Self.topKey, visible: $0) }
-
-                        if showBillboardSlot {
-                            Group {
-                                if !slides.isEmpty {
-                                    Billboard(
-                                        props: BillboardProps(
-                                            titles: slides,
-                                            continueIds: Set(stremio.continueWatching.map(\.title.id)),
-                                            height: cardHeight,
-                                            showingFraction: billboardShowing,
-                                            wide: wide,
-                                            covered: party,
-                                            scrolling: isScrolling,
-                                            seconds: stremio.homeLane.billboardSeconds,
-                                            isAllowed: isTitleEligible
-                                        ),
-                                        opened: $opened,
-                                        ambientColour: $ambientColour
-                                    )
-                                    .id("\(stremio.veraCacheViewer ?? ""):\(kind ?? "all")")
-                                } else {
-                                    HomeBillboardPlaceholder(height: cardHeight)
-                                }
-                            }
-                            .padding(.bottom, VeraSpace.billboardGap)
-                            .onScrollVisibilityChange(threshold: 0.05) { updateVisibility("billboard", visible: $0) }
-                        }
-
-                        if !resume.isEmpty {
-                            Shelf(title: "Continue Watching") {
-                                ForEach(resume) { item in
-                                    HomeContinueTile(item: item)
-                                }
-                            }
-                            .padding(.bottom, VeraSpace.rowBottom)
-                            .onScrollVisibilityChange(threshold: 0.05) { updateVisibility("continue", visible: $0) }
-                        }
-
-                        if isFailing {
-                            ReachFailure(
-                                text: "None of them answered. Check your connection and try again. Downloads still play.",
-                                second: stremio.kidsNow ? nil : .init { showDownloads = true }
-                            ) {
-                                let now = HomeFailure.nowMs()
-                                stremio.homeLane.failure = HomeFailure.retry(nowMs: now)
-                                failureNowMs = now
-                                stremio.retryAllowedCheck(titles: allCandidateTitles)
-                                Task { await stremio.pullRefreshHome() }
-                            }
-                            .frame(minHeight: g.size.height * (resume.isEmpty ? 0.62 : 0.44))
-                        }
-
-                        if !isFailing && kind == nil && !displayedAiring.isEmpty {
-                            Shelf(title: "Airing This Week", gap: VeraSpace.sm) {
-                                ForEach(displayedAiring) { item in
-                                    NavigationLink(value: Route.title(TitleRef(type: "series", id: item.id, name: item.name))) {
-                                        HomeAiringCard(item: item)
-                                            .zoomSource(item.id)
-                                    }
-                                    .buttonStyle(VeraPressStyle())
-                                }
-                            }
-                            .padding(.bottom, VeraSpace.rowBottom)
-                            .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(QuietHome.airingKey, visible: $0) }
-                        }
-
-                        if !isFailing && displayedRows.isEmpty {
-                            if isTrulyEmpty {
-                                EmptyState(
-                                    symbol: "puzzlepiece.extension",
-                                    title: "Nothing to show yet",
-                                    text: "Install addons to fill Home: open Profile, then Addons."
+                    if showBillboardSlot {
+                        Group {
+                            if !slides.isEmpty {
+                                Billboard(
+                                    props: BillboardProps(
+                                        titles: slides,
+                                        continueIds: Set(stremio.continueWatching.map(\.title.id)),
+                                        height: cardHeight,
+                                        showingFraction: billboardEnough ? 1 : 0,
+                                        wide: wide,
+                                        covered: party,
+                                        scrolling: isScrolling,
+                                        seconds: stremio.homeLane.billboardSeconds,
+                                        isAllowed: isTitleEligible
+                                    ),
+                                    opened: $opened,
+                                    ambientColour: $ambientColour
                                 )
+                                .id("\(stremio.veraCacheViewer ?? ""):\(kind ?? "all")")
                             } else {
-                                ForEach(0..<3, id: \.self) { _ in
-                                    ShelfPlaceholder(title: "")
-                                        .padding(.bottom, VeraSpace.rowBottom)
-                                }
+                                HomeBillboardPlaceholder(height: cardHeight)
                             }
                         }
+                        .padding(.bottom, VeraSpace.billboardGap)
+                        .onScrollVisibilityChange(threshold: 0.05) { updateVisibility("billboard", visible: $0) }
+                    }
 
-                        if !isFailing {
-                            ForEach(displayedRows) { entry in
-                                homeRow(entry)
+                    if !resume.isEmpty {
+                        Shelf(title: "Continue Watching") {
+                            ForEach(resume) { item in
+                                HomeContinueTile(item: item)
+                            }
+                        }
+                        .padding(.bottom, VeraSpace.rowBottom)
+                        .onScrollVisibilityChange(threshold: 0.05) { updateVisibility("continue", visible: $0) }
+                    }
+
+                    if isFailing {
+                        ReachFailure(
+                            text: "None of them answered. Check your connection and try again. Downloads still play.",
+                            second: stremio.kidsNow ? nil : .init { showDownloads = true }
+                        ) {
+                            let now = HomeFailure.nowMs()
+                            stremio.homeLane.failure = HomeFailure.retry(nowMs: now)
+                            failureNowMs = now
+                            stremio.retryAllowedCheck(titles: allCandidateTitles)
+                            Task { await stremio.pullRefreshHome() }
+                        }
+                        .frame(minHeight: g.size.height * (resume.isEmpty ? 0.62 : 0.44))
+                    }
+
+                    if !isFailing && kind == nil && !displayedAiring.isEmpty {
+                        Shelf(title: "Airing This Week", gap: VeraSpace.sm) {
+                            ForEach(displayedAiring) { item in
+                                NavigationLink(value: Route.title(TitleRef(type: "series", id: item.id, name: item.name))) {
+                                    HomeAiringCard(item: item)
+                                        .zoomSource(item.id)
+                                }
+                                .buttonStyle(VeraPressStyle())
+                            }
+                        }
+                        .padding(.bottom, VeraSpace.rowBottom)
+                        .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(QuietHome.airingKey, visible: $0) }
+                    }
+
+                    if !isFailing && displayedRows.isEmpty {
+                        if isTrulyEmpty {
+                            EmptyState(
+                                symbol: "puzzlepiece.extension",
+                                title: "Nothing to show yet",
+                                text: "Install addons to fill Home: open Profile, then Addons."
+                            )
+                        } else {
+                            ForEach(0..<3, id: \.self) { _ in
+                                ShelfPlaceholder(title: "")
                                     .padding(.bottom, VeraSpace.rowBottom)
-                                    .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(entry.itemKey, visible: $0) }
                             }
                         }
                     }
-                    .padding(.bottom, VeraSpace.xxxl)
+
+                    if !isFailing {
+                        ForEach(displayedRows) { entry in
+                            homeRow(entry)
+                                .padding(.bottom, VeraSpace.rowBottom)
+                                .onScrollVisibilityChange(threshold: 0.05) { updateVisibility(entry.itemKey, visible: $0) }
+                        }
+                    }
+                }
+                .padding(.bottom, VeraSpace.xxxl)
+                .background(alignment: .top) {
+                    ambientBackdrop(height: cardHeight + 280 + g.safeAreaInsets.top)
                 }
             }
             .scrollIndicators(.hidden)
             .onScrollPhaseChange { _, phase in
-                isScrolling = phase != .idle
-                if phase == .idle && stremio.homeLane.quietWaiting {
+                let active = phase != .idle
+                if isScrolling != active { isScrolling = active }
+                if !active && stremio.homeLane.quietWaiting {
                     reconcileQuietHome()
                 }
             }
@@ -352,10 +354,10 @@ struct HomeView: View {
                 let y = geo.contentOffset.y
                 let past = y > max(g.safeAreaInsets.top + 36, VeraSize.touch)
                 let shown: CGFloat = cardHeight > 0 ? min(max((cardHeight + 96 - y) / cardHeight, 0), 1) : 0
-                return ScrollMetrics(pastHeader: past, billboardShowing: shown)
+                return ScrollMetrics(pastHeader: past, billboardEnough: shown >= 0.5)
             } action: { _, next in
-                pastHeader = next.pastHeader
-                billboardShowing = next.billboardShowing
+                if pastHeader != next.pastHeader { pastHeader = next.pastHeader }
+                if billboardEnough != next.billboardEnough { billboardEnough = next.billboardEnough }
             }
             .dxScrollEdgeEffectHidden(!pastHeader)
             .ignoresSafeArea(edges: .top)
@@ -401,7 +403,7 @@ struct HomeView: View {
             if oldId != nil && oldId != newId {
                 showDownloads = false
                 ambientColour = nil
-                visibleKeys = []
+                stremio.homeLane.visibleKeys = []
                 failureNowMs = HomeFailure.nowMs()
             }
             stremio.hydrateHomeCacheIfNeeded()
@@ -431,7 +433,7 @@ struct HomeView: View {
 
     private struct ScrollMetrics: Equatable {
         var pastHeader: Bool
-        var billboardShowing: CGFloat
+        var billboardEnough: Bool
     }
 
     private var candidateSignature: String {
@@ -449,9 +451,9 @@ struct HomeView: View {
 
     private func updateVisibility(_ key: String, visible: Bool) {
         if visible {
-            visibleKeys.insert(key)
+            stremio.homeLane.visibleKeys.insert(key)
         } else {
-            visibleKeys.remove(key)
+            stremio.homeLane.visibleKeys.remove(key)
         }
         if !isScrolling && stremio.homeLane.quietWaiting {
             reconcileQuietHome()
@@ -467,7 +469,7 @@ struct HomeView: View {
             kids: stremio.kidsNow,
             rules: rulesForViewer,
             layout: stremio.layout,
-            visibleKeys: visibleKeys,
+            visibleKeys: stremio.homeLane.visibleKeys,
             isAllowed: isTitleEligible
         )
         stremio.homeLane.quietRows = result.rows
@@ -922,7 +924,7 @@ private struct Billboard: View {
             }
             .padding(.top, VeraSpace.xs)
         }
-        .frame(maxWidth: wide ? 380 : .infinity, alignment: wide ? .leading : .center)
+        .frame(maxWidth: wide ? 420 : .infinity, alignment: wide ? .leading : .center)
         .padding(VeraSpace.lg)
         .frame(maxWidth: .infinity, alignment: wide ? .bottomLeading : .bottom)
     }

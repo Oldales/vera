@@ -32,10 +32,13 @@ extension ScreenTests {
             }
 
             // Scroll through Airing This Week, For you, and addon catalog rows
-            app.swipeUp()
+            let airing = element("Airing This Week")
+            for _ in 0..<3 where !(airing.exists && airing.isHittable) { app.swipeUp() }
             waitFor("Airing This Week")
             shot("home-rows-1")
-            app.swipeUp()
+
+            let popular = element("Popular Films")
+            for _ in 0..<4 where !(popular.exists && popular.isHittable) { app.swipeUp() }
             waitFor("Popular Films")
             shot("home-rows-2")
         }
@@ -49,9 +52,14 @@ extension ScreenTests {
 
             try open("home-failed", text: size)
             waitFor("Couldn't reach your addons")
-            XCTAssertTrue(app.buttons["Try again"].firstMatch.isHittable)
-            XCTAssertTrue(app.buttons["Downloads"].firstMatch.isHittable)
             shot("home-failed")
+            let downloads = app.buttons["Downloads"].firstMatch
+            for _ in 0..<4 where !(downloads.exists && downloads.isHittable) { app.swipeUp() }
+            XCTAssertTrue(downloads.isHittable)
+            let retry = app.buttons["Try again"].firstMatch
+            for _ in 0..<2 where !(retry.exists && retry.isHittable) { app.swipeDown() }
+            XCTAssertTrue(retry.isHittable)
+            retry.tap()
         }
 
         try open("home-offline", text: .normal)

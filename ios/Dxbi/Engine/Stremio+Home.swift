@@ -751,6 +751,7 @@ final class HomeLane: LaneState {
     @ObservationIgnored let limits = HomeLimits()
     @ObservationIgnored let quietHome = QuietHome()
     @ObservationIgnored var steadyPosters: [String: String] = [:]
+    @ObservationIgnored var visibleKeys: Set<String> = []
     @ObservationIgnored var billboardGen = 0
     @ObservationIgnored var billboardLaterTask: Task<Void, Never>?
     @ObservationIgnored var billboardUpgradeTask: Task<Void, Never>?
@@ -874,6 +875,7 @@ final class HomeLane: LaneState {
         limits.clear()
         quietHome.reset()
         steadyPosters = [:]
+        visibleKeys = []
         billboardGen += 1
         billboardLaterTask?.cancel()
         billboardLaterTask = nil
