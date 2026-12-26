@@ -888,6 +888,13 @@ enum StreamRetry {
                     close["startMs"] = num.doubleValue
                 }
             }
+            if let rawFromZero = active["veraFromZero"] {
+                if let num = rawFromZero as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+                    close["veraFromZero"] = num.boolValue
+                } else if let flag = rawFromZero as? Bool {
+                    close["veraFromZero"] = flag
+                }
+            }
             if let veraNext = active["veraNext"] as? [Any] { close["veraNext"] = veraNext }
             if let veraTried = active["veraTried"] as? [Any] { close["veraTried"] = veraTried }
             if let qualities = active["qualities"] as? [Any] { close["qualities"] = qualities }

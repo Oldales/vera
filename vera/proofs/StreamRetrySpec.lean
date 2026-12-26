@@ -773,16 +773,20 @@ theorem play_rpc_refusal_never_starts_and_gates_toast (raw : PlayLaunchRaw) (isC
     shouldShowLaunchRefusal (parsePlayLaunch raw) isCurrent = isCurrent := by
   rcases h with rfl | rfl <;> simp [parsePlayLaunch, shouldShowLaunchRefusal]
 
-/-- Explicit `veraManual = false` and `startMs = 0` survive carry-over onto `pendingClose` without collapsing to `none`. -/
+/-- Explicit `veraManual = false`, `startMs = 0`, and `veraFromZero = false/true` survive carry-over onto `pendingClose` without collapsing to `none`. -/
 structure PendingCloseCarry where
   veraManual : Option Bool
   startMs : Option Nat
+  veraFromZero : Option Bool
   deriving DecidableEq, Repr
 
-def carryManualAndStart (payloadManual : Option Bool) (payloadStartMs : Option Nat) : PendingCloseCarry :=
-  { veraManual := payloadManual, startMs := payloadStartMs }
+def carryManualAndStart (payloadManual : Option Bool) (payloadStartMs : Option Nat) (payloadFromZero : Option Bool) : PendingCloseCarry :=
+  { veraManual := payloadManual, startMs := payloadStartMs, veraFromZero := payloadFromZero }
 
 theorem explicit_false_and_zero_preserved :
-    carryManualAndStart (some false) (some 0) = { veraManual := some false, startMs := some 0 } := rfl
+    carryManualAndStart (some false) (some 0) (some false) =
+      { veraManual := some false, startMs := some 0, veraFromZero := some false } ∧
+    carryManualAndStart (some true) (some 0) (some true) =
+      { veraManual := some true, startMs := some 0, veraFromZero := some true } := ⟨rfl, rfl⟩
 
 end StreamRetry

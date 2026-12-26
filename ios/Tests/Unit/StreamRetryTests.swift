@@ -1001,7 +1001,7 @@ final class StreamRetryTests: XCTestCase {
         var closeExplicitZero: JSON = [:]
         StreamRetry.enrichPendingClose(
             &closeExplicitZero,
-            active: ["veraManual": false, "startMs": 0],
+            active: ["veraManual": false, "startMs": 0, "veraFromZero": false],
             plan: plan,
             context: StreamRetry.CloseContext(veraFailed: StreamRetry.RetryCode.ioBadHttpStatus.rawValue, veraRendered: false, online: true),
             nextToken: 4,
@@ -1009,11 +1009,12 @@ final class StreamRetryTests: XCTestCase {
         )
         XCTAssertEqual(closeExplicitZero["veraManual"] as? Bool, false)
         XCTAssertEqual((closeExplicitZero["startMs"] as? NSNumber)?.doubleValue, 0.0)
+        XCTAssertEqual(closeExplicitZero["veraFromZero"] as? Bool, false)
 
         var closeExplicitTrue: JSON = [:]
         StreamRetry.enrichPendingClose(
             &closeExplicitTrue,
-            active: ["veraManual": true, "startMs": 42_500],
+            active: ["veraManual": true, "startMs": 42_500, "veraFromZero": true],
             plan: plan,
             context: StreamRetry.CloseContext(veraFailed: StreamRetry.RetryCode.ioBadHttpStatus.rawValue, veraRendered: false, online: true),
             nextToken: 5,
@@ -1021,6 +1022,7 @@ final class StreamRetryTests: XCTestCase {
         )
         XCTAssertEqual(closeExplicitTrue["veraManual"] as? Bool, true)
         XCTAssertEqual((closeExplicitTrue["startMs"] as? NSNumber)?.doubleValue, 42_500.0)
+        XCTAssertEqual(closeExplicitTrue["veraFromZero"] as? Bool, true)
 
         var closeAbsent: JSON = [:]
         StreamRetry.enrichPendingClose(
@@ -1033,6 +1035,7 @@ final class StreamRetryTests: XCTestCase {
         )
         XCTAssertNil(closeAbsent["veraManual"])
         XCTAssertNil(closeAbsent["startMs"])
+        XCTAssertNil(closeAbsent["veraFromZero"])
     }
 
     @MainActor
