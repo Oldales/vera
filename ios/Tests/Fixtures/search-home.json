@@ -48,10 +48,35 @@
         {"id": "16", "name": "Animation"}
       ]
     },
+    "phone.veraSearchSpotlight": {
+      "items": [
+        {"id": "tt99999941", "type": "movie", "name": "Glass Meridian", "poster": "drawn:poster:Glass Meridian", "background": "drawn:wide:Glass Meridian", "logo": "drawn:logo:Glass Meridian", "year": "2026"},
+        {"id": "tt99999942", "type": "series", "name": "The Tide Office", "poster": "drawn:poster:The Tide Office", "background": "drawn:wide:The Tide Office", "logo": "drawn:logo:The Tide Office", "year": "2026-"},
+        {"id": "tt99999943", "type": "movie", "name": "Paper Comet", "poster": "drawn:poster:Paper Comet", "background": "drawn:wide:Paper Comet", "logo": "drawn:logo:Paper Comet", "year": "2026"},
+        {"id": "tt99999944", "type": "movie", "name": "Salt Lantern", "poster": "drawn:poster:Salt Lantern", "background": "drawn:wide:Salt Lantern", "logo": "drawn:logo:Salt Lantern", "year": "2019"},
+        {"id": "tt99999945", "type": "movie", "name": "Nine Quiet Rooms", "poster": "drawn:poster:Nine Quiet Rooms", "background": "drawn:wide:Nine Quiet Rooms", "logo": "drawn:logo:Nine Quiet Rooms", "year": "2016"},
+        {"id": "tt99999946", "type": "series", "name": "Winter Ferry", "poster": "drawn:poster:Winter Ferry", "background": "drawn:wide:Winter Ferry", "logo": "drawn:logo:Winter Ferry", "year": "2018-2020"},
+        {"id": "tt99999947", "type": "movie", "name": "Orchard Line", "poster": "drawn:poster:Orchard Line", "background": "drawn:wide:Orchard Line", "logo": "drawn:logo:Orchard Line", "year": "2004"},
+        {"id": "tt99999948", "type": "movie", "name": "Copper Coast", "poster": "drawn:poster:Copper Coast", "background": "drawn:wide:Copper Coast", "logo": "drawn:logo:Copper Coast", "year": "2012"},
+        {"id": "tt99999949", "type": "movie", "name": "The Last Cartographer", "poster": "drawn:poster:The Last Cartographer", "background": "drawn:wide:The Last Cartographer", "logo": "drawn:logo:The Last Cartographer", "year": "1998"}
+      ],
+      "incomplete": false
+    },
     "phone.veraMoodsState": {
+      "viewer": "main",
       "aiEnabled": true,
-      "pinnedHome": [
-        {"id": "custom-1", "type": "movie", "sort": "popular"}
+      "favorites": ["custom-1"],
+      "pinnedHome": ["custom-1"],
+      "pinnedConfig": {
+        "custom-1": {"type": "movie", "sort": "popular"}
+      },
+      "builtins": [
+        {"id": "feel-good", "name": "Feel-good", "line": "Warm comedies, feel-good dramas and family favorites", "icon": "feelgood", "light": "#e7bf67", "ground": "#2d2514", "type": "all", "supportsMovies": true, "supportsSeries": true, "kidsSafe": true, "custom": false},
+        {"id": "mind-bending", "name": "Mind-bending", "line": "Twists, time loops, psychological puzzles and smart sci-fi", "icon": "mindbending", "light": "#8bc4dc", "ground": "#182831", "type": "all", "supportsMovies": true, "supportsSeries": true, "kidsSafe": true, "custom": false},
+        {"id": "adrenaline", "name": "Adrenaline", "line": "High-stakes action, thrillers and heists rated 6.5+", "icon": "adrenaline", "light": "#efa080", "ground": "#2e2016", "type": "all", "supportsMovies": true, "supportsSeries": true, "kidsSafe": true, "custom": false},
+        {"id": "date-night", "name": "Date night", "line": "Romantic comedies and sharp love stories", "icon": "datenight", "light": "#e2a5bf", "ground": "#2b1d22", "type": "all", "supportsMovies": true, "supportsSeries": true, "kidsSafe": false, "custom": false},
+        {"id": "cozy", "name": "Cozy", "line": "Gentle comfort, slice-of-life and warm animation", "icon": "cozy", "light": "#c6d28d", "ground": "#232a1a", "type": "all", "supportsMovies": true, "supportsSeries": true, "kidsSafe": true, "custom": false},
+        {"id": "scary", "name": "Scary", "line": "Horror films and eerie supernatural series", "icon": "scary", "light": "#bbb6cf", "ground": "#1d1a2c", "type": "all", "supportsMovies": true, "supportsSeries": true, "kidsSafe": false, "custom": false}
       ],
       "custom": [
         {
@@ -59,9 +84,13 @@
           "name": "Rainy harbour",
           "line": "Slow-burn mysteries by the sea",
           "type": "movie",
+          "supportsMovies": true,
+          "supportsSeries": false,
           "length": "medium",
           "obscurity": "gems",
           "palette": "teal",
+          "custom": true,
+          "kidsSafe": false,
           "updatedAt": 1700000000
         }
       ],
@@ -76,19 +105,30 @@
     },
     "phone.veraMoodFavorite": {
       "ok": true,
+      "favorited": false,
       "state": {
+        "viewer": "main",
         "aiEnabled": true,
-        "pinnedHome": [{"id": "custom-1", "type": "movie", "sort": "popular"}],
-        "custom": []
+        "favorites": [],
+        "pinnedHome": ["custom-1"],
+        "pinnedConfig": {"custom-1": {"type": "movie", "sort": "popular"}},
+        "custom": [{"id": "custom-1", "name": "Rainy harbour", "line": "Slow-burn mysteries by the sea", "type": "movie", "supportsMovies": true, "supportsSeries": false, "updatedAt": 1700000000}]
       }
     },
     "phone.veraMoodPin": {
       "ok": true,
+      "pinned": true,
       "updated": false,
       "state": {
+        "viewer": "main",
         "aiEnabled": true,
-        "pinnedHome": [{"id": "custom-1", "type": "movie", "sort": "popular"}, {"id": "feel-good", "type": "all", "sort": "popular"}],
-        "custom": []
+        "favorites": ["custom-1"],
+        "pinnedHome": ["custom-1", "feel-good"],
+        "pinnedConfig": {
+          "custom-1": {"type": "movie", "sort": "popular"},
+          "feel-good": {"type": "all", "sort": "popular"}
+        },
+        "custom": [{"id": "custom-1", "name": "Rainy harbour", "line": "Slow-burn mysteries by the sea", "type": "movie", "supportsMovies": true, "supportsSeries": false, "updatedAt": 1700000000}]
       }
     },
     "phone.veraMoodCreate": {
@@ -99,19 +139,29 @@
         "line": "Slow-burn mysteries by the sea"
       },
       "state": {
+        "viewer": "main",
         "aiEnabled": true,
-        "pinnedHome": [{"id": "custom-1", "type": "movie", "sort": "popular"}],
-        "custom": [{"id": "custom-1", "name": "Rainy harbour", "line": "Slow-burn mysteries by the sea", "type": "movie", "updatedAt": 1700000000}]
+        "favorites": ["custom-1"],
+        "pinnedHome": ["custom-1"],
+        "pinnedConfig": {"custom-1": {"type": "movie", "sort": "popular"}},
+        "custom": [{"id": "custom-1", "name": "Rainy harbour", "line": "Slow-burn mysteries by the sea", "type": "movie", "supportsMovies": true, "supportsSeries": false, "updatedAt": 1700000000}]
       }
     },
     "phone.veraMoodSeeds": {
       "items": [
-        {"id": 501, "tmdbId": 501, "media": "movie", "title": "The Long Orbit", "year": "2025"},
-        {"id": 502, "tmdbId": 502, "media": "tv", "title": "North Station", "year": "2021"}
+        {"id": "tt99999902", "tmdbId": 501, "media": "movie", "type": "movie", "name": "The Long Orbit", "title": "The Long Orbit", "year": "2025", "genreIds": [878, 12]},
+        {"id": "tt99999911", "tmdbId": 502, "media": "tv", "type": "series", "name": "North Station", "title": "North Station", "year": "2021", "genreIds": [18, 80]}
       ]
     },
     "phone.veraMoodSearchConsent": {
-      "descriptionSearch": {"available": true, "on": true}
+      "viewer": "main",
+      "aiEnabled": true,
+      "favorites": ["custom-1"],
+      "pinnedHome": ["custom-1"],
+      "pinnedConfig": {"custom-1": {"type": "movie", "sort": "popular"}},
+      "custom": [{"id": "custom-1", "name": "Rainy harbour", "line": "Slow-burn mysteries by the sea", "type": "movie", "supportsMovies": true, "supportsSeries": false, "updatedAt": 1700000000}],
+      "descriptionSearch": {"available": true, "on": true},
+      "adultContent": {"available": true, "on": false}
     }
   },
   "shared": {
@@ -123,7 +173,8 @@
           "line": "Just out. Find your next watch.",
           "dark": 4278921770,
           "light": 4290766556,
-          "grid": {"type": "all", "preset": "New releases", "sort": "newest"}
+          "grid": {"type": "all", "preset": "New releases", "sort": "popular", "base": {"recentDays": 60, "fresh": true, "sort": "popular"}, "veraSpot": "new"},
+          "filter": {"recentDays": 60, "fresh": true, "sort": "popular", "rating": 0, "genres": {}, "preset": "New releases"}
         },
         {
           "id": "gems",
@@ -131,7 +182,8 @@
           "line": "A little less obvious. Just as good.",
           "dark": 4281079570,
           "light": 4293640883,
-          "grid": {"type": "all", "preset": "Hidden gems", "sort": "rated"}
+          "grid": {"type": "all", "preset": "Hidden gems", "sort": "popular", "base": {"gems": true, "rating": 7, "maxVotes": 1500, "minAgeDays": 365}, "veraSpot": "gems"},
+          "filter": {"gems": true, "rating": 7, "maxVotes": 1500, "minAgeDays": 365, "sort": "popular", "genres": {}, "preset": "Hidden gems"}
         },
         {
           "id": "rated",
@@ -139,7 +191,8 @@
           "line": "Rated 8 or more.",
           "dark": 4281079570,
           "light": 4293640883,
-          "grid": {"type": "all", "preset": "Top rated", "sort": "rated"}
+          "grid": {"type": "all", "preset": "Top rated", "sort": "rated", "base": {"sort": "rated", "rating": 8}, "veraSpot": "rated"},
+          "filter": {"sort": "rated", "rating": 8, "genres": {}, "preset": "Top rated"}
         }
       ]
     },
@@ -155,6 +208,8 @@
           "custom": true,
           "favorite": true,
           "pinned": true,
+          "supportsMovies": true,
+          "supportsSeries": false,
           "grid": {"type": "movie", "preset": "Rainy harbour", "sort": "popular"}
         },
         {

@@ -20,6 +20,7 @@ final class PictureInPicture: NSObject {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
         let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: mpv.layer, playbackDelegate: self)
         controller = AVPictureInPictureController(contentSource: source)
+        controller?.delegate = self
         controller?.requiresLinearPlayback = false
         controller?.canStartPictureInPictureAutomaticallyFromInline = true
     }
@@ -30,8 +31,10 @@ final class PictureInPicture: NSObject {
     func end() {
         controller?.canStartPictureInPictureAutomaticallyFromInline = false
         controller?.stopPictureInPicture()
+        controller?.delegate = nil
         controller?.contentSource = nil
         controller = nil
+        VeraLaunchIntro.shared.setInPictureInPicture(false)
     }
 
     /** Tells the small window that playing, paused or the length changed */
@@ -59,5 +62,23 @@ extension PictureInPicture: AVPictureInPictureSampleBufferPlaybackDelegate {
     nonisolated func pictureInPictureController(_ c: AVPictureInPictureController, skipByInterval interval: CMTime, completion: @escaping () -> Void) {
         MainActor.assumeIsolated { mpv.seek(by: CMTimeGetSeconds(interval)) }
         completion()
+    }
+}
+
+extension PictureInPicture: AVPictureInPictureControllerDelegate {
+    nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        MainActor.assumeIsolated { VeraLaunchIntro.shared.setInPictureInPicture(true) }
+    }
+
+    nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        MainActor.assumeIsolated { VeraLaunchIntro.shared.setInPictureInPicture(true) }
+    }
+
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        MainActor.assumeIsolated { VeraLaunchIntro.shared.setInPictureInPicture(false) }
+    }
+
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        MainActor.assumeIsolated { VeraLaunchIntro.shared.setInPictureInPicture(false) }
     }
 }

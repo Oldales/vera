@@ -32,6 +32,7 @@ import com.notdxbi.dxbi.tv.phone.ui.search.veraOrderedMoodSpecs
 import com.notdxbi.dxbi.tv.phone.ui.search.veraPersonGrid
 import com.notdxbi.dxbi.tv.phone.ui.search.veraRowGridPure
 import com.notdxbi.dxbi.tv.phone.ui.search.veraSearchCacheKey
+import com.notdxbi.dxbi.tv.phone.ui.search.veraSearchEffective
 import com.notdxbi.dxbi.tv.phone.ui.search.veraShownSort
 import com.notdxbi.dxbi.tv.phone.ui.search.veraSpotFilters
 import java.util.concurrent.ConcurrentHashMap
@@ -58,7 +59,9 @@ internal fun Front.searchAsks(): Map<String, suspend (JSONObject) -> Any?> = map
         veraOrderedMoodSpecs(kids, o.optJSONObject("saved")).map { m ->
             json(
                 "id" to m.id, "name" to m.name, "line" to m.line, "icon" to m.icon, "light" to m.lightArgb, "ground" to m.groundArgb,
-                "custom" to m.custom, "favorite" to m.favorited, "pinned" to m.pinned, "grid" to m.apply(veraGridOf("all")),
+                "custom" to m.custom, "favorite" to m.favorited, "pinned" to m.pinned,
+                "supportsMovies" to m.supportsMovies, "supportsSeries" to m.supportsSeries,
+                "grid" to m.apply(veraGridOf("all")),
             )
         }
     },
@@ -66,7 +69,12 @@ internal fun Front.searchAsks(): Map<String, suspend (JSONObject) -> Any?> = map
         val keyed = settings.tmdbKey.isNotBlank()
         (if (keyed) VERA_SPOT_SPECS + VERA_SPOT_POPULAR_SPEC + VERA_SPOT_RATED_SPEC else listOf(VERA_SPOT_POPULAR_SPEC)).map { s ->
             val grid = if (s.key == "popular") veraGridOf("all") else veraSpotFilters(s.key)(veraGridOf("all"))
-            json("id" to s.key, "name" to s.title, "line" to s.line, "dark" to s.darkArgb, "light" to s.lightArgb, "grid" to grid.put(SPOT, s.key))
+            // (what the page is asked with for the card's posters, once it has a type: no Browse, which would call off the one that's open)
+            val filter = if (s.key == "popular") json("sort" to "popular") else veraSearchEffective(veraSpotFilters(s.key)(JSONObject()))
+            json(
+                "id" to s.key, "name" to s.title, "line" to s.line, "dark" to s.darkArgb, "light" to s.lightArgb,
+                "grid" to grid.put(SPOT, s.key), "filter" to filter,
+            )
         }
     },
     "brands" to { o ->

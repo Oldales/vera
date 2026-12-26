@@ -788,4 +788,54 @@ class FrontTest {
         reopened.job.cancel()
         reopened.over.await()
     }
+
+    /** The page is asked for the Browse card's posters with these, as Android asks: never with the list still folded up in "base" */
+    @Test
+    fun eachSpotlightSaysWhatThePageIsAskedWith() = test {
+        val f = front("""{"tmdbKey":"k"}""")
+        val asked = (f.answer("spotlights") as JSONArray).objects().associate { it.optString("id") to it.optJSONObject("filter")!! }
+        assertEquals(setOf("new", "gems", "popular", "rated"), asked.keys)
+        assertEquals(60, asked.getValue("new").optInt("recentDays"))
+        assertTrue(asked.getValue("new").optBoolean("fresh"))
+        assertTrue(asked.getValue("gems").optBoolean("gems"))
+        assertEquals("rated", asked.getValue("rated").optString("sort"))
+        assertEquals(8, asked.getValue("rated").optInt("rating"))
+        assertEquals("popular", asked.getValue("popular").optString("sort"))
+        for ((id, filter) in asked) for (key in listOf("base", "veraSpot", "type")) assertTrue(filter.isNull(key), "$id: $key")
+    }
+
+    @Test
+    fun moodsCarrySupportedTypesAndSearchReportsNoAddonsAndNoneMatch() = test {
+        val f = front()
+        f.rules("ann")
+        val saved = json(
+            "custom" to listOf(
+                json("id" to "film-only", "name" to "Films Only", "line" to "Studio", "type" to "movie", "supportsMovies" to true, "supportsSeries" to false),
+                json("id" to "series-only", "name" to "Series Only", "line" to "Network", "type" to "series", "supportsMovies" to false, "supportsSeries" to true),
+            ),
+        )
+        val moods = (f.answer("moods", json("saved" to saved)) as JSONArray).objects()
+        val filmOnly = moods.first { it.optString("id") == "film-only" }
+        val seriesOnly = moods.first { it.optString("id") == "series-only" }
+        assertEquals(true, filmOnly.optBoolean("supportsMovies"))
+        assertEquals(false, filmOnly.optBoolean("supportsSeries"))
+        assertEquals(false, seriesOnly.optBoolean("supportsMovies"))
+        assertEquals(true, seriesOnly.optBoolean("supportsSeries"))
+
+        // Viewer with no search-capable addons emits noAddons = true
+        f.tell("page", json("type" to "addons", "data" to json("viewer" to "ann", "settled" to true, "addons" to emptyList<Any>())).toString())
+        f.ready()
+        val noAddons = f.all("search", json("words" to "orbit")).last() as JSONObject
+        assertEquals("empty", noAddons.optString("state"))
+        assertEquals(true, noAddons.optBoolean("noAddons"))
+        assertEquals(false, noAddons.optBoolean("noneMatch"))
+
+        // Addon returns unrelated titles -> noneMatch = true
+        f.addons("ann")
+        search(metas(film("tt0000099", "Unrelated Lantern")))
+        val unrelated = f.all("search", json("words" to "zebra")).last() as JSONObject
+        assertEquals("results", unrelated.optString("state"))
+        assertEquals(false, unrelated.optBoolean("noAddons"))
+        assertEquals(true, unrelated.optBoolean("noneMatch"))
+    }
 }
