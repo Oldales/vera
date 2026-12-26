@@ -5,12 +5,16 @@
 #   ios/Tests/lab.sh iphone         an iPhone 15 (the owner's), the unit tests too
 #   ios/Tests/lab.sh small|ipad     an iPhone SE, an iPad Pro
 #   ios/Tests/lab.sh iphone full    also in the largest text, and a clip of the motion
+#   ios/Tests/lab.sh iphone units   only the unit tests: no pictures
 #
-# Leaves ios/build/lab/: <device>/*.png, motion.mp4, and a .log (every step's time) and .xcresult for each part.
+# Leaves ios/build/lab/: <device>/*.png, motion.mp4, and a .log (every step's time) and .xcresult for each part. And
+# units-passed and pictures-passed, each only when that did: one of them failing doesn't make the other run again (ios.yml).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 name=${1:-iphone}
 full=${2:-}
+units=
+if [ "$full" = units ]; then units=yes; full=; fi
 lab="$PWD/build/lab"
 rm -rf "$lab"
 mkdir -p "$lab/$name"
@@ -199,7 +203,18 @@ run() {
   fi
 }
 
-if [ "$name" = iphone ]; then run screens DxbiTests DxbiUITests/ScreenTests; else run screens DxbiUITests/ScreenTests; fi
+if [ "$name" = iphone ]; then
+  run units DxbiTests
+  if [ "$failed" -eq 0 ]; then touch "$lab/units-passed"; fi
+  if [ -n "$units" ]; then step finished; exit $failed; fi
+fi
+units_failed=$failed
+failed=0
+# (a unit test leaves pictures of its own)
+pictures() { find "$lab/$name" -name '*.png' | wc -l; }
+before=$(pictures)
+
+run screens DxbiUITests/ScreenTests
 if [ "$name" = iphone ] && [ -n "$full" ]; then
   xcrun simctl io "$device" recordVideo --codec h264 --force "$lab/motion.mp4" &
   camera=$!
@@ -211,6 +226,7 @@ fi
 step finished
 ls "$lab/$name"
 # (tests can pass and leave nothing to look at)
-if ! ls "$lab/$name"/*.png >/dev/null 2>&1; then echo "::error::No pictures"; failed=1; fi
+if [ "$(pictures)" -le "$before" ]; then echo "::error::No pictures"; failed=1; fi
 if [ "$name" = iphone ] && [ -n "$full" ] && [ ! -s "$lab/motion.mp4" ]; then echo "::error::No clip"; failed=1; fi
-exit $failed
+if [ "$failed" -eq 0 ]; then touch "$lab/pictures-passed"; fi
+exit $((failed || units_failed))

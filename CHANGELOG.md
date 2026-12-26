@@ -6,6 +6,22 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Share your setup keeps to what the switch says (all platforms):** When a change under "What they get" couldn't be
+  sent, the switch went back but the change stayed saved, so the next code could share Home or settings that looked off.
+  The switch now stays where you put it, and people you share with get the change at a later sync. Something switched off
+  while an update is going out isn't sent with it (`vera/sync/share.js`, `ShareSetupSpec.lean`).
+- **A parental PIN counts for the viewer it was given for (phone):** If the viewer changed while the PIN was being
+  checked, it could open the next kids profile's Settings, or allow the title there. Now it opens nothing
+  (`vera/phone/controls-bridge.js`, `ViewerSafetySpec.lean`).
+- **A refused download leaves nothing behind (Windows):** When the app turned down a download of the streaming server
+  or FFmpeg (a wrong address, or an error from the site), its empty file could still appear a moment later, after the
+  clean-up. It now waits until the file is closed (`app/src/utils/StreamingServer.ts`).
+- **18+ titles known only by their genre (all platforms):** With 18+ off, a title whose only mark is its genre (Adult,
+  Hentai, Porn, XXX) could still play. Stremio's core hands an addon's `genres` on as `links`, and the check read only
+  `genres`. It reads both now, and Vera's own lists use the same rule (`vera/core/adult-safety.js`,
+  `AdultSafetySpec.lean`).
+- **Home's welcome after a profile switch (Android phone):** Switching from the Profile tab or the tab bar could leave
+  Home saying "Welcome" to the profile before, when that screen closed before the switch was through.
 - **Leaner sync cron and bounded per-device keys (all platforms & sync Worker):** Stopped the sync Worker's hourly cron
   from scanning the entire `entries` table every hour (backfilling `account_activity` once in `0008_cron_and_prune.sql`
   and guarding the fallback on empty `account_activity`), gated multi-day retention (logs, share links/envelopes/codes,
@@ -70,13 +86,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   filter and turn around; an episode has its own menu, also when you hold it. More has Add to category, Allow for kids, Hide
   from lists, Info & Credits and Share. The stream list says when a film is still in theaters, and starts with Vera's pick.
   A title that can't be reached says so and tries again by itself once you're back online. On a Kids profile a title page
-  now stays closed until its rating is known. A season some catalogs list as a show of its own will open in its show, with
-  a few more extras, once the shared engine is in the app (`ios/Dxbi/UI/Title`, `ios/Dxbi/UI/Streams`).
+  now stays closed until its rating is known. A season some catalogs list as a show of its own opens in its show
+  (`ios/Dxbi/UI/Title`, `ios/Dxbi/UI/Streams`).
 - **Rate it, and more like it (iPhone and iPad):** Two thumbs come beside Play once you've finished something, and a line
   further down lets you change your answer. Under the cast are its trailers, the collection it's in and More Like This. A
   name or a studio opens a page of its own with who that is and everything of theirs, by type and order. Reviews show each
-  source's score, what critics said and what viewers wrote. Until the shared engine is in the app, More Like This comes from
-  Stremio's page and the rest stays away (`ios/Dxbi/UI/Title`).
+  source's score, what critics said and what viewers wrote (`ios/Dxbi/UI/Title`).
 - **From one title to the next and back (iPhone and iPad):** The poster you tap stays at the top of the page until its own
   picture is there. Going back from another title shows the page as you left it, at once and at the same place, and a swipe
   back you let go of halfway leaves the page on top whole. Holding Back lists the pages you came through
