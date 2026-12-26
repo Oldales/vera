@@ -103,6 +103,11 @@ open Dxbi.xcodeproj
 (`.github/workflows/ios.yml`): one iPhone for a draft, two iPhones and an iPad once it's ready for review.
 `python tools/ios-check.py` fetches the pictures from any computer.
 
+GitHub gives five Macs for every pull request together, so a run takes one only for what's new. A device that passed on exactly
+the same files before (`Tests/made-from.mjs`: the app, its tests, the page's bundles, the shared engine) isn't run again: its
+pictures are handed on. The shared engine and Kotlin's compilers are kept by `main` (`.github/workflows/ios-engine.yml`). The
+tests run without the app's animations (`-VeraFixtureStill`), except those that film them (`MotionTests`).
+
 Those runs start from a simulator that has already set iOS up, which halves the wait for it. `.github/workflows/ios-simulator.yml`
 checks daily that there is one for the iOS GitHub's Macs have now (`Tests/simulator.sh`); without it a run only takes longer.
 If a kept one ever makes good tests fail, delete it (`gh cache list --key simulator- --repo Oldales/vera`, then `gh cache delete

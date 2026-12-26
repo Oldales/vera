@@ -11,12 +11,15 @@ class FixtureCase: XCTestCase {
     /** The largest text too, when lab.sh was asked for everything */
     var sizes: [TextSize] { ProcessInfo.processInfo.environment["VERA_FULL"]?.isEmpty == false ? TextSize.allCases : [.normal] }
 
+    /** Without the app's animations: each one is waited for, after every tap. Only a clip of the motion needs them */
+    var still: Bool { true }
+
     private(set) var app = XCUIApplication()
     private var text = TextSize.normal
 
     override func setUp() {
         continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
+        if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait }
     }
 
     /** [title]: "series/tt99999911", to open on that title's page. [gallery]: a page of UI/Base/Gallery.swift instead of the app */
@@ -26,6 +29,7 @@ class FixtureCase: XCTestCase {
         app.terminate()
         app = XCUIApplication()
         app.launchArguments = ["-VeraFixture", file.path, "-UIPreferredContentSizeCategoryName", text.rawValue]
+        if still { app.launchArguments += ["-VeraFixtureStill", "YES"] }
         if let title { app.launchArguments += ["-VeraFixtureTitle", title] }
         if let gallery { app.launchArguments += ["-VeraGallery", gallery] }
         app.launch()
@@ -37,9 +41,19 @@ class FixtureCase: XCTestCase {
     }
 
     func waitFor(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
-        if element(text).waitForExistence(timeout: 30) { return }
-        shot("missing")
-        XCTFail("\"\(text)\" never showed", file: file, line: line)
+        // (not waitForExistence: that looks for the first time after a second, also when it's there already)
+        let end = Date(timeIntervalSinceNow: 30)
+        // (less and less often: looking takes the app's time too, and GitHub's Macs have little)
+        var pause = 0.2
+        while !element(text).exists {
+            guard Date() < end else {
+                shot("missing")
+                XCTFail("\"\(text)\" never showed", file: file, line: line)
+                return
+            }
+            Thread.sleep(forTimeInterval: pause)
+            pause = min(pause * 1.5, 1)
+        }
     }
 
     /** Along the bottom on an iPhone, along the top on an iPad */

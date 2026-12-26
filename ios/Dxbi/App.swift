@@ -36,7 +36,8 @@ struct DxbiApp: App {
     private var first: some View {
         #if DEBUG && targetEnvironment(simulator)
         // (every shared part on one page, for its pictures: UI/Base/Gallery.swift)
-        if let page = Gallery.page { Gallery(page: page) } else { RootView() }
+        Group { if let page = Gallery.page { Gallery(page: page) } else { RootView() } }
+            .transaction { if VeraFixture.still { $0.animation = nil; $0.disablesAnimations = true } }
         #else
         RootView()
         #endif

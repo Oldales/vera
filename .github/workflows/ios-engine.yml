@@ -1,0 +1,148 @@
+name: iPhone's shared engine
+
+# Keeps what the pull request runs would each have to make or download again: the shared engine for the simulator
+# (ios/engine.sh), the mark that its tests passed there, and Kotlin's compilers, for ios.yml and ci.yml. What main keeps, every pull request can use, and there is
+# room for one copy of these, not for one of each pull request. Only makes what isn't there yet. Read-only permissions,
+# zero secrets.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - tv/engine-ios/**
+      - tv/app/src/main/java/**
+      - tv/app/src/test/java/**
+      - vera/test/fixtures/**
+      - tv/gradle/wrapper/**
+      - ios/engine.sh
+      - ios/Tests/made-from.mjs
+      - .github/workflows/ios-engine.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-engine-${{ github.ref }}
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    outputs:
+      from: ${{ steps.made.outputs.from }}
+      engine: ${{ steps.engine.outputs.cache-hit }}
+      tests: ${{ steps.made.outputs.tests }}
+      passed: ${{ steps.passed.outputs.cache-hit }}
+      mac: ${{ steps.mac.outputs.cache-hit }}
+      linux: ${{ steps.linux.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - id: made
+        run: |
+          echo "from=$(node ios/Tests/made-from.mjs engine)" | tee -a "$GITHUB_OUTPUT"
+          echo "tests=$(node ios/Tests/made-from.mjs tests)" | tee -a "$GITHUB_OUTPUT"
+
+      - id: passed
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: engine-passed
+          key: engine-passed-${{ steps.made.outputs.tests }}
+          lookup-only: true
+
+      - id: engine
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/VeraEngine
+          key: engine-simulator-${{ steps.made.outputs.from }}
+          lookup-only: true
+
+      - id: mac
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.konan
+          key: konan-mac-${{ hashFiles('tv/engine-ios/**/build.gradle.kts') }}
+          lookup-only: true
+
+      - id: linux
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.konan
+          key: konan-linux-${{ hashFiles('tv/engine-ios/build.gradle.kts') }}
+          lookup-only: true
+
+  simulator:
+    needs: look
+    if: needs.look.outputs.engine != 'true' || needs.look.outputs.passed != 'true' || needs.look.outputs.mac != 'true'
+    # the same Mac as ios.yml
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.konan
+          key: konan-mac-${{ hashFiles('tv/engine-ios/**/build.gradle.kts') }}
+          restore-keys: konan-mac-
+
+      # (with the Xcode of ios.yml: engine.sh makes it again for another one)
+      - run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode"; fi
+          bash ios/engine.sh simulator
+
+      - if: needs.look.outputs.engine != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/build/VeraEngine
+          key: engine-simulator-${{ needs.look.outputs.from }}
+
+      - if: needs.look.outputs.passed != 'true'
+        working-directory: tv
+        run: |
+          ./gradlew -p engine-ios iosSimulatorArm64Test --console=plain
+          touch ../engine-passed
+
+      - if: needs.look.outputs.passed != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: engine-passed
+          key: engine-passed-${{ needs.look.outputs.tests }}
+
+  # For ci.yml's tests of it on Linux
+  linux:
+    needs: look
+    if: needs.look.outputs.linux != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.konan
+          key: konan-linux-${{ hashFiles('tv/engine-ios/build.gradle.kts') }}
+          restore-keys: konan-linux-
+
+      # (what ci.yml runs: it downloads the compilers it needs)
+      - working-directory: tv
+        run: ./gradlew -p engine-ios linuxX64Test compileKotlinIosArm64 --no-daemon

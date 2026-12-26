@@ -2,6 +2,8 @@ import XCTest
 
 /** Slow, plain moves for lab.sh to film: what a still picture can't show */
 final class MotionTests: FixtureCase {
+    override var still: Bool { false }
+
     func testPosterToTitleAndBack() throws {
         try open("home")
         waitFor("Continue Watching")
