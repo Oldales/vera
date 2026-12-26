@@ -1244,52 +1244,38 @@ async function userOf(key) {
 // An account's synced entries are one row of sync_accounts: a save writes that row whatever it changed, and D1 counts rows
 // (vera/sync/store.sql). Proved in vera/proofs/SyncStoreSpec.lean.
 //   keys: [[k, t, s, bytes of the value], …] as JSON; vals: the values' JSON, one a line in the same order (JSON has no
-//   line breaks in it); newest: the latest s; rev: another number after every save.
-// Before this each entry was a row of `entries`. What is still there is taken in with the account's next save.
-const valueLine = v => v.includes("\n") ? JSON.stringify(JSON.parse(v)) : v;
+//   line breaks in it); newest: the latest s; rev: a random number after every save, so never one the account had before.
 
-/** What the account has: { rev, rows: Map k → { t, s, v, l } (l: what it counts for in the account's size), old: the rows
- *  of `entries` in it }, and the results of `extra`. from: the values are left out (v undefined) when nothing was stored after it. */
+/** What the account has: { rev, rows: Map k → { t, s, v, l } (l: what it counts for in the account's size) }, and the results
+ *  of `extra`. from: the values are left out (v undefined) when nothing was stored after it. */
 async function readAccount(db, account, now, { from = -1, extra = [] } = {}) {
   const result = await batchWithActivity(db, [
     db.prepare("SELECT rev, keys, CASE WHEN newest > ? THEN vals END AS vals FROM sync_accounts WHERE account = ?").bind(from, account),
-    db.prepare("SELECT k, t, v, s FROM entries WHERE account = ?").bind(account),
     ...extra,
   ], account, now, true);
-  const row = result[0].results?.[0], old = result[1].results || [], rows = new Map();
+  const row = result[0].results?.[0], rows = new Map();
   if (row) {
     const keys = JSON.parse(row.keys), vals = row.vals === null ? null : keys.length ? row.vals.split("\n") : [];
     if (vals && vals.length !== keys.length) throw new Error("Stored account is damaged.");
     for (const [i, [k, t, s, size]] of keys.entries()) rows.set(k, { t, s, v: vals?.[i], l: bytes(k) + size + ROW_OVERHEAD });
   }
-  for (const e of old) if (!(rows.get(e.k)?.t >= e.t)) {
-    const v = valueLine(e.v);
-    rows.set(e.k, { t: e.t, s: e.s, v, l: bytes(e.k) + bytes(v) + ROW_OVERHEAD });
-  }
-  return { rev: row ? row.rev : null, rows, old: old.map(e => [e.k, e.t]), extra: result.slice(2, 2 + extra.length) };
+  return { rev: row ? row.rev : null, rows, extra: result.slice(1, 1 + extra.length) };
 }
 
+const newRev = () => { const [a, b] = crypto.getRandomValues(new Uint32Array(2)); return (a % 2 ** 21) * 2 ** 32 + b; };
+
 /** Puts rows in the place of what was read. False when the account changed in between: nothing is saved then. */
-async function saveAccount(db, account, read, rows, now) {
+async function saveAccount(db, account, read, rows) {
   const list = [...rows], vals = list.map(([, r]) => r.v);
   if (vals.some(v => typeof v !== "string" || v.includes("\n"))) throw new Error("Not a stored value.");
   const newest = list.reduce((n, [, r]) => Math.max(n, r.s), 0);
   const keys = JSON.stringify(list.map(([k, r]) => [k, r.t, r.s, r.l - bytes(k) - ROW_OVERHEAD]));
   const saved = await (read.rev === null
-    // (from the clock: never a number the account had before it was deleted)
     ? db.prepare("INSERT INTO sync_accounts(account, rev, newest, keys, vals) VALUES (?, ?, ?, ?, ?) ON CONFLICT(account) DO NOTHING")
-      .bind(account, now, newest, keys, vals.join("\n"))
-    : db.prepare("UPDATE sync_accounts SET rev = rev + 1, newest = ?, keys = ?, vals = ? WHERE account = ? AND rev = ?")
-      .bind(newest, keys, vals.join("\n"), account, read.rev)).run();
-  if (Number(saved.meta?.changes) !== 1) return false;
-  // Only now, and only the rows as they were read: one that stays is taken in again, which changes nothing.
-  if (read.old.length) {
-    try {
-      await db.prepare("DELETE FROM entries WHERE account = ? AND EXISTS (SELECT 1 FROM json_each(?) w WHERE w.value ->> 0 = k AND w.value ->> 1 = t)")
-        .bind(account, JSON.stringify(read.old)).run();
-    } catch { /* they go with the next save */ }
-  }
-  return true;
+      .bind(account, newRev(), newest, keys, vals.join("\n"))
+    : db.prepare("UPDATE sync_accounts SET rev = ?, newest = ?, keys = ?, vals = ? WHERE account = ? AND rev = ?")
+      .bind(newRev(), newest, keys, vals.join("\n"), account, read.rev)).run();
+  return Number(saved.meta?.changes) === 1;
 }
 const sizeOf = rows => { let n = 0; for (const r of rows.values()) n += r.l; return n; };
 
@@ -2044,7 +2030,7 @@ async function keepLogs(request, env, account) {
   try {
     // Only accounts that sync with Vera can store problem logs in the shared D1 database.
     if (!usable) {
-      const syncs = (await env.DB.prepare("SELECT 1 AS here FROM sync_accounts WHERE account = ?1 UNION ALL SELECT 1 FROM entries WHERE account = ?1 LIMIT 1").bind(account).all()).results?.length > 0;
+      const syncs = (await env.DB.prepare("SELECT 1 AS here FROM sync_accounts WHERE account = ?").bind(account).all()).results?.length > 0;
       if (!syncs) return reply(request, 403, { error: "The problem log is for accounts that sync with Vera." });
       return reply(request, 200, { ok: true, account, kept: 0, skipped: entries.length, results: entries.map(() => "refused") });
     }
@@ -2060,9 +2046,9 @@ async function keepLogs(request, env, account) {
     const scopes = [["", timings ? LOG_ORDINARY_ROWS / 2 : ordinary ? LOG_ORDINARY_ROWS : LOG_DAILY_ROWS],
       singleReport ? ["report:" + account, LOG_ACCOUNT_REPORT_ROWS]
         : [account, timings ? LOG_ACCOUNT_ORDINARY_ROWS / 2 : ordinary ? LOG_ACCOUNT_ORDINARY_ROWS : LOG_ACCOUNT_ROWS]];
-    let preSql = "SELECT 'sync' AS tag, NULL AS scope, 0 AS rows, NULL AS digest, NULL AS text FROM (SELECT 1 FROM sync_accounts WHERE account = ? UNION ALL SELECT 1 FROM entries WHERE account = ? LIMIT 1) " +
+    let preSql = "SELECT 'sync' AS tag, NULL AS scope, 0 AS rows, NULL AS digest, NULL AS text FROM sync_accounts WHERE account = ? " +
       "UNION ALL SELECT 'spend', scope, rows, NULL, NULL FROM log_spend WHERE day = ? AND scope IN (?, ?)";
-    const preArgs = [account, account, day, scopes[0][0], scopes[1][0]];
+    const preArgs = [account, day, scopes[0][0], scopes[1][0]];
     if (events.length) {
       preSql += " UNION ALL SELECT 'seen', NULL, 0, event, NULL FROM log_receipts WHERE account = ? AND device = ? AND event IN (" +
         events.map(() => "?").join(",") + ")";
@@ -2852,7 +2838,7 @@ async function keepDiary(request, _env, _account) {
 // - share_tries and log_spend: counters for hours or days. Deleting them would reset the limits they are for.
 // - share_addon_locks: held for two minutes by a device that is changing this account's addons right now. Without it
 //   this device could take addons off while the other one is still putting them in.
-const ERASE_OWN = ["sync_accounts", "entries", "account_activity", "logs", "log_receipts", "log_report_receipts", "log_retention",
+const ERASE_OWN = ["sync_accounts", "account_activity", "logs", "log_receipts", "log_report_receipts", "log_retention",
   "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"];
 const ERASE_SHARE = ["share_codes", "share_links", "share_envelopes"];
 
@@ -2872,6 +2858,8 @@ async function eraseRows(db, account, now) {
   // (a server that hasn't had every migration yet lacks some tables: it stores nothing in those)
   const found = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all();
   const has = new Set(found.results.map((t) => t.name));
+  // (without its own table the entries are still in the one from before: "deleted" wouldn't be true)
+  if (!has.has("sync_accounts")) throw new Error("sync_accounts is missing");
   const work = ERASE_OWN.filter((t) => has.has(t)).map((t) => db.prepare(`DELETE FROM ${t} WHERE account = ?`).bind(account));
   const share = ERASE_SHARE.filter((t) => has.has(t));
   // (they came in one migration. With only some of them the rules below can't run, and "deleted" wouldn't be true)
@@ -2937,10 +2925,9 @@ export default {
       await env.DB.batch([
         env.DB.prepare(
           "INSERT OR IGNORE INTO account_activity(account, last_seen) " +
-          "SELECT account, ? FROM (SELECT account FROM sync_accounts UNION SELECT account FROM entries) WHERE NOT EXISTS (SELECT 1 FROM account_activity)",
+          "SELECT account, ? FROM sync_accounts WHERE NOT EXISTS (SELECT 1 FROM account_activity)",
         ).bind(now),
         env.DB.prepare("DELETE FROM sync_accounts WHERE account IN (SELECT account FROM account_activity WHERE last_seen < ?)").bind(idleCutoff),
-        env.DB.prepare("DELETE FROM entries WHERE account IN (SELECT account FROM account_activity WHERE last_seen < ?)").bind(idleCutoff),
         env.DB.prepare(
           "DELETE FROM account_activity WHERE last_seen < ? " +
           "AND NOT EXISTS (SELECT 1 FROM share_links l WHERE (l.owner = account_activity.account OR l.member = account_activity.account) " +
@@ -3109,7 +3096,7 @@ export default {
           rows = next;
           break;
         }
-        if (rows === read.rows || await saveAccount(env.DB, account, read, rows, now)) break;
+        if (rows === read.rows || await saveAccount(env.DB, account, read, rows)) break;
       }
       // What this device doesn't have yet, less what it just sent.
       const again = new Set([...behind].slice(0, 60));

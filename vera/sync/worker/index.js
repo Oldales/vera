@@ -40,10 +40,9 @@ export default {
       await env.DB.batch([
         env.DB.prepare(
           "INSERT OR IGNORE INTO account_activity(account, last_seen) " +
-          "SELECT account, ? FROM (SELECT account FROM sync_accounts UNION SELECT account FROM entries) WHERE NOT EXISTS (SELECT 1 FROM account_activity)",
+          "SELECT account, ? FROM sync_accounts WHERE NOT EXISTS (SELECT 1 FROM account_activity)",
         ).bind(now),
         env.DB.prepare("DELETE FROM sync_accounts WHERE account IN (SELECT account FROM account_activity WHERE last_seen < ?)").bind(idleCutoff),
-        env.DB.prepare("DELETE FROM entries WHERE account IN (SELECT account FROM account_activity WHERE last_seen < ?)").bind(idleCutoff),
         env.DB.prepare(
           "DELETE FROM account_activity WHERE last_seen < ? " +
           "AND NOT EXISTS (SELECT 1 FROM share_links l WHERE (l.owner = account_activity.account OR l.member = account_activity.account) " +
@@ -212,7 +211,7 @@ export default {
           rows = next;
           break;
         }
-        if (rows === read.rows || await saveAccount(env.DB, account, read, rows, now)) break;
+        if (rows === read.rows || await saveAccount(env.DB, account, read, rows)) break;
       }
       // What this device doesn't have yet, less what it just sent.
       const again = new Set([...behind].slice(0, 60));

@@ -10,7 +10,7 @@
   Invariants proved:
   1. Cron gating (`runDailyCron`): on the hourly cron (`"0 * * * *"`), daily maintenance runs at exactly one
      UTC hour (`3`) per 24-hour day; manual/test triggers (`none`) and non-hourly crons always run daily maintenance.
-  2. Activity backfill guard: once `account_activity` is non-empty, cron never scans `entries`, and any account
+  2. Activity backfill guard: once `account_activity` is non-empty, cron never scans the accounts, and any account
      without an `account_activity` row is never pruned as idle.
   3. Raw-string per-device SQL predicate fidelity: the exact SQLite PK-range + length + no-`_`-in-suffix predicate
      (`k >= prefix ∧ k < end ∧ length(k) > prefix.length ∧ ¬suffix.contains '_'`, with ASCII `'_'` = 95 → ``'`'`` = 96)
@@ -21,7 +21,7 @@
      and up to `maxDevices` fresh non-null rows ALWAYS survive regardless of newer tombstones or expired rows.
   5. `statsShare:*` and `watchMarks:*` server pruning: non-null rows are NEVER deleted regardless of age;
      recent `'null'` tombstones (`< tombstoneAge`) are preserved; only expired `'null'` tombstones are deleted.
-  6. Quota safety: pruning before `vera_sync_limit` (or before `careful` retry) never increases account bytes or rows.
+  6. Quota safety: pruning before the size check (or before `careful` retry) never increases account bytes or rows.
   7. Two-phase lossless `watchMarks` compaction:
      - `isSynced` fails closed whenever signed out, sync disabled, in-flight (`busy`), unconfirmed account, dirty, or held.
      - If `_boundMarks` evicts a folded mark (`bounded = prev`), Phase 1 performs NO write (no sync loop) and Phase 2
@@ -452,7 +452,7 @@ theorem expired_tombstones_removed (tombstoneCutoff : Nat) (r : EntryRow)
   simp [keepDurableDeviceRow, hnull, this]
 
 -- ---------------------------------------------------------------------------
--- 5. Pruning before `vera_sync_limit` (and before `careful` retry) is quota-monotone
+-- 5. Pruning before the size check (and before `careful` retry) is quota-monotone
 -- ---------------------------------------------------------------------------
 
 theorem prune_never_grows_count {α : Type} (p : α → Bool) (xs : List α) :

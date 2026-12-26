@@ -182,7 +182,6 @@ workerNext = replaceBlock(workerNext, "vera/sync/worker.js", workerBody, "tools/
 const schemaPath = join(root, "tools/profile-sync/schema.sql");
 const schemaOriginal = readLf(schemaPath);
 let schemaNext = schemaOriginal;
-schemaNext = replaceBlock(schemaNext, "vera/sync/quota.sql", readLf(join(root, "vera/sync/quota.sql")), "tools/profile-sync/schema.sql", "sql");
 schemaNext = replaceBlock(schemaNext, "vera/sync/store.sql", readLf(join(root, "vera/sync/store.sql")), "tools/profile-sync/schema.sql", "sql");
 schemaNext = replaceBlock(schemaNext, "vera/sync/logs.sql", readLf(join(root, "vera/sync/logs.sql")), "tools/profile-sync/schema.sql", "sql");
 schemaNext = replaceBlock(schemaNext, "vera/sync/share.sql", readLf(join(root, "vera/sync/share.sql")), "tools/profile-sync/schema.sql", "sql");

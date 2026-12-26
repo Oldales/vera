@@ -9,7 +9,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Sync server for many more people on the free plan (sync Worker):** Everything an account syncs is now one row of the
   database instead of one row a key, so a save writes one row however many things changed (a day with a film: 1.4 written
   rows instead of 8, three episodes: 3.4 instead of 18, and 2 to 14 rows read instead of 70 to 380). Cloudflare's free plan counts rows, and
-  that was the limit reached first. Accounts move over by themselves with their next save, old apps keep working, and answers
+  that was the limit reached first. The update moves every account over at once, old apps keep working, and answers
   are the same as before. The last visit is noted once a week instead of once a day; an account is still only cleared after 120
   days without a sync, or up to a week later. A sync server you run yourself needs `npm run deploy`
   (`vera/sync/worker/store.js`, `vera/sync/store.sql`, `tools/profile-sync/migrations/0009_one_row_an_account.sql`,

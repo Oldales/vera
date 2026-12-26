@@ -19,17 +19,18 @@ export function d1(file = ":memory:") {
       return { success: true, meta: { changes: Number(r.changes) } };
     },
   });
-  const dump = () => {
-    const at = (r) => r.account + "|" + r.k;
-    const all = new Map(db.prepare("SELECT account, k, t, v, s FROM entries").all().map((e) => [at(e), { ...e }]));
-    for (const a of db.prepare("SELECT account, keys, vals FROM sync_accounts").all()) {
-      const vals = a.vals.split("\n");
-      for (const [i, [k, t, s]] of JSON.parse(a.keys).entries()) {
-        const r = { account: a.account, k, t, v: vals[i], s };
-        if (!(all.get(at(r))?.t > t)) all.set(at(r), r);
-      }
-    }
-    return [...all.values()].sort((a, b) => (at(a) < at(b) ? -1 : 1));
+  const rowsOf = (a) => {
+    const vals = a.vals.split("\n");
+    return JSON.parse(a.keys).map(([k, t, s], i) => ({ account: a.account, k, t, v: vals[i], s }));
+  };
+  const dump = () => db.prepare("SELECT account, keys, vals FROM sync_accounts ORDER BY account").all().flatMap(rowsOf)
+    .sort((a, b) => (a.account + "|" + a.k < b.account + "|" + b.k ? -1 : 1));
+  const seed = (account, k, t, v, s) => {
+    const left = dump().filter((r) => r.account === account && r.k !== k);
+    if (v !== undefined) left.push({ k, t, v, s });
+    db.prepare("INSERT OR REPLACE INTO sync_accounts(account, rev, newest, keys, vals) VALUES (?, abs(random() % 9007199254740991), ?, ?, ?)").run(account,
+      left.reduce((n, r) => Math.max(n, r.s), 0), JSON.stringify(left.map((r) => [r.k, r.t, r.s, Buffer.byteLength(r.v)])),
+      left.map((r) => r.v).join("\n"));
   };
   return {
     prepare: (sql) => statement(sql),
@@ -45,19 +46,16 @@ export function d1(file = ":memory:") {
       }
       return results;
     },
-    // what's stored, for checks: one { account, k, t, v, s } a synced key (sync_accounts, and `entries` from before it)
+    // what's stored, for checks: one { account, k, t, v, s } a synced key
     dump,
-    /** For a test: what another device or server left there. change gets the entry (null: none) and gives { t, v, s }, or
+    /** For a test: puts one entry there as if a device had synced it. v is the value's JSON. */
+    seed,
+    /** The same for what another device or server left there. change gets the entry (null: none) and gives { t, v, s }, or
      *  null to take it away. v is the value itself, not its JSON. */
     put(account, k, change) {
-      const rows = dump().filter((r) => r.account === account), old = rows.find((r) => r.k === k);
-      const next = change(old ? { t: old.t, s: old.s, v: JSON.parse(old.v) } : null), left = rows.filter((r) => r.k !== k);
-      if (next) left.push({ k, t: next.t, s: next.s, v: JSON.stringify(next.v) });
-      const rev = Number(db.prepare("SELECT rev FROM sync_accounts WHERE account = ?").get(account)?.rev || 0) + 1;
-      db.prepare("DELETE FROM entries WHERE account = ?").run(account);
-      db.prepare("INSERT OR REPLACE INTO sync_accounts(account, rev, newest, keys, vals) VALUES (?, ?, ?, ?, ?)").run(account, rev,
-        left.reduce((n, r) => Math.max(n, r.s), 0), JSON.stringify(left.map((r) => [r.k, r.t, r.s, Buffer.byteLength(r.v)])),
-        left.map((r) => r.v).join("\n"));
+      const old = dump().find((r) => r.account === account && r.k === k);
+      const next = change(old ? { t: old.t, s: old.s, v: JSON.parse(old.v) } : null);
+      seed(account, k, next?.t, next ? JSON.stringify(next.v) : undefined, next?.s);
     },
   };
 }

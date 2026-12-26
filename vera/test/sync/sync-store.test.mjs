@@ -1,8 +1,9 @@
 // How the sync service stores an account (vera/sync/worker/store.js, vera/proofs/SyncStoreSpec.lean): one row, saved only over
-// what was read; the rows from before it taken in; the way back.
+// what was read; the change over from a row for each key; the way back.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { repoRoot } from "../repo.mjs";
@@ -21,43 +22,76 @@ async function service(run) {
   };
   const send = (entries = [], options = {}) => post("/sync", { protocol: 2, partial: true, pack: 1, since: 0, entries, ...options.body }, options);
   const all = async (sql, ...args) => (await db.prepare(sql).bind(...args).all()).results.map((r) => ({ ...r }));
-  const old = (k, v, t, s = t, account = "u1") => db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES (?, ?, ?, ?, ?)").bind(account, k, t, typeof v === "string" ? v : JSON.stringify(v), s).run();
-  try { await run({ db, post, send, all, old }); } finally { globalThis.fetch = saved; }
+  try { await run({ db, post, send, all }); } finally { globalThis.fetch = saved; }
 }
 const byKey = (answer) => Object.fromEntries(answer.entries.map((e) => [e.k, e.v]));
 
-test("rows from before are answered at once, and move into the account's row with its next save", () => service(async ({ send, all, old }) => {
-  const t = Date.now() - 1000;
-  await old("viewers", { list: [{ id: "main", name: "Zoë 🎬" }] }, t);
-  await old("progress:main", '{\n  "tt1": 5\n}', t); // (written by hand, over several lines)
-  await old("viewers", { list: [] }, t, t, "u2");
-  assert.deepEqual(byKey(await send()), { viewers: { list: [{ id: "main", name: "Zoë 🎬" }] }, "progress:main": { tt1: 5 } });
-  assert.equal((await all("SELECT * FROM sync_accounts")).length, 0, "reading moves nothing");
-  assert.equal((await send([{ k: "hidden:main", t: Date.now(), v: ["movie:tt1"] }])).status, 200);
-  assert.deepEqual(await all("SELECT account FROM entries"), [{ account: "u2" }], "only this account's rows went");
-  assert.equal((await all("SELECT * FROM sync_accounts")).length, 1);
-  assert.deepEqual(byKey(await send()), { viewers: { list: [{ id: "main", name: "Zoë 🎬" }] }, "progress:main": { tt1: 5 }, "hidden:main": ["movie:tt1"] });
-}));
+const sql = (name) => readFileSync(resolve(repoRoot, "tools/profile-sync", name), "utf8");
+const migrations = readdirSync(resolve(repoRoot, "tools/profile-sync/migrations")).sort().map((name) => "migrations/" + name);
+const BEFORE = migrations.filter((name) => name < "migrations/0009"), CHANGE = migrations.find((name) => name.startsWith("migrations/0009"));
+const shape = (db) => db.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").all().map((r) => [r.type, r.name, r.sql.replace(/\s+/g, " ")]);
+/** A server from before, with these rows of `entries`. */
+function before(rows) {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY, name TEXT UNIQUE)"); // (wrangler's own)
+  for (const name of BEFORE) db.exec(sql(name));
+  for (const r of rows) db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES (?, ?, ?, ?, ?)").run(...r);
+  return db;
+}
+const change = (db) => { db.exec(sql(CHANGE)); db.prepare("INSERT INTO d1_migrations(name) VALUES (?)").run(CHANGE.slice("migrations/".length)); };
+const ROWS = [
+  ["u1", "avatarPhoto:main", 7, '"a,b]"', 8],
+  ["u1", "hidden:main", 3, "[]", 4],
+  ["u1", "parentPin", 5, "null", 6],
+  ["u1", "progress:main", 9, '{"$z":"AAAAAAAA"}', 9],
+  ["u1", "settings", 1, '{"tmdbKey":{"v":{"enc":1},"at":3}}', 2],
+  ["u1", "viewers", 1700000000000, '{"list":[{"id":"main","name":"Zoë \\"🎬\\" \\\\ line\\nbreak","n":1.5e-7}]}', 1700000000001],
+  ["u2", "viewers", 4, '{"list":[]}', 5],
+];
+// what a Worker from before asks of the database (its sync, its delete, its problem log)
+const OLD_WORKER = ["SELECT k, t, v, s FROM entries WHERE account = 'u1'", "SELECT v, t FROM entries WHERE account = 'u1' AND k = 'settings'", "DELETE FROM entries WHERE account = 'u1'",
+  "INSERT INTO entries(account, k, t, v, s) VALUES ('u1', 'viewers', 1, '[]', 1)", "SELECT 1 FROM entries WHERE account = 'u1' LIMIT 1"];
+const NEW_WORKER = ["SELECT rev, keys, vals FROM sync_accounts WHERE account = 'u1'", "DELETE FROM sync_accounts WHERE account = 'u1'"];
 
-test("an old row that is still there never wins over a newer entry, and a newer one does", () => service(async ({ send, all, old }) => {
-  const t = Date.now() - 5000;
-  assert.equal((await send([{ k: "progress:main", t, v: "new" }, { k: "forYou:main", t, v: "old" }])).status, 200);
-  await old("progress:main", '"old"', t - 1);
-  await old("forYou:main", '"new"', t + 1, Date.now());
-  for (let i = 0; i < 2; i++) assert.deepEqual(byKey(await send()), { "progress:main": "new", "forYou:main": "new" });
-  assert.equal((await send([{ k: "hidden:main", t: Date.now(), v: [] }])).status, 200);
-  assert.deepEqual(await all("SELECT * FROM entries"), []);
-  assert.deepEqual(byKey(await send()), { "progress:main": "new", "forYou:main": "new", "hidden:main": [] });
-}));
+test("the change over: every account's rows are one row, byte for byte, and a Worker from before gets an error, never an empty account", () => {
+  const db = before(ROWS);
+  change(db);
+  const rows = db.prepare("SELECT * FROM sync_accounts ORDER BY account").all();
+  assert.deepEqual(rows.map((r) => [r.account, r.newest]), [["u1", 1700000000001], ["u2", 5]]);
+  assert.deepEqual(rows.flatMap((r) => JSON.parse(r.keys).map(([k, t, s, size], i) => {
+    const v = r.vals.split("\n")[i];
+    assert.equal(size, Buffer.byteLength(v), k);
+    return [r.account, k, t, v, s];
+  })), ROWS);
+  assert.ok(rows.every((r) => Number.isSafeInteger(r.rev) && r.rev >= 0) && rows[0].rev !== rows[1].rev);
+  for (const ask of OLD_WORKER) assert.throws(() => db.prepare(ask).run(), /no such column|no column named/, ask);
+  assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%moving%' OR name LIKE 'vera_sync_%'").all(), [], "nothing of the old rows is left behind");
+});
 
-test("a save that went in answers so, also when the old rows couldn't be deleted yet", () => service(async ({ db, send, all, old }) => {
-  await old("viewers", { list: [] }, 5);
-  const DB = { ...db, prepare: (sql) => { if (/^DELETE FROM entries/.test(sql)) throw new Error("D1_ERROR"); return db.prepare(sql); } };
-  assert.equal((await send([{ k: "hidden:main", t: 6, v: [] }], { DB })).status, 200);
-  assert.equal((await all("SELECT * FROM entries")).length, 1);
-  assert.equal((await send([{ k: "hidden:main", t: 7, v: ["movie:tt1"], b: 6 }])).status, 200);
-  assert.deepEqual(await all("SELECT * FROM entries"), []);
-  assert.deepEqual(byKey(await send()), { viewers: { list: [] }, "hidden:main": ["movie:tt1"] });
+test("a value written by hand over several lines goes on one", () => {
+  const db = before([["u1", "progress:main", 1, '{\n  "tt1": 5\n}', 1], ["u1", "viewers", 1, "[]", 1]]);
+  change(db);
+  assert.equal(db.prepare("SELECT vals FROM sync_accounts").get().vals, '{"tt1":5}\n[]');
+});
+
+test("the way back: the rows and the rules of before, and a current Worker gets an error; then forward again", () => {
+  const db = before(ROWS), was = shape(db);
+  change(db);
+  db.exec(sql("rollback/0009_rows_again.sql"));
+  assert.deepEqual(db.prepare("SELECT account, k, t, v, s FROM entries ORDER BY account, k").all().map((r) => Object.values(r)), ROWS);
+  assert.deepEqual(shape(db), was);
+  assert.deepEqual(db.prepare("SELECT name FROM d1_migrations").all(), [], "npm run deploy changes it over again");
+  for (const ask of NEW_WORKER) assert.throws(() => db.prepare(ask).run(), /no such table: sync_accounts/, ask);
+  change(db);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sync_accounts").get().n, 2);
+});
+
+test("a server that wasn't changed over yet: sync and delete say so, neither takes the account for empty", () => service(async ({ db, post, send }) => {
+  await db.prepare("DROP TABLE sync_accounts").run();
+  assert.equal((await send()).status, 503);
+  const answer = await post("/delete", { confirm: "delete" });
+  assert.equal(answer.status, 503);
+  assert.equal(answer.deleted, undefined);
 }));
 
 test("two devices saving at the same moment: both changes stay", () => service(async ({ db, send }) => {
@@ -91,10 +125,25 @@ test("data deleted while a save is on its way doesn't come back with it", () => 
   };
   assert.equal((await send([{ k: "hidden:main", t: 6, v: [] }], { DB: racing(db, () => erase(false)) })).status, 200);
   assert.deepEqual(Object.keys(byKey(await send())), ["hidden:main"], "only what this save itself brought");
-  // (deleted and already begun again: its number starts at the clock, so the save doesn't take it for the row it read)
-  await new Promise((r) => setTimeout(r, 5));
-  assert.equal((await send([{ k: "hidden:x", t: 7, v: [] }], { DB: racing(db, () => erase(true)) })).status, 200);
+  // (deleted and already begun again, all in the same millisecond: the save doesn't take it for the row it read)
+  const clock = Date.now, at = clock();
+  Date.now = () => at;
+  try {
+    assert.equal((await post("/delete", { confirm: "delete" })).deleted, true);
+    assert.equal((await send([{ k: "viewers", t: 5, v: { list: [] } }])).status, 200);
+    assert.equal((await send([{ k: "hidden:x", t: 7, v: [] }], { DB: racing(db, () => erase(true)) })).status, 200);
+  } finally { Date.now = clock; }
   assert.deepEqual(Object.keys(byKey(await send())).sort(), ["hidden:x", "progress:main"]);
+}));
+
+test("an account's size is counted from what is stored, also for what a save only carried along", () => service(async ({ send, all }) => {
+  const size = 90000, list = (n) => Array.from({ length: 5 }, (_, i) => ({ k: `progress:${n}${i}`, t: Date.now(), v: "é".repeat(size / 2) }));
+  assert.equal((await send(list("a"))).status, 200);
+  assert.equal((await send(list("b"))).status, 200);
+  const [row] = await all("SELECT keys, vals FROM sync_accounts");
+  assert.deepEqual(JSON.parse(row.keys).map((k) => k[3]), row.vals.split("\n").map((v) => Buffer.byteLength(v)));
+  // (ten times 90 KB is there: another doesn't fit, whichever save brought them)
+  assert.deepEqual((await send([{ k: "progress:c", t: Date.now(), v: "x".repeat(size) }])).refused, ["progress:c"]);
 }));
 
 test("a damaged row is never written over", () => service(async ({ db, send, all }) => {
@@ -125,18 +174,4 @@ test("a visit is noted once a week", () => service(async ({ db, send, all }) => 
     await send();
     assert.equal((await seen()) !== at, moves, days + " days");
   }
-}));
-
-test("the way back: every entry is a row again, a newer row there stays, and the current Worker takes them in again", () => service(async ({ db, send, all, old }) => {
-  const values = { viewers: { list: [{ id: "main", name: 'Zoë "🎬" \\ line\nbreak', n: 1.5e-7 }] }, "hidden:main": [], parentPin: null, "progress:main": { $z: "AAAAAAAA" }, "avatarPhoto:main": "a,b]", settings: { tmdbKey: { v: "x", at: 3 } } };
-  const now = Date.now();
-  assert.equal((await send(Object.entries(values).map(([k, v]) => ({ k, t: now, v })))).status, 200);
-  assert.equal((await send([{ k: "viewers", t: 4, v: { list: [] } }], { key: "u2" })).status, 200);
-  await old("hidden:main", ["movie:tt1"], now + 5);
-  const before = db.dump();
-  for (const sql of readFileSync(resolve(repoRoot, "tools/profile-sync/rollback/0009_rows_again.sql"), "utf8").replace(/--.*$/gm, "").split(";").filter((s) => s.trim())) await db.prepare(sql).run();
-  assert.deepEqual(await all("SELECT * FROM sync_accounts"), []);
-  assert.deepEqual((await all("SELECT account, k, t, v, s FROM entries ORDER BY account, k")).map((r) => ({ ...r, v: JSON.parse(r.v) })), before.map((r) => ({ ...r, v: JSON.parse(r.v) })));
-  const answer = byKey(await send());
-  assert.deepEqual(answer, { ...values, "hidden:main": ["movie:tt1"] });
 }));

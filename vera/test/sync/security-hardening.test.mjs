@@ -96,8 +96,12 @@ test("Catalog worker: per-IP daily cap stops one IP from exhausting global VECTO
   assert.equal(await spendEmbedding(env, now, "198.51.100.77"), true, "different IP still allowed");
 });
 
-test("Sync schema: 500-row cap and key/row overhead stop tiny-row quota bypass", () => {
-  const schema = readFileSync(resolve(repoRoot, "tools/profile-sync/schema.sql"), "utf8");
+// The database as it was up to migration 0008, which the way back (tools/profile-sync/rollback/0009_rows_again.sql) makes again
+const rowsSchema = () => ["0001_initial", "0002_no_downgrade_all_keys", "0003_diary", "0004_security_hardening", "0005_share_v2", "0006_drop_entries_since", "0007_size_once", "0008_cron_and_prune"]
+  .map((name) => readFileSync(resolve(repoRoot, `tools/profile-sync/migrations/${name}.sql`), "utf8")).join("\n");
+
+test("Sync schema before 0009: 500-row cap and key/row overhead stop tiny-row quota bypass", () => {
+  const schema = rowsSchema();
   const db = new DatabaseSync(":memory:");
   db.exec(schema);
   const ins = db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES (?, ?, ?, ?, ?)");
@@ -364,7 +368,7 @@ test("Pass 2C/2D Catalog & Log hardening: query plans, vibe noStore fallback, ca
   assert.match(red, /C:\\Users\\\[user\]/);
 
   // 7. Existing >500-row sync account can still update existing keys (UPSERT) while new keys are blocked
-  const syncSchema = readFileSync(resolve(repoRoot, "tools/profile-sync/schema.sql"), "utf8");
+  const syncSchema = rowsSchema();
   const sdb = new DatabaseSync(":memory:");
   sdb.exec(syncSchema);
   const ins = sdb.prepare("INSERT INTO entries(account, k, t, v, s) VALUES (?, ?, ?, ?, ?)");

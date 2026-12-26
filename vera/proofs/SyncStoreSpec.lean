@@ -3,15 +3,17 @@
 
   All of an account's entries are one row: a save reads it, works out what it becomes, and puts that in its place only
   when it is still the row that was read (`rev`). Otherwise it starts again. So a save writes one row however many
-  things changed, and D1's free plan counts rows. Entries from before this are one row each in `entries`: they are taken
-  in with the first save and then deleted.
+  things changed, and D1's free plan counts rows. Before this each entry was a row of `entries`: the migration
+  (tools/profile-sync/migrations/0009_one_row_an_account.sql) makes them into the new rows for every account at once and
+  leaves nothing an older Worker can read or write. The way back (tools/profile-sync/rollback/0009_rows_again.sql) does
+  the same in the other direction.
 
   What has to hold:
   * `same_rev_same_doc`, `save_on_what_is_there`: a save that goes in was worked out from what the account had at that
     moment, also when the account was deleted and made again in between. Every check done on what was read (size, times,
     encryption) is therefore a check on what is stored.
-  * `absorb_newest`, `absorb_again`, `absorbed_row_can_go`, `old_row_never_returns`: taking in the old rows keeps the newest of
-    each, can be done twice, and deleting what was taken in afterwards loses nothing.
+  * `every_answer_is_the_data`, `a_done_delete_is_done`: while the server is changed over, a Worker of either kind answers
+    with the account's data or not at all. It never takes an account for an empty one, and never says "deleted" when it isn't.
   * `split_join`: the values come back out of the row as they went in.
   * `nothing_new_needs_no_values`: a device that is up to date is answered without reading the values.
   * `pruned_was_away`: an account is only cleared after the whole time without a sync, though its last visit is noted
@@ -26,43 +28,35 @@ structure Stored (α : Type) where
   rev : Nat
   doc : α
 
-/-- The account's row, and the highest `rev` it ever had. -/
+/-- The account's row, and every `rev` it ever had. -/
 structure World (α : Type) where
   row : Option (Stored α)
-  high : Nat
+  used : List Nat
 
-/-- What can happen to it. A new row's `rev` starts at the clock in milliseconds (`fresh`), which has passed every `rev`
-    it had before: an account is saved far less than once a millisecond. -/
+/-- What can happen to it. Every save, the first one too, gives the row a `rev` it never had (`fresh`): a random number of
+    53 bits. Not a count or the clock: an account deleted and begun again could come by the same one. -/
 inductive Step {α : Type} : World α → World α → Prop
-  | save (r : Stored α) (h : Nat) (d : α) (hr : r.rev ≤ h) :
-      Step ⟨some r, h⟩ ⟨some ⟨r.rev + 1, d⟩, max h (r.rev + 1)⟩
-  | delete (r : Option (Stored α)) (h : Nat) : Step ⟨r, h⟩ ⟨none, h⟩
-  | create (h now : Nat) (d : α) (fresh : h < now) : Step ⟨none, h⟩ ⟨some ⟨now, d⟩, now⟩
+  | save (r : Option (Stored α)) (u : List Nat) (n : Nat) (d : α) (fresh : n ∉ u) : Step ⟨r, u⟩ ⟨some ⟨n, d⟩, n :: u⟩
+  | delete (r : Option (Stored α)) (u : List Nat) : Step ⟨r, u⟩ ⟨none, u⟩
 
 inductive Steps {α : Type} : World α → World α → Prop
   | none (w : World α) : Steps w w
   | more {a b c : World α} : Steps a b → Step b c → Steps a c
 
-/-- Since the row `r` was read: it is still there, or everything after it has a higher `rev`. -/
+/-- Since the row `r` was read: it is still there, or no row has its `rev`. -/
 def Since {α : Type} (r : Stored α) (w : World α) : Prop :=
-  r.rev ≤ w.high ∧ (∀ s, w.row = some s → s.rev ≤ w.high) ∧ ((w.row = some r) ∨ (∀ s, w.row = some s → r.rev < s.rev))
+  r.rev ∈ w.used ∧ ((w.row = some r) ∨ (∀ s, w.row = some s → s.rev ≠ r.rev))
 
 theorem since_step {α : Type} (r : Stored α) {a b : World α} (h : Since r a) (st : Step a b) : Since r b := by
-  obtain ⟨h1, h2, h3⟩ := h
+  obtain ⟨h1, _⟩ := h
   cases st with
-  | save q hi d hq =>
-    refine ⟨by simp only [] at h1 ⊢; omega, ?_, Or.inr ?_⟩
-    · intro s hs; simp only [Option.some.injEq] at hs; subst hs; simp only []; omega
-    · intro s hs
-      simp only [Option.some.injEq] at hs; subst hs
-      rcases h3 with h3 | h3
-      · simp only [Option.some.injEq] at h3; subst h3; simp only []; omega
-      · have := h3 q rfl; simp only []; omega
-  | delete q hi => exact ⟨h1, by intro s hs; simp at hs, Or.inr (by intro s hs; simp at hs)⟩
-  | create hi now d fresh =>
-    refine ⟨by simp only [] at h1 ⊢; omega, ?_, Or.inr ?_⟩
-    · intro s hs; simp only [Option.some.injEq] at hs; subst hs; simp
-    · intro s hs; simp only [Option.some.injEq] at hs; subst hs; simp only [] at h1 ⊢; omega
+  | save q u n d fresh =>
+    refine ⟨List.mem_cons_of_mem _ h1, Or.inr ?_⟩
+    intro s hs e
+    simp only [Option.some.injEq] at hs
+    subst hs
+    exact fresh (by simp only [] at e; rw [e]; exact h1)
+  | delete q u => exact ⟨h1, Or.inr (by intro s hs; simp at hs)⟩
 
 theorem since_steps {α : Type} (r : Stored α) {a b : World α} (h : Since r a) (st : Steps a b) : Since r b := by
   induction st with
@@ -70,23 +64,22 @@ theorem since_steps {α : Type} (r : Stored α) {a b : World α} (h : Since r a)
   | more _ s ih => exact since_step r ih s
 
 /-- The same `rev` later on: the very same row. -/
-theorem same_rev_same_doc {α : Type} (r s : Stored α) (h : Nat) (hr : r.rev ≤ h) (w : World α)
-    (st : Steps ⟨some r, h⟩ w) (hs : w.row = some s) (hv : s.rev = r.rev) : s = r := by
-  have start : Since r ⟨some r, h⟩ := ⟨hr, by intro q hq; simp only [Option.some.injEq] at hq; subst hq; exact hr, Or.inl rfl⟩
-  obtain ⟨_, _, h3⟩ := since_steps r start st
-  rcases h3 with h3 | h3
-  · rw [hs] at h3; exact Option.some.inj h3
-  · have := h3 s hs; omega
+theorem same_rev_same_doc {α : Type} (r s : Stored α) (u : List Nat) (hr : r.rev ∈ u) (w : World α)
+    (st : Steps ⟨some r, u⟩ w) (hs : w.row = some s) (hv : s.rev = r.rev) : s = r := by
+  obtain ⟨_, h⟩ := since_steps r ⟨hr, Or.inl rfl⟩ st
+  rcases h with h | h
+  · rw [hs] at h; exact Option.some.inj h
+  · exact absurd hv (h s hs)
 
 /-- `UPDATE … WHERE rev = <the one read>`: what `plan` makes of what was read. -/
-def put {α : Type} (plan : α → α) (read : Stored α) (w : World α) : Option (Stored α) :=
+def put {α : Type} (plan : α → α) (n : Nat) (read : Stored α) (w : World α) : Option (Stored α) :=
   match w.row with
-  | some s => if s.rev = read.rev then some ⟨s.rev + 1, plan read.doc⟩ else none
+  | some s => if s.rev = read.rev then some ⟨n, plan read.doc⟩ else none
   | none => none
 
 /-- When it goes in, it is what `plan` makes of what is there now. -/
-theorem save_on_what_is_there {α : Type} (plan : α → α) (r : Stored α) (h : Nat) (hr : r.rev ≤ h) (w : World α)
-    (st : Steps ⟨some r, h⟩ w) (out : Stored α) (hp : put plan r w = some out) :
+theorem save_on_what_is_there {α : Type} (plan : α → α) (n : Nat) (r : Stored α) (u : List Nat) (hr : r.rev ∈ u) (w : World α)
+    (st : Steps ⟨some r, u⟩ w) (out : Stored α) (hp : put plan n r w = some out) :
     ∃ s, w.row = some s ∧ out.doc = plan s.doc := by
   unfold put at hp
   cases hw : w.row with
@@ -95,75 +88,87 @@ theorem save_on_what_is_there {α : Type} (plan : α → α) (r : Stored α) (h 
     simp only [hw] at hp
     split at hp
     · rename_i hv
-      have := same_rev_same_doc r s h hr w st hw hv
+      have := same_rev_same_doc r s u hr w st hw hv
       subst this
       exact ⟨s, rfl, by rw [← Option.some.inj hp]⟩
     · simp at hp
 
--- The rows from before ----------------------------------------------------------------------------------------------------
+/-- `INSERT … ON CONFLICT DO NOTHING`, for an account that had no row when it was read: only what the save brought itself. -/
+def putNew {α : Type} (n : Nat) (d : α) (w : World α) : Option (Stored α) :=
+  match w.row with
+  | some _ => none
+  | none => some ⟨n, d⟩
 
-structure Entry where
-  t : Nat
-  v : Nat
+/-- It never takes the place of what another device stored in between. -/
+theorem first_save_replaces_nothing {α : Type} (n : Nat) (d : α) (w : World α) (out : Stored α)
+    (hp : putNew n d w = some out) : w.row = none := by
+  unfold putNew at hp
+  cases hw : w.row with
+  | none => rfl
+  | some s => simp [hw] at hp
+
+-- Changing the server over -----------------------------------------------------------------------------------------------
+
+/-- How the database stores accounts, and which one a Worker is written for. -/
+inductive Layout
+  | rows
+  | one
 deriving DecidableEq
 
-abbrev Entries := Nat → Option Entry
+/-- What a server has of an account (`none`: nothing). -/
+structure Server (α : Type) where
+  layout : Layout
+  stored : Option α
 
-/-- The newest of the two for each key; the account's own on a tie. -/
-def absorb (doc old : Entries) : Entries := fun k =>
-  match doc k, old k with
-  | some d, some o => if d.t < o.t then some o else some d
-  | none, o => o
-  | d, none => d
+/-- A Worker asks for a table (or a column of it) that the other layout doesn't have: D1 refuses the whole call, and the
+    Worker answers 503. -/
+def ask {α : Type} (worker : Layout) (s : Server α) : Option (Option α) := if worker = s.layout then some s.stored else none
+def store {α : Type} (worker : Layout) (d : Option α) (s : Server α) : Option (Server α) :=
+  if worker = s.layout then some { s with stored := d } else none
 
-theorem absorb_newest (doc old : Entries) (k : Nat) (e : Entry) (h : doc k = some e ∨ old k = some e) :
-    ∃ r, absorb doc old k = some r ∧ e.t ≤ r.t := by
-  unfold absorb
-  cases hd : doc k <;> cases ho : old k <;> simp only [hd, ho] at h ⊢
+/-- The migration and the way back, and Workers of both kinds saving and deleting before, between and after. The second
+    part is what the last save or delete that was answered with 200 left. -/
+inductive Change {α : Type} : Server α × Option α → Server α × Option α → Prop
+  | over (s : Server α) (truth : Option α) (l : Layout) : Change (s, truth) ({ s with layout := l }, truth)
+  | wrote (worker : Layout) (d truth : Option α) (s s' : Server α) (h : store worker d s = some s') : Change (s, truth) (s', d)
+
+inductive Changes {α : Type} : Server α × Option α → Server α × Option α → Prop
+  | none (w : Server α × Option α) : Changes w w
+  | more {a b c : Server α × Option α} : Changes a b → Change b c → Changes a c
+
+theorem stored_is_truth {α : Type} {a b : Server α × Option α} (h : a.1.stored = a.2) (st : Changes a b) :
+    b.1.stored = b.2 := by
+  induction st with
+  | none => exact h
+  | more _ c ih =>
+    cases c with
+    | over s truth l => exact ih
+    | wrote worker d truth s s' hw =>
+      unfold store at hw
+      split at hw
+      · rw [← Option.some.inj hw]
+      · simp at hw
+
+/-- Whichever Worker answers, at any moment of it: with the account as it is. -/
+theorem every_answer_is_the_data {α : Type} {a b : Server α × Option α} (h : a.1.stored = a.2) (st : Changes a b)
+    (worker : Layout) (d : Option α) (ha : ask worker b.1 = some d) : d = b.2 := by
+  unfold ask at ha
+  split at ha
+  · rw [← Option.some.inj ha]; exact stored_is_truth h st
+  · simp at ha
+
+/-- "Deleted" is only said when there is nothing left for either Worker to find, also after changing over. -/
+theorem a_done_delete_is_done {α : Type} (worker other l : Layout) (s s' : Server α) (h : store worker none s = some s')
+    (d : Option α) (ha : ask other { s' with layout := l } = some d) : d = none := by
+  unfold store at h
+  split at h
+  · have hs := Option.some.inj h
+    subst hs
+    unfold ask at ha
+    split at ha
+    · exact (Option.some.inj ha).symm
+    · simp at ha
   · simp at h
-  · rcases h with h | h
-    · simp at h
-    · exact ⟨_, rfl, by rw [Option.some.inj h]; exact Nat.le_refl _⟩
-  · rcases h with h | h
-    · exact ⟨_, rfl, by rw [Option.some.inj h]; exact Nat.le_refl _⟩
-    · simp at h
-  · rename_i d o
-    split
-    · rcases h with h | h
-      · exact ⟨_, rfl, by rw [← Option.some.inj h]; omega⟩
-      · exact ⟨_, rfl, by rw [Option.some.inj h]; exact Nat.le_refl _⟩
-    · rcases h with h | h
-      · exact ⟨_, rfl, by rw [Option.some.inj h]; exact Nat.le_refl _⟩
-      · exact ⟨_, rfl, by rw [← Option.some.inj h]; omega⟩
-
-/-- The rows are deleted after the save, in a call of their own. When that didn't happen they are taken in again: the
-    same. -/
-theorem absorb_again (doc old : Entries) : absorb (absorb doc old) old = absorb doc old := by
-  funext k
-  unfold absorb
-  cases hd : doc k <;> cases ho : old k <;> simp
-  rename_i d o
-  by_cases h : d.t < o.t <;> simp [h]
-
-/-- Also when the account has moved on since. -/
-theorem old_row_never_returns (doc old : Entries) (k : Nat) (d o : Entry) (hd : doc k = some d) (ho : old k = some o)
-    (h : o.t ≤ d.t) : absorb doc old k = some d := by
-  unfold absorb
-  simp only [hd, ho]
-  have : ¬ d.t < o.t := by omega
-  simp [this]
-
-def without (old : Entries) (key : Nat) : Entries := fun k => if k = key then none else old k
-
-/-- Deleting a row the account has by now changes nothing. -/
-theorem absorbed_row_can_go (doc old : Entries) (key : Nat) (d o : Entry) (hd : doc key = some d) (ho : old key = some o)
-    (h : o.t ≤ d.t) : absorb doc (without old key) = absorb doc old := by
-  funext k
-  by_cases hk : k = key
-  · subst hk
-    rw [old_row_never_returns doc old k d o hd ho h]
-    simp [absorb, without, hd]
-  · simp [absorb, without, hk]
 
 -- The values, one a line --------------------------------------------------------------------------------------------------
 

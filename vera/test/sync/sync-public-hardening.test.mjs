@@ -233,7 +233,7 @@ describe("Step 4: Worker policy flags (REQUIRE_ENCRYPTED_KEYS, ALLOW_SHARE_CREDE
   test("ENABLE_REMOTE_LOG=false (and omitted env) rejects /log with terminal 403, and client drops queued uploads", async () => {
     const fx = await loadWorkerFixture({ ENABLE_REMOTE_LOG: "false" });
     try {
-      await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('u1', 'viewers', 1, '[]', 1)").run();
+      fx.db.seed("u1", "viewers", 1, "[]", 1);
       const postLog = (envOverride) => fx.worker.fetch(new Request("https://sync.example.test/log", {
         method: "POST",
         headers: { Authorization: "Stremio key-u1", "Content-Type": "application/json" },
@@ -307,7 +307,7 @@ describe("Step 4: Activity-based idle-account pruning cron", () => {
       const oldWrite = now - 200 * day;
 
       // Account u1: wrote settings 200 days ago, but performs a read-only /sync today -> MUST NOT be pruned!
-      await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('u1', 'viewers', ?, '{\"list\":[]}', ?)").bind(oldWrite, oldWrite).run();
+      fx.db.seed("u1", "viewers", oldWrite, '{"list":[]}', oldWrite);
       const readRes = await fx.worker.fetch(new Request("https://sync.example.test/sync", {
         method: "POST",
         headers: { Authorization: "Stremio key-u1", "Content-Type": "application/json" },
@@ -319,22 +319,22 @@ describe("Step 4: Activity-based idle-account pruning cron", () => {
 
       // Account u2: truly idle for 150 days -> entries MUST be pruned
       const idleAt = now - 150 * day;
-      await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('u2', 'viewers', ?, '{\"list\":[]}', ?)").bind(idleAt, idleAt).run();
+      fx.db.seed("u2", "viewers", idleAt, '{"list":[]}', idleAt);
       await fx.db.prepare("INSERT INTO account_activity(account, last_seen) VALUES ('u2', ?)").bind(idleAt).run();
 
       // Account u3: truly idle for 150 days, WITH a recent pending share_links cleanup record (added non-empty, within 90-day hard TTL)
       const recentStop = now - 30 * day;
-      await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('u3', 'viewers', ?, '{\"list\":[]}', ?)").bind(idleAt, idleAt).run();
+      fx.db.seed("u3", "viewers", idleAt, '{"list":[]}', idleAt);
       await fx.db.prepare("INSERT INTO account_activity(account, last_seen) VALUES ('u3', ?)").bind(idleAt).run();
       await fx.db.prepare("INSERT INTO share_links(owner, member, name, email, owner_name, keep, since, added, stopped) VALUES ('alex', 'u3', 'u3', 'u@e', 'Alex', 0, ?, '[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]', ?)")
         .bind(recentStop, recentStop).run();
 
       // Account u4: legacy row with NO account_activity row yet -> backfilled with `now` on first cron run, NOT pruned!
-      await fx.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('u4', 'viewers', ?, '{\"list\":[]}', ?)").bind(oldWrite, oldWrite).run();
+      fx.db.seed("u4", "viewers", oldWrite, '{"list":[]}', oldWrite);
 
       await fx.worker.scheduled({ scheduledTime: now }, fx.env);
 
-      const remainingAccounts = (await fx.db.prepare("SELECT DISTINCT account FROM entries ORDER BY account").all()).results.map(r => r.account);
+      const remainingAccounts = (await fx.db.prepare("SELECT account FROM sync_accounts ORDER BY account").all()).results.map(r => r.account);
       assert.deepEqual(remainingAccounts, ["u1", "u4"], "active read-only u1 and legacy backfill u4 kept; idle u2 and u3 entries pruned");
 
       const pendingLink = (await fx.db.prepare("SELECT owner, member, added FROM share_links WHERE member = 'u3'").all()).results;
@@ -453,8 +453,7 @@ describe("Step 4: Two-layer SYNC_ENDPOINT resolution, HTTPS validation & endpoin
       // Seed serverB with an already-higher revision for `hidden:main` so a stale `e.b` base from serverA
       // would have caused a `behind` skip if bases weren't dropped cleanly!
       const now = Date.now();
-      await serverB.db.prepare("INSERT INTO entries(account, k, t, v, s) VALUES ('u1', 'hidden:main', ?, ?, ?)")
-        .bind(now - 1000, JSON.stringify([{ key: "movie:ttB", id: "ttB" }]), now - 1000).run();
+      serverB.db.seed("u1", "hidden:main", now - 1000, JSON.stringify([{ key: "movie:ttB", id: "ttB" }]), now - 1000);
 
       let releaseInFlightA;
       let holdServerA = false;
@@ -582,8 +581,10 @@ describe("Step 4: Public repo configuration, migrations, defaults & docs", () =>
     for (const [statement] of diary.matchAll(/^CREATE (?:TABLE|(?:UNIQUE )?INDEX)\b.*$/gm)) assert.match(statement, / IF NOT EXISTS /);
     assert.deepEqual(made(...migrations.map(([, sql]) => sql), diary), fresh, "applying it twice changes nothing");
 
-    // So is the accounts' own table
-    assert.equal(migrations.find(([name]) => name === "0009_one_row_an_account.sql")[1], readFileSync(join(root, "vera/sync/store.sql"), "utf8").replace(/\r\n/g, "\n"));
+    // The accounts' own table is as vera/sync/store.sql says
+    const store = readFileSync(join(root, "vera/sync/store.sql"), "utf8").replace(/\r\n/g, "\n");
+    for (const [statement] of store.matchAll(/^CREATE TABLE IF NOT EXISTS (?:sync_accounts|entries) [^;]*;/gm))
+      assert.ok(migrations.find(([name]) => name === "0009_one_row_an_account.sql")[1].includes(statement.replace("IF NOT EXISTS ", "")), statement);
 
     // 0005_share_v2.sql preserves existing v1 share_links rows with non-empty `added` as `stopped` cleanup rows while purging plaintext tables
     const upgradeDb = new DatabaseSync(":memory:");

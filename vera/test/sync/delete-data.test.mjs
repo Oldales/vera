@@ -150,7 +150,7 @@ describe("Delete my data: the Worker", () => {
     assert.deepEqual(await count("sam"), before);
     USERS.own = { _id: "sam", parent_id: "sam" };
     try { assert.equal((await erase("own")).status, 200, "an account that names itself as its parent is the main one"); } finally { delete USERS.own; }
-    assert.equal((await count("sam")).entries, 0);
+    assert.equal((await count("sam")).sync_accounts, 0);
   }));
 
   test("an owner's delete ends their setup, and the member still learns which addons to take off", () => server(async ({ erase, ask, rows, link, takenOff }) => {
@@ -490,7 +490,7 @@ describe("Delete my data: the app", () => {
     assert.match((await dev.veraDeleteData("delete", info.account)).error, /Account changed/);
     assert.match((await dev.veraDeleteData("delete")).error, /Account changed/);
     assert.ok(!sent.includes("/delete"));
-    assert.equal((await s.count("sam")).sync_accounts, before.entries);
+    assert.equal((await s.count("sam")).sync_accounts, before.sync_accounts);
   }));
 
   test("another account that signs in while Cloud sync is turned off is not deleted either", () => server(async (s) => {

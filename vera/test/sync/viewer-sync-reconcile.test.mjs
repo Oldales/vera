@@ -305,10 +305,8 @@ test("H1 + P6: real client without base editing kidsAllow/hidden:main in a mixed
   const cluster = await createCluster();
   try {
     const oldT = Date.now() - 10 * 60_000;
-    await cluster.rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-      .bind("u1", "kidsAllow", oldT, JSON.stringify(["movie:tt_server"]), oldT).run();
-    await cluster.rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-      .bind("u1", "hidden:main", oldT, JSON.stringify([{ key: "movie:tt_h1", type: "movie", id: "tt_h1" }]), oldT).run();
+    cluster.rawDb.seed("u1", "kidsAllow", oldT, JSON.stringify(["movie:tt_server"]), oldT);
+    cluster.rawDb.seed("u1", "hidden:main", oldT, JSON.stringify([{ key: "movie:tt_h1", type: "movie", id: "tt_h1" }]), oldT);
 
     const dev = cluster.device({
       sinceCursor: Date.now() - 1_000,
@@ -355,12 +353,9 @@ test("H1′ + P3/P4/P5: plain receive without base adopts newer server removals 
     //  - kidsAllow with movie:b removed by another device (P3)
     //  - hidden:v_del_nobase set to null after viewer deletion (P5)
     //  - hidden:v_del_withbase set to null after viewer deletion (P4)
-    await cluster.rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-      .bind("u1", "kidsAllow", tNew, JSON.stringify(["movie:a"]), tNew).run();
-    await cluster.rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-      .bind("u1", "hidden:v_del_nobase", tNew, JSON.stringify(null), tNew).run();
-    await cluster.rawDb.prepare("INSERT INTO entries(account,k,t,v,s) VALUES (?,?,?,?,?)")
-      .bind("u1", "hidden:v_del_withbase", tNew, JSON.stringify(null), tNew).run();
+    cluster.rawDb.seed("u1", "kidsAllow", tNew, JSON.stringify(["movie:a"]), tNew);
+    cluster.rawDb.seed("u1", "hidden:v_del_nobase", tNew, JSON.stringify(null), tNew);
+    cluster.rawDb.seed("u1", "hidden:v_del_withbase", tNew, JSON.stringify(null), tNew);
 
     const dev = cluster.device({
       sinceCursor: tOld,

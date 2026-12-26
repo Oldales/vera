@@ -11,7 +11,7 @@ crons = ["0 * * * *"]
 REQUIRE_ENCRYPTED_KEYS = "false"
 ENABLE_REMOTE_LOG = "false"
 
-# The profiles, one row per account and key (migrations/0001_initial.sql & schema.sql).
+# The profiles, one row an account (migrations/, together schema.sql).
 # Create the database with:
 #   npx wrangler d1 create vera-sync
 # and put the database_id it prints below (or use Deploy to Cloudflare to provision automatically).

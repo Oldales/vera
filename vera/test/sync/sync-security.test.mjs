@@ -38,12 +38,7 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
   }));
   test("a losing write cannot use quota or abort an unrelated write when a newer value wins the batch race", () => fixture(async ({ env, send }) => {
     const db = env.DB, now = Date.now();
-    const put = (k, value) => db.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)")
-      .bind("family", k, now, JSON.stringify(value), now);
-    await db.batch([
-      ...Array.from({ length: 10 }, (_, i) => put("progress:fill" + i, "x".repeat(100000))),
-      put("progress:fill10", "x".repeat(30000)),
-    ]);
+    for (let i = 0; i <= 10; i++) db.seed("family", "progress:fill" + i, now, JSON.stringify("x".repeat(i < 10 ? 100000 : 30000)), now);
     const winner = entry("progress:race", "new", now);
     const independent = entry("progress:other", "keep", now);
     const reply = await send([entry(winner.k, "x".repeat(10000), now - 1), independent], "parent", {
@@ -55,12 +50,7 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
   }));
   test("a racing first settings insert retries the merge before charging quota for stale settings", () => fixture(async ({ env, send }) => {
     const db = env.DB, now = Date.now();
-    const put = (k, length) => db.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)")
-      .bind("family", k, now, JSON.stringify("x".repeat(length)), now);
-    await db.batch([
-      ...Array.from({ length: 10 }, (_, i) => put("progress:fill" + i, 100000)),
-      put("progress:fill10", 30000),
-    ]);
+    for (let i = 0; i <= 10; i++) db.seed("family", "progress:fill" + i, now, JSON.stringify("x".repeat(i < 10 ? 100000 : 30000)), now);
     const winner = entry("settings", { tmdbKey: { v: "new", at: 2 } }, now);
     const sent = entry("settings", { tmdbKey: { v: "x".repeat(10000), at: 1 }, mdblistKey: { v: "keep", at: 1 } }, now - 1);
     const reply = await send([sent], "parent", {
@@ -168,13 +158,12 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     const ask = async (since) => (await worker.fetch(new Request("https://sync.example/sync", { method: "POST", headers: { Authorization: "Stremio parent" }, body: JSON.stringify({ entries: [], since, protocol: 2 }) }), env)).json();
     assert.deepEqual((await ask(Date.now() + 120000)).entries, []);
     assert.equal(account[0].vals, null);
-    assert.equal(sql.length, 3, "the account, what is left in entries, and the throttled activity note");
-    assert.match(sql[2], /INSERT INTO account_activity/);
+    assert.equal(sql.length, 2, "the account, and the throttled activity note");
+    assert.match(sql[1], /INSERT INTO account_activity/);
     const plan = new DatabaseSync(":memory:");
     plan.exec(readFileSync(resolve(root, "tools/profile-sync/schema.sql"), "utf8"));
     const detail = (q, ...a) => plan.prepare("EXPLAIN QUERY PLAN " + q).all(...a).map(r => r.detail).join("\n");
     assert.match(detail(sql[0], 0, "a"), /^SEARCH sync_accounts USING INDEX \S+ \(account=\?\)$/);
-    assert.match(detail(sql[1], "a"), /^SEARCH entries USING INDEX \S+ \(account=\?\)$/);
     assert.equal((await ask(0)).entries.length, 1);
   }));
   test("family sharing and Vera parental PIN behavior preserved; another family stays isolated", () => fixture(async ({ send }) => {
@@ -223,7 +212,7 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
   // The Worker reads the account before it writes: what another device saves in between counts all the same
   for (const partial of [false, true]) test(`two saves at once can't take an account past its limit (partial: ${partial})`, () => fixture(async ({ env, send }) => {
     const db = env.DB, t = Date.now() - 1000;
-    await db.batch(Array.from({ length: 9 }, (_, i) => db.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("family", "progress:v" + i, t, JSON.stringify("x".repeat(90000)), t)));
+    for (let i = 0; i < 9; i++) db.seed("family", "progress:v" + i, t, JSON.stringify("x".repeat(90000)), t);
     const save = (k) => JSON.stringify({ since: 0, partial, entries: [entry(k, "y".repeat(90000))] });
     const second = await send([], "parent", { DB: racing(db, async () => {
       assert.equal((await send([], "parent", {}, JSON.stringify({ since: 0, entries: [entry("progress:a", "y".repeat(90000)), entry("progress:c", "y".repeat(90000))] }))).status, 200);
@@ -276,20 +265,23 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     assert.deepEqual((await send()).body.entries.find(e => e.k === "kidsAllow").v, ["movie:tt1", "movie:tt2"]);
     assert.equal((await send([{ ...entry("kidsAllow", [], now + 2), b: "x" }])).status, 400);
   }));
-  test("quota failure rolls back the entire D1 batch", () => fixture(async ({ env }) => {
-    const put = k => env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("quota", k, 1, "x".repeat(100000), 1);
-    const limit = env.DB.prepare("INSERT INTO vera_sync_limit(account, max_bytes, max_rows) VALUES(?,?,?)").bind("quota", 1048576, 500);
-    await assert.rejects(env.DB.batch([...Array.from({ length: 11 }, (_, i) => put("progress:v" + i)), limit]), /VERA_SYNC_QUOTA/);
-    assert.equal(env.DB.dump().length, 0);
+  test("500 entries an account: an older app's save past it is refused whole, a newer one's key by key, and what is there can still change", () => fixture(async ({ env, send }) => {
+    for (let i = 0; i < 500; i++) env.DB.seed("family", "progress:v" + i, 1, "0", 1);
+    const v2 = list => JSON.stringify({ since: 0, protocol: 2, partial: true, entries: list });
+    assert.equal((await send([entry("progress:one-more", 1)])).status, 413);
+    const partial = await send([], "parent", {}, v2([entry("progress:one-more", 1), entry("progress:v0", 2)]));
+    assert.equal(partial.status, 200); assert.deepEqual(partial.body.refused, ["progress:one-more"]);
+    // (an account that is over it already keeps working)
+    env.DB.seed("family", "progress:over", 1, "0", 1);
+    assert.equal((await send([entry("progress:v1", 3)])).status, 200);
+    const kept = Object.fromEntries(env.DB.dump().map(r => [r.k, r.v]));
+    assert.deepEqual([Object.keys(kept).length, kept["progress:v0"], kept["progress:v1"]], [501, "2", "3"]);
   }));
   test("a quota-sized sync can grow one row using space freed by another row in the same batch", () => fixture(async ({ env, send }) => {
     const t = Date.now() - 1;
-    const put = (k, n) => env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)")
-      .bind("family", k, t, JSON.stringify("x".repeat(n)), t);
-    await env.DB.batch([
-      ...Array.from({ length: 10 }, (_, i) => put("progress:v" + i, 100000)),
-      put("progress:shrink", 40000),
-    ]);
+    const put = (k, n) => env.DB.seed("family", k, t, JSON.stringify("x".repeat(n)), t);
+    for (let i = 0; i < 10; i++) put("progress:v" + i, 100000);
+    put("progress:shrink", 40000);
     const grow = entry("progress:grow", "y".repeat(20000), t + 1);
     const shrink = entry("progress:shrink", "", t + 1);
     assert.equal((await send([grow, shrink])).status, 200);
@@ -304,26 +296,15 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
     }
   }));
   test("legacy poisoned setting revision can be repaired by an ordinary update", () => fixture(async ({ env, send }) => {
-    env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)").bind("family", "settings", 1, JSON.stringify({ tmdbKey: { v: "old", at: 1e99 } }), 1)._run();
+    env.DB.seed("family", "settings", 1, JSON.stringify({ tmdbKey: { v: "old", at: 1e99 } }), 1);
     assert.equal((await send([entry("settings", { tmdbKey: { v: "new", at: Date.now() } })])).status, 200);
     assert.equal((await send()).body.entries.find(e => e.k === "settings").v.tmdbKey.v, "new");
   }));
   test("streamed request limit enforced even without Content-Length", () => fixture(async ({ send }) => {
     assert.equal((await send([], "parent", {}, " ".repeat(1536 * 1024 + 1))).status, 413);
   }));
-  test("no-downgrade SQLite trigger and migration 0002 guard all 4 CREDENTIAL_KEYS including tvdbKey and veraOpenRouterKey", () => fixture(async ({ env }) => {
+  test("migration 0002 guards all 4 CREDENTIAL_KEYS including tvdbKey and veraOpenRouterKey", () => {
     const envelope = { enc: 1, iv: "A".repeat(16), ciphertext: "B".repeat(40) };
-    for (const field of ["tmdbKey", "mdblistKey", "tvdbKey", "veraOpenRouterKey"]) {
-      const account = "trig-" + field;
-      await env.DB.prepare("INSERT INTO entries(account,k,t,v,s) VALUES(?,?,?,?,?)")
-        .bind(account, "settings", 1, JSON.stringify({ [field]: { v: envelope, at: 1 } }), 1).run();
-      await assert.rejects(
-        env.DB.prepare("UPDATE entries SET t = 2, v = ?, s = 2 WHERE account = ? AND k = 'settings'")
-          .bind(JSON.stringify({ [field]: { v: "plain-downgrade", at: 2 } }), account).run(),
-        /VERA_SYNC_ENCRYPTION/,
-        `${field} downgrade rejected by trigger`,
-      );
-    }
     // Verify 0002_no_downgrade_all_keys.sql cleanly upgrades a database with the old 2-key trigger.
     const db = new DatabaseSync(":memory:");
     db.exec(`CREATE TABLE entries (account TEXT NOT NULL, k TEXT NOT NULL, t INTEGER NOT NULL, v TEXT NOT NULL, s INTEGER NOT NULL, PRIMARY KEY (account, k));
@@ -340,7 +321,7 @@ describe("sync security and family compatibility", { skip: !root && "VERA_BUILD 
         /VERA_SYNC_ENCRYPTION/,
       );
     }
-  }));
+  });
   test("CAS retry loop rejects plaintext credential downgrade when a concurrent request enables encryption mid-race", () => fixture(async ({ env, send }) => {
     const db = env.DB, now = Date.now();
     const envelope = { enc: 1, iv: "A".repeat(16), ciphertext: "B".repeat(40) };
