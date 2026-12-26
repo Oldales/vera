@@ -47,6 +47,20 @@ class LocksTest {
         assertEquals(0, Monitors.size())
     }
 
+    /** As in Java: `synchronized(c)` holds up every change of a synchronized collection, so it can be gone through */
+    @Test
+    fun aSynchronizedCollectionHasTheLockOfItself() = runBlocking(Dispatchers.IO) {
+        for (c in listOf(java.util.Collections.synchronizedSet(HashSet<String>()), java.util.Collections.synchronizedList(ArrayList<String>()))) {
+            val busy = List(3) { t -> launch { repeat(20_000) { c.add("$t"); c.remove("$t") } } }
+            while (busy.any { it.isActive }) locked(c) {
+                val before = c.size
+                assertEquals(before, c.toSet().size)
+                assertEquals(before, c.size)
+            }
+            assertEquals(0, c.size)
+        }
+    }
+
     @Test
     fun leavesItWhenItsBlockFails() {
         val box = Box()
