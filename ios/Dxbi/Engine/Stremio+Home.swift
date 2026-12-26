@@ -727,6 +727,14 @@ enum HomeViewport {
 
 // MARK: - Shared-engine allowed check (distinguishes nil = no answer from [] = nothing allowed)
 
+/** Viewer & limit key that an `allowedIds` answer was computed for */
+struct HomeAllowedLimits: Equatable, Sendable {
+    var whoTag: String
+    var kids: Bool
+    var kidsAge: Int
+    var adultContent: Bool
+}
+
 enum HomeAllowed {
     /** Growing retry waits (ms) when the shared engine gives no answer */
     static let retryDelaysMs: [UInt64] = [1_000, 2_000, 4_000]
@@ -764,6 +772,8 @@ final class HomeLane: LaneState {
     var adultMarkedIds: Set<String> = []
     /** Allowed `"type:id"` keys from VeraShared.ask("allowed"), or nil while unanswered / failed */
     var allowedIds: Set<String>?
+    /** Viewer & limit snapshot that `allowedIds` was computed for (prevents stale IDs across limit changes) */
+    var allowedLimits: HomeAllowedLimits?
     /** True when calm retries of `allowed` all got no answer (nil); cleared on retry, foreground, pull, or answer */
     var allowedFailed = false
     /** True only in simulator fixtures that omit shared.allowed so pre-existing fixtures aren't blanked */
@@ -811,6 +821,11 @@ final class HomeLane: LaneState {
         return copy
     }
 
+    /** Returns `allowedIds` only when they were computed under the exact current viewer/kids/age/adult limits */
+    func allowedIds(for limits: HomeAllowedLimits) -> Set<String>? {
+        allowedLimits == limits ? allowedIds : nil
+    }
+
     /** Runs shared-engine `allowed` check on this lane, keeping `nil` (no answer) distinct from `[]` (nothing allowed) */
     @discardableResult
     func refreshAllowed(
@@ -824,14 +839,32 @@ final class HomeLane: LaneState {
     ) -> Task<Void, Never>? {
         guard shared.isHere else {
             if allowedIds != nil { allowedIds = nil }
+            if allowedLimits != nil { allowedLimits = nil }
             if allowedFailed { allowedFailed = false }
             allowedSignature = ""
             return nil
+        }
+        let limitsKey = HomeAllowedLimits(
+            whoTag: whoTag,
+            kids: kids,
+            kidsAge: rules?.kidsAge ?? 0,
+            adultContent: rules?.adultContent ?? false
+        )
+        // Drop cached verdicts immediately whenever viewer/kids/age/adult limits differ;
+        // keep already-cleared ids only when just the title list changed.
+        if allowedLimits != limitsKey {
+            if allowedIds != nil { allowedIds = nil }
+            if allowedLimits != nil { allowedLimits = nil }
+            allowedTaskGen += 1
+            allowedTask?.cancel()
+            allowedTask = nil
+            allowedSignature = ""
         }
         let isKids = kids || (rules?.kidsAge ?? 0) > 0
         let needsSharedCheck = isKids || !(rules?.hidden.isEmpty ?? true)
         guard needsSharedCheck else {
             if allowedIds != nil { allowedIds = nil }
+            if allowedLimits != nil { allowedLimits = nil }
             if allowedFailed { allowedFailed = false }
             allowedTask?.cancel()
             allowedTask = nil
@@ -841,7 +874,7 @@ final class HomeLane: LaneState {
         var seen: Set<String> = []
         let unique = titles.filter { seen.insert("\($0.type):\($0.id)").inserted }
         guard !unique.isEmpty else { return nil }
-        let sig = "\(whoTag)|\(rules?.kidsAge ?? 0)|\(rules?.adultContent ?? false)|" + unique.map { "\($0.type):\($0.id)" }.sorted().joined(separator: ",")
+        let sig = "\(whoTag)|\(kids)|\(rules?.kidsAge ?? 0)|\(rules?.adultContent ?? false)|" + unique.map { "\($0.type):\($0.id)" }.sorted().joined(separator: ",")
         guard force || sig != allowedSignature else { return allowedTask }
         allowedSignature = sig
         allowedFailed = false
@@ -860,6 +893,7 @@ final class HomeLane: LaneState {
                 if let ids {
                     self.allowedFixtureFallback = false
                     self.allowedFailed = false
+                    self.allowedLimits = limitsKey
                     self.allowedIds = ids
                     return
                 }
@@ -874,9 +908,12 @@ final class HomeLane: LaneState {
             }
             guard let self, !Task.isCancelled, self.allowedTaskGen == taskGen, isCurrent() else { return }
             // No answer after calm retries: clear signature so next foreground/pull/update tries again;
-            // keep Kids closed while keeping an adult's Home open (rules.hidden still applies locally).
+            // keep Kids closed (or keep only ids cleared under the SAME limits) while keeping an adult's Home open.
             self.allowedSignature = ""
-            if !isKids { self.allowedIds = nil }
+            if !isKids {
+                self.allowedIds = nil
+                self.allowedLimits = nil
+            }
             self.allowedFailed = true
         }
         allowedTask = task
@@ -896,6 +933,7 @@ final class HomeLane: LaneState {
         gone = []
         adultMarkedIds = []
         allowedIds = nil
+        allowedLimits = nil
         allowedFailed = false
         allowedFixtureFallback = false
         allowedTaskGen += 1
@@ -1065,6 +1103,15 @@ extension Stremio {
         let who = viewer?.id ?? snapshot.viewerId
         guard !who.isEmpty else { return }
         homeLane.rules = snapshot
+        let nextLimits = currentAllowedLimits()
+        if homeLane.allowedLimits != nil && homeLane.allowedLimits != nextLimits {
+            homeLane.allowedIds = nil
+            homeLane.allowedLimits = nil
+            homeLane.allowedTaskGen += 1
+            homeLane.allowedTask?.cancel()
+            homeLane.allowedTask = nil
+            homeLane.allowedSignature = ""
+        }
         if let whoTag {
             cache.set(Json.encode(["cacheTag": whoTag, "snapshot": raw] as JSON), forKey: "x.homeRules")
         }
@@ -1093,6 +1140,19 @@ extension Stremio {
         }
     }
 
+    /** Current viewer + limit key used to validate `homeLane.allowedIds` on every read */
+    func currentAllowedLimits() -> HomeAllowedLimits {
+        let whoTag = veraTag(viewer) ?? veraCacheViewer ?? ""
+        let who = viewer?.id ?? veraCacheViewer?.split(separator: ":").first.map(String.init)
+        let r = homeLane.rules.flatMap { (who == nil || $0.viewerId.isEmpty || $0.viewerId == who) ? $0 : nil }
+        return HomeAllowedLimits(
+            whoTag: whoTag,
+            kids: kidsNow,
+            kidsAge: r?.kidsAge ?? 0,
+            adultContent: r?.adultContent ?? false
+        )
+    }
+
     /** Runs shared-engine `allowed` check, keeping `nil` (no answer) distinct from `[]` (nothing allowed) */
     @discardableResult
     func refreshAllowedIfNeeded(
@@ -1101,25 +1161,26 @@ extension Stremio {
         using shared: VeraShared = .shared,
         retryDelaysMs: [UInt64] = HomeAllowed.retryDelaysMs
     ) -> Task<Void, Never>? {
-        let whoTag = veraTag(viewer) ?? veraCacheViewer ?? ""
+        let limits = currentAllowedLimits()
+        let whoTag = limits.whoTag
         let gen = veraRefreshGen
         return homeLane.refreshAllowed(
             titles: titles,
             whoTag: whoTag,
-            kids: kidsNow,
+            kids: limits.kids,
             force: force,
             using: shared,
             retryDelaysMs: retryDelaysMs
         ) { [weak self] in
             guard let self else { return false }
-            return self.veraRefreshGen == gen && (self.veraTag(self.viewer) ?? self.veraCacheViewer ?? "") == whoTag
+            return self.veraRefreshGen == gen && self.currentAllowedLimits() == limits
         }
     }
 
     /** Retries a previously unanswered `allowed` check (on foreground return, pull-to-refresh, or Try again) */
     func retryAllowedCheck(titles: [Title], using shared: VeraShared = .shared) {
         guard shared.isHere else { return }
-        if homeLane.allowedFailed || homeLane.allowedIds == nil {
+        if homeLane.allowedFailed || homeLane.allowedIds(for: currentAllowedLimits()) == nil {
             homeLane.allowedSignature = ""
             homeLane.allowedFailed = false
             refreshAllowedIfNeeded(titles: titles, force: true, using: shared)

@@ -432,6 +432,105 @@ final class HomeTests: XCTestCase {
         XCTAssertNil(lane.allowedIds)
     }
 
+    @MainActor
+    func testAllowedDropsOldSetWhenAgeLoweredAndNoAnswer() async {
+        let lane = HomeLane()
+        let one = title("tt99999901"), two = title("tt99999902")
+        let engine = QueuedAllowedEngine([
+            #"[{"id":"tt99999901","type":"movie"},{"id":"tt99999902","type":"movie"}]"#,
+            nil,
+            nil,
+        ])
+        let shared = VeraShared(engine)
+
+        // Age 12: both titles cleared
+        lane.rules = HomeRulesSnapshot(viewerId: "kid", kidsAge: 12, adultContent: false)
+        await lane.refreshAllowed(titles: [one, two], whoTag: "kid:1", kids: true, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertEqual(lane.allowedIds, ["movie:tt99999901", "movie:tt99999902"])
+
+        // Age lowered 12 -> 7: even before refreshAllowed runs, allowedIds(for:) rejects the age-12 verdict
+        lane.rules = HomeRulesSnapshot(viewerId: "kid", kidsAge: 7, adultContent: false)
+        let age7 = HomeAllowedLimits(whoTag: "kid:1", kids: true, kidsAge: 7, adultContent: false)
+        XCTAssertNil(lane.allowedIds(for: age7))
+
+        // Refresh gets no answer -> old set is dropped and Home stays closed
+        await lane.refreshAllowed(titles: [one, two], whoTag: "kid:1", kids: true, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertNil(lane.allowedIds)
+        XCTAssertNil(lane.allowedLimits)
+        XCTAssertTrue(lane.allowedFailed)
+        XCTAssertTrue(HomeTitleFilter.filter([one, two], rules: lane.rules, allowedIds: lane.allowedIds(for: age7), kids: true, requireAllowed: true).isEmpty)
+    }
+
+    @MainActor
+    func testAllowedReplacesSetWhenAgeLoweredAndAnswerArrives() async {
+        let lane = HomeLane()
+        let one = title("tt99999901"), two = title("tt99999902")
+        let engine = QueuedAllowedEngine([
+            #"[{"id":"tt99999901","type":"movie"},{"id":"tt99999902","type":"movie"}]"#,
+            #"[{"id":"tt99999901","type":"movie"}]"#,
+        ])
+        let shared = VeraShared(engine)
+
+        lane.rules = HomeRulesSnapshot(viewerId: "kid", kidsAge: 12, adultContent: false)
+        await lane.refreshAllowed(titles: [one, two], whoTag: "kid:1", kids: true, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertEqual(lane.allowedIds, ["movie:tt99999901", "movie:tt99999902"])
+
+        // Age lowered 12 -> 7 and engine answers with only tt99999901
+        lane.rules = HomeRulesSnapshot(viewerId: "kid", kidsAge: 7, adultContent: false)
+        let age7 = HomeAllowedLimits(whoTag: "kid:1", kids: true, kidsAge: 7, adultContent: false)
+        await lane.refreshAllowed(titles: [one, two], whoTag: "kid:1", kids: true, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertEqual(lane.allowedIds(for: age7), ["movie:tt99999901"])
+        XCTAssertEqual(lane.allowedLimits, age7)
+        XCTAssertFalse(lane.allowedFailed)
+        XCTAssertEqual(
+            HomeTitleFilter.filter([one, two], rules: lane.rules, allowedIds: lane.allowedIds(for: age7), kids: true, requireAllowed: true).map(\.id),
+            ["tt99999901"]
+        )
+    }
+
+    @MainActor
+    func testAllowedDropsOldSetWhenAdultEnablesAgeLimit() async {
+        let lane = HomeLane()
+        let one = title("tt99999901"), hidden = title("tt99999902")
+        let engine = QueuedAllowedEngine([#"[{"id":"tt99999901","type":"movie"}]"#, nil, nil])
+        let shared = VeraShared(engine)
+
+        // Adult with a hidden title gets an allowed set under kidsAge = 0
+        lane.rules = HomeRulesSnapshot(viewerId: "adult", kidsAge: 0, hidden: ["movie:tt99999902"], adultContent: false)
+        await lane.refreshAllowed(titles: [one, hidden], whoTag: "adult:0", kids: false, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertEqual(lane.allowedIds, ["movie:tt99999901"])
+
+        // Age limit switched on (kidsAge = 7) and check gets no answer -> old adult set must NOT stay on screen
+        lane.rules = HomeRulesSnapshot(viewerId: "adult", kidsAge: 7, hidden: ["movie:tt99999902"], adultContent: false)
+        let limited = HomeAllowedLimits(whoTag: "adult:0", kids: false, kidsAge: 7, adultContent: false)
+        XCTAssertNil(lane.allowedIds(for: limited))
+        await lane.refreshAllowed(titles: [one, hidden], whoTag: "adult:0", kids: false, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertNil(lane.allowedIds)
+        XCTAssertTrue(HomeTitleFilter.filter([one, hidden], rules: lane.rules, allowedIds: lane.allowedIds(for: limited), kids: false, requireAllowed: true).isEmpty)
+    }
+
+    @MainActor
+    func testAllowedKeepsClearedTitlesWhenOnlyTitleListGrowsAndCheckFails() async {
+        let lane = HomeLane()
+        let one = title("tt99999901"), two = title("tt99999902")
+        let engine = QueuedAllowedEngine([#"[{"id":"tt99999901","type":"movie"}]"#, nil, nil])
+        let shared = VeraShared(engine)
+
+        lane.rules = HomeRulesSnapshot(viewerId: "kid", kidsAge: 7, adultContent: false)
+        let age7 = HomeAllowedLimits(whoTag: "kid:1", kids: true, kidsAge: 7, adultContent: false)
+        await lane.refreshAllowed(titles: [one], whoTag: "kid:1", kids: true, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertEqual(lane.allowedIds(for: age7), ["movie:tt99999901"])
+
+        // New title arrives under the SAME limits, and the follow-up check fails -> already-cleared tt99999901 stays, unverified tt99999902 stays out
+        await lane.refreshAllowed(titles: [one, two], whoTag: "kid:1", kids: true, using: shared, retryDelaysMs: [0])?.value
+        XCTAssertEqual(lane.allowedIds(for: age7), ["movie:tt99999901"])
+        XCTAssertTrue(lane.allowedFailed)
+        XCTAssertEqual(
+            HomeTitleFilter.filter([one, two], rules: lane.rules, allowedIds: lane.allowedIds(for: age7), kids: true, requireAllowed: true).map(\.id),
+            ["tt99999901"]
+        )
+    }
+
     func testHomeViewportTracksBillboardAndHoldsDelayedAiring() {
         let first = HomeRowEntry.catalog(row(0, "row-1", items: [title("tt99999901")]))
         let spans: [String: HomeRowSpan] = [

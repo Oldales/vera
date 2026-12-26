@@ -35,12 +35,16 @@ struct HomeView: View {
         return kids && VeraShared.shared.isHere && !stremio.homeLane.allowedFixtureFallback
     }
 
+    private var activeAllowedIds: Set<String>? {
+        stremio.homeLane.allowedIds(for: stremio.currentAllowedLimits())
+    }
+
     private func isTitleEligible(_ title: Title) -> Bool {
         HomeTitleFilter.isEligible(
             title,
             rules: rulesForViewer,
             gone: stremio.homeLane.gone,
-            allowedIds: stremio.homeLane.allowedIds,
+            allowedIds: activeAllowedIds,
             adultMarkedIds: stremio.homeLane.adultMarkedIds,
             kids: stremio.kidsNow,
             requireAllowed: requireSharedAllowed
@@ -52,7 +56,7 @@ struct HomeView: View {
             titles,
             rules: rulesForViewer,
             gone: stremio.homeLane.gone,
-            allowedIds: stremio.homeLane.allowedIds,
+            allowedIds: activeAllowedIds,
             adultMarkedIds: stremio.homeLane.adultMarkedIds,
             kids: stremio.kidsNow,
             requireAllowed: requireSharedAllowed
@@ -64,7 +68,7 @@ struct HomeView: View {
             stremio.airing,
             rules: rulesForViewer,
             gone: stremio.homeLane.gone,
-            allowedIds: stremio.homeLane.allowedIds,
+            allowedIds: activeAllowedIds,
             adultMarkedIds: stremio.homeLane.adultMarkedIds,
             kids: stremio.kidsNow,
             requireAllowed: requireSharedAllowed
@@ -147,7 +151,7 @@ struct HomeView: View {
             base,
             rules: rulesForViewer,
             gone: stremio.homeLane.gone,
-            allowedIds: stremio.homeLane.allowedIds,
+            allowedIds: activeAllowedIds,
             adultMarkedIds: stremio.homeLane.adultMarkedIds,
             kids: stremio.kidsNow,
             requireAllowed: requireSharedAllowed
@@ -163,7 +167,7 @@ struct HomeView: View {
     }
 
     private var waitingForKidsAllowed: Bool {
-        requireSharedAllowed && stremio.homeLane.allowedIds == nil
+        requireSharedAllowed && activeAllowedIds == nil
     }
 
     private var anyLoaded: Bool {
@@ -459,7 +463,7 @@ struct HomeView: View {
     private var reconcileSignature: String {
         let rowSig = wantedRows.map { "\($0.itemKey):\($0.isFilled):\($0.titles.map { "\($0.id):\($0.watched):\($0.inLibrary)" }.joined(separator: ","))" }.joined(separator: "|")
         let airingSig = filteredAiring.map { "\($0.id):\($0.season):\($0.episode):\($0.out)" }.joined(separator: ",")
-        let allowedSig = stremio.homeLane.allowedIds.map { $0.sorted().joined(separator: ",") } ?? "nil"
+        let allowedSig = activeAllowedIds.map { $0.sorted().joined(separator: ",") } ?? "nil"
         let ruleSig = "\(rulesForViewer?.kidsAge ?? 0):\(rulesForViewer?.adultContent ?? false):\(rulesForViewer?.hidden.count ?? 0):\(stremio.homeLane.gone.count):\(stremio.homeLane.adultMarkedIds.count):\(allowedSig):\(stremio.homeLane.allowedFixtureFallback)"
         return "\(visitKey)#\(stremio.homeLane.pulled)#\(stremio.kidsNow)#\(ruleSig)#\(rowSig)#\(airingSig)#\(stremio.layout.order.joined(separator: ","))#\(stremio.layout.hidden.sorted().joined(separator: ","))"
     }
