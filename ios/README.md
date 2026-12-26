@@ -89,8 +89,9 @@ free of any view (`Tests/Unit/TitleTests.swift`).
 - **The thumbs** (`TitleThumbs.swift`): `ThumbVisit` is one visit to a page, by the same rules as Android's `RatingVisit`
   (`vera/proofs/RatingBarSpec.lean`). They come by themselves once at most, for something finished and not rated yet, never on a
   kids profile, and not again after they were let pass three times.
-- **A person's and a studio's page** are a card over `TitleScopeGrid`, which is one `BrowseSession`. A name TMDB has no id for
-  is searched for instead (`PersonLink`).
+- **A person's and a studio's page** are a card over `TitleScopeGrid`: Browse's own grid (`SearchGridModel` and its parts), with
+  its filters and order. A name TMDB has no id for is searched for instead (`PersonLink`). From Search: `PersonRef(found)`, and
+  `StudioView(ref:grid:)` with `StudioRef(brand.grid)`, which keeps that studio's own list.
 - **A show's two tabs** (`TitleSeriesTabs.swift`): `TitleTabs` knows which is chosen, how far a swipe is and how far the page is
   scrolled. The one that comes is drawn as much lower as the page has to go up for it, so nothing jumps when it's the one shown.
   The bar in the page goes on under a copy of itself once it's at the top. A swipe that ends on an episode is no tap (`quiet`).

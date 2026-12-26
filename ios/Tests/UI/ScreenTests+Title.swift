@@ -338,6 +338,9 @@ extension ScreenTests {
             studio.tap()
             waitFor("Bristol, England")
             waitFor("8 titles")
+            // (what they've watched is hidden, as everywhere in Browse, and said)
+            waitFor("1 you've watched is hidden · Show")
+            XCTAssertTrue(app.buttons["Filter and sort"].firstMatch.exists)
             shot("studio")
             app.navigationBars.buttons.firstMatch.tap()
             let person = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Ada Moreau'")).firstMatch
@@ -345,8 +348,11 @@ extension ScreenTests {
             for _ in 0..<3 where !person.isHittable { app.swipeUp() }
             person.tap()
             waitFor("Known for: Acting")
-            waitFor("Red Line")
+            waitFor("8 titles")
             shot("person")
+            // (in the largest text the first posters are under the screen, and not there yet)
+            for _ in 0..<3 where !element("Red Line").exists { app.swipeUp() }
+            waitFor("Red Line")
         }
     }
 

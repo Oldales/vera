@@ -482,6 +482,20 @@ final class TitleTests: XCTestCase {
 
     // MARK: - People and companies
 
+    /** Search's people and studios open these same pages */
+    func testWhoSearchMeans() {
+        XCTAssertEqual(PersonRef(SearchPersonShortcut(tmdbId: 201, name: "Ada Moreau", role: "Actor")), PersonRef(name: "Ada Moreau", id: 201))
+        XCTAssertEqual(PersonRef(SearchPersonShortcut(name: "Ada Moreau")), PersonRef(name: "Ada Moreau", id: nil))
+
+        let company = BrowseGrid(["type": "movie", "preset": "Northstar", "base": ["company": 301, "brand": ["kind": "studio", "name": "Northstar"]]])
+        XCTAssertEqual(StudioRef(company), StudioRef(name: "Northstar", id: 301))
+        let network = BrowseGrid(["type": "series", "preset": "Harbour TV", "base": ["network": 302, "brand": ["kind": "network", "name": "Harbour TV"]]])
+        XCTAssertEqual(StudioRef(network), StudioRef(name: "Harbour TV", id: 302, network: true))
+        // A mood, a person and plain Browse are no studio's
+        XCTAssertNil(StudioRef(BrowseGrid(["type": "all", "preset": "Cozy", "base": ["mood": ["id": "cozy"]]])))
+        XCTAssertNil(StudioRef(BrowseGrid(["type": "all"])))
+    }
+
     @MainActor
     func testWhatACardSaysOfSomeone() {
         let alive = PersonInfo(["name": "Ada Moreau", "department": "Acting", "birthday": "1987-04-02", "place": "Croix-Rousse, Lyon, Rhone, France"])
