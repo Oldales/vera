@@ -17,6 +17,9 @@ tools/prev/
 node_modules/
 vera/dist/
 
+# Pictures of every screen (tools/android-screens.py): kept on the branch "screens"
+design/android-screens*/
+
 # Local-only notes, handoffs and agent config (never published)
 docs/
 .agents/

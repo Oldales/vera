@@ -1927,13 +1927,15 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     const selected = Array.isArray(ctx?.userProfiles) ? ctx.userProfiles.find((p) => p?.selected) : null;
     return `${auth?.key || ""}|${auth?.user?._id || ""}|${selected?._id || ""}`;
   };
+  const addonsMutBlocked = (p) => !!(p && (p.addonsLocked || p.addonsLoading));
   async function ensureAddonsUnlocked(ctx) {
     const profile = ctx?.profile;
     if (!profile) return null;
     const startOwner = profileOwnerId(ctx);
-    if (!profile.addonsLocked) return profile;
+    if (!addonsMutBlocked(profile)) return profile;
     const { getState, dispatch } = core();
     if (!getState || !dispatch) return null;
+    const shouldDispatchPull = !!profile.addonsLocked;
     let done = false;
     let unsub = null;
     let timer = null;
@@ -1954,17 +1956,19 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
                 const src = ev.args.args && ev.args.args.source && ev.args.args.source.event;
                 if (ce === "AddonsPulledFromAPI" || ce === "UserAddonsLocked" || ce === "UserAuthenticated" || ce === "UserLoggedOut" || ce === "ProfileSwitched" || (ce === "Error" && (src === "AddonsPulledFromAPI" || src === "UserAddonsLocked"))) finish();
               } else if (ev.name === "NewState" && (!Array.isArray(ev.args) || ev.args.includes("ctx"))) {
-                getState("ctx").then((c) => { if (!c?.profile || profileOwnerId(c) !== startOwner || !c.profile.addonsLocked) finish(); }).catch(() => {});
+                getState("ctx").then((c) => { if (!c?.profile || profileOwnerId(c) !== startOwner || !addonsMutBlocked(c.profile)) finish(); }).catch(() => {});
               }
             });
           } catch (_) { /* fall back to timeout */ }
           timer = setTimeout(finish, 5000);
         })
       : null;
-    try { await dispatch({ action: "Ctx", args: { action: "PullAddonsFromAPI" } }); } catch (_) {}
+    if (shouldDispatchPull) {
+      try { await dispatch({ action: "Ctx", args: { action: "PullAddonsFromAPI" } }); } catch (_) {}
+    }
     if (wait) await wait;
     const fresh = await getState("ctx").catch(() => null);
-    return fresh?.profile && profileOwnerId(fresh) === startOwner && !fresh.profile.addonsLocked ? fresh.profile : null;
+    return fresh?.profile && profileOwnerId(fresh) === startOwner && !addonsMutBlocked(fresh.profile) ? fresh.profile : null;
   }
 
   function mergeMetadata(base, details) {
@@ -17099,7 +17103,7 @@ const partyRules = {
       try { localStorage.setItem("dxbi.addonBackup", JSON.stringify({ t: Date.now(), addons: profile.addons })); } catch (_) { /* undo just won't be offered */ }
       const manifests = await Promise.all(missing.map((p) => fetch(p.url, { signal: AbortSignal.timeout(15000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null)));
       const latest = await getState("ctx").catch(() => null);
-      if (!latest?.profile || profileOwnerId(latest) !== startOwner || latest.profile.addonsLocked) return 0;
+      if (!latest?.profile || profileOwnerId(latest) !== startOwner || latest.profile.addonsLocked || latest.profile.addonsLoading) return 0;
       let added = 0;
       missing.forEach((p, i) => {
         const manifest = manifests[i];
@@ -17281,7 +17285,7 @@ const partyRules = {
         try { localStorage.removeItem(this.KEY); localStorage.removeItem(this.SETUP); } catch (_) { /* ignore */ }
         return true;
       }
-      if (profile.addonsLocked) {
+      if (profile.addonsLocked || profile.addonsLoading) {
         profile = await ensureAddonsUnlocked(ctx);
         if (!profile || !Array.isArray(profile.addons)) return false;
         if (profile.auth) {
@@ -17303,7 +17307,7 @@ const partyRules = {
         const latestProfile = (await getState("ctx").catch(() => null))?.profile;
         if (!latestProfile) return false;
         if (latestProfile.auth) return true;
-        if (latestProfile.addonsLocked) return false;
+        if (latestProfile.addonsLocked || latestProfile.addonsLoading) return false;
         const addons = latestProfile.addons || profile.addons;
         const uninstall = (a) => dispatch({ action: "Ctx", args: { action: "UninstallAddon", args: a } });
         const install = (x) => dispatch({ action: "Ctx", args: { action: "InstallAddon", args: x } });

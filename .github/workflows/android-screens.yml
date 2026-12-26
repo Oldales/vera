@@ -1,0 +1,151 @@
+name: Android screens
+
+# A picture of every screen of the phone app, as it is now. At every change to main they are taken again and replace the
+# ones on the branch "screens" (https://github.com/Oldales/vera/tree/screens), which DESIGN.md points to. A pull request
+# gets the same pictures of its own code as the run's "android-screens" file, and fails when a screen no longer opens.
+# The app is its "lab" build: made-up films and people, no account, no internet (tv/app/src/lab). Only the job that
+# publishes can write, and it runs nothing of the repo's.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    # (tools/android-screens.py calls the pictures old by the same list)
+    paths: &paths
+      - tv/**
+      - vera/**
+      - "!vera/proofs/**"
+      - "!vera/test/**/*.test.mjs"
+      - "!vera/notes/**"
+      - dxbi.plugin.js
+      - ios/Tests/Fixtures/**
+      - tools/android-screens.py
+      - tools/android-lab-data.mjs
+      - .github/workflows/android-screens.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+# (a newer push replaces the run of the one before, so older pictures never land on top of newer ones)
+concurrency:
+  group: android-screens-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI_GRADLE_JVMARGS: "-Xmx4g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+  SCREENS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Build the app and its screen tests
+        working-directory: tv
+        run: ./gradlew assembleMobileLab assembleMobileLabAndroidTest -Dorg.gradle.jvmargs="$CI_GRADLE_JVMARGS" --build-cache --no-daemon
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-lab-apps
+          path: |
+            tv/app/build/outputs/apk/mobile/lab/app-mobile-universal-lab.apk
+            tv/app/build/outputs/apk/androidTest/mobile/lab/*.apk
+          retention-days: 3
+
+  take:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: android-lab-apps
+          path: tv/app/build/outputs/apk
+      - name: Let the emulator use the processor's virtual machines
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Take the pictures
+        env:
+          # (GitHub's machines have no graphics card, and the emulator's plain software drawing, "swiftshader", dies on
+          # Vera's Home. This one draws what a graphics card does.)
+          EMULATOR_GPU: swangle
+          PART: ${{ matrix.part }}
+        run: python3 tools/android-screens.py --boot --no-build --shard "$PART/6" --out "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: android-screens-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore
+          retention-days: 7
+
+  together:
+    needs: take
+    if: ${{ !cancelled() && needs.take.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: android-screens-part-*
+          path: parts
+      - run: python3 tools/android-screens.py --join parts/* --out "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: android-screens
+          path: ${{ runner.temp }}/pictures
+          retention-days: 14
+
+  # (also when a screen couldn't be opened: the page then names it, and the others are still current. Not when a part of
+  # the run gave nothing back: there's no "android-screens" file then, and this stops at its first step)
+  publish:
+    needs: together
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.together.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: android-screens
+          path: pictures
+      - name: Replace the branch "screens" with them
+        working-directory: pictures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls ./*.png > /dev/null
+          git init -q -b screens
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Every screen of the phone app at $SCREENS_COMMIT"
+          git -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' push -q --force "https://github.com/$GITHUB_REPOSITORY.git" screens

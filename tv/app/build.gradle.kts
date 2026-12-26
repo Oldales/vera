@@ -67,6 +67,7 @@ android {
 
     defaultConfig {
         applicationId = "com.oldales.vera.tv"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
         targetSdk = 35
         resourceConfigurations += listOf("en")
@@ -161,7 +162,14 @@ android {
             buildConfigField("boolean", "SELF_UPDATE", "false")
             buildConfigField("boolean", "DEV_GALLERY", "true")
         }
+        // The phone app on made-up data (src/lab), for the pictures of every screen (tools/android-screens.py): its own
+        // app beside the others, never released
+        create("lab") {
+            initWith(getByName("debug"))
+            matchingFallbacks += "debug"
+        }
     }
+    testBuildType = "lab"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -196,11 +204,14 @@ android {
 
     // The phone app's cast screens with a TV that isn't there, for checking them (src/castLab): in its two test builds
     // only, never in a released or beta one
-    for (build in listOf("mobileDebug", "mobilePreview")) sourceSets.maybeCreate(build).apply {
+    for (build in listOf("mobileDebug", "mobilePreview", "mobileLab")) sourceSets.maybeCreate(build).apply {
         java.srcDir("src/castLab/java")
         res.srcDir("src/castLab/res")
         manifest.srcFile("src/castLab/AndroidManifest.xml")
     }
+
+    // (the iPhone's made-up account: both apps' pictures show the same films)
+    sourceSets.getByName("lab").assets.srcDir("../../ios/Tests/Fixtures")
 
     // A call an old Android (minSdk) doesn't have stops the build. The debug lint CI runs checks only that; release
     // builds keep all their fatal checks.
@@ -319,6 +330,25 @@ androidComponents {
             )
         }
         variant.sources.assets?.addGeneratedSourceDirectory(bundleTask, BundleVeraAssetsTask::outputDir)
+        // The lab build's made-up account gets Vera's own lists (Settings, Moods) from the plugin as it is now
+        if (variant.buildType == "lab") {
+            val dataTask = tasks.register("write${capName}Data", BundleVeraAssetsTask::class.java) {
+                targetName.set("lab")
+                syncEndpoint.set("")
+                workingDir.set(repoDir)
+                scriptFile.set(repoDir.file("tools/android-lab-data.mjs"))
+                sourceInputs.from(
+                    repoDir.file("dxbi.plugin.js"),
+                    repoDir.file("vera/module-script.mjs"),
+                    repoDir.file("vera/test/mood-app.mjs"),
+                    repoDir.dir("vera/bridge"),
+                    repoDir.dir("vera/ai"),
+                    repoDir.dir("vera/reco"),
+                    repoDir.dir("vera/search"),
+                )
+            }
+            variant.sources.assets?.addGeneratedSourceDirectory(dataTask, BundleVeraAssetsTask::outputDir)
+        }
         // (the native screens' engine, in the shared folder: a TV app that shows Stremio's page has no use for it)
         if (flavor == "tv" && !nativeTv) variant.androidResources.ignoreAssetsPatterns.add("!dxbi-engine.js")
     }
@@ -385,6 +415,8 @@ androidComponents {
     }
     // (the preview build is the phone app's)
     beforeVariants(selector().withFlavor("device" to "tv").withBuildType("preview")) { it.enable = false }
+    beforeVariants(selector().withFlavor("device" to "tv").withBuildType("lab")) { it.enable = false }
+    onVariants(selector().withFlavor("device" to "mobile").withBuildType("lab")) { it.applicationId.set("com.oldales.vera.lab") }
 }
 
 dependencies {
@@ -410,6 +442,11 @@ dependencies {
     implementation("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39")
     "debugImplementation"("org.libtorrent4j:libtorrent4j-android-x86:2.1.0-39")
     "debugImplementation"("org.libtorrent4j:libtorrent4j-android-x86_64:2.1.0-39")
+    "labImplementation"("org.libtorrent4j:libtorrent4j-android-x86_64:2.1.0-39")
+    // (only the lab build has tests on a device: src/androidTest)
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     // native screens drawn with Compose, over the page that does Stremio's work (on the TV behind NATIVE_TV)
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
