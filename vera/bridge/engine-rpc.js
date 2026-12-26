@@ -838,8 +838,11 @@ export function createEngineRpc({
         if (viewer != null && window.__dxbi?.veraViewer?.() !== viewer) throw new Error("Profile changed");
       };
       checkViewer();
+      // (two accounts can both have a viewer "main")
+      const account = window.__dxbi.veraResumeGeneration?.();
       if (viewer != null && !(await veraProfileSettled())) throw new Error("Profile changed");
       checkViewer();
+      if (viewer != null && account !== window.__dxbi.veraResumeGeneration?.()) throw new Error("Profile changed");
       const result = await fn.apply(owner, args || []);
       checkViewer();
       veraRulesChanged();

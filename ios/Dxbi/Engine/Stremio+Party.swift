@@ -136,13 +136,19 @@ extension Stremio {
     }
 
     func startParty(name: String) async {
-        await changeParty(.starting, "The party didn't start. Try again.") { await self.attempt("dx", ["method": "phone.party.start", "args": [name]]) }
+        await changeParty(.starting, "The party didn't start. Try again.") { await self.intoParty("phone.party.start", [name]) }
     }
 
     func joinParty(code: String, name: String, again: Bool = false) async {
         await changeParty(again ? .rejoining : .joining, "Couldn't join the party. Try again.") {
-            await self.attempt("dx", ["method": "phone.party.join", "args": [code, name]])
+            await self.intoParty("phone.party.join", [code, name])
         }
+    }
+
+    /** For the viewer who pressed: a page that is still loading asks it later, and doesn't when another one is here by then */
+    private func intoParty(_ method: String, _ args: [Any]) async -> String? {
+        guard let who = viewer?.id else { return "Vera is still starting. Try again in a moment." }
+        return await attempt("dx", ["method": method, "args": args, "viewer": who])
     }
 
     func leaveParty() async {
