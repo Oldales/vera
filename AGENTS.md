@@ -111,9 +111,11 @@ the largest text and a clip. So keep a pull request a draft while working on it.
 
 The pictures on the [`screens` branch](https://github.com/Oldales/vera/tree/screens) are the design reference for what
 the phone app looks like now ([DESIGN.md](DESIGN.md)). `.github/workflows/android-screens.yml` takes them again at every
-change to `main`; a pull request gets the same of its own code (the run's `android-screens` file), and can't be merged
-when a screen no longer opens. That takes about 10 minutes; the check passes at once when nothing the phone app is made of
-changed (`APP` in `tools/android-screens.py`; an iPhone-only change or a new iPhone fixture doesn't count).
+change to the phone app or its generated lab data on `main`; a pull request gets the same of its own code (the run's
+`android-screens` file), and can't be merged when a screen no longer opens. That takes about 10 minutes; the check passes
+at once when nothing the phone lab build uses changed (`APP` and `LAB_DATA` `plugin.json` diff in
+`tools/android-screens.py`; sync, catalog/Worker, Android TV, iPhone/shared-engine, unit-test, and non-Settings/Moods JS
+changes don't count).
 A draft takes none: marking it ready does, so wait for that run before merging. To see them sooner, run the workflow by hand
 on the branch.
 
