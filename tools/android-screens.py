@@ -46,7 +46,8 @@ APP = ["tv", "vera", "dxbi.plugin.js", "ios/Tests/Fixtures", "tools/android-lab-
 # (and how the pictures are taken: a change there takes them again, but doesn't make them old)
 HOW = ["tools/android-screens.py", ".github/workflows/android-screens.yml"]
 # The phone in the design's mockups: 393 x 852 dp
-AVD, IMAGE, SIZE = "vera-screens", "system-images;android-35;google_apis;x86_64", {"hw.lcd.width": 1179, "hw.lcd.height": 2556, "hw.lcd.density": 480}
+AVD, IMAGE = "vera-screens", "system-images;android-35;google_apis;x86_64"
+AVD_CONFIG = {"hw.lcd.width": 1179, "hw.lcd.height": 2556, "hw.lcd.density": 480, "hw.ramSize": "3072M", "hw.camera.back": "none", "hw.camera.front": "none"}
 
 
 KEPT, HERE = ROOT / "design/android-screens", ROOT / "design/android-screens-here"
@@ -79,8 +80,8 @@ def all_tests():
     return re.findall(r"@Test\s+fun (\w+)\(", TESTS.read_text(encoding="utf-8"))
 
 
-# (minutes on GitHub, for the ones that take over two; only so its parts end together)
-LONG = {"settingsPages": 10, "cast": 7, "shareEnter": 5, "shareFrom": 4, "home": 3, "film": 3, "filmMenus": 3, "homeMenus": 3, "series": 2.5, "editHome": 2.5}
+# (half minutes on GitHub, for the ones that take longer than one; only so its parts end together)
+LONG = {"settingsPages": 9, "home": 4.5, "series": 4.5, "cast": 4.3, "film": 3.6, "shareEnter": 3.5, "homeMenus": 3.3, "season": 2.9, "shareFrom": 2.8, "filmMenus": 2.4, "editHome": 2.3, "settingsSheets": 2, "search": 1.8, "player": 1.6, "profile": 1.4, "stats": 1.4, "playerSheets": 1.3, "streams": 1.3, "share": 1.3, "seasonExtras": 1.2, "librarySelect": 1.2}
 
 
 def shared_out(tests, parts):
@@ -141,6 +142,7 @@ class Phone:
         self.adb = sdk() / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
         self.serial = serial
         self.restart = None  # (only an emulator this started itself may be started again)
+        self.prepared = False
 
     def __call__(self, *cmd, check=True, timeout=300):
         return run(self.adb, "-s", self.serial, *cmd, check=check, timeout=timeout)
@@ -153,10 +155,12 @@ class Phone:
 
     def test(self, name, **said):
         """One test in a process of its own, on a cleared app. What went wrong, if anything did, and what the app asked for in vain"""
-        self("shell", "pm", "clear", PKG)
-        self("shell", "rm", "-rf", ON_PHONE)
+        self("shell", f"pm clear {PKG} >/dev/null && rm -rf {ON_PHONE} && mkdir -p {ON_PHONE}")
         self("logcat", "-c", check=False)
-        extras = [part for key, value in said.items() for part in ("-e", key, value)]
+        args = dict(said)
+        if self.prepared:
+            args.setdefault("prepared", "1")
+        extras = [part for key, value in args.items() for part in ("-e", key, value)]
         try:
             answer = self("shell", "am", "instrument", "-w", "-e", "class", f"{CLASSES}.{name}", *extras, RUNNER, check=False, timeout=900)
         except subprocess.TimeoutExpired:
@@ -186,20 +190,44 @@ def install(phone):
         phone("install", "-r", "-t", apk)
 
 
+def prepare(phone):
+    """One-time emulator settings so each test doesn't repeat them; falls back to in-test setup if any fail right after boot"""
+    out = phone("shell", " && ".join([
+        f"mkdir -p {ON_PHONE}",
+        "settings put secure immersive_mode_confirmations confirmed",
+        "settings put global hide_error_dialogs 1",
+        "settings put global window_animation_scale 0",
+        "settings put global transition_animation_scale 0",
+        "settings put global sysui_demo_allowed 1",
+        # (Wi-Fi's symbol is there once, twice or not at all, another way at each start)
+        "settings put secure icon_blacklist wifi,mobile",
+        # (the keyboard is light, as on the pictures so far: keyboard() waits for that)
+        "cmd uimode night no",
+        "echo PREPARED_OK",
+    ]), check=False)
+    phone.prepared = "PREPARED_OK" in out
+
+
 def boot():
     """An emulator of its own, as the design's phone is"""
     tool = lambda *at: next((f for f in (sdk().joinpath(*at).with_suffix(s) for s in (".bat", ".exe", "")) if f.is_file()), None)
+    packages = []
+    if not tool("emulator", "emulator"):
+        packages.append("emulator")
     folder = sdk() / IMAGE.replace(";", "/")
     if not folder.is_dir():
-        subprocess.run([tool("cmdline-tools", "latest", "bin", "sdkmanager"), "emulator", IMAGE], input="y\n" * 20, text=True, check=True, stdout=subprocess.DEVNULL)
+        packages.append(IMAGE)
+    if packages:
+        subprocess.run([tool("cmdline-tools", "latest", "bin", "sdkmanager"), *packages], input="y\n" * 20, text=True, check=True, stdout=subprocess.DEVNULL)
     # (said out loud, so avdmanager, the emulator and this look in one place: on GitHub's machines they don't by themselves)
     home = Path(os.environ.setdefault("ANDROID_AVD_HOME", str(Path.home() / ".android/avd")))
     home.mkdir(parents=True, exist_ok=True)
     if AVD not in run(tool("emulator", "emulator"), "-list-avds").split():
         subprocess.run([tool("cmdline-tools", "latest", "bin", "avdmanager"), "create", "avd", "-n", AVD, "-k", IMAGE, "-d", "pixel_6"], input="no\n", text=True, check=True, stdout=subprocess.DEVNULL)
-        config = home / f"{AVD}.avd/config.ini"
-        lines = [line for line in config.read_text().splitlines() if line.split("=")[0].strip() not in SIZE]
-        config.write_text("\n".join(lines + [f"{key}={value}" for key, value in SIZE.items()]) + "\n")
+    config = home / f"{AVD}.avd/config.ini"
+    if config.is_file():
+        lines = [line for line in config.read_text().splitlines() if line.split("=")[0].strip() not in AVD_CONFIG]
+        config.write_text("\n".join(lines + [f"{key}={value}" for key, value in AVD_CONFIG.items()]) + "\n")
     phone = Phone("emulator-5570")
     phone.restart = lambda: start(phone, tool("emulator", "emulator"))
     phone.process = None
@@ -210,20 +238,45 @@ def boot():
 def start(phone, emulator):
     if phone.process:
         stop(phone.process)
+    phone.prepared = False
     # (20 frames a second: Vera's screens never stop moving, and without a graphics card drawing 60 leaves no time for the app)
     draws = os.environ.get("EMULATOR_GPU", "host")
     log = ROOT / "tv/app/build/emulator.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as out:
         phone.process = subprocess.Popen(
-            [emulator, "-avd", AVD, "-port", phone.serial[-4:], "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-no-metrics", "-gpu", draws, "-vsync-rate", "20"],
+            [emulator, "-avd", AVD, "-port", phone.serial[-4:], "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-no-metrics", "-camera-back", "none", "-camera-front", "none", "-gpu", draws, "-vsync-rate", "20"],
             stdout=out, stderr=out, start_new_session=True)
     print("starting the emulator…", flush=True)
     end = time.time() + 600
     while not phone.answers():
         if time.time() > end or phone.process.poll() is not None:
             sys.exit(f"the emulator didn't start\n{log.read_text(errors='replace')[-3000:]}")
-        time.sleep(3)
+        time.sleep(1.5)
+    fresh_status_bar(phone)
+
+
+def fresh_status_bar(phone):
+    """Android measures its status bar as it starts, at times before it knows of the camera's cutout: the bar is then cut off
+    on every picture, or the clock is elsewhere. Started again it always knows"""
+    def said(command):
+        try:
+            return phone("shell", command, check=False, timeout=30).strip()
+        except subprocess.TimeoutExpired:
+            return ""
+    end = time.time() + 120
+    old = ""
+    while time.time() < end:
+        now = said("pidof com.android.systemui")
+        if now.isdigit() and not old:
+            old = now
+        if now.isdigit() and now == old:
+            said(f"su 0 kill {old}")
+        elif now.isdigit() and "StatusBar}" in said("dumpsys window windows"):
+            return
+        time.sleep(1)
+    # (no pictures rather than a set of wrong ones: they're what the app should look like)
+    sys.exit("Android's status bar couldn't be started again")
 
 
 def stop(process):
@@ -250,6 +303,7 @@ def attempt(phone, name):
         print(f"the emulator stopped during {name}", flush=True)
         phone.restart()
         install(phone)
+        prepare(phone)
         wrong = f"the emulator stopped ({wrong})"
     return wrong, log
 
@@ -371,6 +425,7 @@ def main():
 
 def on(phone, tests, opt):
     install(phone)
+    prepare(phone)
     out = opt.out or HERE
     if not opt.explore:
         return take(phone, tests, out)
