@@ -1,0 +1,89 @@
+{
+  "from": "kids.json",
+  "dx": {
+    "phone.veraLibrarySearch": {
+      "viewer": "three",
+      "items": [
+        {
+          "id": "tt99999912",
+          "type": "series",
+          "name": "Little Robots",
+          "poster": "drawn:poster:Little Robots",
+          "background": "drawn:wide:Little Robots",
+          "logo": "drawn:logo:Little Robots",
+          "year": "2023-",
+          "watched": true,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000003000,
+          "added": 1734000007000,
+          "times": 3
+        },
+        {
+          "id": "tt99999903",
+          "type": "movie",
+          "name": "Paper Tigers",
+          "poster": "drawn:poster:Paper Tigers",
+          "background": "drawn:wide:Paper Tigers",
+          "logo": "drawn:logo:Paper Tigers",
+          "year": "2023",
+          "watched": false,
+          "inLibrary": true,
+          "started": true,
+          "progress": 0.35,
+          "last": 1735000002000,
+          "added": 1734000003000,
+          "times": 0
+        },
+        {
+          "id": "tt99999902",
+          "type": "movie",
+          "name": "The Long Orbit",
+          "poster": "drawn:poster:The Long Orbit",
+          "background": "drawn:wide:The Long Orbit",
+          "logo": "drawn:logo:The Long Orbit",
+          "year": "2025",
+          "watched": false,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000001000,
+          "added": 1734000002000,
+          "times": 0
+        },
+        {
+          "id": "tt99999906",
+          "type": "movie",
+          "name": "Red Line",
+          "poster": "drawn:poster:Red Line",
+          "background": "drawn:wide:Red Line",
+          "logo": "drawn:logo:Red Line",
+          "year": "2025",
+          "watched": false,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000000000,
+          "added": 1734000001000,
+          "times": 0,
+          "adult": true
+        }
+      ]
+    },
+    "phone.veraLibraryCategories": {
+      "viewer": "three",
+      "list": [
+        {"id": "c1", "name": "Cartoons", "ids": ["tt99999912"]}
+      ]
+    }
+  },
+  "shared": {
+    "allowed": {
+      "": [
+        {"id": "tt99999912", "type": "series", "name": "Little Robots"},
+        {"id": "tt99999903", "type": "movie", "name": "Paper Tigers"}
+      ]
+    }
+  }
+}

@@ -1,0 +1,201 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.veraLibrarySearch": {
+      "viewer": "main",
+      "items": [
+        {
+          "id": "tt99999901",
+          "type": "movie",
+          "name": "Harbour Lights",
+          "poster": "drawn:poster:Harbour Lights",
+          "background": "drawn:wide:Harbour Lights",
+          "logo": "drawn:logo:Harbour Lights",
+          "year": "2024",
+          "watched": true,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000009000,
+          "added": 1734000001000,
+          "times": 2
+        },
+        {
+          "id": "tt99999902",
+          "type": "movie",
+          "name": "The Long Orbit",
+          "poster": "drawn:poster:The Long Orbit",
+          "background": "drawn:wide:The Long Orbit",
+          "logo": "drawn:logo:The Long Orbit",
+          "year": "2025",
+          "watched": false,
+          "inLibrary": true,
+          "started": true,
+          "progress": 0.42,
+          "last": 1735000008000,
+          "added": 1734000002000,
+          "times": 0
+        },
+        {
+          "id": "tt99999903",
+          "type": "movie",
+          "name": "Paper Tigers",
+          "poster": "drawn:poster:Paper Tigers",
+          "background": "drawn:wide:Paper Tigers",
+          "logo": "drawn:logo:Paper Tigers",
+          "year": "2023",
+          "watched": false,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000007000,
+          "added": 1734000003000,
+          "times": 0
+        },
+        {
+          "id": "tt99999904",
+          "type": "movie",
+          "name": "Saltwater",
+          "poster": "drawn:poster:Saltwater",
+          "background": "drawn:wide:Saltwater",
+          "logo": "drawn:logo:Saltwater",
+          "year": "2022",
+          "watched": true,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000006000,
+          "added": 1734000004000,
+          "times": 1
+        },
+        {
+          "id": "tt99999905",
+          "type": "movie",
+          "name": "Midnight at the Museum of Clocks",
+          "poster": "drawn:poster:Midnight at the Museum of Clocks",
+          "background": "drawn:wide:Midnight at the Museum of Clocks",
+          "logo": "drawn:logo:Midnight at the Museum of Clocks",
+          "year": "2021",
+          "watched": false,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000005000,
+          "added": 1734000005000,
+          "times": 0
+        },
+        {
+          "id": "tt99999911",
+          "type": "series",
+          "name": "North Station",
+          "poster": "drawn:poster:North Station",
+          "background": "drawn:wide:North Station",
+          "logo": "drawn:logo:North Station",
+          "year": "2021-",
+          "watched": false,
+          "inLibrary": true,
+          "started": true,
+          "progress": 0.65,
+          "last": 1735000004000,
+          "added": 1734000006000,
+          "times": 1
+        },
+        {
+          "id": "tt99999912",
+          "type": "series",
+          "name": "Little Robots",
+          "poster": "drawn:poster:Little Robots",
+          "background": "drawn:wide:Little Robots",
+          "logo": "drawn:logo:Little Robots",
+          "year": "2023-",
+          "watched": true,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000003000,
+          "added": 1734000007000,
+          "times": 3
+        },
+        {
+          "id": "tt99999913",
+          "type": "series",
+          "name": "The Cartographers",
+          "poster": "drawn:poster:The Cartographers",
+          "background": "drawn:wide:The Cartographers",
+          "logo": "drawn:logo:The Cartographers",
+          "year": "2019-2024",
+          "watched": false,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000002000,
+          "added": 1734000008000,
+          "times": 0
+        },
+        {
+          "id": "tt99999914",
+          "type": "series",
+          "name": "Second Kitchen",
+          "poster": "drawn:poster:Second Kitchen",
+          "background": "drawn:wide:Second Kitchen",
+          "logo": "drawn:logo:Second Kitchen",
+          "year": "2022-",
+          "watched": false,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000001000,
+          "added": 1734000009000,
+          "times": 0
+        },
+        {
+          "id": "tt99999915",
+          "type": "series",
+          "name": "Cold Water Bay",
+          "poster": "drawn:poster:Cold Water Bay",
+          "background": "drawn:wide:Cold Water Bay",
+          "logo": "drawn:logo:Cold Water Bay",
+          "year": "2020-",
+          "watched": false,
+          "inLibrary": true,
+          "started": false,
+          "progress": 0,
+          "last": 1735000000000,
+          "added": 1734000010000,
+          "times": 0
+        }
+      ]
+    },
+    "phone.veraLibraryCategories": {
+      "viewer": "main",
+      "list": [
+        {"id": "c1", "name": "Rainy days", "ids": ["tt99999901", "tt99999903"]},
+        {"id": "c2", "name": "With the kids", "ids": ["tt99999912"]}
+      ]
+    },
+    "phone.veraSaveLibraryCategories": {"ok": true, "viewer": "main"},
+    "phone.veraSearchWatched": {"direct": true},
+    "phone.veraSearchList": {"ok": true},
+    "phone.veraHide": {"hidden": true}
+  },
+  "shared": {
+    "allowed": {
+      "": [
+        {"id": "tt99999901", "type": "movie", "name": "Harbour Lights"},
+        {"id": "tt99999902", "type": "movie", "name": "The Long Orbit"},
+        {"id": "tt99999903", "type": "movie", "name": "Paper Tigers"},
+        {"id": "tt99999904", "type": "movie", "name": "Saltwater"},
+        {"id": "tt99999905", "type": "movie", "name": "Midnight at the Museum of Clocks"},
+        {"id": "tt99999911", "type": "series", "name": "North Station"},
+        {"id": "tt99999912", "type": "series", "name": "Little Robots"},
+        {"id": "tt99999913", "type": "series", "name": "The Cartographers"},
+        {"id": "tt99999914", "type": "series", "name": "Second Kitchen"},
+        {"id": "tt99999915", "type": "series", "name": "Cold Water Bay"}
+      ]
+    },
+    "categoryProblem": {
+      "Default": "Default is the tab for titles in no category.",
+      "Rainy days": "You already have “Rainy days”."
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "from": "home.json",
+  "dx": {
+    "phone.veraLibrarySearch": {"$error": "You're offline."},
+    "phone.veraLibraryCategories": {"viewer": "main", "list": []}
+  }
+}
