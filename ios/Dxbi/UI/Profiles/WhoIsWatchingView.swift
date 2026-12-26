@@ -35,6 +35,7 @@ struct WhoIsWatchingView: View {
     @State private var editTarget: ProfileItem?
     @State private var pinStremio = false // (a Stremio profile's own PIN, not the parental one)
     @State private var busy = false
+    @State private var choosing = false
     @State private var pickingId: String?
     @State private var problem: String?
     @State private var loadSeq = 0
@@ -154,13 +155,17 @@ struct WhoIsWatchingView: View {
         }
         .onChange(of: stremio.veraSignOutSeq) { _, _ in
             resetTransientState()
+            loaded = false
+            mustChoose = true
+            data = nil
         }
         .onChange(of: stremio.profilesLane.generation) { _, _ in
             resetTransientState()
-            if !busy {
-                loaded = false
-                mustChoose = true
-                data = nil
+            // Always invalidate the previous viewer's snapshot (even while busy) so Done cannot reopen a locked viewer
+            loaded = false
+            mustChoose = true
+            data = nil
+            if !choosing {
                 Task { await load() }
             }
         }
@@ -452,7 +457,7 @@ struct WhoIsWatchingView: View {
 
     /** Done never leaves a locked viewer in use (the button is hidden then; this is for a tap already on its way) */
     private func done() {
-        guard loaded, !mustChoose else { return }
+        guard loaded, !mustChoose, !busy else { return }
         onDone()
     }
 
@@ -460,9 +465,10 @@ struct WhoIsWatchingView: View {
         loadSeq += 1
         let seq = loadSeq
         let signOutSeq = stremio.veraSignOutSeq
+        let gen = stremio.profilesLane.generation
 
         if let rawProfiles = await stremio.veraProfiles() {
-            guard seq == loadSeq, signOutSeq == stremio.veraSignOutSeq else { return }
+            guard seq == loadSeq, signOutSeq == stremio.veraSignOutSeq, gen == stremio.profilesLane.generation else { return }
             let parsed = ProfilesData(rawProfiles)
             data = parsed
             list = parsed.list
@@ -475,13 +481,13 @@ struct WhoIsWatchingView: View {
         }
 
         guard let v = await stremio.veraViewers() else {
-            guard seq == loadSeq, signOutSeq == stremio.veraSignOutSeq else { return }
+            guard seq == loadSeq, signOutSeq == stremio.veraSignOutSeq, gen == stremio.profilesLane.generation else { return }
             if !loaded { loadFailed = true }
             return
         }
-        guard seq == loadSeq, signOutSeq == stremio.veraSignOutSeq else { return }
+        guard seq == loadSeq, signOutSeq == stremio.veraSignOutSeq, gen == stremio.profilesLane.generation else { return }
         if let w = await stremio.veraWho() {
-            guard seq == loadSeq, signOutSeq == stremio.veraSignOutSeq else { return }
+            guard seq == loadSeq, signOutSeq == stremio.veraSignOutSeq, gen == stremio.profilesLane.generation else { return }
             let fallback = ProfilesData.fromFallback(viewers: v, who: w)
             data = fallback
             list = fallback.list
@@ -577,11 +583,13 @@ struct WhoIsWatchingView: View {
     private func choose(_ p: ProfileItem, pin enteredPin: String?) {
         guard !busy else { return }
         let signOutSeq = stremio.veraSignOutSeq
+        choosing = true
         busy = true
         pickingId = p.id
         problem = nil
         Task {
             let answer = await stremio.veraChooseViewer(p.id, pin: enteredPin)
+            choosing = false
             guard signOutSeq == stremio.veraSignOutSeq else {
                 busy = false
                 pickingId = nil
@@ -590,6 +598,7 @@ struct WhoIsWatchingView: View {
             busy = false
             guard let r = answer else {
                 pickingId = nil
+                if !loaded { Task { await load() } }
                 problem = "Couldn't switch right now. Try again in a moment."
                 return
             }
@@ -598,6 +607,7 @@ struct WhoIsWatchingView: View {
                 onDone()
             } else {
                 pickingId = nil
+                if !loaded { Task { await load() } }
                 if !(await askPin(r, for: .open(p))) {
                     problem = r.text("error") ?? "Couldn't switch."
                 }

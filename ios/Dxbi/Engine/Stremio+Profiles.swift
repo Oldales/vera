@@ -442,12 +442,33 @@ extension Stremio {
         await dx("phone.veraForgetPlayFails") as? JSON
     }
 
+    /** Single session-bound writer for `x.openViewer` so stale replies or PIN-unlocked sessions never authorize offline open */
+    private func updateOfflineOpenMarker(expectedGeneration: Int, expectedViewerTag: String?, allow: Bool) {
+        guard sameProfileSession(expectedGeneration, viewerTag: expectedViewerTag) else { return }
+        if allow, let tag = expectedViewerTag {
+            cache.set(tag, forKey: "x.openViewer")
+        } else {
+            cache.removeObject(forKey: "x.openViewer")
+        }
+    }
+
+    /** Clears the offline open marker whenever profile access rules, PINs, or viewer counts change */
+    private func clearOfflineOpenMarker() {
+        cache.removeObject(forKey: "x.openViewer")
+    }
+
     // Vera: "Who's watching?" (UI/Profiles/WhoIsWatchingView.swift), with the computer's rules (dx.bi's plugin, phone.vera*)
     func veraWho() async -> JSON? {
+        let gen = profilesLane.generation
+        let whoTag = veraTag(viewer)
         let who = await dx("phone.veraWho") as? JSON
         if let who {
-            let open = !who.bool("show") && !who.bool("mustChoose")
-            cache.set(open ? veraTag(viewer) : nil, forKey: "x.openViewer")
+            let safeOffline = ProfilePolicy.mayMarkOfflineOpen(
+                who: who,
+                viewerKids: viewer?.kids,
+                viewerCount: viewers.count
+            )
+            updateOfflineOpenMarker(expectedGeneration: gen, expectedViewerTag: whoTag, allow: safeOffline)
         }
         return who
     }
@@ -533,7 +554,10 @@ extension Stremio {
         if let pin, !pin.isEmpty { args.append(pin) }
         let r = await ask("dx", ["method": "phone.veraAddViewer", "args": args]) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
-        if r?.bool("ok") == true { refreshExtras() }
+        if r?.bool("ok") == true {
+            clearOfflineOpenMarker()
+            refreshExtras()
+        }
         return r
     }
 
@@ -542,15 +566,16 @@ extension Stremio {
         let gen = profilesLane.generation
         let whoTag = veraTag(viewer)
         let profiles = await ask("dx", ["method": "phone.veraProfiles", "args": [Any]()], timeout: 30) as? JSON
-        if let profiles, sameProfileSession(gen, viewerTag: whoTag) {
+        if let profiles {
             let safeOffline = ProfilePolicy.mayMarkOfflineOpen(profiles: profiles)
-            cache.set(safeOffline ? whoTag : nil, forKey: "x.openViewer")
+            updateOfflineOpenMarker(expectedGeneration: gen, expectedViewerTag: whoTag, allow: safeOffline)
         }
         return profiles
     }
 
     /** Forces App.swift's startup Who's watching / mustChoose check to re-run (e.g. after deleting the active profile) */
     func veraRequireViewerRecheck() {
+        clearOfflineOpenMarker()
         viewers = []
         veraSignOutSeq += 1
         refreshExtras()
@@ -574,7 +599,12 @@ extension Stremio {
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         let r = await ask("dx", ["method": "phone.veraSaveProfile", "args": [id, change, pin ?? NSNull()]], timeout: 30) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
-        if r?.bool("ok") == true { refreshExtras() }
+        if r?.bool("ok") == true {
+            if change["pinToOpen"] != nil || change["kids"] != nil {
+                clearOfflineOpenMarker()
+            }
+            refreshExtras()
+        }
         return r
     }
 
@@ -609,6 +639,7 @@ extension Stremio {
         let r = await ask("dx", ["method": "phone.veraRemoveProfile", "args": [id, pin ?? NSNull()]], timeout: 30) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         if r?.bool("ok") == true {
+            clearOfflineOpenMarker()
             if wasActive { veraOnViewerSwitch(to: nil) }
             refreshExtras()
         }
@@ -627,6 +658,7 @@ extension Stremio {
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         let r = await ask("dx", ["method": "phone.veraStremioPin", "args": [id, pin]], timeout: 30) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        if r?.bool("ok") == true { clearOfflineOpenMarker() }
         return r
     }
 
@@ -641,6 +673,7 @@ extension Stremio {
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
         let r = await ask("dx", ["method": "phone.veraSetParentPin", "args": [pin]], timeout: 30) as? JSON
         guard sameProfileSession(gen, viewerTag: whoTag) else { return nil }
+        if r?.bool("ok") == true { clearOfflineOpenMarker() }
         return r
     }
 

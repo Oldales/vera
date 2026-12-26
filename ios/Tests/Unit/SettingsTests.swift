@@ -328,6 +328,30 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": true, "instantHomeSafe": true]))
         XCTAssertTrue(ProfilePolicy.mayMarkOfflineOpen(profiles: ["show": false, "mustChoose": false, "instantHomeSafe": true]))
 
+        // Conservative veraWho fallback marker rejects PIN-set, kids, multi-viewer, locked, or picker-shown states
+        XCTAssertTrue(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": false, "pinSet": false], viewerKids: false, viewerCount: 1))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": false, "pinSet": true], viewerKids: false, viewerCount: 1))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": false, "pinSet": false], viewerKids: true, viewerCount: 1))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": false, "pinSet": false], viewerKids: nil, viewerCount: 1))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": false, "pinSet": false], viewerKids: false, viewerCount: 2))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": true, "mustChoose": false, "pinSet": false], viewerKids: false, viewerCount: 1))
+        XCTAssertFalse(ProfilePolicy.mayMarkOfflineOpen(who: ["show": false, "mustChoose": true, "pinSet": false], viewerKids: false, viewerCount: 1))
+
+        // Active-profile deletion recovery clears cached offline open marker, viewers list, and bumps startup recheck seq
+        let defaults = UserDefaults.standard
+        let priorOpen = defaults.object(forKey: "x.openViewer")
+        defer {
+            if let priorOpen { defaults.set(priorOpen, forKey: "x.openViewer") } else { defaults.removeObject(forKey: "x.openViewer") }
+        }
+        let stremio = Stremio()
+        defaults.set("main:0", forKey: "x.openViewer")
+        stremio.viewers = [Viewer(id: "main", name: "Sam")]
+        let seqBefore = stremio.veraSignOutSeq
+        stremio.veraRequireViewerRecheck()
+        XCTAssertNil(defaults.string(forKey: "x.openViewer"))
+        XCTAssertTrue(stremio.viewers.isEmpty)
+        XCTAssertGreaterThan(stremio.veraSignOutSeq, seqBefore)
+
         XCTAssertTrue(ProfilePolicy.canSubmitNewPin("1234", again: "1234", stremio: true))
         XCTAssertFalse(ProfilePolicy.canSubmitNewPin("12345", again: "12345", stremio: true))
         XCTAssertTrue(ProfilePolicy.canSubmitNewPin("123456", again: "123456", stremio: false))

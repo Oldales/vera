@@ -50,6 +50,15 @@ enum ProfilePolicy {
         !profiles.bool("show") && !profiles.bool("mustChoose") && profiles.bool("instantHomeSafe")
     }
 
+    /**
+     * Conservative offline open check for `phone.veraWho` (which doesn't include `instantHomeSafe`):
+     * requires no picker, no lock, no parental PIN set, non-kids viewer, and at most one viewer.
+     */
+    static func mayMarkOfflineOpen(who: JSON, viewerKids: Bool?, viewerCount: Int) -> Bool {
+        guard viewerKids == false, viewerCount == 1 else { return false }
+        return !who.bool("show") && !who.bool("mustChoose") && !who.bool("pinSet")
+    }
+
     /** Formats a clear lockout wait message when a PIN response reports lockout (`locked: true`) */
     static func pinLockoutMessage(from response: JSON?) -> String? {
         guard response?.bool("locked") == true else { return nil }
