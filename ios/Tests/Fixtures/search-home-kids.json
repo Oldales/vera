@@ -69,6 +69,31 @@
         {"id": "c:2:Lantern", "name": "Lantern", "line": "Animated films from Lantern", "network": false, "logo": "", "whiteLogo": true, "ground": 4279840043, "light": 4288337354, "grid": {"type": "movie", "preset": "Lantern"}}
       ],
       "series": []
+    },
+    "browse": {
+      "New releases": [
+        {
+          "grid": {"type": "all", "preset": "New releases", "sort": "popular"},
+          "atHome": false,
+          "heading": {"title": "New releases", "line": "Just out. Find your next watch.", "dot": 4290766556},
+          "titles": [
+            {"id": "tt99999961", "type": "movie", "name": "Marble the Otter", "poster": "drawn:poster:Marble the Otter", "background": "drawn:wide:Marble the Otter", "logo": "drawn:logo:Marble the Otter", "year": "2026"},
+            {"id": "tt99999962", "type": "series", "name": "Button Railway", "poster": "drawn:poster:Button Railway", "background": "drawn:wide:Button Railway", "logo": "drawn:logo:Button Railway", "year": "2026-"},
+            {"id": "tt99999963", "type": "movie", "name": "The Kite Bakery", "poster": "drawn:poster:The Kite Bakery", "background": "drawn:wide:The Kite Bakery", "logo": "drawn:logo:The Kite Bakery", "year": "2026"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "3 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "35", "name": "Comedy"}
+          ],
+          "keyed": true
+        }
+      ]
     }
   }
 }

@@ -614,4 +614,72 @@ final class SearchTests: XCTestCase {
         XCTAssertTrue(lane.brands.isEmpty)
         XCTAssertEqual(lane.homeType, "all")
     }
+
+    private func spot(_ id: String) -> SearchSpotlight {
+        SearchSpotlight(["id": id, "name": id, "line": "", "grid": ["type": "all", "preset": id]])
+    }
+
+    private func title(_ id: String) -> Title { Title(["id": id, "type": "movie", "name": id]) }
+
+    func testBrowseCardsNeverShareATitleAndAnEmptyListHasNone() {
+        let spots = [spot("new"), spot("gems"), spot("popular"), spot("rated")]
+        let cards = SearchSpotCard.arrange(spots, [
+            "new": ["a", "b", "c", "d"].map(title),
+            "gems": ["a", "d", "e"].map(title),
+            "popular": ["a", "b"].map(title),
+        ])
+        // ("rated" hasn't come in yet: its card stays, without posters)
+        XCTAssertEqual(cards.map(\.id), ["new", "gems", "rated"])
+        XCTAssertEqual(cards[0].titles?.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(cards[1].titles?.map(\.id), ["d", "e"])
+        XCTAssertNil(cards[2].titles)
+    }
+
+    func testSearchOpensFilledInFromLastTimeForThatViewerOnly() async {
+        let defaults = freshDefaults()
+        let engine = FakeSearchEngine(responses: [
+            "spotlights": [#"[{"id":"new","name":"New releases","line":"Just out.","grid":{"type":"all","preset":"New releases"}}]"#],
+            "moods": [#"[{"id":"cozy","name":"Cozy","line":"","icon":"cozy","grid":{"type":"all","preset":"Cozy"}}]"#],
+            "brands": [#"[{"id":"c:1:Northstar","name":"Northstar","network":false,"grid":{"type":"movie","preset":"Northstar"}}]"#],
+            "browse": [#"{"grid":{"type":"all"},"loading":false,"titles":[{"id":"tt99999941","type":"movie","name":"Glass Meridian"}]}"#],
+        ])
+        let first = SearchLane(shared: VeraShared(engine), defaults: defaults)
+        first.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        XCTAssertFalse(first.hasRichHome)
+        first.loadSharedHomeSections()
+        await waitUntil { first.homeAsked && !first.spotTitles.isEmpty }
+        XCTAssertEqual(first.spotCards.first?.titles?.map(\.name), ["Glass Meridian"])
+
+        // Opened again, before anything answered
+        let again = SearchLane(shared: VeraShared(FakeSearchEngine()), defaults: defaults)
+        again.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        XCTAssertEqual(again.moods.map(\.id), ["cozy"])
+        XCTAssertEqual(again.spotlights.map(\.id), ["new"])
+        XCTAssertEqual(again.brands.map(\.id), ["c:1:Northstar"])
+
+        // Somebody else, and the same profile as a kids one, start with nothing
+        again.syncViewer(id: "guest", tag: "guest:0", stremio: nil)
+        XCTAssertFalse(again.hasRichHome)
+        again.syncViewer(id: "main", tag: "main:1", stremio: nil)
+        XCTAssertFalse(again.hasRichHome)
+    }
+
+    func testAnOpenedStudioStaysWhenItsListIsAnotherTypes() async {
+        let engine = FakeSearchEngine(responses: [
+            "brands": [#"[{"id":"c:1:Northstar","name":"Northstar","network":false,"grid":{"type":"movie","preset":"Northstar"}}]"#],
+        ])
+        let lane = SearchLane(shared: VeraShared(engine), defaults: freshDefaults())
+        lane.syncViewer(id: "main", tag: "main:0", stremio: nil)
+        XCTAssertNil(lane.gridTarget(for: "brand:c:1:Northstar"))
+        lane.loadSharedHomeSections()
+        await waitUntil { !lane.brands.isEmpty }
+        XCTAssertEqual(lane.gridTarget(for: "brand:c:1:Northstar")?.title, "Northstar")
+        engine.setResponses(["brands": ["[]"]])
+        lane.setHomeType("series", stremio: nil)
+        await waitUntil { lane.homeAsked && !lane.homeLoading }
+        XCTAssertTrue(lane.brands.isEmpty)
+        XCTAssertEqual(lane.gridTarget(for: "brand:c:1:Northstar")?.title, "Northstar")
+        lane.forget()
+        XCTAssertNil(lane.gridTarget(for: "brand:c:1:Northstar"))
+    }
 }

@@ -73,14 +73,14 @@
     "phone.veraMoodCreate": {
       "ok": true,
       "mood": {
-        "id": "custom-2",
-        "name": "Late fog",
-        "line": "Rainy night neo-noir, slow burn, no gore"
+        "id": "custom-1",
+        "name": "Rainy harbour",
+        "line": "Slow-burn mysteries by the sea"
       },
       "state": {
         "aiEnabled": true,
         "pinnedHome": [{"id": "custom-1", "type": "movie", "sort": "popular"}],
-        "custom": []
+        "custom": [{"id": "custom-1", "name": "Rainy harbour", "line": "Slow-burn mysteries by the sea", "type": "movie", "updatedAt": 1700000000}]
       }
     },
     "phone.veraMoodSeeds": {
@@ -235,6 +235,99 @@
       "": "tvmovie"
     },
     "browse": {
+      "New releases": [
+        {
+          "grid": {"type": "all", "preset": "New releases", "sort": "popular"},
+          "atHome": false,
+          "heading": {"title": "New releases", "line": "Just out. Find your next watch.", "dot": 4290766556},
+          "titles": [
+            {"id": "tt99999941", "type": "movie", "name": "Glass Meridian", "poster": "drawn:poster:Glass Meridian", "background": "drawn:wide:Glass Meridian", "logo": "drawn:logo:Glass Meridian", "year": "2026"},
+            {"id": "tt99999942", "type": "series", "name": "The Tide Office", "poster": "drawn:poster:The Tide Office", "background": "drawn:wide:The Tide Office", "logo": "drawn:logo:The Tide Office", "year": "2026-"},
+            {"id": "tt99999943", "type": "movie", "name": "Paper Comet", "poster": "drawn:poster:Paper Comet", "background": "drawn:wide:Paper Comet", "logo": "drawn:logo:Paper Comet", "year": "2026"},
+            {"id": "tt99999902", "type": "movie", "name": "The Long Orbit", "poster": "drawn:poster:The Long Orbit", "background": "drawn:wide:The Long Orbit", "logo": "drawn:logo:The Long Orbit", "year": "2025"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "4 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "35", "name": "Comedy"}
+          ],
+          "keyed": true
+        }
+      ],
+      "Hidden gems": [
+        {
+          "grid": {"type": "all", "preset": "Hidden gems", "sort": "popular"},
+          "atHome": false,
+          "heading": {"title": "Hidden gems", "line": "A little less obvious. Just as good.", "dot": 4293640883},
+          "titles": [
+            {"id": "tt99999944", "type": "movie", "name": "Salt Lantern", "poster": "drawn:poster:Salt Lantern", "background": "drawn:wide:Salt Lantern", "logo": "drawn:logo:Salt Lantern", "year": "2019"},
+            {"id": "tt99999945", "type": "movie", "name": "Nine Quiet Rooms", "poster": "drawn:poster:Nine Quiet Rooms", "background": "drawn:wide:Nine Quiet Rooms", "logo": "drawn:logo:Nine Quiet Rooms", "year": "2016"},
+            {"id": "tt99999946", "type": "series", "name": "Winter Ferry", "poster": "drawn:poster:Winter Ferry", "background": "drawn:wide:Winter Ferry", "logo": "drawn:logo:Winter Ferry", "year": "2018-2020"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "3 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "35", "name": "Comedy"}
+          ],
+          "keyed": true
+        }
+      ],
+      "Top rated": [
+        {
+          "grid": {"type": "all", "preset": "Top rated", "sort": "rated"},
+          "atHome": false,
+          "heading": {"title": "Top rated", "line": "Rated 8 or more.", "dot": 4293640883},
+          "titles": [
+            {"id": "tt99999947", "type": "movie", "name": "Orchard Line", "poster": "drawn:poster:Orchard Line", "background": "drawn:wide:Orchard Line", "logo": "drawn:logo:Orchard Line", "year": "2004"},
+            {"id": "tt99999948", "type": "series", "name": "Copper Coast", "poster": "drawn:poster:Copper Coast", "background": "drawn:wide:Copper Coast", "logo": "drawn:logo:Copper Coast", "year": "2012-2017"},
+            {"id": "tt99999949", "type": "movie", "name": "The Last Cartographer", "poster": "drawn:poster:The Last Cartographer", "background": "drawn:wide:The Last Cartographer", "logo": "drawn:logo:The Last Cartographer", "year": "1998"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "3 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "35", "name": "Comedy"}
+          ],
+          "keyed": true
+        }
+      ],
+      "Rainy harbour": [
+        {
+          "grid": {"type": "movie", "preset": "Rainy harbour", "sort": "popular"},
+          "atHome": false,
+          "heading": {"title": "Rainy harbour", "line": "Slow-burn mysteries by the sea", "dot": 4288337354},
+          "titles": [
+            {"id": "tt99999902", "type": "movie", "name": "The Long Orbit", "poster": "drawn:poster:The Long Orbit", "background": "drawn:wide:The Long Orbit", "logo": "drawn:logo:The Long Orbit", "year": "2025"},
+            {"id": "tt99999950", "type": "movie", "name": "Fog Signal", "poster": "drawn:poster:Fog Signal", "background": "drawn:wide:Fog Signal", "logo": "drawn:logo:Fog Signal", "year": "2021"},
+            {"id": "tt99999951", "type": "movie", "name": "Low Water", "poster": "drawn:poster:Low Water", "background": "drawn:wide:Low Water", "logo": "drawn:logo:Low Water", "year": "2014"}
+          ],
+          "loading": false,
+          "more": false,
+          "count": "3 titles",
+          "hidden": 0,
+          "types": ["all", "movie", "series"],
+          "choices": 0,
+          "genres": [
+            {"id": "28", "name": "Action"},
+            {"id": "35", "name": "Comedy"}
+          ],
+          "keyed": true
+        }
+      ],
       "": [
         {
           "grid": {"type": "all", "preset": "Feel-good", "sort": "popular"},

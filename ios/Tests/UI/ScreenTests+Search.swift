@@ -295,6 +295,27 @@ extension ScreenTests {
                 waitFor("What mood are you in?")
                 waitFor("Search by description")
                 shot("search-mood-create")
+
+                // Made: its grid opens by itself, and a title page goes on top of it and back
+                app.buttons["Rainy neo-noir"].firstMatch.tap()
+                tapScrolled(app.buttons["Create mood"].firstMatch)
+                waitFor("Fog Signal")
+                shot("search-mood-made")
+                app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "The Long Orbit")).firstMatch.tap()
+                waitFor("Two engineers")
+                app.navigationBars.buttons.firstMatch.tap()
+                waitFor("Fog Signal")
+                app.navigationBars.buttons.firstMatch.tap()
+
+                // Edited: the editor has the mood in it the first time it opens
+                let mine = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Rainy harbour")).firstMatch
+                XCTAssertTrue(mine.waitForExistence(timeout: 10), "The viewer's own mood isn't there")
+                mine.press(forDuration: 1)
+                waitFor("Custom mood")
+                shot("search-mood-menu")
+                app.buttons["Edit mood"].firstMatch.tap()
+                waitFor("Edit “Rainy harbour”")
+                shot("search-mood-edit")
                 app.buttons["Done"].firstMatch.tap()
 
                 // All moods screen -> open a mood grid -> back twice
