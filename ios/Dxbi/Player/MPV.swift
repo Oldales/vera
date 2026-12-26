@@ -455,13 +455,22 @@ final class MPV {
     private func readEvents() {
         queue.async { [weak self] in
             guard let self else { return }
-            // When START_FILE for a successor arrives after END_FILE in the same drain, defer all subsequent
-            // main-thread state mutations until strictly AFTER onEndDetail has read the ended file's state.
-            var deferToPostEnd = false
+            // Once an END_FILE arrives in a drain, defer all subsequent START_FILE / property / END_FILE actions
+            // through `logTracker`'s ordered DrainAction list so every transition executes on main in exact order
+            // after trailing buffered logs have arrived at MPV_EVENT_NONE.
             var deferredMainUpdates: [() -> Void] = []
             let onMain: (@escaping () -> Void) -> Void = { block in
-                if deferToPostEnd { deferredMainUpdates.append(block) }
-                else { DispatchQueue.main.async(execute: block) }
+                self.logLock.lock()
+                let deferring = self.logTracker.isDeferringMain
+                if deferring {
+                    let slot = deferredMainUpdates.count
+                    deferredMainUpdates.append(block)
+                    self.logTracker.onDeferredMainSlot(slot)
+                }
+                self.logLock.unlock()
+                if !deferring {
+                    DispatchQueue.main.async(execute: block)
+                }
             }
             while let handle = self.handle {
                 guard let event = mpv_wait_event(handle, 0)?.pointee, event.event_id != MPV_EVENT_NONE else { break }
@@ -475,11 +484,12 @@ final class MPV {
                     self.logLock.unlock()
                 case MPV_EVENT_START_FILE:
                     self.logLock.lock()
-                    let deferReset = self.logTracker.onStartFile()
+                    let deferred = self.logTracker.onStartFile()
                     self.logLock.unlock()
-                    if deferReset { deferToPostEnd = true }
-                    onMain {
-                        self.applyStartFileResetOnMain()
+                    if !deferred {
+                        DispatchQueue.main.async {
+                            self.applyStartFileResetOnMain()
+                        }
                     }
                 case MPV_EVENT_PROPERTY_CHANGE:
                     guard let property = UnsafePointer<mpv_event_property>(OpaquePointer(event.data))?.pointee else { break }
@@ -617,13 +627,21 @@ final class MPV {
             // property changes, AND buffered log messages in its priority order).
             let now = Date().timeIntervalSinceReferenceDate
             self.logLock.lock()
-            let drainedEnd = self.logTracker.finishDrain(now: now)
+            let actions = self.logTracker.finishDrain(now: now)
             self.logLock.unlock()
             let postEnd = deferredMainUpdates
-            if drainedEnd != nil || !postEnd.isEmpty {
+            if !actions.isEmpty {
                 DispatchQueue.main.async {
-                    if let drainedEnd { self.deliverDrainedEndOnMain(drainedEnd) }
-                    for update in postEnd { update() }
+                    for action in actions {
+                        switch action {
+                        case .end(let drained):
+                            self.deliverDrainedEndOnMain(drained)
+                        case .startFile:
+                            self.applyStartFileResetOnMain()
+                        case .mainSlot(let idx):
+                            if idx < postEnd.count { postEnd[idx]() }
+                        }
+                    }
                 }
             }
         }

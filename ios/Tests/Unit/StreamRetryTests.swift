@@ -347,7 +347,7 @@ final class StreamRetryTests: XCTestCase {
     func testClassifyHttpAndContainerAndDecoderFailures() {
         // HTTP 404 -> IO_BAD_HTTP_STATUS (gone, not transient, not decoder).
         let kind404 = StreamRetry.inferFailureKind(
-            mpvErrorCode: -13,
+            mpvErrorCode: StreamRetry.MpvError.loadingFailed,
             mpvErrorString: "loading failed",
             logs: ["[ffmpeg] https: HTTP error 404 Not Found"]
         )
@@ -359,7 +359,7 @@ final class StreamRetryTests: XCTestCase {
 
         // HTTP 503 -> IO_BAD_HTTP_STATUS and transient.
         let kind503 = StreamRetry.inferFailureKind(
-            mpvErrorCode: -13,
+            mpvErrorCode: StreamRetry.MpvError.loadingFailed,
             mpvErrorString: "loading failed",
             logs: ["[ffmpeg] https: Server returned 503 Service Unavailable"]
         )
@@ -369,7 +369,7 @@ final class StreamRetryTests: XCTestCase {
 
         // Harmless VideoToolbox software fallback followed by HTTP 404 must NEVER classify as a decoder failure.
         let fallbackThen404 = StreamRetry.inferFailureKind(
-            mpvErrorCode: -13,
+            mpvErrorCode: StreamRetry.MpvError.loadingFailed,
             mpvErrorString: "loading failed",
             logs: [
                 "[vd] Hardware decoding failed, falling back to software decoding.",
@@ -380,7 +380,7 @@ final class StreamRetryTests: XCTestCase {
 
         // Harmless VideoToolbox software fallback WITHOUT an HTTP status must STILL never classify as a decoder failure.
         let fallbackWithLoadFail = StreamRetry.inferFailureKind(
-            mpvErrorCode: -13,
+            mpvErrorCode: StreamRetry.MpvError.loadingFailed,
             mpvErrorString: "loading failed",
             logs: ["[vd] Hardware decoding failed, falling back to software decoding."]
         )
@@ -395,29 +395,44 @@ final class StreamRetryTests: XCTestCase {
         XCTAssertEqual(fallbackAlone, .unknown)
         XCTAssertNil(StreamRetry.classify(kind: fallbackAlone, online: true, hasSpare: true).retryCode)
 
-        // MPV_ERROR_VO_INIT_FAILED (-11) is a display/output init failure, NEVER a codec/release defect.
+        // MPV_ERROR_VO_INIT_FAILED (-15 in pinned MPVKit client.h) is a display/output init failure, NEVER a container/codec defect.
+        XCTAssertEqual(StreamRetry.MpvError.voInitFailed, -15)
         let voInit = StreamRetry.inferFailureKind(
-            mpvErrorCode: -11,
+            mpvErrorCode: StreamRetry.MpvError.voInitFailed,
             mpvErrorString: "error initializing video output",
             logs: ["[vo/avfoundation] Failed to initialize display layer"]
         )
         XCTAssertEqual(voInit, .videoOutputInitFailed)
         let fVo = StreamRetry.classify(kind: voInit, online: true, hasSpare: true)
-        XCTAssertNil(fVo.retryCode, "VO init failure must never emit ERROR_CODE_DECODING_FAILED or penalize codec traits")
+        XCTAssertNil(fVo.retryCode, "VO init failure must never emit ERROR_CODE_DECODING_FAILED or PARSING_CONTAINER_UNSUPPORTED")
         XCTAssertFalse(fVo.isTransient)
+        XCTAssertFalse(StreamRetry.shouldOfferOtherApp(
+            veraFailed: fVo.retryCode?.rawValue, offline: false, torrent: false, hasSpare: false, kids: false, hasExternalApp: true
+        ))
+
+        // MPV_ERROR_AO_INIT_FAILED (-14 in pinned MPVKit client.h) maps to audioTrackFailed, NOT containerMalformed.
+        XCTAssertEqual(StreamRetry.MpvError.aoInitFailed, -14)
+        let aoInit = StreamRetry.inferFailureKind(
+            mpvErrorCode: StreamRetry.MpvError.aoInitFailed,
+            mpvErrorString: "audio output initialization failed",
+            logs: []
+        )
+        XCTAssertEqual(aoInit, .audioTrackFailed)
+        XCTAssertEqual(StreamRetry.classify(kind: aoInit, online: true, hasSpare: true).retryCode, .audioTrackInitFailed)
 
         // Genuine codec failure maps to DECODING_FORMAT_UNSUPPORTED.
         let genuineCodec = StreamRetry.inferFailureKind(
-            mpvErrorCode: -20,
+            mpvErrorCode: StreamRetry.MpvError.generic,
             mpvErrorString: "generic error",
             logs: ["[vd] Could not open codec vc1"]
         )
         XCTAssertEqual(genuineCodec, .videoFormatUnsupported)
         XCTAssertEqual(StreamRetry.classify(kind: genuineCodec, online: true, hasSpare: true).retryCode, .decodingFormatUnsupported)
 
-        // Unrecognized container -> PARSING_CONTAINER_UNSUPPORTED (cantHandle, not decoder).
+        // Unrecognized container (MPV_ERROR_UNKNOWN_FORMAT = -17) -> PARSING_CONTAINER_UNSUPPORTED (cantHandle, not decoder).
+        XCTAssertEqual(StreamRetry.MpvError.unknownFormat, -17)
         let kindFormat = StreamRetry.inferFailureKind(
-            mpvErrorCode: -15,
+            mpvErrorCode: StreamRetry.MpvError.unknownFormat,
             mpvErrorString: "unrecognized file format",
             logs: []
         )
@@ -460,7 +475,7 @@ final class StreamRetryTests: XCTestCase {
             "in-flight load error after inline reopen + network drop must stay in the 120 s offline wait"
         )
         let hlsOffline = StreamRetry.classify(
-            kind: StreamRetry.inferFailureKind(mpvErrorCode: -13, mpvErrorString: "loading failed", logs: ["[hls] Failed to open segment 42"]),
+            kind: StreamRetry.inferFailureKind(mpvErrorCode: StreamRetry.MpvError.loadingFailed, mpvErrorString: "loading failed", logs: ["[hls] Failed to open segment 42"]),
             online: false,
             hasSpare: true
         )
@@ -624,21 +639,20 @@ final class StreamRetryTests: XCTestCase {
         //
         // Case 1: Truncated near-end stream where libmpv delivers END_FILE(EOF) BEFORE time-pos and LOG_MESSAGE(HTTP 403).
         var truncatedTracker = StreamRetry.MpvLogTracker()
-        truncatedTracker.onStartFile()
+        XCTAssertFalse(truncatedTracker.onStartFile())
         truncatedTracker.onFileLoaded()
         truncatedTracker.onCoreIdle(false)
         truncatedTracker.onTimePos(2680.0)
-        XCTAssertNil(truncatedTracker.finishDrain(now: 10.0))
+        XCTAssertTrue(truncatedTracker.finishDrain(now: 10.0).isEmpty)
         truncatedTracker.onTimePos(2685.0)
-        XCTAssertNil(truncatedTracker.finishDrain(now: 15.0))
+        XCTAssertTrue(truncatedTracker.finishDrain(now: 15.0).isEmpty)
         // Priority order in the terminal drain: END_FILE(EOF) first, then time-pos, then buffered HTTP 403 log, then NONE.
         truncatedTracker.onEnd(ended: true, code: 0, error: nil)
         truncatedTracker.onTimePos(2685.2)
         truncatedTracker.onLog(prefix: "ffmpeg", text: "HTTP error 403 Forbidden", now: 15.2)
-        let truncatedEnd = truncatedTracker.finishDrain(now: 15.2)
-        XCTAssertEqual(truncatedEnd?.ended, true)
-        XCTAssertEqual(truncatedEnd?.logs, ["[ffmpeg] HTTP error 403 Forbidden"])
-        let truncatedInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: truncatedEnd?.logs ?? [])
+        let truncatedActions = truncatedTracker.finishDrain(now: 15.2)
+        XCTAssertEqual(truncatedActions, [.end(StreamRetry.DrainedEnd(ended: true, code: 0, error: nil, logs: ["[ffmpeg] HTTP error 403 Forbidden"]))])
+        let truncatedInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: ["[ffmpeg] HTTP error 403 Forbidden"])
         XCTAssertEqual(truncatedInferred, .httpStatus(403))
         XCTAssertTrue(StreamRetry.isPrematureEof(
             streaming: true, offlineDownload: false, online: true, rendered: true,
@@ -649,118 +663,122 @@ final class StreamRetryTests: XCTestCase {
         // Case 2: Recovered HLS warning where libmpv delivers time-pos BEFORE the buffered HLS warning in the same drain,
         // followed by a subsequent warning-free progress drain, then genuine EOF within 4 s.
         var recoveredTracker = StreamRetry.MpvLogTracker()
-        recoveredTracker.onStartFile()
+        XCTAssertFalse(recoveredTracker.onStartFile())
         recoveredTracker.onFileLoaded()
         recoveredTracker.onCoreIdle(false)
         recoveredTracker.onTimePos(2690.0)
-        XCTAssertNil(recoveredTracker.finishDrain(now: 100.0))
+        XCTAssertTrue(recoveredTracker.finishDrain(now: 100.0).isEmpty)
         // Drain A: property change delivered BEFORE buffered HLS warning (libmpv priority order).
         recoveredTracker.onTimePos(2692.0)
         recoveredTracker.onLog(prefix: "hls", text: "Failed to open segment 42", now: 101.0)
-        XCTAssertNil(recoveredTracker.finishDrain(now: 101.0))
+        XCTAssertTrue(recoveredTracker.finishDrain(now: 101.0).isEmpty)
         // Drain B: warning-free clean progress clears Drain A's recovered warning.
         recoveredTracker.onTimePos(2695.0)
-        XCTAssertNil(recoveredTracker.finishDrain(now: 102.0))
+        XCTAssertTrue(recoveredTracker.finishDrain(now: 102.0).isEmpty)
         // Drain C: genuine completion within 4 s of the old warning.
         recoveredTracker.onEnd(ended: true, code: 0, error: nil)
-        let recoveredEnd = recoveredTracker.finishDrain(now: 103.0)
-        XCTAssertEqual(recoveredEnd?.ended, true)
-        XCTAssertEqual(recoveredEnd?.logs, [])
-        let recoveredInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: recoveredEnd?.logs ?? [])
+        let recoveredActions = recoveredTracker.finishDrain(now: 103.0)
+        XCTAssertEqual(recoveredActions, [.end(StreamRetry.DrainedEnd(ended: true, code: 0, error: nil, logs: []))])
         XCTAssertFalse(StreamRetry.isPrematureEof(
             streaming: true, offlineDownload: false, online: true, rendered: true,
-            hasErrorLog: recoveredInferred != .unknown,
+            hasErrorLog: false,
             positionMs: 2_695_000, durationMs: 2_700_000
         ))
 
         // Case 3: Same-drain time-pos BEFORE buffered HLS warning with NO subsequent clean drain before EOF
         // MUST NOT falsely clear the warning.
         var unrecoveredTracker = StreamRetry.MpvLogTracker()
-        unrecoveredTracker.onStartFile()
+        XCTAssertFalse(unrecoveredTracker.onStartFile())
         unrecoveredTracker.onFileLoaded()
         unrecoveredTracker.onCoreIdle(false)
         unrecoveredTracker.onTimePos(2690.0)
-        XCTAssertNil(unrecoveredTracker.finishDrain(now: 200.0))
+        XCTAssertTrue(unrecoveredTracker.finishDrain(now: 200.0).isEmpty)
         unrecoveredTracker.onTimePos(2692.0)
         unrecoveredTracker.onLog(prefix: "hls", text: "Failed to open segment 42", now: 201.0)
-        XCTAssertNil(unrecoveredTracker.finishDrain(now: 201.0))
+        XCTAssertTrue(unrecoveredTracker.finishDrain(now: 201.0).isEmpty)
         unrecoveredTracker.onEnd(ended: true, code: 0, error: nil)
-        let unrecoveredEnd = unrecoveredTracker.finishDrain(now: 201.5)
-        XCTAssertEqual(unrecoveredEnd?.logs, ["[hls] Failed to open segment 42"])
-        let unrecoveredInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: unrecoveredEnd?.logs ?? [])
+        let unrecoveredActions = unrecoveredTracker.finishDrain(now: 201.5)
+        XCTAssertEqual(unrecoveredActions, [.end(StreamRetry.DrainedEnd(ended: true, code: 0, error: nil, logs: ["[hls] Failed to open segment 42"]))])
         XCTAssertTrue(StreamRetry.isPrematureEof(
             streaming: true, offlineDownload: false, online: true, rendered: true,
-            hasErrorLog: unrecoveredInferred != .unknown,
+            hasErrorLog: true,
             positionMs: 2_692_000, durationMs: 2_700_000
         ))
 
         // Case 4: Playlist advancement order [END_FILE(EOF), START_FILE, LOG_MESSAGE(HTTP 403), NONE]
-        // MUST attach the trailing 403 to the finalized EOF, flag resetAfterEnd so main-thread state isn't cleared
-        // before onEndDetail, AND wipe the ring afterward so the old 403 never leaks into a successor's END_FILE(ERROR).
+        // MUST attach the trailing 403 to A's EOF, emit .startFile strictly AFTER A's EOF, AND wipe the ring afterward
+        // so the old 403 never leaks into a successor's END_FILE(ERROR) in the next drain.
         var playlistTracker = StreamRetry.MpvLogTracker()
         XCTAssertFalse(playlistTracker.onStartFile())
         playlistTracker.onFileLoaded()
         playlistTracker.onCoreIdle(false)
         playlistTracker.onTimePos(2680.0)
-        XCTAssertNil(playlistTracker.finishDrain(now: 300.0))
+        XCTAssertTrue(playlistTracker.finishDrain(now: 300.0).isEmpty)
         playlistTracker.onTimePos(2685.0)
-        XCTAssertNil(playlistTracker.finishDrain(now: 305.0))
+        XCTAssertTrue(playlistTracker.finishDrain(now: 305.0).isEmpty)
         playlistTracker.onEnd(ended: true, code: 0, error: nil)
         XCTAssertTrue(playlistTracker.onStartFile(), "START_FILE after END_FILE in same drain must defer main-thread reset")
         playlistTracker.onLog(prefix: "ffmpeg", text: "HTTP error 403 Forbidden", now: 305.5)
-        let playlistEnd = playlistTracker.finishDrain(now: 305.5)
-        XCTAssertEqual(playlistEnd?.ended, true)
-        XCTAssertEqual(playlistEnd?.resetAfterEnd, true)
-        XCTAssertEqual(playlistEnd?.logs, ["[ffmpeg] HTTP error 403 Forbidden"])
-        XCTAssertTrue(StreamRetry.isPrematureEof(
-            streaming: true, offlineDownload: false, online: true, rendered: true,
-            hasErrorLog: StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: playlistEnd?.logs ?? []) != .unknown,
-            positionMs: 2_685_000, durationMs: 2_700_000
-        ))
-        // Successor immediately fails with unsupported format (-15) and no HTTP logs: old 403 must NOT leak!
-        playlistTracker.onEnd(ended: false, code: -15, error: "unrecognized file format")
-        let successorEnd = playlistTracker.finishDrain(now: 306.0)
-        XCTAssertEqual(successorEnd?.ended, false)
-        XCTAssertEqual(successorEnd?.resetAfterEnd, false)
-        XCTAssertEqual(successorEnd?.logs, [])
+        let playlistActions = playlistTracker.finishDrain(now: 305.5)
+        XCTAssertEqual(playlistActions, [
+            .end(StreamRetry.DrainedEnd(ended: true, code: 0, error: nil, logs: ["[ffmpeg] HTTP error 403 Forbidden"])),
+            .startFile,
+        ])
+        // Successor immediately fails with MPV_ERROR_UNKNOWN_FORMAT (-17) and no HTTP logs: old 403 must NOT leak!
+        playlistTracker.onEnd(ended: false, code: StreamRetry.MpvError.unknownFormat, error: "unrecognized file format")
+        let successorActions = playlistTracker.finishDrain(now: 306.0)
+        XCTAssertEqual(successorActions, [
+            .end(StreamRetry.DrainedEnd(ended: false, code: StreamRetry.MpvError.unknownFormat, error: "unrecognized file format", logs: []))
+        ])
         XCTAssertEqual(
-            StreamRetry.inferFailureKind(mpvErrorCode: -15, mpvErrorString: "unrecognized file format", logs: successorEnd?.logs ?? []),
+            StreamRetry.inferFailureKind(mpvErrorCode: StreamRetry.MpvError.unknownFormat, mpvErrorString: "unrecognized file format", logs: []),
             .containerUnsupported,
             "previous file's HTTP 403 must never leak into successor's failure classification"
         )
 
-        // Case 4b: Genuine completion followed by successor START_FILE in the same drain ([END_FILE(EOF), START_FILE, NONE])
-        // defers main-thread reset until after onEndDetail so EOF still observes the completed file's rendered/position/duration.
-        var completedThenNext = StreamRetry.MpvLogTracker()
-        XCTAssertFalse(completedThenNext.onStartFile())
-        completedThenNext.onFileLoaded()
-        completedThenNext.onCoreIdle(false)
-        completedThenNext.onTimePos(2695.0)
-        XCTAssertNil(completedThenNext.finishDrain(now: 350.0))
-        completedThenNext.onEnd(ended: true, code: 0, error: nil)
-        XCTAssertTrue(completedThenNext.onStartFile())
-        let completedEnd = completedThenNext.finishDrain(now: 351.0)
-        XCTAssertEqual(completedEnd?.ended, true)
-        XCTAssertEqual(completedEnd?.resetAfterEnd, true)
-        XCTAssertEqual(completedEnd?.logs, [])
+        // Case 4b: Two END_FILE events in ONE drain: EOF(A) -> START_FILE(B) -> ERROR(B) -> NONE
+        // MUST preserve A's completion, run START_FILE(B)'s reset strictly between A and B, deliver B's error on B's
+        // reset state, and prevent A's old recovered warning from leaking into B's error logs.
+        var doubleEndTracker = StreamRetry.MpvLogTracker()
+        XCTAssertFalse(doubleEndTracker.onStartFile())
+        doubleEndTracker.onFileLoaded()
+        doubleEndTracker.onCoreIdle(false)
+        doubleEndTracker.onTimePos(2680.0)
+        XCTAssertTrue(doubleEndTracker.finishDrain(now: 340.0).isEmpty)
+        doubleEndTracker.onLog(prefix: "ffmpeg", text: "HTTP error 403 Forbidden", now: 341.0)
+        XCTAssertTrue(doubleEndTracker.finishDrain(now: 341.0).isEmpty)
+        doubleEndTracker.onTimePos(2695.0)
+        XCTAssertTrue(doubleEndTracker.finishDrain(now: 342.0).isEmpty)
+        doubleEndTracker.onEnd(ended: true, code: 0, error: nil)
+        XCTAssertTrue(doubleEndTracker.onStartFile())
+        doubleEndTracker.onEnd(ended: false, code: StreamRetry.MpvError.unknownFormat, error: "unrecognized file format")
+        let doubleEndActions = doubleEndTracker.finishDrain(now: 343.0)
+        XCTAssertEqual(doubleEndActions, [
+            .end(StreamRetry.DrainedEnd(ended: true, code: 0, error: nil, logs: [])),
+            .startFile,
+            .end(StreamRetry.DrainedEnd(ended: false, code: StreamRetry.MpvError.unknownFormat, error: "unrecognized file format", logs: [])),
+        ])
 
         // Case 5: Burst of 40 unrelated warnings after a recognized HTTP 403 in the same drain
         // MUST NOT evict the terminal 403 from EOF classification.
         var burstTracker = StreamRetry.MpvLogTracker()
-        burstTracker.onStartFile()
+        XCTAssertFalse(burstTracker.onStartFile())
         burstTracker.onFileLoaded()
         burstTracker.onCoreIdle(false)
         burstTracker.onTimePos(2680.0)
-        XCTAssertNil(burstTracker.finishDrain(now: 400.0))
+        XCTAssertTrue(burstTracker.finishDrain(now: 400.0).isEmpty)
         burstTracker.onTimePos(2685.0)
-        XCTAssertNil(burstTracker.finishDrain(now: 405.0))
+        XCTAssertTrue(burstTracker.finishDrain(now: 405.0).isEmpty)
         burstTracker.onEnd(ended: true, code: 0, error: nil)
         burstTracker.onLog(prefix: "ffmpeg", text: "HTTP error 403 Forbidden", now: 405.2)
         for i in 0..<40 {
             burstTracker.onLog(prefix: "ao", text: "benign audio drift notice \(i)", now: 405.3)
         }
-        let burstEnd = burstTracker.finishDrain(now: 405.4)
-        let burstInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: burstEnd?.logs ?? [])
+        let burstActions = burstTracker.finishDrain(now: 405.4)
+        guard case .end(let burstEnd)? = burstActions.first else {
+            return XCTFail("expected DrainedEnd for burst case")
+        }
+        let burstInferred = StreamRetry.inferFailureKind(mpvErrorCode: 0, mpvErrorString: nil, logs: burstEnd.logs)
         XCTAssertEqual(burstInferred, .httpStatus(403))
         XCTAssertTrue(StreamRetry.isPrematureEof(
             streaming: true, offlineDownload: false, online: true, rendered: true,
@@ -891,7 +909,7 @@ final class StreamRetryTests: XCTestCase {
         _ = lane.takeTarget(for: "v1", token: first.int("nextToken"))
 
         let kind = StreamRetry.inferFailureKind(
-            mpvErrorCode: -13,
+            mpvErrorCode: StreamRetry.MpvError.loadingFailed,
             mpvErrorString: "loading failed",
             logs: ["[ffmpeg] https: HTTP error 404 Not Found"]
         )

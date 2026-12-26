@@ -1,4 +1,5 @@
 import Foundation
+import MPVKit
 
 /**
  * Pure stream-replacement, error-classification, inline-reconnect, and transition-cover rules for iOS,
@@ -6,6 +7,16 @@ import Foundation
  * `PlaybackHealthEngine.kt`, `PlaybackBus.kt`, and `vera/bridge/playback-session.js`.
  */
 enum StreamRetry {
+    /** Named libmpv error constants sourced directly from pinned `MPVKit` (`mpv/client.h`). */
+    enum MpvError {
+        static let loadingFailed: Int32 = Int32(MPV_ERROR_LOADING_FAILED.rawValue)
+        static let aoInitFailed: Int32 = Int32(MPV_ERROR_AO_INIT_FAILED.rawValue)
+        static let voInitFailed: Int32 = Int32(MPV_ERROR_VO_INIT_FAILED.rawValue)
+        static let nothingToPlay: Int32 = Int32(MPV_ERROR_NOTHING_TO_PLAY.rawValue)
+        static let unknownFormat: Int32 = Int32(MPV_ERROR_UNKNOWN_FORMAT.rawValue)
+        static let unsupported: Int32 = Int32(MPV_ERROR_UNSUPPORTED.rawValue)
+        static let generic: Int32 = Int32(MPV_ERROR_GENERIC.rawValue)
+    }
 
     // MARK: - Constants (matching Android RetryEpisodeTracker / PlaybackHealthEngine / PlaybackTransitionCoordinator)
 
@@ -233,15 +244,15 @@ enum StreamRetry {
             return .httpStatus(status)
         }
 
-        // 2. Explicit mpv init errors (AO / VO / format / nothing to play).
+        // 2. Explicit mpv init errors (AO / VO / format / nothing to play), using MPVKit's named constants.
         switch mpvErrorCode {
-        case -10: // MPV_ERROR_AO_INIT_FAILED
+        case MpvError.aoInitFailed:
             return .audioTrackFailed
-        case -11: // MPV_ERROR_VO_INIT_FAILED (display/surface init, never a codec/release defect)
+        case MpvError.voInitFailed:
             return .videoOutputInitFailed
-        case -12, -15: // MPV_ERROR_UNSUPPORTED, MPV_ERROR_UNKNOWN_FORMAT
+        case MpvError.unsupported, MpvError.unknownFormat:
             return .containerUnsupported
-        case -14: // MPV_ERROR_NOTHING_TO_PLAY
+        case MpvError.nothingToPlay:
             return .containerMalformed
         default:
             break
@@ -324,7 +335,7 @@ enum StreamRetry {
         }
 
         // 9. Fallback on mpv loading error / error string.
-        if mpvErrorCode == -13 { // MPV_ERROR_LOADING_FAILED
+        if mpvErrorCode == MpvError.loadingFailed {
             return .networkConnectionFailed
         }
         if let lowerErr = mpvErrorString?.lowercased() {
@@ -441,9 +452,15 @@ enum StreamRetry {
         let code: Int32
         let error: String?
         let logs: [String]
-        /** True when `MPV_EVENT_START_FILE` for a successor arrived in the same drain after `END_FILE`,
-            so the caller must dispatch `onEndDetail` BEFORE resetting main-thread state for the new file. */
-        let resetAfterEnd: Bool
+    }
+
+    /** Ordered main-thread actions finalized at `MPV_EVENT_NONE` so multiple `END_FILE` / `START_FILE`
+        transitions in one drain (e.g. `EOF(A) -> START_FILE(B) -> ERROR(B) -> NONE`) execute in exact order
+        without dropping an end or letting a successor's reset/error observe the previous file's state. */
+    enum DrainAction: Equatable {
+        case end(DrainedEnd)
+        case startFile
+        case mainSlot(Int)
     }
 
     /**
@@ -453,6 +470,12 @@ enum StreamRetry {
      */
     struct MpvLogTracker {
         static let maxRecentLogs = 32
+
+        private enum PendingStep {
+            case end(ended: Bool, code: Int32, error: String?, progressCycle: UInt64, afterStartInDrain: Bool)
+            case startFile
+            case mainSlot(Int)
+        }
 
         private(set) var entries: [TimedLog] = []
         /** Dedicated retained slot so bursts of unrelated warnings cannot evict the last recognized error from the 32-line ring. */
@@ -464,8 +487,11 @@ enum StreamRetry {
         private var lastTimePos: Double = -1
         private var sawAdvanceInDrain = false
         private var sawRecognizedLogInDrain = false
-        private var sawStartAfterEnd = false
-        private var pendingEnd: (ended: Bool, code: Int32, error: String?, progressCycle: UInt64)?
+        private var sawEndInDrain = false
+        private var sawStartAfterEndInDrain = false
+        private var pendingSteps: [PendingStep] = []
+
+        var isDeferringMain: Bool { sawEndInDrain }
 
         mutating func resetAll() {
             entries.removeAll(keepingCapacity: true)
@@ -477,28 +503,35 @@ enum StreamRetry {
             lastTimePos = -1
             sawAdvanceInDrain = false
             sawRecognizedLogInDrain = false
-            sawStartAfterEnd = false
-            pendingEnd = nil
+            sawEndInDrain = false
+            sawStartAfterEndInDrain = false
+            pendingSteps.removeAll(keepingCapacity: true)
         }
 
-        /** Resets per-file progress for a new `START_FILE` without flushing a prior `pendingEnd`, so trailing
-            buffered logs in `[END_FILE, START_FILE, LOG_MESSAGE, NONE]` still attach at `finishDrain`.
-            Returns `true` when `pendingEnd != nil` so `MPV` defers its main-thread reset until after `onEndDetail`. */
+        /** Resets per-file progress for a new `START_FILE`. When an `END_FILE` already occurred in this drain,
+            queues `.startFile` strictly after it instead of flushing early before buffered logs arrive.
+            Returns `true` when deferred (caller must wait for `finishDrain` to execute the main-thread reset). */
         @discardableResult
         mutating func onStartFile() -> Bool {
             fileLoaded = false
             coreIdle = true
             lastTimePos = -1
             sawAdvanceInDrain = false
-            if pendingEnd == nil {
+            if !sawEndInDrain {
                 entries.removeAll(keepingCapacity: true)
                 lastCleanProgressCycle = 0
                 lastRecognizedLog = nil
                 return false
             } else {
-                sawStartAfterEnd = true
+                sawStartAfterEndInDrain = true
+                pendingSteps.append(.startFile)
                 return true
             }
+        }
+
+        /** Records a deferred main-thread update slot when `isDeferringMain` is true so ordering stays exact. */
+        mutating func onDeferredMainSlot(_ slot: Int) {
+            pendingSteps.append(.mainSlot(slot))
         }
 
         mutating func onFileLoaded() {
@@ -540,27 +573,52 @@ enum StreamRetry {
         }
 
         mutating func onEnd(ended: Bool, code: Int32, error: String?) {
-            pendingEnd = (ended: ended, code: code, error: error, progressCycle: lastCleanProgressCycle)
+            let progress = sawStartAfterEndInDrain ? drainCycle &- 1 : lastCleanProgressCycle
+            sawEndInDrain = true
+            pendingSteps.append(.end(
+                ended: ended,
+                code: code,
+                error: error,
+                progressCycle: progress,
+                afterStartInDrain: sawStartAfterEndInDrain
+            ))
         }
 
         /** Called strictly at `MPV_EVENT_NONE` after queued events, property changes, and buffered logs have drained. */
-        mutating func finishDrain(now: Double, windowSeconds: Double = 4.0) -> DrainedEnd? {
-            let sawEnd = pendingEnd != nil
-            if sawAdvanceInDrain && !sawRecognizedLogInDrain && !sawEnd {
+        mutating func finishDrain(now: Double, windowSeconds: Double = 4.0) -> [DrainAction] {
+            if sawAdvanceInDrain && !sawRecognizedLogInDrain && !sawEndInDrain {
                 lastCleanProgressCycle = drainCycle
             }
-            let resetAfter = sawStartAfterEnd
-            let emitted = finalizePendingEnd(now: now, windowSeconds: windowSeconds, resetAfterEnd: resetAfter)
-            if resetAfter {
-                sawStartAfterEnd = false
+            var actions: [DrainAction] = []
+            for step in pendingSteps {
+                switch step {
+                case .startFile:
+                    actions.append(.startFile)
+                case .mainSlot(let idx):
+                    actions.append(.mainSlot(idx))
+                case .end(let ended, let code, let error, let progressCycle, let afterStartInDrain):
+                    let logs = resolveLogs(
+                        ended: ended,
+                        progressCycle: progressCycle,
+                        onlyCurrentDrain: afterStartInDrain,
+                        now: now,
+                        windowSeconds: windowSeconds
+                    )
+                    actions.append(.end(DrainedEnd(ended: ended, code: code, error: error, logs: logs)))
+                }
+            }
+            if sawStartAfterEndInDrain {
                 entries.removeAll(keepingCapacity: true)
                 lastCleanProgressCycle = 0
                 lastRecognizedLog = nil
             }
+            pendingSteps.removeAll(keepingCapacity: true)
             sawAdvanceInDrain = false
             sawRecognizedLogInDrain = false
+            sawEndInDrain = false
+            sawStartAfterEndInDrain = false
             drainCycle &+= 1
-            return emitted
+            return actions
         }
 
         func allLogs() -> [String] {
@@ -571,21 +629,24 @@ enum StreamRetry {
             return out
         }
 
-        private mutating func finalizePendingEnd(now: Double, windowSeconds: Double, resetAfterEnd: Bool) -> DrainedEnd? {
-            guard let end = pendingEnd else { return nil }
-            pendingEnd = nil
-            let logs: [String]
-            if end.ended {
+        private func resolveLogs(
+            ended: Bool,
+            progressCycle: UInt64,
+            onlyCurrentDrain: Bool,
+            now: Double,
+            windowSeconds: Double
+        ) -> [String] {
+            if ended {
                 var terminal = StreamRetry.terminalEofLogs(
                     entries,
-                    lastCleanProgressCycle: end.progressCycle,
+                    lastCleanProgressCycle: progressCycle,
                     now: now,
                     windowSeconds: windowSeconds
                 )
                 if let retained = lastRecognizedLog {
                     let retainedEligible = StreamRetry.terminalEofLogs(
                         [retained],
-                        lastCleanProgressCycle: end.progressCycle,
+                        lastCleanProgressCycle: progressCycle,
                         now: now,
                         windowSeconds: windowSeconds
                     )
@@ -593,11 +654,16 @@ enum StreamRetry {
                         terminal.append(line)
                     }
                 }
-                logs = terminal
-            } else {
-                logs = allLogs()
+                return terminal
             }
-            return DrainedEnd(ended: end.ended, code: end.code, error: end.error, logs: logs, resetAfterEnd: resetAfterEnd)
+            if onlyCurrentDrain {
+                var current = entries.filter { $0.cycle == drainCycle }.map(\.line)
+                if let retained = lastRecognizedLog, retained.cycle == drainCycle, !current.contains(retained.line) {
+                    current.append(retained.line)
+                }
+                return current
+            }
+            return allLogs()
         }
     }
 
