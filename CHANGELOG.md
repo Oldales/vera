@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **18+ titles known only by their genre (all platforms):** With 18+ off, a title whose only mark is its genre (Adult,
+  Hentai, Porn, XXX) could still play. Stremio's core hands an addon's `genres` on as `links`, and the check read only
+  `genres`. It reads both now, and Vera's own lists use the same rule (`vera/core/adult-safety.js`,
+  `AdultSafetySpec.lean`).
+- **Home's welcome after a profile switch (Android phone):** Switching from the Profile tab or the tab bar could leave
+  Home saying "Welcome" to the profile before, when that screen closed before the switch was through.
 - **Daily static catalog files (all platforms):** Default-audience title details, More Like This neighbors (including
   semantic neighbors), franchise rosters, and top unfiltered Browse pages now read from daily prebuilt static JSON
   shards on Cloudflare Workers Static Assets (`vera-catalog-static`, `tools/catalog-builder/static-assets.mjs`,

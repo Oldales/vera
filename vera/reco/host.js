@@ -3,6 +3,8 @@
 // forYou, stats, hero, cloudSync, veraStremio, viewerLibrary, viewerProgress, addonServes, CATALOG_ENDPOINT)
 // behind one explicit port so reco factories stay pure and directly testable in ESM without node:vm.
 
+import { veraAdultTitleMarked } from "../core/adult-safety.js";
+
 // Effective positive numeric age cap from legacy/synced viewer shapes (`kids` and/or `maxAge`).
 // Takes the strictest (minimum) positive numeric cap when both are present; ignores boolean flags here.
 export function viewerAgeCap(viewer) {
@@ -29,14 +31,9 @@ export function viewerIsRestricted(viewer, restrictAge = 0) {
   return !!(viewer && viewer.kids) || viewerKidsAge(viewer, restrictAge) > 0;
 }
 
+// The lists hide what Play refuses: one rule for both (vera/core/adult-safety.js).
 export function isAdultMetaRow(row) {
-  if (!row || typeof row !== "object") return false;
-  if (row.adult === true || row.isAdult === true) return true;
-  if (row.behaviorHints && typeof row.behaviorHints === "object" && row.behaviorHints.adult === true) return true;
-  // (TheTVDB and TMDB give a title's genres as { id, name })
-  if (Array.isArray(row.genres) && row.genres.some((g) => /^(?:adult|hentai|porn|xxx)$/i.test(String((g && typeof g === "object" ? g.name : g) || "").trim()))) return true;
-  if (/^(?:xxx|rx)$/i.test(String(row.certification || row.rated || "").trim())) return true;
-  return false;
+  return veraAdultTitleMarked(row);
 }
 
 export function audiencePolicyKey({ viewerId = "", stremioId = "", isKids = false, kidsAge = 0, allowAdult = false } = {}) {
