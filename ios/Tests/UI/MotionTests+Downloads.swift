@@ -10,7 +10,7 @@ extension MotionTests {
         waitFor("North Station")
         Thread.sleep(forTimeInterval: 0.8)
 
-        app.buttons["Pause S2, E1 · Cold Line"].firstMatch.tap()
+        app.buttons["Pause S2 E1 · Cold Line"].firstMatch.tap()
         waitFor("Paused · 42%")
         Thread.sleep(forTimeInterval: 0.7)
 

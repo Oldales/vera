@@ -26,7 +26,7 @@ final class DownloadsTests: XCTestCase {
             "headers": ["Authorization": "Bearer secret", "Cookie": "sid=abc"],
             "magnet": ["infoHash": "0123456789abcdef0123456789abcdef01234567"],
             "title": "The Long Orbit",
-            "subtitle": "S2, E3 · The Night Shift",
+            "subtitle": "S2 E3 · The Night Shift",
             "type": "series",
             "metaId": "tt99999911",
             "videoId": "tt99999911:2:3",
@@ -228,12 +228,12 @@ final class DownloadsTests: XCTestCase {
     func testGroupingOrderingStorageBreakdownAndAutoDelete() {
         let ep2 = Downloads.Item(
             id: "s1e2",
-            payload: ["title": "North Station", "subtitle": "S1, E2 · Signal", "metaType": "series", "veraTitle": "tt99999911", "season": 1, "number": 2],
+            payload: ["title": "North Station", "subtitle": "S1 E2 · Signal", "metaType": "series", "veraTitle": "tt99999911", "season": 1, "number": 2],
             state: .done, written: 800_000_000, expected: 800_000_000, watchedAt: 1_000
         )
         let ep1 = Downloads.Item(
             id: "s1e1",
-            payload: ["title": "North Station", "subtitle": "S1, E1 · Arrival", "metaType": "series", "veraTitle": "tt99999911", "season": 1, "number": 1],
+            payload: ["title": "North Station", "subtitle": "S1 E1 · Arrival", "metaType": "series", "veraTitle": "tt99999911", "season": 1, "number": 1],
             state: .done, written: 700_000_000, expected: 700_000_000, watchedAt: 80_000_000
         )
         let film = Downloads.Item(
@@ -337,5 +337,76 @@ final class DownloadsTests: XCTestCase {
         let restarted = try XCTUnwrap(downloads.playback(item, fromStart: true))
         XCTAssertEqual(restarted.double("startMs"), 0.0, accuracy: 0.1)
         XCTAssertEqual(UserDefaults.standard.double(forKey: key), 420_000.0, accuracy: 0.1)
+    }
+
+    @MainActor
+    func testDeletedDownloadCannotBeRecreatedByStaleRedownload() {
+        let downloads = Downloads.shared
+        downloads.setAccount("acct-delete-race")
+        let missingId = "dl-deleted-\(UUID().uuidString)"
+        XCTAssertFalse(downloads.hasLive(missingId))
+
+        let payload: JSON = [
+            "url": "https://cdn.example/video.mkv",
+            "title": "Ghost Film",
+            "metaType": "movie",
+            "veraTitle": "tt99999998",
+            "videoId": "tt99999998",
+        ]
+        let recreated = downloads.add(payload, quiet: true, replacingPending: true, requireExistingId: missingId)
+        XCTAssertFalse(recreated, "A stale redownload must never recreate a deleted download row")
+        XCTAssertFalse(downloads.hasLive(missingId))
+    }
+
+    @MainActor
+    func testLaunchCommitGuardRejectsSameAccountViewerSwitchOrKidsTransition() {
+        let downloads = Downloads.shared
+        let genBefore = downloads.viewerGen
+        XCTAssertTrue(Downloads.canCommitLaunch(
+            ownerAccount: "acct-1", currentAccount: "acct-1",
+            ownerViewerGen: genBefore, currentViewerGen: genBefore,
+            kidsNow: false, itemStillLive: true
+        ))
+
+        downloads.onViewerChanged(kids: true)
+        XCTAssertGreaterThan(downloads.viewerGen, genBefore)
+        XCTAssertFalse(Downloads.canCommitLaunch(
+            ownerAccount: "acct-1", currentAccount: "acct-1",
+            ownerViewerGen: genBefore, currentViewerGen: downloads.viewerGen,
+            kidsNow: false, itemStillLive: true
+        ), "Same-account viewer switch must invalidate in-flight download launch")
+        XCTAssertFalse(Downloads.canCommitLaunch(
+            ownerAccount: "acct-1", currentAccount: "acct-1",
+            ownerViewerGen: downloads.viewerGen, currentViewerGen: downloads.viewerGen,
+            kidsNow: true, itemStillLive: true
+        ), "Switching to a Kids profile must block download launch")
+        XCTAssertFalse(Downloads.canCommitLaunch(
+            ownerAccount: "acct-1", currentAccount: "acct-1",
+            ownerViewerGen: downloads.viewerGen, currentViewerGen: downloads.viewerGen,
+            kidsNow: false, itemStillLive: false
+        ), "Deleted row must block download launch")
+    }
+
+    @MainActor
+    func testChooseSourceMyselfPreservesCallbackThroughAskFlow() {
+        let lane = LibraryLane()
+        var pickedVideoId: String?
+        let ask = DownloadAsk(type: "movie", metaId: "tt99999901", videoIds: ["tt99999901"], title: "Harbour Lights", detail: "Film")
+        lane.downloadOnChoose = { pickedVideoId = $0 }
+        lane.downloadAsk = ask
+
+        let choose = lane.takeDownloadChoose()
+        if let first = ask.videoIds.first { choose?(first) }
+
+        XCTAssertEqual(pickedVideoId, "tt99999901")
+        XCTAssertNil(lane.downloadAsk)
+        XCTAssertNil(lane.downloadOnChoose)
+
+        // Viewer switch (`forget()`) clears any pending choose callback so it can never fire for another viewer
+        lane.downloadOnChoose = { pickedVideoId = $0 }
+        lane.downloadAsk = ask
+        lane.forget()
+        XCTAssertNil(lane.downloadOnChoose)
+        XCTAssertNil(lane.downloadAsk)
     }
 }

@@ -33,7 +33,7 @@
           "expected": 1600000000,
           "payload": {
             "title": "North Station",
-            "subtitle": "S2, E1 · Cold Line",
+            "subtitle": "S2 E1 · Cold Line",
             "metaType": "series",
             "veraTitle": "tt99999911",
             "videoId": "tt99999911:2:1",
@@ -53,7 +53,7 @@
           "expected": 1000000000,
           "payload": {
             "title": "North Station",
-            "subtitle": "S2, E2 · Last Signal",
+            "subtitle": "S2 E2 · Last Signal",
             "metaType": "series",
             "veraTitle": "tt99999911",
             "videoId": "tt99999911:2:2",
@@ -73,7 +73,7 @@
           "expected": 1100000000,
           "payload": {
             "title": "North Station",
-            "subtitle": "S2, E3 · The Night Shift",
+            "subtitle": "S2 E3 · The Night Shift",
             "metaType": "series",
             "veraTitle": "tt99999911",
             "videoId": "tt99999911:2:3",
@@ -93,7 +93,7 @@
           "expected": 1200000000,
           "payload": {
             "title": "North Station",
-            "subtitle": "S2, E4 · Blackout",
+            "subtitle": "S2 E4 · Blackout",
             "metaType": "series",
             "veraTitle": "tt99999911",
             "videoId": "tt99999911:2:4",

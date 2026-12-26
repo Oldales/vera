@@ -47,6 +47,8 @@ final class LibraryLane: LaneState {
     @ObservationIgnored var downloadForgetGen = 0
     /** Per-item redownload tokens so parallel queued redownloads never cancel each other or a season batch */
     @ObservationIgnored var redownloadSeq: [String: Int] = [:]
+    /** Preserved "Choose the source myself" callback while `downloadAsk` sheet is open */
+    @ObservationIgnored var downloadOnChoose: ((String) -> Void)?
 
     func forget() {
         loadSeq += 1
@@ -55,6 +57,8 @@ final class LibraryLane: LaneState {
         downloadStartSeq += 1
         downloadForgetGen += 1
         redownloadSeq.removeAll()
+        downloadOnChoose = nil
+        Downloads.shared.onViewerChanged(kids: false)
         loadTask?.cancel()
         loadTask = nil
         searchTask?.cancel()
@@ -98,6 +102,14 @@ final class LibraryLane: LaneState {
     func setCategoriesTask(_ task: Task<Void, Never>) {
         categoriesTask?.cancel()
         categoriesTask = task
+    }
+
+    /** Consumes `downloadAsk` and `downloadOnChoose`; returns the callback to invoke when `quality == "choose"` */
+    func takeDownloadChoose(override: ((String) -> Void)? = nil) -> ((String) -> Void)? {
+        let choose = override ?? downloadOnChoose
+        downloadAsk = nil
+        downloadOnChoose = nil
+        return choose
     }
 
     // MARK: - Disk cache (per account + viewer tag, re-filtered on every read)
@@ -201,6 +213,7 @@ extension Stremio {
         if libraryLane.loadedForTag != whoTag {
             libraryLane.forget()
             libraryLane.loadedForTag = whoTag
+            if kidsNow { Downloads.shared.onViewerChanged(kids: true) }
         }
         libraryLane.choice = LibraryChoice.load(account: libraryAccountKey, viewer: whoId, defaults: cache)
         let validTabs = LibraryTab.tabs(for: libraryLane.choice.group, categories: libraryLane.categories)
@@ -685,6 +698,7 @@ extension Stremio {
         if savedQuality != "ask" {
             startDownload(ask, quality: savedQuality, onChoose: onChoose)
         } else {
+            libraryLane.downloadOnChoose = onChoose
             libraryLane.downloadAsk = ask
         }
     }
@@ -694,9 +708,9 @@ extension Stremio {
      * account after every `await` so a viewer switch never queues a download for the wrong viewer.
      */
     func startDownload(_ ask: DownloadAsk, quality: String, onChoose: ((String) -> Void)? = nil) {
-        libraryLane.downloadAsk = nil
+        let choose = libraryLane.takeDownloadChoose(override: onChoose)
         if quality == "choose" {
-            if let first = ask.videoIds.first { onChoose?(first) }
+            if let first = ask.videoIds.first { choose?(first) }
             return
         }
         guard !kidsNow, veraMayOpenDownloads else {
@@ -758,9 +772,14 @@ extension Stremio {
         libraryLane.setDownloadBatchTask(task)
     }
 
+    /** Invalidates any in-flight `redownload` for [id] (called when the viewer deletes the row) */
+    func cancelRedownload(_ id: String) {
+        libraryLane.redownloadSeq[id] = (libraryLane.redownloadSeq[id] ?? 0) + 1
+    }
+
     /** Re-fetches a fresh stream for a paused (post-restart) or failed download, viewer-guarded after every await */
     func redownload(_ item: Downloads.Item) {
-        guard !kidsNow, veraMayOpenDownloads, Downloads.shared.owns(item) else { return }
+        guard !kidsNow, veraMayOpenDownloads, Downloads.shared.owns(item), Downloads.shared.hasLive(item.id) else { return }
         let type = item.metaType
         let metaId = item.metaId
         let videoId = item.videoId.isEmpty ? metaId : item.videoId
@@ -784,6 +803,7 @@ extension Stremio {
             guard !Task.isCancelled,
                   forgetGen == self.libraryLane.downloadForgetGen,
                   itemSeq == self.libraryLane.redownloadSeq[item.id],
+                  Downloads.shared.hasLive(item.id),
                   Downloads.shared.owns(item),
                   DownloadRules.mayStartDownload(
                       startingViewerId: who,
@@ -796,7 +816,7 @@ extension Stremio {
                   ) else { return }
             switch result {
             case .success(let stream):
-                Downloads.shared.add(stream, replacingPending: true)
+                Downloads.shared.add(stream, replacingPending: true, requireExistingId: item.id)
             case .failure(let error):
                 self.show(error.localizedDescription)
             }

@@ -36,7 +36,7 @@ extension ScreenTests {
 
             if size == .normal {
                 // Pause the active download -> turns into Paused
-                let pauseBtn = app.buttons["Pause S2, E1 · Cold Line"].firstMatch
+                let pauseBtn = app.buttons["Pause S2 E1 · Cold Line"].firstMatch
                 XCTAssertTrue(pauseBtn.waitForExistence(timeout: 5))
                 pauseBtn.tap()
                 waitFor("Paused · 42%")

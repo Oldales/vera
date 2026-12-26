@@ -104,6 +104,9 @@ final class Downloads: NSObject {
     /** Ids currently awaiting a fresh stream from `Stremio.redownload` so `pumpQueue()` never duplicates requests */
     @ObservationIgnored private var redownloadingIds: Set<String> = []
 
+    /** Generation bumped on viewer switches (including adult -> Kids within the same account) to abort in-flight launches */
+    @ObservationIgnored private(set) var viewerGen = 0
+
     /** Network path monitor */
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let pathQueue = DispatchQueue(label: "com.notdxbi.dxbi.downloads.net")
@@ -289,6 +292,34 @@ final class Downloads: NSObject {
         redownloadingIds.contains(id)
     }
 
+    /** Whether [id] is still present and owned by the current account (false if deleted while a retry was in flight) */
+    func hasLive(_ id: String) -> Bool {
+        all.contains { $0.id == id && owns($0) }
+    }
+
+    /** Invalidates in-flight subtitle/redirect preparation across viewer switches (including adult -> Kids on the same account) */
+    func onViewerChanged(kids: Bool = false) {
+        viewerGen += 1
+        if kids {
+            for (_, task) in preparing { task.cancel() }
+            preparing.removeAll()
+            queuedPayloads.removeAll()
+            redownloadingIds.removeAll()
+        }
+    }
+
+    /** Pure check for committing an in-flight download transfer after an async subtitle/redirect await */
+    nonisolated static func canCommitLaunch(
+        ownerAccount: String?,
+        currentAccount: String?,
+        ownerViewerGen: Int,
+        currentViewerGen: Int,
+        kidsNow: Bool,
+        itemStillLive: Bool
+    ) -> Bool {
+        ownerAccount == currentAccount && ownerViewerGen == currentViewerGen && !kidsNow && itemStillLive
+    }
+
     private func stop(_ id: String) {
         preparing.removeValue(forKey: id)?.cancel()
         resumeData.removeValue(forKey: id)
@@ -358,7 +389,7 @@ final class Downloads: NSObject {
 
     /** A stream the page handed over (its play payload) */
     @discardableResult
-    func add(_ payload: JSON, quiet: Bool = false, replacingPending: Bool = false) -> Bool {
+    func add(_ payload: JSON, quiet: Bool = false, replacingPending: Bool = false, requireExistingId: String? = nil) -> Bool {
         guard NetGuard.webURL(payload.text("url")) != nil else {
             if !quiet { say("Only debrid and direct streams can be downloaded") }
             return false
@@ -371,6 +402,9 @@ final class Downloads: NSObject {
         let existing = items.first {
             $0.id == plain || $0.id == own ||
             (!incomingMeta.isEmpty && $0.metaId == incomingMeta && ($0.videoId.isEmpty ? $0.metaId : $0.videoId) == incomingVideo)
+        }
+        if let requiredId = requireExistingId {
+            guard let existing, existing.id == requiredId else { return false }
         }
         let id = existing?.id ?? (all.contains { $0.id == plain } ? own : plain)
         if let existing, !Self.canReplaceExisting(state: existing.state, replacingPending: replacingPending) {
@@ -397,12 +431,13 @@ final class Downloads: NSObject {
     }
 
     private func launchDownload(id: String, payload: JSON) {
-        guard let item = all.first(where: { $0.id == id }), owns(item) else { return }
+        guard let item = all.first(where: { $0.id == id }), owns(item), stremio?.kidsNow != true else { return }
         guard let url = NetGuard.webURL(payload.text("url")) else {
             update(id) { $0.state = .failed }
             return
         }
         let ownerAccount = account
+        let ownerViewerGen = viewerGen
         update(id) { $0.state = .downloading }
         preparing[id]?.cancel()
         preparing[id] = Task {
@@ -421,8 +456,18 @@ final class Downloads: NSObject {
                 local["file"] = name
                 saved.append(local)
             }
-            // (removed or account switched while subtitles were being saved)
-            guard !Task.isCancelled, self.account == ownerAccount else { return }
+            // (removed, account switched, or viewer switched to another/Kids profile while subtitles were being saved)
+            guard !Task.isCancelled, Self.canCommitLaunch(
+                ownerAccount: ownerAccount,
+                currentAccount: self.account,
+                ownerViewerGen: ownerViewerGen,
+                currentViewerGen: self.viewerGen,
+                kidsNow: self.stremio?.kidsNow ?? false,
+                itemStillLive: self.hasLive(id)
+            ) else {
+                preparing[id] = nil
+                return
+            }
             update(id) { $0.payload = SavedDownload.kept(payload.merging(["subtitles": saved]) { $1 }) }
             // Where the address leads, first: iOS follows a background download's redirects by itself, with every header
             // and to http too, and never asks
@@ -430,15 +475,29 @@ final class Downloads: NSObject {
             do {
                 target = try await NetGuard.follow(url, headers: NetGuard.sanitize(payload.object("headers")))
             } catch {
-                guard !Task.isCancelled, self.account == ownerAccount else { return }
                 preparing[id] = nil
+                guard !Task.isCancelled, Self.canCommitLaunch(
+                    ownerAccount: ownerAccount,
+                    currentAccount: self.account,
+                    ownerViewerGen: ownerViewerGen,
+                    currentViewerGen: self.viewerGen,
+                    kidsNow: self.stremio?.kidsNow ?? false,
+                    itemStillLive: self.hasLive(id)
+                ) else { return }
                 update(id) { $0.state = .failed }
                 say("\(item.title) couldn't be downloaded: \(error.localizedDescription)")
                 pumpQueue()
                 return
             }
-            guard !Task.isCancelled, self.account == ownerAccount else { return }
             preparing[id] = nil
+            guard !Task.isCancelled, Self.canCommitLaunch(
+                ownerAccount: ownerAccount,
+                currentAccount: self.account,
+                ownerViewerGen: ownerViewerGen,
+                currentViewerGen: self.viewerGen,
+                kidsNow: self.stremio?.kidsNow ?? false,
+                itemStillLive: self.hasLive(id)
+            ) else { return }
             if waitingForNetwork {
                 queuedPayloads[id] = payload
                 update(id) { $0.state = .waiting }
@@ -618,6 +677,7 @@ final class Downloads: NSObject {
 
     func remove(_ item: Item) {
         guard owns(item) else { return }
+        stremio?.cancelRedownload(item.id)
         stop(item.id)
         try? FileManager.default.removeItem(at: Self.folder(item.id))
         UserDefaults.standard.removeObject(forKey: "download.at.\(item.id)")

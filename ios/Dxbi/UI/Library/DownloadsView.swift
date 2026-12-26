@@ -64,7 +64,10 @@ struct DownloadsView: View {
         }
         .sheet(item: Binding(
             get: { stremio.libraryLane.downloadAsk },
-            set: { stremio.libraryLane.downloadAsk = $0 }
+            set: {
+                stremio.libraryLane.downloadAsk = $0
+                if $0 == nil { stremio.libraryLane.downloadOnChoose = nil }
+            }
         )) { ask in
             DownloadQualitySheet(ask: ask) { quality in
                 stremio.startDownload(ask, quality: quality)
