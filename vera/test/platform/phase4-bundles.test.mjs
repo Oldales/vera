@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { webcrypto } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import vm from "node:vm";
@@ -470,6 +470,16 @@ describe("Phase 4: build-time esbuild target bundles", {
                 const missing = dxbiTvApiNames(pass1[target]["dxbi-tv.js"])
                     .filter((name) => !(name in vmRun.window.__dxbi) && !(GUARDED_ABSENT[target] || []).includes(name));
                 assert.deepEqual(missing, [], `${target}/dxbi-tv.js calls window.__dxbi APIs its plugin bundle lacks`);
+            }
+            // and all that the Windows app's own code asks of it. Its tests use a made-up __dxbi, so a function only the phone
+            // and TV builds have went unseen: no switch of viewer was noticed with a video open in mpv or VLC (#142)
+            if (target === "desktop") {
+                const app = join(repoRoot, "app", "src");
+                const code = readdirSync(app, { recursive: true }).filter((f) => /\.ts$/.test(f)).map((f) => readFileSync(join(app, f), "utf8"));
+                const used = [...new Set(code.flatMap((c) => [...c.matchAll(/\b(?:__dxbi|dx)\)?\??\.(?!bi\b)(\w+)/g)].map((m) => m[1])))];
+                assert.ok(used.includes("veraWatching"));
+                assert.deepEqual(used.filter((name) => !(name in vmRun.window.__dxbi)), [], "app/src calls window.__dxbi APIs the desktop plugin lacks");
+                assert.deepEqual({ ...vmRun.window.__dxbi.veraWatching(), was: 0 }, { id: "main", profile: "", turn: 0, was: 0 });
             }
             if (target === "tv") {
                 // and they run there (nothing they use was stripped from the TV bundle)

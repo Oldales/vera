@@ -23,7 +23,7 @@ describe("C-1: External player command execution hardening", () => {
             child_process: {
                 spawn(file, args) {
                     spawned.push({ file, args });
-                    return { on() {}, kill() {} };
+                    return { pid: 1, on() {}, kill() {} };
                 },
             },
             electron: {
